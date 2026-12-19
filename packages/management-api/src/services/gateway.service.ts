@@ -2143,6 +2143,9 @@ export class CaddyGatewayProvider implements GatewayProvider {
             const activeDataPlane = resolveActiveDataPlane(projectConfig);
             const dataplanePort = resolveDataPlanePort(projectConfig);
             const useDataPlane = activeDataPlane === "dataplane" && dataplanePort !== undefined;
+            const useRustDataGateway =
+                config.rustDataGatewayEnabled || projectConfig["rust_data_gateway_enabled"] === true;
+            const useRustStorageGateway = useRustDataGateway && !opts?.storagePort;
 
             const routes = [
                 adminUserDeleteRoute,
@@ -2198,12 +2201,13 @@ export class CaddyGatewayProvider implements GatewayProvider {
                     id: caddyRouteId(projectRef, "functions"),
                     hosts,
                     path: "/functions/v1*",
-                    upstream: `${hostIp}:${config.port}`,
+                    upstream: useRustDataGateway ? config.rustDataGatewayInternal : `${hostIp}:${config.port}`,
                     failoverUpstream: config.edgeRuntimeInternal,
                     projectRef,
                     headers: [
                         `Host:${projectRef}.api.${config.baseDomain}`,
                         `X-Forwarded-Host:${projectRef}.api.${config.baseDomain}`,
+                        ...(useRustDataGateway ? [`x-supacloud-project-ref:${projectRef}`] : []),
                     ],
                     readTimeout: 500_000,
                     corsOrigins: config.edgeFunctionsCorsMode === "auto" ? ["*"] : corsOrigins,
@@ -2214,12 +2218,15 @@ export class CaddyGatewayProvider implements GatewayProvider {
                     id: caddyRouteId(projectRef, "storage-resumable"),
                     hosts,
                     path: "/storage/v1/upload/resumable*",
-                    upstream: `${hostIp}:${opts?.storagePort || config.port}`,
+                    upstream: useRustStorageGateway
+                        ? config.rustDataGatewayInternal
+                        : `${hostIp}:${opts?.storagePort || config.port}`,
                     ...(opts?.storagePort ? {} : { failoverUpstream: config.storageDataPlaneInternal }),
                     projectRef,
                     headers: [
                         `Host:${projectRef}.api.${config.baseDomain}`,
                         `X-Forwarded-Host:${projectRef}.api.${config.baseDomain}`,
+                        ...(useRustStorageGateway ? [`x-supacloud-project-ref:${projectRef}`] : []),
                     ],
                     readTimeout: 900_000,
                     corsOrigins,
@@ -2230,12 +2237,15 @@ export class CaddyGatewayProvider implements GatewayProvider {
                     id: caddyRouteId(projectRef, "storage"),
                     hosts,
                     path: "/storage/v1*",
-                    upstream: `${hostIp}:${opts?.storagePort || config.port}`,
+                    upstream: useRustStorageGateway
+                        ? config.rustDataGatewayInternal
+                        : `${hostIp}:${opts?.storagePort || config.port}`,
                     ...(opts?.storagePort ? {} : { failoverUpstream: config.storageDataPlaneInternal }),
                     projectRef,
                     headers: [
                         `Host:${projectRef}.api.${config.baseDomain}`,
                         `X-Forwarded-Host:${projectRef}.api.${config.baseDomain}`,
+                        ...(useRustStorageGateway ? [`x-supacloud-project-ref:${projectRef}`] : []),
                     ],
                     corsOrigins,
                     preserveUpstreamCors: true,

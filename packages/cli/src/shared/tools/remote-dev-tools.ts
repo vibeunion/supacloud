@@ -1,13 +1,12 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { readdir } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { Type } from "typebox";
 import { compileProject } from "@supacloud/compiler";
 import { findProjectConfigFile, parseJsonc } from "../jsonc";
 import { optional, stringEnum, withDescription } from "../schema";
-import type { ToolSchema } from "../schema";
+import type { HttpTransport } from "../transports/http";
 import { registerTool, type ToolServer } from "../tool-server";
 
 type CommandResult = { exitCode: number; stdout: string; stderr: string };
@@ -21,6 +20,7 @@ export interface RemoteDevToolOptions {
     sshKey?: string;
     projectRef?: string;
     environment?: string;
+    http?: HttpTransport;
     execute?: CommandExecutor;
 }
 
@@ -46,9 +46,14 @@ interface ProjectConfig {
 
 const SAFE_TOKEN = /^[A-Za-z0-9._:@/+,-]+$/;
 const SAFE_REMOTE_ROOT = /^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\/?$/;
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export const remoteDevToolSchema = {
-    action: withDescription(stringEnum(["sync", "watch", "status"]), "Remote development action"),
+    action: withDescription(
+        stringEnum(["sync", "watch", "status", "session_start", "session_heartbeat", "session_stop"]),
+        "Remote development action",
+    ),
+    ref: optional(Type.String(), "Project ref override for SSH-free HTTP dev sessions"),
     target: optional(stringEnum(["db", "functions", "frontend", "project"]), "Sync target (default: project)"),
     project_dir: optional(Type.String(), "Local project directory (default: current directory)"),
     remote_root: optional(Type.String(), "Remote development root"),
@@ -57,10 +62,23 @@ export const remoteDevToolSchema = {
     remote_port: optional(Type.Number(), "SSH port"),
     remote_key: optional(Type.String(), "SSH private key path"),
     function: optional(Type.String(), "Function slug"),
+    upstream_origin: optional(Type.String(), "[session_start] HTTP(S) origin of local dev tunnel/worker"),
+    session_id: optional(Type.String(), "[session_heartbeat/session_stop] Ephemeral dev session UUIDv4"),
+    ttl_seconds: optional(Type.Number(), "[session_start] Session TTL in seconds (30..3600, default: 900)"),
     delete: optional(Type.Boolean(), "Delete remote files absent locally"),
     reload: optional(Type.Boolean(), "Reload the affected target after sync (default: true)"),
     interval_ms: optional(Type.Number(), "Watch debounce interval in milliseconds (default: 300)"),
 };
+
+function isProductionEnv(envName: string | undefined): boolean {
+    const lower = (envName || "").trim().toLowerCase();
+    return (
+        lower === "production"
+        || lower === "prod"
+        || lower.startsWith("prod-")
+        || lower.startsWith("production-")
+    );
+}
 
 async function runProcess(executable: string, args: string[], cwd: string): Promise<CommandResult> {
     const child = Bun.spawn([executable, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
@@ -198,7 +216,7 @@ async function syncOnce(args: Record<string, unknown>, options: RemoteDevToolOpt
     const target = String(args.target || "project");
     const source = targetDirectory(root, target, typeof args.function === "string" ? args.function : undefined, projectConfig as Record<string, unknown>);
     if (!existsSync(source)) throw new Error(`Dev source directory not found: ${source}`);
-    let compiled: boolean = false;
+    let compiled = false;
     if (config.compile === true && target !== "db") {
         const compileRoot = resolve(root, config.compileRoot || ".");
         const compileOutDir = resolve(root, config.compileOutDir || "generated");
@@ -224,17 +242,94 @@ async function syncOnce(args: Record<string, unknown>, options: RemoteDevToolOpt
     const sync = await execute("rsync", rsyncArgs(connection, source, destination, excludes, args.delete === true), root);
     if (sync.exitCode !== 0) throw new Error(`Remote dev sync failed: ${sync.stderr.trim() || `exit ${sync.exitCode}`}`);
     const shouldReload = args.reload !== false;
-    let reload: CommandResult | null = null;
     if (shouldReload) {
-        reload = await execute("ssh", sshArgs(connection, reloadCommand(config, target, options.projectRef, slug)), root);
+        const reload = await execute("ssh", sshArgs(connection, reloadCommand(config, target, options.projectRef, slug)), root);
         if (reload.exitCode !== 0) throw new Error(`Remote dev reload failed: ${reload.stderr.trim() || `exit ${reload.exitCode}`}`);
     }
     return { ok: true, mode: "dev", action: "sync", environment: options.environment || null, target, source, destination, host: connection.host, compiled, reloaded: shouldReload };
 }
 
 export function registerRemoteDevTools(server: ToolServer, options: RemoteDevToolOptions = {}): void {
-    registerTool(server, "remote-dev", "Remote test-server SSH/rsync development sync. It never targets production and never syncs secrets.", remoteDevToolSchema, async (args) => {
-        if (["production", "prod"].includes((options.environment || "").toLowerCase())) throw new Error("Remote dev mode is forbidden for production environments");
+    registerTool(server, "remote-dev", "Remote development sync and SSH-free HTTP ephemeral dev sessions. It never targets production and never syncs secrets.", remoteDevToolSchema, async (args) => {
+        if (isProductionEnv(options.environment)) {
+            throw new Error("Remote dev mode is forbidden for production environments");
+        }
+        if (args.action === "session_start" || args.action === "session_heartbeat" || args.action === "session_stop") {
+            if (!options.http) {
+                throw new Error("SSH-free remote dev sessions require a logged-in Management API context (`supacloud login`).");
+            }
+            const projectRef = (typeof args.ref === "string" && args.ref.trim()) || options.projectRef;
+            if (!projectRef) {
+                throw new Error("SSH-free remote dev sessions require a project ref (`supacloud link` or `--ref <ref>`).");
+            }
+            const base = `/v1/projects/${encodeURIComponent(projectRef)}/dev-sessions`;
+            if (args.action === "session_start") {
+                const upstreamOrigin = typeof args.upstream_origin === "string" ? args.upstream_origin.trim() : "";
+                if (!upstreamOrigin) {
+                    throw new Error("'upstream_origin' is required for session_start");
+                }
+                const envId = (options.environment || "dev").trim();
+                if (isProductionEnv(envId)) {
+                    throw new Error("Remote dev mode is forbidden for production environments");
+                }
+                const body: Record<string, unknown> = {
+                    environment_id: envId,
+                    upstream_origin: upstreamOrigin,
+                    ...(typeof args.function === "string" && args.function.trim()
+                        ? { function_slug: args.function.trim() }
+                        : {}),
+                    ...(typeof args.ttl_seconds === "number" ? { ttl_seconds: args.ttl_seconds } : {}),
+                };
+                const res = await options.http.post(base, body);
+                return {
+                    content: [{
+                        type: "text" as const,
+                        text: JSON.stringify({
+                            ok: res.ok,
+                            transport: "http-ephemeral-session",
+                            action: "session_start",
+                            status: res.status,
+                            session: res.data,
+                        }, null, 2),
+                    }],
+                    isError: !res.ok,
+                };
+            }
+            const sessionId = typeof args.session_id === "string" ? args.session_id.trim() : "";
+            if (!UUID_V4.test(sessionId)) {
+                throw new Error("'session_id' must be a lowercase UUIDv4");
+            }
+            if (args.action === "session_heartbeat") {
+                const res = await options.http.post(`${base}/${encodeURIComponent(sessionId)}/heartbeat`);
+                return {
+                    content: [{
+                        type: "text" as const,
+                        text: JSON.stringify({
+                            ok: res.ok,
+                            transport: "http-ephemeral-session",
+                            action: "session_heartbeat",
+                            status: res.status,
+                            session: res.data,
+                        }, null, 2),
+                    }],
+                    isError: !res.ok,
+                };
+            }
+            const res = await options.http.delete(`${base}/${encodeURIComponent(sessionId)}`);
+            return {
+                content: [{
+                    type: "text" as const,
+                    text: JSON.stringify({
+                        ok: res.ok,
+                        transport: "http-ephemeral-session",
+                        action: "session_stop",
+                        status: res.status,
+                        result: res.data,
+                    }, null, 2),
+                }],
+                isError: !res.ok,
+            };
+        }
         if (args.action === "status") {
             const root = resolve(String(args.project_dir || options.cwd || process.cwd()));
             const config = await readDevConfig(root);
@@ -249,7 +344,7 @@ export function registerRemoteDevTools(server: ToolServer, options: RemoteDevToo
         if (args.action === "watch") {
             const root = resolve(String(args.project_dir || options.cwd || process.cwd()));
             const interval = Math.max(100, Math.min(10_000, Number(args.interval_ms || 300)));
-            let fingerprint: string = "";
+            let fingerprint = "";
             let lastSync: Record<string, unknown> | null = null;
             for (;;) {
                 const nextFingerprint = await sourceFingerprint(root);

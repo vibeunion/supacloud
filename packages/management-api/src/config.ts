@@ -193,6 +193,11 @@ export interface Config {
   edgeRuntimePort: number;
   edgeRuntimeInternal: string;
   edgeRuntimeBackgroundInternal: string;
+  rustDataGatewayEnabled: boolean;
+  rustDataGatewayPort: number;
+  rustDataGatewayInternal: string;
+  rustOpsdPort: number;
+  rustWorkerSupervisorPort: number;
   storageDataPlanePort: number;
   storageDataPlaneInternal: string;
   edgeRuntimeMasterKey: string;
@@ -261,6 +266,10 @@ const storageDataPlaneInternal = getEnv(
   "STORAGE_DATA_PLANE_INTERNAL",
   `127.0.0.1:${storageDataPlanePort}`,
 );
+const rustDataGatewayPort = Number(getEnv("DATA_GATEWAY_PORT", "9112"));
+const rustDataGatewayInternal = getEnv("DATA_GATEWAY_INTERNAL", `127.0.0.1:${rustDataGatewayPort}`);
+const rustOpsdPort = Number(getEnv("OPSD_PORT", "9110"));
+const rustWorkerSupervisorPort = Number(getEnv("WORKER_SUPERVISOR_PORT", "9114"));
 const dockerHostIp = getEnv("DOCKER_HOST_IP").trim()
   || getEnv("INTERNAL_IP").trim()
   || "127.0.0.1";
@@ -488,6 +497,13 @@ export const config: Config = {
   edgeRuntimePort,
   edgeRuntimeInternal,
   edgeRuntimeBackgroundInternal: getEnv("EDGE_RUNTIME_BACKGROUND_INTERNAL", edgeRuntimeInternal),
+  rustDataGatewayEnabled:
+    getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "true"
+    || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "1",
+  rustDataGatewayPort,
+  rustDataGatewayInternal,
+  rustOpsdPort,
+  rustWorkerSupervisorPort,
   storageDataPlanePort,
   storageDataPlaneInternal,
   edgeRuntimeMasterKey: getEnv(
@@ -563,6 +579,9 @@ function validateConfig() {
   }
   if (!Number.isInteger(config.storageDataPlanePort) || config.storageDataPlanePort <= 0 || config.storageDataPlanePort > 65535) {
     throw new Error("Invalid STORAGE_DATA_PLANE_PORT configuration. Must be a TCP port.");
+  }
+  if (!Number.isInteger(config.rustDataGatewayPort) || config.rustDataGatewayPort <= 0 || config.rustDataGatewayPort > 65535) {
+    throw new Error("Invalid DATA_GATEWAY_PORT configuration. Must be a TCP port.");
   }
   if (!Number.isInteger(config.postrustDbPool) || config.postrustDbPool <= 0) {
     throw new Error("Invalid POSTRUST_DB_POOL configuration. Must be a positive integer.");

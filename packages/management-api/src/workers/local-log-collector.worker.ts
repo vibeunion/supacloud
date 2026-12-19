@@ -12,6 +12,9 @@ const JOURNAL_UNITS = [
   "supacloud-pgredis-runtime.service",
   "supacloud-realtime.service",
   "supacloud-realtime-gateway.service",
+  "supacloud-opsd.service",
+  "supacloud-data-gateway.service",
+  "supacloud-worker-supervisor.service",
   "patroni.service",
   "supacloud-gotrue@*.service",
   "supacloud-postrust@*.service",
@@ -122,6 +125,9 @@ export function projectLogFields(unit: string): {
   }
   if (unit === "supacloud-edge-runtime.service") return { service: "functions-runtime" };
   if (unit === "supacloud-caddy.service") return { service: "gateway" };
+  if (unit === "supacloud-opsd.service") return { service: "opsd" };
+  if (unit === "supacloud-data-gateway.service") return { service: "data-gateway" };
+  if (unit === "supacloud-worker-supervisor.service") return { service: "worker-supervisor" };
   return { service: unit.replace(/^supacloud-/, "").replace(/\.service$/, "") || "system" };
 }
 

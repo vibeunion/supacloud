@@ -161,7 +161,7 @@ export interface ProjectProvisionMaterial {
 
 const VALID_PROJECT_REF_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const RESERVED_PLATFORM_PORTS = new Set([
-  4000, 5432, 6543, 9005, 9010, 9011, 9012, 9090, 9108, 9428,
+  4000, 5432, 6543, 9005, 9010, 9011, 9012, 9090, 9108, 9110, 9112, 9114, 9428,
 ]);
 const DATA_PLANE_PORT_RANGE_SIZE = 200;
 const SYSTEMD_TEMPLATE_PATH = "/etc/systemd/system/supacloud-dataplane@.service";

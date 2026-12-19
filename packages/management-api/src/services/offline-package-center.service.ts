@@ -612,6 +612,21 @@ const CORE_COMPONENT_METADATA: Readonly<
     unit: "supacloud-jit-gateway.service",
     defaultVersion: pkg.version,
   },
+  opsd: {
+    binaryPath: "/usr/local/bin/supacloud-opsd",
+    unit: "supacloud-opsd.service",
+    defaultVersion: pkg.version,
+  },
+  "data-gateway": {
+    binaryPath: "/usr/local/bin/supacloud-data-gateway",
+    unit: "supacloud-data-gateway.service",
+    defaultVersion: pkg.version,
+  },
+  "worker-supervisor": {
+    binaryPath: "/usr/local/bin/supacloud-worker-supervisor",
+    unit: "supacloud-worker-supervisor.service",
+    defaultVersion: pkg.version,
+  },
   "victoria-logs": {
     binaryPath: "/usr/local/bin/victoria-logs-prod",
     unit: "supacloud-victorialogs.service",

@@ -829,6 +829,7 @@ function createCliTools(
         sshKey: context.sshKey,
         projectRef,
         environment: context.environment,
+        http,
     })));
     assign(captureTools((server) => registerAuthTools(server, http, { projectRef })));
     assign(captureTools((server) => registerOAuthClientTools(server, http, { projectRef })));

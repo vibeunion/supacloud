@@ -158,17 +158,25 @@ describe("signed release manifest", () => {
     expect(workflow).toContain("Generate strict Edge Runtime release manifest");
     expect(workflow).toContain("SUPACLOUD_REALTIME_GATEWAY_TARGET=x86_64-unknown-linux-gnu");
     expect(workflow).toContain("SUPACLOUD_REALTIME_GATEWAY_TARGET=aarch64-unknown-linux-gnu");
+    expect(workflow).toContain("SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu");
+    expect(workflow).toContain("SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu");
     expect(workflow.match(/install -m 0600 "\$ATTESTATION_BUNDLE" /g)).toHaveLength(2);
     expect(workflow.match(/id: attest-(?:management|edge-runtime)-release/g)).toHaveLength(2);
     expect(managementPackage).toContain('"release:manifest"');
     expect(edgePackage).toContain('"release:manifest"');
     expect(releaseAssetNames("management-api")).toEqual(expect.arrayContaining([
+      "supacloud-data-gateway-linux-amd64",
+      "supacloud-data-gateway-linux-arm64",
       "supacloud-image-linux-amd64",
       "supacloud-image-linux-arm64",
       "supacloud-image-onnx-linux-amd64",
       "supacloud-image-onnx-linux-arm64",
+      "supacloud-opsd-linux-amd64",
+      "supacloud-opsd-linux-arm64",
       "supacloud-realtime-gateway-linux-amd64",
       "supacloud-realtime-gateway-linux-arm64",
+      "supacloud-worker-supervisor-linux-amd64",
+      "supacloud-worker-supervisor-linux-arm64",
     ]));
   });
 

@@ -1,0 +1,32 @@
+[Unit]
+Description=SupaCloud Zero-Control-Plane Data Gateway (Rust)
+Documentation=https://github.com/vibeunion/supacloud
+After=network-online.target supacloud-worker-supervisor.service
+Wants=network-online.target
+# Own systemd cgroup. Stopping or restarting supacloud.service (Management API)
+# must never interrupt data-plane Functions, PGMQ enqueue, SSE tail, or Storage traffic.
+
+[Service]
+Type=simple
+Environment=DATA_GATEWAY_BINARY=/usr/local/bin/supacloud-data-gateway
+Environment=DATA_GATEWAY_BIND_HOST=127.0.0.1
+Environment=DATA_GATEWAY_PORT=9112
+Environment=SUPACLOUD_STATE_DIR=/var/lib/supacloud/runtime
+EnvironmentFile=-/etc/supabase/data-gateway.env
+ExecStartPre=/bin/sh -ec 'test -x "$${DATA_GATEWAY_BINARY}"'
+ExecStart=/bin/sh -ec 'exec "$${DATA_GATEWAY_BINARY}"'
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=supacloud-data-gateway
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+MemoryHigh=256M
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

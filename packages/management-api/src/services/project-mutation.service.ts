@@ -485,6 +485,15 @@ export async function beginProjectMutation(
   transaction: SQL,
   input: BeginProjectMutationInput,
 ): Promise<BeginProjectMutationResult> {
+  const cutoverFlag = process.env["SUPACLOUD_CUTOVER_QUIESCED"]?.trim().toLowerCase();
+  if (cutoverFlag === "1" || cutoverFlag === "true") {
+    const { AppError } = await import("../utils/errors");
+    throw new AppError(
+      "Platform is quiesced for planned Rust opsd cutover",
+      503,
+      "MAINTENANCE_CUTOVER_IN_PROGRESS",
+    );
+  }
   assertBeginInput(input);
   const resourceKey = input.resource ? projectMutationResourceKey(input.resource) : null;
   const inserted = await insertProjectMutation(transaction, input, resourceKey);
