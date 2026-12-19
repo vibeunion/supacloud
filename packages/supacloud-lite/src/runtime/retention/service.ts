@@ -17,6 +17,8 @@ export interface RetentionConfig {
   auditLogDays?: number
   /** Delete revoked/expired refresh tokens older than this many days (0 = keep). Default 30. */
   refreshTokenDays?: number
+  /** Delete inactive `realtime.crdt_snapshots` older than this many days (0 = keep forever). Default 0. */
+  crdtSnapshotDays?: number
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -33,6 +35,7 @@ export class RetentionService {
   private readonly intervalMs: number
   private readonly auditLogDays: number
   private readonly refreshTokenDays: number
+  private readonly crdtSnapshotDays: number
 
   constructor(
     private db: Database,
@@ -42,6 +45,7 @@ export class RetentionService {
     this.intervalMs = config.intervalMs ?? 60 * 60 * 1000
     this.auditLogDays = config.auditLogDays ?? 90
     this.refreshTokenDays = config.refreshTokenDays ?? 30
+    this.crdtSnapshotDays = config.crdtSnapshotDays ?? 0
   }
 
   /** Sweep once at boot, then on the configured interval; no-op if already running. */
@@ -96,6 +100,10 @@ export class RetentionService {
     if (this.auditLogDays > 0) {
       const cutoff = new Date(now.getTime() - this.auditLogDays * DAY_MS).toISOString()
       await this.run(`delete from auth.audit_log_entries where created_at < $1`, [cutoff])
+    }
+    if (this.crdtSnapshotDays > 0) {
+      const cutoff = new Date(now.getTime() - this.crdtSnapshotDays * DAY_MS).toISOString()
+      await this.run(`delete from realtime.crdt_snapshots where updated_at < $1`, [cutoff])
     }
   }
 
