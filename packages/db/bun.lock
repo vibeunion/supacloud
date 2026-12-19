@@ -18,7 +18,7 @@
         "typebox": "1.4.9",
       },
       "peerDependencies": {
-        "@supacloud/db-zenstack": "^0.5.0",
+        "@supacloud/db-zenstack": "^0.6.0",
       },
       "optionalPeers": [
         "@supacloud/db-zenstack",
