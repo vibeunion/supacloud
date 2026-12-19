@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.48.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.47.0...edge-runtime-v0.48.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** land single-track Rust workspace, CRDT persistence, Pingap edge gateway, and legacy TS cleanup ([#3267](https://github.com/vibeunion/supacloud/issues/3267)) ([6e713b1](https://github.com/vibeunion/supacloud/commit/6e713b1d0f013f38efbbb5e861556c6fba0eb23d))
+
+
+### Performance Improvements
+
+* **edge-runtime,elysia:** switch Edge Runtime host to zero-Elysia Bun.serve native router and static TypeBox AOT validators ([#3270](https://github.com/vibeunion/supacloud/issues/3270)) ([673cc08](https://github.com/vibeunion/supacloud/commit/673cc081e85b90efd4d80d1c2a23d5c98666e95b))
+
 ## [0.47.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.46.1...edge-runtime-v0.47.0) (2026-12-19)
 
 
