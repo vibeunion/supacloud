@@ -479,3 +479,18 @@ export type {
   ModelContextResourceDescriptor,
   ModelContextToolDescriptor,
 } from "./agent-surface";
+export {
+  TypeBoxAotUnsupportedExternalError,
+  compilePrecompiledTypeBoxValidator,
+  compileTypeBoxStaticValidator,
+  createPrecompiledTypeBoxCheck,
+  renderTypeBoxValidatorsModule,
+} from "./typebox-aot";
+export type {
+  CompileTypeBoxStaticValidatorOptions,
+  CompiledTypeBoxStaticValidator,
+  PrecompiledTypeBoxValidator,
+  RenderTypeBoxValidatorsModuleOptions,
+  TypeBoxStaticTypeImport,
+  TypeBoxStaticValidatorEntry,
+} from "./typebox-aot";

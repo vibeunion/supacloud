@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, resolve, win32 } from "node:path";
 import { Type, type Static } from "typebox";
-import { Errors, Value } from "typebox/value";
+import { Errors } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./typebox-aot";
 
 /**
  * Compiler-owned binding of REST and GraphQL to one ZenStack schema.
@@ -756,8 +757,10 @@ async function projectPolicy(source: string): Promise<PolicyProjection> {
   }
 }
 
+const checkDataCatalogDocument = createPrecompiledTypeBoxCheck(dataCatalogDocumentSchema);
+
 function assertDocument(value: unknown): DataCatalogDocument {
-  if (!Value.Check(dataCatalogDocumentSchema, value)) {
+  if (!checkDataCatalogDocument(value)) {
     const detail = Errors(dataCatalogDocumentSchema, value)[0];
     const where = detail ? `${detail.instancePath || "/"} ${detail.message}` : "schema mismatch";
     fail(`compiled catalog does not match the data catalog contract: ${where}`);
@@ -836,7 +839,7 @@ export function renderDataCatalog(document: DataCatalogDocument): string {
 }
 
 export function parseDataCatalogDocument(value: unknown): DataCatalogDocument {
-  if (!Value.Check(dataCatalogDocumentSchema, value)) fail("Invalid ZenStack data catalog");
+  if (!checkDataCatalogDocument(value)) fail("Invalid ZenStack data catalog");
   return value;
 }
 

@@ -51,7 +51,7 @@ not inferred from application declarations.
 The Elysia peer and development dependency are pinned to `2.0.0-rc.9`.
 The runtime adapter pins Effect `4.2.1` and consumes its `Exit`-based
 execution boundary.
-`compatibility.json` records the acceptance target: Bun 1.4.5, Elysia
+`compatibility.json` records the acceptance target: Bun 1.5.0, Elysia
 2.0.0-rc.9, Effect 4.2.1, `typebox` 1.4.9, `exact-mirror` 1.2.8,
 and TypeScript 7.1.1-rc. The matrix is a required target, not proof of an
 execution. See the dated, commit-specific

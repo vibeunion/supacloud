@@ -1,8 +1,8 @@
 import { isAbsolute } from "node:path";
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
 import { createContextPack, createExecutionPlans } from "./inspect";
 import { createDiagnosticRepairPlan } from "./repair-plan";
+import { createPrecompiledTypeBoxCheck } from "./typebox-aot";
 import type { ApplicationGraph } from "./types";
 
 const closed = { additionalProperties: false } as const;
@@ -44,6 +44,7 @@ const WireSnapshotSchema = Type.Object({
     subject: text, aliases: Type.Array(text), modules: indices, files: indices, diagnostics: indices,
   }, closed)),
 }, closed);
+const checkWireSnapshot = createPrecompiledTypeBoxCheck(WireSnapshotSchema);
 
 export function executionSourceFile(file: string | undefined): string | undefined {
   if (!file || isAbsolute(file) || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(file) || file.startsWith("\\")
@@ -94,7 +95,7 @@ export function createExecutionSnapshot(graph: ApplicationGraph, subjects = grap
 }
 
 export function parseExecutionSnapshot(value: unknown): ExecutionSnapshot {
-  if (!Value.Check(WireSnapshotSchema, value)) throw new Error("Invalid execution snapshot.");
+  if (!checkWireSnapshot(value)) throw new Error("Invalid execution snapshot.");
   function select<T>(table: T[], indices: number[]): T[] {
     return indices.map(index => {
       const item = table[index];

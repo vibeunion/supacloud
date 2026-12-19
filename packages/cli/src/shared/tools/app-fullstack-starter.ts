@@ -657,7 +657,7 @@ async function deleteTask(id: string) {
             version: "0.0.0",
             private: true,
             type: "module",
-            engines: { bun: ">=1.4.5" },
+            engines: { bun: ">=1.5.0" },
             scripts: {
                 dev: "supacloud-lite start --project-dir . --apphost",
                 "dev:web": "vite",
@@ -679,7 +679,7 @@ async function deleteTask(id: string) {
                 "@supacloud/lite": "^0.49.1",
                 "@supacloud/testing": "^0.12.0",
                 "@tailwindcss/vite": "^4.0.0",
-                "@types/bun": "^1.4.5",
+                "@types/bun": "^1.5.0",
                 tailwindcss: "^4.0.0",
                 // vue-tsc drives the classic TypeScript compiler API (typescript/lib/tsc), which TypeScript 7 no longer ships.
                 typescript: frontend === "vue" ? "~6.0.3" : "7.1.1-rc",

@@ -3,7 +3,7 @@
 
 ARG GOTRUE_IMAGE=supabase/gotrue:v2.199.0
 ARG VLOGS_IMAGE=victoriametrics/victoria-logs:v1.55.0
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 
 FROM ${GOTRUE_IMAGE} AS gotrue-src
 FROM ${VLOGS_IMAGE} AS vlogs-src

@@ -10,7 +10,7 @@ const verifier = read("docker/self-host/postgres/verify-extensions.sh");
 const publisher = read("scripts/publish-postgres-image.sh");
 
 function withPublisher(run: (fixture: {
-  publish: (args?: string[]) => { exitCode: number; stderr: string };
+  publish: (args?: string[]) => { exitCode: number | null; stderr: string };
   git: (...args: string[]) => string;
   root: string;
   capture: string;
@@ -45,7 +45,7 @@ function withPublisher(run: (fixture: {
           env: { ...process.env, PATH: `${bin}:${process.env["PATH"]}`, CAPTURE: capture,
             POSTGRES_IMAGE: "example.invalid/postgres" },
         });
-        return { exitCode: result.exitCode, stderr: result.stderr.toString() };
+        return { exitCode: result.exitCode ?? -1, stderr: result.stderr.toString() };
       },
     });
   } finally {

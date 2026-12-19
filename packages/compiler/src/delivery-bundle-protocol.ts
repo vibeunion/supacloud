@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
 import { DeliveryFilePathSchema, DeliveryOptionsSchema } from "./delivery-schema";
+import { createPrecompiledTypeBoxCheck } from "./typebox-aot";
 
 const closed = { additionalProperties: false } as const;
 const requestSchema = Type.Object({
@@ -20,16 +20,18 @@ const responseSchema = Type.Union([
   }, closed),
   Type.Object({ ok: Type.Literal(false) }, closed),
 ]);
+const checkDeliveryBundleRequest = createPrecompiledTypeBoxCheck(requestSchema);
+const checkDeliveryBundleResponse = createPrecompiledTypeBoxCheck(responseSchema);
 
 export type DeliveryBundleRequest = Static<typeof requestSchema>;
 export type DeliveryBundleResponse = Static<typeof responseSchema>;
 
 export function parseDeliveryBundleRequest(input: unknown): DeliveryBundleRequest {
-  if (!Value.Check(requestSchema, input)) throw new Error("Invalid isolated bundle request.");
+  if (!checkDeliveryBundleRequest(input)) throw new Error("Invalid isolated bundle request.");
   return input;
 }
 
 export function parseDeliveryBundleResponse(input: unknown): DeliveryBundleResponse {
-  if (!Value.Check(responseSchema, input)) throw new Error("Invalid isolated bundle response.");
+  if (!checkDeliveryBundleResponse(input)) throw new Error("Invalid isolated bundle response.");
   return input;
 }

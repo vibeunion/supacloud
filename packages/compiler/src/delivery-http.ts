@@ -143,8 +143,10 @@ ${database ? `    ${closeDatabaseOnFailure}` : ""}
   const shutdownTimeout = Number(deliveryProcess.env["SHUTDOWN_TIMEOUT_MS"] ?? "10000");
   let running: Awaited<ReturnType<typeof startDeliveryHttp>>;
   let deadline: ReturnType<typeof setTimeout> | undefined;
+  let keepAlive: ReturnType<typeof setInterval> | undefined;
   const finish = (failed: boolean) => {
     clearTimeout(deadline);
+    clearInterval(keepAlive);
     deliveryProcess.removeListener("SIGINT", requestShutdown);
     deliveryProcess.removeListener("SIGTERM", requestShutdown);
     deliveryProcess.exit(failed ? 1 : 0);
@@ -175,11 +177,14 @@ ${database ? `    ${closeDatabaseOnFailure}` : ""}
     }
     deliveryProcess.on("SIGINT", requestShutdown);
     deliveryProcess.on("SIGTERM", requestShutdown);
+    keepAlive = setInterval(() => {}, 60000);
     running = await startDeliveryHttp(lifecycle.signal, shutdownTimeout, startDeadline);
     if (lifecycle.signal.aborted) {
       if (running) stop();
       else finish(false);
     } else if (running) {
+      clearInterval(keepAlive);
+      keepAlive = undefined;
       console.log(JSON.stringify({ event: "delivery-http-listening", url: running.url.href }));
     }
   } catch {

@@ -181,16 +181,13 @@ async function resolveLibraryPath(
   let current = here
   for (let depth = 0; depth < 8; depth += 1) {
     for (const profile of ['release', 'debug']) {
-      const candidate = join(
-        current,
-        'crates',
-        'realtime-core',
-        'target',
-        profile,
-        name
-      )
-      if (existsSync(candidate)) {
-        return { path: candidate, cleanup: async () => {} }
+      for (const candidate of [
+        join(current, 'crates', 'target', profile, name),
+        join(current, 'crates', 'realtime-core', 'target', profile, name),
+      ]) {
+        if (existsSync(candidate)) {
+          return { path: candidate, cleanup: async () => {} }
+        }
       }
     }
     const parent = dirname(current)

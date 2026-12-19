@@ -66,17 +66,17 @@ SupaCloud Lite 使用 `tar` 作为跨平台流式快照归档依赖，避免把�
 
 ## Bun runtime
 
-SupaCloud Lite 单二进制由 Bun 1.4.4 编译并内嵌 Bun runtime，最终用户无需另外安装 Bun、Node.js 或 npm。
+SupaCloud Lite 单二进制由 Bun 1.5.0 编译并内嵌 Bun runtime，最终用户无需另外安装 Bun、Node.js 或 npm。
 
-- Version: 1.4.5
+- Version: 1.5.0
 - Bun license: MIT
 - Upstream: `https://github.com/oven-sh/bun`
-- Local runtime notice: `LICENSES/BUN-1.4.5-RUNTIME-NOTICES.txt`
-- Notice source: Bun 1.4.4 `docs/project/license.mdx` 的逐字副本
-- Linked-library coverage: JavaScriptCore/WebKit、`boringssl`、`brotli`、`libarchive`、`lol-html`、`ls-hpack`、`ls-qpack`、`lsquic`、`mimalloc`、`picohttp`、`zstd`、`simdutf`、`tinycc`、`uSockets`、`zlib-ng`、`c-ares`、`libicu` 78、`libbase64`、Windows 上的 `libuv`、`libdeflate`、`libjpeg-turbo`、`libspng`、`libwebp`、`highway`、`HdrHistogram_c`、Linux/Windows 上的 `sqlite`、uWebSockets fork 和 Tigerbeetle IO 代码
-- Polyfill coverage: `acorn`、`acorn-walk`、`assert`、`browserify-zlib`、`buffer`、`constants-browserify`、`crypto-browserify`、`domain-browser`、`events`、`https-browserify`、`os-browserify`、`path-browserify`、`process`、`punycode`、`querystring-es3`、`stream-browserify`、`stream-http`、`string_decoder`、`timers-browserify`、`tty-browserify`、`url`、`util`、`vm-browserify`
+- Local runtime notice: `LICENSES/BUN-1.5.0-RUNTIME-NOTICES.txt`
+- Notice source: Bun 1.5.0 `docs/project/license.mdx` 的逐字副本
+- Linked and derived-library coverage: JavaScriptCore/WebKit、`boringssl`、`brotli`（Rust 派生编解码实现）、`libarchive`（`src/tar` 派生实现）、`llhttp`（`src/http1` 派生实现）、`lol-html`、`ls-hpack`（`src/hpack` 派生实现）、`ls-qpack`、`lsquic`、`mimalloc`（`src/malloc` 接口与派生实现）、`picohttpparser`（`src/http1` 派生实现）、`rcedit`（Windows `src/sys` 派生代码）、`zstd`（`src/zstd` 派生实现）、`simdutf`、`tinycc`、`uSockets`、`zlib-ng`（`src/zlib` 派生实现）、`c-ares`（`src/dns` 派生实现）、`libicu` 79（链接数据与 `src/icu` 派生代码）、`libbase64`、`libuv`（头文件与部分 Windows 派生代码）、`libdeflate`（`src/deflate` 与校验核派生实现）、`libjpeg-turbo`（JPEG 派生编解码实现）、`libspng` 与 `stb_image`（PNG 派生实现）、`libwebp`（`src/webp` 派生实现）、`highway`、Rust 重写的 `HdrHistogram_c` 部分逻辑、Node.js ZIP 类移植、Linux/Windows 上的 `sqlite`、uWebSockets fork 和 Tigerbeetle IO 代码
+- Polyfill and embedded type-declaration coverage: `acorn`、`acorn-walk`、`assert`、`browserify-zlib`、`buffer`、`constants-browserify`、`crypto-browserify`、`domain-browser`、`events`、`https-browserify`、`os-browserify`、`path-browserify`、`process`、`punycode`、`querystring-es3`、`stream-browserify`、`stream-http`、`string_decoder`、`timers-browserify`、`tty-browserify`、`url`、`util`、`vm-browserify`，以及内嵌类型声明 `@types/node`、`undici-types`、`expect-type`、`jest-mock`
 
-Bun runtime notice 包含 JavaScriptCore/WebKit 的 LGPL-2 说明、静态链接库许可证链接及内嵌 polyfill 许可证清单；发布资产按原文分发，不以本摘要替代。
+Bun runtime notice 包含 JavaScriptCore/WebKit 的 LGPL-2 说明、静态链接与派生库许可证链接、内嵌 polyfill 及内嵌类型声明许可证清单；发布资产按原文分发，不以本摘要替代。
 
 ## Standalone release license bundle
 

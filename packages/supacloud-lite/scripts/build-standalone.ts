@@ -82,6 +82,10 @@ for (const requestedTarget of requestedTargets) {
 
     await mkdir(outputDir, { recursive: true })
     const output = join(outputDir, target.filename)
+    const compileOptions =
+      target.bunTarget === true
+        ? { outfile: output, trim: true, autoloadDotenv: false, autoloadBunfig: false }
+        : { target: target.bunTarget, outfile: output, trim: true, autoloadDotenv: false, autoloadBunfig: false }
     const buildResult = await Bun.build({
       entrypoints: [join(packageDir, 'src', 'standalone.ts')],
       target: 'bun',
@@ -103,10 +107,7 @@ for (const requestedTarget of requestedTargets) {
         '.so': 'file',
         '.dll': 'file',
       },
-      compile:
-        target.bunTarget === true
-          ? { outfile: output, autoloadDotenv: false, autoloadBunfig: false }
-          : { target: target.bunTarget, outfile: output, autoloadDotenv: false, autoloadBunfig: false },
+      compile: compileOptions,
     })
     if (!buildResult.success) {
       for (const log of buildResult.logs) console.error(log)

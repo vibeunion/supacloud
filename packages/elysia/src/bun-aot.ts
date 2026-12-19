@@ -58,3 +58,31 @@ export function createBunAotApplication<const Http extends AnyElysia = Elysia, R
     destroy: () => app.destroy(),
   };
 }
+
+export {
+  BunNativeApplicationError,
+  createBunNativeApplication,
+  defaultBunNativeErrorResponse,
+} from "./bun-native";
+export type {
+  BunNativeApplication,
+  BunNativeApplicationOptions,
+  BunNativeAspect,
+  BunNativeAspectContext,
+  BunNativeAspectPipeline,
+  BunNativeCommandExecutor,
+  BunNativeCommandGovernance,
+  BunNativeCommandInvocation,
+  BunNativeCompiledCommand,
+  BunNativeCompiledCommandBranch,
+  BunNativeCompiledController,
+  BunNativeCompiledModule,
+  BunNativeCompiledRoute,
+  BunNativeErrorContext,
+  BunNativeErrorMapper,
+  BunNativeHttpContext,
+  BunNativeRequestContextFactory,
+  BunNativeRouteRegistrar,
+  BunNativeServeOptions,
+  BunNativeServer,
+} from "./bun-native";

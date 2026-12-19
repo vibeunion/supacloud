@@ -304,6 +304,11 @@
       "signature": "export interface CompiledPiiRedactorArtifact {\n    readonly name: string;\n    readonly exportName: string;\n    readonly code: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly diagnostics: Diagnostic[];\n}"
     },
     {
+      "name": "CompiledTypeBoxStaticValidator",
+      "kind": "type",
+      "signature": "export interface CompiledTypeBoxStaticValidator {\n    readonly exportName: string;\n    readonly code: string;\n    readonly usesCheckContext: boolean;\n    readonly usesFormat: boolean;\n    readonly usesGuard: boolean;\n    readonly usesHashing: boolean;\n    readonly externalCount: number;\n}"
+    },
+    {
       "name": "CompileOptions",
       "kind": "type",
       "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: PermissionGovernanceOptions;\n    rootDir: string;\n    include?: readonly string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: readonly ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n}"
@@ -317,6 +322,11 @@
       "name": "compilePiiRedactor",
       "kind": "value",
       "signature": "export declare function compilePiiRedactor(options: {\n    readonly name: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly knownPaths?: readonly string[];\n    readonly replacement?: string;\n}): CompiledPiiRedactorArtifact;"
+    },
+    {
+      "name": "compilePrecompiledTypeBoxValidator",
+      "kind": "value",
+      "signature": "export declare function compilePrecompiledTypeBoxValidator<Schema extends TSchema>(schema: Schema, context?: TProperties): PrecompiledTypeBoxValidator<Schema>;"
     },
     {
       "name": "compileProject",
@@ -342,6 +352,16 @@
       "name": "compileTraits",
       "kind": "value",
       "signature": "export declare function compileTraits(program: ts.Program, previous: TraitCompilation | undefined, changedFiles: Set<string>): TraitCompilation;"
+    },
+    {
+      "name": "compileTypeBoxStaticValidator",
+      "kind": "value",
+      "signature": "export declare function compileTypeBoxStaticValidator(schema: TSchema, options?: CompileTypeBoxStaticValidatorOptions): CompiledTypeBoxStaticValidator;"
+    },
+    {
+      "name": "CompileTypeBoxStaticValidatorOptions",
+      "kind": "type",
+      "signature": "export interface CompileTypeBoxStaticValidatorOptions {\n    readonly context?: TProperties;\n    readonly exportName?: string;\n    readonly typeImport?: TypeBoxStaticTypeImport;\n}"
     },
     {
       "name": "ContextGovernanceSkippedAspect",
@@ -442,6 +462,11 @@
       "name": "createInferencePlan",
       "kind": "value",
       "signature": "export declare function createInferencePlan(graph: ApplicationGraph, options?: InferenceOptions): InferencePlan;"
+    },
+    {
+      "name": "createPrecompiledTypeBoxCheck",
+      "kind": "value",
+      "signature": "export declare function createPrecompiledTypeBoxCheck<Schema extends TSchema>(schema: Schema, context?: TProperties): (value: unknown) => value is Static<Schema>;"
     },
     {
       "name": "createProjectSemanticSnapshot",
@@ -1764,6 +1789,11 @@
       "signature": "export declare function planDeliveryProject(options: CompileOptions, delivery?: unknown): Promise<DeliveryPlanResult>;"
     },
     {
+      "name": "PrecompiledTypeBoxValidator",
+      "kind": "type",
+      "signature": "export interface PrecompiledTypeBoxValidator<Schema extends TSchema = TSchema> {\n    readonly schema: Schema;\n    readonly isAccelerated: boolean;\n    readonly check: (value: unknown) => value is Static<Schema>;\n}"
+    },
+    {
       "name": "ProgramUpdate",
       "kind": "type",
       "signature": "export interface ProgramUpdate {\n    changedFiles: string[];\n    reusedFiles: string[];\n    program: ts.Program;\n}"
@@ -1922,6 +1952,16 @@
       "name": "renderPiiRedactorsModule",
       "kind": "value",
       "signature": "export declare function renderPiiRedactorsModule(specs: readonly {\n    readonly name: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly knownPaths?: readonly string[];\n    readonly replacement?: string;\n}[]): {\n    readonly code: string;\n    readonly diagnostics: Diagnostic[];\n};"
+    },
+    {
+      "name": "renderTypeBoxValidatorsModule",
+      "kind": "value",
+      "signature": "export declare function renderTypeBoxValidatorsModule(entries: readonly TypeBoxStaticValidatorEntry[], options?: RenderTypeBoxValidatorsModuleOptions): string;"
+    },
+    {
+      "name": "RenderTypeBoxValidatorsModuleOptions",
+      "kind": "type",
+      "signature": "export interface RenderTypeBoxValidatorsModuleOptions {\n    readonly registryExportName?: string;\n}"
     },
     {
       "name": "resolveDefaultAspects",
@@ -2267,6 +2307,21 @@
       "name": "TYPE_SAFETY_DIAGNOSTIC_CODES",
       "kind": "value",
       "signature": "export declare const TYPE_SAFETY_DIAGNOSTIC_CODES: any;"
+    },
+    {
+      "name": "TypeBoxAotUnsupportedExternalError",
+      "kind": "both",
+      "signature": "export declare class TypeBoxAotUnsupportedExternalError extends Error {\n    readonly code: \"TYPEBOX_AOT_UNSUPPORTED_EXTERNAL\";\n    constructor(message: string);\n}"
+    },
+    {
+      "name": "TypeBoxStaticTypeImport",
+      "kind": "type",
+      "signature": "export interface TypeBoxStaticTypeImport {\n    readonly symbol: string;\n    readonly from: string;\n}"
+    },
+    {
+      "name": "TypeBoxStaticValidatorEntry",
+      "kind": "type",
+      "signature": "export interface TypeBoxStaticValidatorEntry {\n    readonly exportName: string;\n    readonly schema: TSchema;\n    readonly context?: TProperties;\n    readonly typeImport?: TypeBoxStaticTypeImport;\n}"
     },
     {
       "name": "TypeSafetyOptions",

@@ -266,7 +266,7 @@ export function baseTemplateFiles(
     "package.json": json({
       name, version: "0.0.0", private: true, type: "module",
       ...(includeWeb ? { workspaces: ["web"] } : {}),
-      engines: { bun: ">=1.4.5" },
+      engines: { bun: ">=1.5.0" },
       scripts: {
         compile: "bun --no-env-file node_modules/@supacloud/compiler/dist/cli.js compile",
         "check:generated": "bun --no-env-file node_modules/@supacloud/compiler/dist/cli.js check",
@@ -302,7 +302,7 @@ export function baseTemplateFiles(
       },
       devDependencies: {
         "@supacloud/compiler": `^${compilerMetadata.version}`,
-        "@types/bun": "^1.4.5",
+        "@types/bun": "^1.5.0",
         typescript: "7.1.1-rc",
       },
     }),
@@ -449,7 +449,7 @@ function supabaseClientTemplate(name: string, sdkDependencies: StarterSdkDepende
   return {
     "package.json": json({
       name, version: "0.0.0", private: true, type: "module",
-      engines: { bun: ">=1.4.5" },
+      engines: { bun: ">=1.5.0" },
       scripts: {
         typecheck: "tsc --noEmit",
         test: "bun test",
@@ -459,7 +459,7 @@ function supabaseClientTemplate(name: string, sdkDependencies: StarterSdkDepende
         "@supabase/supabase-js": sdkDependencies["@supabase/supabase-js"],
       },
       devDependencies: {
-        "@types/bun": "^1.4.5",
+        "@types/bun": "^1.5.0",
         typescript: "7.1.1-rc",
       },
     }),

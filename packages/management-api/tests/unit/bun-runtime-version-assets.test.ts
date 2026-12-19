@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const BUN_VERSION = "1.4.5";
+const BUN_VERSION = "1.5.0";
 const repoRoot = join(import.meta.dir, "../../../..");
 const readRepoFile = (relativePath: string) => readFileSync(join(repoRoot, relativePath), "utf8");
 
@@ -35,15 +35,18 @@ describe("Bun runtime version assets", () => {
     const installer = readRepoFile("install.sh");
     expect(installer).toContain(`BUN_VERSION="\${BUN_VERSION:-${BUN_VERSION}}"`);
     expect(installer).not.toContain("1.3.14");
+    expect(installer).not.toContain("1.4.5");
 
     for (const workflowPath of [
       ".github/workflows/management-api.yml",
       ".github/workflows/release-please.yml",
+      ".github/workflows/lite-rust-core.yml",
     ]) {
       const workflow = readRepoFile(workflowPath);
       expect(workflow).toContain(`BUN_VERSION: "${BUN_VERSION}"`);
       expect(workflow).not.toContain("bun-version: canary");
       expect(workflow).not.toContain("1.3.14");
+      expect(workflow).not.toContain("1.4.5");
     }
 
     const generation = readRepoFile(".github/workflows/app-generation.yml");
@@ -55,6 +58,7 @@ describe("Bun runtime version assets", () => {
       expect(dockerfile).toMatch(new RegExp(`^ARG BUN_VERSION=${BUN_VERSION.replaceAll(".", "\\.")}$`, "m"));
       expect(dockerfile).toContain("FROM oven/bun:${" + "BUN_VERSION}");
       expect(dockerfile).not.toContain("1.3.14");
+      expect(dockerfile).not.toContain("1.4.5");
     }
   });
 
@@ -70,6 +74,8 @@ describe("Bun runtime version assets", () => {
       expect(lockfile).toContain(`"bun-types@${BUN_VERSION}"`);
       expect(lockfile).not.toContain('"@types/bun@1.3.14"');
       expect(lockfile).not.toContain('"bun-types@1.3.14"');
+      expect(lockfile).not.toContain('"@types/bun@1.4.5"');
+      expect(lockfile).not.toContain('"bun-types@1.4.5"');
     }
 
     const litePackageJson = JSON.parse(readRepoFile("packages/supacloud-lite/package.json")) as {
@@ -82,11 +88,14 @@ describe("Bun runtime version assets", () => {
     const noticePath = `packages/supacloud-lite/LICENSES/BUN-${BUN_VERSION}-RUNTIME-NOTICES.txt`;
     expect(existsSync(join(repoRoot, noticePath))).toBe(true);
     expect(existsSync(join(repoRoot, "packages/supacloud-lite/LICENSES/BUN-1.3.14-RUNTIME-NOTICES.txt"))).toBe(false);
+    expect(existsSync(join(repoRoot, "packages/supacloud-lite/LICENSES/BUN-1.4.4-RUNTIME-NOTICES.txt"))).toBe(false);
+    expect(existsSync(join(repoRoot, "packages/supacloud-lite/LICENSES/BUN-1.4.5-RUNTIME-NOTICES.txt"))).toBe(false);
 
     const notices = readRepoFile("packages/supacloud-lite/THIRD_PARTY_NOTICES.md");
     expect(notices).toContain(`Version: ${BUN_VERSION}`);
     expect(notices).toContain(`LICENSES/BUN-${BUN_VERSION}-RUNTIME-NOTICES.txt`);
     expect(notices).not.toContain("1.3.14");
+    expect(notices).not.toContain("1.4.5");
 
     const launcher = readRepoFile("packages/supacloud-lite/src/launcher.mjs");
     expect(launcher).toContain(`Install Bun ${BUN_VERSION} or newer`);

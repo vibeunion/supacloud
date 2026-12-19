@@ -8,7 +8,7 @@ import { GOOD_PROJECT_FILES } from "../packages/compiler/src/fixtures/good-proje
 import { writeFixtureProject } from "../packages/compiler/src/fixtures/helpers";
 
 // Transfer only this detached directory to the dedicated Linux test machine.
-assert.equal(Bun.version, "1.4.5");
+assert.equal(Bun.version, "1.5.0");
 const output = await mkdtemp(join(tmpdir(), "supacloud-linux-delivery-"));
 const project = join(output, "project");
 try {
@@ -56,7 +56,7 @@ try {
   await cp(join(options.outDir, "delivery"), join(output, "archive"), { recursive: true });
   const bundle = await Bun.build({
     entrypoints: [resolve(import.meta.dir, "linux-delivery-acceptance.ts")],
-    outdir: output, target: "bun", packages: "bundle",
+    outdir: output, target: "bun", packages: "bundle", env: "disable",
   });
   if (!bundle.success) throw new AggregateError(bundle.logs, "Linux acceptance bundling failed");
   await cp(resolve(import.meta.dir, "lib/systemd_unit_broker.sh"), join(output, "systemd-unit"));

@@ -476,7 +476,7 @@ function executeBinaryProbeRace(
         success: execution.exitCode === 0,
         stdout: execution.stdout.toString(),
         stderr: execution.stderr.toString(),
-        code: execution.exitCode,
+        code: execution.exitCode ?? 1,
     };
 }
 

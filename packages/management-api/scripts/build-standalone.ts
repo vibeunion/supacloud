@@ -21,6 +21,7 @@ try {
     target: "bun",
     outdir,
     naming: bundleName,
+    env: "disable",
   });
   if (!bundle.success) {
     for (const log of bundle.logs) console.error(log);
@@ -29,7 +30,7 @@ try {
 
   const bundlePath = join(outdir, bundleName);
   const compile = Bun.spawnSync({
-    cmd: [process.execPath, "build", bundlePath, "--compile", "--target", target, "--outfile", outfile],
+    cmd: [process.execPath, "build", bundlePath, "--compile", "--trim", "--target", target, "--outfile", outfile],
     stdout: "inherit",
     stderr: "inherit",
   });

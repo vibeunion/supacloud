@@ -7,7 +7,7 @@
  * library fits every binary.
  */
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { realtimeCoreLibraryName } from '../src/runtime/realtime/core-ffi.js'
 
 export type CorePlatform = 'linux' | 'darwin' | 'win32'
@@ -89,10 +89,28 @@ export function libraryNameForPlatform(platform: CorePlatform): string {
   return realtimeCoreLibraryName(platform)
 }
 
-/** `crates/realtime-core/target[/<triple>]/<profile>/<library>` */
+/** `crates/[realtime-core/]target[/<triple>]/<profile>/<library>` */
 export function coreArtifactPath(crateDir: string, rustTarget: string | null, profile: 'debug' | 'release'): string {
   const platform = rustTarget ? platformFromRustTarget(rustTarget) : (process.platform as CorePlatform)
   return join(crateDir, 'target', ...(rustTarget ? [rustTarget] : []), profile, libraryNameForPlatform(platform))
+}
+
+/**
+ * Resolve the built cdylib across both the unified `crates/Cargo.toml`
+ * workspace (`crates/target/...`) and standalone crate builds
+ * (`crates/realtime-core/target/...`).
+ */
+export function resolveCoreArtifactPath(
+  crateDir: string,
+  rustTarget: string | null,
+  profile: 'debug' | 'release'
+): string {
+  const workspaceDir = dirname(crateDir)
+  const workspaceCandidate = coreArtifactPath(workspaceDir, rustTarget, profile)
+  const crateCandidate = coreArtifactPath(crateDir, rustTarget, profile)
+  if (existsSync(workspaceCandidate)) return workspaceCandidate
+  if (existsSync(crateCandidate)) return crateCandidate
+  return existsSync(join(workspaceDir, 'Cargo.toml')) ? workspaceCandidate : crateCandidate
 }
 
 /**

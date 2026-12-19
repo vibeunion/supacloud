@@ -277,7 +277,7 @@ function runGit(root: string, args: string[]): { exitCode: number; stdout: strin
     stderr: "pipe",
   });
   return {
-    exitCode: proc.exitCode,
+    exitCode: proc.exitCode ?? 1,
     stdout: proc.stdout.toString(),
   };
 }

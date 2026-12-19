@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 
 const closed = { additionalProperties: false } as const;
 
@@ -237,8 +237,12 @@ export function normalizeEdgeRuntimeCompatFlags(
   return [...seen].sort();
 }
 
+const checkEdgeRuntimeCompatConfig = createPrecompiledTypeBoxCheck(EdgeRuntimeCompatConfigSchema);
+const checkDeliveryFunctionRuntimeCompat = createPrecompiledTypeBoxCheck(DeliveryFunctionRuntimeCompatSchema);
+const checkEdgeRuntimeHostCompatDescriptor = createPrecompiledTypeBoxCheck(EdgeRuntimeHostCompatDescriptorSchema);
+
 export function parseEdgeRuntimeCompatConfig(value: unknown): EdgeRuntimeCompatConfig {
-  if (!Value.Check(EdgeRuntimeCompatConfigSchema, value)) {
+  if (!checkEdgeRuntimeCompatConfig(value)) {
     throw new EdgeRuntimeCompatError(
       "COMPAT_CONFIG_INVALID",
       "Invalid Edge Runtime compatibility configuration",
@@ -254,7 +258,7 @@ export function parseEdgeRuntimeCompatConfig(value: unknown): EdgeRuntimeCompatC
 export function parseDeliveryFunctionRuntimeCompat(
   value: unknown,
 ): DeliveryFunctionRuntimeCompat {
-  if (!Value.Check(DeliveryFunctionRuntimeCompatSchema, value)) {
+  if (!checkDeliveryFunctionRuntimeCompat(value)) {
     throw new EdgeRuntimeCompatError(
       "COMPAT_CONFIG_INVALID",
       "Invalid delivery Function runtimeCompat configuration",
@@ -526,7 +530,7 @@ export function buildEdgeRuntimeHostCompatDescriptor(
 export function parseEdgeRuntimeHostCompatDescriptor(
   value: unknown,
 ): EdgeRuntimeHostCompatDescriptor {
-  if (!Value.Check(EdgeRuntimeHostCompatDescriptorSchema, value)) {
+  if (!checkEdgeRuntimeHostCompatDescriptor(value)) {
     throw new EdgeRuntimeCompatError(
       "COMPAT_CONFIG_INVALID",
       "Invalid Edge Runtime host compatibility descriptor",

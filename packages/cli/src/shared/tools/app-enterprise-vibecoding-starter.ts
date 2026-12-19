@@ -294,7 +294,7 @@ export default defineSupacloudConfig({
             version: "0.0.0",
             private: true,
             type: "module",
-            engines: { bun: ">=1.4.5" },
+            engines: { bun: ">=1.5.0" },
             scripts: {
                 compile: "supacloud app compile",
                 "schema:diff": "supacloud app schema-diff --write",
@@ -318,7 +318,7 @@ export default defineSupacloudConfig({
             devDependencies: {
                 "@supacloud/compiler": `^${compilerMetadata.version}`,
                 "@supacloud/model-tooling": `^${modelToolingMetadata.version}`,
-                "@types/bun": "^1.4.5",
+                "@types/bun": "^1.5.0",
                 typescript: "7.1.1-rc",
             },
         }),
