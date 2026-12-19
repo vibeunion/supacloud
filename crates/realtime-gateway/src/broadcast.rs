@@ -27,16 +27,35 @@ pub struct PostgresChangeSubscription {
     pub table: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TopicSubscriptionConfig {
     pub join_ref: Option<String>,
     pub broadcast_self: bool,
     pub broadcast_ack: bool,
     pub presence_enabled: bool,
     pub presence_key: Option<String>,
+    pub crdt_enabled: bool,
+    pub crdt_lease: Option<Arc<crate::crdt::CrdtSubscriberLease>>,
     pub private: bool,
     pub can_broadcast: bool,
     pub postgres_changes: Vec<PostgresChangeSubscription>,
+}
+
+impl std::fmt::Debug for TopicSubscriptionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopicSubscriptionConfig")
+            .field("join_ref", &self.join_ref)
+            .field("broadcast_self", &self.broadcast_self)
+            .field("broadcast_ack", &self.broadcast_ack)
+            .field("presence_enabled", &self.presence_enabled)
+            .field("presence_key", &self.presence_key)
+            .field("crdt_enabled", &self.crdt_enabled)
+            .field("has_crdt_lease", &self.crdt_lease.is_some())
+            .field("private", &self.private)
+            .field("can_broadcast", &self.can_broadcast)
+            .field("postgres_changes", &self.postgres_changes)
+            .finish()
+    }
 }
 
 pub struct ConnectionState {
@@ -180,6 +199,20 @@ impl ChannelHub {
         self.connections
             .get(connection_id)
             .map(|conn| conn.role.clone())
+    }
+
+    pub fn is_crdt_enabled(&self, connection_id: &str, topic: &str) -> bool {
+        self.connections
+            .get(connection_id)
+            .and_then(|conn| conn.subscriptions.get(topic).map(|sub| sub.crdt_enabled))
+            .unwrap_or(false)
+    }
+
+    pub fn broadcast_ack_enabled(&self, connection_id: &str, topic: &str) -> bool {
+        self.connections
+            .get(connection_id)
+            .and_then(|conn| conn.subscriptions.get(topic).map(|sub| sub.broadcast_ack))
+            .unwrap_or(false)
     }
 
     pub fn can_broadcast(&self, connection_id: &str, topic: &str) -> bool {
@@ -527,6 +560,8 @@ mod tests {
                     broadcast_ack: false,
                     presence_key: None,
                     presence_enabled: true,
+                    crdt_enabled: false,
+                    crdt_lease: None,
                     private: false,
                     can_broadcast: true,
                     postgres_changes: vec![],
@@ -587,6 +622,8 @@ mod tests {
                     broadcast_ack: false,
                     presence_enabled: true,
                     presence_key: None,
+                    crdt_enabled: false,
+                    crdt_lease: None,
                     private: false,
                     can_broadcast: true,
                     postgres_changes: vec![],
@@ -616,6 +653,8 @@ mod tests {
                 broadcast_ack: false,
                 presence_key: None,
                 presence_enabled: true,
+                crdt_enabled: false,
+                crdt_lease: None,
                 private: false,
                 can_broadcast: true,
                 postgres_changes: vec![PostgresChangeSubscription {

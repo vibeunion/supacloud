@@ -3,7 +3,8 @@ use crate::broadcast::{
     next_connection_id, ChannelHub, PostgresChangeSubscription, TopicSubscriptionConfig,
 };
 use crate::crdt::{
-    api_apply_update, api_compact_room, api_get_room, api_list_rooms, crdt_ws_handler, CrdtRoomHub,
+    api_apply_update, api_compact_room, api_delete_room, api_get_room, api_list_rooms,
+    crdt_ws_handler, CrdtRoomHub,
 };
 use crate::postgres::PostgresListenerManager;
 use crate::protocol::PhoenixV2Message;
@@ -97,7 +98,10 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/api/tenants/{id}/cdc", post(ingest_cdc))
         .route("/api/tenants/{id}/crdt/rooms", get(api_list_rooms))
-        .route("/api/tenants/{id}/crdt/rooms/{room}", get(api_get_room))
+        .route(
+            "/api/tenants/{id}/crdt/rooms/{room}",
+            get(api_get_room).delete(api_delete_room),
+        )
         .route(
             "/api/tenants/{id}/crdt/rooms/{room}/updates",
             post(api_apply_update),
@@ -215,6 +219,7 @@ async fn get_tenant(
 async fn delete_tenant(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
     info!(id = %id, "Removing tenant from Realtime Gateway");
     state.pg_manager.stop_listener(&id);
+    state.crdt_hub.evict_tenant(&id).await;
     let removed = state.registry.remove(&id);
 
     if removed.is_some() {
@@ -379,15 +384,22 @@ async fn handle_socket(
                 }
                 maybe_msg = rx.recv() => {
                     let Some(msg) = maybe_msg else { break; };
-                    match msg.encode_for_client(&client_vsn) {
-                        Ok(text) => {
-                            if let Err(e) = ws_sender.send(Message::Text(text.into())).await {
-                                debug!(conn_id = %conn_id_clone, error = %e, "Failed to send WS message");
-                                break;
-                            }
+                    if let Some(raw_bytes) = msg.raw_binary {
+                        if let Err(e) = ws_sender.send(Message::Binary(raw_bytes.into())).await {
+                            debug!(conn_id = %conn_id_clone, error = %e, "Failed to send binary WS message");
+                            break;
                         }
-                        Err(e) => {
-                            warn!(conn_id = %conn_id_clone, error = %e, "Failed to encode message");
+                    } else {
+                        match msg.encode_for_client(&client_vsn) {
+                            Ok(text) => {
+                                if let Err(e) = ws_sender.send(Message::Text(text.into())).await {
+                                    debug!(conn_id = %conn_id_clone, error = %e, "Failed to send WS message");
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                warn!(conn_id = %conn_id_clone, error = %e, "Failed to encode message");
+                            }
                         }
                     }
                 }
@@ -412,19 +424,40 @@ async fn handle_socket(
                 }
             }
             Message::Binary(bytes) => {
-                // realtime-js v2 encodes broadcast pushes as a binary frame.
-                // JSON text broadcasts stay on the text path above.
-                match PhoenixV2Message::decode_user_broadcast_push(bytes.as_ref()) {
-                    Ok(parsed) => {
-                        handle_client_message(&state, &tenant_id, &conn_id_recv, parsed).await;
+                // encoding == 0 carries raw binary payloads (Yjs v1 CRDT updates or raw bytes);
+                // encoding == 1 carries JSON userBroadcastPush payloads.
+                if bytes.get(6) == Some(&0) {
+                    match PhoenixV2Message::decode_raw_binary_broadcast_push(bytes.as_ref()) {
+                        Ok(raw_push) => {
+                            handle_raw_binary_broadcast(
+                                &state,
+                                &tenant_id,
+                                &conn_id_recv,
+                                raw_push,
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            warn!(
+                                conn_id = %conn_id_recv,
+                                error = %e,
+                                "Malformed raw binary Realtime broadcast frame"
+                            );
+                        }
                     }
-                    Err(e) => {
-                        warn!(
-                            conn_id = %conn_id_recv,
-                            error = %e,
-                            kind = bytes.first().copied(),
-                            "Unparseable or unknown-kind binary Realtime frame"
-                        );
+                } else {
+                    match PhoenixV2Message::decode_user_broadcast_push(bytes.as_ref()) {
+                        Ok(parsed) => {
+                            handle_client_message(&state, &tenant_id, &conn_id_recv, parsed).await;
+                        }
+                        Err(e) => {
+                            warn!(
+                                conn_id = %conn_id_recv,
+                                error = %e,
+                                kind = bytes.first().copied(),
+                                "Unparseable or unknown-kind binary Realtime frame"
+                            );
+                        }
                     }
                 }
             }
@@ -450,6 +483,63 @@ async fn handle_socket(
         hub.send_to_topic(&tenant_id, &topic, None, diff_msg);
     }
     info!(conn_id = %conn_id, "WebSocket client disconnected");
+}
+
+async fn handle_raw_binary_broadcast(
+    state: &AppState,
+    tenant_id: &str,
+    conn_id: &str,
+    push: crate::protocol::RawBinaryBroadcastPush,
+) {
+    let hub = &state.hub;
+    if !hub.can_broadcast(conn_id, &push.topic) {
+        if hub.broadcast_ack_enabled(conn_id, &push.topic) && push.reference.is_some() {
+            let reply = PhoenixV2Message::reply(
+                push.join_ref,
+                push.reference,
+                &push.topic,
+                "error",
+                json!({ "reason": "unauthorized" }),
+            );
+            hub.send_to_connection(conn_id, reply);
+        }
+        return;
+    }
+
+    if hub.is_crdt_enabled(conn_id, &push.topic) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
+            .unwrap_or(0);
+        if let Err(err) = state
+            .crdt_hub
+            .apply_raw_yjs_update_persisted(tenant_id, &push.topic, conn_id, now_ms, &push.payload)
+            .await
+        {
+            debug!(
+                conn_id = %conn_id,
+                topic = %push.topic,
+                error = %err,
+                "Non-Yjs raw binary payload on CRDT-enabled Phoenix channel; relaying raw frame"
+            );
+        }
+    }
+
+    let outbound = PhoenixV2Message::binary_user_broadcast(&push.topic, &push.event, &push.payload);
+    hub.send_to_topic(tenant_id, &push.topic, Some(conn_id), outbound);
+
+    if hub.broadcast_ack_enabled(conn_id, &push.topic) {
+        if let Some(reference) = push.reference {
+            let reply = PhoenixV2Message::reply(
+                push.join_ref,
+                Some(reference),
+                &push.topic,
+                "ok",
+                json!({}),
+            );
+            hub.send_to_connection(conn_id, reply);
+        }
+    }
 }
 
 async fn handle_client_message(
@@ -522,6 +612,12 @@ async fn handle_client_message(
             .and_then(|p| p.get("key"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+
+        let crdt_enabled = config
+            .get("crdt")
+            .and_then(|c| c.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let is_private = config
             .get("private")
@@ -639,12 +735,24 @@ async fn handle_client_message(
             });
         }
 
+        let (replayed_crdt_bytes, crdt_lease) = if crdt_enabled {
+            let (bytes, lease) = state
+                .crdt_hub
+                .join_phoenix_crdt_room(tenant_id, topic)
+                .await;
+            (bytes, Some(Arc::new(lease)))
+        } else {
+            (None, None)
+        };
+
         let sub_config = TopicSubscriptionConfig {
             join_ref: join_ref.clone(),
             broadcast_self,
             broadcast_ack,
             presence_enabled,
             presence_key,
+            crdt_enabled,
+            crdt_lease,
             private: is_private,
             can_broadcast,
             postgres_changes: change_subs,
@@ -671,6 +779,13 @@ async fn handle_client_message(
             let pres_state = hub.get_presence_state(tenant_id, topic);
             let state_msg = PhoenixV2Message::presence_state(topic, pres_state);
             hub.send_to_connection(conn_id, state_msg);
+        }
+
+        if let Some(yjs_bytes) = replayed_crdt_bytes.filter(|b| !b.is_empty()) {
+            hub.send_to_connection(
+                conn_id,
+                PhoenixV2Message::binary_user_broadcast(topic, "crdt_state", &yjs_bytes),
+            );
         }
         return;
     }
@@ -981,6 +1096,8 @@ mod tests {
                 broadcast_ack: true,
                 presence_key: None,
                 presence_enabled: true,
+                crdt_enabled: false,
+                crdt_lease: None,
                 private: false,
                 can_broadcast: true,
                 postgres_changes: Vec::new(),

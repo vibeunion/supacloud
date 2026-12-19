@@ -318,6 +318,12 @@ async fn poll_changes(
     if let Err(error) = client.batch_execute(ENSURE_MESSAGE_PARTITIONS_SQL).await {
         debug!(tenant = %tenant_id, %error, "Could not create realtime.messages partitions");
     }
+    if let Err(error) = client
+        .batch_execute(crate::crdt_store::ENSURE_CRDT_SNAPSHOTS_SQL)
+        .await
+    {
+        debug!(tenant = %tenant_id, %error, "Could not ensure realtime.crdt_snapshots table");
+    }
     let mut partitions_refreshed_at = std::time::Instant::now();
 
     let mut publication: Option<PublicationFilter> = None;

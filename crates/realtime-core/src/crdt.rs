@@ -6,6 +6,22 @@ use std::collections::BTreeMap;
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
 
+const PERSISTED_ENVELOPE_MAGIC_PREFIX: &[u8] = b"{\"_sc_crdt_v1\":";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedCrdtEnvelope {
+    _sc_crdt_v1: u8,
+    mode: CrdtMode,
+    #[serde(default)]
+    latest_seq: u64,
+    #[serde(default)]
+    snapshot_seq: u64,
+    #[serde(default)]
+    lww_state: BTreeMap<String, LwwEntry>,
+    #[serde(default)]
+    binary_chunks: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CrdtMode {
@@ -115,6 +131,11 @@ fn decode_base64_flexible(input: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
+fn lww_wins(candidate_clock: i64, candidate_client: &str, existing: &LwwEntry) -> bool {
+    candidate_clock > existing.clock_ms
+        || (candidate_clock == existing.clock_ms && candidate_client >= existing.client_id.as_str())
+}
+
 impl CrdtRoomState {
     pub fn new(room_id: impl Into<String>, mode: CrdtMode) -> Self {
         Self {
@@ -130,6 +151,14 @@ impl CrdtRoomState {
         }
     }
 
+    /// True when no LWW entries, binary chunks, Yjs state, or sequence numbers exist yet.
+    pub fn is_empty(&self) -> bool {
+        self.latest_seq == 0
+            && self.lww_state.is_empty()
+            && !self.has_yjs_state
+            && self.binary_chunks.is_empty()
+    }
+
     pub fn summary(&self) -> CrdtRoomSummary {
         CrdtRoomSummary {
             room_id: self.room_id.clone(),
@@ -137,6 +166,35 @@ impl CrdtRoomState {
             latest_seq: self.latest_seq,
             snapshot_seq: self.snapshot_seq,
             uncompacted_count: self.log.len(),
+        }
+    }
+
+    /// Inspect persisted `realtime.crdt_snapshots.snapshot` bytes to build a
+    /// lightweight room summary without keeping a full `CrdtRoomState` in RAM.
+    pub fn summarize_persisted_bytes(
+        room_id: impl Into<String>,
+        disk_bytes: &[u8],
+        revision: u64,
+    ) -> CrdtRoomSummary {
+        let room_id = room_id.into();
+        if disk_bytes.starts_with(PERSISTED_ENVELOPE_MAGIC_PREFIX) {
+            if let Ok(env) = serde_json::from_slice::<PersistedCrdtEnvelope>(disk_bytes) {
+                let latest = env.latest_seq.max(revision);
+                return CrdtRoomSummary {
+                    room_id,
+                    mode: env.mode,
+                    latest_seq: latest,
+                    snapshot_seq: env.snapshot_seq.max(revision.min(latest)),
+                    uncompacted_count: 0,
+                };
+            }
+        }
+        CrdtRoomSummary {
+            room_id,
+            mode: CrdtMode::BinaryBase64,
+            latest_seq: revision,
+            snapshot_seq: revision,
+            uncompacted_count: 0,
         }
     }
 
@@ -151,10 +209,7 @@ impl CrdtRoomState {
         for op in &ops {
             let incoming_wins = match self.lww_state.get(&op.key) {
                 None => true,
-                Some(existing) => {
-                    op.clock_ms > existing.clock_ms
-                        || (op.clock_ms == existing.clock_ms && op.client_id >= existing.client_id)
-                }
+                Some(existing) => lww_wins(op.clock_ms, &op.client_id, existing),
             };
             if incoming_wins {
                 self.lww_state.insert(
@@ -212,16 +267,172 @@ impl CrdtRoomState {
         frame
     }
 
-    /// Encodes the merged `yrs::Doc` state as a single base64 Yjs v1 update when Yjs updates were applied.
-    pub fn encode_yjs_state_base64(&self) -> Option<String> {
+    /// Applies raw Yjs v1 update bytes directly (zero Base64 input), used by
+    /// Phoenix binary `userBroadcastPush` (`encoding = 0`) frames.
+    pub fn apply_raw_yjs_bytes(
+        &mut self,
+        client_id: impl Into<String>,
+        clock_ms: i64,
+        raw_bytes: &[u8],
+    ) -> Result<CrdtUpdateFrame, String> {
+        let update =
+            Update::decode_v1(raw_bytes).map_err(|e| format!("invalid Yjs v1 update: {e}"))?;
+        self.yjs_doc
+            .transact_mut()
+            .apply_update(update)
+            .map_err(|e| format!("failed to apply Yjs v1 update: {e}"))?;
+        self.has_yjs_state = true;
+        let encoded_b64 = STANDARD.encode(raw_bytes);
+        self.binary_chunks.push(encoded_b64.clone());
+        self.latest_seq += 1;
+        let frame = CrdtUpdateFrame {
+            seq: self.latest_seq,
+            client_id: client_id.into(),
+            clock_ms,
+            payload: serde_json::json!({ "update_base64": encoded_b64 }),
+        };
+        self.log.push(frame.clone());
+        Ok(frame)
+    }
+
+    /// Encodes the merged `yrs::Doc` state as raw Yjs v1 update bytes, matching
+    /// `supacloud-lite`'s `realtime.crdt_snapshots.snapshot` (`bytea`) format.
+    pub fn encode_yjs_state_bytes(&self) -> Option<Vec<u8>> {
         if !self.has_yjs_state {
             return None;
         }
-        let state_bytes = self
-            .yjs_doc
-            .transact()
-            .encode_state_as_update_v1(&StateVector::default());
-        Some(STANDARD.encode(state_bytes))
+        Some(
+            self.yjs_doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default()),
+        )
+    }
+
+    /// Encodes the merged `yrs::Doc` state as a single base64 Yjs v1 update when Yjs updates were applied.
+    pub fn encode_yjs_state_base64(&self) -> Option<String> {
+        self.encode_yjs_state_bytes()
+            .map(|bytes| STANDARD.encode(bytes))
+    }
+
+    /// Serialize the room into `realtime.crdt_snapshots.snapshot` (`bytea`) bytes:
+    /// - Yjs rooms emit **raw compacted Yjs v1 bytes** (100% byte-identical to `supacloud-lite`).
+    /// - LWW JSON or opaque non-Yjs binary chunk rooms emit a tagged `_sc_crdt_v1` JSON envelope.
+    pub fn encode_persisted_bytes(&self) -> Option<Vec<u8>> {
+        match self.mode {
+            CrdtMode::BinaryBase64 => {
+                if let Some(yjs_bytes) = self.encode_yjs_state_bytes() {
+                    return Some(yjs_bytes);
+                }
+                if self.binary_chunks.is_empty() {
+                    return None;
+                }
+                let env = PersistedCrdtEnvelope {
+                    _sc_crdt_v1: 1,
+                    mode: CrdtMode::BinaryBase64,
+                    latest_seq: self.latest_seq,
+                    snapshot_seq: self.snapshot_seq,
+                    lww_state: BTreeMap::new(),
+                    binary_chunks: self.binary_chunks.clone(),
+                };
+                serde_json::to_vec(&env).ok()
+            }
+            CrdtMode::LwwJson => {
+                if self.lww_state.is_empty() && self.latest_seq == 0 {
+                    return None;
+                }
+                let env = PersistedCrdtEnvelope {
+                    _sc_crdt_v1: 1,
+                    mode: CrdtMode::LwwJson,
+                    latest_seq: self.latest_seq,
+                    snapshot_seq: self.snapshot_seq,
+                    lww_state: self.lww_state.clone(),
+                    binary_chunks: Vec::new(),
+                };
+                serde_json::to_vec(&env).ok()
+            }
+        }
+    }
+
+    /// Conflict-free merge of persisted `realtime.crdt_snapshots.snapshot` bytes
+    /// into this room (supports both cold-start hydration onto an empty room and
+    /// concurrent merge when live updates arrived before disk hydration completed).
+    pub fn merge_persisted_bytes(
+        &mut self,
+        disk_bytes: &[u8],
+        revision: u64,
+    ) -> Result<(), String> {
+        if disk_bytes.is_empty() {
+            return Ok(());
+        }
+        if disk_bytes.starts_with(PERSISTED_ENVELOPE_MAGIC_PREFIX) {
+            let env: PersistedCrdtEnvelope = serde_json::from_slice(disk_bytes)
+                .map_err(|e| format!("invalid persisted CRDT envelope: {e}"))?;
+            if self.is_empty() {
+                self.mode = env.mode;
+            }
+            for (key, disk_entry) in env.lww_state {
+                let take_disk = match self.lww_state.get(&key) {
+                    None => true,
+                    Some(current) => lww_wins(disk_entry.clock_ms, &disk_entry.client_id, current),
+                };
+                if take_disk {
+                    self.lww_state.insert(key, disk_entry);
+                }
+            }
+            if !env.binary_chunks.is_empty() {
+                let mut combined =
+                    Vec::with_capacity(env.binary_chunks.len() + self.binary_chunks.len());
+                for chunk in env.binary_chunks {
+                    if let Some(raw) = decode_base64_flexible(&chunk) {
+                        if let Ok(update) = Update::decode_v1(&raw) {
+                            if self.yjs_doc.transact_mut().apply_update(update).is_ok() {
+                                self.has_yjs_state = true;
+                            }
+                        }
+                    }
+                    if !combined.contains(&chunk) {
+                        combined.push(chunk);
+                    }
+                }
+                for live in &self.binary_chunks {
+                    if !combined.contains(live) {
+                        combined.push(live.clone());
+                    }
+                }
+                self.binary_chunks = combined;
+            }
+            let base_seq = env.latest_seq.max(revision);
+            self.latest_seq = self.latest_seq.max(base_seq);
+            self.snapshot_seq = self
+                .snapshot_seq
+                .max(env.snapshot_seq.max(revision.min(self.latest_seq)));
+            return Ok(());
+        }
+
+        // Raw Yjs v1 update bytes (shared wire contract with `supacloud-lite`).
+        let update = Update::decode_v1(disk_bytes)
+            .map_err(|e| format!("invalid persisted Yjs v1 snapshot: {e}"))?;
+        if self.is_empty() {
+            self.mode = CrdtMode::BinaryBase64;
+        }
+        self.yjs_doc
+            .transact_mut()
+            .apply_update(update)
+            .map_err(|e| format!("failed to merge persisted Yjs v1 snapshot: {e}"))?;
+        self.has_yjs_state = true;
+        if let Some(compacted_b64) = self.encode_yjs_state_base64() {
+            if self.log.is_empty() {
+                self.binary_chunks = vec![compacted_b64];
+            } else {
+                let disk_b64 = STANDARD.encode(disk_bytes);
+                if !self.binary_chunks.contains(&disk_b64) {
+                    self.binary_chunks.insert(0, disk_b64);
+                }
+            }
+        }
+        self.latest_seq = self.latest_seq.max(revision);
+        self.snapshot_seq = self.snapshot_seq.max(revision.min(self.latest_seq));
+        Ok(())
     }
 
     pub fn deltas_since(&self, since_seq: u64) -> Vec<CrdtUpdateFrame> {
@@ -430,5 +641,93 @@ mod tests {
         let final_str = reader_text.get_string(&reader_doc.transact());
         assert!(final_str.contains("Hello "));
         assert!(final_str.contains("SupaCloud"));
+    }
+
+    #[test]
+    fn persisted_raw_yjs_bytes_roundtrip_and_merge_conflict_free_with_supacloud_lite_format() {
+        // Simulate raw Yjs v1 bytea persisted by supacloud-lite into realtime.crdt_snapshots
+        let lite_doc = Doc::with_client_id(11);
+        let lite_bytes = {
+            let txt = lite_doc.get_or_insert_text("doc");
+            let mut txn = lite_doc.transact_mut();
+            txt.insert(&mut txn, 0, "LiteSeed;");
+            txn.encode_state_as_update_v1(&StateVector::default())
+        };
+
+        // Cold gateway room receives a live edit BEFORE disk hydration completes
+        let mut gateway_room = CrdtRoomState::new("doc-collab", CrdtMode::BinaryBase64);
+        let gw_doc = Doc::with_client_id(22);
+        let gw_delta = {
+            let txt = gw_doc.get_or_insert_text("doc");
+            let mut txn = gw_doc.transact_mut();
+            txt.insert(&mut txn, 0, "GatewayDelta;");
+            txn.encode_update_v1()
+        };
+        gateway_room
+            .apply_raw_yjs_bytes("gw-peer", 200, &gw_delta)
+            .unwrap();
+
+        // Hydrate / merge supacloud-lite's raw Yjs v1 bytea
+        gateway_room.merge_persisted_bytes(&lite_bytes, 3).unwrap();
+        assert_eq!(gateway_room.latest_seq, 3);
+
+        // Encoded persisted bytes stay raw Yjs v1 (zero JSON wrapper!)
+        let out_bytes = gateway_room.encode_persisted_bytes().unwrap();
+        assert!(!out_bytes.starts_with(PERSISTED_ENVELOPE_MAGIC_PREFIX));
+
+        let verify_doc = Doc::new();
+        let verify_txt = verify_doc.get_or_insert_text("doc");
+        verify_doc
+            .transact_mut()
+            .apply_update(Update::decode_v1(&out_bytes).unwrap())
+            .unwrap();
+        let combined = verify_txt.get_string(&verify_doc.transact());
+        assert!(combined.contains("LiteSeed;"));
+        assert!(combined.contains("GatewayDelta;"));
+    }
+
+    #[test]
+    fn persisted_lww_envelope_roundtrips_and_merges_conflict_free() {
+        let mut disk_room = CrdtRoomState::new("lww-room", CrdtMode::LwwJson);
+        disk_room.apply_lww_ops(
+            "c1",
+            100,
+            vec![
+                CrdtLwwOp {
+                    key: "k1".into(),
+                    value: Value::String("old".into()),
+                    clock_ms: 100,
+                    client_id: "c1".into(),
+                    deleted: false,
+                },
+                CrdtLwwOp {
+                    key: "k2".into(),
+                    value: Value::String("from-disk".into()),
+                    clock_ms: 300,
+                    client_id: "c1".into(),
+                    deleted: false,
+                },
+            ],
+        );
+        let bytes = disk_room.encode_persisted_bytes().unwrap();
+        assert!(bytes.starts_with(PERSISTED_ENVELOPE_MAGIC_PREFIX));
+
+        let mut cold_room = CrdtRoomState::new("lww-room", CrdtMode::LwwJson);
+        cold_room.apply_lww_ops(
+            "c2",
+            200,
+            vec![CrdtLwwOp {
+                key: "k1".into(),
+                value: Value::String("newer-in-ram".into()),
+                clock_ms: 200,
+                client_id: "c2".into(),
+                deleted: false,
+            }],
+        );
+        cold_room.merge_persisted_bytes(&bytes, 4).unwrap();
+        let mat = cold_room.materialize_lww();
+        assert_eq!(mat.get("k1"), Some(&Value::String("newer-in-ram".into())));
+        assert_eq!(mat.get("k2"), Some(&Value::String("from-disk".into())));
+        assert_eq!(cold_room.latest_seq, 4);
     }
 }

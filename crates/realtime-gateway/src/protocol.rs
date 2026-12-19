@@ -11,7 +11,18 @@ pub enum ProtocolError {
     Serialization(#[from] serde_json::Error),
 }
 
-/// Phoenix wire message frame backed by `supacloud_realtime_core::protocol::Frame`.
+/// Decoded Phoenix v2 binary `userBroadcastPush` (`0x03`, raw binary `encoding = 0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawBinaryBroadcastPush {
+    pub join_ref: Option<String>,
+    pub reference: Option<String>,
+    pub topic: String,
+    pub event: String,
+    pub payload: Vec<u8>,
+}
+
+/// Phoenix wire message frame backed by `supacloud_realtime_core::protocol::Frame`,
+/// with optional raw binary WebSocket frame pass-through (`0x04` `userBroadcast`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhoenixV2Message {
     pub join_ref: Option<String>,
@@ -19,6 +30,7 @@ pub struct PhoenixV2Message {
     pub topic: String,
     pub event: String,
     pub payload: Value,
+    pub raw_binary: Option<Vec<u8>>,
 }
 
 impl From<Frame> for PhoenixV2Message {
@@ -29,6 +41,7 @@ impl From<Frame> for PhoenixV2Message {
             topic: frame.topic,
             event: frame.event,
             payload: frame.payload,
+            raw_binary: None,
         }
     }
 }
@@ -59,7 +72,86 @@ impl PhoenixV2Message {
             topic: topic.into(),
             event: event.into(),
             payload,
+            raw_binary: None,
         }
+    }
+
+    /// Encode a Phoenix binary serializer kind-4 `userBroadcast` frame:
+    /// `[4, topicLen, eventLen, 0, 0, topicBytes, eventBytes, payloadBytes]`,
+    /// matching `packages/supacloud-lite/src/runtime/realtime/engine.ts`.
+    pub fn binary_user_broadcast(
+        topic: impl Into<String>,
+        user_event: impl Into<String>,
+        payload: &[u8],
+    ) -> Self {
+        let topic = topic.into();
+        let user_event = user_event.into();
+        let topic_bytes = topic.as_bytes();
+        let event_bytes = user_event.as_bytes();
+        let mut raw = Vec::with_capacity(5 + topic_bytes.len() + event_bytes.len() + payload.len());
+        raw.push(4);
+        raw.push(u8::try_from(topic_bytes.len()).unwrap_or(u8::MAX));
+        raw.push(u8::try_from(event_bytes.len()).unwrap_or(u8::MAX));
+        raw.push(0);
+        raw.push(0);
+        raw.extend_from_slice(topic_bytes);
+        raw.extend_from_slice(event_bytes);
+        raw.extend_from_slice(payload);
+        Self {
+            join_ref: None,
+            reference: None,
+            topic,
+            event: "broadcast".to_owned(),
+            payload: Value::Null,
+            raw_binary: Some(raw),
+        }
+    }
+
+    /// Decode a Phoenix binary kind-3 `userBroadcastPush` frame carrying raw binary
+    /// bytes (`encoding == 0`, used for Yjs v1 CRDT binary updates).
+    pub fn decode_raw_binary_broadcast_push(
+        bytes: &[u8],
+    ) -> Result<RawBinaryBroadcastPush, ProtocolError> {
+        if bytes.len() < 7 || bytes[0] != 3 || bytes[6] != 0 {
+            return Err(ProtocolError::InvalidFrameFormat);
+        }
+        let join_len = bytes[1] as usize;
+        let ref_len = bytes[2] as usize;
+        let topic_len = bytes[3] as usize;
+        let event_len = bytes[4] as usize;
+        let meta_len = bytes[5] as usize;
+        let header_end = 7_usize
+            .checked_add(join_len)
+            .and_then(|n| n.checked_add(ref_len))
+            .and_then(|n| n.checked_add(topic_len))
+            .and_then(|n| n.checked_add(event_len))
+            .and_then(|n| n.checked_add(meta_len))
+            .ok_or(ProtocolError::InvalidFrameFormat)?;
+        if bytes.len() < header_end {
+            return Err(ProtocolError::InvalidFrameFormat);
+        }
+        let mut offset = 7;
+        let mut read_str = |len: usize| -> Result<String, ProtocolError> {
+            let s = std::str::from_utf8(&bytes[offset..offset + len])
+                .map_err(|_| ProtocolError::InvalidFrameFormat)?;
+            offset += len;
+            Ok(s.to_owned())
+        };
+        let join_ref_raw = read_str(join_len)?;
+        let ref_raw = read_str(ref_len)?;
+        let topic = read_str(topic_len)?;
+        let event = read_str(event_len)?;
+        if topic.is_empty() || event.is_empty() {
+            return Err(ProtocolError::InvalidFrameFormat);
+        }
+        offset += meta_len;
+        Ok(RawBinaryBroadcastPush {
+            join_ref: (!join_ref_raw.is_empty()).then_some(join_ref_raw),
+            reference: (!ref_raw.is_empty()).then_some(ref_raw),
+            topic,
+            event,
+            payload: bytes[offset..].to_vec(),
+        })
     }
 
     pub fn reply(
@@ -248,5 +340,32 @@ mod tests {
             json!({"event": user_event, "payload": {"message": "test"}})
         );
         assert!(PhoenixV2Message::decode_user_broadcast_push(&[4, 0, 0, 0, 0, 0, 1]).is_err());
+    }
+
+    #[test]
+    fn test_raw_binary_broadcast_push_and_kind4_user_broadcast_frame() {
+        let topic = "realtime:doc-1";
+        let event = "yjs_update";
+        let payload = [1_u8, 2, 3, 4];
+        let mut push = vec![3, 1, 2, topic.len() as u8, event.len() as u8, 0, 0];
+        push.extend_from_slice(b"1");
+        push.extend_from_slice(b"42");
+        push.extend_from_slice(topic.as_bytes());
+        push.extend_from_slice(event.as_bytes());
+        push.extend_from_slice(&payload);
+
+        let decoded = PhoenixV2Message::decode_raw_binary_broadcast_push(&push).unwrap();
+        assert_eq!(decoded.join_ref.as_deref(), Some("1"));
+        assert_eq!(decoded.reference.as_deref(), Some("42"));
+        assert_eq!(decoded.topic, topic);
+        assert_eq!(decoded.event, event);
+        assert_eq!(decoded.payload, payload);
+
+        let outbound = PhoenixV2Message::binary_user_broadcast(topic, "crdt_state", &payload);
+        let raw = outbound.raw_binary.unwrap();
+        assert_eq!(raw[0], 4);
+        assert_eq!(raw[1] as usize, topic.len());
+        assert_eq!(raw[2] as usize, "crdt_state".len());
+        assert!(raw.ends_with(&payload));
     }
 }
