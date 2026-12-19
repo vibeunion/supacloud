@@ -193,11 +193,39 @@ set_env_flag() {
     fi
 }
 
+EDGE_ENV_FILE="${EDGE_ENV_FILE:-/etc/supabase/edge-runtime.env}"
+
+set_env_file_flag() {
+    local file="$1"
+    local key="$2"
+    local val="$3"
+    if [[ "$MODE" == "dry-run" ]]; then
+        echo "[DRY-RUN] set ${key}=${val} in ${file}"
+        return 0
+    fi
+    mkdir -p "$(dirname "$file")"
+    touch "$file"
+    chmod 600 "$file" 2>/dev/null || true
+    if grep -q "^${key}=" "$file"; then
+        sed -i.bak "s|^${key}=.*|${key}=${val}|" "$file"
+    else
+        echo "${key}=${val}" >> "$file"
+    fi
+}
+
 if [[ "$MODE" == "rollback" ]]; then
     echo "=== [Rollback] Restoring emergency legacy-bun fallback state ==="
     set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"
     set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "legacy-bun"
+    set_env_flag "SUPACLOUD_PGREDIS_ENGINE" "legacy-bun"
+    set_env_flag "SUPACLOUD_ASYNC_SCHEDULER_ENGINE" "legacy-bun"
+    set_env_flag "PGREDIS_RUNTIME_INTERNAL_URL" "${SCHEME}://${LOOPBACK}:9011"
+    if [[ -f "$EDGE_ENV_FILE" || "$MODE" == "dry-run" ]]; then
+        set_env_file_flag "$EDGE_ENV_FILE" "PGREDIS_RUNTIME_INTERNAL_URL" "${SCHEME}://${LOOPBACK}:9011"
+        set_env_file_flag "$EDGE_ENV_FILE" "LOCKS_DATA_GATEWAY_URL" ""
+    fi
     run_step systemctl stop supacloud-data-gateway.service supacloud-opsd.service supacloud-worker-supervisor.service || true
+    run_step systemctl enable --now supacloud-pgredis-runtime.service || true
     run_step systemctl restart supacloud.service
     echo "=== [Rollback] Completed ==="
     exit 0
@@ -244,6 +272,14 @@ else
     curl -fsS -X POST "${DGW_ENDPOINT}/internal/snapshot/reload" >/dev/null
 fi
 set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "rust"
+set_env_flag "SUPACLOUD_PGREDIS_ENGINE" "rust"
+set_env_flag "SUPACLOUD_ASYNC_SCHEDULER_ENGINE" "rust"
+set_env_flag "PGREDIS_RUNTIME_INTERNAL_URL" "${DGW_ENDPOINT}"
+if [[ -f "$EDGE_ENV_FILE" || "$MODE" == "dry-run" ]]; then
+    set_env_file_flag "$EDGE_ENV_FILE" "PGREDIS_RUNTIME_INTERNAL_URL" "${DGW_ENDPOINT}"
+    set_env_file_flag "$EDGE_ENV_FILE" "LOCKS_DATA_GATEWAY_URL" "${DGW_ENDPOINT}"
+fi
+run_step systemctl disable --now supacloud-pgredis-runtime.service || true
 
 echo "=== Step 6/6: Lift quiesce barrier & reconcile Caddy routes onto Rust data-gateway (:9112) ==="
 set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"

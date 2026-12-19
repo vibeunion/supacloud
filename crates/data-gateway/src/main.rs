@@ -8,6 +8,8 @@ use supacloud_data_gateway::{
         BackgroundQueuePort, DevSessionRegistry, InMemoryBackgroundQueue, PostgresPgmqQueue,
         SnapshotRegistry, TelemetryHub,
     },
+    locks::{DistributedLockPort, TenantPostgresLockStore},
+    pgredis::{PgredisConfig, TenantCacheRegistry},
     server::{build_data_gateway_router, DataGatewayState},
 };
 use supacloud_fs_authority::SnapshotFileStore;
@@ -40,8 +42,12 @@ async fn main() {
         initial_snapshot,
     ));
 
-    let queue: Arc<dyn BackgroundQueuePort> = if let Ok(dsn) = std::env::var("DATABASE_URL") {
-        match tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await {
+    let control_db_dsn = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    let queue: Arc<dyn BackgroundQueuePort> = if let Some(ref dsn) = control_db_dsn {
+        match tokio_postgres::connect(dsn, tokio_postgres::NoTls).await {
             Ok((client, conn)) => {
                 tokio::spawn(async move {
                     let _ = conn.await;
@@ -53,6 +59,39 @@ async fn main() {
     } else {
         Arc::new(InMemoryBackgroundQueue::default())
     };
+
+    let internal_token = std::env::var("DATA_GATEWAY_INTERNAL_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("MASTER_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+
+    let pgredis_cfg = PgredisConfig::from_env(internal_token.as_deref());
+    let pgredis = Arc::new(TenantCacheRegistry::new(pgredis_cfg, None));
+    let locks: Arc<dyn DistributedLockPort> = Arc::new(TenantPostgresLockStore::new(
+        pgredis.clone(),
+        control_db_dsn,
+    ));
+
+    {
+        let sweeper = pgredis.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let _ = sweeper.sweep_expired(500).await;
+            }
+        });
+    }
+
+    let platform_capability_secret = std::env::var("PLATFORM_CAPABILITY_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| internal_token.clone());
 
     let addr = resolve_socket_addr(
         "DATA_GATEWAY_BIND_HOST",
@@ -67,12 +106,15 @@ async fn main() {
         queue,
         telemetry: Arc::new(TelemetryHub::new(2048)),
         dev_sessions: Arc::new(DevSessionRegistry::default()),
+        pgredis,
+        locks,
         worker_supervisor_url: std::env::var("WORKER_SUPERVISOR_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:9114".to_owned()),
         storage_upstream_url: std::env::var("STORAGE_DATA_PLANE_INTERNAL")
             .unwrap_or_else(|_| "http://127.0.0.1:9108".to_owned()),
         jwt_secret_fallback: std::env::var("JWT_SECRET").ok().map(String::into_bytes),
-        internal_token: std::env::var("DATA_GATEWAY_INTERNAL_TOKEN").ok(),
+        internal_token,
+        platform_capability_secret,
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()

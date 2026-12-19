@@ -1,8 +1,20 @@
+use crate::capability::{
+    is_valid_project_ref, verify_internal_auth_header, verify_pgredis_capability,
+    verify_platform_capability, PgredisCapabilityScope,
+};
 use crate::gateway::{
     authenticate_credential, current_epoch_ms, enforce_storage_object_quota, format_sse_tail_frame,
     is_background_invocation, BackgroundQueueItem, BackgroundQueuePort, DataGatewayError,
     DevSessionRegistry, RegisterDevSessionInput, SnapshotRegistry, TailTelemetryEvent,
     TelemetryHub,
+};
+use crate::locks::{
+    AcquireLockInput, DistributedLockPort, IdempotencyBeginInput, IdempotencyCompleteInput,
+    IdempotencyFailInput, LockError, ReleaseLockInput, RenewLockInput,
+};
+use crate::pgredis::{
+    execute_cache_payload, execute_ratelimit_payload, PgredisError, TenantCacheRegistry,
+    PGREDIS_NAMESPACE,
 };
 use axum::{
     body::Body,
@@ -15,7 +27,7 @@ use axum::{
 use bytes::Bytes;
 use futures_util::{stream, StreamExt};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +42,20 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "GET /manifest",
     "POST /internal/snapshot/reload",
     "GET /internal/projects/:ref/slo-window",
+    "POST /internal/v1/cache",
+    "POST /internal/v1/ratelimit",
+    "GET /internal/v1/admin/status",
+    "GET /internal/v1/admin/metrics",
+    "GET /internal/v1/admin/projects/:ref/status",
+    "POST /internal/v1/admin/projects/:ref/refresh",
+    "POST /internal/v1/admin/cache",
+    "POST /internal/v1/admin/ratelimit",
+    "POST /v1/projects/:ref/locks/acquire",
+    "POST /v1/projects/:ref/locks/renew",
+    "POST /v1/projects/:ref/locks/release",
+    "POST /v1/projects/:ref/idempotency/begin",
+    "POST /v1/projects/:ref/idempotency/complete",
+    "POST /v1/projects/:ref/idempotency/fail",
     "GET /v1/projects/:ref/tail",
     "POST /v1/projects/:ref/dev-sessions",
     "POST /v1/projects/:ref/dev-sessions/:session_id/heartbeat",
@@ -46,10 +72,13 @@ pub struct DataGatewayState {
     pub queue: Arc<dyn BackgroundQueuePort>,
     pub telemetry: Arc<TelemetryHub>,
     pub dev_sessions: Arc<DevSessionRegistry>,
+    pub pgredis: Arc<TenantCacheRegistry>,
+    pub locks: Arc<dyn DistributedLockPort>,
     pub worker_supervisor_url: String,
     pub storage_upstream_url: String,
     pub jwt_secret_fallback: Option<Vec<u8>>,
     pub internal_token: Option<String>,
+    pub platform_capability_secret: Option<String>,
     pub http: reqwest::Client,
 }
 
@@ -66,6 +95,50 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         .route("/manifest", get(manifest))
         .route("/internal/snapshot/reload", post(reload_snapshot))
         .route("/internal/projects/{ref}/slo-window", get(get_slo_window))
+        .route("/internal/v1/cache", post(handle_pgredis_cache))
+        .route("/internal/v1/ratelimit", post(handle_pgredis_ratelimit))
+        .route(
+            "/internal/v1/admin/status",
+            get(handle_pgredis_admin_status),
+        )
+        .route(
+            "/internal/v1/admin/metrics",
+            get(handle_pgredis_admin_metrics),
+        )
+        .route(
+            "/internal/v1/admin/projects/{ref}/status",
+            get(handle_pgredis_admin_project_status),
+        )
+        .route(
+            "/internal/v1/admin/projects/{ref}/refresh",
+            post(handle_pgredis_admin_project_refresh),
+        )
+        .route("/internal/v1/admin/cache", post(handle_pgredis_admin_cache))
+        .route(
+            "/internal/v1/admin/ratelimit",
+            post(handle_pgredis_admin_ratelimit),
+        )
+        .route(
+            "/v1/projects/{ref}/locks/acquire",
+            post(handle_lock_acquire),
+        )
+        .route("/v1/projects/{ref}/locks/renew", post(handle_lock_renew))
+        .route(
+            "/v1/projects/{ref}/locks/release",
+            post(handle_lock_release),
+        )
+        .route(
+            "/v1/projects/{ref}/idempotency/begin",
+            post(handle_idempotency_begin),
+        )
+        .route(
+            "/v1/projects/{ref}/idempotency/complete",
+            post(handle_idempotency_complete),
+        )
+        .route(
+            "/v1/projects/{ref}/idempotency/fail",
+            post(handle_idempotency_fail),
+        )
         .route("/v1/projects/{ref}/tail", get(stream_tail))
         .route("/v1/projects/{ref}/dev-sessions", post(create_dev_session))
         .route(
@@ -88,14 +161,32 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         .with_state(state)
 }
 
-async fn health() -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        Json(health_payload(
-            "supacloud-data-gateway/rust",
-            env!("CARGO_PKG_VERSION"),
-        )),
-    )
+fn pgredis_extension_policy() -> Value {
+    json!({
+        "required": [],
+        "recommended": ["pg_stat_statements", "pg_cron"],
+        "optional": ["pg_ivm"],
+    })
+}
+
+async fn health(State(state): State<Arc<DataGatewayState>>) -> impl IntoResponse {
+    let mut base = serde_json::to_value(health_payload(
+        "supacloud-data-gateway/rust",
+        env!("CARGO_PKG_VERSION"),
+    ))
+    .unwrap_or_else(|_| json!({ "status": "ok", "service": "supacloud-data-gateway/rust" }));
+    let active_tenants = state.pgredis.active_count().await;
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("ok".to_owned(), Value::Bool(true));
+        obj.insert("l1".to_owned(), Value::Bool(true));
+        obj.insert("queue".to_owned(), Value::Bool(false));
+        obj.insert("rateLimit".to_owned(), Value::Bool(false));
+        obj.insert("appRateLimitPrimitives".to_owned(), Value::Bool(true));
+        obj.insert("locksAndIdempotency".to_owned(), Value::Bool(true));
+        obj.insert("extensions".to_owned(), pgredis_extension_policy());
+        obj.insert("activeTenants".to_owned(), json!(active_tenants));
+    }
+    (StatusCode::OK, Json(base))
 }
 
 async fn manifest() -> impl IntoResponse {
@@ -106,10 +197,538 @@ async fn manifest() -> impl IntoResponse {
         "background-pgmq-admission".to_owned(),
         "realtime-invocation-tail".to_owned(),
         "ssh-free-dev-remote".to_owned(),
+        "pgredis-l1-l2-kv-ratelimit".to_owned(),
+        "distributed-locks-fencing-idempotency".to_owned(),
     ]);
     m.routes
         .extend(DATA_GATEWAY_ROUTES.iter().map(|r| (*r).to_owned()));
     Json(m)
+}
+
+fn map_pgredis_err(err: PgredisError) -> Response {
+    let status = StatusCode::from_u16(err.status_code()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    (status, Json(json!({ "error": err.to_string() }))).into_response()
+}
+
+fn raw_json_bytes_response(bytes: Bytes) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn verify_pgredis_admin(state: &DataGatewayState, headers: &HeaderMap) -> bool {
+    let internal_hdr = headers
+        .get("x-supacloud-internal-auth")
+        .and_then(|v| v.to_str().ok());
+    let auth_hdr = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if !state.pgredis.config.admin_token.is_empty()
+        && verify_internal_auth_header(internal_hdr, auth_hdr, &state.pgredis.config.admin_token)
+    {
+        return true;
+    }
+    if let Some(ref fallback) = state.internal_token {
+        if verify_internal_auth_header(internal_hdr, auth_hdr, fallback) {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_pgredis_capability_project(
+    state: &DataGatewayState,
+    headers: &HeaderMap,
+    required_scope: PgredisCapabilityScope,
+) -> Result<String, Response> {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let claims = verify_pgredis_capability(
+        bearer,
+        &state.pgredis.config.signing_secret,
+        current_epoch_ms(),
+        state.pgredis.config.capability_max_ttl_ms,
+    )
+    .map_err(|_| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response()
+    })?;
+    if !claims.scope.allows(required_scope) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response());
+    }
+    Ok(claims.project_ref)
+}
+
+async fn handle_pgredis_cache(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let project_ref =
+        match extract_pgredis_capability_project(&state, &headers, PgredisCapabilityScope::Cache) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Invalid cache request" })),
+            )
+                .into_response()
+        }
+    };
+    match execute_cache_payload(&state.pgredis, &project_ref, &parsed, false).await {
+        Ok(raw) => raw_json_bytes_response(raw),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_ratelimit(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let project_ref = match extract_pgredis_capability_project(
+        &state,
+        &headers,
+        PgredisCapabilityScope::Ratelimit,
+    ) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Invalid cache request" })),
+            )
+                .into_response()
+        }
+    };
+    match execute_ratelimit_payload(&state.pgredis, &project_ref, &parsed).await {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_admin_status(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    let snap = state.pgredis.snapshot().await;
+    let mut payload = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("ok".to_owned(), Value::Bool(true));
+        obj.insert(
+            "service".to_owned(),
+            Value::String("pgredis-runtime".to_owned()),
+        );
+        obj.insert(
+            "engine".to_owned(),
+            Value::String("supacloud-data-gateway/rust".to_owned()),
+        );
+        obj.insert(
+            "namespace".to_owned(),
+            Value::String(PGREDIS_NAMESPACE.to_owned()),
+        );
+        obj.insert("queue".to_owned(), Value::Bool(false));
+        obj.insert("rateLimit".to_owned(), Value::Bool(false));
+        obj.insert("appRateLimitPrimitives".to_owned(), Value::Bool(true));
+        obj.insert("extensions".to_owned(), pgredis_extension_policy());
+    }
+    (StatusCode::OK, Json(payload)).into_response()
+}
+
+async fn handle_pgredis_admin_metrics(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    let snap = state.pgredis.snapshot().await;
+    let (in_flight, limit) = state
+        .pgredis
+        .budget
+        .as_ref()
+        .map_or((0, 0), |b| (b.in_flight(), b.limit));
+    let body = state.pgredis.metrics.render_prometheus(
+        &snap,
+        state.pgredis.config.cross_instance_invalidation,
+        in_flight,
+        limit,
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4",
+        )
+        .body(Body::from(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn handle_pgredis_admin_project_status(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    if !is_valid_project_ref(&project_ref) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid cache request" })),
+        )
+            .into_response();
+    }
+    match state.pgredis.project_status(&project_ref).await {
+        Ok(st) => (StatusCode::OK, Json(st)).into_response(),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_admin_project_refresh(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    if !is_valid_project_ref(&project_ref) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid cache request" })),
+        )
+            .into_response();
+    }
+    if let Err(err) = state.pgredis.acquire(&project_ref).await {
+        return map_pgredis_err(err);
+    }
+    match state.pgredis.project_status(&project_ref).await {
+        Ok(st) => (StatusCode::OK, Json(st)).into_response(),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_admin_cache(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Invalid cache request" })),
+            )
+                .into_response()
+        }
+    };
+    let Some(project_ref) = parsed
+        .as_object()
+        .and_then(|o| o.get("projectRef"))
+        .and_then(Value::as_str)
+        .filter(|r| is_valid_project_ref(r))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid cache request" })),
+        )
+            .into_response();
+    };
+    match execute_cache_payload(&state.pgredis, project_ref, &parsed, true).await {
+        Ok(raw) => raw_json_bytes_response(raw),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_admin_ratelimit(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Invalid cache request" })),
+            )
+                .into_response()
+        }
+    };
+    let Some(project_ref) = parsed
+        .as_object()
+        .and_then(|o| o.get("projectRef"))
+        .and_then(Value::as_str)
+        .filter(|r| is_valid_project_ref(r))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid cache request" })),
+        )
+            .into_response();
+    };
+    match execute_ratelimit_payload(&state.pgredis, project_ref, &parsed).await {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+fn authorize_project_locks(
+    state: &DataGatewayState,
+    headers: &HeaderMap,
+    project_ref: &str,
+    now_ms: u64,
+) -> Result<(), Response> {
+    if !is_valid_project_ref(project_ref) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code": "VALIDATION_ERROR",
+                "message": "Invalid project reference",
+                "error": "Invalid project reference",
+            })),
+        )
+            .into_response());
+    }
+
+    if let Some(cap_token) = headers
+        .get("x-supacloud-capability")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let secret = state.platform_capability_secret.as_deref().unwrap_or("");
+        return match verify_platform_capability(
+            cap_token,
+            secret,
+            Some(project_ref),
+            "locks",
+            now_ms,
+        ) {
+            Ok(_) => Ok(()),
+            Err(err) => Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "code": "UNAUTHORIZED",
+                    "message": err,
+                    "error": err,
+                })),
+            )
+                .into_response()),
+        };
+    }
+
+    if verify_pgredis_admin(state, headers) {
+        return Ok(());
+    }
+
+    let raw_cred = extract_raw_credential(headers).unwrap_or("");
+    if raw_cred.is_empty() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "code": "UNAUTHORIZED",
+                "message": "Authentication required",
+                "error": "Authentication required",
+            })),
+        )
+            .into_response());
+    }
+    let tenant = state
+        .snapshots
+        .resolve_active_tenant(project_ref)
+        .map_err(map_gateway_err)?;
+    let role = authenticate_credential(
+        &tenant,
+        raw_cred,
+        state.jwt_secret_fallback.as_deref(),
+        now_ms,
+    )
+    .map_err(map_gateway_err)?;
+    if role != ApiPrincipalRole::ServiceRole {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": "FORBIDDEN",
+                "message": "Service role or platform capability required for distributed locks",
+                "error": "Service role or platform capability required for distributed locks",
+            })),
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+fn map_lock_err(err: LockError) -> Response {
+    let (status, code) = match &err {
+        LockError::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
+        LockError::ProjectNotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
+        LockError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE"),
+    };
+    let msg = err.to_string();
+    (
+        status,
+        Json(json!({
+            "code": code,
+            "message": msg,
+            "error": msg,
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_lock_acquire(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<AcquireLockInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.acquire(&project_ref, input, now_ms).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_lock_renew(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<RenewLockInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.renew(&project_ref, input, now_ms).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_lock_release(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<ReleaseLockInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.release(&project_ref, input).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_idempotency_begin(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<IdempotencyBeginInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state
+        .locks
+        .begin_idempotency(&project_ref, input, now_ms)
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_idempotency_complete(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<IdempotencyCompleteInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.complete_idempotency(&project_ref, input).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_idempotency_fail(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<IdempotencyFailInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.fail_idempotency(&project_ref, input).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
 }
 
 fn map_gateway_err(err: DataGatewayError) -> Response {
@@ -239,11 +858,15 @@ async fn reload_snapshot(
     headers: HeaderMap,
 ) -> Response {
     if let Some(expected) = &state.internal_token {
-        let ok = headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .is_some_and(|t| t == expected);
+        let ok = verify_internal_auth_header(
+            headers
+                .get("x-supacloud-internal-auth")
+                .and_then(|v| v.to_str().ok()),
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok()),
+            expected,
+        );
         if !ok {
             return (
                 StatusCode::UNAUTHORIZED,
@@ -578,7 +1201,7 @@ async fn handle_function_dispatch(
     }
 }
 
-const DEFAULT_CORS_ALLOW_HEADERS: &str = "authorization, apikey, content-type, x-client-info, x-upsert, tus-resumable, upload-length, upload-offset, upload-metadata, upload-defer-length, upload-concat, range, cache-control, x-supacloud-dev-session";
+const DEFAULT_CORS_ALLOW_HEADERS: &str = "authorization, apikey, content-type, x-client-info, x-upsert, tus-resumable, upload-length, upload-offset, upload-metadata, upload-defer-length, upload-concat, range, cache-control, x-supacloud-dev-session, x-supacloud-capability";
 const DEFAULT_CORS_EXPOSE_HEADERS: &str = "tus-resumable, upload-offset, upload-length, upload-expires, location, content-range, x-supacloud-request-id";
 
 fn build_cors_preflight_response(headers: &HeaderMap) -> Response {
@@ -764,6 +1387,9 @@ async fn handle_storage_proxy(
 #[cfg(test)]
 mod single_track_gateway_tests {
     use super::*;
+    use crate::capability::{mint_pgredis_capability, mint_platform_capability};
+    use crate::locks::InMemoryLockStore;
+    use crate::pgredis::{PgredisConfig, TenantL1Options};
     use std::collections::BTreeMap;
     use supacloud_contracts::{
         hash_opaque_api_key, DataPlaneSnapshot, OpaqueKeyDigestEntry, TenantDataPlaneProjection,
@@ -783,6 +1409,9 @@ mod single_track_gateway_tests {
         }
     }
 
+    const TEST_PGREDIS_SECRET: &str = "pgredis-test-signing-secret-32-chars!!";
+    const TEST_CAPABILITY_SECRET: &str = "platform-capability-secret-32-chars!!";
+
     fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGatewayState> {
         let key = b"test-signing-key-32-bytes-minimum!".to_vec();
         let mut tenants = BTreeMap::new();
@@ -794,12 +1423,20 @@ mod single_track_gateway_tests {
                 postrust_port: 3101,
                 rate_limit_rps: 200,
                 storage_max_object_bytes: 1024 * 1024 * 1024,
-                opaque_keys: vec![OpaqueKeyDigestEntry {
-                    key_id: "k1".to_owned(),
-                    digest_sha256: hash_opaque_api_key("sb_publishable_demo"),
-                    role: ApiPrincipalRole::Anon,
-                    expires_at_ms: None,
-                }],
+                opaque_keys: vec![
+                    OpaqueKeyDigestEntry {
+                        key_id: "k1".to_owned(),
+                        digest_sha256: hash_opaque_api_key("sb_publishable_demo"),
+                        role: ApiPrincipalRole::Anon,
+                        expires_at_ms: None,
+                    },
+                    OpaqueKeyDigestEntry {
+                        key_id: "k2".to_owned(),
+                        digest_sha256: hash_opaque_api_key("sb_secret_demo_admin"),
+                        role: ApiPrincipalRole::ServiceRole,
+                        expires_at_ms: None,
+                    },
+                ],
                 jwks_public_keys: Vec::new(),
                 background_routes: BTreeMap::new(),
                 active_function_release_id: None,
@@ -809,16 +1446,52 @@ mod single_track_gateway_tests {
         let mut snap = DataPlaneSnapshot::unsigned(1, "2026-12-19T00:00:00Z", false, tenants);
         let store = SnapshotFileStore::new(tmp.path());
         store.publish_signed(&mut snap, &key).unwrap();
+
+        let tenants_dir = tmp.path().join("pgredis-tenants");
+        std::fs::create_dir_all(&tenants_dir).unwrap();
+        std::fs::write(
+            tenants_dir.join("vxmnblbzsxzutzrjntyu_pgredis.env"),
+            "PGREDIS_DATABASE_URL=postgresql://role_vxmnblbzsxzutzrjntyu:pass@127.0.0.1:5432/supa_vxmnblbzsxzutzrjntyu\n",
+        )
+        .unwrap();
+
+        let pgredis_cfg = PgredisConfig {
+            tenants_dir,
+            signing_secret: TEST_PGREDIS_SECRET.to_owned(),
+            admin_token: TEST_PGREDIS_SECRET.to_owned(),
+            capability_max_ttl_ms: 600_000,
+            max_value_bytes: 1_048_576,
+            max_ttl_ms: 86_400_000,
+            max_keys_per_request: 100,
+            max_tenants: 64,
+            connections_per_tenant: 2,
+            tenant_idle_ms: 300_000,
+            cross_instance_invalidation: true,
+            max_total_connections: Some(16),
+            l1: TenantL1Options {
+                max_entries: 1_000,
+                ttl_ms: 30_000,
+                negative_ttl_ms: 5_000,
+                max_bytes: 8 * 1024 * 1024,
+                max_entry_bytes: 256 * 1024,
+            },
+        };
+        let pgredis = Arc::new(TenantCacheRegistry::in_memory_for_test(pgredis_cfg));
+        let locks: Arc<dyn DistributedLockPort> = Arc::new(InMemoryLockStore::default());
+
         let closed_loopback = format!("{}://127.0.0.1:9", "http");
         Arc::new(DataGatewayState {
             snapshots: Arc::new(SnapshotRegistry::new(store, key, snap)),
             queue: Arc::new(NoopQueue),
             telemetry: Arc::new(TelemetryHub::new(64)),
             dev_sessions: Arc::new(DevSessionRegistry::default()),
+            pgredis,
+            locks,
             worker_supervisor_url: closed_loopback,
             storage_upstream_url,
             jwt_secret_fallback: None,
-            internal_token: None,
+            internal_token: Some(TEST_PGREDIS_SECRET.to_owned()),
+            platform_capability_secret: Some(TEST_CAPABILITY_SECRET.to_owned()),
             http: reqwest::Client::new(),
         })
     }
@@ -909,5 +1582,401 @@ mod single_track_gateway_tests {
             .await
             .unwrap();
         assert_eq!(unauth_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn pgredis_zero_copy_kv_l1_ratelimit_admin_metrics_and_fencing_locks_idempotency_work() {
+        let tmp = TempDir::new().unwrap();
+        let closed_storage = format!("{}://127.0.0.1:9", "http");
+        let router = build_data_gateway_router(test_gateway_state(&tmp, closed_storage));
+        let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(gw_listener, router).await;
+        });
+
+        let gw_base = format!("{}://{}", "http", gw_addr);
+        let client = reqwest::Client::new();
+        let now_ms = current_epoch_ms();
+
+        // 1. Health reports both data-gateway and pgredis compatibility markers
+        let health_json: Value = client
+            .get(format!("{gw_base}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health_json["status"], "healthy");
+        assert_eq!(health_json["ok"], true);
+        assert_eq!(health_json["l1"], true);
+        assert_eq!(health_json["appRateLimitPrimitives"], true);
+
+        // 2. Scoped pgredis capability enforcement + KV L1 zero-copy set/get/getset/mset/mget
+        let cache_cap = mint_pgredis_capability(
+            TEST_PGREDIS_SECRET,
+            "vxmnblbzsxzutzrjntyu",
+            "edge-fn:checkout",
+            PgredisCapabilityScope::Cache,
+            now_ms,
+            60_000,
+        );
+        let rl_cap = mint_pgredis_capability(
+            TEST_PGREDIS_SECRET,
+            "vxmnblbzsxzutzrjntyu",
+            "edge-fn:checkout",
+            PgredisCapabilityScope::Ratelimit,
+            now_ms,
+            60_000,
+        );
+
+        // Scope mismatch must return 401
+        let wrong_scope = client
+            .post(format!("{gw_base}/internal/v1/cache"))
+            .bearer_auth(&rl_cap)
+            .json(&json!({ "op": "get", "key": "k1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_scope.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // Cache miss populates negative cache, set writes and populates L1, second get hits L1
+        let miss_val: Value = client
+            .post(format!("{gw_base}/internal/v1/cache"))
+            .bearer_auth(&cache_cap)
+            .json(&json!({ "op": "get", "key": "cart:42" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(miss_val["value"], Value::Null);
+
+        let set_val: Value = client
+            .post(format!("{gw_base}/internal/v1/cache"))
+            .bearer_auth(&cache_cap)
+            .json(&json!({
+                "op": "set",
+                "key": "cart:42",
+                "value": { "items": ["gpu", "ssd"], "total": 1990 },
+                "ttlMs": 15000
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(set_val["written"], true);
+
+        let hit_val: Value = client
+            .post(format!("{gw_base}/internal/v1/cache"))
+            .bearer_auth(&cache_cap)
+            .json(&json!({ "op": "get", "key": "cart:42" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(hit_val["value"]["total"], 1990);
+
+        let prev_val: Value = client
+            .post(format!("{gw_base}/internal/v1/cache"))
+            .bearer_auth(&cache_cap)
+            .json(&json!({
+                "op": "getset",
+                "key": "cart:42",
+                "value": { "items": ["gpu"], "total": 1590 }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(prev_val["value"]["total"], 1990);
+
+        // mset + mget
+        let mset_res: Value = client
+            .post(format!("{gw_base}/internal/v1/cache"))
+            .bearer_auth(&cache_cap)
+            .json(&json!({
+                "op": "mset",
+                "entries": [
+                    { "key": "b:1", "value": "alpha" },
+                    { "key": "b:2", "value": 99 }
+                ],
+                "ttlMs": 20000
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(mset_res["written"], 2);
+
+        let mget_res: Value = client
+            .post(format!("{gw_base}/internal/v1/cache"))
+            .bearer_auth(&cache_cap)
+            .json(&json!({ "op": "mget", "keys": ["b:1", "b:missing", "b:2"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(mget_res["values"], json!(["alpha", null, 99]));
+
+        // 3. Rate-limiters (fixed window, sliding window, token bucket, atomic counter)
+        let fw1: Value = client
+            .post(format!("{gw_base}/internal/v1/ratelimit"))
+            .bearer_auth(&rl_cap)
+            .json(&json!({ "op": "fixed_window_hit", "key": "ip:1.2.3.4", "limit": 2, "windowMs": 10000, "cost": 2 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(fw1["allowed"], true);
+        assert_eq!(fw1["remaining"], 0);
+
+        let fw2: Value = client
+            .post(format!("{gw_base}/internal/v1/ratelimit"))
+            .bearer_auth(&rl_cap)
+            .json(&json!({ "op": "fixed_window_hit", "key": "ip:1.2.3.4", "limit": 2, "windowMs": 10000, "cost": 1 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(fw2["allowed"], false);
+        assert!(fw2["retryAfterMs"].as_i64().unwrap() > 0);
+
+        let tb1: Value = client
+            .post(format!("{gw_base}/internal/v1/ratelimit"))
+            .bearer_auth(&rl_cap)
+            .json(&json!({
+                "op": "token_bucket_consume",
+                "key": "llm:user-7",
+                "capacity": 10,
+                "refillTokens": 5,
+                "refillIntervalMs": 1000,
+                "cost": 7
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tb1["allowed"], true);
+        assert_eq!(tb1["remaining"], 3);
+
+        let ctr: Value = client
+            .post(format!("{gw_base}/internal/v1/ratelimit"))
+            .bearer_auth(&rl_cap)
+            .json(&json!({ "op": "counter_incr", "key": "inflight:ws", "amount": 4 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ctr["value"], 4);
+
+        // 4. Admin status & Prometheus metrics
+        let admin_status: Value = client
+            .get(format!("{gw_base}/internal/v1/admin/status"))
+            .header("x-supacloud-internal-auth", TEST_PGREDIS_SECRET)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(admin_status["activeTenants"], 1);
+        assert!(admin_status["l1"]["hits"].as_u64().unwrap() >= 1);
+
+        let prom_text = client
+            .get(format!("{gw_base}/internal/v1/admin/metrics"))
+            .header("x-supacloud-internal-auth", TEST_PGREDIS_SECRET)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(prom_text.contains("supacloud_pgredis_cache_operations_total"));
+        assert!(prom_text.contains("supacloud_pgredis_l1_hits "));
+
+        // 5. Distributed Locks (fencing_token) + 4-state Idempotency Barrier
+        let lock_cap = mint_platform_capability(
+            TEST_CAPABILITY_SECRET,
+            "vxmnblbzsxzutzrjntyu",
+            "edge-fn:billing",
+            vec!["locks".to_owned()],
+            now_ms,
+            60_000,
+        );
+
+        // Anon opaque key must be rejected with 403 on locks
+        let anon_lock = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/locks/acquire"
+            ))
+            .header("apikey", "sb_publishable_demo")
+            .json(&json!({ "key": "invoice:88", "owner": "w1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anon_lock.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Platform capability acquires fencing_token = 1
+        let acq1: Value = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/locks/acquire"
+            ))
+            .header("x-supacloud-capability", &lock_cap)
+            .json(&json!({ "key": "invoice:88", "owner": "worker-a", "ttl_ms": 15000 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(acq1["acquired"], true);
+        assert_eq!(acq1["fencing_token"], 1);
+
+        // Competing worker-b cannot steal active lease
+        let acq_conflict: Value = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/locks/acquire"
+            ))
+            .header("x-supacloud-capability", &lock_cap)
+            .json(&json!({ "key": "invoice:88", "owner": "worker-b", "ttl_ms": 15000 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(acq_conflict["acquired"], false);
+        assert!(acq_conflict["retry_after_ms"].as_u64().unwrap() > 0);
+
+        // Release by worker-a + re-acquire via service_role opaque key -> fencing_token = 2
+        let rel: Value = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/locks/release"
+            ))
+            .header("x-supacloud-capability", &lock_cap)
+            .json(&json!({ "key": "invoice:88", "owner": "worker-a" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rel["released"], true);
+
+        let acq2: Value = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/locks/acquire"
+            ))
+            .header("apikey", "sb_secret_demo_admin")
+            .json(&json!({ "key": "invoice:88", "owner": "worker-b", "ttl_ms": 15000 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(acq2["acquired"], true);
+        assert_eq!(acq2["fencing_token"], 2);
+
+        // 4-state Idempotency Barrier: started -> in_progress -> complete -> replay -> mismatch
+        let idem_begin1: Value = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/idempotency/begin"
+            ))
+            .header("x-supacloud-capability", &lock_cap)
+            .json(
+                &json!({ "key": "pay:ord-900", "request_hash": "sha256:aaa111", "ttl_ms": 60000 }),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(idem_begin1["state"], "acquired");
+
+        let idem_inflight: Value = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/idempotency/begin"
+            ))
+            .header("x-supacloud-capability", &lock_cap)
+            .json(&json!({ "key": "pay:ord-900", "request_hash": "sha256:aaa111" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(idem_inflight["state"], "in_progress");
+
+        let idem_done: Value = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/idempotency/complete"
+            ))
+            .header("x-supacloud-capability", &lock_cap)
+            .json(&json!({
+                "key": "pay:ord-900",
+                "status_code": 201,
+                "headers": { "x-receipt": "rcpt_900" },
+                "body": { "paid": true, "amount": 9900 }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(idem_done["completed"], true);
+
+        let idem_replay: Value = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/idempotency/begin"
+            ))
+            .header("x-supacloud-capability", &lock_cap)
+            .json(&json!({ "key": "pay:ord-900", "request_hash": "sha256:aaa111" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(idem_replay["state"], "replayed");
+        assert_eq!(idem_replay["status_code"], 201);
+        assert_eq!(idem_replay["body"]["amount"], 9900);
+
+        let idem_mismatch: Value = client
+            .post(format!(
+                "{gw_base}/v1/projects/vxmnblbzsxzutzrjntyu/idempotency/begin"
+            ))
+            .header("x-supacloud-capability", &lock_cap)
+            .json(&json!({ "key": "pay:ord-900", "request_hash": "sha256:different" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(idem_mismatch["state"], "mismatch");
     }
 }

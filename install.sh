@@ -1869,6 +1869,20 @@ install_pgredis_runtime() {
     mkdir -p "$PGREDIS_RUNTIME_SOURCE_DIR"
     install -d -o supacloud-pgredis -g supacloud-pgredis -m 0700 \
         "$PGREDIS_TENANT_CONFIG_DIR"
+    local effective_pgredis_engine="${SUPACLOUD_PGREDIS_ENGINE:-${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}}"
+    if [[ "$effective_pgredis_engine" != "legacy-bun" ]]; then
+        local pgredis_token
+        pgredis_token="$(supacloud_stable_secret "$PGREDIS_RUNTIME_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN "$(openssl rand -hex 32)")"
+        supacloud_write_service_env_pairs "$PGREDIS_RUNTIME_ENV_FILE" \
+            PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
+            PGREDIS_RUNTIME_HOST 127.0.0.1 \
+            PGREDIS_RUNTIME_PORT "${DATA_GATEWAY_PORT:-9112}" \
+            PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" || return 1
+        chmod 600 "$PGREDIS_RUNTIME_ENV_FILE"
+        systemctl disable --now supacloud-pgredis-runtime >/dev/null 2>&1 || true
+        log_info "pgredis-runtime consolidated into Rust supacloud-data-gateway (127.0.0.1:${DATA_GATEWAY_PORT:-9112}); standalone Bun service skipped"
+        return 0
+    fi
     if [[ -z "$PGR_BIN_NAME" && "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
         log_error "Forced release mode does not support architecture: $ARCH"
         return 1
@@ -3666,6 +3680,19 @@ install_management_api() {
     # registration with "Bad key size". Generate a literal 16-char secret instead.
     REALTIME_DB_ENC_KEY="${REALTIME_DB_ENC_KEY:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" REALTIME_DB_ENC_KEY "$(openssl rand -base64 18 | tr -d '\n=+/ ' | cut -c1-16)")}"
     local pgredis_token pgbackrest_config
+    local effective_data_gateway_engine="${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}"
+    local effective_pgredis_engine="${SUPACLOUD_PGREDIS_ENGINE:-$effective_data_gateway_engine}"
+    local effective_async_scheduler_engine="${SUPACLOUD_ASYNC_SCHEDULER_ENGINE:-rust}"
+    local default_pgredis_internal_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
+    local default_pgredis_owner="root:root"
+    local default_locks_gateway_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
+    if [[ "$effective_pgredis_engine" == "legacy-bun" ]]; then
+        default_pgredis_internal_url="http://127.0.0.1:${PGREDIS_RUNTIME_PORT:-9011}"
+        default_pgredis_owner="supacloud-pgredis:supacloud-pgredis"
+    fi
+    if [[ "$effective_data_gateway_engine" == "legacy-bun" ]]; then
+        default_locks_gateway_url=""
+    fi
     pgredis_token="$(supacloud_stable_secret "$PGREDIS_RUNTIME_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN "$(openssl rand -hex 32)")"
     pgbackrest_config="${SUPACLOUD_PGBACKREST_CONFIG:-}"
     if [[ -z "$pgbackrest_config" && -f "$PGBACKREST_CONFIG_FILE" ]]; then
@@ -3724,12 +3751,15 @@ install_management_api() {
         EDGE_RUNTIME_USER supacloud-edge \
         EDGE_RUNTIME_GROUP supacloud-edge \
         EDGE_MAX_BODY_SIZE_MB "${EDGE_MAX_BODY_SIZE_MB:-}" \
-        PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-http://127.0.0.1:${PGREDIS_RUNTIME_PORT:-9011}}" \
+        SUPACLOUD_DATA_GATEWAY_ENGINE "$effective_data_gateway_engine" \
+        SUPACLOUD_PGREDIS_ENGINE "$effective_pgredis_engine" \
+        SUPACLOUD_ASYNC_SCHEDULER_ENGINE "$effective_async_scheduler_engine" \
+        PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-$default_pgredis_internal_url}" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
         PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS "${PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS:-5000}" \
         PGREDIS_RUNTIME_CAPABILITY_TTL_MS "${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}" \
         PGREDIS_TENANT_CONFIG_DIR "$PGREDIS_TENANT_CONFIG_DIR" \
-        PGREDIS_TENANT_CONFIG_OWNER supacloud-pgredis:supacloud-pgredis \
+        PGREDIS_TENANT_CONFIG_OWNER "${PGREDIS_TENANT_CONFIG_OWNER:-$default_pgredis_owner}" \
         SUPACLOUD_PGBACKREST_CONFIG "$pgbackrest_config" \
         SUPACLOUD_PGBACKREST_STANZA "${SUPACLOUD_PGBACKREST_STANZA:-db-main}" \
         SUPACLOUD_PGBACKREST_USER "${SUPACLOUD_PGBACKREST_USER:-postgres}" \
@@ -3814,7 +3844,8 @@ install_management_api() {
         TENANTS_DIR /etc/supabase/tenants \
         SUPACLOUD_EDGE_TLS_CA_FILE "$edge_tls_ca_file" \
         SUPACLOUD_EDGE_TLS_INSECURE_SKIP_VERIFY "$edge_tls_insecure_skip_verify" \
-        PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-http://127.0.0.1:${PGREDIS_RUNTIME_PORT:-9011}}" \
+        LOCKS_DATA_GATEWAY_URL "${LOCKS_DATA_GATEWAY_URL:-$default_locks_gateway_url}" \
+        PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-$default_pgredis_internal_url}" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
         PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS "${PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS:-5000}" \
         PGREDIS_RUNTIME_CAPABILITY_TTL_MS "${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}"; then
@@ -5599,9 +5630,34 @@ deploy_rust_ops_services() {
         fi
     done
 
-    mkdir -p /var/lib/supacloud/functions /var/lib/supacloud/runtime
-    /usr/local/bin/supacloud-opsd cutover migrate \
-        --functions-root /var/lib/supacloud/functions \
+    local db_url master_tok pgredis_tok secrets_key async_engine functions_dir
+    db_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" DATABASE_URL)"
+    master_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" MASTER_TOKEN)"
+    pgredis_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN)"
+    secrets_key="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SECRETS_ENCRYPTION_KEY)"
+    async_engine="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_ASYNC_SCHEDULER_ENGINE)"
+    functions_dir="${EDGE_FUNCTIONS_DIR:-/opt/supacloud/functions}"
+    mkdir -p /etc/supabase "$functions_dir" /var/lib/supacloud/runtime "$PGREDIS_TENANT_CONFIG_DIR"
+    supacloud_write_service_env_pairs /etc/supabase/opsd.env \
+        DATABASE_URL "$db_url" \
+        MASTER_TOKEN "$master_tok" \
+        SUPACLOUD_FUNCTIONS_DIR "$functions_dir" \
+        SUPACLOUD_SNAPSHOT_DIR /var/lib/supacloud/runtime || return 1
+    supacloud_write_service_env_pairs /etc/supabase/data-gateway.env \
+        DATABASE_URL "$db_url" \
+        MASTER_TOKEN "$master_tok" \
+        PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_tok" \
+        PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" \
+        SUPACLOUD_PLATFORM_CAPABILITY_SECRET "$master_tok" || return 1
+    supacloud_write_service_env_pairs /etc/supabase/worker-supervisor.env \
+        DATABASE_URL "$db_url" \
+        MASTER_TOKEN "$master_tok" \
+        SECRETS_ENCRYPTION_KEY "$secrets_key" \
+        SUPACLOUD_ASYNC_SCHEDULER_ENGINE "${async_engine:-rust}" || return 1
+    chmod 600 /etc/supabase/opsd.env /etc/supabase/data-gateway.env /etc/supabase/worker-supervisor.env
+
+    DATABASE_URL="$db_url" MASTER_TOKEN="$master_tok" /usr/local/bin/supacloud-opsd cutover migrate \
+        --functions-root "$functions_dir" \
         --snapshot-dir /var/lib/supacloud/runtime || return 1
 
     systemctl daemon-reload

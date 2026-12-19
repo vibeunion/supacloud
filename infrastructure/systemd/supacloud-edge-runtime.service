@@ -1,11 +1,11 @@
 [Unit]
 Description=SupaCloud Edge Runtime
 Documentation=https://github.com/supacloud/supacloud
-After=network.target supacloud.service supacloud-pgredis-runtime.service
+After=network.target supacloud.service supacloud-data-gateway.service supacloud-pgredis-runtime.service
 # Wants, not Requires: stopping supacloud.service must not stop function serving.
-# This is a single-node process split, not multi-node HA.
-Wants=supacloud.service
-Requires=supacloud-pgredis-runtime.service
+# Single-track default routes pgredis/ratelimit/locks to supacloud-data-gateway.service (:9112);
+# supacloud-pgredis-runtime.service remains an optional legacy-bun rollback unit.
+Wants=supacloud.service supacloud-data-gateway.service supacloud-pgredis-runtime.service
 
 [Service]
 Type=simple

@@ -3,7 +3,7 @@ name = "supacloud-worker-supervisor"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Rust Process Pool Supervisor, Per-Tenant Fair-Share Backpressure, Explicit Lifecycle Drain, and OS Quarantine Fence for thin Bun JS Edge Workers"
+description = "Rust Process Pool Supervisor, Per-Tenant Fair-Share Backpressure, Async Background Function Queue Worker, Timezone-Aware Cron Scheduler, Outbound Webhook Dispatcher, and OS Quarantine Fence"
 
 [lib]
 name = "supacloud_worker_supervisor"
@@ -18,11 +18,19 @@ supacloud-runtime-core = { path = "../runtime-core" }
 supacloud-contracts = { path = "../contracts" }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tower-http = { version = "0.6", features = ["trace"] }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.22"
+ring = "0.17"
+bytes = "1"
+sha2 = "0.10"
+subtle = "2"
+hex = "0.4"
 uuid = { version = "1", features = ["v4", "fast-rng"] }
 thiserror = "2"
 tracing = "0.1"

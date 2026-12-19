@@ -1984,8 +1984,20 @@ jobs:
 
       - name: Install PostgreSQL 16
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-16
+          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+            for attempt in 1 2 3; do
+              sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update || true
+              if sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y postgresql-16; then
+                break
+              fi
+              if [[ "$attempt" == "3" ]]; then
+                exit 1
+              fi
+              sleep 10
+            done
+          fi
           test -x /usr/lib/postgresql/16/bin/initdb
 
       - name: JSON null RPC arguments bind as SQL NULL
@@ -2011,8 +2023,20 @@ jobs:
 
       - name: Install PostgreSQL 16
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-16
+          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+            for attempt in 1 2 3; do
+              sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update || true
+              if sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y postgresql-16; then
+                break
+              fi
+              if [[ "$attempt" == "3" ]]; then
+                exit 1
+              fi
+              sleep 10
+            done
+          fi
           test -x /usr/lib/postgresql/16/bin/initdb
 
       - name: Install pinned management API dependencies

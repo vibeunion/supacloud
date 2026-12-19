@@ -383,6 +383,18 @@ async fn main() {
                 .await
             {
                 Ok(receipt) => {
+                    if let Ok(ctrl_dsn) = std::env::var("DATABASE_URL") {
+                        let pgredis_dir = PathBuf::from(
+                            std::env::var("PGREDIS_RUNTIME_TENANTS_DIR")
+                                .unwrap_or_else(|_| "/etc/supabase/pgredis-tenants".to_owned()),
+                        );
+                        let _ = supacloud_opsd::auto_ops::migrate_unexpired_idempotency_keys(
+                            &ctrl_dsn,
+                            &pgredis_dir,
+                            &receipt.migrated_projects,
+                        )
+                        .await;
+                    }
                     println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
                     return;
                 }

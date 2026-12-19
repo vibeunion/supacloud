@@ -3,7 +3,7 @@ name = "supacloud-data-gateway"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Zero-Control-Plane-Outage Rust Data-Plane Gateway: signed snapshot auth (sb_* + JWT), direct PGMQ background enqueue, SSE tail stream, and SSH-free dev --remote sessions"
+description = "Zero-Control-Plane-Outage Rust Data-Plane Gateway: signed snapshot auth (sb_* + JWT), integrated pgredis KV/RateLimit L1+L2, distributed fencing locks & idempotency barriers, direct PGMQ background enqueue, SSE tail stream, and SSH-free dev --remote sessions"
 
 [lib]
 name = "supacloud_data_gateway"
@@ -23,6 +23,8 @@ tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+base64 = "0.22"
+ring = "0.17"
 bytes = "1"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 parking_lot = "0.12"

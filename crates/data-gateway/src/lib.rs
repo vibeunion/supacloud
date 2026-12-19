@@ -1,4 +1,7 @@
+pub mod capability;
 pub mod gateway;
+pub mod locks;
+pub mod pgredis;
 pub mod server;
 
 #[cfg(test)]
@@ -227,5 +230,95 @@ mod tests {
         assert_eq!(slo.total_requests, 1);
         assert_eq!(slo.server_error_5xx, 1);
         assert_eq!(slo.worker_crashes, 1);
+    }
+
+    #[tokio::test]
+    async fn pgredis_l1_pause_on_disconnect_notify_coherency_and_tenant_config_security_guards_work(
+    ) {
+        use crate::pgredis::{
+            load_tenant_database_config, DatabaseBudget, L1Lookup, PgredisError, TenantL1Cache,
+            TenantL1Options, PGREDIS_NAMESPACE,
+        };
+        use bytes::Bytes;
+
+        let l1 = TenantL1Cache::new(
+            TenantL1Options {
+                max_entries: 16,
+                ttl_ms: 10_000,
+                negative_ttl_ms: 5_000,
+                max_bytes: 65_536,
+                max_entry_bytes: 4_096,
+            },
+            false,
+        );
+        l1.put("k1", Bytes::from_static(b"{\"ok\":1}"), None, 1_000, None);
+        assert!(matches!(l1.get("k1", 1_500), L1Lookup::Hit(Some(_))));
+
+        // Own instance notification is ignored
+        let self_payload = serde_json::json!({
+            "v": 1,
+            "namespace": PGREDIS_NAMESPACE,
+            "senderId": l1.instance_id(),
+            "op": "delete",
+            "key": "k1",
+        })
+        .to_string();
+        assert!(!l1.handle_notification(&self_payload));
+        assert!(matches!(l1.get("k1", 1_500), L1Lookup::Hit(Some(_))));
+
+        // Remote instance notification invalidates key
+        let remote_payload = serde_json::json!({
+            "v": 1,
+            "namespace": PGREDIS_NAMESPACE,
+            "senderId": "remote-node-2",
+            "op": "delete",
+            "key": "k1",
+        })
+        .to_string();
+        assert!(l1.handle_notification(&remote_payload));
+        assert!(matches!(l1.get("k1", 1_500), L1Lookup::Miss { .. }));
+
+        // Pause-on-disconnect clears and suppresses L1 until resume()
+        l1.put("k2", Bytes::from_static(b"42"), None, 2_000, None);
+        l1.pause();
+        assert!(l1.stats(2_100).paused);
+        assert!(matches!(l1.get("k2", 2_100), L1Lookup::Miss { .. }));
+        l1.resume();
+        assert!(!l1.stats(2_200).paused);
+        assert!(matches!(l1.get("k2", 2_200), L1Lookup::Miss { .. }));
+
+        // Tenant config security guards: role mismatch & symlink rejection
+        let dir = tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("vxmnblbzsxzutzrjntyu_pgredis.env"),
+            "PGREDIS_DATABASE_URL=postgresql://postgres:secret@127.0.0.1:5432/supa_vxmnblbzsxzutzrjntyu\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            load_tenant_database_config(dir.path(), "vxmnblbzsxzutzrjntyu"),
+            Err(PgredisError::Unavailable(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("real.env");
+            std::fs::write(
+                &target,
+                "PGREDIS_DATABASE_URL=postgresql://role_symref:secret@127.0.0.1:5432/supa_symref\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&target, dir.path().join("symref_pgredis.env")).unwrap();
+            assert!(matches!(
+                load_tenant_database_config(dir.path(), "symref"),
+                Err(PgredisError::Unavailable(_))
+            ));
+        }
+
+        // DatabaseBudget concurrency guard
+        let budget = DatabaseBudget::new(1);
+        let permit = budget.acquire().await.expect("first permit");
+        assert_eq!(budget.in_flight(), 1);
+        drop(permit);
+        assert_eq!(budget.in_flight(), 0);
     }
 }
