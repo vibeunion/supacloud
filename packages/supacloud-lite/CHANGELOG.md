@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.54.2](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.54.1...supacloud-lite-v0.54.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci:** align dependency compatibility pins after dependency updates ([#3250](https://github.com/vibeunion/supacloud/issues/3250)) ([a330630](https://github.com/vibeunion/supacloud/commit/a3306302870423bea9dc6618a62d52c82e0074d7))
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @supabase/supabase-js in /packages/supacloud-lite ([#3238](https://github.com/vibeunion/supacloud/issues/3238)) ([d18349b](https://github.com/vibeunion/supacloud/commit/d18349bb0668e4a18223eef01687e384f0c271bc))
+* **deps-dev:** bump effect in /packages/supacloud-lite ([#3237](https://github.com/vibeunion/supacloud/issues/3237)) ([8905891](https://github.com/vibeunion/supacloud/commit/8905891bbde04ad73aca8bcb4b5cc2f317dbc244))
+* **deps-dev:** bump jose in /packages/supacloud-lite ([#3240](https://github.com/vibeunion/supacloud/issues/3240)) ([e2213ab](https://github.com/vibeunion/supacloud/commit/e2213abc678d71ab0fafbe808c85c525cc3559b1))
+* **deps:** bump @electric-sql/pglite-postgis ([#3239](https://github.com/vibeunion/supacloud/issues/3239)) ([be9c5df](https://github.com/vibeunion/supacloud/commit/be9c5df57e8bf5912d2076557b94beeec2459149))
+* **deps:** bump typebox in /packages/supacloud-lite ([#3241](https://github.com/vibeunion/supacloud/issues/3241)) ([9018922](https://github.com/vibeunion/supacloud/commit/901892260a07ce5e00d862c46659644ad4025e32))
+
 ## [0.54.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.54.0...supacloud-lite-v0.54.1) (2026-12-18)
 
 

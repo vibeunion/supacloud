@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.52.2](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.52.1...supacloud-js-v0.52.2) (2026-12-19)
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @tanstack/query-core in /packages/supacloud-js ([#3229](https://github.com/vibeunion/supacloud/issues/3229)) ([431cf44](https://github.com/vibeunion/supacloud/commit/431cf44224dd8a6b2baf0222f1d76ad56934af87))
+* **deps-dev:** bump @tanstack/svelte-query in /packages/supacloud-js ([#3218](https://github.com/vibeunion/supacloud/issues/3218)) ([05a7ac3](https://github.com/vibeunion/supacloud/commit/05a7ac37d0d328b457ae000d28cf6985d31b2b2b))
+* **deps-dev:** bump svelte in /packages/supacloud-js ([#3222](https://github.com/vibeunion/supacloud/issues/3222)) ([178f089](https://github.com/vibeunion/supacloud/commit/178f0894b135264d99212e52e1c6f226cdeb8d1b))
+* **deps-dev:** bump typebox in /packages/supacloud-js ([#3224](https://github.com/vibeunion/supacloud/issues/3224)) ([dd0091d](https://github.com/vibeunion/supacloud/commit/dd0091d5960836c860dd28ddca8eaabaa7563edf))
+
 ## [0.52.1](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.52.0...supacloud-js-v0.52.1) (2026-12-17)
 
 

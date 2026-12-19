@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.1](https://github.com/vibeunion/supacloud/compare/admin-v0.40.0...admin-v0.40.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci:** align dependency compatibility pins after dependency updates ([#3250](https://github.com/vibeunion/supacloud/issues/3250)) ([a330630](https://github.com/vibeunion/supacloud/commit/a3306302870423bea9dc6618a62d52c82e0074d7))
+
 ## [0.40.0](https://github.com/vibeunion/supacloud/compare/admin-v0.39.0...admin-v0.40.0) (2026-12-18)
 
 

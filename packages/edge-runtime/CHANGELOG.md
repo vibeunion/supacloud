@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.46.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.46.0...edge-runtime-v0.46.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci:** align dependency compatibility pins after dependency updates ([#3250](https://github.com/vibeunion/supacloud/issues/3250)) ([a330630](https://github.com/vibeunion/supacloud/commit/a3306302870423bea9dc6618a62d52c82e0074d7))
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @types/node in /packages/edge-runtime ([#3223](https://github.com/vibeunion/supacloud/issues/3223)) ([83bcf73](https://github.com/vibeunion/supacloud/commit/83bcf73c6f6499e8a8e05269c247466e3c10ea14))
+* **deps:** bump elysia in /packages/edge-runtime ([#3226](https://github.com/vibeunion/supacloud/issues/3226)) ([ea4e71c](https://github.com/vibeunion/supacloud/commit/ea4e71c626f0525c99867aca9107e2162c8b5903))
+* **deps:** bump es-module-lexer from 3.0.5 to 3.0.6 in /packages/edge-runtime ([#3227](https://github.com/vibeunion/supacloud/issues/3227)) ([a03852a](https://github.com/vibeunion/supacloud/commit/a03852ad43cf406e907422c0d596f91d8c09bf8e))
+* **deps:** bump jose from 6.3.0 to 6.3.1 in /packages/edge-runtime ([#3220](https://github.com/vibeunion/supacloud/issues/3220)) ([7592a54](https://github.com/vibeunion/supacloud/commit/7592a54949b0e0369c6573009a34199ce3aa6547))
+* **deps:** bump typebox from 1.4.7 to 1.4.9 in /packages/edge-runtime ([#3219](https://github.com/vibeunion/supacloud/issues/3219)) ([a874242](https://github.com/vibeunion/supacloud/commit/a87424217c5f637f7d43e4eae40d9055714ea3f0))
+
 ## [0.46.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.45.2...edge-runtime-v0.46.0) (2026-12-18)
 
 
