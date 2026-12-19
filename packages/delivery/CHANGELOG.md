@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.36.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.36.0...delivery-v0.36.1) (2026-12-19)
+
+
+### Miscellaneous Chores
+
+* **runtime:** retire legacy Bun pgredis-runtime onto single-track Rust data-gateway ([#3276](https://github.com/vibeunion/supacloud/issues/3276)) ([3b708b9](https://github.com/vibeunion/supacloud/commit/3b708b9f81cb17f08b537451afde0a697d313b33))
+
 ## [0.36.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.35.0...delivery-v0.36.0) (2026-12-19)
 
 
