@@ -23,6 +23,8 @@ const libraryPath = [
   join(packageDir, '..', '..', 'crates', 'target', 'release', libraryName),
   join(packageDir, '..', '..', 'crates', 'realtime-core', 'target', 'debug', libraryName),
   join(packageDir, '..', '..', 'crates', 'realtime-core', 'target', 'release', libraryName),
+  join(packageDir, '..', '..', 'crates', 'target', 'release', libraryName),
+  join(packageDir, '..', '..', 'crates', 'target', 'debug', libraryName),
   join(packageDir, 'dist', 'native', libraryName),
 ].find((candidate) => existsSync(candidate))
 
@@ -214,7 +216,8 @@ function binaryUserBroadcast(topic: string, event: string, payload: unknown, ref
   const topicBytes = encoder.encode(topic)
   const eventBytes = encoder.encode(event)
   const refBytes = encoder.encode(ref)
-  const payloadBytes = encoder.encode(JSON.stringify(payload))
+  const rawBinary = payload instanceof Uint8Array
+  const payloadBytes = rawBinary ? payload : encoder.encode(JSON.stringify(payload))
   const out = new Uint8Array(7 + topicBytes.length + eventBytes.length + refBytes.length + payloadBytes.length)
   out[0] = 3
   out[1] = 0
@@ -222,7 +225,7 @@ function binaryUserBroadcast(topic: string, event: string, payload: unknown, ref
   out[3] = topicBytes.length
   out[4] = eventBytes.length
   out[5] = 0
-  out[6] = 1
+  out[6] = rawBinary ? 0 : 1
   out.set(refBytes, 7)
   out.set(topicBytes, 7 + refBytes.length)
   out.set(eventBytes, 7 + refBytes.length + topicBytes.length)
@@ -285,11 +288,20 @@ const VECTORS: ParityVector[] = [
     ],
   },
   {
-    name: 'binary user broadcasts bypass the JSON core identically',
+    name: 'binary JSON user broadcasts (sc_realtime_core_handle_binary_v2) preserve wire parity',
     steps: [
-      joinChannel(0, 'realtime:bin', '1', { broadcast: { self: true } }),
-      joinChannel(1, 'realtime:bin', '1', {}),
-      { socket: 0, binary: binaryUserBroadcast('realtime:bin', 'blob', { ok: true }) },
+      joinChannel(0, 'realtime:bin', '1', { broadcast: { self: true, ack: true } }),
+      joinChannel(1, 'realtime:bin', '1', { broadcast: { self: false, ack: false } }),
+      { socket: 0, binary: binaryUserBroadcast('realtime:bin', 'blob', { ok: true }, '9') },
+      { socket: 1, binary: binaryUserBroadcast('realtime:bin', 'large', { blob: 'y'.repeat(20 * 1024) }, '10') },
+    ],
+  },
+  {
+    name: 'raw binary user broadcasts (encoding=0) relay kind-4 binary frames identically',
+    steps: [
+      joinChannel(0, 'realtime:raw-bin', '1', { broadcast: { self: false, ack: true } }),
+      joinChannel(1, 'realtime:raw-bin', '1', {}),
+      { socket: 0, binary: binaryUserBroadcast('realtime:raw-bin', 'bytes', new Uint8Array([1, 2, 3, 4]), '11') },
     ],
   },
   {
@@ -333,11 +345,12 @@ const VECTORS: ParityVector[] = [
     ],
   },
   {
-    name: 'private channel read-only authorization rejects acked broadcasts',
+    name: 'private channel read-only authorization rejects acked broadcasts (JSON and binary v2)',
     authz: [{ read: true, write: false }],
     steps: [
       joinChannel(0, 'realtime:secret', '1', { private: true, broadcast: { ack: true } }),
       broadcast(0, 'realtime:secret', 'denied', { n: 1 }, '2'),
+      { socket: 0, binary: binaryUserBroadcast('realtime:secret', 'denied-bin', { n: 1 }, '9') },
       broadcast(0, 'realtime:secret', 'denied-silent', { n: 2 }),
       joinChannel(1, 'realtime:secret', '1', { private: true }),
       broadcast(1, 'realtime:secret', 'relayed', { n: 3 }, '2'),
@@ -359,18 +372,21 @@ const VECTORS: ParityVector[] = [
       broadcast(0, 'realtime:secret', 'before', { n: 1 }, '2'),
       { socket: 0, frame: { topic: 'realtime:secret', event: 'access_token', ref: '3', payload: { access_token: 'refreshed' } } },
       broadcast(0, 'realtime:secret', 'after', { n: 2 }, '4'),
+      { socket: 0, binary: binaryUserBroadcast('realtime:secret', 'after-bin', { n: 3 }, '5') },
     ],
   },
   {
-    name: 'mixed serializers per connection',
+    name: 'mixed serializers per connection across JSON and binary v2 broadcasts',
     vsns: ['2.0.0', '1.0.0'],
     steps: [
-      joinChannel(0, 'realtime:mixed', '1', {}),
-      joinChannel(1, 'realtime:mixed', '1', {}),
+      joinChannel(0, 'realtime:mixed', '1', { broadcast: { ack: true } }),
+      joinChannel(1, 'realtime:mixed', '1', { broadcast: { ack: true } }),
       heartbeat(0, '2'),
       heartbeat(1, '3'),
       broadcast(0, 'realtime:mixed', 'to-v1', { n: 1 }, '4'),
       broadcast(1, 'realtime:mixed', 'to-v2', { n: 2 }, '5'),
+      { socket: 0, binary: binaryUserBroadcast('realtime:mixed', 'bin-from-v2', { n: 3 }, '6') },
+      { socket: 1, binary: binaryUserBroadcast('realtime:mixed', 'bin-from-v1', { n: 4 }, '7') },
     ],
   },
   {

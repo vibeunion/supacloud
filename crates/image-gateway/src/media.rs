@@ -1597,19 +1597,25 @@ fn detect_cjk_fonts() -> bool {
         if KNOWN_PATHS.iter().any(|p| Path::new(p).exists()) {
             return true;
         }
-        if command_in_path("fc-list") {
-            if let Ok(output) = std::process::Command::new("fc-list")
-                .args([":lang=zh", "family"])
-                .output()
-            {
-                if output.status.success()
-                    && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
-                {
-                    return true;
-                }
-            }
-        }
-        false
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_system_fonts();
+        let found = db.faces().any(|face| {
+            face.families.iter().any(|(family, _)| {
+                let lower = family.to_ascii_lowercase();
+                lower.contains("cjk")
+                    || lower.contains("noto sans sc")
+                    || lower.contains("noto serif sc")
+                    || lower.contains("noto sans tc")
+                    || lower.contains("pingfang")
+                    || lower.contains("heiti")
+                    || lower.contains("wenquanyi")
+                    || lower.contains("source han")
+                    || lower.contains("yahei")
+                    || lower.contains("simhei")
+                    || lower.contains("droid sans fallback")
+            })
+        });
+        found
     })
 }
 
@@ -1646,13 +1652,19 @@ async fn run_media_command(
         .spawn()
         .map_err(|_| GatewayError::unprocessable(unavailable_msg))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input).await;
-        let _ = stdin.shutdown().await;
-    }
-
+    let stdin_opt = child.stdin.take();
+    let feed_and_wait = async move {
+        let feed = async move {
+            if let Some(mut stdin) = stdin_opt {
+                let _ = stdin.write_all(input).await;
+                let _ = stdin.shutdown().await;
+            }
+        };
+        let (_, wait_res) = tokio::join!(feed, child.wait_with_output());
+        wait_res
+    };
     let timeout = Duration::from_millis(timeout_ms.max(1_000));
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
+    let output = tokio::time::timeout(timeout, feed_and_wait)
         .await
         .map_err(|_| GatewayError::unprocessable(unavailable_msg))?
         .map_err(|_| GatewayError::unprocessable(unavailable_msg))?;

@@ -193,7 +193,7 @@ fn manifest_lists_exactly_the_routes_the_server_registers() {
         .iter()
         .map(|route| route.as_str().expect("routes are strings").to_owned())
         .collect();
-    assert_eq!(declared.len(), 7, "declared routes: {declared:?}");
+    assert_eq!(declared.len(), 8, "declared routes: {declared:?}");
 
     // Every declared route must exist on the listener. A manifest that lists a
     // path the router does not serve is worse than no manifest: the drift check

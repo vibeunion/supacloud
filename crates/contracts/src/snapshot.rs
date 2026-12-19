@@ -186,16 +186,34 @@ pub fn hash_opaque_api_key(raw_key: &str) -> String {
 }
 
 pub fn match_background_route(patterns: &[String], request_path: &str) -> bool {
-    let normalized = if request_path.starts_with('/') {
-        request_path
-    } else {
+    if !request_path.starts_with('/') || patterns.is_empty() {
         return false;
-    };
-    patterns.iter().any(|pattern| {
+    }
+    let mut builder = globset::GlobSetBuilder::new();
+    for pattern in patterns {
         if let Some(prefix) = pattern.strip_suffix("/*") {
-            normalized == prefix || normalized.starts_with(&format!("{prefix}/"))
-        } else {
-            normalized == pattern
+            if let Ok(exact) = globset::GlobBuilder::new(prefix)
+                .literal_separator(true)
+                .build()
+            {
+                builder.add(exact);
+            }
+            let deep = format!("{prefix}/**");
+            if let Ok(glob) = globset::GlobBuilder::new(&deep)
+                .literal_separator(true)
+                .build()
+            {
+                builder.add(glob);
+            }
+        } else if let Ok(glob) = globset::GlobBuilder::new(pattern)
+            .literal_separator(true)
+            .build()
+        {
+            builder.add(glob);
         }
-    })
+    }
+    builder
+        .build()
+        .map(|set| set.is_match(request_path))
+        .unwrap_or(false)
 }

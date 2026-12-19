@@ -39,7 +39,7 @@ export async function buildCandidate(
   const appEntry = entries?.appEntry ?? join(packageRoot, component === "management-api" ? "src/index.ts" : "server.ts");
   const entry = entries?.entry ?? join(packageRoot, component === "management-api" ? "src/standalone.ts" : "cli.ts");
   const plugins: Bun.BunPlugin[] = [];
-  if (mode === "aot") {
+  if (mode === "aot" && component === "management-api") {
     const moduleUrl = import.meta.resolve("elysia/plugin/aot/bun", pathToFileURL(appEntry).href);
     const { aot } = await import(moduleUrl) as {
       aot(entry: string, options: {
@@ -82,9 +82,13 @@ export async function buildCandidate(
     target: "bun", format: "esm", env: "disable", minify: false, splitting: false, metafile: true, plugins,
   });
   if (!result.success) throw new Error(result.logs.map(log => log.message).join("\n"));
-  if (mode === "aot" && !Object.keys(result.metafile?.inputs ?? {}).some(input =>
+  if (mode === "aot" && component === "management-api" && !Object.keys(result.metafile?.inputs ?? {}).some(input =>
     input.includes("elysia-aot") && input.endsWith("manifest"))) {
     throw new Error("AOT compiled manifest was not injected");
+  }
+  if (component === "edge-runtime" && Object.keys(result.metafile?.inputs ?? {}).some(input =>
+    /[\\/]node_modules[\\/](elysia|exact-mirror)[\\/]/.test(input))) {
+    throw new Error("edge-runtime native AOT build must not bundle elysia or exact-mirror runtime");
   }
   for (const artifact of result.outputs) {
     const source = await artifact.text();

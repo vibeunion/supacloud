@@ -184,7 +184,7 @@ jobs:
 
       - name: Install dependencies and build web-console + delivery
         run: |
-          sudo apt-get update && sudo apt-get install -y musl-tools podman patch xz-utils
+          sudo apt-get update && sudo apt-get install -y musl-tools podman patch xz-utils protobuf-compiler
           bun install --frozen-lockfile
           bash scripts/prepare_management_api_dependencies.sh
           (cd packages/edge-runtime && bun install --frozen-lockfile)
@@ -244,14 +244,16 @@ jobs:
           install -m 0755 "$IMAGE_OUT/supacloud-image" "$STAGE_DIR/core/bin/supacloud-image"
           install -m 0755 "$IMAGE_OUT/supacloud-image-onnx" "$STAGE_DIR/core/bin/supacloud-image-onnx"
 
-          JIT_OUT="$(mktemp -d)"
-          OUT_DIR="$JIT_OUT" bash scripts/build_supacloud_jit_gateway.sh
-          install -m 0755 "$JIT_OUT/supacloud-jit-gateway" "$STAGE_DIR/core/bin/supacloud-jit-gateway"
-
           RUST_OPS_OUT="$(mktemp -d)"
-          OUT_DIR="$RUST_OPS_OUT" SUPACLOUD_RUST_OPS_TARGET="$RUST_TARGET" bash scripts/build_supacloud_rust_ops.sh
-          for rust_bin in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
-            install -m 0755 "$RUST_OPS_OUT/$rust_bin" "$STAGE_DIR/core/bin/$rust_bin"
+          OUT_DIR="$RUST_OPS_OUT" \
+            SUPACLOUD_EMIT_PLATFORMD=true \
+            SUPACLOUD_EMIT_JIT_GATEWAY=true \
+            SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
+            SUPACLOUD_RUST_OPS_TARGET="$RUST_TARGET" \
+            bash scripts/build_supacloud_rust_ops.sh
+          install -m 0755 "$RUST_OPS_OUT/supacloud-platformd" "$STAGE_DIR/core/bin/supacloud-platformd"
+          for rust_bin in supacloud-jit-gateway supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
+            ln -f "$STAGE_DIR/core/bin/supacloud-platformd" "$STAGE_DIR/core/bin/$rust_bin"
           done
 
           # 6. Pinned GoTrue binary

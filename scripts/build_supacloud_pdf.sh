@@ -15,11 +15,19 @@ fi
 
 echo "=> Building supacloud-pdf-helper..."
 if [[ -n "$CARGO_FEATURES" ]]; then
-    (cd "$CRATE_DIR" && cargo build --release --locked --features "$CARGO_FEATURES")
+    cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --features "$CARGO_FEATURES"
 else
-    (cd "$CRATE_DIR" && cargo build --release --locked)
+    cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml"
 fi
-install -m 0755 \
-    "${CRATE_DIR}/target/release/supacloud-pdf-helper" \
-    "${OUT_DIR}/supacloud-pdf-helper"
+
+TARGET_BIN="${SCRIPT_DIR}/crates/target/release/supacloud-pdf-helper"
+if [[ ! -f "$TARGET_BIN" ]]; then
+    TARGET_BIN="${CRATE_DIR}/target/release/supacloud-pdf-helper"
+fi
+if [[ ! -f "$TARGET_BIN" ]]; then
+    echo "Build output not found at ${TARGET_BIN}" >&2
+    exit 1
+fi
+
+install -m 0755 "$TARGET_BIN" "${OUT_DIR}/supacloud-pdf-helper"
 echo "=> Successfully built: ${OUT_DIR}/supacloud-pdf-helper"

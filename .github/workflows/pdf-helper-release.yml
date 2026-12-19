@@ -4,6 +4,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - crates/Cargo.toml
+      - crates/Cargo.lock
       - crates/pdf-helper/**
       - scripts/build_supacloud_pdf.sh
       - scripts/install_supacloud_pdf.sh
@@ -49,7 +51,7 @@ jobs:
       - name: Check formatting, clippy, and tests
         working-directory: crates/pdf-helper
         run: |
-          cargo fmt --all --check
+          cargo fmt --package supacloud-pdf-helper -- --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
 
