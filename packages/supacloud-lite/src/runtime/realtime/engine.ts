@@ -227,6 +227,7 @@ export class RealtimeEngine {
   private crdtTopicEpochs = new Map<string, number>()
   /** Active debounce timers for write-behind CRDT snapshot persistence. */
   private crdtPersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private crdtRetryAttempts = new Map<string, number>()
   /** Active in-flight SQL flush promises per topic, drained on `flushCrdtSnapshots()` / `stop()`. */
   private crdtInFlightFlushes = new Map<string, Promise<void>>()
   private crdtTableReady: Promise<boolean> | null = null
@@ -448,6 +449,7 @@ export class RealtimeEngine {
     const hadInMemory = this.crdtSnapshots.delete(topic)
     this.crdtVersions.delete(topic)
     this.crdtPersistedVersions.delete(topic)
+    this.crdtRetryAttempts.delete(topic)
     this.crdtHydratedTopics.add(topic)
 
     const inFlight = this.crdtInFlightFlushes.get(topic)
@@ -517,21 +519,21 @@ export class RealtimeEngine {
     this.crdtHydratedTopics.add(topic)
   }
 
-  private markCrdtDirty(topic: string): void {
-    if (!this.canPersistCrdt()) return
-    const nextVersion = (this.crdtVersions.get(topic) ?? 0) + 1
-    this.crdtVersions.set(topic, nextVersion)
-    if (this.crdtPersistDebounceMs <= 0) {
-      void this.flushTopicCrdt(topic)
-      return
-    }
+  private scheduleCrdtFlush(topic: string, delayMs: number): void {
     if (this.crdtPersistTimers.has(topic)) return
     const timer = setTimeout(() => {
       this.crdtPersistTimers.delete(topic)
       void this.flushTopicCrdt(topic)
-    }, this.crdtPersistDebounceMs)
+    }, Math.max(0, delayMs))
     timer.unref?.()
     this.crdtPersistTimers.set(topic, timer)
+  }
+
+  private markCrdtDirty(topic: string): void {
+    if (!this.canPersistCrdt()) return
+    const nextVersion = (this.crdtVersions.get(topic) ?? 0) + 1
+    this.crdtVersions.set(topic, nextVersion)
+    this.scheduleCrdtFlush(topic, this.crdtPersistDebounceMs)
   }
 
   private flushTopicCrdt(topic: string): Promise<void> {
@@ -539,76 +541,96 @@ export class RealtimeEngine {
     const existing = this.crdtInFlightFlushes.get(topic)
     if (existing) return existing
 
-    const task = (async () => {
-      if (!(await this.ensureCrdtTable())) return
-      while ((this.crdtPersistedVersions.get(topic) ?? 0) < (this.crdtVersions.get(topic) ?? 0)) {
-        const epoch = this.crdtTopicEpochs.get(topic) ?? 0
-        const targetVersion = this.crdtVersions.get(topic) ?? 0
-        let snapshot = this.crdtSnapshots.get(topic)
-        if (!snapshot) break
-
-        // If the engine was never hydrated for `topic` before this write, read
-        // any pre-existing row first and merge conflict-free so a cold write
-        // never clobbers persisted collaborative edits.
-        if (!this.crdtHydratedTopics.has(topic)) {
-          const prior = await this.db.engine.query<{ snapshot_hex: string }>(
-            `select encode(snapshot, 'hex') as snapshot_hex
-             from realtime.crdt_snapshots
-             where topic = $1
-             limit 1`,
-            [topic]
-          )
-          if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epoch) break
-          const priorHex = prior.rows[0]?.snapshot_hex
-          if (
-            typeof priorHex === 'string' &&
-            priorHex.length > 0 &&
-            this.core?.mergeYrsUpdates &&
-            this.core.supportsBinaryV2 !== false
-          ) {
-            const diskBytes = hexToBytes(priorHex)
-            const latestInMemory = this.crdtSnapshots.get(topic) ?? snapshot
-            if (!uint8ArraysEqual(diskBytes, latestInMemory)) {
-              snapshot = this.mergeCrdtUpdates([diskBytes, latestInMemory])
-              this.crdtSnapshots.set(topic, snapshot)
-            }
-          }
-          this.crdtHydratedTopics.add(topic)
+    let flushed = false
+    let task: Promise<void> | undefined
+    task = (async () => {
+      try {
+        if (!(await this.ensureCrdtTable())) {
+          throw new Error('CRDT snapshot table is unavailable')
         }
+        while ((this.crdtPersistedVersions.get(topic) ?? 0) < (this.crdtVersions.get(topic) ?? 0)) {
+          const epoch = this.crdtTopicEpochs.get(topic) ?? 0
+          const targetVersion = this.crdtVersions.get(topic) ?? 0
+          let snapshot = this.crdtSnapshots.get(topic)
+          if (!snapshot) break
 
-        if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epoch) break
-        snapshot = this.crdtSnapshots.get(topic)
-        if (!snapshot) break
+          // If the engine was never hydrated for `topic` before this write, read
+          // any pre-existing row first and merge conflict-free so a cold write
+          // never clobbers persisted collaborative edits.
+          if (!this.crdtHydratedTopics.has(topic)) {
+            const prior = await this.db.engine.query<{ snapshot_hex: string }>(
+              `select encode(snapshot, 'hex') as snapshot_hex
+               from realtime.crdt_snapshots
+               where topic = $1
+               limit 1`,
+              [topic]
+            )
+            if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epoch) break
+            const priorHex = prior.rows[0]?.snapshot_hex
+            if (
+              typeof priorHex === 'string' &&
+              priorHex.length > 0 &&
+              this.core?.mergeYrsUpdates &&
+              this.core.supportsBinaryV2 !== false
+            ) {
+              const diskBytes = hexToBytes(priorHex)
+              const latestInMemory = this.crdtSnapshots.get(topic) ?? snapshot
+              if (!uint8ArraysEqual(diskBytes, latestInMemory)) {
+                snapshot = this.mergeCrdtUpdates([diskBytes, latestInMemory])
+                this.crdtSnapshots.set(topic, snapshot)
+              }
+            }
+            this.crdtHydratedTopics.add(topic)
+          }
 
-        await this.db.engine.query(
-          `insert into realtime.crdt_snapshots (topic, snapshot, byte_length, revision, inserted_at, updated_at)
-           values ($1, decode($2, 'hex'), $3, 1, now(), now())
-           on conflict (topic) do update set
-             snapshot = excluded.snapshot,
-             byte_length = excluded.byte_length,
-             revision = realtime.crdt_snapshots.revision + 1,
-             updated_at = now()`,
-          [topic, bytesToHex(snapshot), snapshot.byteLength]
-        )
+          if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epoch) break
+          snapshot = this.crdtSnapshots.get(topic)
+          if (!snapshot) break
 
-        if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epoch) break
-        this.crdtPersistedVersions.set(
-          topic,
-          Math.max(this.crdtPersistedVersions.get(topic) ?? 0, targetVersion)
-        )
+          await this.db.engine.query(
+            `insert into realtime.crdt_snapshots (topic, snapshot, byte_length, revision, inserted_at, updated_at)
+             values ($1, decode($2, 'hex'), $3, 1, now(), now())
+             on conflict (topic) do update set
+               snapshot = excluded.snapshot,
+               byte_length = excluded.byte_length,
+               revision = realtime.crdt_snapshots.revision + 1,
+               updated_at = now()`,
+            [topic, bytesToHex(snapshot), snapshot.byteLength]
+          )
+
+          if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epoch) break
+          this.crdtPersistedVersions.set(
+            topic,
+            Math.max(this.crdtPersistedVersions.get(topic) ?? 0, targetVersion)
+          )
+        }
+        this.crdtRetryAttempts.delete(topic)
+        flushed = true
+      } catch {
+        const pending =
+          (this.crdtPersistedVersions.get(topic) ?? 0) < (this.crdtVersions.get(topic) ?? 0)
+        if (pending) {
+          const attempt = (this.crdtRetryAttempts.get(topic) ?? 0) + 1
+          this.crdtRetryAttempts.set(topic, attempt)
+          const delayMs = Math.min(30_000, 250 * 2 ** Math.min(attempt - 1, 6))
+          this.scheduleCrdtFlush(topic, delayMs)
+        }
+      } finally {
+        if (this.crdtInFlightFlushes.get(topic) === task) {
+          this.crdtInFlightFlushes.delete(topic)
+        }
+        // If another update bumped crdtVersions right as the loop exited, re-trigger
+        // through a timer rather than recursing synchronously.
+        if (
+          flushed &&
+          this.crdtSnapshots.has(topic) &&
+          (this.crdtPersistedVersions.get(topic) ?? 0) < (this.crdtVersions.get(topic) ?? 0) &&
+          !this.crdtPersistTimers.has(topic)
+        ) {
+          this.scheduleCrdtFlush(topic, 0)
+        }
       }
-    })().finally(() => {
-      if (this.crdtInFlightFlushes.get(topic) === task) {
-        this.crdtInFlightFlushes.delete(topic)
-      }
-      // If another update bumped crdtVersions right as the loop exited, re-trigger.
-      if (
-        (this.crdtPersistedVersions.get(topic) ?? 0) < (this.crdtVersions.get(topic) ?? 0) &&
-        !this.crdtPersistTimers.has(topic)
-      ) {
-        void this.flushTopicCrdt(topic)
-      }
-    })
+    })()
 
     this.crdtInFlightFlushes.set(topic, task)
     return task

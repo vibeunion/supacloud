@@ -88,8 +88,9 @@ export class DistributedLockService {
     ) {
       return null;
     }
+    let response: Response;
     try {
-      const response = await fetch(
+      response = await fetch(
         `http://${config.rustDataGatewayInternal}/v1/projects/${encodeURIComponent(projectRef)}${subpath}`,
         {
           method: "POST",
@@ -101,10 +102,23 @@ export class DistributedLockService {
           signal: AbortSignal.timeout(config.pgredisRuntimeInternalTimeoutMs),
         },
       );
-      if (!response.ok) return null;
+    } catch (error) {
+      throw new Error(
+        `Rust data-gateway lock delegation failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(
+        `Rust data-gateway lock delegation failed (${response.status})${detail ? `: ${detail}` : ""}`,
+      );
+    }
+    try {
       return (await response.json()) as T;
-    } catch {
-      return null;
+    } catch (error) {
+      throw new Error(
+        `Rust data-gateway lock delegation returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 

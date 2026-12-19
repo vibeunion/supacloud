@@ -114,6 +114,7 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
             compat_bind_port: None,
             compat_bind_host: "127.0.0.1".to_owned(),
         },
+        control_db: None,
         jwt_secret_fallback: None,
         internal_token: Some(TEST_PGREDIS_SECRET.to_owned()),
         platform_capability_secret: Some(TEST_CAPABILITY_SECRET.to_owned()),

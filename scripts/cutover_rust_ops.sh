@@ -33,6 +33,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 MGMT_ENV_FILE="${MGMT_ENV_FILE:-/etc/supabase/management-api.env}"
+DGW_ENV_FILE="${DGW_ENV_FILE:-/etc/supabase/data-gateway.env}"
 FUNCTIONS_ROOT="${FUNCTIONS_ROOT:-/opt/supacloud/functions}"
 SNAPSHOT_DIR="${SNAPSHOT_DIR:-/var/lib/supacloud/runtime}"
 SCHEME="http"
@@ -237,7 +238,7 @@ set_env_flag() {
     mkdir -p "$(dirname "$MGMT_ENV_FILE")"
     touch "$MGMT_ENV_FILE"
     if grep -q "^${key}=" "$MGMT_ENV_FILE"; then
-        sed -i.bak "s/^${key}=.*/${key}=${val}/" "$MGMT_ENV_FILE"
+        sed -i.bak "s|^${key}=.*|${key}=${val}|" "$MGMT_ENV_FILE"
     else
         echo "${key}=${val}" >> "$MGMT_ENV_FILE"
     fi
@@ -263,6 +264,13 @@ set_env_file_flag() {
     fi
 }
 
+read_env_file_value() {
+    local file="$1"
+    local key="$2"
+    [[ -f "$file" ]] || return 0
+    sed -n "s/^${key}=//p" "$file" | tail -n 1
+}
+
 if [[ "$MODE" == "rollback" ]]; then
     echo "=== [Rollback] Restoring emergency legacy-bun fallback state ==="
     set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"
@@ -277,6 +285,7 @@ if [[ "$MODE" == "rollback" ]]; then
     run_step systemctl stop supacloud-data-gateway.service supacloud-opsd.service supacloud-worker-supervisor.service || true
     run_step systemctl enable --now supacloud-pgredis-runtime.service || true
     run_step systemctl enable --now supacloud-storage-data-plane.service || true
+    run_step systemctl try-restart supacloud-edge-runtime.service || true
     run_step systemctl restart supacloud.service
     echo "=== [Rollback] Completed ==="
     exit 0
@@ -317,10 +326,25 @@ run_step systemctl enable --now supacloud-data-gateway.service
 probe_health "supacloud-data-gateway" "$DGW_ENDPOINT"
 
 echo "=== Step 5/6: Reload signed tenant snapshot into data-gateway & switch Caddy hot-path flag ==="
+INTERNAL_TOKEN=""
+for candidate_key in DATA_GATEWAY_INTERNAL_TOKEN PGREDIS_RUNTIME_INTERNAL_TOKEN MASTER_TOKEN; do
+    INTERNAL_TOKEN="$(read_env_file_value "$DGW_ENV_FILE" "$candidate_key")"
+    if [[ -n "$INTERNAL_TOKEN" ]]; then
+        break
+    fi
+    INTERNAL_TOKEN="$(read_env_file_value "$MGMT_ENV_FILE" "$candidate_key")"
+    if [[ -n "$INTERNAL_TOKEN" ]]; then
+        break
+    fi
+done
+if [[ -z "$INTERNAL_TOKEN" && "$MODE" != "dry-run" ]]; then
+    echo "Missing internal gateway token in ${DGW_ENV_FILE} or ${MGMT_ENV_FILE}; refusing unauthenticated snapshot reload" >&2
+    exit 1
+fi
 if [[ "$MODE" == "dry-run" ]]; then
-    echo "[DRY-RUN] curl -fsS -X POST ${DGW_ENDPOINT}/internal/snapshot/reload"
+    echo "[DRY-RUN] curl -fsS -X POST -H 'x-supacloud-internal-auth: Bearer <internal-token>' ${DGW_ENDPOINT}/internal/snapshot/reload"
 else
-    curl -fsS -X POST "${DGW_ENDPOINT}/internal/snapshot/reload" >/dev/null
+    curl -fsS -X POST -H "x-supacloud-internal-auth: Bearer ${INTERNAL_TOKEN}" "${DGW_ENDPOINT}/internal/snapshot/reload" >/dev/null
 fi
 set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "rust"
 set_env_flag "SUPACLOUD_PGREDIS_ENGINE" "rust"
@@ -332,6 +356,7 @@ if [[ -f "$EDGE_ENV_FILE" || "$MODE" == "dry-run" ]]; then
 fi
 run_step systemctl disable --now supacloud-pgredis-runtime.service || true
 run_step systemctl disable --now supacloud-storage-data-plane.service || true
+run_step systemctl try-restart supacloud-edge-runtime.service || true
 
 echo "=== Step 6/6: Lift quiesce barrier & reconcile Caddy routes onto Rust data-gateway (:9112) ==="
 set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"

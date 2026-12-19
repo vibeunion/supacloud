@@ -497,6 +497,15 @@ async fn handle_socket(
     info!(conn_id = %conn_id, "WebSocket client disconnected");
 }
 
+fn phoenix_crdt_room_id(topic: &str, is_private: bool) -> String {
+    let base = topic.strip_prefix("realtime:").unwrap_or(topic).trim();
+    if is_private {
+        format!("private:{base}")
+    } else {
+        base.to_owned()
+    }
+}
+
 async fn handle_raw_binary_broadcast(
     state: &AppState,
     tenant_id: &str,
@@ -523,9 +532,17 @@ async fn handle_raw_binary_broadcast(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
             .unwrap_or(0);
+        let crdt_room_id =
+            phoenix_crdt_room_id(&push.topic, hub.subscription_private(conn_id, &push.topic));
         if let Err(err) = state
             .crdt_hub
-            .apply_raw_yjs_update_persisted(tenant_id, &push.topic, conn_id, now_ms, &push.payload)
+            .apply_raw_yjs_update_persisted(
+                tenant_id,
+                &crdt_room_id,
+                conn_id,
+                now_ms,
+                &push.payload,
+            )
             .await
         {
             debug!(
@@ -748,9 +765,10 @@ async fn handle_client_message(
         }
 
         let (replayed_crdt_bytes, crdt_lease) = if crdt_enabled {
+            let crdt_room_id = phoenix_crdt_room_id(topic, is_private);
             let (bytes, lease) = state
                 .crdt_hub
-                .join_phoenix_crdt_room(tenant_id, topic)
+                .join_phoenix_crdt_room(tenant_id, &crdt_room_id)
                 .await;
             (bytes, Some(Arc::new(lease)))
         } else {
@@ -1150,6 +1168,18 @@ mod tests {
         assert_eq!(reply[0]["schema"], Value::Null);
         assert_eq!(reply[0]["table"], "cards");
         assert_eq!(reply[0]["filter"], "id=eq.42");
+    }
+
+    #[test]
+    fn phoenix_crdt_room_id_separates_private_and_public_topics() {
+        assert_eq!(phoenix_crdt_room_id("realtime:room", false), "room");
+        assert_eq!(phoenix_crdt_room_id("room", false), "room");
+        assert_eq!(phoenix_crdt_room_id("realtime:room", true), "private:room");
+        assert_eq!(phoenix_crdt_room_id("room", true), "private:room");
+        assert_ne!(
+            phoenix_crdt_room_id("realtime:room", true),
+            phoenix_crdt_room_id("realtime:room", false)
+        );
     }
 
     #[test]

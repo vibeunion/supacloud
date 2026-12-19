@@ -410,13 +410,13 @@ pub async fn migrate_unexpired_idempotency_keys(
     control_dsn: &str,
     pgredis_tenants_dir: &Path,
     project_refs: &[String],
-) -> usize {
-    let Ok(ctrl_pool) = supacloud_runtime_core::pg_pool::build_pg_pool(control_dsn, 2) else {
-        return 0;
-    };
-    let Ok(ctrl_client) = ctrl_pool.get().await else {
-        return 0;
-    };
+) -> Result<usize, String> {
+    let ctrl_pool = supacloud_runtime_core::pg_pool::build_pg_pool(control_dsn, 2)
+        .map_err(|e| format!("failed to build control-plane pool: {e}"))?;
+    let ctrl_client = ctrl_pool
+        .get()
+        .await
+        .map_err(|e| format!("failed to connect to control-plane database: {e}"))?;
 
     let has_table = ctrl_client
         .query_opt(
@@ -424,24 +424,15 @@ pub async fn migrate_unexpired_idempotency_keys(
             &[],
         )
         .await
-        .ok()
-        .flatten()
+        .map_err(|e| format!("failed to inspect project_idempotency_keys table: {e}"))?
         .is_some_and(|r| r.get::<_, bool>(0));
     if !has_table {
-        return 0;
+        return Ok(0);
     }
 
     let mut migrated_total = 0usize;
     for project_ref in project_refs {
-        let env_map =
-            parse_env_file(&pgredis_tenants_dir.join(format!("{project_ref}_pgredis.env")));
-        let Some(tenant_dsn) = env_map
-            .get("PGREDIS_DATABASE_URL")
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let Ok(rows) = ctrl_client
+        let rows = ctrl_client
             .query(
                 "SELECT idem_key, request_hash, status, status_code,
                         COALESCE(response_headers::text, '{}'),
@@ -452,19 +443,27 @@ pub async fn migrate_unexpired_idempotency_keys(
                 &[project_ref],
             )
             .await
-        else {
-            continue;
-        };
+            .map_err(|e| format!("failed to read idempotency rows for {project_ref}: {e}"))?;
         if rows.is_empty() {
             continue;
         }
-        let Ok(ten_pool) = supacloud_runtime_core::pg_pool::build_pg_pool(tenant_dsn, 2) else {
-            continue;
+        let env_map =
+            parse_env_file(&pgredis_tenants_dir.join(format!("{project_ref}_pgredis.env")));
+        let Some(tenant_dsn) = env_map
+            .get("PGREDIS_DATABASE_URL")
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(format!(
+                "missing PGREDIS_DATABASE_URL for project {project_ref} with unexpired idempotency rows"
+            ));
         };
-        let Ok(ten_client) = ten_pool.get().await else {
-            continue;
-        };
-        if ten_client
+        let ten_pool = supacloud_runtime_core::pg_pool::build_pg_pool(tenant_dsn, 2)
+            .map_err(|e| format!("failed to build tenant pool for {project_ref}: {e}"))?;
+        let ten_client = ten_pool
+            .get()
+            .await
+            .map_err(|e| format!("failed to connect to tenant database for {project_ref}: {e}"))?;
+        ten_client
             .batch_execute(
                 "CREATE TABLE IF NOT EXISTS public.supacloud_idempotency_keys (
                     project_ref text NOT NULL,
@@ -483,10 +482,9 @@ pub async fn migrate_unexpired_idempotency_keys(
                     ON public.supacloud_idempotency_keys (expires_at);",
             )
             .await
-            .is_err()
-        {
-            continue;
-        }
+            .map_err(|e| {
+                format!("failed to ensure tenant idempotency table for {project_ref}: {e}")
+            })?;
         for row in rows {
             let idem_key: String = row.get(0);
             let request_hash: String = row.get(1);
@@ -497,7 +495,7 @@ pub async fn migrate_unexpired_idempotency_keys(
             let expires_at: std::time::SystemTime = row.get(6);
             let created_at: std::time::SystemTime = row.get(7);
             let updated_at: std::time::SystemTime = row.get(8);
-            if let Ok(n) = ten_client
+            let inserted = ten_client
                 .execute(
                     "INSERT INTO public.supacloud_idempotency_keys (
                        project_ref, idem_key, request_hash, status, status_code,
@@ -521,10 +519,11 @@ pub async fn migrate_unexpired_idempotency_keys(
                     ],
                 )
                 .await
-            {
-                migrated_total += n as usize;
-            }
+                .map_err(|e| {
+                    format!("failed to copy idempotency key {idem_key} for {project_ref}: {e}")
+                })?;
+            migrated_total += inserted as usize;
         }
     }
-    migrated_total
+    Ok(migrated_total)
 }

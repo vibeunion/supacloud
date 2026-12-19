@@ -30,3 +30,6 @@ parking_lot.workspace = true
 thiserror.workspace = true
 supacloud-runtime-core.workspace = true
 schemars.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+tokio-rustls = "0.26"

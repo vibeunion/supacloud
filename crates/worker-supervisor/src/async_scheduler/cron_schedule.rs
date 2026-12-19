@@ -200,7 +200,8 @@ impl AsyncSchedulerRuntime {
 
                 for row in due_rows {
                     let project_ref: String = row.get(0);
-                    let schedule_id: String = row.get(1);
+                    let schedule_uuid: Uuid = row.get(1);
+                    let schedule_id = schedule_uuid.to_string();
                     let schedule_name: String = row.get(2);
                     let kind: String = row.get(3);
                     let cron_expr: String = row.get(4);
@@ -219,7 +220,7 @@ impl AsyncSchedulerRuntime {
                                  SET enabled = FALSE, completed_at = NOW(),
                                      claim_lease_until = NULL, claimed_by = NULL, updated_at = NOW()
                                  WHERE project_ref = $1 AND schedule_id = $2 AND kind = 'once' AND enabled",
-                                &[&project_ref, &schedule_id],
+                                &[&project_ref, &schedule_uuid],
                             )
                             .await
                             .unwrap_or(0);
@@ -252,7 +253,7 @@ impl AsyncSchedulerRuntime {
                             let _ = client
                                 .execute(
                                     "DELETE FROM public.scheduled_jobs WHERE project_ref = $1 AND schedule_id = $2",
-                                    &[&project_ref, &schedule_id],
+                                    &[&project_ref, &schedule_uuid],
                                 )
                                 .await;
                             continue;
@@ -273,7 +274,7 @@ impl AsyncSchedulerRuntime {
                         let _ = client
                             .execute(
                                 "DELETE FROM public.scheduled_jobs WHERE project_ref = $1 AND schedule_id = $2",
-                                &[&project_ref, &schedule_id],
+                                &[&project_ref, &schedule_uuid],
                             )
                             .await;
                         continue;
@@ -284,7 +285,7 @@ impl AsyncSchedulerRuntime {
                             "UPDATE public.scheduled_jobs
                              SET next_run_at = $3, claim_lease_until = NULL, claimed_by = NULL, updated_at = NOW()
                              WHERE project_ref = $1 AND schedule_id = $2 AND enabled AND next_run_at = $4",
-                            &[&project_ref, &schedule_id, &next_ts, &due_at],
+                            &[&project_ref, &schedule_uuid, &next_ts, &due_at],
                         )
                         .await
                         .unwrap_or(0);
@@ -324,35 +325,45 @@ impl AsyncSchedulerRuntime {
                         i64::from(grace_sec),
                         max_catch_up.max(1) as usize,
                     );
+                    let misfire_delay_ms =
+                        i32::try_from(misfire.misfire_delay_ms.max(0)).unwrap_or(i32::MAX);
                     for skipped_ms in misfire.skip {
                         let skipped_ts = ms_to_system_time(skipped_ms);
                         let reason = format!("misfire_skipped_after_{grace_sec}s");
-                        let _ = client
+                        if let Err(err) = client
                             .execute(
                                 "INSERT INTO public.scheduled_function_runs (
                                    project_ref, schedule_id, schedule_name, scheduled_for,
                                    status, attempt, max_attempts, next_attempt_at,
                                    trigger_source, timezone, misfire_delay_ms, error, finished_at
                                  ) VALUES (
-                                   $1, $2::uuid, $3, $4,
+                                   $1, $2, $3, $4,
                                    'skipped', 0, 1, NOW(),
                                    'schedule', $5, $6, $7, NOW()
                                  )
                                  ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING",
                                 &[
                                     &project_ref,
-                                    &schedule_id,
+                                    &schedule_uuid,
                                     &schedule_name,
                                     &skipped_ts,
                                     &timezone,
-                                    &misfire.misfire_delay_ms,
+                                    &misfire_delay_ms,
                                     &reason,
                                 ],
                             )
-                            .await;
+                            .await
+                        {
+                            warn!(
+                                project = %project_ref,
+                                schedule_id = %schedule_id,
+                                error = %err,
+                                "Failed to record skipped scheduled function run"
+                            );
+                        }
                     }
                     for occ_ms in misfire.enqueue {
-                        let _ = self
+                        if let Err(err) = self
                             .enqueue_scheduled_run(
                                 &project_ref,
                                 &schedule_id,
@@ -362,9 +373,17 @@ impl AsyncSchedulerRuntime {
                                 overlap_policy,
                                 "schedule",
                                 &timezone,
-                                Some(misfire.misfire_delay_ms),
+                                Some(i64::from(misfire_delay_ms)),
                             )
-                            .await;
+                            .await
+                        {
+                            warn!(
+                                project = %project_ref,
+                                schedule_id = %schedule_id,
+                                error = %err,
+                                "Failed to enqueue scheduled function run"
+                            );
+                        }
                     }
                 }
             }
@@ -476,6 +495,8 @@ impl AsyncSchedulerRuntime {
         let Ok(schedule_uuid) = Uuid::parse_str(schedule_id) else {
             return Ok(());
         };
+        let misfire_delay_ms =
+            misfire_delay_ms.map(|delay| i32::try_from(delay.max(0)).unwrap_or(i32::MAX));
         let mut tx_client = self.control_db.get().await?;
         let tx = tx_client.transaction().await.map_err(|e| e.to_string())?;
         let inflight_limit: Option<i64> = match overlap_policy {
@@ -531,9 +552,8 @@ impl AsyncSchedulerRuntime {
                     .is_some();
                 if !exists {
                     let skip_reason = format!("overlap_skipped_({overlap_policy})");
-                    let _ = tx
-                        .execute(
-                            "INSERT INTO public.scheduled_function_runs (
+                    tx.execute(
+                        "INSERT INTO public.scheduled_function_runs (
                                project_ref, schedule_id, schedule_name, scheduled_for,
                                status, attempt, max_attempts, next_attempt_at,
                                trigger_source, timezone, misfire_delay_ms, error, finished_at
@@ -541,44 +561,45 @@ impl AsyncSchedulerRuntime {
                                $1, $2, $3, $4, 'skipped', 0, $5, NOW(), $6, $7, $8, $9, NOW()
                              )
                              ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING",
-                            &[
-                                &project_ref,
-                                &schedule_uuid,
-                                &schedule_name,
-                                &scheduled_for,
-                                &max_attempts,
-                                &trigger_source,
-                                &timezone,
-                                &misfire_delay_ms,
-                                &skip_reason,
-                            ],
-                        )
-                        .await;
+                        &[
+                            &project_ref,
+                            &schedule_uuid,
+                            &schedule_name,
+                            &scheduled_for,
+                            &max_attempts,
+                            &trigger_source,
+                            &timezone,
+                            &misfire_delay_ms,
+                            &skip_reason,
+                        ],
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
                 }
             }
         } else {
-            let _ = tx
-                .execute(
-                    "INSERT INTO public.scheduled_function_runs (
-                       project_ref, schedule_id, schedule_name, scheduled_for,
-                       status, attempt, max_attempts, next_attempt_at,
-                       trigger_source, timezone, misfire_delay_ms
-                     ) VALUES (
-                       $1, $2, $3, $4, 'pending', 0, $5, NOW(), $6, $7, $8
-                     )
-                     ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING",
-                    &[
-                        &project_ref,
-                        &schedule_uuid,
-                        &schedule_name,
-                        &scheduled_for,
-                        &max_attempts,
-                        &trigger_source,
-                        &timezone,
-                        &misfire_delay_ms,
-                    ],
-                )
-                .await;
+            tx.execute(
+                "INSERT INTO public.scheduled_function_runs (
+                   project_ref, schedule_id, schedule_name, scheduled_for,
+                   status, attempt, max_attempts, next_attempt_at,
+                   trigger_source, timezone, misfire_delay_ms
+                 ) VALUES (
+                   $1, $2, $3, $4, 'pending', 0, $5, NOW(), $6, $7, $8
+                 )
+                 ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING",
+                &[
+                    &project_ref,
+                    &schedule_uuid,
+                    &schedule_name,
+                    &scheduled_for,
+                    &max_attempts,
+                    &trigger_source,
+                    &timezone,
+                    &misfire_delay_ms,
+                ],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
         }
         tx.commit().await.map_err(|e| e.to_string())
     }
