@@ -1,0 +1,1302 @@
+{
+  "contracts": {
+    "DataPlaneSnapshot": {
+      "$defs": {
+        "ApiPrincipalRole": {
+          "enum": [
+            "anon",
+            "authenticated",
+            "service_role"
+          ],
+          "type": "string"
+        },
+        "JwksRsaOrEcPublicKey": {
+          "additionalProperties": false,
+          "properties": {
+            "alg": {
+              "type": "string"
+            },
+            "crv": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "e": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kid": {
+              "type": "string"
+            },
+            "kty": {
+              "type": "string"
+            },
+            "n": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "x": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "y": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kid",
+            "kty",
+            "alg"
+          ],
+          "type": "object"
+        },
+        "OpaqueKeyDigestEntry": {
+          "additionalProperties": false,
+          "description": "SHA-256 digest record for opaque `sb_publishable_*` / `sb_secret_*` keys\nso `supacloud-data-gateway` authenticates directly without calling Management API\nor storing plaintext keys in the snapshot.",
+          "properties": {
+            "digestSha256": {
+              "type": "string"
+            },
+            "expiresAtMs": {
+              "default": null,
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "keyId": {
+              "type": "string"
+            },
+            "role": {
+              "$ref": "#/$defs/ApiPrincipalRole"
+            }
+          },
+          "required": [
+            "keyId",
+            "digestSha256",
+            "role"
+          ],
+          "type": "object"
+        },
+        "TenantDataPlaneProjection": {
+          "additionalProperties": false,
+          "properties": {
+            "activeFrontendReleaseId": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "activeFunctionReleaseId": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "backgroundRoutes": {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "default": {},
+              "type": "object"
+            },
+            "jwksPublicKeys": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/JwksRsaOrEcPublicKey"
+              },
+              "type": "array"
+            },
+            "opaqueKeys": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/OpaqueKeyDigestEntry"
+              },
+              "type": "array"
+            },
+            "postrustPort": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "projectRef": {
+              "type": "string"
+            },
+            "rateLimitRps": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "$ref": "#/$defs/TenantServingStatus"
+            },
+            "storageMaxObjectBytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "projectRef",
+            "status",
+            "postrustPort",
+            "rateLimitRps",
+            "storageMaxObjectBytes"
+          ],
+          "type": "object"
+        },
+        "TenantServingStatus": {
+          "enum": [
+            "active",
+            "paused",
+            "maintenance_quiesced"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "globalMaintenanceQuiesced": {
+          "type": "boolean"
+        },
+        "issuedAt": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "signatureHmacSha256": {
+          "type": "string"
+        },
+        "tenants": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TenantDataPlaneProjection"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "schema",
+        "generation",
+        "issuedAt",
+        "globalMaintenanceQuiesced",
+        "tenants",
+        "signatureHmacSha256"
+      ],
+      "title": "DataPlaneSnapshot",
+      "type": "object"
+    },
+    "MigrationSafetyClassification": {
+      "$defs": {
+        "DestructiveDdlFinding": {
+          "additionalProperties": false,
+          "properties": {
+            "ruleCode": {
+              "type": "string"
+            },
+            "statementIndex": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "statementIndex",
+            "ruleCode",
+            "summary"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "autoRollbackEligible": {
+          "type": "boolean"
+        },
+        "destructiveFindings": {
+          "items": {
+            "$ref": "#/$defs/DestructiveDdlFinding"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "autoRollbackEligible",
+        "destructiveFindings"
+      ],
+      "title": "MigrationSafetyClassification",
+      "type": "object"
+    },
+    "ReleaseReceiptV2": {
+      "$defs": {
+        "ReleaseReceiptPhase": {
+          "enum": [
+            "planned",
+            "mutating",
+            "applied",
+            "reconciled",
+            "rollback-required",
+            "rolled-back"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "afterReadBack": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "beforeReadBack": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/ReleaseReceiptPhase"
+        },
+        "releaseId": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "scopeSha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "releaseId",
+        "scopeSha256",
+        "phase"
+      ],
+      "title": "ReleaseReceiptV2",
+      "type": "object"
+    },
+    "ReleaseSagaCheckpoint": {
+      "$defs": {
+        "ActiveFrontendPointer": {
+          "additionalProperties": false,
+          "properties": {
+            "activationId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "deploymentId": {
+              "type": "string"
+            },
+            "previousRouteKind": {
+              "type": "string"
+            },
+            "releaseId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "treeSha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "deploymentId",
+            "previousRouteKind"
+          ],
+          "type": "object"
+        },
+        "ActiveFunctionMemberPointer": {
+          "additionalProperties": false,
+          "properties": {
+            "activationId": {
+              "type": "string"
+            },
+            "artifactSha256": {
+              "type": "string"
+            },
+            "slug": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug",
+            "version",
+            "activationId",
+            "artifactSha256"
+          ],
+          "type": "object"
+        },
+        "AfterReadBackSnapshot": {
+          "additionalProperties": false,
+          "properties": {
+            "appliedMigrations": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "frontend": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ActiveFrontendPointer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "functionGeneration": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "functionReleaseId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "functions": {
+              "items": {
+                "$ref": "#/$defs/ActiveFunctionMemberPointer"
+              },
+              "type": "array"
+            },
+            "postrustReloadTier": {
+              "type": "string"
+            },
+            "reconciledResources": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "schedules": {
+              "items": {
+                "$ref": "#/$defs/DesiredScheduleSpec"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "functionGeneration",
+            "functions",
+            "appliedMigrations",
+            "postrustReloadTier",
+            "reconciledResources"
+          ],
+          "type": "object"
+        },
+        "BeforeReadBackSnapshot": {
+          "additionalProperties": false,
+          "properties": {
+            "frontend": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ActiveFrontendPointer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "functionGeneration": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "functionReleaseId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "functions": {
+              "items": {
+                "$ref": "#/$defs/ActiveFunctionMemberPointer"
+              },
+              "type": "array"
+            },
+            "maxMigrationVersion": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "schedules": {
+              "items": {
+                "$ref": "#/$defs/DesiredScheduleSpec"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "functionGeneration",
+            "functions"
+          ],
+          "type": "object"
+        },
+        "ChildMutationIds": {
+          "additionalProperties": false,
+          "properties": {
+            "frontendActivationId": {
+              "type": "string"
+            },
+            "functionActivationId": {
+              "type": "string"
+            },
+            "rollbackFrontendId": {
+              "type": "string"
+            },
+            "rollbackFunctionId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "functionActivationId",
+            "frontendActivationId",
+            "rollbackFunctionId",
+            "rollbackFrontendId"
+          ],
+          "type": "object"
+        },
+        "DesiredScheduleSpec": {
+          "additionalProperties": false,
+          "properties": {
+            "cron": {
+              "type": "string"
+            },
+            "maxAttempts": {
+              "default": null,
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "method": {
+              "$ref": "#/$defs/ScheduleHttpMethod"
+            },
+            "name": {
+              "type": "string"
+            },
+            "overlapPolicy": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduleOverlapPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "slug": {
+              "type": "string"
+            },
+            "timeoutSeconds": {
+              "default": null,
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "slug",
+            "cron",
+            "method"
+          ],
+          "type": "object"
+        },
+        "ReleaseReceiptPhase": {
+          "enum": [
+            "planned",
+            "mutating",
+            "applied",
+            "reconciled",
+            "rollback-required",
+            "rolled-back"
+          ],
+          "type": "string"
+        },
+        "ReleaseReceiptV2": {
+          "additionalProperties": false,
+          "properties": {
+            "afterReadBack": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "beforeReadBack": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "phase": {
+              "$ref": "#/$defs/ReleaseReceiptPhase"
+            },
+            "releaseId": {
+              "type": "string"
+            },
+            "schema": {
+              "type": "string"
+            },
+            "scopeSha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "releaseId",
+            "scopeSha256",
+            "phase"
+          ],
+          "type": "object"
+        },
+        "ReleaseSagaStep": {
+          "enum": [
+            "preflight_fenced",
+            "resources_reconciled",
+            "migrations_applied",
+            "postrust_schema_synced",
+            "candidates_preheated",
+            "functions_activated",
+            "frontend_activated",
+            "schedules_converged",
+            "canary_verifying",
+            "reconciled",
+            "rollback_schedules",
+            "rollback_frontend",
+            "rollback_functions",
+            "rolled_back"
+          ],
+          "type": "string"
+        },
+        "ScheduleHttpMethod": {
+          "enum": [
+            "GET",
+            "POST"
+          ],
+          "type": "string"
+        },
+        "ScheduleOverlapPolicy": {
+          "enum": [
+            "skip",
+            "buffer_one",
+            "allow"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Durable checkpoint stored in `project_mutations.checkpoint` (verified against\n64 KiB cap and `SENSITIVE_PROJECTION_KEYS` ban).",
+      "properties": {
+        "afterSnapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AfterReadBackSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "autoRollbackEligible": {
+          "type": "boolean"
+        },
+        "beforeSnapshot": {
+          "$ref": "#/$defs/BeforeReadBackSnapshot"
+        },
+        "canaryDeadlineIso": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "childIds": {
+          "$ref": "#/$defs/ChildMutationIds"
+        },
+        "failureReasonCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "receiptDraft": {
+          "$ref": "#/$defs/ReleaseReceiptV2"
+        },
+        "retainedExpandMigrations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "scopeSha256": {
+          "type": "string"
+        },
+        "step": {
+          "$ref": "#/$defs/ReleaseSagaStep"
+        }
+      },
+      "required": [
+        "schema",
+        "step",
+        "scopeSha256",
+        "autoRollbackEligible",
+        "childIds",
+        "beforeSnapshot",
+        "retainedExpandMigrations",
+        "receiptDraft"
+      ],
+      "title": "ReleaseSagaCheckpoint",
+      "type": "object"
+    },
+    "ReleaseScopeV2": {
+      "$defs": {
+        "ReleaseComponentV2": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "migration",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "artifactSha256": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "function",
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "slug",
+                "artifactSha256"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "artifactSha256": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "web",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "artifactSha256"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "components": {
+          "items": {
+            "$ref": "#/$defs/ReleaseComponentV2"
+          },
+          "type": "array"
+        },
+        "releaseId": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "sourceCommit": {
+          "type": "string"
+        },
+        "targetEnvironmentId": {
+          "type": "string"
+        },
+        "targetProjectRef": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "releaseId",
+        "sourceCommit",
+        "targetProjectRef",
+        "targetEnvironmentId",
+        "components"
+      ],
+      "title": "ReleaseScopeV2",
+      "type": "object"
+    },
+    "RustCutoverReceipt": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cutoverId": {
+          "type": "string"
+        },
+        "downtimeMode": {
+          "type": "boolean"
+        },
+        "executedAt": {
+          "type": "string"
+        },
+        "migratedProjects": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "quiescedBunMutations": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "snapshotGeneration": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotHmacSha256": {
+          "type": "string"
+        },
+        "verifiedServices": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema",
+        "cutoverId",
+        "executedAt",
+        "downtimeMode",
+        "quiescedBunMutations",
+        "migratedProjects",
+        "snapshotGeneration",
+        "snapshotHmacSha256",
+        "verifiedServices"
+      ],
+      "title": "RustCutoverReceipt",
+      "type": "object"
+    },
+    "SubmitProjectReleaseInput": {
+      "$defs": {
+        "DeclaredResourceBinding": {
+          "additionalProperties": false,
+          "description": "Runtime desired-state binding converged by the server before activation\n(closing the runtime slice of `supacloud.environments.v1`).\nNote: field names intentionally avoid `SENSITIVE_PROJECTION_KEYS`.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/EnvironmentResourceKind"
+            },
+            "logicalName": {
+              "type": "string"
+            },
+            "publicRead": {
+              "default": false,
+              "type": "boolean"
+            },
+            "targetName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "logicalName",
+            "kind",
+            "targetName"
+          ],
+          "type": "object"
+        },
+        "DesiredScheduleSpec": {
+          "additionalProperties": false,
+          "properties": {
+            "cron": {
+              "type": "string"
+            },
+            "maxAttempts": {
+              "default": null,
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "method": {
+              "$ref": "#/$defs/ScheduleHttpMethod"
+            },
+            "name": {
+              "type": "string"
+            },
+            "overlapPolicy": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduleOverlapPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "slug": {
+              "type": "string"
+            },
+            "timeoutSeconds": {
+              "default": null,
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "slug",
+            "cron",
+            "method"
+          ],
+          "type": "object"
+        },
+        "EnvironmentResourceKind": {
+          "enum": [
+            "bucket",
+            "queue",
+            "pgredis",
+            "secret_ref"
+          ],
+          "type": "string"
+        },
+        "ReleaseCanaryPolicy": {
+          "additionalProperties": false,
+          "properties": {
+            "max5xxRatioPermille": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "minSampleRequests": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "observationWindowSeconds": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "runAuthCanaryProbe": {
+              "default": false,
+              "type": "boolean"
+            },
+            "smokePaths": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/SmokeProbeSpec"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "observationWindowSeconds",
+            "max5xxRatioPermille",
+            "minSampleRequests"
+          ],
+          "type": "object"
+        },
+        "ReleaseComponentV2": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "migration",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "artifactSha256": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "function",
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "slug",
+                "artifactSha256"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "artifactSha256": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "web",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "artifactSha256"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ReleaseScopeV2": {
+          "additionalProperties": false,
+          "properties": {
+            "components": {
+              "items": {
+                "$ref": "#/$defs/ReleaseComponentV2"
+              },
+              "type": "array"
+            },
+            "releaseId": {
+              "type": "string"
+            },
+            "schema": {
+              "type": "string"
+            },
+            "sourceCommit": {
+              "type": "string"
+            },
+            "targetEnvironmentId": {
+              "type": "string"
+            },
+            "targetProjectRef": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "releaseId",
+            "sourceCommit",
+            "targetProjectRef",
+            "targetEnvironmentId",
+            "components"
+          ],
+          "type": "object"
+        },
+        "ScheduleHttpMethod": {
+          "enum": [
+            "GET",
+            "POST"
+          ],
+          "type": "string"
+        },
+        "ScheduleOverlapPolicy": {
+          "enum": [
+            "skip",
+            "buffer_one",
+            "allow"
+          ],
+          "type": "string"
+        },
+        "SmokeProbeSpec": {
+          "additionalProperties": false,
+          "properties": {
+            "expectedStatus": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "path": {
+              "type": "string"
+            },
+            "slug": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug",
+            "path",
+            "expectedStatus"
+          ],
+          "type": "object"
+        },
+        "StagedFrontendBinding": {
+          "additionalProperties": false,
+          "properties": {
+            "deploymentId": {
+              "type": "string"
+            },
+            "expectedActivationId": {
+              "type": "string"
+            },
+            "expectedActiveReleaseId": {
+              "type": "string"
+            },
+            "releaseId": {
+              "type": "string"
+            },
+            "treeSha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "deploymentId",
+            "releaseId",
+            "treeSha256",
+            "expectedActiveReleaseId",
+            "expectedActivationId"
+          ],
+          "type": "object"
+        },
+        "StagedFunctionBinding": {
+          "additionalProperties": false,
+          "properties": {
+            "artifactSha256": {
+              "type": "string"
+            },
+            "expectedActivationId": {
+              "type": "string"
+            },
+            "slug": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug",
+            "version",
+            "artifactSha256",
+            "expectedActivationId"
+          ],
+          "type": "object"
+        },
+        "StagedMigrationPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "statements": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "version",
+            "statements"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "allowDestructiveMigrations": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allowRemovedFunctions": {
+          "default": false,
+          "type": "boolean"
+        },
+        "canary": {
+          "$ref": "#/$defs/ReleaseCanaryPolicy",
+          "default": {
+            "max5xxRatioPermille": 50,
+            "minSampleRequests": 10,
+            "observationWindowSeconds": 30,
+            "runAuthCanaryProbe": false,
+            "smokePaths": []
+          }
+        },
+        "desiredSchedules": {
+          "items": {
+            "$ref": "#/$defs/DesiredScheduleSpec"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "expectedFunctionReleaseId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mutationId": {
+          "type": "string"
+        },
+        "resourceBindings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DeclaredResourceBinding"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/ReleaseScopeV2"
+        },
+        "stagedFrontend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StagedFrontendBinding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stagedFunctions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StagedFunctionBinding"
+          },
+          "type": "array"
+        },
+        "stagedMigrations": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StagedMigrationPayload"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema",
+        "mutationId",
+        "scope"
+      ],
+      "title": "SubmitProjectReleaseInput",
+      "type": "object"
+    }
+  },
+  "generator": "schemars",
+  "schemaVersion": 1
+}
