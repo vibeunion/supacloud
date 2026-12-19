@@ -13,6 +13,7 @@ pub mod server;
 pub mod shape_cdc;
 pub mod shape_retention;
 pub mod shape_snapshot;
+pub mod shape_snapshot_handlers;
 pub mod shape_store;
 pub mod shape_stream;
 mod subscriptions;
@@ -38,9 +39,10 @@ pub use shape_retention::{
     ShapeRetentionConfig, ShapeRetentionHandle, ShapeSweepReport, ShapeTenantSweepReport,
 };
 pub use shape_snapshot::{
-    format_pg_lsn, parse_pg_lsn, quote_pg_ident, MemoryShapeSnapshotProvider,
-    PostgresShapeSnapshotProvider, RawTableSnapshot, ShapeSnapshotPayload, ShapeSnapshotProvider,
-    ShapeSnapshotRow, SnapshotPreference, DEFAULT_MAX_SNAPSHOT_ROWS,
+    decode_snapshot_cursor, encode_snapshot_cursor, format_pg_lsn, parse_pg_lsn, quote_pg_ident,
+    MemoryShapeSnapshotProvider, PostgresShapeSnapshotProvider, RawTableSnapshot,
+    ShapeSnapshotPayload, ShapeSnapshotProvider, ShapeSnapshotRow, SnapshotPageRequest,
+    SnapshotPreference, SnapshotRlsContext, DEFAULT_MAX_SNAPSHOT_ROWS,
 };
 pub use shape_store::{
     canonical_shape_key, MemoryShapeStreamStore, PersistedShapeStream, PersistedShapeSummary,

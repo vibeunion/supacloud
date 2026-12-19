@@ -1,0 +1,926 @@
+//! End-to-end tests for PostgreSQL 18+ ShapeStreamHub:
+//! 1. Multi-chunk WebSocket snapshot streaming (`?chunk_size=N`) over an exported
+//!    point-in-time `REPEATABLE READ` snapshot + `known_keys` seeding across all chunks.
+//! 2. HTTP keyset cursor continuation (`/snapshot?limit=N&cursor=...&snapshot_id=...`)
+//!    with MVCC isolation against mid-pagination mutations and cross-subscriber hijack defense.
+//! 3. Subscriber JWT Row-Level Security (`SnapshotRlsContext`) across WebSocket (`apikey`),
+//!    HTTP (`X-Subscriber-Jwt`), and PGv3 wire-protocol verification of
+//!    `pg_export_snapshot()`, `SET TRANSACTION SNAPSHOT`, `set_config('role', ...)`,
+//!    and composite PK tuple keyset `(t."org_id", t."id") > (...)`.
+
+use base64::Engine as _;
+use futures_util::StreamExt;
+use hmac::{Hmac, Mac};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sha2::Sha256;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use supacloud_realtime_gateway::{
+    create_router, AppState, ChannelHub, CrdtRoomHub, MemoryShapeSnapshotProvider,
+    MemoryShapeStreamStore, PostgresListenerManager, PostgresShapeSnapshotProvider,
+    ShapePersistenceConfig, ShapeStreamHub, TenantRegistry,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::connect_async;
+
+const CONTROL_TOKEN: &str = "rls-chunk-control-token";
+const TENANT_SECRET: &str = "rls-chunk-jwt-secret-at-least-32-chars-long";
+
+const OID_BOOL: i32 = 16;
+const OID_TEXT: i32 = 25;
+const OID_INT4: i32 = 23;
+const OID_TEXT_ARRAY: i32 = 1009;
+const OID_JSONB: i32 = 3802;
+
+fn sign_jwt_with_secret(secret: &str, role: &str, sub: &str, email: &str) -> String {
+    let header =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+    let exp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        json!({
+            "role": role,
+            "sub": sub,
+            "email": email,
+            "exp": exp,
+        })
+        .to_string(),
+    );
+    let input = format!("{header}.{payload}");
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(input.as_bytes());
+    let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    format!("{input}.{sig}")
+}
+
+fn sign_jwt(role: &str, sub: &str) -> String {
+    sign_jwt_with_secret(TENANT_SECRET, role, sub, &format!("{sub}@example.com"))
+}
+
+async fn boot_memory_gateway(
+    tenant_id: &str,
+    max_buffer: usize,
+) -> (
+    u16,
+    Arc<ShapeStreamHub>,
+    Arc<MemoryShapeSnapshotProvider>,
+    tokio::task::JoinHandle<()>,
+) {
+    let registry = TenantRegistry::new(Some(TENANT_SECRET.to_owned()));
+    registry.register(
+        supacloud_realtime_gateway::TenantConfig::from_registration(json!({
+            "id": tenant_id,
+            "jwt_secret": TENANT_SECRET,
+        }))
+        .unwrap(),
+    );
+    let hub = ChannelHub::new();
+    let pg_manager = PostgresListenerManager::new(hub.clone());
+    let crdt_hub = CrdtRoomHub::new();
+    let store = MemoryShapeStreamStore::new();
+    let shape_hub = ShapeStreamHub::with_store(
+        store,
+        ShapePersistenceConfig {
+            debounce: Duration::from_millis(10),
+            idle_evict_after: Duration::from_secs(60),
+            max_snapshot_rows: 1000,
+        },
+    );
+    let snap = MemoryShapeSnapshotProvider::new();
+    shape_hub.set_snapshot_provider(snap.clone());
+
+    let app = create_router(AppState {
+        registry,
+        hub,
+        pg_manager,
+        crdt_hub,
+        shape_hub: shape_hub.clone(),
+        control_token: CONTROL_TOKEN.to_owned(),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let http = reqwest::Client::new();
+    let res = http
+        .post(format!(
+            "http://127.0.0.1:{port}/api/tenants/{tenant_id}/shapes"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .json(&json!({
+            "shape_key": "org1-tasks",
+            "schema": "public",
+            "table": "tasks",
+            "where_eq": { "org_id": "org-1" },
+            "columns": ["id", "title", "org_id", "owner_id"],
+            "max_buffer": max_buffer
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 201);
+
+    (port, shape_hub, snap, task)
+}
+
+#[tokio::test]
+async fn websocket_chunked_streaming_delivers_all_chunks_and_tracks_known_keys_across_chunks() {
+    let (port, shape_hub, snap, task) = boot_memory_gateway("t-chunk", 64).await;
+
+    for i in 1..=5 {
+        snap.upsert_row(
+            "t-chunk",
+            "public",
+            "tasks",
+            &format!("k{i}"),
+            json!({
+                "id": format!("k{i}"),
+                "title": format!("Task {i}"),
+                "org_id": "org-1",
+                "owner_id": "u-alice",
+                "secret": "never-leak"
+            }),
+        );
+    }
+    snap.set_current_lsn(Some("0/2000"));
+
+    // Also stage one concurrent post-snapshot WAL event (`0/2050` > `0/2000`)
+    shape_hub
+        .ingest_wal_change(
+            "t-chunk",
+            &json!({
+                "_lsn": "0/2050",
+                "action": "I",
+                "schema": "public",
+                "table": "tasks",
+                "columns": [
+                    {"name": "id", "type": "text", "value": "k6"},
+                    {"name": "title", "type": "text", "value": "Post-Snapshot 6"},
+                    {"name": "org_id", "type": "text", "value": "org-1"},
+                    {"name": "owner_id", "type": "text", "value": "u-alice"}
+                ],
+                "pk": [{"name": "id", "type": "text"}]
+            }),
+        )
+        .await
+        .unwrap();
+
+    let jwt = sign_jwt("authenticated", "u-alice");
+    let (mut ws, _) = connect_async(format!(
+        "ws://127.0.0.1:{port}/realtime/v1/shapes/t-chunk/org1-tasks?apikey={jwt}&offset=0&chunk_size=2"
+    ))
+    .await
+    .unwrap();
+
+    // Expect 3 `shape_snapshot` chunks: [k1, k2], [k3, k4], [k5]
+    let mut collected_keys = Vec::new();
+    for expected_idx in 0..3 {
+        let frame_txt = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
+        let frame: Value = serde_json::from_str(&frame_txt).unwrap();
+        assert_eq!(frame["event"], "shape_snapshot");
+        assert_eq!(frame["chunk_index"], expected_idx);
+        assert_eq!(frame["offset"], 0);
+        assert_eq!(frame["truncated"], false);
+        let expected_more = expected_idx < 2;
+        assert_eq!(frame["has_more"], expected_more);
+        for row in frame["rows"].as_array().unwrap() {
+            assert!(row["record"].get("secret").is_none());
+            collected_keys.push(row["key"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(collected_keys, vec!["k1", "k2", "k3", "k4", "k5"]);
+
+    // Followed immediately by post-snapshot delta `k6` (`offset = 1`) and `shape_up_to_date`!
+    let delta: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(delta["event"], "shape_change");
+    assert_eq!(delta["change"]["key"], "k6");
+    assert_eq!(delta["change"]["offset"], 1);
+
+    let up: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(up["event"], "shape_up_to_date");
+    assert_eq!(up["offset"], 1);
+
+    // And a REPLICA IDENTITY DEFAULT DELETE on chunk-2 row `k5` is delivered!
+    shape_hub
+        .ingest_wal_change(
+            "t-chunk",
+            &json!({
+                "_lsn": "0/2100",
+                "action": "D",
+                "schema": "public",
+                "table": "tasks",
+                "identity": [{"name": "id", "type": "text", "value": "k5"}],
+                "pk": [{"name": "id", "type": "text"}]
+            }),
+        )
+        .await
+        .unwrap();
+
+    let del_frame: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(del_frame["event"], "shape_change");
+    assert_eq!(del_frame["change"]["op"], "delete");
+    assert_eq!(del_frame["change"]["key"], "k5");
+
+    let _ = ws.close(None).await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn rls_jwt_isolates_subscribers_and_http_exported_snapshot_cursor_prevents_hijack_and_skew() {
+    let (port, _shape_hub, snap, task) = boot_memory_gateway("t-rls", 64).await;
+    snap.set_rls_owner_column("t-rls", "public", "tasks", "owner_id");
+    snap.set_current_lsn(Some("0/3000"));
+
+    // Seed 3 Alice rows + 2 Bob rows
+    for (k, owner) in [
+        ("a1", "u-alice"),
+        ("a2", "u-alice"),
+        ("a3", "u-alice"),
+        ("b1", "u-bob"),
+        ("b2", "u-bob"),
+    ] {
+        snap.upsert_row(
+            "t-rls",
+            "public",
+            "tasks",
+            k,
+            json!({
+                "id": k,
+                "title": format!("Row {k}"),
+                "org_id": "org-1",
+                "owner_id": owner
+            }),
+        );
+    }
+
+    let alice_jwt = sign_jwt("authenticated", "u-alice");
+    let bob_jwt = sign_jwt("authenticated", "u-bob");
+    let service_jwt = sign_jwt("service_role", "svc");
+    let forged_jwt = sign_jwt_with_secret(
+        "wrong-secret-wrong-secret-wrong-secret-32",
+        "authenticated",
+        "u-alice",
+        "a@b.c",
+    );
+
+    // 1. Forged `X-Subscriber-Jwt` on HTTP `/snapshot` fails closed with 401!
+    let http = reqwest::Client::new();
+    let bad_res = http
+        .get(format!(
+            "http://127.0.0.1:{port}/api/tenants/t-rls/shapes/org1-tasks/snapshot?limit=2"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &forged_jwt)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_res.status(), 401);
+
+    // 2. Alice pulls Page 1 (`limit=2`) under her RLS JWT -> sees only `[a1, a2]` + `has_more = true`
+    let p1: Value = http
+        .get(format!(
+            "http://127.0.0.1:{port}/api/tenants/t-rls/shapes/org1-tasks/snapshot?limit=2"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &alice_jwt)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(p1["snapshot"]["row_count"], 2);
+    assert_eq!(p1["snapshot"]["has_more"], true);
+    assert_eq!(p1["snapshot"]["rls_role"], "authenticated");
+    assert_eq!(p1["snapshot"]["rows"][0]["key"], "a1");
+    assert_eq!(p1["snapshot"]["rows"][1]["key"], "a2");
+    let cursor1 = p1["snapshot"]["next_cursor"].as_str().unwrap().to_owned();
+    let snap_id = p1["snapshot"]["snapshot_id"].as_str().unwrap().to_owned();
+
+    // 3. Mutate underlying table mid-pagination (`a2_mid` inserted between `a2` and `a3`):
+    //    exported MVCC snapshot lease MUST stay frozen at Page 1's point-in-time!
+    snap.upsert_row(
+        "t-rls",
+        "public",
+        "tasks",
+        "a2_mid",
+        json!({"id": "a2_mid", "title": "Mid Insert", "org_id": "org-1", "owner_id": "u-alice"}),
+    );
+
+    // 4. Bob tries to hijack Alice's `snapshot_id` lease -> rejected (`400 Bad Request`)!
+    let hijack = http
+        .get(format!(
+            "http://127.0.0.1:{port}/api/tenants/t-rls/shapes/org1-tasks/snapshot?limit=2&cursor={cursor1}&snapshot_id={snap_id}"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &bob_jwt)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hijack.status(), 400);
+
+    // 5. Alice pulls Page 2 (`cursor1` + `snap_id`) -> gets strictly `[a3]` (`a2_mid` excluded by MVCC!)
+    let p2: Value = http
+        .get(format!(
+            "http://127.0.0.1:{port}/api/tenants/t-rls/shapes/org1-tasks/snapshot?limit=2&cursor={cursor1}&snapshot_id={snap_id}&chunk_index=1"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &alice_jwt)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(p2["snapshot"]["chunk_index"], 1);
+    assert_eq!(p2["snapshot"]["has_more"], false);
+    assert_eq!(p2["snapshot"]["row_count"], 1);
+    assert_eq!(p2["snapshot"]["rows"][0]["key"], "a3");
+
+    // 6. WebSocket with Bob's JWT sees strictly `[b1, b2]`, while `service_role` sees all 6 rows!
+    let (mut bob_ws, _) = connect_async(format!(
+        "ws://127.0.0.1:{port}/realtime/v1/shapes/t-rls/org1-tasks?apikey={bob_jwt}&offset=0"
+    ))
+    .await
+    .unwrap();
+    let bob_snap: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(3), bob_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    let bob_keys: Vec<&str> = bob_snap["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(bob_keys, vec!["b1", "b2"]);
+
+    let (mut svc_ws, _) = connect_async(format!(
+        "ws://127.0.0.1:{port}/realtime/v1/shapes/t-rls/org1-tasks?apikey={service_jwt}&offset=0"
+    ))
+    .await
+    .unwrap();
+    let svc_snap: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(3), svc_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(svc_snap["row_count"], 6);
+
+    let _ = bob_ws.close(None).await;
+    let _ = svc_ws.close(None).await;
+    task.abort();
+}
+
+// ---------------------------------------------------------------------------
+// Minimal PGv3 Wire Server Verifying `pg_export_snapshot()`,
+// `SET TRANSACTION SNAPSHOT`, `set_config('role', ...)`, and Composite Keyset SQL
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct RlsWireState {
+    set_snapshot_calls: AtomicUsize,
+    last_rls_role: Mutex<String>,
+    last_rls_sub: Mutex<String>,
+    select_sqls: Mutex<Vec<String>>,
+    select_params: Mutex<Vec<Vec<String>>>,
+}
+
+fn pg_msg(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + body.len());
+    out.push(tag);
+    out.extend_from_slice(&((body.len() + 4) as i32).to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+fn pg_ready(tx_status: u8) -> Vec<u8> {
+    pg_msg(b'Z', &[tx_status])
+}
+
+fn pg_cmd(tag: &str) -> Vec<u8> {
+    let mut b = Vec::with_capacity(tag.len() + 1);
+    b.extend_from_slice(tag.as_bytes());
+    b.push(0);
+    pg_msg(b'C', &b)
+}
+
+enum Cell {
+    Bool(bool),
+    Int4(i32),
+    Text(String),
+    Jsonb(Value),
+    TextArray(Vec<String>),
+}
+
+fn row_desc(cols: &[(&str, i32)], fmts: &[i16]) -> Vec<u8> {
+    let mut p = Vec::new();
+    p.extend_from_slice(&(cols.len() as i16).to_be_bytes());
+    for (idx, (name, oid)) in cols.iter().enumerate() {
+        let fmt = fmts
+            .get(idx)
+            .copied()
+            .or_else(|| fmts.first().copied())
+            .unwrap_or(0);
+        p.extend_from_slice(name.as_bytes());
+        p.push(0);
+        p.extend_from_slice(&0_i32.to_be_bytes());
+        p.extend_from_slice(&0_i16.to_be_bytes());
+        p.extend_from_slice(&oid.to_be_bytes());
+        p.extend_from_slice(&(-1_i16).to_be_bytes());
+        p.extend_from_slice(&(-1_i32).to_be_bytes());
+        p.extend_from_slice(&fmt.to_be_bytes());
+    }
+    pg_msg(b'T', &p)
+}
+
+fn encode_row(cells: &[Cell], fmts: &[i16]) -> Vec<u8> {
+    let mut p = Vec::new();
+    p.extend_from_slice(&(cells.len() as i16).to_be_bytes());
+    for (idx, c) in cells.iter().enumerate() {
+        let bin = fmts
+            .get(idx)
+            .copied()
+            .or_else(|| fmts.first().copied())
+            .unwrap_or(0)
+            == 1;
+        let bytes = match c {
+            Cell::Bool(v) => {
+                if bin {
+                    vec![u8::from(*v)]
+                } else {
+                    vec![if *v { b't' } else { b'f' }]
+                }
+            }
+            Cell::Int4(v) => {
+                if bin {
+                    v.to_be_bytes().to_vec()
+                } else {
+                    v.to_string().into_bytes()
+                }
+            }
+            Cell::Text(s) => s.as_bytes().to_vec(),
+            Cell::Jsonb(v) => {
+                let raw = serde_json::to_vec(v).unwrap();
+                if bin {
+                    let mut out = Vec::with_capacity(1 + raw.len());
+                    out.push(1);
+                    out.extend_from_slice(&raw);
+                    out
+                } else {
+                    raw
+                }
+            }
+            Cell::TextArray(items) => {
+                if bin {
+                    let mut b = Vec::new();
+                    b.extend_from_slice(&1_i32.to_be_bytes());
+                    b.extend_from_slice(&0_i32.to_be_bytes());
+                    b.extend_from_slice(&OID_TEXT.to_be_bytes());
+                    b.extend_from_slice(&(items.len() as i32).to_be_bytes());
+                    b.extend_from_slice(&1_i32.to_be_bytes());
+                    for item in items {
+                        b.extend_from_slice(&(item.len() as i32).to_be_bytes());
+                        b.extend_from_slice(item.as_bytes());
+                    }
+                    b
+                } else {
+                    format!("{{{}}}", items.join(",")).into_bytes()
+                }
+            }
+        };
+        p.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
+        p.extend_from_slice(&bytes);
+    }
+    pg_msg(b'D', &p)
+}
+
+fn read_cstr(buf: &[u8], pos: &mut usize) -> String {
+    let start = *pos;
+    while *pos < buf.len() && buf[*pos] != 0 {
+        *pos += 1;
+    }
+    let out = String::from_utf8_lossy(&buf[start..*pos]).into_owned();
+    if *pos < buf.len() {
+        *pos += 1;
+    }
+    out
+}
+
+async fn serve_rls_wire_conn(
+    mut sock: TcpStream,
+    st: Arc<RlsWireState>,
+) -> Result<(), std::io::Error> {
+    let mut len_buf = [0_u8; 4];
+    sock.read_exact(&mut len_buf).await?;
+    let startup_len = i32::from_be_bytes(len_buf) as usize;
+    let mut startup = vec![0_u8; startup_len - 4];
+    sock.read_exact(&mut startup).await?;
+    if startup.len() >= 4
+        && i32::from_be_bytes([startup[0], startup[1], startup[2], startup[3]]) == 80_877_103
+    {
+        sock.write_all(b"N").await?;
+        sock.read_exact(&mut len_buf).await?;
+        let l2 = i32::from_be_bytes(len_buf) as usize;
+        let mut s2 = vec![0_u8; l2 - 4];
+        sock.read_exact(&mut s2).await?;
+    }
+
+    let mut init = Vec::new();
+    init.extend_from_slice(&pg_msg(b'R', &0_i32.to_be_bytes()));
+    for (k, v) in [
+        ("server_version", "18.6"),
+        ("client_encoding", "UTF8"),
+        ("DateStyle", "ISO, MDY"),
+    ] {
+        let mut b = Vec::new();
+        b.extend_from_slice(k.as_bytes());
+        b.push(0);
+        b.extend_from_slice(v.as_bytes());
+        b.push(0);
+        init.extend_from_slice(&pg_msg(b'S', &b));
+    }
+    init.extend_from_slice(&pg_msg(b'K', &[0, 0, 1, 1, 0, 0, 2, 2]));
+    init.extend_from_slice(&pg_ready(b'I'));
+    sock.write_all(&init).await?;
+
+    let mut stmts: HashMap<String, String> = HashMap::new();
+    let mut portals: HashMap<String, (String, Vec<String>, Vec<i16>)> = HashMap::new();
+    let mut in_tx = false;
+
+    loop {
+        let mut hdr = [0_u8; 5];
+        if sock.read_exact(&mut hdr).await.is_err() {
+            return Ok(());
+        }
+        let tag = hdr[0];
+        let blen =
+            (i32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize).saturating_sub(4);
+        let mut body = vec![0_u8; blen];
+        sock.read_exact(&mut body).await?;
+
+        match tag {
+            b'X' => return Ok(()),
+            b'Q' => {
+                let mut p = 0;
+                let sql = read_cstr(&body, &mut p);
+                if sql.contains("SET TRANSACTION SNAPSHOT '00000003-00000099-1'") {
+                    st.set_snapshot_calls.fetch_add(1, Ordering::AcqRel);
+                }
+                if sql.contains("BEGIN") {
+                    in_tx = true;
+                }
+                if sql.contains("COMMIT") || sql.contains("ROLLBACK") {
+                    in_tx = false;
+                }
+                let mut out = pg_cmd("OK");
+                out.extend_from_slice(&pg_ready(if in_tx { b'T' } else { b'I' }));
+                sock.write_all(&out).await?;
+            }
+            b'P' => {
+                let mut p = 0;
+                let name = read_cstr(&body, &mut p);
+                let sql = read_cstr(&body, &mut p);
+                stmts.insert(name, sql);
+                sock.write_all(&pg_msg(b'1', &[])).await?;
+            }
+            b'D' => {
+                let kind = body[0];
+                let mut p = 1;
+                let name = read_cstr(&body, &mut p);
+                let (sql, fmts): (String, Vec<i16>) = if kind == b'S' {
+                    (stmts.get(&name).cloned().unwrap_or_default(), vec![])
+                } else {
+                    portals
+                        .get(&name)
+                        .map(|(s, _, f)| (s.clone(), f.clone()))
+                        .unwrap_or_default()
+                };
+                let (oids, cols): (Vec<i32>, Vec<(&str, i32)>) =
+                    if sql.contains("pg_export_snapshot()::text") {
+                        (
+                            vec![OID_TEXT, OID_TEXT, OID_TEXT],
+                            vec![
+                                ("snapshot_lsn", OID_TEXT),
+                                ("exported_snapshot_id", OID_TEXT),
+                                ("rls_enabled", OID_BOOL),
+                                ("target_role_exists", OID_BOOL),
+                                ("attname", OID_TEXT),
+                                ("col_type", OID_TEXT),
+                                ("pk_ord", OID_INT4),
+                                ("att_generated", OID_TEXT),
+                            ],
+                        )
+                    } else if sql.contains("set_config('role'") {
+                        (
+                            vec![OID_TEXT, OID_TEXT, OID_TEXT, OID_TEXT],
+                            vec![
+                                ("c1", OID_TEXT),
+                                ("c2", OID_TEXT),
+                                ("c3", OID_TEXT),
+                                ("c4", OID_TEXT),
+                                ("c5", OID_TEXT),
+                            ],
+                        )
+                    } else if sql.contains("> (($2::text)::text, ($3::text)::integer)") {
+                        (
+                            vec![OID_TEXT, OID_TEXT, OID_TEXT],
+                            vec![
+                                ("row_key", OID_TEXT),
+                                ("row_json", OID_JSONB),
+                                ("key_tuple", OID_TEXT_ARRAY),
+                            ],
+                        )
+                    } else {
+                        (
+                            vec![OID_TEXT],
+                            vec![
+                                ("row_key", OID_TEXT),
+                                ("row_json", OID_JSONB),
+                                ("key_tuple", OID_TEXT_ARRAY),
+                            ],
+                        )
+                    };
+                let mut out = Vec::new();
+                if kind == b'S' {
+                    let mut pb = Vec::new();
+                    pb.extend_from_slice(&(oids.len() as i16).to_be_bytes());
+                    for oid in oids {
+                        pb.extend_from_slice(&oid.to_be_bytes());
+                    }
+                    out.extend_from_slice(&pg_msg(b't', &pb));
+                }
+                out.extend_from_slice(&row_desc(&cols, &fmts));
+                sock.write_all(&out).await?;
+            }
+            b'B' => {
+                let mut p = 0;
+                let pname = read_cstr(&body, &mut p);
+                let sname = read_cstr(&body, &mut p);
+                let npf = i16::from_be_bytes([body[p], body[p + 1]]) as usize;
+                p += 2 + npf * 2;
+                let np = i16::from_be_bytes([body[p], body[p + 1]]) as usize;
+                p += 2;
+                let mut params = Vec::with_capacity(np);
+                for _ in 0..np {
+                    let pl = i32::from_be_bytes([body[p], body[p + 1], body[p + 2], body[p + 3]]);
+                    p += 4;
+                    if pl >= 0 {
+                        let ul = pl as usize;
+                        params.push(String::from_utf8_lossy(&body[p..p + ul]).into_owned());
+                        p += ul;
+                    } else {
+                        params.push(String::new());
+                    }
+                }
+                let nrf = i16::from_be_bytes([body[p], body[p + 1]]) as usize;
+                p += 2;
+                let mut fmts = Vec::with_capacity(nrf);
+                for _ in 0..nrf {
+                    fmts.push(i16::from_be_bytes([body[p], body[p + 1]]));
+                    p += 2;
+                }
+                let sql = stmts.get(&sname).cloned().unwrap_or_default();
+                portals.insert(pname, (sql, params, fmts));
+                sock.write_all(&pg_msg(b'2', &[])).await?;
+            }
+            b'E' => {
+                let mut p = 0;
+                let pname = read_cstr(&body, &mut p);
+                let mut out = Vec::new();
+                if let Some((sql, params, fmts)) = portals.get(&pname) {
+                    if sql.contains("pg_export_snapshot()::text") {
+                        for (col, typ, pk_ord) in [
+                            ("org_id", "text", 1),
+                            ("id", "integer", 2),
+                            ("title", "text", 0),
+                        ] {
+                            out.extend_from_slice(&encode_row(
+                                &[
+                                    Cell::Text("0/9000".into()),
+                                    Cell::Text("00000003-00000099-1".into()),
+                                    Cell::Bool(true),
+                                    Cell::Bool(true),
+                                    Cell::Text(col.into()),
+                                    Cell::Text(typ.into()),
+                                    Cell::Int4(pk_ord),
+                                    Cell::Text(String::new()),
+                                ],
+                                fmts,
+                            ));
+                        }
+                        out.extend_from_slice(&pg_cmd("SELECT 3"));
+                    } else if sql.contains("set_config('role'") {
+                        *st.last_rls_role.lock() = params.get(1).cloned().unwrap_or_default();
+                        *st.last_rls_sub.lock() = params.get(2).cloned().unwrap_or_default();
+                        out.extend_from_slice(&encode_row(
+                            &[
+                                Cell::Text("ok".into()),
+                                Cell::Text("ok".into()),
+                                Cell::Text("ok".into()),
+                                Cell::Text("ok".into()),
+                                Cell::Text("ok".into()),
+                            ],
+                            fmts,
+                        ));
+                        out.extend_from_slice(&pg_cmd("SELECT 1"));
+                    } else if sql.contains("AS row_key,") {
+                        st.select_sqls.lock().push(sql.clone());
+                        st.select_params.lock().push(params.clone());
+                        if params.len() == 1 {
+                            // Page 1 (`limit = 1`, fetch_limit = 2 -> return 2 rows so `has_more = true`)
+                            for id in [10, 20] {
+                                out.extend_from_slice(&encode_row(
+                                    &[
+                                        Cell::Text(format!("org-1:{id}")),
+                                        Cell::Jsonb(json!({"org_id": "org-1", "id": id, "title": format!("T{id}")})),
+                                        Cell::TextArray(vec!["org-1".into(), id.to_string()]),
+                                    ],
+                                    fmts,
+                                ));
+                            }
+                            out.extend_from_slice(&pg_cmd("SELECT 2"));
+                        } else {
+                            // Page 2 (`after_key_tuple = ["org-1", "10"]` -> return 1 row so `has_more = false`)
+                            out.extend_from_slice(&encode_row(
+                                &[
+                                    Cell::Text("org-1:20".into()),
+                                    Cell::Jsonb(
+                                        json!({"org_id": "org-1", "id": 20, "title": "T20"}),
+                                    ),
+                                    Cell::TextArray(vec!["org-1".into(), "20".into()]),
+                                ],
+                                fmts,
+                            ));
+                            out.extend_from_slice(&pg_cmd("SELECT 1"));
+                        }
+                    }
+                }
+                sock.write_all(&out).await?;
+            }
+            b'S' => {
+                sock.write_all(&pg_ready(if in_tx { b'T' } else { b'I' }))
+                    .await?;
+            }
+            b'C' => {
+                sock.write_all(&pg_msg(b'3', &[])).await?;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn pgv3_wire_verifies_pg_export_snapshot_set_transaction_snapshot_rls_role_and_composite_keyset(
+) {
+    let wire_state = Arc::new(RlsWireState::default());
+    let pg_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pg_port = pg_listener.local_addr().unwrap().port();
+    let ws_clone = wire_state.clone();
+    let pg_task = tokio::spawn(async move {
+        while let Ok((sock, _)) = pg_listener.accept().await {
+            let s = ws_clone.clone();
+            tokio::spawn(async move {
+                let _ = serve_rls_wire_conn(sock, s).await;
+            });
+        }
+    });
+
+    let registry = TenantRegistry::new(Some(TENANT_SECRET.to_owned()));
+    registry.register(
+        supacloud_realtime_gateway::TenantConfig::from_registration(json!({
+            "id": "wire-rls",
+            "jwt_secret": TENANT_SECRET,
+            "db_host": "127.0.0.1",
+            "db_port": pg_port,
+            "db_name": "postgres",
+            "db_user": "postgres",
+            "db_password": ""
+        }))
+        .unwrap(),
+    );
+    let provider = PostgresShapeSnapshotProvider::new(registry);
+
+    let mut where_eq = HashMap::new();
+    where_eq.insert("org_id".to_owned(), json!("org-1"));
+    let def = supacloud_realtime_gateway::ShapeDefinition {
+        tenant_id: "wire-rls".into(),
+        shape_key: "org1-tasks".into(),
+        schema: "public".into(),
+        table: "tasks".into(),
+        where_eq,
+        columns: vec!["org_id".into(), "id".into(), "title".into()],
+        max_buffer: 64,
+    };
+    let rls = supacloud_realtime_gateway::SnapshotRlsContext::from_verified_claims(json!({
+        "role": "authenticated",
+        "sub": "u-alice",
+        "email": "alice@example.com"
+    }));
+
+    // Page 1 (`max_rows = 1`) exports snapshot `00000003-00000099-1` and enforces RLS `authenticated` / `u-alice`
+    let page1 = supacloud_realtime_gateway::ShapeSnapshotProvider::query_table_snapshot_page(
+        provider.as_ref(),
+        "wire-rls",
+        &def,
+        supacloud_realtime_gateway::SnapshotPageRequest {
+            max_rows: 1,
+            cursor: None,
+            snapshot_id: None,
+            rls: Some(rls.clone()),
+            export_lease_if_truncated: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page1.rows.len(), 1);
+    assert_eq!(page1.rows[0].key, "org-1:10");
+    assert!(page1.has_more);
+    assert_eq!(page1.rls_role.as_deref(), Some("authenticated"));
+    assert_eq!(*wire_state.last_rls_role.lock(), "authenticated");
+    assert_eq!(*wire_state.last_rls_sub.lock(), "u-alice");
+
+    // Page 2 imports `SET TRANSACTION SNAPSHOT '00000003-00000099-1'` and runs composite tuple keyset seek!
+    let page2 = supacloud_realtime_gateway::ShapeSnapshotProvider::query_table_snapshot_page(
+        provider.as_ref(),
+        "wire-rls",
+        &def,
+        supacloud_realtime_gateway::SnapshotPageRequest {
+            max_rows: 1,
+            cursor: page1.next_cursor,
+            snapshot_id: page1.snapshot_id,
+            rls: Some(rls),
+            export_lease_if_truncated: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page2.rows.len(), 1);
+    assert_eq!(page2.rows[0].key, "org-1:20");
+    assert!(!page2.has_more);
+    assert!(page2.snapshot_id.is_none());
+    assert_eq!(wire_state.set_snapshot_calls.load(Ordering::Acquire), 1);
+
+    let sqls = wire_state.select_sqls.lock().clone();
+    assert_eq!(sqls.len(), 2);
+    assert!(sqls[1].contains("(t.\"org_id\", t.\"id\") > (($2::text)::text, ($3::text)::integer)"));
+    assert_eq!(
+        wire_state.select_params.lock()[1],
+        vec!["org-1".to_string(), "org-1".to_string(), "10".to_string()]
+    );
+
+    pg_task.abort();
+}

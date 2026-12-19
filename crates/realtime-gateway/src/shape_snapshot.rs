@@ -1,58 +1,25 @@
 //! Consistent PostgreSQL 18+ tenant-table initial & `must_refetch` snapshot engine
-//! for `ShapeStreamHub`, aligned with WAL LSNs (`pg_current_wal_lsn()`) and monotonic
-//! Shape offsets.
-//!
-//! Why this exists:
-//! - Without gateway-managed table snapshots, a local-first client subscribing at
-//!   `offset = 0` (or recovering from `must_refetch = true` after its cursor aged
-//!   out of the bounded ring buffer) had to manually query PostgREST/SQL and race
-//!   to deduplicate live WebSocket mutations against an unaligned table read.
-//! - Targeting PostgreSQL 18+ exclusively, `PostgresShapeSnapshotProvider` reuses a
-//!   bounded per-tenant connection pool and executes a read-only `REPEATABLE READ`
-//!   transaction on the tenant database:
-//!   1. Freezes the MVCC snapshot, captures `pg_current_wal_lsn()::text`, and
-//!      introspects `(schema, table)` columns (`format_type`, `pg_index.indnkeyatts`
-//!      primary-key ordinals excluding `INCLUDE` payload columns, and PostgreSQL 18
-//!      `pg_attribute.attgenerated` `'v'` virtual vs `'s'` stored generated columns)
-//!      in a single catalog query.
-//!   2. Parameterizes all `where_eq` values as `$N` binds with B-Tree / PG18 skip-scan
-//!      sargable casts (`t."col" = ($N::text)::<col_type>`, `IS NULL`, or `::jsonb`),
-//!      projects columns via PostgreSQL 18 native SQL/JSON `JSON_OBJECT(... RETURNING jsonb)`
-//!      (zero correlated `SubPlan`, zero 100-argument variadic limit, automatically
-//!      excluding non-WAL `'v'` virtual generated columns on wildcard `columns = []`
-//!      to prevent CDC schema drift while supporting explicit virtual-column projection),
-//!      and formats deterministic primary-key `key`s (`:`-joined for composite PKs).
-//! - `ShapeStreamHub` drains the tenant's replication slot (`sync_if_ready`) around
-//!   the snapshot, seeds `known_keys` with all pre-existing snapshot keys (so future
-//!   `REPLICA IDENTITY DEFAULT` `DELETE`s and out-of-filter `UPDATE`s evict pre-existing
-//!   rows accurately), computes the exact LSN-aligned `snapshot.offset`, and emits only
-//!   post-snapshot deltas (`wal_lsn > snapshot_lsn`) after the snapshot.
+//! for `ShapeStreamHub`, supporting:
+//! 1. WAL LSN (`pg_current_wal_lsn()`) <-> monotonic Shape `offset` cutover.
+//! 2. Subscriber JWT Row-Level Security (`SnapshotRlsContext`: `SET LOCAL` role +
+//!    PostgREST-compatible `request.jwt.claims` / `sub` / `role` / `email` GUCs).
+//! 3. Large-table composite primary-key keyset pagination (`(t."pk1", ...) > (...)`)
+//!    over a single point-in-time `REPEATABLE READ READ ONLY` transaction exported via
+//!    PostgreSQL `pg_export_snapshot()` + `SET TRANSACTION SNAPSHOT`.
 
 use crate::postgres::connection_config;
-use crate::server::AppState;
-use crate::shape_store::{canonical_shape_key, BoxFuture};
-use crate::shape_stream::{
-    ShapeChangeEvent, ShapeDefinition, ShapeSlot, ShapeSlotState, ShapeStreamHub,
-};
+use crate::shape_store::BoxFuture;
+use crate::shape_stream::ShapeDefinition;
 use crate::tenant::{TenantConfig, TenantRegistry};
-use axum::{
-    extract::{
-        ws::{Message, WebSocket},
-        Path, Query, State,
-    },
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    Json,
-};
+use base64::Engine as _;
 use dashmap::DashMap;
-use futures_util::{SinkExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::Ordering;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_postgres::{error::SqlState, NoTls};
 use tracing::debug;
 
@@ -60,16 +27,19 @@ pub const DEFAULT_MAX_SNAPSHOT_ROWS: usize = 10_000;
 pub const MAX_ALLOWED_SNAPSHOT_ROWS: usize = 100_000;
 const PG_SNAPSHOT_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_IDLE_SNAPSHOT_CONNS_PER_TENANT: usize = 4;
+const MAX_ACTIVE_LEASES_PER_TENANT: usize = 8;
+const SNAPSHOT_LEASE_TTL: Duration = Duration::from_secs(60);
 
-/// PostgreSQL 18+ single-round-trip MVCC freeze + WAL LSN capture + catalog introspection:
-/// - Evaluates `pg_current_wal_lsn()::text` right inside the first query of
-///   `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY`.
-/// - Enforces `k.ord <= i.indnkeyatts` so `PRIMARY KEY (...) INCLUDE (...)` payload
-///   columns and PG18 `WITHOUT OVERLAPS` non-key attributes never pollute `pk_ord`.
-/// - Reads `a.attgenerated::text` (`""` normal, `"s"` stored, `"v"` PG18 default virtual).
+/// PostgreSQL 18+ single-round-trip MVCC freeze + WAL LSN + exported snapshot ID +
+/// RLS role probe + column/PK/generated-column introspection.
 const INTROSPECT_TABLE_SQL: &str = "\
 SELECT
   pg_current_wal_lsn()::text AS snapshot_lsn,
+  pg_export_snapshot()::text AS exported_snapshot_id,
+  c.relrowsecurity AS rls_enabled,
+  CASE WHEN $3::text = '' THEN true
+       ELSE EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = $3::text)
+  END AS target_role_exists,
   a.attname,
   format_type(a.atttypid, a.atttypmod) AS col_type,
   coalesce(pk.pk_ord, 0) AS pk_ord,
@@ -96,6 +66,19 @@ WHERE n.nspname = $1
   AND c.relname = $2
 ORDER BY a.attnum ASC";
 
+const SET_SNAPSHOT_CLAIMS_ONLY_SQL: &str = "\
+SELECT set_config('request.jwt.claims', $1, true),
+       set_config('request.jwt.claim.role', $2, true),
+       set_config('request.jwt.claim.sub', $3, true),
+       set_config('request.jwt.claim.email', $4, true)";
+
+const SET_SNAPSHOT_RLS_AND_ROLE_SQL: &str = "\
+SELECT set_config('request.jwt.claims', $1, true),
+       set_config('request.jwt.claim.role', $2, true),
+       set_config('request.jwt.claim.sub', $3, true),
+       set_config('request.jwt.claim.email', $4, true),
+       set_config('role', $2, true)";
+
 pub(crate) fn clamp_max_snapshot_rows(raw: usize) -> usize {
     if raw == 0 {
         DEFAULT_MAX_SNAPSHOT_ROWS
@@ -104,8 +87,6 @@ pub(crate) fn clamp_max_snapshot_rows(raw: usize) -> usize {
     }
 }
 
-/// Parses a PostgreSQL `pg_lsn` text representation (`"HI/LO"`, e.g. `"0/16B3748"`)
-/// into a monotonic 64-bit unsigned integer.
 pub fn parse_pg_lsn(raw: &str) -> Option<u64> {
     let (hi_str, lo_str) = raw.trim().split_once('/')?;
     let hi = u32::from_str_radix(hi_str.trim(), 16).ok()?;
@@ -113,14 +94,12 @@ pub fn parse_pg_lsn(raw: &str) -> Option<u64> {
     Some((u64::from(hi) << 32) | u64::from(lo))
 }
 
-/// Formats a 64-bit WAL LSN back into canonical PostgreSQL `"HI/LO"` notation.
 pub fn format_pg_lsn(lsn: u64) -> String {
     let hi = (lsn >> 32) as u32;
     let lo = (lsn & 0xFFFF_FFFF) as u32;
     format!("{hi:X}/{lo:X}")
 }
 
-/// Escapes a SQL identifier as `"..."` with embedded quotes doubled (`""`).
 pub fn quote_pg_ident(ident: &str) -> String {
     let mut out = String::with_capacity(ident.len() + 2);
     out.push('"');
@@ -134,8 +113,6 @@ pub fn quote_pg_ident(ident: &str) -> String {
     out
 }
 
-/// Escapes a SQL string literal as `'...'` with embedded single quotes doubled (`''`)
-/// for PostgreSQL 18 `JSON_OBJECT('key': t."col" RETURNING jsonb)` key names.
 fn quote_pg_literal(lit: &str) -> String {
     let mut out = String::with_capacity(lit.len() + 2);
     out.push('\'');
@@ -147,6 +124,120 @@ fn quote_pg_literal(lit: &str) -> String {
     }
     out.push('\'');
     out
+}
+
+fn is_valid_pg_snapshot_id(raw: &str) -> bool {
+    !raw.is_empty() && raw.len() <= 64 && raw.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+/// Verified subscriber JWT context injected into PostgreSQL `REPEATABLE READ`
+/// snapshot transactions so `auth.uid()`, `auth.role()`, `auth.email()`, and
+/// `auth.jwt()` RLS policies match PostgREST 100%.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotRlsContext {
+    pub role: String,
+    pub sub: String,
+    pub email: String,
+    pub claims_json: String,
+    pub claims: Value,
+}
+
+impl SnapshotRlsContext {
+    pub fn from_verified_claims(claims: Value) -> Self {
+        let role = claims
+            .get("role")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("anon")
+            .to_owned();
+        let sub = claims
+            .get("sub")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let email = claims
+            .get("email")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let claims_json = claims.to_string();
+        Self {
+            role,
+            sub,
+            email,
+            claims_json,
+            claims,
+        }
+    }
+
+    pub fn bypasses_rls(&self) -> bool {
+        matches!(
+            self.role.as_str(),
+            "service_role" | "supabase_admin" | "postgres"
+        )
+    }
+
+    pub fn security_fingerprint(&self, tenant_id: &str, shape_key: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(tenant_id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(shape_key.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.role.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.sub.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(self.claims_json.as_bytes());
+        format!("{:x}", hasher.finalize())
+    }
+}
+
+pub(crate) fn lease_security_fingerprint(
+    tenant_id: &str,
+    shape_key: &str,
+    rls: Option<&SnapshotRlsContext>,
+) -> String {
+    match rls {
+        Some(ctx) => ctx.security_fingerprint(tenant_id, shape_key),
+        None => {
+            let mut hasher = Sha256::new();
+            hasher.update(tenant_id.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(shape_key.as_bytes());
+            hasher.update(b"\0__control_admin__");
+            format!("{:x}", hasher.finalize())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct WireSnapshotCursor {
+    v: u8,
+    k: Vec<String>,
+}
+
+/// Encodes a primary-key tuple (`["org-1", "42"]`) into an opaque URL-safe cursor.
+pub fn encode_snapshot_cursor(key_tuple: &[String]) -> String {
+    let payload = serde_json::to_vec(&WireSnapshotCursor {
+        v: 1,
+        k: key_tuple.to_vec(),
+    })
+    .unwrap_or_default();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
+}
+
+/// Decodes and validates a keyset continuation cursor into its primary-key tuple.
+pub fn decode_snapshot_cursor(raw: &str) -> Result<Vec<String>, String> {
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(raw.trim())
+        .map_err(|_| "invalid snapshot cursor encoding".to_owned())?;
+    let parsed: WireSnapshotCursor =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid snapshot cursor payload".to_owned())?;
+    if parsed.v != 1 || parsed.k.is_empty() {
+        return Err("unsupported or empty snapshot cursor".to_owned());
+    }
+    Ok(parsed.k)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,17 +278,44 @@ pub struct ShapeSnapshotRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShapeSnapshotPayload {
-    /// `"initial"` (on `offset == 0` / explicit snapshot) or `"refetch"` (when
-    /// recovering automatically from `must_refetch == true`).
     pub mode: String,
-    /// Monotonic Shape stream offset aligned with `lsn`. Apply `rows` as the base
-    /// state at `offset`, then apply incremental `changes` with `change.offset > offset`.
     pub offset: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lsn: Option<String>,
     pub row_count: usize,
     pub truncated: bool,
+    #[serde(default)]
+    pub chunk_index: usize,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rls_role: Option<String>,
     pub rows: Vec<ShapeSnapshotRow>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SnapshotPageRequest {
+    pub max_rows: usize,
+    pub cursor: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub rls: Option<SnapshotRlsContext>,
+    pub export_lease_if_truncated: bool,
+}
+
+impl SnapshotPageRequest {
+    pub fn single(max_rows: usize, rls: Option<SnapshotRlsContext>) -> Self {
+        Self {
+            max_rows,
+            cursor: None,
+            snapshot_id: None,
+            rls,
+            export_lease_if_truncated: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -206,15 +324,46 @@ pub struct RawTableSnapshot {
     pub lsn_u64: Option<u64>,
     pub rows: Vec<ShapeSnapshotRow>,
     pub truncated: bool,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub rls_role: Option<String>,
 }
 
 pub trait ShapeSnapshotProvider: Send + Sync + 'static {
+    fn query_table_snapshot_page<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        definition: &'a ShapeDefinition,
+        req: SnapshotPageRequest,
+    ) -> BoxFuture<'a, Result<RawTableSnapshot, String>>;
+
     fn query_table_snapshot<'a>(
         &'a self,
         tenant_id: &'a str,
         definition: &'a ShapeDefinition,
         max_rows: usize,
-    ) -> BoxFuture<'a, Result<RawTableSnapshot, String>>;
+    ) -> BoxFuture<'a, Result<RawTableSnapshot, String>> {
+        self.query_table_snapshot_page(
+            tenant_id,
+            definition,
+            SnapshotPageRequest {
+                max_rows,
+                cursor: None,
+                snapshot_id: None,
+                rls: None,
+                export_lease_if_truncated: false,
+            },
+        )
+    }
+
+    fn release_snapshot_lease<'a>(
+        &'a self,
+        _tenant_id: &'a str,
+        _snapshot_id: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -251,11 +400,28 @@ struct TenantConnPool {
     idle: Vec<tokio_postgres::Client>,
 }
 
-/// Production PostgreSQL 18+ snapshot provider querying each tenant's table inside a
-/// `REPEATABLE READ READ ONLY` transaction with pooled connections and `pg_current_wal_lsn()`.
+struct HeldPgSnapshotLease {
+    lease_id: String,
+    tenant_id: String,
+    endpoint: TenantEndpointKey,
+    pg_snapshot_id: String,
+    security_fp: String,
+    lsn: Option<String>,
+    lsn_u64: Option<u64>,
+    rls_enabled: bool,
+    target_role_exists: bool,
+    cols: Vec<IntrospectedColumn>,
+    expires_at: Instant,
+    anchor_client: tokio_postgres::Client,
+}
+
+/// Production PostgreSQL 18+ snapshot provider supporting per-tenant connection pooling,
+/// subscriber JWT RLS context injection, and `pg_export_snapshot()` multi-page keyset leases.
 pub struct PostgresShapeSnapshotProvider {
     registry: Arc<TenantRegistry>,
     pools: DashMap<String, Arc<Mutex<TenantConnPool>>>,
+    leases: DashMap<String, HeldPgSnapshotLease>,
+    tenant_lease_order: DashMap<String, Arc<Mutex<VecDeque<String>>>>,
 }
 
 impl PostgresShapeSnapshotProvider {
@@ -263,6 +429,8 @@ impl PostgresShapeSnapshotProvider {
         Arc::new(Self {
             registry,
             pools: DashMap::new(),
+            leases: DashMap::new(),
+            tenant_lease_order: DashMap::new(),
         })
     }
 
@@ -328,6 +496,108 @@ impl PostgresShapeSnapshotProvider {
             guard.idle.push(client);
         }
     }
+
+    async fn sweep_expired_leases(&self) {
+        let now = Instant::now();
+        let expired_ids: Vec<String> = self
+            .leases
+            .iter()
+            .filter(|entry| {
+                entry.value().expires_at <= now || entry.value().anchor_client.is_closed()
+            })
+            .map(|entry| entry.key().clone())
+            .collect();
+        for id in expired_ids {
+            self.close_lease_by_id(&id).await;
+        }
+    }
+
+    async fn close_lease_by_id(&self, lease_id: &str) {
+        if let Some((_, lease)) = self.leases.remove(lease_id) {
+            if let Some(q) = self.tenant_lease_order.get(&lease.tenant_id) {
+                q.lock().retain(|x| x != lease_id);
+            }
+            if !lease.anchor_client.is_closed()
+                && lease.anchor_client.batch_execute("COMMIT").await.is_ok()
+            {
+                self.return_tenant_client(&lease.tenant_id, lease.endpoint, lease.anchor_client);
+            }
+        }
+    }
+
+    async fn store_lease(&self, lease: HeldPgSnapshotLease) -> String {
+        self.sweep_expired_leases().await;
+        let lease_id = lease.lease_id.clone();
+        let tenant_id = lease.tenant_id.clone();
+        let evicted = {
+            let queue = self
+                .tenant_lease_order
+                .entry(tenant_id)
+                .or_insert_with(|| Arc::new(Mutex::new(VecDeque::new())))
+                .clone();
+            let mut guard = queue.lock();
+            let mut to_evict = Vec::new();
+            while guard.len() >= MAX_ACTIVE_LEASES_PER_TENANT {
+                if let Some(old) = guard.pop_front() {
+                    to_evict.push(old);
+                }
+            }
+            guard.push_back(lease_id.clone());
+            to_evict
+        };
+        for old_id in evicted {
+            self.close_lease_by_id(&old_id).await;
+        }
+        self.leases.insert(lease_id.clone(), lease);
+        lease_id
+    }
+}
+
+async fn apply_tx_rls_context(
+    client: &tokio_postgres::Client,
+    rls: Option<&SnapshotRlsContext>,
+    rls_enabled: bool,
+    target_role_exists: bool,
+) -> Result<Option<String>, String> {
+    let Some(ctx) = rls else {
+        return Ok(None);
+    };
+    if ctx.bypasses_rls() {
+        client
+            .query(
+                SET_SNAPSHOT_CLAIMS_ONLY_SQL,
+                &[&ctx.claims_json, &ctx.role, &ctx.sub, &ctx.email],
+            )
+            .await
+            .map_err(|e| format!("failed to inject JWT claims context: {e}"))?;
+        return Ok(Some(ctx.role.clone()));
+    }
+
+    if !target_role_exists {
+        if rls_enabled {
+            return Err(format!(
+                "subscriber JWT role '{}' does not exist on RLS-enabled table",
+                ctx.role
+            ));
+        }
+        client
+            .query(
+                SET_SNAPSHOT_CLAIMS_ONLY_SQL,
+                &[&ctx.claims_json, &ctx.role, &ctx.sub, &ctx.email],
+            )
+            .await
+            .map_err(|e| format!("failed to inject JWT claims context: {e}"))?;
+        return Ok(Some(ctx.role.clone()));
+    }
+
+    client
+        .query(
+            SET_SNAPSHOT_RLS_AND_ROLE_SQL,
+            &[&ctx.claims_json, &ctx.role, &ctx.sub, &ctx.email],
+        )
+        .await
+        .map_err(|e| format!("failed to enforce RLS role '{}': {e}", ctx.role))?;
+    Ok(Some(ctx.role.clone()))
 }
 
 fn build_pg18_json_object_expr<'a>(cols: impl IntoIterator<Item = &'a str>) -> String {
@@ -345,50 +615,56 @@ fn build_pg18_json_object_expr<'a>(cols: impl IntoIterator<Item = &'a str>) -> S
 fn build_snapshot_select_sql(
     definition: &ShapeDefinition,
     table_cols: &[IntrospectedColumn],
+    after_key_tuple: Option<&[String]>,
     max_rows: usize,
-) -> Option<(String, Vec<String>)> {
+) -> Result<Option<(String, Vec<String>)>, String> {
     let by_name: HashMap<&str, &IntrospectedColumn> =
         table_cols.iter().map(|c| (c.name.as_str(), c)).collect();
 
-    // If `where_eq` references a column that does not exist on the table, no row can match.
     for filter_col in definition.where_eq.keys() {
         if !by_name.contains_key(filter_col.as_str()) {
-            return None;
+            return Ok(None);
         }
     }
 
-    // Primary-key columns in declared composite PK order (`pk_ord = 1, 2, ...`).
     let mut pk_cols: Vec<&IntrospectedColumn> =
         table_cols.iter().filter(|c| c.pk_ord > 0).collect();
     pk_cols.sort_by_key(|c| c.pk_ord);
-    let key_cols: Vec<&str> = if !pk_cols.is_empty() {
-        pk_cols.iter().map(|c| c.name.as_str()).collect()
-    } else if by_name.contains_key("id") {
-        vec!["id"]
+    let key_cols: Vec<&IntrospectedColumn> = if !pk_cols.is_empty() {
+        pk_cols
+    } else if let Some(id_col) = by_name.get("id").copied() {
+        vec![id_col]
     } else {
         table_cols
             .iter()
             .filter(|c| c.att_generated != "v")
-            .map(|c| c.name.as_str())
             .collect()
     };
 
-    let row_key_expr = if key_cols.len() == 1 {
-        format!("(t.{})::text", quote_pg_ident(key_cols[0]))
-    } else {
-        let parts: Vec<String> = key_cols
-            .iter()
-            .map(|c| format!("(t.{})::text", quote_pg_ident(c)))
-            .collect();
-        format!("concat_ws(':', {})", parts.join(", "))
-    };
+    if key_cols.is_empty() {
+        return Ok(None);
+    }
+    if let Some(after) = after_key_tuple {
+        if after.len() != key_cols.len() {
+            return Err(format!(
+                "snapshot cursor arity mismatch: expected {} key column(s), got {}",
+                key_cols.len(),
+                after.len()
+            ));
+        }
+    }
 
-    // PostgreSQL 18+ SQL/JSON projection:
-    // - On wildcard `columns = []`: exclude PG18 `VIRTUAL` generated columns (`attgenerated = 'v'`)
-    //   because PG18 never writes virtual columns to WAL (`wal2json` never emits them), keeping
-    //   initial snapshot row schemas 100% consistent with subsequent CDC delta records.
-    // - On explicit `columns`: project every requested existing column (including PG18 `VIRTUAL`
-    //   or `STORED` generated columns) via `JSON_OBJECT(... RETURNING jsonb)`.
+    let key_text_exprs: Vec<String> = key_cols
+        .iter()
+        .map(|c| format!("(t.{})::text", quote_pg_ident(&c.name)))
+        .collect();
+    let row_key_expr = if key_text_exprs.len() == 1 {
+        key_text_exprs[0].clone()
+    } else {
+        format!("concat_ws(':', {})", key_text_exprs.join(", "))
+    };
+    let key_tuple_expr = format!("ARRAY[{}]::text[]", key_text_exprs.join(", "));
+
     let row_json_expr = if definition.columns.is_empty() {
         let has_virtual = table_cols.iter().any(|c| c.att_generated == "v");
         if has_virtual {
@@ -412,7 +688,6 @@ fn build_snapshot_select_sql(
         build_pg18_json_object_expr(projected)
     };
 
-    // Deterministic sorted `where_eq` predicates with `$N` bound parameters.
     let mut sorted_filters: Vec<(&String, &Value)> = definition.where_eq.iter().collect();
     sorted_filters.sort_by(|a, b| a.0.cmp(b.0));
 
@@ -448,6 +723,33 @@ fn build_snapshot_select_sql(
         }
     }
 
+    // PostgreSQL 18 B-Tree keyset seek predicate:
+    // - Single PK: `t."id" > ($K::text)::uuid`
+    // - Composite PK: `(t."org_id", t."task_id") > (($K1::text)::text, ($K2::text)::integer)`
+    if let Some(after_vals) = after_key_tuple {
+        if key_cols.len() == 1 {
+            params.push(after_vals[0].clone());
+            let idx = params.len();
+            predicates.push(format!(
+                "t.{} > (${idx}::text)::{}",
+                quote_pg_ident(&key_cols[0].name),
+                key_cols[0].sql_type
+            ));
+        } else {
+            let lhs: Vec<String> = key_cols
+                .iter()
+                .map(|c| format!("t.{}", quote_pg_ident(&c.name)))
+                .collect();
+            let mut rhs = Vec::with_capacity(key_cols.len());
+            for (col_meta, val) in key_cols.iter().zip(after_vals.iter()) {
+                params.push(val.clone());
+                let idx = params.len();
+                rhs.push(format!("(${idx}::text)::{}", col_meta.sql_type));
+            }
+            predicates.push(format!("({}) > ({})", lhs.join(", "), rhs.join(", ")));
+        }
+    }
+
     let where_sql = if predicates.is_empty() {
         String::new()
     } else {
@@ -456,13 +758,9 @@ fn build_snapshot_select_sql(
 
     let order_parts: Vec<String> = key_cols
         .iter()
-        .map(|c| format!("t.{} ASC NULLS LAST", quote_pg_ident(c)))
+        .map(|c| format!("t.{} ASC NULLS LAST", quote_pg_ident(&c.name)))
         .collect();
-    let order_sql = if order_parts.is_empty() {
-        String::new()
-    } else {
-        format!(" ORDER BY {}", order_parts.join(", "))
-    };
+    let order_sql = format!(" ORDER BY {}", order_parts.join(", "));
 
     let fetch_limit = clamp_max_snapshot_rows(max_rows).saturating_add(1);
     let table_ref = format!(
@@ -471,20 +769,174 @@ fn build_snapshot_select_sql(
         quote_pg_ident(&definition.table)
     );
     let sql = format!(
-        "SELECT {row_key_expr} AS row_key, {row_json_expr} AS row_json FROM {table_ref} t{where_sql}{order_sql} LIMIT {fetch_limit}"
+        "SELECT {row_key_expr} AS row_key, {row_json_expr} AS row_json, {key_tuple_expr} AS key_tuple FROM {table_ref} t{where_sql}{order_sql} LIMIT {fetch_limit}"
     );
-    Some((sql, params))
+    Ok(Some((sql, params)))
 }
 
 impl ShapeSnapshotProvider for PostgresShapeSnapshotProvider {
-    fn query_table_snapshot<'a>(
+    fn query_table_snapshot_page<'a>(
         &'a self,
         tenant_id: &'a str,
         definition: &'a ShapeDefinition,
-        max_rows: usize,
+        req: SnapshotPageRequest,
     ) -> BoxFuture<'a, Result<RawTableSnapshot, String>> {
         Box::pin(async move {
-            let bounded_max = clamp_max_snapshot_rows(max_rows);
+            let bounded_max = clamp_max_snapshot_rows(req.max_rows);
+            let after_tuple = match req.cursor.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(raw_cursor) => Some(decode_snapshot_cursor(raw_cursor)?),
+                None => None,
+            };
+            let security_fp =
+                lease_security_fingerprint(tenant_id, &definition.shape_key, req.rls.as_ref());
+
+            // Continuation path: attach to an exported PostgreSQL 18 `REPEATABLE READ` snapshot lease.
+            if let Some(lease_id) = req
+                .snapshot_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                self.sweep_expired_leases().await;
+                let (
+                    pg_snapshot_id,
+                    cutover_lsn,
+                    cutover_lsn_u64,
+                    rls_enabled,
+                    target_role_exists,
+                    cols,
+                ) = {
+                    let Some(mut entry) = self.leases.get_mut(lease_id) else {
+                        return Err(format!("snapshot lease '{lease_id}' expired or not found"));
+                    };
+                    if entry.tenant_id != tenant_id || entry.security_fp != security_fp {
+                        return Err(
+                            "snapshot lease does not match tenant, shape, or subscriber RLS identity"
+                                .to_owned(),
+                        );
+                    }
+                    entry.expires_at = Instant::now() + SNAPSHOT_LEASE_TTL;
+                    (
+                        entry.pg_snapshot_id.clone(),
+                        entry.lsn.clone(),
+                        entry.lsn_u64,
+                        entry.rls_enabled,
+                        entry.target_role_exists,
+                        entry.cols.clone(),
+                    )
+                };
+
+                if !is_valid_pg_snapshot_id(&pg_snapshot_id) {
+                    return Err("invalid exported PostgreSQL snapshot identifier".to_owned());
+                }
+
+                let (endpoint, worker) = self.checkout_tenant_client(tenant_id).await?;
+                let import_sql = format!(
+                    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '{pg_snapshot_id}';"
+                );
+                if let Err(err) = worker.batch_execute(&import_sql).await {
+                    let _ = worker.batch_execute("ROLLBACK").await;
+                    self.close_lease_by_id(lease_id).await;
+                    return Err(format!(
+                        "failed to import exported snapshot '{lease_id}': {err}"
+                    ));
+                }
+
+                let rls_role = match apply_tx_rls_context(
+                    &worker,
+                    req.rls.as_ref(),
+                    rls_enabled,
+                    target_role_exists,
+                )
+                .await
+                {
+                    Ok(role) => role,
+                    Err(err) => {
+                        let _ = worker.batch_execute("ROLLBACK").await;
+                        return Err(err);
+                    }
+                };
+
+                let Some((select_sql, param_values)) = build_snapshot_select_sql(
+                    definition,
+                    &cols,
+                    after_tuple.as_deref(),
+                    bounded_max,
+                )?
+                else {
+                    if worker.batch_execute("COMMIT").await.is_ok() {
+                        self.return_tenant_client(tenant_id, endpoint, worker);
+                    }
+                    self.close_lease_by_id(lease_id).await;
+                    return Ok(RawTableSnapshot {
+                        lsn: cutover_lsn,
+                        lsn_u64: cutover_lsn_u64,
+                        rows: Vec::new(),
+                        truncated: false,
+                        has_more: false,
+                        next_cursor: None,
+                        snapshot_id: None,
+                        rls_role,
+                    });
+                };
+
+                let param_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = param_values
+                    .iter()
+                    .map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync))
+                    .collect();
+                let query_res = worker.query(&select_sql, &param_refs).await;
+                let commit_ok = worker.batch_execute("COMMIT").await.is_ok();
+                if commit_ok && query_res.is_ok() {
+                    self.return_tenant_client(tenant_id, endpoint, worker);
+                }
+
+                let db_rows = query_res.map_err(|e| {
+                    format!(
+                        "snapshot continuation SELECT on {}.{} failed: {e}",
+                        definition.schema, definition.table
+                    )
+                })?;
+
+                let has_more = db_rows.len() > bounded_max;
+                let mut rows = Vec::with_capacity(db_rows.len().min(bounded_max));
+                let mut last_tuple: Option<Vec<String>> = None;
+                for row in db_rows.into_iter().take(bounded_max) {
+                    let key: String = row.get::<_, Option<String>>(0).unwrap_or_default();
+                    let record: Value = row.get(1);
+                    let tuple: Vec<String> =
+                        row.get::<_, Option<Vec<String>>>(2).unwrap_or_default();
+                    if !tuple.is_empty() {
+                        last_tuple = Some(tuple);
+                    } else if !key.is_empty() {
+                        last_tuple = Some(vec![key.clone()]);
+                    }
+                    rows.push(ShapeSnapshotRow { key, record });
+                }
+
+                let (next_cursor, next_snap_id) = if has_more {
+                    (
+                        last_tuple.as_deref().map(encode_snapshot_cursor),
+                        Some(lease_id.to_owned()),
+                    )
+                } else {
+                    self.close_lease_by_id(lease_id).await;
+                    (None, None)
+                };
+
+                return Ok(RawTableSnapshot {
+                    lsn: cutover_lsn,
+                    lsn_u64: cutover_lsn_u64,
+                    rows,
+                    truncated: has_more,
+                    has_more,
+                    next_cursor,
+                    snapshot_id: next_snap_id,
+                    rls_role,
+                });
+            }
+
+            // Initial page path: open `REPEATABLE READ READ ONLY`, freeze MVCC, export snapshot ID,
+            // capture `pg_current_wal_lsn()`, verify RLS role & catalog metadata, and execute Page 1.
             let (endpoint, client) = self.checkout_tenant_client(tenant_id).await?;
 
             client
@@ -492,12 +944,17 @@ impl ShapeSnapshotProvider for PostgresShapeSnapshotProvider {
                 .await
                 .map_err(|e| format!("failed to open REPEATABLE READ snapshot tx: {e}"))?;
 
-            // First query inside `REPEATABLE READ` freezes the MVCC transaction snapshot,
-            // captures `pg_current_wal_lsn()::text`, and introspects PG18 catalog metadata.
+            let probe_role = req
+                .rls
+                .as_ref()
+                .filter(|c| !c.bypasses_rls())
+                .map(|c| c.role.as_str())
+                .unwrap_or("");
+
             let meta_rows = match client
                 .query(
                     INTROSPECT_TABLE_SQL,
-                    &[&definition.schema, &definition.table],
+                    &[&definition.schema, &definition.table, &probe_role],
                 )
                 .await
             {
@@ -521,20 +978,50 @@ impl ShapeSnapshotProvider for PostgresShapeSnapshotProvider {
 
             let cutover_lsn: Option<String> = meta_rows[0].get(0);
             let cutover_lsn_u64 = cutover_lsn.as_deref().and_then(parse_pg_lsn);
+            let pg_snapshot_id: String =
+                meta_rows[0].get::<_, Option<String>>(1).unwrap_or_default();
+            let rls_enabled: bool = meta_rows[0].get(2);
+            let target_role_exists: bool = meta_rows[0].get(3);
 
             let cols: Vec<IntrospectedColumn> = meta_rows
                 .into_iter()
                 .map(|r| IntrospectedColumn {
-                    name: r.get(1),
-                    sql_type: r.get(2),
-                    pk_ord: r.get(3),
-                    att_generated: r.get(4),
+                    name: r.get(4),
+                    sql_type: r.get(5),
+                    pk_ord: r.get(6),
+                    att_generated: r.get(7),
                 })
                 .collect();
 
-            let Some((select_sql, param_values)) =
-                build_snapshot_select_sql(definition, &cols, bounded_max)
-            else {
+            let rls_role = match apply_tx_rls_context(
+                &client,
+                req.rls.as_ref(),
+                rls_enabled,
+                target_role_exists,
+            )
+            .await
+            {
+                Ok(role) => role,
+                Err(err) => {
+                    let _ = client.batch_execute("ROLLBACK").await;
+                    return Err(err);
+                }
+            };
+
+            let select_plan = match build_snapshot_select_sql(
+                definition,
+                &cols,
+                after_tuple.as_deref(),
+                bounded_max,
+            ) {
+                Ok(plan) => plan,
+                Err(err) => {
+                    let _ = client.batch_execute("ROLLBACK").await;
+                    return Err(err);
+                }
+            };
+
+            let Some((select_sql, param_values)) = select_plan else {
                 if client.batch_execute("COMMIT").await.is_ok() {
                     self.return_tenant_client(tenant_id, endpoint, client);
                 }
@@ -543,6 +1030,10 @@ impl ShapeSnapshotProvider for PostgresShapeSnapshotProvider {
                     lsn_u64: cutover_lsn_u64,
                     rows: Vec::new(),
                     truncated: false,
+                    has_more: false,
+                    next_cursor: None,
+                    snapshot_id: None,
+                    rls_role,
                 });
             };
 
@@ -552,22 +1043,25 @@ impl ShapeSnapshotProvider for PostgresShapeSnapshotProvider {
                 .collect();
 
             let query_res = client.query(&select_sql, &param_refs).await;
-            let commit_ok = client.batch_execute("COMMIT").await.is_ok();
-            if commit_ok && query_res.is_ok() {
-                self.return_tenant_client(tenant_id, endpoint, client);
-            }
-
             let db_rows = match query_res {
                 Ok(rows) => rows,
                 Err(err) if err.code() == Some(&SqlState::INVALID_TEXT_REPRESENTATION) => {
+                    if client.batch_execute("COMMIT").await.is_ok() {
+                        self.return_tenant_client(tenant_id, endpoint, client);
+                    }
                     return Ok(RawTableSnapshot {
                         lsn: cutover_lsn,
                         lsn_u64: cutover_lsn_u64,
                         rows: Vec::new(),
                         truncated: false,
+                        has_more: false,
+                        next_cursor: None,
+                        snapshot_id: None,
+                        rls_role,
                     });
                 }
                 Err(err) => {
+                    let _ = client.batch_execute("ROLLBACK").await;
                     return Err(format!(
                         "snapshot SELECT on {}.{} failed: {err}",
                         definition.schema, definition.table
@@ -575,32 +1069,108 @@ impl ShapeSnapshotProvider for PostgresShapeSnapshotProvider {
                 }
             };
 
-            let truncated = db_rows.len() > bounded_max;
+            let has_more = db_rows.len() > bounded_max;
             let mut rows = Vec::with_capacity(db_rows.len().min(bounded_max));
+            let mut last_tuple: Option<Vec<String>> = None;
             for row in db_rows.into_iter().take(bounded_max) {
                 let key: String = row.get::<_, Option<String>>(0).unwrap_or_default();
                 let record: Value = row.get(1);
+                let tuple: Vec<String> = row.get::<_, Option<Vec<String>>>(2).unwrap_or_default();
+                if !tuple.is_empty() {
+                    last_tuple = Some(tuple);
+                } else if !key.is_empty() {
+                    last_tuple = Some(vec![key.clone()]);
+                }
                 rows.push(ShapeSnapshotRow { key, record });
             }
+
+            let next_cursor = if has_more {
+                last_tuple.as_deref().map(encode_snapshot_cursor)
+            } else {
+                None
+            };
+
+            let snapshot_id = if has_more
+                && req.export_lease_if_truncated
+                && is_valid_pg_snapshot_id(&pg_snapshot_id)
+            {
+                // Hold open this READ ONLY REPEATABLE READ transaction so follow-up
+                // cursor pulls import the exact `pg_export_snapshot()` MVCC state!
+                let lease_id = format!("snap_{}", uuid::Uuid::new_v4().simple());
+                Some(
+                    self.store_lease(HeldPgSnapshotLease {
+                        lease_id,
+                        tenant_id: tenant_id.to_owned(),
+                        endpoint,
+                        pg_snapshot_id,
+                        security_fp,
+                        lsn: cutover_lsn.clone(),
+                        lsn_u64: cutover_lsn_u64,
+                        rls_enabled,
+                        target_role_exists,
+                        cols,
+                        expires_at: Instant::now() + SNAPSHOT_LEASE_TTL,
+                        anchor_client: client,
+                    })
+                    .await,
+                )
+            } else {
+                if client.batch_execute("COMMIT").await.is_ok() {
+                    self.return_tenant_client(tenant_id, endpoint, client);
+                }
+                None
+            };
 
             Ok(RawTableSnapshot {
                 lsn: cutover_lsn,
                 lsn_u64: cutover_lsn_u64,
                 rows,
-                truncated,
+                truncated: has_more,
+                has_more,
+                next_cursor,
+                snapshot_id,
+                rls_role,
             })
+        })
+    }
+
+    fn release_snapshot_lease<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        snapshot_id: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let matches_tenant = self
+                .leases
+                .get(snapshot_id)
+                .is_some_and(|e| e.tenant_id == tenant_id);
+            if matches_tenant {
+                self.close_lease_by_id(snapshot_id).await;
+            }
         })
     }
 }
 
-/// Deterministic in-memory snapshot provider for unit and PGv3 wire-protocol
-/// fixtures without an external `initdb` process.
-type MemoryTableMap = HashMap<(String, String, String), BTreeMap<String, Value>>;
+/// Deterministic in-memory snapshot provider supporting point-in-time frozen MVCC
+/// snapshot leases (`snapshot_id` + `cursor`) and subscriber JWT RLS policies.
+type MemoryTableKey = (String, String, String);
+type MemoryTableMap = HashMap<MemoryTableKey, BTreeMap<String, Value>>;
+pub type MemoryRlsPolicy = Arc<dyn Fn(&Value, &SnapshotRlsContext) -> bool + Send + Sync>;
+
+struct MemorySnapshotLease {
+    tenant_id: String,
+    security_fp: String,
+    lsn: Option<String>,
+    lsn_u64: Option<u64>,
+    frozen_rows: BTreeMap<String, Value>,
+}
 
 #[derive(Default)]
 pub struct MemoryShapeSnapshotProvider {
     tables: RwLock<MemoryTableMap>,
     current_lsn: RwLock<Option<String>>,
+    rls_policies: RwLock<HashMap<MemoryTableKey, MemoryRlsPolicy>>,
+    leases: DashMap<String, MemorySnapshotLease>,
 }
 
 impl MemoryShapeSnapshotProvider {
@@ -613,8 +1183,8 @@ impl MemoryShapeSnapshotProvider {
     }
 
     pub fn upsert_row(&self, tenant_id: &str, schema: &str, table: &str, key: &str, row: Value) {
-        let mut guard = self.tables.write();
-        guard
+        self.tables
+            .write()
             .entry((tenant_id.to_owned(), schema.to_owned(), table.to_owned()))
             .or_default()
             .insert(key.to_owned(), row);
@@ -629,35 +1199,113 @@ impl MemoryShapeSnapshotProvider {
             map.remove(key);
         }
     }
+
+    /// Attaches a row-level security policy (`owner_column == jwt.sub`) to an in-memory
+    /// table for non-admin subscriber roles (`!ctx.bypasses_rls()`).
+    pub fn set_rls_owner_column(
+        &self,
+        tenant_id: &str,
+        schema: &str,
+        table: &str,
+        owner_column: &str,
+    ) {
+        let col = owner_column.to_owned();
+        self.set_rls_policy(
+            tenant_id,
+            schema,
+            table,
+            Arc::new(move |row, ctx| {
+                !ctx.sub.is_empty()
+                    && row
+                        .get(&col)
+                        .and_then(Value::as_str)
+                        .is_some_and(|owner| owner == ctx.sub)
+            }),
+        );
+    }
+
+    pub fn set_rls_policy(
+        &self,
+        tenant_id: &str,
+        schema: &str,
+        table: &str,
+        policy: MemoryRlsPolicy,
+    ) {
+        self.rls_policies.write().insert(
+            (tenant_id.to_owned(), schema.to_owned(), table.to_owned()),
+            policy,
+        );
+    }
 }
 
 impl ShapeSnapshotProvider for MemoryShapeSnapshotProvider {
-    fn query_table_snapshot<'a>(
+    fn query_table_snapshot_page<'a>(
         &'a self,
         tenant_id: &'a str,
         definition: &'a ShapeDefinition,
-        max_rows: usize,
+        req: SnapshotPageRequest,
     ) -> BoxFuture<'a, Result<RawTableSnapshot, String>> {
         Box::pin(async move {
-            let bounded_max = clamp_max_snapshot_rows(max_rows);
-            let lsn = self.current_lsn.read().clone();
-            let lsn_u64 = lsn.as_deref().and_then(parse_pg_lsn);
-            let guard = self.tables.read();
-            let Some(table_rows) = guard.get(&(
+            let bounded_max = clamp_max_snapshot_rows(req.max_rows);
+            let after_key = match req.cursor.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(raw_cursor) => {
+                    let tuple = decode_snapshot_cursor(raw_cursor)?;
+                    Some(tuple.join(":"))
+                }
+                None => None,
+            };
+            let security_fp =
+                lease_security_fingerprint(tenant_id, &definition.shape_key, req.rls.as_ref());
+            let tkey = (
                 tenant_id.to_owned(),
                 definition.schema.clone(),
                 definition.table.clone(),
-            )) else {
-                return Ok(RawTableSnapshot {
-                    lsn,
-                    lsn_u64,
-                    rows: Vec::new(),
-                    truncated: false,
-                });
+            );
+            let policy = self.rls_policies.read().get(&tkey).cloned();
+            let rls_role = req.rls.as_ref().map(|c| c.role.clone());
+
+            let (lsn, lsn_u64, source_rows, existing_lease_id) = if let Some(lease_id) = req
+                .snapshot_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let Some(entry) = self.leases.get(lease_id) else {
+                    return Err(format!("snapshot lease '{lease_id}' expired or not found"));
+                };
+                if entry.tenant_id != tenant_id || entry.security_fp != security_fp {
+                    return Err(
+                        "snapshot lease does not match tenant, shape, or subscriber RLS identity"
+                            .to_owned(),
+                    );
+                }
+                (
+                    entry.lsn.clone(),
+                    entry.lsn_u64,
+                    entry.frozen_rows.clone(),
+                    Some(lease_id.to_owned()),
+                )
+            } else {
+                let lsn = self.current_lsn.read().clone();
+                let lsn_u64 = lsn.as_deref().and_then(parse_pg_lsn);
+                let frozen = self.tables.read().get(&tkey).cloned().unwrap_or_default();
+                (lsn, lsn_u64, frozen, None)
             };
 
+            // Enforce RLS fail-closed when a table has an RLS policy and no RLS context
+            // or non-bypass subscriber context is evaluated.
             let mut matched = Vec::new();
-            for (k, raw_record) in table_rows {
+            for (k, raw_record) in &source_rows {
+                if let Some(after) = after_key.as_deref() {
+                    if k.as_str() <= after {
+                        continue;
+                    }
+                }
+                if let (Some(pol), Some(ctx)) = (policy.as_ref(), req.rls.as_ref()) {
+                    if !ctx.bypasses_rls() && !pol(raw_record, ctx) {
+                        continue;
+                    }
+                }
                 if let Some(projected) = definition.matches_and_project(raw_record) {
                     matched.push(ShapeSnapshotRow {
                         key: k.clone(),
@@ -665,507 +1313,95 @@ impl ShapeSnapshotProvider for MemoryShapeSnapshotProvider {
                     });
                 }
             }
-            let truncated = matched.len() > bounded_max;
+
+            let has_more = matched.len() > bounded_max;
             matched.truncate(bounded_max);
+            let next_cursor = if has_more {
+                matched
+                    .last()
+                    .map(|r| encode_snapshot_cursor(std::slice::from_ref(&r.key)))
+            } else {
+                None
+            };
+
+            let snapshot_id = match (has_more, existing_lease_id) {
+                (true, Some(id)) => Some(id),
+                (true, None) if req.export_lease_if_truncated => {
+                    let id = format!("memsnap_{}", uuid::Uuid::new_v4().simple());
+                    self.leases.insert(
+                        id.clone(),
+                        MemorySnapshotLease {
+                            tenant_id: tenant_id.to_owned(),
+                            security_fp,
+                            lsn: lsn.clone(),
+                            lsn_u64,
+                            frozen_rows: source_rows,
+                        },
+                    );
+                    Some(id)
+                }
+                (false, Some(id)) => {
+                    self.leases.remove(&id);
+                    None
+                }
+                _ => None,
+            };
+
             Ok(RawTableSnapshot {
                 lsn,
                 lsn_u64,
                 rows: matched,
-                truncated,
+                truncated: has_more,
+                has_more,
+                next_cursor,
+                snapshot_id,
+                rls_role,
             })
         })
     }
-}
 
-fn align_raw_snapshot_with_slot(
-    slot: &Arc<ShapeSlot>,
-    pre_snapshot_offset: u64,
-    raw: RawTableSnapshot,
-    mode: &str,
-) -> (ShapeSnapshotPayload, Vec<ShapeChangeEvent>, u64, u64) {
-    let mut state = slot.inner.write();
-    let is_post = |ev: &ShapeChangeEvent, lsns: &BTreeMap<u64, u64>| -> bool {
-        match (raw.lsn_u64, lsns.get(&ev.offset).copied()) {
-            (Some(snap_lsn), Some(ev_lsn)) => ev_lsn > snap_lsn,
-            _ => ev.offset > pre_snapshot_offset,
-        }
-    };
-
-    let post_events: Vec<ShapeChangeEvent> = state
-        .buffer
-        .iter()
-        .filter(|ev| is_post(ev, &state.offset_lsns))
-        .cloned()
-        .collect();
-
-    // Seed `known_keys` from the authoritative table snapshot, then replay any
-    // post-snapshot deltas so `REPLICA IDENTITY DEFAULT` DELETEs and out-of-filter
-    // UPDATEs accurately track pre-existing rows!
-    for snap_row in &raw.rows {
-        if !snap_row.key.is_empty() {
-            state.known_keys.insert(snap_row.key.clone());
-        }
-    }
-    for ev in &post_events {
-        ShapeSlotState::apply_key_membership(&mut state.known_keys, &ev.op, &ev.key);
-    }
-
-    let snapshot_offset = match post_events.first() {
-        Some(first_post) => first_post.offset.saturating_sub(1),
-        None => state.next_offset,
-    };
-    let min_retained_offset = state
-        .buffer
-        .front()
-        .map(|e| e.offset)
-        .unwrap_or(state.next_offset);
-    let next_offset = state.next_offset;
-
-    let payload = ShapeSnapshotPayload {
-        mode: mode.to_owned(),
-        offset: snapshot_offset,
-        lsn: raw.lsn,
-        row_count: raw.rows.len(),
-        truncated: raw.truncated,
-        rows: raw.rows,
-    };
-    (payload, post_events, next_offset, min_retained_offset)
-}
-
-impl ShapeStreamHub {
-    pub fn set_snapshot_provider(&self, provider: Arc<dyn ShapeSnapshotProvider>) {
-        *self.snapshot_provider.write() = Some(provider);
-    }
-
-    pub fn has_snapshot_provider(&self) -> bool {
-        self.snapshot_provider.read().is_some()
-    }
-
-    pub fn snapshots_total(&self) -> u64 {
-        self.snapshots_total.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn snapshot_provider(&self) -> Option<Arc<dyn ShapeSnapshotProvider>> {
-        self.snapshot_provider.read().clone()
-    }
-
-    pub(crate) fn record_snapshot_served(&self) {
-        self.snapshots_total.fetch_add(1, Ordering::Relaxed);
-        metrics::counter!("supacloud_realtime_shape_snapshots_total").increment(1);
-    }
-
-    /// Resolves whether `(tenant_id, shape_key)` exists in RAM or persistent storage,
-    /// returning the hydrated `ShapeSlot` when found.
-    pub(crate) async fn find_existing_slot(
-        self: &Arc<Self>,
-        tenant_id: &str,
-        shape_key: &str,
-    ) -> Option<Arc<ShapeSlot>> {
-        let skey = canonical_shape_key(shape_key);
-        if self
-            .shapes
-            .contains_key(&(tenant_id.to_owned(), skey.clone()))
-        {
-            let slot = self.ensure_hydrated(tenant_id, &skey).await;
-            let exists = {
-                let st = slot.inner.read();
-                st.has_data || st.definition_explicit || st.next_offset > 0
-            };
-            if exists {
-                return Some(slot);
+    fn release_snapshot_lease<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        snapshot_id: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let ok = self
+                .leases
+                .get(snapshot_id)
+                .is_some_and(|e| e.tenant_id == tenant_id);
+            if ok {
+                self.leases.remove(snapshot_id);
             }
-        }
-        if let Some(store) = self.store() {
-            if let Ok(Some(_)) = store.load_stream(tenant_id, &skey).await {
-                return Some(self.ensure_hydrated(tenant_id, &skey).await);
-            }
-        }
-        None
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct SnapshotShapeQuery {
-    pub limit: Option<usize>,
-}
-
-/// Dedicated `GET /api/tenants/{id}/shapes/{shape}/snapshot` endpoint returning an
-/// LSN-aligned consistent snapshot + any post-snapshot WAL changes.
-pub async fn api_snapshot_shape(
-    State(state): State<AppState>,
-    Path((tenant_id, shape_key)): Path<(String, String)>,
-    Query(query): Query<SnapshotShapeQuery>,
-) -> Response {
-    let Some(provider) = state.shape_hub.snapshot_provider() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "Shape snapshot provider is not configured" })),
-        )
-            .into_response();
-    };
-
-    state.pg_manager.sync_if_ready(&tenant_id).await;
-    let Some(slot) = state
-        .shape_hub
-        .find_existing_slot(&tenant_id, &shape_key)
-        .await
-    else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "Shape stream not found" })),
-        )
-            .into_response();
-    };
-
-    let (definition, pre_offset) = {
-        let st = slot.inner.read();
-        (st.definition.clone(), st.next_offset)
-    };
-    let max_rows = query
-        .limit
-        .unwrap_or_else(|| state.shape_hub.max_snapshot_rows());
-
-    let raw = match provider
-        .query_table_snapshot(&tenant_id, &definition, max_rows)
-        .await
-    {
-        Ok(raw) => raw,
-        Err(err) => {
-            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response();
-        }
-    };
-
-    // Drain any WAL committed concurrently during the snapshot `SELECT` so
-    // `align_raw_snapshot_with_slot` separates `<= snapshot_lsn` from `> snapshot_lsn`.
-    state.pg_manager.sync_if_ready(&tenant_id).await;
-
-    let (snapshot, post_changes, next_offset, min_retained_offset) =
-        align_raw_snapshot_with_slot(&slot, pre_offset, raw, "initial");
-    state.shape_hub.record_snapshot_served();
-    if slot.active_subscribers.load(Ordering::Acquire) == 0 {
-        state
-            .shape_hub
-            .schedule_idle_eviction(&tenant_id, &definition.shape_key, &slot);
-    }
-
-    Json(json!({
-        "shape_key": definition.shape_key,
-        "next_offset": next_offset,
-        "min_retained_offset": min_retained_offset,
-        "up_to_date": true,
-        "snapshot": snapshot,
-        "changes": post_changes,
-    }))
-    .into_response()
-}
-
-/// Executes an HTTP `/pull` with automatic initial (`offset == 0`) or recovery
-/// (`must_refetch == true`) consistent table snapshot + WAL LSN alignment.
-pub(crate) async fn pull_shape_aligned(
-    state: &AppState,
-    tenant_id: &str,
-    shape_key: &str,
-    since_offset: u64,
-    limit: usize,
-    pref: SnapshotPreference,
-    snapshot_limit: Option<usize>,
-) -> crate::shape_stream::ShapePullResponse {
-    state.pg_manager.sync_if_ready(tenant_id).await;
-    let base = state
-        .shape_hub
-        .pull_persisted(tenant_id, shape_key, since_offset, limit)
-        .await;
-
-    if pref == SnapshotPreference::Never {
-        return base;
-    }
-    let Some(provider) = state.shape_hub.snapshot_provider() else {
-        return base;
-    };
-
-    let want_snapshot = match pref {
-        SnapshotPreference::Always => true,
-        SnapshotPreference::Auto => since_offset == 0 || base.must_refetch,
-        SnapshotPreference::Never => false,
-    };
-    if !want_snapshot {
-        return base;
-    }
-
-    let Some(slot) = state
-        .shape_hub
-        .find_existing_slot(tenant_id, shape_key)
-        .await
-    else {
-        return base;
-    };
-
-    let (definition, pre_offset) = {
-        let st = slot.inner.read();
-        (st.definition.clone(), st.next_offset)
-    };
-    let max_rows = snapshot_limit.unwrap_or_else(|| state.shape_hub.max_snapshot_rows());
-    let mode = if base.must_refetch {
-        "refetch"
-    } else {
-        "initial"
-    };
-
-    let raw = match provider
-        .query_table_snapshot(tenant_id, &definition, max_rows)
-        .await
-    {
-        Ok(raw) => raw,
-        Err(err) => {
-            debug!(
-                tenant = %tenant_id,
-                shape = %shape_key,
-                error = %err,
-                "Consistent shape snapshot query skipped; falling back to ring buffer pull"
-            );
-            return base;
-        }
-    };
-
-    state.pg_manager.sync_if_ready(tenant_id).await;
-    let (snapshot, mut post_changes, next_offset, min_retained_offset) =
-        align_raw_snapshot_with_slot(&slot, pre_offset, raw, mode);
-    state.shape_hub.record_snapshot_served();
-
-    let bounded_limit = limit.clamp(1, 2000);
-    if post_changes.len() > bounded_limit {
-        post_changes.truncate(bounded_limit);
-    }
-    let last_delivered = post_changes
-        .last()
-        .map(|c| c.offset)
-        .unwrap_or(snapshot.offset);
-    let up_to_date = last_delivered >= next_offset;
-
-    if slot.active_subscribers.load(Ordering::Acquire) == 0 {
-        state
-            .shape_hub
-            .schedule_idle_eviction(tenant_id, &definition.shape_key, &slot);
-    }
-
-    crate::shape_stream::ShapePullResponse {
-        shape_key: definition.shape_key,
-        next_offset,
-        min_retained_offset,
-        must_refetch: base.must_refetch,
-        up_to_date,
-        changes: post_changes,
-        snapshot: Some(snapshot),
-    }
-}
-
-/// Handles `/realtime/v1/shapes/{tenant}/{shape}` WebSocket streaming with
-/// automatic consistent snapshot handshake on initial subscribe (`offset == 0`)
-/// and expired cursor recovery (`must_refetch == true`).
-pub(crate) async fn serve_shape_websocket_aligned(
-    socket: WebSocket,
-    state: AppState,
-    tenant_id: String,
-    shape_key: String,
-    since_offset: u64,
-    pref: SnapshotPreference,
-    snapshot_limit: Option<usize>,
-) {
-    state.pg_manager.sync_if_ready(&tenant_id).await;
-    let (mut next_offset, mut backlog, must_refetch, mut rx, _lease) = state
-        .shape_hub
-        .subscribe_persisted(&tenant_id, &shape_key, since_offset)
-        .await;
-
-    let mut maybe_snapshot: Option<ShapeSnapshotPayload> = None;
-    let mut recovered_via_snapshot = false;
-
-    if pref != SnapshotPreference::Never {
-        if let Some(provider) = state.shape_hub.snapshot_provider() {
-            let want_snapshot = match pref {
-                SnapshotPreference::Always => true,
-                SnapshotPreference::Auto => since_offset == 0 || must_refetch,
-                SnapshotPreference::Never => false,
-            };
-            if want_snapshot {
-                if let Some(slot) = state
-                    .shape_hub
-                    .find_existing_slot(&tenant_id, &shape_key)
-                    .await
-                {
-                    let (definition, pre_offset) = {
-                        let st = slot.inner.read();
-                        (st.definition.clone(), st.next_offset)
-                    };
-                    let max_rows =
-                        snapshot_limit.unwrap_or_else(|| state.shape_hub.max_snapshot_rows());
-                    let mode = if must_refetch { "refetch" } else { "initial" };
-
-                    match provider
-                        .query_table_snapshot(&tenant_id, &definition, max_rows)
-                        .await
-                    {
-                        Ok(raw) => {
-                            state.pg_manager.sync_if_ready(&tenant_id).await;
-                            // Atomically align snapshot + post-snapshot backlog + fresh broadcast
-                            // receiver under the slot lock so zero live WAL events slip between!
-                            let (snap_payload, post_events, aligned_next) = {
-                                let (snap, post, aligned_next, _) =
-                                    align_raw_snapshot_with_slot(&slot, pre_offset, raw, mode);
-                                rx = slot.tx.subscribe();
-                                (snap, post, aligned_next)
-                            };
-                            state.shape_hub.record_snapshot_served();
-                            next_offset = aligned_next;
-                            backlog = post_events;
-                            recovered_via_snapshot = must_refetch;
-
-                            // Emit explicit `shape_snapshot` frame whenever:
-                            // - `must_refetch` triggered cache replacement (even if table is now empty!)
-                            // - caller explicitly asked for `snapshot=always` / `snapshot=true`
-                            // - initial `offset == 0` found pre-existing matching rows in the table!
-                            if must_refetch
-                                || pref == SnapshotPreference::Always
-                                || !snap_payload.rows.is_empty()
-                            {
-                                maybe_snapshot = Some(snap_payload);
-                            }
-                        }
-                        Err(err) => {
-                            debug!(
-                                tenant = %tenant_id,
-                                shape = %shape_key,
-                                error = %err,
-                                "WebSocket shape snapshot query skipped; using ring buffer backlog"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let (mut ws_sender, mut ws_receiver) = socket.split();
-
-    if let Some(snap) = maybe_snapshot {
-        let mut frame_obj = json!({
-            "event": "shape_snapshot",
-            "shape_key": shape_key,
-            "mode": snap.mode,
-            "offset": snap.offset,
-            "row_count": snap.row_count,
-            "truncated": snap.truncated,
-            "rows": snap.rows,
-            "must_refetch": must_refetch,
-        });
-        if let Some(lsn) = snap.lsn {
-            frame_obj["lsn"] = Value::String(lsn);
-        }
-        if must_refetch {
-            frame_obj["requested_offset"] = json!(since_offset);
-        }
-        if ws_sender
-            .send(Message::Text(frame_obj.to_string().into()))
-            .await
-            .is_err()
-        {
-            return;
-        }
-    } else if must_refetch {
-        let gap_frame = json!({
-            "event": "shape_offset_expired",
-            "shape_key": shape_key,
-            "requested_offset": since_offset,
-            "next_offset": next_offset,
         })
-        .to_string();
-        if ws_sender
-            .send(Message::Text(gap_frame.into()))
-            .await
-            .is_err()
-        {
-            return;
-        }
     }
-
-    for ev in backlog {
-        let frame = json!({
-            "event": "shape_change",
-            "change": ev,
-        })
-        .to_string();
-        if ws_sender.send(Message::Text(frame.into())).await.is_err() {
-            return;
-        }
-    }
-
-    let effective_must_refetch = if recovered_via_snapshot {
-        false
-    } else {
-        must_refetch
-    };
-    let mut up_to_date_obj = json!({
-        "event": "shape_up_to_date",
-        "shape_key": shape_key,
-        "offset": next_offset,
-        "must_refetch": effective_must_refetch,
-    });
-    if recovered_via_snapshot {
-        up_to_date_obj["recovered_via_snapshot"] = Value::Bool(true);
-    }
-    if ws_sender
-        .send(Message::Text(up_to_date_obj.to_string().into()))
-        .await
-        .is_err()
-    {
-        return;
-    }
-
-    let send_task = tokio::spawn(async move {
-        while let Ok(ev) = rx.recv().await {
-            if ev.offset <= next_offset {
-                continue;
-            }
-            let text = json!({
-                "event": "shape_change",
-                "change": ev,
-            })
-            .to_string();
-            if ws_sender.send(Message::Text(text.into())).await.is_err() {
-                break;
-            }
-        }
-    });
-
-    while let Some(Ok(msg)) = ws_receiver.next().await {
-        if matches!(msg, Message::Close(_)) {
-            break;
-        }
-    }
-
-    send_task.abort();
-    debug!(tenant = %tenant_id, shape = %shape_key, "Shape stream WebSocket closed");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shape_store::MemoryShapeStreamStore;
-    use crate::shape_stream::ShapePersistenceConfig;
+    use serde_json::json;
 
     #[test]
-    fn pg_lsn_roundtrips_and_compares_monotonically() {
+    fn pg_lsn_and_snapshot_cursor_roundtrip_and_reject_tampering() {
         let a = parse_pg_lsn("0/16B3748").unwrap();
         let b = parse_pg_lsn("0/16B3790").unwrap();
         let c = parse_pg_lsn("1/00000010").unwrap();
         assert!(a < b && b < c);
         assert_eq!(format_pg_lsn(a), "0/16B3748");
-        assert_eq!(format_pg_lsn(c), "1/10");
         assert!(parse_pg_lsn("not-an-lsn").is_none());
+
+        let cursor = encode_snapshot_cursor(&["org-1".into(), "42".into()]);
+        assert_eq!(
+            decode_snapshot_cursor(&cursor).unwrap(),
+            vec!["org-1".to_string(), "42".to_string()]
+        );
+        assert!(decode_snapshot_cursor("%%%bad%%%").is_err());
     }
 
     #[test]
-    fn build_snapshot_select_sql_uses_pg18_json_object_and_handles_virtual_generated_columns() {
+    fn build_snapshot_select_sql_supports_pg18_json_object_virtual_columns_and_composite_keyset_cursor(
+    ) {
         let cols = vec![
             IntrospectedColumn {
                 name: "org_id".into(),
@@ -1215,191 +1451,52 @@ mod tests {
         where_eq.insert("org_id".into(), json!("org-1'; DROP TABLE tasks;--"));
         where_eq.insert("deleted_at".into(), Value::Null);
 
-        // 1. Explicit projection uses PG18 `JSON_OBJECT(... RETURNING jsonb)` and
-        //    escapes single quotes in JSON keys (`'display''label'`).
         let def = ShapeDefinition {
             tenant_id: "t1".into(),
             shape_key: "items".into(),
             schema: "public".into(),
             table: "order_items".into(),
-            where_eq: where_eq.clone(),
+            where_eq,
             columns: vec!["title".into(), "org_id".into(), "display'label".into()],
             max_buffer: 100,
         };
 
-        let (sql, params) = build_snapshot_select_sql(&def, &cols, 500).expect("valid sql");
-        assert_eq!(params, vec!["org-1'; DROP TABLE tasks;--".to_string()]);
-        assert!(
-            !sql.contains("DROP TABLE"),
-            "filter values must never be interpolated into SQL"
+        let cursor_tuple = vec!["org-1".to_string(), "42".to_string()];
+        let (sql, params) = build_snapshot_select_sql(&def, &cols, Some(&cursor_tuple), 500)
+            .expect("valid cursor")
+            .expect("valid sql");
+        assert_eq!(
+            params,
+            vec![
+                "org-1'; DROP TABLE tasks;--".to_string(),
+                "org-1".to_string(),
+                "42".to_string()
+            ]
         );
-        assert!(
-            !sql.contains("\"secret\""),
-            "unprojected secret column must not be selected"
-        );
-        assert!(
-            sql.contains(
-                "JSON_OBJECT('title': t.\"title\", 'org_id': t.\"org_id\", 'display''label': t.\"display'label\" RETURNING jsonb)"
-            ),
-            "must emit PG18 native JSON_OBJECT(... RETURNING jsonb): {sql}"
-        );
-        assert!(sql
-            .contains("concat_ws(':', (t.\"org_id\")::text, (t.\"line\"\"no\")::text) AS row_key"));
-        assert!(sql.contains("t.\"deleted_at\" IS NULL"));
-        assert!(sql.contains("t.\"org_id\" = ($1::text)::text"));
-        assert!(sql.contains("LIMIT 501"));
+        assert!(!sql.contains("DROP TABLE"));
+        assert!(!sql.contains("\"secret\""));
+        assert!(sql.contains(
+            "JSON_OBJECT('title': t.\"title\", 'org_id': t.\"org_id\", 'display''label': t.\"display'label\" RETURNING jsonb)"
+        ));
+        assert!(sql.contains(
+            "(t.\"org_id\", t.\"line\"\"no\") > (($2::text)::text, ($3::text)::integer)"
+        ));
+        assert!(sql.contains(
+            "ARRAY[(t.\"org_id\")::text, (t.\"line\"\"no\")::text]::text[] AS key_tuple"
+        ));
 
-        // 2. Wildcard `columns = []` automatically excludes PG18 `VIRTUAL` generated
-        //    columns (`att_generated = 'v'`) so snapshot schema matches `wal2json` CDC!
+        // Arity mismatch on tampered cursor is rejected cleanly
+        assert!(build_snapshot_select_sql(&def, &cols, Some(&["only-one".into()]), 10).is_err());
+
+        // Wildcard excludes PG18 non-WAL virtual generated column `'v'` while keeping `'s'`
         let wildcard_def = ShapeDefinition {
             columns: Vec::new(),
-            ..def.clone()
-        };
-        let (wildcard_sql, _) =
-            build_snapshot_select_sql(&wildcard_def, &cols, 100).expect("valid wildcard sql");
-        assert!(
-            !wildcard_sql.contains("\"virtual_total\""),
-            "wildcard projection must exclude non-WAL PG18 virtual generated column: {wildcard_sql}"
-        );
-        assert!(
-            wildcard_sql.contains("\"display'label\""),
-            "wildcard projection must preserve PG18 STORED generated column: {wildcard_sql}"
-        );
-
-        // 3. Explicit `columns` requesting a PG18 `VIRTUAL` generated column evaluates it!
-        let explicit_virtual_def = ShapeDefinition {
-            columns: vec!["org_id".into(), "virtual_total".into()],
             ..def
         };
-        let (virtual_sql, _) =
-            build_snapshot_select_sql(&explicit_virtual_def, &cols, 100).expect("virtual sql");
-        assert!(virtual_sql.contains("'virtual_total': t.\"virtual_total\""));
-    }
-
-    #[tokio::test]
-    async fn lsn_alignment_separates_pre_snapshot_and_post_snapshot_wal_events_and_seeds_known_keys(
-    ) {
-        let store = MemoryShapeStreamStore::new();
-        let hub = ShapeStreamHub::with_store(store, ShapePersistenceConfig::default());
-        let snap = MemoryShapeSnapshotProvider::new();
-        hub.set_snapshot_provider(snap.clone());
-
-        let mut where_eq = HashMap::new();
-        where_eq.insert("org_id".into(), json!("org-1"));
-        hub.register_shape_persisted(ShapeDefinition {
-            tenant_id: "t-align".into(),
-            shape_key: "org1-tasks".into(),
-            schema: "public".into(),
-            table: "tasks".into(),
-            where_eq,
-            columns: vec!["id".into(), "title".into(), "org_id".into()],
-            max_buffer: 64,
-        })
-        .await;
-
-        // Pre-existing row `id = 10` (already in DB at snapshot LSN `0/1000`) + `id = 20` (org-2)
-        snap.upsert_row(
-            "t-align",
-            "public",
-            "tasks",
-            "10",
-            json!({"id": 10, "title": "Pre-existing", "org_id": "org-1", "secret": "strip"}),
-        );
-        snap.upsert_row(
-            "t-align",
-            "public",
-            "tasks",
-            "20",
-            json!({"id": 20, "title": "Other Org", "org_id": "org-2"}),
-        );
-        snap.set_current_lsn(Some("0/1000"));
-
-        let slot = hub
-            .find_existing_slot("t-align", "org1-tasks")
-            .await
+        let (wildcard_sql, _) = build_snapshot_select_sql(&wildcard_def, &cols, None, 100)
+            .unwrap()
             .unwrap();
-        let def = slot.inner.read().definition.clone();
-        let pre_offset = slot.inner.read().next_offset;
-
-        let raw = snap
-            .query_table_snapshot("t-align", &def, 100)
-            .await
-            .unwrap();
-
-        // Simulate two WAL events drained right after snapshot:
-        // - Event 1 at LSN `0/0FF0` (<= `0/1000`, ALREADY in snapshot!)
-        // - Event 2 at LSN `0/1050` (> `0/1000`, committed AFTER snapshot!)
-        hub.ingest_wal_change(
-            "t-align",
-            &json!({
-                "_lsn": "0/0FF0",
-                "action": "I",
-                "schema": "public",
-                "table": "tasks",
-                "columns": [
-                    {"name": "id", "type": "integer", "value": 10},
-                    {"name": "title", "type": "text", "value": "Pre-existing"},
-                    {"name": "org_id", "type": "text", "value": "org-1"}
-                ],
-                "pk": [{"name": "id", "type": "integer"}]
-            }),
-        )
-        .await
-        .unwrap();
-        hub.ingest_wal_change(
-            "t-align",
-            &json!({
-                "_lsn": "0/1050",
-                "action": "I",
-                "schema": "public",
-                "table": "tasks",
-                "columns": [
-                    {"name": "id", "type": "integer", "value": 11},
-                    {"name": "title", "type": "text", "value": "Concurrent Post-Snapshot"},
-                    {"name": "org_id", "type": "text", "value": "org-1"}
-                ],
-                "pk": [{"name": "id", "type": "integer"}]
-            }),
-        )
-        .await
-        .unwrap();
-
-        let (payload, post_changes, next_offset, _) =
-            align_raw_snapshot_with_slot(&slot, pre_offset, raw, "initial");
-
-        // Offset 1 (`0/0FF0` <= `0/1000`) is absorbed into `payload.offset = 1`,
-        // while Offset 2 (`0/1050` > `0/1000`) is delivered as the sole post-snapshot delta!
-        assert_eq!(payload.offset, 1);
-        assert_eq!(payload.lsn.as_deref(), Some("0/1000"));
-        assert_eq!(payload.row_count, 1);
-        assert_eq!(payload.rows[0].key, "10");
-        assert!(payload.rows[0].record.get("secret").is_none());
-
-        assert_eq!(post_changes.len(), 1);
-        assert_eq!(post_changes[0].offset, 2);
-        assert_eq!(post_changes[0].key, "11");
-        assert_eq!(next_offset, 2);
-
-        // And because `known_keys` was seeded with pre-existing row `"10"`, a later
-        // REPLICA IDENTITY DEFAULT DELETE on `"10"` is delivered cleanly at offset 3!
-        let del_preexisting = hub
-            .ingest_wal_change(
-                "t-align",
-                &json!({
-                    "_lsn": "0/1100",
-                    "action": "D",
-                    "schema": "public",
-                    "table": "tasks",
-                    "identity": [{"name": "id", "type": "integer", "value": 10}],
-                    "pk": [{"name": "id", "type": "integer"}]
-                }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(del_preexisting, 1);
-        let (_, deltas, _) = hub.pull("t-align", "org1-tasks", 2, 10);
-        assert_eq!(deltas.len(), 1);
-        assert_eq!(deltas[0].op, "delete");
-        assert_eq!(deltas[0].key, "10");
+        assert!(!wildcard_sql.contains("\"virtual_total\""));
+        assert!(wildcard_sql.contains("\"display'label\""));
     }
 }

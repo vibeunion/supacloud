@@ -463,7 +463,7 @@ fn classify_wire_sql(sql: &str) -> WireSql {
         WireSql::IntrospectTable
     } else if sql.contains("pg_current_wal_lsn()::text") {
         WireSql::CurrentWalLsn
-    } else if sql.contains("AS row_key,") && sql.contains("AS row_json FROM") {
+    } else if sql.contains("AS row_key,") && sql.contains("AS row_json") {
         WireSql::SnapshotSelect
     } else if sql.contains("FROM pg_replication_slots") {
         WireSql::SlotLookup
@@ -499,7 +499,7 @@ fn wire_param_oids(kind: WireSql) -> Vec<i32> {
         | WireSql::BroadcastCursor
         | WireSql::HasPersistedShapes
         | WireSql::ListStreamSummaries => vec![],
-        WireSql::IntrospectTable => vec![OID_TEXT, OID_TEXT],
+        WireSql::IntrospectTable => vec![OID_TEXT, OID_TEXT, OID_TEXT],
         WireSql::SnapshotSelect => vec![OID_TEXT],
         WireSql::SlotLookup
         | WireSql::LoadPublication
@@ -519,12 +519,19 @@ fn wire_result_cols(kind: WireSql) -> Vec<(&'static str, i32)> {
         WireSql::CurrentWalLsn => vec![("lsn", OID_TEXT)],
         WireSql::IntrospectTable => vec![
             ("snapshot_lsn", OID_TEXT),
+            ("exported_snapshot_id", OID_TEXT),
+            ("rls_enabled", OID_BOOL),
+            ("target_role_exists", OID_BOOL),
             ("attname", OID_TEXT),
             ("col_type", OID_TEXT),
             ("pk_ord", OID_INT4),
             ("att_generated", OID_TEXT),
         ],
-        WireSql::SnapshotSelect => vec![("row_key", OID_TEXT), ("row_json", OID_JSONB)],
+        WireSql::SnapshotSelect => vec![
+            ("row_key", OID_TEXT),
+            ("row_json", OID_JSONB),
+            ("key_tuple", OID_TEXT_ARRAY),
+        ],
         WireSql::SlotLookup => vec![("slot_name", OID_TEXT)],
         WireSql::HasApplyRls | WireSql::HasPersistedShapes => vec![("ok", OID_BOOL)],
         WireSql::BroadcastCursor => vec![("ts", OID_FLOAT8), ("id", OID_UUID)],
@@ -672,12 +679,25 @@ fn encode_wire_row(cells: &[WireCell], result_formats: &[i16]) -> Vec<u8> {
                     b
                 }
                 WireCell::TextArray(items) => {
-                    assert!(items.is_empty());
-                    let mut b = Vec::with_capacity(12);
-                    b.extend_from_slice(&0_i32.to_be_bytes());
-                    b.extend_from_slice(&0_i32.to_be_bytes());
-                    b.extend_from_slice(&OID_TEXT.to_be_bytes());
-                    b
+                    if items.is_empty() {
+                        let mut b = Vec::with_capacity(12);
+                        b.extend_from_slice(&0_i32.to_be_bytes());
+                        b.extend_from_slice(&0_i32.to_be_bytes());
+                        b.extend_from_slice(&OID_TEXT.to_be_bytes());
+                        b
+                    } else {
+                        let mut b = Vec::new();
+                        b.extend_from_slice(&1_i32.to_be_bytes());
+                        b.extend_from_slice(&0_i32.to_be_bytes());
+                        b.extend_from_slice(&OID_TEXT.to_be_bytes());
+                        b.extend_from_slice(&(items.len() as i32).to_be_bytes());
+                        b.extend_from_slice(&1_i32.to_be_bytes());
+                        for item in items {
+                            b.extend_from_slice(&(item.len() as i32).to_be_bytes());
+                            b.extend_from_slice(item.as_bytes());
+                        }
+                        b
+                    }
                 }
             }
         } else {
@@ -690,7 +710,7 @@ fn encode_wire_row(cells: &[WireCell], result_formats: &[i16]) -> Vec<u8> {
                 WireCell::UuidNil => b"00000000-0000-0000-0000-000000000000".to_vec(),
                 WireCell::Text(s) => s.as_bytes().to_vec(),
                 WireCell::Jsonb(val) => serde_json::to_vec(val).unwrap(),
-                WireCell::TextArray(_) => b"{}".to_vec(),
+                WireCell::TextArray(items) => format!("{{{}}}", items.join(",")).into_bytes(),
             }
         };
         p.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
@@ -880,6 +900,9 @@ async fn serve_snapshot_pg_wire(
                                 resp.extend_from_slice(&encode_wire_row(
                                     &[
                                         WireCell::Text(lsn.clone()),
+                                        WireCell::Text("00000000-00000005-1".into()),
+                                        WireCell::Bool(true),
+                                        WireCell::Bool(true),
                                         WireCell::Text(col.into()),
                                         WireCell::Text(typ.into()),
                                         WireCell::Int4(pk_ord),
@@ -906,6 +929,7 @@ async fn serve_snapshot_pg_wire(
                                         "title": "PGv3 Snapshot Row",
                                         "org_id": "org-1"
                                     })),
+                                    WireCell::TextArray(vec!["101".into()]),
                                 ],
                                 fmts,
                             ));

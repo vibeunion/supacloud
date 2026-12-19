@@ -10,7 +10,7 @@ use crate::crdt_retention::{api_prune_all_snapshots, api_prune_tenant_snapshots}
 use crate::postgres::PostgresListenerManager;
 use crate::protocol::PhoenixV2Message;
 use crate::shape_retention::{api_prune_all_shapes, api_prune_tenant_shapes};
-use crate::shape_snapshot::api_snapshot_shape;
+use crate::shape_snapshot_handlers::api_snapshot_shape;
 use crate::shape_stream::{
     api_delete_shape, api_ingest_shape, api_list_shapes, api_pull_shape, api_register_shape,
     shape_ws_handler, ShapeStreamHub,

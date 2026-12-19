@@ -2,9 +2,12 @@ use crate::server::AppState;
 use crate::shape_cdc::TenantWakeHook;
 use crate::shape_retention::ShapeRetentionConfig;
 use crate::shape_snapshot::{
-    clamp_max_snapshot_rows, pull_shape_aligned, serve_shape_websocket_aligned,
-    PostgresShapeSnapshotProvider, ShapeSnapshotPayload, ShapeSnapshotProvider, SnapshotPreference,
-    DEFAULT_MAX_SNAPSHOT_ROWS,
+    clamp_max_snapshot_rows, PostgresShapeSnapshotProvider, ShapeSnapshotPayload,
+    ShapeSnapshotProvider, SnapshotPreference, SnapshotRlsContext, DEFAULT_MAX_SNAPSHOT_ROWS,
+};
+use crate::shape_snapshot_handlers::{
+    pull_shape_aligned, resolve_optional_subscriber_rls, serve_shape_websocket_aligned,
+    PullAlignedOptions, ShapeWsAlignedParams,
 };
 use crate::shape_store::{
     canonical_shape_key, PersistedShapeStream, PostgresShapeStreamStore, ShapeStreamStore,
@@ -1403,6 +1406,9 @@ pub struct PullShapeQuery {
     pub limit: usize,
     pub snapshot: Option<String>,
     pub snapshot_limit: Option<usize>,
+    pub snapshot_cursor: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub subscriber_jwt: Option<String>,
 }
 
 fn default_pull_limit() -> usize {
@@ -1416,6 +1422,7 @@ pub struct ShapeWsQuery {
     pub offset: u64,
     pub snapshot: Option<String>,
     pub snapshot_limit: Option<usize>,
+    pub chunk_size: Option<usize>,
 }
 
 pub async fn api_register_shape(
@@ -1506,20 +1513,43 @@ pub async fn api_pull_shape(
     State(state): State<AppState>,
     Path((tenant_id, shape_key)): Path<(String, String)>,
     Query(query): Query<PullShapeQuery>,
-) -> impl IntoResponse {
+    headers: HeaderMap,
+) -> Response {
+    let rls = match resolve_optional_subscriber_rls(
+        &state,
+        &tenant_id,
+        &headers,
+        query.subscriber_jwt.as_deref(),
+    ) {
+        Ok(ctx) => ctx,
+        Err(code) => {
+            return (
+                code,
+                Json(json!({ "error": "Invalid subscriber JWT for RLS shape pull" })),
+            )
+                .into_response();
+        }
+    };
     let pref = SnapshotPreference::from_param(query.snapshot.as_deref());
-    Json(
-        pull_shape_aligned(
-            &state,
-            &tenant_id,
-            &shape_key,
-            query.offset,
-            query.limit,
+    match pull_shape_aligned(
+        &state,
+        &tenant_id,
+        &shape_key,
+        PullAlignedOptions {
+            since_offset: query.offset,
+            limit: query.limit,
             pref,
-            query.snapshot_limit,
-        )
-        .await,
+            snapshot_limit: query.snapshot_limit,
+            snapshot_cursor: query.snapshot_cursor,
+            snapshot_id: query.snapshot_id,
+            rls,
+        },
     )
+    .await
+    {
+        Ok(resp) => Json(resp).into_response(),
+        Err((code, err)) => (code, Json(json!({ "error": err }))).into_response(),
+    }
 }
 
 fn extract_ws_token(query_apikey: Option<&str>, headers: &HeaderMap) -> String {
@@ -1548,22 +1578,24 @@ pub async fn shape_ws_handler(
     let Some(tenant) = state.registry.resolve_tenant(&tenant_id) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if state
+    let Some(claims) = state
         .registry
         .verify_jwt_payload_for_tenant(&token, &tenant)
-        .is_none()
-    {
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
 
-    let offset = query.offset;
-    let pref = SnapshotPreference::from_param(query.snapshot.as_deref());
-    let snap_limit = query.snapshot_limit;
-    ws.on_upgrade(move |socket| {
-        serve_shape_websocket_aligned(
-            socket, state, tenant.id, shape_key, offset, pref, snap_limit,
-        )
-    })
+    let rls = SnapshotRlsContext::from_verified_claims(claims);
+    let params = ShapeWsAlignedParams {
+        tenant_id: tenant.id,
+        shape_key,
+        since_offset: query.offset,
+        pref: SnapshotPreference::from_param(query.snapshot.as_deref()),
+        snapshot_limit: query.snapshot_limit,
+        chunk_size: query.chunk_size,
+        rls,
+    };
+    ws.on_upgrade(move |socket| serve_shape_websocket_aligned(socket, state, params))
 }
 
 #[cfg(test)]
