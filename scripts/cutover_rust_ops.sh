@@ -267,11 +267,8 @@ if [[ "$MODE" == "rollback" ]]; then
     echo "=== [Rollback] Restoring emergency legacy-bun fallback state ==="
     set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"
     set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "legacy-bun"
-    set_env_flag "SUPACLOUD_STORAGE_DATA_PLANE_ENGINE" "legacy-bun"
     set_env_flag "SUPACLOUD_PGREDIS_ENGINE" "legacy-bun"
-    set_env_flag "SUPACLOUD_ASYNC_SCHEDULER_ENGINE" "legacy-bun"
     set_env_flag "SUPACLOUD_PG_WAKE_PROXY_ENGINE" "legacy-bun"
-    set_env_flag "SUPACLOUD_LOG_PIPELINE_ENGINE" "legacy-bun"
     set_env_flag "PGREDIS_RUNTIME_INTERNAL_URL" "${SCHEME}://${LOOPBACK}:9011"
     if [[ -f "$EDGE_ENV_FILE" || "$MODE" == "dry-run" ]]; then
         set_env_file_flag "$EDGE_ENV_FILE" "PGREDIS_RUNTIME_INTERNAL_URL" "${SCHEME}://${LOOPBACK}:9011"
@@ -326,11 +323,8 @@ else
     curl -fsS -X POST "${DGW_ENDPOINT}/internal/snapshot/reload" >/dev/null
 fi
 set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "rust"
-set_env_flag "SUPACLOUD_STORAGE_DATA_PLANE_ENGINE" "rust"
 set_env_flag "SUPACLOUD_PGREDIS_ENGINE" "rust"
-set_env_flag "SUPACLOUD_ASYNC_SCHEDULER_ENGINE" "rust"
 set_env_flag "SUPACLOUD_PG_WAKE_PROXY_ENGINE" "rust"
-set_env_flag "SUPACLOUD_LOG_PIPELINE_ENGINE" "rust"
 set_env_flag "PGREDIS_RUNTIME_INTERNAL_URL" "${DGW_ENDPOINT}"
 if [[ -f "$EDGE_ENV_FILE" || "$MODE" == "dry-run" ]]; then
     set_env_file_flag "$EDGE_ENV_FILE" "PGREDIS_RUNTIME_INTERNAL_URL" "${DGW_ENDPOINT}"

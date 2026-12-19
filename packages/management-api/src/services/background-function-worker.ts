@@ -569,9 +569,7 @@ export class BackgroundFunctionWorker {
       if (!receipt) return false;
       const active = this.activeAttempts.get(task.id);
       if (active?.attempt === receipt.attempt) active.controller.abort(new Error("Cancelled by user"));
-      if (config.asyncSchedulerEngine === "rust") {
-        void requestSupervisorTaskCancellation(task.id);
-      }
+      void requestSupervisorTaskCancellation(task.id);
       // This confirms durable acceptance, not provider termination. A worker on
       // another node observes the flag via its heartbeat. The API returns the
       // actual task state (running + cancel_requested_at until acknowledged).

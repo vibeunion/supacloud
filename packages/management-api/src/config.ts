@@ -201,10 +201,7 @@ export interface Config {
   rustOpsdPort: number;
   rustWorkerSupervisorPort: number;
   rustWorkerSupervisorInternal: string;
-  asyncSchedulerEngine: "rust" | "legacy-bun";
-  storageDataPlaneEngine: "rust" | "legacy-bun";
   pgWakeProxyEngine: "rust" | "legacy-bun";
-  logPipelineEngine: "rust" | "legacy-bun";
   storageDataPlanePort: number;
   storageDataPlaneInternal: string;
   edgeRuntimeMasterKey: string;
@@ -290,20 +287,11 @@ const dataGatewayEngine: "rust" | "legacy-bun" = legacyDataGatewayRollback ? "le
 const rawPgredisEngine = getEnv("SUPACLOUD_PGREDIS_ENGINE", "").trim().toLowerCase();
 const pgredisEngine: "rust" | "legacy-bun" =
   rawPgredisEngine === "legacy-bun" || legacyDataGatewayRollback ? "legacy-bun" : "rust";
-const rawAsyncSchedulerEngine = getEnv("SUPACLOUD_ASYNC_SCHEDULER_ENGINE", "").trim().toLowerCase();
-const asyncSchedulerEngine: "rust" | "legacy-bun" =
-  rawAsyncSchedulerEngine === "legacy-bun" ? "legacy-bun" : "rust";
-const rawStorageDataPlaneEngine = getEnv("SUPACLOUD_STORAGE_DATA_PLANE_ENGINE", "").trim().toLowerCase();
-const storageDataPlaneEngine: "rust" | "legacy-bun" =
-  rawStorageDataPlaneEngine === "legacy-bun" || legacyDataGatewayRollback ? "legacy-bun" : "rust";
 const jitDatabaseGatewayEngine: "rust" | "internal" =
   getEnv("JIT_DATABASE_GATEWAY_ENGINE", "rust") === "internal" ? "internal" : "rust";
 const rawPgWakeProxyEngine = getEnv("SUPACLOUD_PG_WAKE_PROXY_ENGINE", "").trim().toLowerCase();
 const pgWakeProxyEngine: "rust" | "legacy-bun" =
   rawPgWakeProxyEngine === "legacy-bun" || jitDatabaseGatewayEngine === "internal" ? "legacy-bun" : "rust";
-const rawLogPipelineEngine = getEnv("SUPACLOUD_LOG_PIPELINE_ENGINE", "").trim().toLowerCase();
-const logPipelineEngine: "rust" | "legacy-bun" =
-  rawLogPipelineEngine === "legacy-bun" || asyncSchedulerEngine === "legacy-bun" ? "legacy-bun" : "rust";
 const defaultPgredisRuntimeInternalUrl = pgredisEngine === "rust"
   ? `http://${rustDataGatewayInternal}`
   : `http://127.0.0.1:${getEnv("PGREDIS_RUNTIME_PORT", "9010")}`;
@@ -432,7 +420,6 @@ export const config: Config = {
   scriptsPath: getEnv("SCRIPTS_PATH", "/opt/supacloud/scripts/lib"),
   pigstyPath: getEnv("PIGSTY_PATH", "/root/pigsty"),
   tenantConfigDir: getEnv("TENANT_CONFIG_DIR", "/etc/supabase/tenants"),
-  pgredisEngine,
   pgredisTenantConfigDir: getEnv("PGREDIS_TENANT_CONFIG_DIR", "/etc/supabase/pgredis-tenants"),
   pgredisTenantConfigOwner: getEnv("PGREDIS_TENANT_CONFIG_OWNER", ""),
   pgredisRuntimeInternalUrl: getEnv("PGREDIS_RUNTIME_INTERNAL_URL", defaultPgredisRuntimeInternalUrl),
@@ -535,6 +522,7 @@ export const config: Config = {
   edgeRuntimePort,
   edgeRuntimeInternal,
   edgeRuntimeBackgroundInternal: getEnv("EDGE_RUNTIME_BACKGROUND_INTERNAL", edgeRuntimeInternal),
+  pgredisEngine,
   dataGatewayEngine,
   rustDataGatewayEnabled: dataGatewayEngine === "rust",
   rustDataGatewayPort,
@@ -542,10 +530,7 @@ export const config: Config = {
   rustOpsdPort,
   rustWorkerSupervisorPort,
   rustWorkerSupervisorInternal,
-  asyncSchedulerEngine,
-  storageDataPlaneEngine,
   pgWakeProxyEngine,
-  logPipelineEngine,
   storageDataPlanePort,
   storageDataPlaneInternal,
   edgeRuntimeMasterKey: getEnv(

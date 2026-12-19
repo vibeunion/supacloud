@@ -3524,7 +3524,7 @@ install_storage_data_plane() {
     local unit_dst="/etc/systemd/system/supacloud-storage-data-plane.service"
     local binary="/usr/local/bin/supacloud"
     local port="${STORAGE_DATA_PLANE_PORT:-9108}"
-    local effective_storage_engine="${SUPACLOUD_STORAGE_DATA_PLANE_ENGINE:-${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}}"
+    local effective_storage_engine="${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}"
     if [[ "$effective_storage_engine" != "legacy-bun" ]]; then
         systemctl disable --now supacloud-storage-data-plane >/dev/null 2>&1 || true
         log_info "Rust supacloud-data-gateway owns storage data-plane (:9112 + :${port}); standalone Bun supacloud-storage-data-plane.service disabled"
@@ -3688,11 +3688,8 @@ install_management_api() {
     REALTIME_DB_ENC_KEY="${REALTIME_DB_ENC_KEY:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" REALTIME_DB_ENC_KEY "$(openssl rand -base64 18 | tr -d '\n=+/ ' | cut -c1-16)")}"
     local pgredis_token pgbackrest_config
     local effective_data_gateway_engine="${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}"
-    local effective_storage_data_plane_engine="${SUPACLOUD_STORAGE_DATA_PLANE_ENGINE:-$effective_data_gateway_engine}"
     local effective_pgredis_engine="${SUPACLOUD_PGREDIS_ENGINE:-$effective_data_gateway_engine}"
-    local effective_async_scheduler_engine="${SUPACLOUD_ASYNC_SCHEDULER_ENGINE:-rust}"
     local effective_pg_wake_proxy_engine="${SUPACLOUD_PG_WAKE_PROXY_ENGINE:-${JIT_DATABASE_GATEWAY_ENGINE:-rust}}"
-    local effective_log_pipeline_engine="${SUPACLOUD_LOG_PIPELINE_ENGINE:-$effective_async_scheduler_engine}"
     local default_pgredis_internal_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
     local default_pgredis_owner="root:root"
     local default_locks_gateway_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
@@ -3767,11 +3764,8 @@ install_management_api() {
         EDGE_RUNTIME_GROUP supacloud-edge \
         EDGE_MAX_BODY_SIZE_MB "${EDGE_MAX_BODY_SIZE_MB:-}" \
         SUPACLOUD_DATA_GATEWAY_ENGINE "$effective_data_gateway_engine" \
-        SUPACLOUD_STORAGE_DATA_PLANE_ENGINE "$effective_storage_data_plane_engine" \
         SUPACLOUD_PGREDIS_ENGINE "$effective_pgredis_engine" \
-        SUPACLOUD_ASYNC_SCHEDULER_ENGINE "$effective_async_scheduler_engine" \
         SUPACLOUD_PG_WAKE_PROXY_ENGINE "$effective_pg_wake_proxy_engine" \
-        SUPACLOUD_LOG_PIPELINE_ENGINE "$effective_log_pipeline_engine" \
         PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-$default_pgredis_internal_url}" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
         PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS "${PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS:-5000}" \
@@ -5697,13 +5691,11 @@ deploy_rust_ops_services() {
         fi
     done
 
-    local db_url master_tok pgredis_tok secrets_key async_engine log_engine logs_enabled vlogs_url log_state_dir s3_type s3_ep functions_dir
+    local db_url master_tok pgredis_tok secrets_key logs_enabled vlogs_url log_state_dir s3_type s3_ep functions_dir
     db_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" DATABASE_URL)"
     master_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" MASTER_TOKEN)"
     pgredis_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN)"
     secrets_key="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SECRETS_ENCRYPTION_KEY)"
-    async_engine="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_ASYNC_SCHEDULER_ENGINE)"
-    log_engine="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOG_PIPELINE_ENGINE)"
     logs_enabled="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOGS_ENABLED)"
     vlogs_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" VICTORIALOGS_URL)"
     log_state_dir="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOG_COLLECTOR_STATE_DIR)"
@@ -5730,8 +5722,6 @@ deploy_rust_ops_services() {
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
         SECRETS_ENCRYPTION_KEY "$secrets_key" \
-        SUPACLOUD_ASYNC_SCHEDULER_ENGINE "${async_engine:-rust}" \
-        SUPACLOUD_LOG_PIPELINE_ENGINE "${log_engine:-rust}" \
         SUPACLOUD_LOGS_ENABLED "${logs_enabled:-true}" \
         VICTORIALOGS_URL "${vlogs_url:-http://127.0.0.1:9428}" \
         SUPACLOUD_LOG_COLLECTOR_STATE_DIR "${log_state_dir:-/var/lib/supacloud/log-collector}" \
