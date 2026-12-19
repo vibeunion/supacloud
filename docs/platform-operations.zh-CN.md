@@ -39,7 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh \
 
 ### 源码与开发环境安装
 
-源码检出不包含 Release 产物。启用本地产物模式前，必须构建 Management API、Edge Runtime、pgredis-runtime、定制 Pingap 和 Web Console。遵循各包脚本及 [Management API CI](../.github/workflows/management-api.yml) 的依赖安装顺序，只构建 Management API 不够。[Pingap 构建脚本](../scripts/build_supacloud_pingap.sh)记录了工具链版本。
+源码检出不包含 Release 产物。启用本地产物模式前，必须构建 Management API、Edge Runtime、Rust Data Gateway、Edge Gateway 和 Web Console。遵循各包脚本及 [Management API CI](../.github/workflows/management-api.yml) 的依赖安装顺序，只构建 Management API 不够。[Edge Gateway 构建脚本](../scripts/build_supacloud_edge_gateway.sh)记录了工具链版本。
 
 仅在所有本地产物均已生成并通过对应检查后，才能在仓库根目录执行：
 

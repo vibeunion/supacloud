@@ -47,7 +47,7 @@ Do not wrap the root bootstrap URL in a third-party proxy. Network release artif
 
 ### Source/development installation
 
-A source checkout contains no release artifacts. Build Management API, Edge Runtime, pgredis-runtime, custom Pingap and Web Console before opting into local artifact mode. Follow the package scripts and dependency installation order in [Management API CI](../.github/workflows/management-api.yml); building only Management API is insufficient. The [Pingap build script](../scripts/build_supacloud_pingap.sh) records toolchain pins.
+A source checkout contains no release artifacts. Build Management API, Edge Runtime, Rust Data Gateway, Edge Gateway, and Web Console before opting into local artifact mode. Follow the package scripts and dependency installation order in [Management API CI](../.github/workflows/management-api.yml); building only Management API is insufficient. The [Edge Gateway build script](../scripts/build_supacloud_edge_gateway.sh) records toolchain pins.
 
 Only after all required local outputs exist and pass their checks, run from the repository root:
 
