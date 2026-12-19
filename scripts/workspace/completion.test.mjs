@@ -116,7 +116,7 @@ test('all legacy consumer preparation closures preserve their previous artifact 
   const original={
     'supacloud-js':['compiler','contracts','db','delivery','query'], 'supacloud-lite':['contracts','supacloud-js','db-zenstack','commands','delivery','compiler','db','app','elysia','query'],
     app:['contracts'],compiler:['contracts','db','delivery','query'],db:['contracts','commands','delivery','compiler','db','app','elysia'],
-    commands:['contracts'],'app-svelte':['contracts'],elysia:['contracts','commands','delivery','compiler','db','app','supacloud-js','query'],
+    commands:['contracts'],'app-svelte':['contracts','query'],elysia:['contracts','commands','delivery','compiler','db','app','supacloud-js','query'],
   };
   const find=alias=>Object.values(w.projects).find(p=>p.root===`packages/${alias}`);
   // @supacloud/db verification builds @supacloud/compiler because db tests import compiler source

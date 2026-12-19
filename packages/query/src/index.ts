@@ -54,10 +54,14 @@ export type {
   OfflineOutboxStorage,
 } from "./offline-outbox.js";
 export {
+  createProcedureQueryClient,
+  getSharedProcedureQueryClient,
+  resetSharedProcedureQueryClient,
   createProcedureQuerySubscription,
   createProcedureMutationController,
 } from "./reactive.js";
 export type {
+  ProcedureQueryRuntimeOptions,
   ProcedureQuerySnapshot,
   ProcedureQuerySubscription,
   ProcedureMutationSnapshot,
