@@ -210,6 +210,169 @@ test("createReadCacheAspect refuses commands and non-GET routes, and caches GET 
   const memStore = createInMemoryReadCacheStore();
   await memStore.set("k", { v: 1 }, 10);
   expect(await memStore.get("k")).toEqual({ v: 1 });
+  // Verify raw JSON compatibility when staleWhileRevalidateSeconds is omitted
+  expect(backing.get("route:GET /catalog")).toBe(JSON.stringify({ items: [1, 2, 3] }));
+});
+
+test("createReadCacheAspect coalesces concurrent cold misses via singleflight and serves 0ms stale-while-revalidate snapshots", async () => {
+  let clockMs = 10_000;
+  const backing = new Map<string, { raw: string; expiresAtMs: number }>();
+  const pgRedisStore = createPgRedisCacheStore({
+    async get(key) {
+      const entry = backing.get(key);
+      if (!entry) return null;
+      if (clockMs >= entry.expiresAtMs) {
+        backing.delete(key);
+        return null;
+      }
+      return entry.raw;
+    },
+    async set(key, value, opts) {
+      backing.set(key, {
+        raw: value,
+        expiresAtMs: clockMs + (opts?.ex ?? 60) * 1000,
+      });
+    },
+  });
+
+  const revalidateErrors: Array<{ key: string; message: string }> = [];
+  const swrCache = createReadCacheAspect({
+    store: pgRedisStore,
+    ttlSeconds: 15,
+    staleWhileRevalidateSeconds: 45,
+    now: () => clockMs,
+    keyFn: (ctx) => `${ctx.kind}:${ctx.name}`,
+    onRevalidateError: (err, _ctx, key) => {
+      revalidateErrors.push({
+        key,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    },
+  });
+
+  let dbQueries = 0;
+  let releaseColdQuery!: () => void;
+  const routeCtx = {
+    kind: "route" as const,
+    name: "GET /stats/summary",
+    input: {},
+    request: new Request("http://localhost/stats/summary"),
+  };
+
+  // 12 concurrent cold misses coalesce into 1 SQL execution
+  const concurrentCalls = Array.from({ length: 12 }, () =>
+    invokeAspect(routeCtx, swrCache, async () => {
+      dbQueries += 1;
+      await new Promise<void>((resolve) => {
+        releaseColdQuery = resolve;
+      });
+      return { total: 100, pending: 4 };
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(dbQueries).toBe(1);
+  releaseColdQuery();
+  const coldResults = await Promise.all(concurrentCalls);
+  expect(coldResults).toHaveLength(12);
+  expect(coldResults.every((item) => (item as { total: number }).total === 100)).toBe(true);
+
+  // Within fresh TTL (10s < 15s): immediate hit, zero extra executions
+  clockMs += 10_000;
+  const freshHit = await invokeAspect(routeCtx, swrCache, async () => {
+    dbQueries += 1;
+    return { total: 999, pending: 0 };
+  });
+  expect(freshHit).toEqual({ total: 100, pending: 4 });
+  expect(dbQueries).toBe(1);
+
+  // Enter SWR grace window (20s elapsed: > 15s fresh TTL, < 60s total window):
+  // under invokeAspect structured concurrency, 1 leader refreshes via next() while
+  // 5 concurrent followers return the stale snapshot immediately without blocking on leader!
+  clockMs += 10_000;
+  let releaseLeaderRefresh!: () => void;
+  const leaderPromise = invokeAspect(routeCtx, swrCache, async () => {
+    dbQueries += 1;
+    await new Promise<void>((resolve) => {
+      releaseLeaderRefresh = resolve;
+    });
+    return { total: 142, pending: 1 };
+  });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const followerResults = await Promise.all(
+    Array.from({ length: 5 }, () =>
+      invokeAspect(routeCtx, swrCache, async () => {
+        dbQueries += 1;
+        return { total: 999, pending: 99 };
+      }),
+    ),
+  );
+  expect(followerResults.every((item) => (item as { total: number }).total === 100)).toBe(true);
+  expect(dbQueries).toBe(2);
+
+  releaseLeaderRefresh();
+  expect(await leaderPromise).toEqual({ total: 142, pending: 1 });
+
+  // Next reader gets the refreshed snapshot immediately
+  const refreshedHit = await invokeAspect(routeCtx, swrCache, async () => {
+    dbQueries += 1;
+    return { total: 500, pending: 0 };
+  });
+  expect(refreshedHit).toEqual({ total: 142, pending: 1 });
+  expect(dbQueries).toBe(2);
+
+  // Stale-if-error fallback: when refresh fails during SWR window, returns cached snapshot & notifies onRevalidateError
+  clockMs += 20_000;
+  const staleDuringFailure = await invokeAspect(routeCtx, swrCache, async () => {
+    dbQueries += 1;
+    throw new Error("transient analytics replica timeout");
+  });
+  expect(staleDuringFailure).toEqual({ total: 142, pending: 1 });
+  expect(revalidateErrors).toEqual([
+    {
+      key: "route:GET /stats/summary",
+      message: "transient analytics replica timeout",
+    },
+  ]);
+
+  // Out-of-band revalidate option returns stale snapshot in 0ms for ALL readers (including first) under invokeAspect
+  let bgRuns = 0;
+  let releaseOutOfBand!: () => void;
+  const waitedTasks: Array<Promise<unknown>> = [];
+  const asyncSwrCache = createReadCacheAspect({
+    store: pgRedisStore,
+    ttlSeconds: 15,
+    staleWhileRevalidateSeconds: 45,
+    now: () => clockMs,
+    keyFn: (ctx) => `oob:${ctx.kind}:${ctx.name}`,
+    waitUntil: (task) => {
+      waitedTasks.push(task);
+    },
+    revalidate: async () => {
+      bgRuns += 1;
+      await new Promise<void>((resolve) => {
+        releaseOutOfBand = resolve;
+      });
+      return { total: 300, pending: 0 };
+    },
+  });
+
+  expect(
+    await invokeAspect(routeCtx, asyncSwrCache, async () => ({ total: 200, pending: 2 })),
+  ).toEqual({ total: 200, pending: 2 });
+  clockMs += 20_000;
+  const immediateStale = await Promise.all(
+    Array.from({ length: 4 }, () =>
+      invokeAspect(routeCtx, asyncSwrCache, async () => ({ total: 999, pending: 9 })),
+    ),
+  );
+  expect(immediateStale.every((item) => (item as { total: number }).total === 200)).toBe(true);
+  expect(bgRuns).toBe(1);
+  expect(waitedTasks).toHaveLength(4);
+  releaseOutOfBand();
+  await Promise.all(waitedTasks);
+  expect(
+    await invokeAspect(routeCtx, asyncSwrCache, async () => ({ total: 999, pending: 9 })),
+  ).toEqual({ total: 300, pending: 0 });
 });
 
 test("aspects bundle stays free of @angular/core, rxjs, and node:async_hooks", async () => {

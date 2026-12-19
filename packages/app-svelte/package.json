@@ -16,6 +16,11 @@
       "import": "./dist/authz.js",
       "default": "./dist/authz.js"
     },
+    "./query": {
+      "types": "./dist/query.d.ts",
+      "import": "./dist/query.js",
+      "default": "./dist/query.js"
+    },
     "./PermissionBoundary.svelte": {
       "types": "./dist/PermissionBoundary.svelte.d.ts",
       "svelte": "./dist/PermissionBoundary.svelte",
@@ -30,7 +35,7 @@
   ],
   "scripts": {
     "build": "bun run build:js && bun run build:types && bun run build:svelte",
-    "build:js": "bun build src/index.ts src/authz.ts --splitting --outdir dist --target browser --external svelte --external svelte/store --external @supacloud/contracts --external @supacloud/contracts/client",
+    "build:js": "bun build src/index.ts src/authz.ts src/query.ts --splitting --outdir dist --target browser --external svelte --external svelte/store --external @supacloud/contracts --external @supacloud/contracts/client --external @supacloud/query --external @tanstack/query-core",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "build:svelte": "node scripts/build-svelte.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -40,7 +45,9 @@
     "prepublishOnly": "bun run build"
   },
   "dependencies": {
-    "@supacloud/contracts": "file:../contracts"
+    "@supacloud/contracts": "file:../contracts",
+    "@supacloud/query": "file:../query",
+    "@tanstack/query-core": "^5.104.2"
   },
   "peerDependencies": {
     "svelte": "^5.0.0"
