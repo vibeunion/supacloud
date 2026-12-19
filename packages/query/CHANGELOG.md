@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/vibeunion/supacloud/compare/query-v0.9.2...query-v0.10.0) (2026-12-19)
+
+
+### Features
+
+* **app,query,app-svelte:** add read-cache singleflight SWR and zero-provider Svelte query primitives ([#3255](https://github.com/vibeunion/supacloud/issues/3255)) ([a571adc](https://github.com/vibeunion/supacloud/commit/a571adcb03da54f8af8de39cb0269e5a16e84714))
+
 ## [0.9.2](https://github.com/vibeunion/supacloud/compare/query-v0.9.1...query-v0.9.2) (2026-12-17)
 
 

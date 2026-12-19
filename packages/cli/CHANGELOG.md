@@ -14,6 +14,18 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.151.0](https://github.com/vibeunion/supacloud/compare/cli-v0.150.2...cli-v0.151.0) (2026-12-19)
+
+
+### Features
+
+* **management-api:** add Rust Release Saga control plane, data-gateway, and CI binary delivery ([#3257](https://github.com/vibeunion/supacloud/issues/3257)) ([ef6f306](https://github.com/vibeunion/supacloud/commit/ef6f3068508da35e77187b89da7e7b8dfd16e087))
+
+
+### Miscellaneous Chores
+
+* release main ([#3253](https://github.com/vibeunion/supacloud/issues/3253)) ([47df7d0](https://github.com/vibeunion/supacloud/commit/47df7d070b506167f1b8ee657dec7dfefb6c3bf1))
+
 ## [0.150.2](https://github.com/vibeunion/supacloud/compare/cli-v0.150.1...cli-v0.150.2) (2026-12-19)
 
 
