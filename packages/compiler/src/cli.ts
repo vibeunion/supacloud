@@ -91,7 +91,7 @@ Usage:
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
-  supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--json]
+  supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
   supacloud-compiler fix     <fix.json> [options]
@@ -139,6 +139,10 @@ Options:
   --no-permissions    Do not generate permissions.ts
   --health            Generate static Terminus health manifest in health.ts
   --no-health         Do not generate health.ts
+  --validators        Emit standalone generated/validators.ts module
+  --no-validators     Do not emit generated/validators.ts (default)
+  --route-validators  Embed static TypeBox Code() route validators in application.ts (default)
+  --no-route-validators  Disable inline static route validators in application.ts
   --no-graphql        Explicitly disable configured GraphQL contracts for this run
   --url <url>         Project base URL for graphql-schema (HTTPS outside loopback)
   --key-env <name>    Environment variable holding a public project key; never the key itself
@@ -253,12 +257,13 @@ async function run(): Promise<void> {
   if (command === "bundle-edge") {
     const entrypoint = args[1];
     if (!entrypoint || entrypoint.startsWith("-")) {
-      throw new Error("bundle-edge requires <entrypoint> and optional --out, --slug, --file-type, --no-minify, --json");
+      throw new Error("bundle-edge requires <entrypoint> and optional --out, --slug, --file-type, --no-minify, --verify-zero-eval, --json");
     }
     let outfile: string | undefined;
     let slug: string | undefined;
     let fileTypeMode: "stub" | "memory-only" = "stub";
     let minify = true;
+    let verifyZeroEval = false;
     let jsonOut = false;
     for (let idx = 2; idx < args.length; idx += 1) {
       const flag = args[idx];
@@ -272,6 +277,8 @@ async function run(): Promise<void> {
         minify = false;
       } else if (flag === "--minify") {
         minify = true;
+      } else if (flag === "--verify-zero-eval") {
+        verifyZeroEval = true;
       } else if (flag === "--json") {
         jsonOut = true;
       } else {
@@ -286,6 +293,7 @@ async function run(): Promise<void> {
       ...(outfile === undefined ? {} : { outfile }),
       fileTypeMode,
       minify,
+      ...(verifyZeroEval ? { verifyZeroEval: true } : {}),
     });
     if (jsonOut) {
       console.log(JSON.stringify({
@@ -387,6 +395,8 @@ async function run(): Promise<void> {
   let generateOpenApi: boolean | undefined;
   let generatePermissions: boolean | undefined;
   let generateHealth: boolean | undefined;
+  let generateValidators: boolean | undefined;
+  let generateRouteValidators: boolean | undefined;
   let preset: ModuleBoundaryPresetName | undefined;
   let debounceMs: number = 100;
   let query: string | undefined;
@@ -423,6 +433,7 @@ async function run(): Promise<void> {
     "--delivery", "--root", "-r", "--out", "-o", "--strict", "--no-strict",
     "--client", "--no-client", "--permissions", "--no-permissions", "--no-graphql",
     "--openapi", "--no-openapi",
+    "--validators", "--no-validators", "--route-validators", "--no-route-validators",
     "--json", "--dry-run", "--preset", "-p",
   ]);
   const planValueFlags = new Set(["--delivery", "--root", "-r", "--out", "-o", "--preset", "-p"]);
@@ -473,6 +484,14 @@ async function run(): Promise<void> {
       generateHealth = true;
     } else if (arg === "--no-health") {
       generateHealth = false;
+    } else if (arg === "--validators") {
+      generateValidators = true;
+    } else if (arg === "--no-validators") {
+      generateValidators = false;
+    } else if (arg === "--route-validators") {
+      generateRouteValidators = true;
+    } else if (arg === "--no-route-validators") {
+      generateRouteValidators = false;
     } else if (arg === "--no-graphql") {
       noGraphql = true;
     } else if (arg === "--check") {
@@ -706,6 +725,8 @@ async function run(): Promise<void> {
   const compileDefaults = {
     ...configured,
     ...(generateHealth === undefined ? {} : { generateHealth }),
+    ...(generateValidators === undefined ? {} : { generateValidators }),
+    ...(generateRouteValidators === undefined ? {} : { generateRouteValidators }),
     ...(preset ? { moduleBoundaryPreset: preset } : {}),
   };
 

@@ -57,6 +57,10 @@ import { featureTransitionForRoute } from "./feature";
 import { resolveModuleBoundaries } from "./profiles";
 import { createExecutionPlans } from "./inspect";
 import { dependencyFlags, moduleDependencies, resolveDependency } from "./di-resolution";
+import {
+  collectCompiledRouteValidators,
+  type CollectedCompiledRouteValidators,
+} from "./route-schema-aot";
 
 function usesDirectInvoker(controller: ControllerNode, route: RouteNode): boolean {
   return factoryOfScope(controller.scope) === "services"
@@ -530,6 +534,10 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  /** Embed static TypeBox Code() route validators into application.ts (default: true). */
+  generateRouteValidators?: boolean;
+  /** Emit standalone generated/validators.ts module (default: false). */
+  generateValidators?: boolean;
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /**
@@ -553,6 +561,7 @@ export interface RenderedArtifacts {
   manifestJson: string;
   executionPlan: CompiledExecutionManifest;
   contractsManifestJson: string;
+  validatorsCode?: string;
   clientCode?: string;
   openApiCode?: string;
   permissionsCode?: string;
@@ -615,12 +624,21 @@ export function renderApplication(
       providers: mod.providers.filter((p) => p.providedIn !== "root" || p.multi || referencedTokens.has(p.token) || p.exported),
     }));
   }
+  const effectiveGenerateRouteValidators =
+    options.staticRouteValidators !== undefined
+      ? (options.generateRouteValidators === true)
+      : (options.generateRouteValidators !== false);
+  const routeValidators = collectCompiledRouteValidators(graph, modules, {
+    generateRouteValidators: effectiveGenerateRouteValidators,
+    ...(options.generateValidators === undefined ? {} : { generateValidators: options.generateValidators }),
+    ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
+  });
   const imports = new ImportManager(new Set(["CompiledApplicationModule"]));
 
   const factorySections: string[] = [];
   const descriptorEntries: string[] = [];
   for (const module of modules) {
-    const gen = new ModuleGenerator(graph, module, imports, options.staticRouteValidators);
+    const gen = new ModuleGenerator(graph, module, imports, routeValidators, options.staticRouteValidators);
     factorySections.push(...gen.renderFactories());
     descriptorEntries.push(gen.renderDescriptor());
   }
@@ -634,6 +652,7 @@ export function renderApplication(
     "",
     TYPE_GUARDS,
     "",
+    ...(routeValidators.inlineValidatorsBlock.length > 0 ? [routeValidators.inlineValidatorsBlock, ""] : []),
     ...(modules.length > 0 ? [
       'export type CompiledApplicationModule = Omit<CompiledModule, "name" | "createServices"> & (',
       ...modules.map((module) =>
@@ -991,6 +1010,7 @@ export function renderApplication(
     manifestJson: JSON.stringify(manifest, null, 2) + "\n",
     executionPlan,
     contractsManifestJson: JSON.stringify(contractsManifest, null, 2) + "\n",
+    ...(routeValidators.validatorsModuleCode === undefined ? {} : { validatorsCode: routeValidators.validatorsModuleCode }),
     ...(clientCode === undefined ? {} : { clientCode }),
     ...(openApiCode === undefined ? {} : { openApiCode }),
     ...(permissionsCode === undefined ? {} : { permissionsCode }),
@@ -1049,6 +1069,9 @@ export async function writeRenderedApplication(
     { path: manifestPath, content: rendered.manifestJson },
     { path: contractsManifestPath, content: rendered.contractsManifestJson },
   ];
+  if (rendered.validatorsCode) {
+    writeCandidates.push({ path: join(options.outDir, "validators.ts"), content: rendered.validatorsCode });
+  }
   if (rendered.clientCode) {
     writeCandidates.push({ path: join(options.outDir, "client.ts"), content: rendered.clientCode });
   }
@@ -1294,6 +1317,7 @@ class ModuleGenerator {
     private readonly graph: ApplicationGraph,
     private readonly module: ModuleNode,
     private readonly imports: ImportManager,
+    private readonly routeValidators?: CollectedCompiledRouteValidators,
     private readonly staticRouteValidators?: GenerateOptions["staticRouteValidators"],
   ) {
     this.pascal = pascalName(module.name);
@@ -1596,6 +1620,12 @@ class ModuleGenerator {
         }
         if (route.nativeResponse === true) {
           fields.push("nativeResponse: true");
+        }
+        if (this.staticRouteValidators === undefined) {
+          const validatorsProperty = this.routeValidators?.renderRouteValidatorsProperty(controller, route);
+          if (validatorsProperty) {
+            fields.push(validatorsProperty);
+          }
         }
         return `{ ${fields.join(", ")} }`;
       });

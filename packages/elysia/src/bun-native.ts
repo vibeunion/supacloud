@@ -255,6 +255,11 @@ export interface BunNativeApplicationOptions<RequestContext = unknown> {
   readonly effectRuntime?: SupaCloudEffectRuntime;
   readonly onExecution?: ExecutionObserver;
   readonly pendingWork?: { capacity?: number; shutdownTimeoutMs?: number };
+  /**
+   * Fail closed at startup if any declared non-opaque route contract schema lacks a
+   * compile-time static validator (`route.validators`), preventing runtime fallback.
+   */
+  readonly requireStaticValidators?: boolean;
 }
 
 export interface BunNativeServeOptions {
@@ -365,14 +370,63 @@ function isTypeBoxSchema(candidate: unknown): candidate is TSchema {
   ].some((key) => key in candidate);
 }
 
+function isOpaqueRuntimeSchema(candidate: unknown): boolean {
+  if (!isRecord(candidate)) return false;
+  const kind = candidate["~kind"] ?? (candidate as Record<symbol, unknown>)[TYPEBOX_KIND];
+  if (kind === "Unknown" || kind === "Any") return true;
+  return Object.keys(candidate).length === 0;
+}
+
+function hasTypeBoxCodec(candidate: unknown, seen = new WeakSet<object>()): boolean {
+  if (!isRecord(candidate) || seen.has(candidate)) return false;
+  seen.add(candidate);
+  if (
+    "~codec" in candidate
+    || Object.getOwnPropertySymbols(candidate).some((symbol) => {
+      const description = String(symbol);
+      return description.includes("Transform") || description.includes("Codec");
+    })
+  ) {
+    return true;
+  }
+  for (const mapKey of ["properties", "patternProperties", "$defs", "definitions"] as const) {
+    const nestedMap = candidate[mapKey];
+    if (isRecord(nestedMap)) {
+      for (const value of Object.values(nestedMap)) {
+        if (hasTypeBoxCodec(value, seen)) return true;
+      }
+    }
+  }
+  for (const listKey of ["anyOf", "oneOf", "allOf", "prefixItems"] as const) {
+    const nestedList = candidate[listKey];
+    if (Array.isArray(nestedList)) {
+      for (const item of nestedList) {
+        if (hasTypeBoxCodec(item, seen)) return true;
+      }
+    }
+  }
+  for (const singleKey of ["items", "additionalProperties", "contains", "not", "if", "then", "else"] as const) {
+    const nested = candidate[singleKey];
+    if (Array.isArray(nested)) {
+      for (const item of nested) {
+        if (hasTypeBoxCodec(item, seen)) return true;
+      }
+    } else if (hasTypeBoxCodec(nested, seen)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function compileValidator(
   explicit: CompiledValueValidator | undefined,
   schema: unknown,
   schemaKind: "opaque" | "declared" | undefined,
 ): CompiledValueValidator | undefined {
-  if (schema === undefined || schemaKind === "opaque") return explicit;
+  if (schema === undefined) return explicit;
+  if (schemaKind === "opaque" || isOpaqueRuntimeSchema(schema)) return undefined;
   if (!isTypeBoxSchema(schema)) return explicit;
-  if (HasCodec(schema)) {
+  if (HasCodec(schema) || hasTypeBoxCodec(schema)) {
     throw new BunNativeApplicationError(
       "TypeBox codec/transform schemas are not supported by the Bun native host",
       { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
@@ -394,7 +448,6 @@ interface ResponseSchemaEntry {
 function compileResponseMap(
   responses: Record<string | number, unknown> | undefined,
   explicitValidators: Readonly<Record<string | number, CompiledValueValidator>> | undefined,
-  responseSchemaKind: "opaque" | "declared" | undefined,
 ): ResponseSchemaEntry | undefined {
   if (!responses) return undefined;
   const exact = new Map<number, CompiledValueValidator | null>();
@@ -403,8 +456,10 @@ function compileResponseMap(
   let defaultValidator: CompiledValueValidator | null | undefined;
 
   for (const [selector, schema] of Object.entries(responses)) {
-    const explicit = explicitValidators?.[selector];
-    const validator = compileValidator(explicit, schema, responseSchemaKind) ?? null;
+    const explicit = explicitValidators?.[selector]
+      ?? explicitValidators?.[selector.toUpperCase()]
+      ?? explicitValidators?.[selector.toLowerCase()];
+    const validator = compileValidator(explicit, schema, undefined) ?? null;
     if (RESPONSE_STATUS_PATTERN.test(selector)) {
       exact.set(Number(selector), validator);
       continue;
@@ -827,6 +882,18 @@ export function defaultBunNativeErrorResponse(
   }, { status: 500 });
 }
 
+function withDefaultContentType(
+  setHeaders: Record<string, string>,
+  defaultContentType: string,
+): Record<string, string> {
+  for (const key of Object.keys(setHeaders)) {
+    if (key.toLowerCase() === "content-type") {
+      return setHeaders;
+    }
+  }
+  return { "content-type": defaultContentType, ...setHeaders };
+}
+
 function serializeResultToResponse(
   value: unknown,
   set: { status?: number; headers: Record<string, string> },
@@ -843,7 +910,7 @@ function serializeResultToResponse(
   }
   if (typeof value === "string") {
     const headers = hasCustomHeaders
-      ? { "content-type": "text/plain;charset=utf-8", ...set.headers }
+      ? withDefaultContentType(set.headers, "text/plain;charset=utf-8")
       : { "content-type": "text/plain;charset=utf-8" };
     return new Response(method === "HEAD" ? null : value, { status, headers });
   }
@@ -855,10 +922,12 @@ function serializeResultToResponse(
   }
   const body = JSON.stringify(value);
   const headers = hasCustomHeaders
-    ? { "content-type": "application/json", ...set.headers }
+    ? withDefaultContentType(set.headers, "application/json")
     : { "content-type": "application/json" };
   return new Response(method === "HEAD" ? null : body, { status, headers });
 }
+
+const ALL_BUN_HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
 
 interface CompiledPatternSegment {
   readonly kind: "static" | "param" | "wildcard";
@@ -868,9 +937,35 @@ interface CompiledPatternSegment {
 interface RegisteredNativeRoute {
   readonly method: string;
   readonly path: string;
+  readonly order: number;
   readonly isBunServeNativePath: boolean;
   readonly segments: readonly CompiledPatternSegment[];
   readonly execute: (request: Request, preExtractedParams?: Readonly<Record<string, string>>) => Response | Promise<Response>;
+}
+
+function segmentSpecificityRank(segment: CompiledPatternSegment): number {
+  if (segment.kind === "static") return 3;
+  if (segment.kind === "param") return 2;
+  return 1;
+}
+
+function comparePatternRouteSpecificity(
+  left: { readonly segments: readonly CompiledPatternSegment[]; readonly order: number },
+  right: { readonly segments: readonly CompiledPatternSegment[]; readonly order: number },
+): number {
+  const minLen = Math.min(left.segments.length, right.segments.length);
+  for (let index = 0; index < minLen; index += 1) {
+    const leftRank = segmentSpecificityRank(left.segments[index]!);
+    const rightRank = segmentSpecificityRank(right.segments[index]!);
+    if (leftRank !== rightRank) return rightRank - leftRank;
+  }
+  const leftWildcard = left.segments.at(-1)?.kind === "wildcard";
+  const rightWildcard = right.segments.at(-1)?.kind === "wildcard";
+  if (leftWildcard !== rightWildcard) return leftWildcard ? 1 : -1;
+  if (left.segments.length !== right.segments.length) {
+    return right.segments.length - left.segments.length;
+  }
+  return left.order - right.order;
 }
 
 function parseRouteSegments(path: string): {
@@ -957,7 +1052,13 @@ function readBunNativeParams(request: Request): Readonly<Record<string, string>>
   if (!isRecord(candidate)) return undefined;
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(candidate)) {
-    if (typeof value === "string") out[key] = value;
+    if (typeof value === "string") {
+      try {
+        out[key] = value.includes("%") ? decodeURIComponent(value) : value;
+      } catch {
+        out[key] = value;
+      }
+    }
   }
   return out;
 }
@@ -1003,6 +1104,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
   const exactRoutesByMethod = new Map<string, Map<string, RegisteredNativeRoute>>();
   const patternRoutesByMethod = new Map<string, RegisteredNativeRoute[]>();
   const bunServeRoutes: Record<string, Record<string, (request: Request) => Response | Promise<Response>>> = {};
+  let nextRouteOrder = 0;
 
   const supportedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
   const supportedFields = new Set([
@@ -1140,6 +1242,71 @@ export function createBunNativeApplication<RequestContext = unknown>(
         );
       }
 
+      for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
+        if (field === "body" && route.parse === "none") continue;
+        const schema = route[field];
+        if (schema !== undefined && hasTypeBoxCodec(schema)) {
+          throw new BunNativeApplicationError(
+            `Route ${route.method} ${path} declares a runtime codec/transform schema on "${field}" unsupported by Bun native host`,
+            { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
+          );
+        }
+        if (
+          options.requireStaticValidators === true
+          && schema !== undefined
+          && route.schemaKinds?.[field] !== "opaque"
+          && !isOpaqueRuntimeSchema(schema)
+          && typeof route.validators?.[field] !== "function"
+        ) {
+          throw new BunNativeApplicationError(
+            `Route ${route.method} ${path} requires a compile-time static validator for "${field}"`,
+            { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
+          );
+        }
+      }
+      if (route.responses !== undefined) {
+        for (const [selector, schema] of Object.entries(route.responses)) {
+          if (schema !== undefined && hasTypeBoxCodec(schema)) {
+            throw new BunNativeApplicationError(
+              `Route ${route.method} ${path} declares a runtime codec/transform response schema on "${selector}" unsupported by Bun native host`,
+              { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
+            );
+          }
+          const explicitResponseValidator = route.validators?.responses?.[selector]
+            ?? route.validators?.responses?.[selector.toUpperCase()]
+            ?? route.validators?.responses?.[selector.toLowerCase()];
+          if (
+            options.requireStaticValidators === true
+            && schema !== undefined
+            && !isOpaqueRuntimeSchema(schema)
+            && typeof explicitResponseValidator !== "function"
+          ) {
+            throw new BunNativeApplicationError(
+              `Route ${route.method} ${path} requires a compile-time static validator for response "${selector}"`,
+              { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
+            );
+          }
+        }
+      } else if (route.response !== undefined) {
+        if (hasTypeBoxCodec(route.response)) {
+          throw new BunNativeApplicationError(
+            `Route ${route.method} ${path} declares a runtime codec/transform response schema unsupported by Bun native host`,
+            { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
+          );
+        }
+        if (
+          options.requireStaticValidators === true
+          && route.schemaKinds?.response !== "opaque"
+          && !isOpaqueRuntimeSchema(route.response)
+          && typeof route.validators?.response !== "function"
+        ) {
+          throw new BunNativeApplicationError(
+            `Route ${route.method} ${path} requires a compile-time static validator for "response"`,
+            { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
+          );
+        }
+      }
+
       const validateBody = compileValidator(route.validators?.body, route.body, route.schemaKinds?.body);
       const validateParams = compileValidator(route.validators?.params, route.params, route.schemaKinds?.params);
       const validateQuery = compileValidator(route.validators?.query, route.query, route.schemaKinds?.query);
@@ -1151,7 +1318,6 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const responseMapEntry = compileResponseMap(
         route.responses,
         route.validators?.responses,
-        route.schemaKinds?.response,
       );
 
       const parseBodyEnabled = shouldParseRequestBody(route);
@@ -1559,6 +1725,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const entry: RegisteredNativeRoute = {
         method: route.method,
         path,
+        order: nextRouteOrder++,
         isBunServeNativePath: parsedPath.isBunServeNativePath,
         segments: parsedPath.segments,
         execute: executeRoute,
@@ -1590,6 +1757,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
         { code: "COMPILED_ROUTE_REGISTRATION_INVALID" },
       );
     }
+  }
+
+  for (const list of patternRoutesByMethod.values()) {
+    list.sort(comparePatternRouteSpecificity);
   }
 
   let initialized = false;
@@ -1683,8 +1854,17 @@ export function createBunNativeApplication<RequestContext = unknown>(
   };
 
   const frozenRoutes: Record<string, Readonly<Record<string, (request: Request) => Response | Promise<Response>>>> = {};
+  const bunServeDispatchTable: Record<string, Record<string, (request: Request) => Response | Promise<Response>>> = {};
   for (const [routePath, handlers] of Object.entries(bunServeRoutes)) {
-    frozenRoutes[routePath] = Object.freeze({ ...handlers });
+    const publicHandlers = handlers["GET"] !== undefined && handlers["HEAD"] === undefined
+      ? { ...handlers, HEAD: handlers["GET"] }
+      : { ...handlers };
+    frozenRoutes[routePath] = Object.freeze(publicHandlers);
+    const withFallback: Record<string, (request: Request) => Response | Promise<Response>> = { ...publicHandlers };
+    for (const method of ALL_BUN_HTTP_METHODS) {
+      withFallback[method] ??= fetchHandler;
+    }
+    bunServeDispatchTable[routePath] = withFallback;
   }
 
   return {
@@ -1701,7 +1881,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const server = resolveBunServe()({
         hostname,
         port,
-        routes: bunServeRoutes,
+        routes: bunServeDispatchTable,
         fetch: fetchHandler,
       });
       let stopPromise: Promise<void> | undefined;
