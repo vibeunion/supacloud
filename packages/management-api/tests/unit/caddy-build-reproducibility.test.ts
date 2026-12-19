@@ -269,7 +269,7 @@ exit 1
     expect(selfHostCaddy).toContain('entrypoint: ["/usr/local/bin/supacloud-caddy-entrypoint"]');
     expect(selfHostCaddy).not.toContain("image: caddy:2.11.9");
     expect(devDockerfile).toContain(
-      "FROM caddy:2.11.9-builder@sha256:cda07fe9d82728c7ac44d844306d435e98131423dc7b114f05a8a8ecfff94707 AS caddy-builder",
+      "FROM caddy:2.11.9-builder@sha256:409a9e515de42fb07fda78ac23b0c37f75d6a039858c399cad3de5c1c97eeeeb AS caddy-builder",
     );
     expect(devDockerfile).toContain("xcaddy/cmd/xcaddy@v0.4.7");
     expect(devDockerfile).toContain(

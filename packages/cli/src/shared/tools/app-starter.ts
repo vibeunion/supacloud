@@ -78,8 +78,8 @@ export function appStarterFiles(name: string): Record<string, string> {
                 ...dbZenstackMetadata.dependencies,
                 "@supacloud/js": `^${sdkMetadata.version}`,
                 "@supabase/supabase-js": sdkMetadata.peerDependencies["@supabase/supabase-js"],
-                effect: "4.2.0",
-                elysia: "2.0.0-rc.7",
+                effect: "4.2.1",
+                elysia: "2.0.0-rc.9",
                 rxjs: appMetadata.dependencies.rxjs,
             },
             devDependencies: {

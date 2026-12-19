@@ -311,8 +311,8 @@ export default defineSupacloudConfig({
                 "@supacloud/contracts": `^${contractsMetadata.version}`,
                 "@supacloud/db": `^${dbMetadata.version}`,
                 "@supacloud/db-zenstack": `^${dbZenstackMetadata.version}`,
-                effect: "4.2.0",
-                elysia: "2.0.0-rc.7",
+                effect: "4.2.1",
+                elysia: "2.0.0-rc.9",
                 ...sdkDependencies,
             },
             devDependencies: {

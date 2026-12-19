@@ -94,8 +94,8 @@ export function checkStrictGovernance(root: string): string[] {
   const compatibility = readJson(resolve(root, "packages/elysia/compatibility.json"));
   const compatibilityPackages = record(compatibility["packages"]);
   const effectVersion = compatibilityPackages?.["effect"];
-  if (effectVersion !== "4.2.0") {
-    problems.push("packages/elysia/compatibility.json must pin Effect to 4.2.0.");
+  if (effectVersion !== "4.2.1") {
+    problems.push("packages/elysia/compatibility.json must pin Effect to 4.2.1.");
   }
 
   const packagesRoot = resolve(root, "packages");
