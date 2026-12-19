@@ -4,11 +4,24 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "supacloud_realtime_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "supacloud-realtime-gateway"
+path = "src/main.rs"
+
 [dependencies]
+supacloud-runtime-core.workspace = true
+supacloud-realtime-core.workspace = true
 axum = { workspace = true, features = ["ws"] }
 tokio.workspace = true
 tokio-postgres.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
+arc-swap.workspace = true
+dashmap.workspace = true
+smallvec.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -20,7 +33,11 @@ tower-http.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
-supacloud-realtime-core.workspace = true
-supacloud-runtime-core.workspace = true
 jsonwebtoken.workspace = true
 schemars.workspace = true
+metrics.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tokio-tungstenite = "0.28"
+tempfile.workspace = true

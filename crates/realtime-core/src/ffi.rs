@@ -219,6 +219,117 @@ pub extern "C" fn sc_realtime_core_last_error() -> *mut ScBuffer {
     ScBuffer::from_vec(serde_json::to_vec(&message).unwrap_or_else(|_| b"\"\"".to_vec()))
 }
 
+/// ABI v2 fast-path: processes a raw Realtime v2 binary broadcast push frame (`[0x03, ...]`)
+/// directly without caller-side JSON stringification.
+///
+/// # Safety
+/// `session` must be valid; `conn_id` and `frame` must point to `conn_id_len` / `frame_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sc_realtime_core_handle_binary_v2(
+    session: *mut Session,
+    conn_id: *const u8,
+    conn_id_len: usize,
+    frame: *const u8,
+    frame_len: usize,
+) -> *mut ScBuffer {
+    if session.is_null() {
+        set_last_error("session pointer is null");
+        return ptr::null_mut();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let cid = request_str(conn_id, conn_id_len)?;
+        let raw_frame = request_bytes(frame, frame_len)?;
+        let parsed = crate::protocol::Frame::decode_user_broadcast_push(raw_frame)
+            .map_err(|e| e.to_string())?;
+        let cmd = serde_json::json!({
+            "op": "frame",
+            "connection_id": cid,
+            "frame": [
+                parsed.join_ref,
+                parsed.reference,
+                parsed.topic,
+                parsed.event,
+                parsed.payload,
+            ],
+        })
+        .to_string();
+        let session = &mut *session;
+        Ok::<_, String>(session.handle_json(&cmd).into_bytes())
+    }));
+
+    match result {
+        Ok(Ok(bytes)) => ScBuffer::from_vec(bytes),
+        Ok(Err(message)) => {
+            set_last_error(message);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            set_last_error("panic while handling binary v2 realtime frame");
+            ptr::null_mut()
+        }
+    }
+}
+
+/// ABI v2 zero-JSON Yrs CRDT merger: accepts packed `[u32_le_len][yjs_v1_update_bytes]...`
+/// directly from `Uint8Array` across `bun:ffi` and returns the compacted Yjs v1 state update bytes.
+///
+/// # Safety
+/// `packed` must point to `packed_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sc_realtime_core_yrs_merge_v2(
+    packed: *const u8,
+    packed_len: usize,
+) -> *mut ScBuffer {
+    use yrs::updates::decoder::Decode;
+    use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let buf = request_bytes(packed, packed_len)?;
+        let doc = Doc::new();
+        let mut offset = 0usize;
+        {
+            let mut txn = doc.transact_mut();
+            while offset + 4 <= buf.len() {
+                let len = u32::from_le_bytes([
+                    buf[offset],
+                    buf[offset + 1],
+                    buf[offset + 2],
+                    buf[offset + 3],
+                ]) as usize;
+                offset += 4;
+                if offset + len > buf.len() {
+                    return Err("truncated packed Yjs update frame".to_owned());
+                }
+                let slice = &buf[offset..offset + len];
+                offset += len;
+                let update =
+                    Update::decode_v1(slice).map_err(|e| format!("invalid Yjs v1 update: {e}"))?;
+                txn.apply_update(update)
+                    .map_err(|e| format!("failed to apply Yjs v1 update: {e}"))?;
+            }
+            if offset != buf.len() {
+                return Err("trailing bytes in packed Yjs update stream".to_owned());
+            }
+        }
+        let compacted = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        Ok::<_, String>(compacted)
+    }));
+
+    match result {
+        Ok(Ok(bytes)) => ScBuffer::from_vec(bytes),
+        Ok(Err(message)) => {
+            set_last_error(message);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            set_last_error("panic while merging Yrs updates over binary ABI v2");
+            ptr::null_mut()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,5 +370,50 @@ mod tests {
         assert_eq!(out["frames"].as_array().unwrap().len(), 0);
         assert_eq!(out["errors"].as_array().unwrap().len(), 1);
         unsafe { sc_realtime_core_free(session) };
+    }
+
+    #[test]
+    fn binary_v2_yrs_merge_compacts_without_json_or_base64() {
+        use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact};
+        let d1 = Doc::with_client_id(11);
+        let u1 = {
+            let txt = d1.get_or_insert_text("body");
+            let mut txn = d1.transact_mut();
+            txt.insert(&mut txn, 0, "Rust");
+            txn.encode_state_as_update_v1(&StateVector::default())
+        };
+        let d2 = Doc::with_client_id(22);
+        let u2 = {
+            let txt = d2.get_or_insert_text("body");
+            let mut txn = d2.transact_mut();
+            txt.insert(&mut txn, 0, "FFI");
+            txn.encode_state_as_update_v1(&StateVector::default())
+        };
+        let mut packed = Vec::new();
+        for u in [&u1, &u2] {
+            packed.extend_from_slice(&(u.len() as u32).to_le_bytes());
+            packed.extend_from_slice(u);
+        }
+        let merged_bytes = unsafe {
+            let buf = sc_realtime_core_yrs_merge_v2(packed.as_ptr(), packed.len());
+            assert!(!buf.is_null());
+            let slice = slice::from_raw_parts(
+                sc_realtime_core_buffer_data(buf),
+                sc_realtime_core_buffer_len(buf),
+            )
+            .to_vec();
+            sc_realtime_core_buffer_free(buf);
+            slice
+        };
+        let verify_doc = Doc::new();
+        let txt = verify_doc.get_or_insert_text("body");
+        {
+            use yrs::updates::decoder::Decode;
+            let mut txn = verify_doc.transact_mut();
+            txn.apply_update(yrs::Update::decode_v1(&merged_bytes).unwrap())
+                .unwrap();
+        }
+        let final_str = txt.get_string(&verify_doc.transact());
+        assert!(final_str.contains("Rust") && final_str.contains("FFI"));
     }
 }

@@ -4010,11 +4010,23 @@ install_jit_gateway_binary() {
             ;;
     esac
 
+    if [[ -x "/usr/local/bin/supacloud-platformd" ]]; then
+        ln -f /usr/local/bin/supacloud-platformd "$target" 2>/dev/null || install -m 0755 /usr/local/bin/supacloud-platformd "$target"
+        log_info "Linked supacloud-jit-gateway -> /usr/local/bin/supacloud-platformd (unified multicall binary)"
+        return 0
+    fi
+
     local candidate=""
     if [[ -f "${SCRIPT_DIR}/dist/supacloud-jit-gateway-linux-${arch}" ]]; then
         candidate="${SCRIPT_DIR}/dist/supacloud-jit-gateway-linux-${arch}"
     elif [[ -f "${SCRIPT_DIR}/dist/supacloud-jit-gateway" ]]; then
         candidate="${SCRIPT_DIR}/dist/supacloud-jit-gateway"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-platformd"
     elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-jit-gateway" ]]; then
         candidate="${SCRIPT_DIR}/crates/target/release/supacloud-jit-gateway"
     elif [[ -f "${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway" ]]; then
@@ -5598,6 +5610,22 @@ deploy_service_containers() {
     log_info "Service containers deployed successfully!"
 }
 
+install_or_hardlink_multicall_binary() {
+    local source_bin="$1"
+    local target_bin="$2"
+    local platformd_target="/usr/local/bin/supacloud-platformd"
+    if [[ -f "$platformd_target" ]] && cmp -s "$source_bin" "$platformd_target"; then
+        ln -f "$platformd_target" "$target_bin" 2>/dev/null || install -m 0755 "$source_bin" "$target_bin"
+        return 0
+    fi
+    if [[ ! -f "$platformd_target" ]]; then
+        install -m 0755 "$source_bin" "$platformd_target"
+        ln -f "$platformd_target" "$target_bin" 2>/dev/null || install -m 0755 "$source_bin" "$target_bin"
+        return 0
+    fi
+    install -m 0755 "$source_bin" "$target_bin"
+}
+
 install_single_rust_ops_binary() {
     local svc="$1"
     local target="/usr/local/bin/${svc}"
@@ -5618,8 +5646,8 @@ install_single_rust_ops_binary() {
             log_error "Release artifact policy requires a valid $(basename "$release_candidate")"
             return 1
         fi
-        install -m 0755 "$release_candidate" "$target"
-        log_info "Installed ${svc} binary from ${release_candidate}"
+        install_or_hardlink_multicall_binary "$release_candidate" "$target"
+        log_info "Installed ${svc} binary from ${release_candidate} (multicall deduplicated)"
         return 0
     fi
 
@@ -5628,10 +5656,23 @@ install_single_rust_ops_binary() {
         candidate="${SCRIPT_DIR}/dist/${svc}-linux-${arch}"
     elif [[ -f "${SCRIPT_DIR}/dist/${svc}" ]]; then
         candidate="${SCRIPT_DIR}/dist/${svc}"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-platformd"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/${svc}" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/${svc}"
     fi
     if [[ -n "$candidate" ]]; then
-        install -m 0755 "$candidate" "$target"
+        install_or_hardlink_multicall_binary "$candidate" "$target"
         log_info "Installed ${svc} binary from ${candidate}"
+        return 0
+    fi
+    if [[ -x "/usr/local/bin/supacloud-platformd" ]]; then
+        ln -f /usr/local/bin/supacloud-platformd "$target" 2>/dev/null || install -m 0755 /usr/local/bin/supacloud-platformd "$target"
+        log_info "Linked ${svc} -> /usr/local/bin/supacloud-platformd"
         return 0
     fi
     if [[ -x "$target" ]]; then

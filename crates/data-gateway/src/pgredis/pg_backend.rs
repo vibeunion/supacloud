@@ -406,60 +406,42 @@ impl TenantBackendPort for TenantPostgresBackend {
             if let L1Lookup::Hit(val) = self.l1.get(key, now_ms) {
                 return Ok(val);
             }
-            match self.l1.begin_singleflight(key) {
-                SingleflightAcquire::Follower(mut rx) => match rx.recv().await {
-                    Ok(Ok(v)) => Ok(v),
-                    Ok(Err(e)) => Err(PgredisError::Unavailable(e)),
-                    Err(_) => Err(PgredisError::Unavailable(
-                        "coalesced read cancelled".to_owned(),
-                    )),
-                },
-                SingleflightAcquire::Leader { generation, tx } => {
-                    let outcome = async {
-                        let _permit = self.acquire_budget().await?;
-                        let client = self.get_client().await?;
-                        let rows = client
-                            .query(
-                                &format!(
-                                    "SELECT value::text, expires_at
-                                     FROM {PGREDIS_KV_TABLE}
-                                     WHERE namespace = $1 AND key = $2
-                                       AND (expires_at IS NULL OR expires_at > NOW())
-                                     LIMIT 1"
-                                ),
-                                &[&PGREDIS_NAMESPACE, &key],
-                            )
-                            .await
-                            .map_err(|e| PgredisError::Unavailable(e.to_string()))?;
-                        let read_now = current_epoch_ms();
-                        if let Some(row) = rows.first() {
-                            let raw_text: String = row.get(0);
-                            let exp: Option<SystemTime> = row.get(1);
-                            let raw_bytes = Bytes::from(raw_text);
-                            self.l1.put(
-                                key,
-                                raw_bytes.clone(),
-                                exp.map(system_time_to_ms),
-                                read_now,
-                                Some(generation),
-                            );
-                            Ok(Some(raw_bytes))
-                        } else {
-                            self.l1.put_negative(key, read_now, generation);
-                            Ok(None)
-                        }
+            self.l1
+                .coalesce_l2_read(key, |generation| async move {
+                    let _permit = self.acquire_budget().await?;
+                    let client = self.get_client().await?;
+                    let rows = client
+                        .query(
+                            &format!(
+                                "SELECT value::text, expires_at
+                                 FROM {PGREDIS_KV_TABLE}
+                                 WHERE namespace = $1 AND key = $2
+                                   AND (expires_at IS NULL OR expires_at > NOW())
+                                 LIMIT 1"
+                            ),
+                            &[&PGREDIS_NAMESPACE, &key],
+                        )
+                        .await
+                        .map_err(|e| PgredisError::Unavailable(e.to_string()))?;
+                    let read_now = current_epoch_ms();
+                    if let Some(row) = rows.first() {
+                        let raw_text: String = row.get(0);
+                        let exp: Option<SystemTime> = row.get(1);
+                        let raw_bytes = Bytes::from(raw_text);
+                        self.l1.put(
+                            key,
+                            raw_bytes.clone(),
+                            exp.map(system_time_to_ms),
+                            read_now,
+                            Some(generation),
+                        );
+                        Ok(Some(raw_bytes))
+                    } else {
+                        self.l1.put_negative(key, read_now, generation);
+                        Ok(None)
                     }
-                    .await;
-                    self.l1.finish_singleflight(key);
-                    let _ = tx.send(
-                        outcome
-                            .as_ref()
-                            .cloned()
-                            .map_err(std::string::ToString::to_string),
-                    );
-                    outcome
-                }
-            }
+                })
+                .await
         })
     }
 

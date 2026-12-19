@@ -7,9 +7,7 @@ pub mod registry;
 pub mod wire_exec;
 
 pub use backend_port::{FixedWindowResult, TenantBackendPort, TokenBucketResult};
-pub use l1_cache::{
-    L1Lookup, L1StatsSnapshot, SingleflightAcquire, TenantL1Cache, TenantL1Options,
-};
+pub use l1_cache::{L1Lookup, L1StatsSnapshot, TenantL1Cache, TenantL1Options};
 pub use mem_backend::InMemoryTenantBackend;
 pub use pg_backend::TenantPostgresBackend;
 pub use registry::{

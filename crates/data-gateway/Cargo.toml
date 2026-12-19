@@ -3,7 +3,7 @@ name = "supacloud-data-gateway"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Zero-Control-Plane-Outage Rust Data-Plane Gateway: signed snapshot auth, moka+deadpool-postgres pgredis KV/RateLimit, distributed fencing locks, streaming S3/TUS storage data-plane, PGMQ enqueue, SSE tail stream, and SSH-free dev --remote sessions"
+description = "Zero-Control-Plane-Outage Rust Data-Plane Gateway: arc-swap signed snapshot auth, governor GCRA rate limit, moka+deadpool-postgres pgredis KV/RateLimit, distributed fencing locks, streaming S3/TUS storage data-plane, AI Gateway SSE streaming proxy, cap-std static frontend release serving, PGMQ enqueue, SSE tail stream, and SSH-free dev --remote sessions"
 
 [lib]
 name = "supacloud_data_gateway"
@@ -23,6 +23,15 @@ tokio-util.workspace = true
 tokio-postgres.workspace = true
 deadpool-postgres.workspace = true
 moka.workspace = true
+arc-swap.workspace = true
+dashmap.workspace = true
+governor.workspace = true
+cap-std.workspace = true
+rustix.workspace = true
+object_store.workspace = true
+globset.workspace = true
+headers.workspace = true
+jiff.workspace = true
 metrics.workspace = true
 backon.workspace = true
 reqwest.workspace = true
@@ -43,7 +52,6 @@ hex.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -8,11 +8,11 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 use supacloud_realtime_core::crdt::{
     CrdtCompactResult, CrdtLwwOp, CrdtMode, CrdtRoomSnapshot, CrdtRoomState, CrdtRoomSummary,
@@ -25,42 +25,42 @@ const BROADCAST_CAPACITY: usize = 256;
 
 #[derive(Debug)]
 struct RoomSlot {
-    state: CrdtRoomState,
+    state: RwLock<CrdtRoomState>,
     tx: broadcast::Sender<CrdtUpdateFrame>,
 }
 
 impl RoomSlot {
-    fn new(room_id: String, mode: CrdtMode) -> Self {
+    fn new(room_id: String, mode: CrdtMode) -> Arc<Self> {
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
-        Self {
-            state: CrdtRoomState::new(room_id, mode),
+        Arc::new(Self {
+            state: RwLock::new(CrdtRoomState::new(room_id, mode)),
             tx,
-        }
+        })
     }
 }
 
 #[derive(Debug, Default)]
 pub struct CrdtRoomHub {
-    rooms: RwLock<HashMap<(String, String), RoomSlot>>,
+    rooms: DashMap<(String, String), Arc<RoomSlot>>,
 }
 
 impl CrdtRoomHub {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            rooms: RwLock::new(HashMap::new()),
+            rooms: DashMap::new(),
         })
     }
 
     pub fn room_count(&self) -> usize {
-        self.rooms.read().len()
+        self.rooms.len()
     }
 
     pub fn list_rooms(&self, tenant_id: &str) -> Vec<CrdtRoomSummary> {
-        let rooms = self.rooms.read();
-        let mut out: Vec<CrdtRoomSummary> = rooms
+        let mut out: Vec<CrdtRoomSummary> = self
+            .rooms
             .iter()
-            .filter(|((t, _), _)| t == tenant_id)
-            .map(|(_, slot)| slot.state.summary())
+            .filter(|entry| entry.key().0 == tenant_id)
+            .map(|entry| entry.value().state.read().summary())
             .collect();
         out.sort_by(|a, b| a.room_id.cmp(&b.room_id));
         out
@@ -72,9 +72,11 @@ impl CrdtRoomHub {
         room_id: &str,
         since_seq: u64,
     ) -> CrdtRoomSnapshot {
-        let rooms = self.rooms.read();
-        if let Some(slot) = rooms.get(&(tenant_id.to_string(), room_id.to_string())) {
-            slot.state.snapshot(since_seq)
+        if let Some(slot) = self
+            .rooms
+            .get(&(tenant_id.to_string(), room_id.to_string()))
+        {
+            slot.state.read().snapshot(since_seq)
         } else {
             CrdtRoomState::new(room_id, CrdtMode::LwwJson).snapshot(since_seq)
         }
@@ -86,11 +88,13 @@ impl CrdtRoomHub {
         room_id: &str,
         since_seq: u64,
     ) -> (CrdtRoomSnapshot, broadcast::Receiver<CrdtUpdateFrame>) {
-        let mut rooms = self.rooms.write();
-        let slot = rooms
+        let slot = self
+            .rooms
             .entry((tenant_id.to_string(), room_id.to_string()))
-            .or_insert_with(|| RoomSlot::new(room_id.to_string(), CrdtMode::LwwJson));
-        let snapshot = slot.state.snapshot(since_seq);
+            .or_insert_with(|| RoomSlot::new(room_id.to_string(), CrdtMode::LwwJson))
+            .value()
+            .clone();
+        let snapshot = slot.state.read().snapshot(since_seq);
         let rx = slot.tx.subscribe();
         (snapshot, rx)
     }
@@ -103,17 +107,23 @@ impl CrdtRoomHub {
         clock_ms: i64,
         ops: Vec<CrdtLwwOp>,
     ) -> Result<(CrdtUpdateFrame, CrdtRoomSnapshot, usize), String> {
-        let mut rooms = self.rooms.write();
-        let slot = rooms
+        let slot = self
+            .rooms
             .entry((tenant_id.to_string(), room_id.to_string()))
-            .or_insert_with(|| RoomSlot::new(room_id.to_string(), CrdtMode::LwwJson));
-        if slot.state.mode != CrdtMode::LwwJson {
-            return Err(format!(
-                "CRDT room '{room_id}' is locked to binary_base64 mode"
-            ));
-        }
-        let frame = slot.state.apply_lww_ops(client_id, clock_ms, ops);
-        let snapshot = slot.state.snapshot(frame.seq.saturating_sub(1));
+            .or_insert_with(|| RoomSlot::new(room_id.to_string(), CrdtMode::LwwJson))
+            .value()
+            .clone();
+        let (frame, snapshot) = {
+            let mut state = slot.state.write();
+            if state.mode != CrdtMode::LwwJson {
+                return Err(format!(
+                    "CRDT room '{room_id}' is locked to binary_base64 mode"
+                ));
+            }
+            let frame = state.apply_lww_ops(client_id, clock_ms, ops);
+            let snapshot = state.snapshot(frame.seq.saturating_sub(1));
+            (frame, snapshot)
+        };
         let receivers = slot.tx.send(frame.clone()).unwrap_or(0);
         Ok((frame, snapshot, receivers))
     }
@@ -126,26 +136,32 @@ impl CrdtRoomHub {
         clock_ms: i64,
         update_base64: String,
     ) -> Result<(CrdtUpdateFrame, CrdtRoomSnapshot, usize), String> {
-        let mut rooms = self.rooms.write();
-        let slot = rooms
+        let slot = self
+            .rooms
             .entry((tenant_id.to_string(), room_id.to_string()))
-            .or_insert_with(|| RoomSlot::new(room_id.to_string(), CrdtMode::BinaryBase64));
-        if slot.state.mode != CrdtMode::BinaryBase64 {
-            return Err(format!("CRDT room '{room_id}' is locked to lww_json mode"));
-        }
-        let frame = slot
-            .state
-            .append_binary_update(client_id, clock_ms, update_base64);
-        let snapshot = slot.state.snapshot(frame.seq.saturating_sub(1));
+            .or_insert_with(|| RoomSlot::new(room_id.to_string(), CrdtMode::BinaryBase64))
+            .value()
+            .clone();
+        let (frame, snapshot) = {
+            let mut state = slot.state.write();
+            if state.mode != CrdtMode::BinaryBase64 {
+                return Err(format!("CRDT room '{room_id}' is locked to lww_json mode"));
+            }
+            let frame = state.append_binary_update(client_id, clock_ms, update_base64);
+            let snapshot = state.snapshot(frame.seq.saturating_sub(1));
+            (frame, snapshot)
+        };
         let receivers = slot.tx.send(frame.clone()).unwrap_or(0);
         Ok((frame, snapshot, receivers))
     }
 
     pub fn compact_room(&self, tenant_id: &str, room_id: &str) -> Option<CrdtCompactResult> {
-        let mut rooms = self.rooms.write();
-        rooms
-            .get_mut(&(tenant_id.to_string(), room_id.to_string()))
-            .map(|slot| slot.state.compact())
+        let slot = self
+            .rooms
+            .get(&(tenant_id.to_string(), room_id.to_string()))
+            .map(|e| e.value().clone())?;
+        let res = slot.state.write().compact();
+        Some(res)
     }
 }
 

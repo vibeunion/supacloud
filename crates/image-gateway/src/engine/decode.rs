@@ -395,7 +395,7 @@ pub fn decode_image(
             let rgba = if has_alpha {
                 decoded.to_vec()
             } else {
-                let rgb = decoded.as_ref();
+                let rgb: &[u8] = decoded.as_ref();
                 let mut out = Vec::with_capacity((w as usize) * (h as usize) * 4);
                 for px in rgb.chunks_exact(3) {
                     out.extend_from_slice(&[px[0], px[1], px[2], 255]);

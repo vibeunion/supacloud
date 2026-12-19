@@ -1,13 +1,12 @@
-use crate::pgredis::PGREDIS_NAMESPACE;
+use crate::pgredis::{PgredisError, PGREDIS_NAMESPACE};
 use bytes::Bytes;
+use moka::future::Cache as AsyncCache;
 use moka::policy::Expiry;
 use moka::sync::Cache;
-use parking_lot::Mutex;
 use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -62,6 +61,30 @@ impl Expiry<String, L1Entry> for DynamicL1Expiry {
     }
 }
 
+/// Immediate post-resolution expiry so `moka::future::Cache::try_get_with_by_ref`
+/// acts purely as a sharded lock-free singleflight coalescer while actual retention
+/// lives in `entries_cache` under `generation` & `LISTEN/NOTIFY` coherency.
+struct ImmediateCoalesceExpiry;
+
+impl Expiry<String, Option<Bytes>> for ImmediateCoalesceExpiry {
+    fn expire_after_create(
+        &self,
+        _key: &String,
+        _value: &Option<Bytes>,
+        _created_at: Instant,
+    ) -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+}
+
+struct InflightGuard<'a>(&'a AtomicUsize);
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct L1StatsSnapshot {
     pub size: usize,
@@ -79,29 +102,21 @@ pub enum L1Lookup {
     Miss { generation: u64 },
 }
 
-pub enum SingleflightAcquire {
-    Leader {
-        generation: u64,
-        tx: broadcast::Sender<Result<Option<Bytes>, String>>,
-    },
-    Follower(broadcast::Receiver<Result<Option<Bytes>, String>>),
-}
-
-/// Concurrent TinyLFU L1 cache powered by `moka::sync::Cache` with per-entry variable TTL,
-/// byte-budget eviction, singleflight read coalescing, and `LISTEN/NOTIFY` pause-on-disconnect safety.
-type SingleflightSender = broadcast::Sender<Result<Option<Bytes>, String>>;
-
+/// Concurrent TinyLFU L1 cache powered by `moka::sync::Cache` (per-entry variable TTL & byte budget)
+/// paired with `moka::future::Cache::try_get_with_by_ref` native singleflight read coalescing
+/// and `LISTEN/NOTIFY` pause-on-disconnect safety.
 pub struct TenantL1Cache {
     opts: TenantL1Options,
     instance_id: String,
     entries_cache: Option<Cache<String, L1Entry>>,
+    coalescer: AsyncCache<String, Option<Bytes>>,
     paused: AtomicBool,
     generation: AtomicU64,
     hits: AtomicU64,
     misses: AtomicU64,
     negative_hits: AtomicU64,
+    inflight_leaders: AtomicUsize,
     coalesced_reads: AtomicU64,
-    inflight: Mutex<HashMap<String, SingleflightSender>>,
 }
 
 impl TenantL1Cache {
@@ -109,8 +124,6 @@ impl TenantL1Cache {
         let entries_cache = if opts.max_entries == 0 {
             None
         } else if opts.max_bytes > 0 {
-            // Track both byte weight and entry ceiling safely: each entry weighs `max(1, byte_len)`
-            // capped at `max_bytes`, while `max_entries` is enforced post-insert when entries are tiny.
             Some(
                 Cache::builder()
                     .max_capacity(opts.max_bytes as u64)
@@ -129,22 +142,32 @@ impl TenantL1Cache {
             )
         };
 
+        let coalescer = AsyncCache::builder()
+            .max_capacity(4_096)
+            .expire_after(ImmediateCoalesceExpiry)
+            .build();
+
         Self {
             opts,
             instance_id: Uuid::new_v4().to_string(),
             entries_cache,
+            coalescer,
             paused: AtomicBool::new(paused_initially),
             generation: AtomicU64::new(0),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             negative_hits: AtomicU64::new(0),
+            inflight_leaders: AtomicUsize::new(0),
             coalesced_reads: AtomicU64::new(0),
-            inflight: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn instance_id(&self) -> &str {
         &self.instance_id
+    }
+
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     pub fn get(&self, key: &str, now_ms: u64) -> L1Lookup {
@@ -172,22 +195,40 @@ impl TenantL1Cache {
         L1Lookup::Hit(entry.raw_json)
     }
 
-    pub fn begin_singleflight(&self, key: &str) -> SingleflightAcquire {
-        let mut guard = self.inflight.lock();
-        if let Some(rx) = guard.get(key).map(broadcast::Sender::subscribe) {
-            self.coalesced_reads.fetch_add(1, Ordering::Relaxed);
-            return SingleflightAcquire::Follower(rx);
-        }
-        let (tx, _) = broadcast::channel(1);
-        guard.insert(key.to_owned(), tx.clone());
-        SingleflightAcquire::Leader {
-            generation: self.generation.load(Ordering::Acquire),
-            tx,
-        }
-    }
+    /// Coalesces concurrent L2 PostgreSQL fetches for the same `key` using `moka::future::Cache::try_get_with_by_ref`.
+    pub async fn coalesce_l2_read<F, Fut>(
+        &self,
+        key: &str,
+        loader: F,
+    ) -> Result<Option<Bytes>, PgredisError>
+    where
+        F: FnOnce(u64) -> Fut,
+        Fut: Future<Output = Result<Option<Bytes>, PgredisError>>,
+    {
+        let is_leader = AtomicBool::new(false);
+        let generation = self.generation.load(Ordering::Acquire);
+        let result = self
+            .coalescer
+            .try_get_with_by_ref(key, async {
+                is_leader.store(true, Ordering::Release);
+                self.inflight_leaders.fetch_add(1, Ordering::AcqRel);
+                let _guard = InflightGuard(&self.inflight_leaders);
+                loader(generation).await
+            })
+            .await;
 
-    pub fn finish_singleflight(&self, key: &str) {
-        self.inflight.lock().remove(key);
+        if !is_leader.load(Ordering::Acquire) {
+            self.coalesced_reads.fetch_add(1, Ordering::Relaxed);
+        }
+        // Explicitly evict the zero-TTL placeholder so subsequent post-invalidation misses re-fetch immediately.
+        self.coalescer.invalidate(key).await;
+
+        result.map_err(|arc_err| match arc_err.as_ref() {
+            PgredisError::BadRequest(m) => PgredisError::BadRequest(m.clone()),
+            PgredisError::Unauthorized => PgredisError::Unauthorized,
+            PgredisError::NotFound(m) => PgredisError::NotFound(m.clone()),
+            PgredisError::Unavailable(m) => PgredisError::Unavailable(m.clone()),
+        })
     }
 
     pub fn put(
@@ -382,7 +423,7 @@ impl TenantL1Cache {
             hits: self.hits.load(Ordering::Relaxed),
             misses: self.misses.load(Ordering::Relaxed),
             negative_hits: self.negative_hits.load(Ordering::Relaxed),
-            inflight_reads: self.inflight.lock().len(),
+            inflight_reads: self.inflight_leaders.load(Ordering::Acquire),
             coalesced_reads: self.coalesced_reads.load(Ordering::Relaxed),
             bytes: total_bytes,
             paused: self.paused.load(Ordering::Acquire),

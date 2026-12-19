@@ -1,12 +1,16 @@
 use crate::presence::{PresenceDiff, PresenceManager};
 use crate::protocol::PhoenixV2Message;
+use dashmap::DashMap;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use smallvec::SmallVec;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
+
+pub const CONN_OUTBOX_CAPACITY: usize = 512;
 
 static CONN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -16,10 +20,7 @@ pub fn next_connection_id() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PostgresChangeSubscription {
-    /// Id echoed to the client in `phx_reply` and in `postgres_changes.ids`.
     pub id: Option<String>,
-    /// `realtime.subscription.subscription_id`. Delivery is routed by this id,
-    /// which `realtime.apply_rls` returns. It is not a second filter.
     pub db_id: Option<String>,
     pub event: String,
     pub schema: String,
@@ -43,7 +44,8 @@ pub struct ConnectionState {
     pub tenant_id: String,
     pub role: String,
     pub claims: Value,
-    pub tx: mpsc::UnboundedSender<PhoenixV2Message>,
+    pub tx: mpsc::Sender<PhoenixV2Message>,
+    pub lagged_notify: Arc<Notify>,
     pub subscriptions: HashMap<String, TopicSubscriptionConfig>,
 }
 
@@ -56,7 +58,7 @@ pub struct PostgresChangeEvent {
     pub schema: String,
     pub table: String,
     #[serde(rename = "type")]
-    pub change_type: String, // "INSERT" | "UPDATE" | "DELETE"
+    pub change_type: String,
     #[serde(default)]
     pub record: Value,
     #[serde(default)]
@@ -67,48 +69,102 @@ pub struct PostgresChangeEvent {
     pub commit_timestamp: Option<String>,
 }
 
+type WakeTenantFn = Arc<dyn Fn(&str) + Send + Sync>;
+/// Inverted index entry: `(connection_id, topic, echoed_client_sub_id)`
+type InvertedSubTargets = SmallVec<[(String, String, String); 4]>;
+
 pub struct ChannelHub {
-    // connection_id -> ConnectionState
-    connections: RwLock<HashMap<String, ConnectionState>>,
-    // (tenant_id, topic) -> Set<connection_id>
-    topic_subscribers: RwLock<HashMap<String, HashSet<String>>>,
-    // presence manager
+    connections: DashMap<String, ConnectionState>,
+    topic_subscribers: DashMap<String, HashSet<String>>,
+    /// O(1) inverted CDC dispatch index: `db_subscription_id -> SmallVec<[(conn_id, topic, client_id); 4]>`
+    db_sub_index: DashMap<String, InvertedSubTargets>,
+    tenant_conn_counts: DashMap<String, usize>,
     presence: RwLock<PresenceManager>,
+    wake_hook: RwLock<Option<WakeTenantFn>>,
+    lagging_drops: AtomicU64,
 }
 
 impl ChannelHub {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            connections: RwLock::new(HashMap::new()),
-            topic_subscribers: RwLock::new(HashMap::new()),
+            connections: DashMap::new(),
+            topic_subscribers: DashMap::new(),
+            db_sub_index: DashMap::new(),
+            tenant_conn_counts: DashMap::new(),
             presence: RwLock::new(PresenceManager::new()),
+            wake_hook: RwLock::new(None),
+            lagging_drops: AtomicU64::new(0),
         })
     }
 
-    /// Register a new active WebSocket connection
+    pub fn set_tenant_wake_hook(&self, hook: WakeTenantFn) {
+        *self.wake_hook.write() = Some(hook);
+    }
+
+    fn notify_tenant_activity(&self, tenant_id: &str) {
+        if let Some(ref hook) = *self.wake_hook.read() {
+            hook(tenant_id);
+        }
+    }
+
+    pub fn tenant_connection_count(&self, tenant_id: &str) -> usize {
+        self.tenant_conn_counts
+            .get(tenant_id)
+            .map(|c| *c.value())
+            .unwrap_or(0)
+    }
+
+    pub fn lagging_drops_total(&self) -> u64 {
+        self.lagging_drops.load(Ordering::Relaxed)
+    }
+
+    fn enqueue_bounded(&self, conn: &ConnectionState, msg: PhoenixV2Message) {
+        match conn.tx.try_send(msg) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.lagging_drops.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("supacloud_realtime_lagging_drops_total").increment(1);
+                conn.lagged_notify.notify_one();
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
+
+    /// Register a new active WebSocket connection with bounded backpressure outbox.
     pub fn add_connection(
         &self,
         id: String,
         tenant_id: String,
         role: String,
-        tx: mpsc::UnboundedSender<PhoenixV2Message>,
-    ) {
+        tx: mpsc::Sender<PhoenixV2Message>,
+    ) -> Arc<Notify> {
+        let lagged_notify = Arc::new(Notify::new());
         let state = ConnectionState {
             id: id.clone(),
-            tenant_id,
+            tenant_id: tenant_id.clone(),
             role: role.clone(),
             claims: json!({ "role": role }),
             tx,
+            lagged_notify: Arc::clone(&lagged_notify),
             subscriptions: HashMap::new(),
         };
-        self.connections.write().insert(id, state);
+        self.connections.insert(id, state);
+        let became_active = {
+            let mut count = self
+                .tenant_conn_counts
+                .entry(tenant_id.clone())
+                .or_insert(0);
+            *count += 1;
+            *count == 1
+        };
+        if became_active {
+            self.notify_tenant_activity(&tenant_id);
+        }
+        lagged_notify
     }
 
-    /// Replace the connection auth after an `access_token` event. Later joins,
-    /// and any existing RLS subscription rows updated by the caller, use these
-    /// claims.
     pub fn update_connection_auth(&self, connection_id: &str, role: String, claims: Value) {
-        if let Some(conn) = self.connections.write().get_mut(connection_id) {
+        if let Some(mut conn) = self.connections.get_mut(connection_id) {
             conn.role = role;
             conn.claims = claims;
         }
@@ -116,44 +172,40 @@ impl ChannelHub {
 
     pub fn connection_claims(&self, connection_id: &str) -> Option<Value> {
         self.connections
-            .read()
             .get(connection_id)
             .map(|conn| conn.claims.clone())
     }
 
     pub fn connection_role(&self, connection_id: &str) -> Option<String> {
         self.connections
-            .read()
             .get(connection_id)
             .map(|conn| conn.role.clone())
     }
 
-    /// Whether the connection may broadcast or track presence on the topic.
-    /// Public channels always allow it; private channels carry the RLS result
-    /// from the join probe, or from the last `access_token` refresh.
     pub fn can_broadcast(&self, connection_id: &str, topic: &str) -> bool {
         self.connections
-            .read()
             .get(connection_id)
-            .and_then(|conn| conn.subscriptions.get(topic))
-            .map(|sub| !sub.private || sub.can_broadcast)
+            .and_then(|conn| {
+                conn.subscriptions
+                    .get(topic)
+                    .map(|sub| !sub.private || sub.can_broadcast)
+            })
             .unwrap_or(false)
     }
 
-    /// Whether presence frames are enabled for one joined topic.
     pub fn presence_enabled(&self, connection_id: &str, topic: &str) -> bool {
         self.connections
-            .read()
             .get(connection_id)
-            .and_then(|conn| conn.subscriptions.get(topic))
-            .map(|sub| sub.presence_enabled)
+            .and_then(|conn| {
+                conn.subscriptions
+                    .get(topic)
+                    .map(|sub| sub.presence_enabled)
+            })
             .unwrap_or(true)
     }
 
-    /// Joined topics that require `realtime.messages` authorization.
     pub fn private_topics(&self, connection_id: &str) -> Vec<String> {
         self.connections
-            .read()
             .get(connection_id)
             .map(|conn| {
                 conn.subscriptions
@@ -165,16 +217,35 @@ impl ChannelHub {
             .unwrap_or_default()
     }
 
-    /// Refresh the cached write authorization after an `access_token` update.
     pub fn set_can_broadcast(&self, connection_id: &str, topic: &str, can_broadcast: bool) {
-        if let Some(conn) = self.connections.write().get_mut(connection_id) {
+        if let Some(mut conn) = self.connections.get_mut(connection_id) {
             if let Some(sub) = conn.subscriptions.get_mut(topic) {
                 sub.can_broadcast = can_broadcast;
             }
         }
     }
 
-    /// Subscribe connection to a topic
+    fn unindex_topic_db_subs(
+        &self,
+        connection_id: &str,
+        topic: &str,
+        sub: &TopicSubscriptionConfig,
+    ) {
+        for change in &sub.postgres_changes {
+            let Some(db_id) = change.db_id.as_deref() else {
+                continue;
+            };
+            let mut empty = false;
+            if let Some(mut slot) = self.db_sub_index.get_mut(db_id) {
+                slot.retain(|(cid, top, _)| !(cid == connection_id && top == topic));
+                empty = slot.is_empty();
+            }
+            if empty {
+                self.db_sub_index.remove_if(db_id, |_, v| v.is_empty());
+            }
+        }
+    }
+
     pub fn subscribe(
         &self,
         connection_id: &str,
@@ -182,37 +253,49 @@ impl ChannelHub {
         topic: &str,
         config: TopicSubscriptionConfig,
     ) {
-        let mut conns = self.connections.write();
-        if let Some(conn) = conns.get_mut(connection_id) {
+        if let Some(mut conn) = self.connections.get_mut(connection_id) {
+            if let Some(prev) = conn.subscriptions.remove(topic) {
+                self.unindex_topic_db_subs(connection_id, topic, &prev);
+            }
+            for change in &config.postgres_changes {
+                if let Some(db_id) = change.db_id.as_deref() {
+                    let client_id = change.id.clone().unwrap_or_else(|| db_id.to_owned());
+                    self.db_sub_index
+                        .entry(db_id.to_owned())
+                        .or_default()
+                        .push((connection_id.to_owned(), topic.to_owned(), client_id));
+                }
+            }
             conn.subscriptions.insert(topic.to_string(), config);
         }
 
-        let mut topics = self.topic_subscribers.write();
-        topics
+        self.topic_subscribers
             .entry(topic_key(tenant_id, topic))
             .or_default()
             .insert(connection_id.to_string());
+        self.notify_tenant_activity(tenant_id);
     }
 
-    /// Unsubscribe connection from a topic
     pub fn unsubscribe(
         &self,
         connection_id: &str,
         tenant_id: &str,
         topic: &str,
     ) -> Option<PresenceDiff> {
-        let mut conns = self.connections.write();
-        if let Some(conn) = conns.get_mut(connection_id) {
-            conn.subscriptions.remove(topic);
+        if let Some(mut conn) = self.connections.get_mut(connection_id) {
+            if let Some(removed) = conn.subscriptions.remove(topic) {
+                self.unindex_topic_db_subs(connection_id, topic, &removed);
+            }
         }
 
         let key = topic_key(tenant_id, topic);
-        let mut topics = self.topic_subscribers.write();
-        if let Some(subs) = topics.get_mut(&key) {
+        let mut remove_topic = false;
+        if let Some(mut subs) = self.topic_subscribers.get_mut(&key) {
             subs.remove(connection_id);
-            if subs.is_empty() {
-                topics.remove(&key);
-            }
+            remove_topic = subs.is_empty();
+        }
+        if remove_topic {
+            self.topic_subscribers.remove_if(&key, |_, s| s.is_empty());
         }
 
         self.presence
@@ -220,19 +303,16 @@ impl ChannelHub {
             .untrack(tenant_id, connection_id, topic)
     }
 
-    /// Database subscription ids held by one connection.
     pub fn subscription_db_ids(&self, connection_id: &str) -> Vec<String> {
         self.subscription_db_ids_for_topic(connection_id, None)
     }
 
-    /// Database subscription ids for one topic, or for every topic when `topic` is `None`.
     pub fn subscription_db_ids_for_topic(
         &self,
         connection_id: &str,
         topic: Option<&str>,
     ) -> Vec<String> {
-        let conns = self.connections.read();
-        let Some(conn) = conns.get(connection_id) else {
+        let Some(conn) = self.connections.get(connection_id) else {
             return Vec::new();
         };
         conn.subscriptions
@@ -243,35 +323,37 @@ impl ChannelHub {
             .collect()
     }
 
-    /// Disconnect connection and cleanup all state
     pub fn remove_connection(&self, connection_id: &str) -> Vec<(String, PresenceDiff)> {
-        let (tenant_id, joined_topics) = {
-            let mut conns = self.connections.write();
-            if let Some(conn) = conns.remove(connection_id) {
-                (
-                    conn.tenant_id.clone(),
-                    conn.subscriptions.keys().cloned().collect::<Vec<_>>(),
-                )
-            } else {
-                (String::new(), Vec::new())
-            }
-        };
-
-        if tenant_id.is_empty() {
+        let Some((_, conn)) = self.connections.remove(connection_id) else {
             return Vec::new();
-        }
+        };
+        let tenant_id = conn.tenant_id;
 
         {
-            let mut topics = self.topic_subscribers.write();
-            for topic in &joined_topics {
-                let key = topic_key(&tenant_id, topic);
-                if let Some(subs) = topics.get_mut(&key) {
-                    subs.remove(connection_id);
-                    if subs.is_empty() {
-                        topics.remove(&key);
-                    }
-                }
+            let mut zero = false;
+            if let Some(mut count) = self.tenant_conn_counts.get_mut(&tenant_id) {
+                *count = count.saturating_sub(1);
+                zero = *count == 0;
             }
+            if zero {
+                self.tenant_conn_counts
+                    .remove_if(&tenant_id, |_, c| *c == 0);
+            }
+        }
+
+        let mut joined_topics = Vec::with_capacity(conn.subscriptions.len());
+        for (topic, sub) in &conn.subscriptions {
+            self.unindex_topic_db_subs(connection_id, topic, sub);
+            let key = topic_key(&tenant_id, topic);
+            let mut remove_topic = false;
+            if let Some(mut subs) = self.topic_subscribers.get_mut(&key) {
+                subs.remove(connection_id);
+                remove_topic = subs.is_empty();
+            }
+            if remove_topic {
+                self.topic_subscribers.remove_if(&key, |_, s| s.is_empty());
+            }
+            joined_topics.push(topic.clone());
         }
 
         let mut diffs = Vec::new();
@@ -287,21 +369,17 @@ impl ChannelHub {
         diffs
     }
 
-    /// Send a message directly to a specific connection
     pub fn send_to_connection(&self, connection_id: &str, msg: PhoenixV2Message) {
-        let conns = self.connections.read();
-        if let Some(conn) = conns.get(connection_id) {
-            let _ = conn.tx.send(msg);
+        if let Some(conn) = self.connections.get(connection_id) {
+            self.enqueue_bounded(&conn, msg);
         }
     }
 
-    /// Broadcast client message to all other subscribers of the topic
     pub fn broadcast(&self, sender_id: Option<&str>, tenant_id: &str, topic: &str, payload: Value) {
         let msg = PhoenixV2Message::broadcast(topic, payload);
         self.send_to_topic(tenant_id, topic, sender_id, msg);
     }
 
-    /// Broadcast a Phoenix message to all subscribers of a topic in one tenant.
     pub fn send_to_topic(
         &self,
         tenant_id: &str,
@@ -309,18 +387,14 @@ impl ChannelHub {
         sender_id: Option<&str>,
         msg: PhoenixV2Message,
     ) {
-        let subscriber_ids = {
-            let topics = self.topic_subscribers.read();
-            topics
-                .get(&topic_key(tenant_id, topic))
-                .cloned()
-                .unwrap_or_default()
-        };
+        let subscriber_ids = self
+            .topic_subscribers
+            .get(&topic_key(tenant_id, topic))
+            .map(|s| s.value().clone())
+            .unwrap_or_default();
 
-        let conns = self.connections.read();
         for conn_id in subscriber_ids {
-            if let Some(conn) = conns.get(&conn_id) {
-                // If sender, check broadcast_self preference
+            if let Some(conn) = self.connections.get(&conn_id) {
                 if let Some(sid) = sender_id {
                     if sid == conn_id {
                         let self_allowed = conn
@@ -333,12 +407,11 @@ impl ChannelHub {
                         }
                     }
                 }
-                let _ = conn.tx.send(msg.clone());
+                self.enqueue_bounded(&conn, msg.clone());
             }
         }
     }
 
-    /// Track presence for a connection on a topic and return the diff to broadcast
     pub fn track_presence(
         &self,
         connection_id: &str,
@@ -352,10 +425,8 @@ impl ChannelHub {
             .track(tenant_id, connection_id, topic, key, payload)
     }
 
-    /// The presence key selected by the channel join, if any.
     pub fn presence_key(&self, connection_id: &str, topic: &str) -> Option<String> {
         self.connections
-            .read()
             .get(connection_id)?
             .subscriptions
             .get(topic)?
@@ -363,7 +434,6 @@ impl ChannelHub {
             .clone()
     }
 
-    /// Untrack presence for a connection on a topic
     pub fn untrack_presence(
         &self,
         connection_id: &str,
@@ -375,14 +445,12 @@ impl ChannelHub {
             .untrack(tenant_id, connection_id, topic)
     }
 
-    /// Get current presence state for one tenant topic
     pub fn get_presence_state(&self, tenant_id: &str, topic: &str) -> Value {
         self.presence.read().get_state(tenant_id, topic)
     }
 
-    /// Deliver one `realtime.apply_rls` output to the sockets that own its
-    /// subscription ids. The row, the column list, and who may see it were
-    /// already decided in the database. This does not filter again.
+    /// O(K_matched) inverted-index CDC fanout: touches ONLY connections registered
+    /// for `subscription_ids` rather than scanning all sockets in the process.
     pub fn dispatch_applied(
         &self,
         tenant_id: &str,
@@ -393,46 +461,44 @@ impl ChannelHub {
         if subscription_ids.is_empty() {
             return;
         }
+        let mut grouped: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        for db_id in subscription_ids {
+            if let Some(targets) = self.db_sub_index.get(db_id) {
+                for (conn_id, topic, client_id) in targets.value().iter() {
+                    let list = grouped.entry((conn_id.clone(), topic.clone())).or_default();
+                    if !list.contains(client_id) {
+                        list.push(client_id.clone());
+                    }
+                }
+            }
+        }
+        if grouped.is_empty() {
+            return;
+        }
+
         let mut data = wal.as_object().cloned().unwrap_or_default();
         data.insert("errors".to_owned(), json!(errors));
 
-        let conns = self.connections.read();
-        for conn in conns.values() {
-            if conn.tenant_id != tenant_id {
-                continue;
-            }
-            for (topic, sub) in &conn.subscriptions {
-                let mut matched_ids = Vec::new();
-                for change in &sub.postgres_changes {
-                    let Some(db_id) = change.db_id.as_deref() else {
-                        continue;
-                    };
-                    if subscription_ids.iter().any(|id| id == db_id) {
-                        matched_ids.push(change.id.clone().unwrap_or_else(|| db_id.to_owned()));
-                    }
-                }
-                if matched_ids.is_empty() {
+        for ((conn_id, topic), matched_ids) in grouped {
+            if let Some(conn) = self.connections.get(&conn_id) {
+                if conn.tenant_id != tenant_id {
                     continue;
                 }
                 let payload = json!({
                     "data": data,
                     "ids": matched_ids,
                 });
-                let _ = conn
-                    .tx
-                    .send(PhoenixV2Message::postgres_changes(topic.clone(), payload));
+                self.enqueue_bounded(&conn, PhoenixV2Message::postgres_changes(topic, payload));
             }
         }
     }
 
-    /// Return total active connections count
     pub fn connection_count(&self) -> usize {
-        self.connections.read().len()
+        self.connections.len()
     }
 
-    /// Return total active topics count
     pub fn topic_count(&self) -> usize {
-        self.topic_subscribers.read().len()
+        self.topic_subscribers.len()
     }
 }
 
@@ -443,51 +509,33 @@ mod tests {
     #[tokio::test]
     async fn test_broadcast_and_subscription() {
         let hub = ChannelHub::new();
-        let (tx1, mut rx1) = mpsc::unbounded_channel();
-        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let (tx1, mut rx1) = mpsc::channel(CONN_OUTBOX_CAPACITY);
+        let (tx2, mut rx2) = mpsc::channel(CONN_OUTBOX_CAPACITY);
 
         hub.add_connection("c1".into(), "tenant1".into(), "service_role".into(), tx1);
         hub.add_connection("c2".into(), "tenant1".into(), "service_role".into(), tx2);
+        assert_eq!(hub.tenant_connection_count("tenant1"), 2);
 
-        hub.subscribe(
-            "c1",
-            "tenant1",
-            "room1",
-            TopicSubscriptionConfig {
-                join_ref: Some("1".into()),
-                broadcast_self: false,
-                broadcast_ack: false,
-                presence_key: None,
-                presence_enabled: true,
-                private: false,
-                can_broadcast: true,
-                postgres_changes: vec![],
-            },
-        );
+        for conn in ["c1", "c2"] {
+            hub.subscribe(
+                conn,
+                "tenant1",
+                "room1",
+                TopicSubscriptionConfig {
+                    join_ref: Some("1".into()),
+                    broadcast_self: false,
+                    broadcast_ack: false,
+                    presence_key: None,
+                    presence_enabled: true,
+                    private: false,
+                    can_broadcast: true,
+                    postgres_changes: vec![],
+                },
+            );
+        }
 
-        hub.subscribe(
-            "c2",
-            "tenant1",
-            "room1",
-            TopicSubscriptionConfig {
-                join_ref: Some("1".into()),
-                broadcast_self: false,
-                broadcast_ack: false,
-                presence_key: None,
-                presence_enabled: true,
-                private: false,
-                can_broadcast: true,
-                postgres_changes: vec![],
-            },
-        );
-
-        // Broadcast from c1
         hub.broadcast(Some("c1"), "tenant1", "room1", json!({"hello": "world"}));
-
-        // c1 should not receive it (broadcast_self: false)
         assert!(rx1.try_recv().is_err());
-
-        // c2 should receive it
         let received = rx2.try_recv().unwrap();
         assert_eq!(received.event, "broadcast");
         assert_eq!(received.payload["hello"], "world");
@@ -496,7 +544,7 @@ mod tests {
     #[tokio::test]
     async fn access_token_replaces_connection_claims() {
         let hub = ChannelHub::new();
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = mpsc::channel(CONN_OUTBOX_CAPACITY);
         hub.add_connection("c1".into(), "tenant1".into(), "anon".into(), tx);
         assert_eq!(
             hub.connection_claims("c1")
@@ -522,8 +570,8 @@ mod tests {
     #[tokio::test]
     async fn test_broadcast_is_tenant_scoped() {
         let hub = ChannelHub::new();
-        let (tx_a, mut rx_a) = mpsc::unbounded_channel();
-        let (tx_b, mut rx_b) = mpsc::unbounded_channel();
+        let (tx_a, mut rx_a) = mpsc::channel(CONN_OUTBOX_CAPACITY);
+        let (tx_b, mut rx_b) = mpsc::channel(CONN_OUTBOX_CAPACITY);
 
         hub.add_connection("a".into(), "tenant_a".into(), "service_role".into(), tx_a);
         hub.add_connection("b".into(), "tenant_b".into(), "service_role".into(), tx_b);
@@ -547,17 +595,16 @@ mod tests {
         }
 
         hub.broadcast(Some("a"), "tenant_a", "room1", json!({"hello": "a"}));
-
         assert!(rx_a.try_recv().is_err());
         assert!(rx_b.try_recv().is_err());
         assert_eq!(hub.get_presence_state("tenant_b", "room1"), json!({}));
     }
 
     #[tokio::test]
-    async fn test_cdc_dispatch_with_filter() {
+    async fn test_cdc_dispatch_with_inverted_index_and_slow_consumer_backpressure() {
         let hub = ChannelHub::new();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        hub.add_connection("c1".into(), "tenant_a".into(), "service_role".into(), tx);
+        let (tx, mut rx) = mpsc::channel(2);
+        let lagged = hub.add_connection("c1".into(), "tenant_a".into(), "service_role".into(), tx);
 
         hub.subscribe(
             "c1",
@@ -602,10 +649,27 @@ mod tests {
             &[],
             &["11111111-1111-1111-1111-111111111111".into()],
         );
-
         let event = rx.try_recv().unwrap();
         assert_eq!(event.event, "postgres_changes");
         assert_eq!(event.payload["data"]["record"]["id"], 42);
         assert_eq!(event.payload["ids"], json!(["sub_1"]));
+
+        // Overflowing bounded capacity=2 signals lagged_notify without blocking or unbounded allocation!
+        for _ in 0..3 {
+            hub.dispatch_applied(
+                "tenant_a",
+                &row,
+                &[],
+                &["11111111-1111-1111-1111-111111111111".into()],
+            );
+        }
+        assert_eq!(hub.lagging_drops_total(), 1);
+        tokio::time::timeout(std::time::Duration::from_millis(50), lagged.notified())
+            .await
+            .expect("slow consumer eviction signal must fire");
+
+        hub.remove_connection("c1");
+        assert_eq!(hub.tenant_connection_count("tenant_a"), 0);
+        assert!(hub.db_sub_index.is_empty());
     }
 }

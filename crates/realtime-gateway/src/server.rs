@@ -162,11 +162,15 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
          supacloud_realtime_crdt_rooms {}\n\
          # HELP supacloud_realtime_shape_streams Current active local-first shape streams\n\
          # TYPE supacloud_realtime_shape_streams gauge\n\
-         supacloud_realtime_shape_streams {}\n",
+         supacloud_realtime_shape_streams {}\n\
+         # HELP supacloud_realtime_lagging_drops_total Messages dropped due to slow WebSocket consumers\n\
+         # TYPE supacloud_realtime_lagging_drops_total counter\n\
+         supacloud_realtime_lagging_drops_total {}\n",
         state.hub.connection_count(),
         state.hub.topic_count(),
         state.crdt_hub.room_count(),
-        state.shape_hub.stream_count()
+        state.shape_hub.stream_count(),
+        state.hub.lagging_drops_total()
     )
 }
 
@@ -353,27 +357,39 @@ async fn handle_socket(
 ) {
     let conn_id = next_connection_id();
     let (mut ws_sender, mut ws_receiver) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<PhoenixV2Message>();
+    let (tx, mut rx) = mpsc::channel::<PhoenixV2Message>(crate::broadcast::CONN_OUTBOX_CAPACITY);
 
-    state
-        .hub
-        .add_connection(conn_id.clone(), tenant_id.clone(), role.clone(), tx);
+    let lagged_notify =
+        state
+            .hub
+            .add_connection(conn_id.clone(), tenant_id.clone(), role.clone(), tx);
     state.hub.update_connection_auth(&conn_id, role, claims);
     info!(conn_id = %conn_id, tenant = %tenant_id, vsn = %client_vsn, "WebSocket client connected");
 
-    // Task to send messages from channel to WebSocket client
+    // Task to send messages from bounded channel to WebSocket client with slow-consumer eviction
     let conn_id_clone = conn_id.clone();
+    let lagged_for_send = Arc::clone(&lagged_notify);
     let send_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            match msg.encode_for_client(&client_vsn) {
-                Ok(text) => {
-                    if let Err(e) = ws_sender.send(Message::Text(text.into())).await {
-                        debug!(conn_id = %conn_id_clone, error = %e, "Failed to send WS message");
-                        break;
-                    }
+        loop {
+            tokio::select! {
+                _ = lagged_for_send.notified() => {
+                    warn!(conn_id = %conn_id_clone, "Evicting slow Realtime WebSocket consumer (outbox full)");
+                    let _ = ws_sender.send(Message::Close(None)).await;
+                    break;
                 }
-                Err(e) => {
-                    warn!(conn_id = %conn_id_clone, error = %e, "Failed to encode message");
+                maybe_msg = rx.recv() => {
+                    let Some(msg) = maybe_msg else { break; };
+                    match msg.encode_for_client(&client_vsn) {
+                        Ok(text) => {
+                            if let Err(e) = ws_sender.send(Message::Text(text.into())).await {
+                                debug!(conn_id = %conn_id_clone, error = %e, "Failed to send WS message");
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            warn!(conn_id = %conn_id_clone, error = %e, "Failed to encode message");
+                        }
+                    }
                 }
             }
         }
@@ -953,7 +969,7 @@ mod tests {
         let parsed = PhoenixV2Message::decode_user_broadcast_push(frame).unwrap();
         let topic = parsed.topic.clone();
         let hub = ChannelHub::new();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(crate::broadcast::CONN_OUTBOX_CAPACITY);
         hub.add_connection("conn".into(), "tenant".into(), "anon".into(), tx);
         hub.subscribe(
             "conn",

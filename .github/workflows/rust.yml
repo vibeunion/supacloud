@@ -1,10 +1,9 @@
 name: Rust Services
 
-# All 12 core platform crates under crates/ share a single Cargo workspace
-# (crates/Cargo.toml) and a single lock file (crates/Cargo.lock), excluding
-# standalone helper crates (pdf-helper, office-converter). This workflow gates
-# format, lints, tests, release builds, and lock-file consistency across every
-# workspace member.
+# All 14 platform crates under crates/ share a single Cargo workspace
+# (crates/Cargo.toml) and a single lock file (crates/Cargo.lock). This workflow
+# gates format, lints, tests, release builds, and lock-file consistency across
+# every workspace member.
 
 on:
   pull_request:
@@ -13,6 +12,8 @@ on:
       - "rust-toolchain.toml"
       - "scripts/build_supacloud_image.sh"
       - "scripts/build_supacloud_jit_gateway.sh"
+      - "scripts/build_supacloud_office.sh"
+      - "scripts/build_supacloud_pdf.sh"
       - "scripts/build_supacloud_realtime_gateway.sh"
       - "scripts/build_supacloud_rust_ops.sh"
       - ".github/workflows/rust.yml"
@@ -56,6 +57,8 @@ jobs:
           - data-gateway
           - worker-supervisor
           - platformd
+          - pdf-helper
+          - office-converter
 
     steps:
       - name: Checkout code

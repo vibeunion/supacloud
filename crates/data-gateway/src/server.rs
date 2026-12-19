@@ -1,12 +1,16 @@
+use crate::ai_gateway::{
+    dispatch_ai_gateway_request, AiEndpointKind, AiGatewayRegistry, ProjectAiGatewayConfig,
+};
 use crate::capability::{
     is_valid_project_ref, verify_internal_auth_header, verify_pgredis_capability,
     verify_platform_capability, PgredisCapabilityScope,
 };
+use crate::frontend_plane::FrontendReleaseServer;
 use crate::gateway::{
-    authenticate_credential, current_epoch_ms, enforce_storage_object_quota, format_sse_tail_frame,
-    is_background_invocation, BackgroundQueueItem, BackgroundQueuePort, DataGatewayError,
-    DevSessionRegistry, RegisterDevSessionInput, SnapshotRegistry, TailTelemetryEvent,
-    TelemetryHub,
+    authenticate_credential_with_verifier, current_epoch_ms, enforce_storage_object_quota,
+    format_sse_tail_frame, is_background_invocation, BackgroundQueueItem, BackgroundQueuePort,
+    DataGatewayError, DevSessionRegistry, RegisterDevSessionInput, SnapshotRegistry,
+    TailTelemetryEvent, TelemetryHub,
 };
 use crate::locks::{
     AcquireLockInput, DistributedLockPort, IdempotencyBeginInput, IdempotencyCompleteInput,
@@ -32,6 +36,8 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use supacloud_contracts::ApiPrincipalRole;
+use supacloud_runtime_core::jwt::UnifiedJwtVerifier;
+use supacloud_runtime_core::rate_limit::TenantGcraRateLimiter;
 use supacloud_runtime_core::{health_payload, BoundaryManifest};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
@@ -65,6 +71,13 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "ANY /storage/v1",
     "ANY /storage/v1/",
     "ANY /storage/v1/*rest",
+    "GET /internal/v1/projects/:ref/ai/config",
+    "POST /internal/v1/projects/:ref/ai/config",
+    "POST /ai/v1/projects/:ref/chat/completions",
+    "POST /ai/v1/projects/:ref/embeddings",
+    "GET /frontend/v1/projects/:ref/deployments/:deployment_id",
+    "GET /frontend/v1/projects/:ref/deployments/:deployment_id/",
+    "GET /frontend/v1/projects/:ref/deployments/:deployment_id/*asset_path",
 ];
 
 pub struct DataGatewayState {
@@ -74,6 +87,10 @@ pub struct DataGatewayState {
     pub dev_sessions: Arc<DevSessionRegistry>,
     pub pgredis: Arc<TenantCacheRegistry>,
     pub locks: Arc<dyn DistributedLockPort>,
+    pub rate_limiter: Arc<TenantGcraRateLimiter>,
+    pub jwt_verifier: Arc<UnifiedJwtVerifier>,
+    pub ai_gateway: Arc<AiGatewayRegistry>,
+    pub frontend_plane: Arc<FrontendReleaseServer>,
     pub worker_supervisor_url: String,
     pub storage_upstream_url: String,
     pub storage_cfg: crate::storage_plane::StorageDataPlaneConfig,
@@ -158,6 +175,30 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         .route("/storage/v1", any(proxy_storage_root))
         .route("/storage/v1/", any(proxy_storage_root))
         .route("/storage/v1/{*rest}", any(proxy_storage))
+        .route(
+            "/internal/v1/projects/{ref}/ai/config",
+            get(handle_get_ai_config).post(handle_upsert_ai_config),
+        )
+        .route(
+            "/ai/v1/projects/{ref}/chat/completions",
+            post(handle_ai_chat_completions),
+        )
+        .route(
+            "/ai/v1/projects/{ref}/embeddings",
+            post(handle_ai_embeddings),
+        )
+        .route(
+            "/frontend/v1/projects/{ref}/deployments/{deployment_id}",
+            get(handle_frontend_root).head(handle_frontend_root),
+        )
+        .route(
+            "/frontend/v1/projects/{ref}/deployments/{deployment_id}/",
+            get(handle_frontend_root).head(handle_frontend_root),
+        )
+        .route(
+            "/frontend/v1/projects/{ref}/deployments/{deployment_id}/{*asset_path}",
+            get(handle_frontend_asset).head(handle_frontend_asset),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -201,6 +242,10 @@ async fn manifest() -> impl IntoResponse {
         "pgredis-l1-l2-kv-ratelimit".to_owned(),
         "distributed-locks-fencing-idempotency".to_owned(),
         "streaming-storage-data-plane".to_owned(),
+        "governor-gcra-tenant-rate-limit".to_owned(),
+        "unified-jwks-jwt-verifier".to_owned(),
+        "ai-gateway-sse-streaming-proxy".to_owned(),
+        "cap-std-static-frontend-plane".to_owned(),
     ]);
     m.routes
         .extend(DATA_GATEWAY_ROUTES.iter().map(|r| (*r).to_owned()));
@@ -594,9 +639,10 @@ fn authorize_project_locks(
         .snapshots
         .resolve_active_tenant(project_ref)
         .map_err(map_gateway_err)?;
-    let role = authenticate_credential(
+    let role = authenticate_credential_with_verifier(
         &tenant,
         raw_cred,
+        &state.jwt_verifier,
         state.jwt_secret_fallback.as_deref(),
         now_ms,
     )
@@ -741,6 +787,7 @@ fn map_gateway_err(err: DataGatewayError) -> Response {
         ),
         DataGatewayError::TenantUnavailable(_) => (StatusCode::NOT_FOUND, "PROJECT_UNAVAILABLE"),
         DataGatewayError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
+        DataGatewayError::RateLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED"),
         DataGatewayError::PayloadTooLarge { .. } => {
             (StatusCode::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE")
         }
@@ -1051,13 +1098,26 @@ async fn handle_function_dispatch(
     if method == Method::OPTIONS {
         return build_cors_preflight_response(&headers);
     }
+    if !state
+        .rate_limiter
+        .check_rps(&project_ref, tenant.rate_limit_rps)
+    {
+        return map_gateway_err(DataGatewayError::RateLimited {
+            project_ref,
+            limit_rps: tenant.rate_limit_rps,
+        });
+    }
     let raw_cred = extract_raw_credential(&headers).unwrap_or("");
-    let role =
-        match authenticate_credential(&tenant, raw_cred, state.jwt_secret_fallback.as_deref(), now)
-        {
-            Ok(r) => r,
-            Err(err) => return map_gateway_err(err),
-        };
+    let role = match authenticate_credential_with_verifier(
+        &tenant,
+        raw_cred,
+        &state.jwt_verifier,
+        state.jwt_secret_fallback.as_deref(),
+        now,
+    ) {
+        Ok(r) => r,
+        Err(err) => return map_gateway_err(err),
+    };
 
     let query_suffix = query
         .as_deref()
@@ -1314,9 +1374,10 @@ pub async fn handle_storage_proxy_streaming(
     {
         ApiPrincipalRole::Anon
     } else {
-        match authenticate_credential(
+        match authenticate_credential_with_verifier(
             &tenant,
             raw_cred,
+            &state.jwt_verifier,
             state.jwt_secret_fallback.as_deref(),
             current_epoch_ms(),
         ) {
@@ -1407,6 +1468,166 @@ pub async fn handle_storage_proxy_streaming(
         }
         Err(err) => map_gateway_err(DataGatewayError::Upstream(err.to_string())),
     }
+}
+
+async fn handle_get_ai_config(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(project_ref): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(state.ai_gateway.redacted_view(&project_ref)),
+    )
+        .into_response()
+}
+
+async fn handle_upsert_ai_config(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(project_ref): Path<String>,
+    headers: HeaderMap,
+    Json(cfg): Json<ProjectAiGatewayConfig>,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    if !is_valid_project_ref(&project_ref) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid project_ref" })),
+        )
+            .into_response();
+    }
+    state.ai_gateway.upsert_config(&project_ref, cfg);
+    (
+        StatusCode::OK,
+        Json(state.ai_gateway.redacted_view(&project_ref)),
+    )
+        .into_response()
+}
+
+async fn authorize_ai_project_call(
+    state: &DataGatewayState,
+    project_ref: &str,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    if verify_pgredis_admin(state, headers) {
+        return Ok(());
+    }
+    if let (Some(cap_hdr), Some(secret)) = (
+        headers
+            .get("x-supacloud-capability")
+            .and_then(|v| v.to_str().ok()),
+        state.platform_capability_secret.as_deref(),
+    ) {
+        if verify_platform_capability(cap_hdr, secret, Some(project_ref), "ai", current_epoch_ms())
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    let tenant = state
+        .snapshots
+        .resolve_active_tenant(project_ref)
+        .map_err(map_gateway_err)?;
+    if !state
+        .rate_limiter
+        .check_rps(project_ref, tenant.rate_limit_rps)
+    {
+        return Err(map_gateway_err(DataGatewayError::RateLimited {
+            project_ref: project_ref.to_owned(),
+            limit_rps: tenant.rate_limit_rps,
+        }));
+    }
+    let raw_cred = extract_raw_credential(headers).unwrap_or("");
+    authenticate_credential_with_verifier(
+        &tenant,
+        raw_cred,
+        &state.jwt_verifier,
+        state.jwt_secret_fallback.as_deref(),
+        current_epoch_ms(),
+    )
+    .map(|_| ())
+    .map_err(map_gateway_err)
+}
+
+async fn handle_ai_chat_completions(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(project_ref): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = authorize_ai_project_call(&state, &project_ref, &headers).await {
+        return resp;
+    }
+    dispatch_ai_gateway_request(&state, &project_ref, AiEndpointKind::ChatCompletions, body).await
+}
+
+async fn handle_ai_embeddings(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(project_ref): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = authorize_ai_project_call(&state, &project_ref, &headers).await {
+        return resp;
+    }
+    dispatch_ai_gateway_request(&state, &project_ref, AiEndpointKind::Embeddings, body).await
+}
+
+async fn handle_frontend_root(
+    State(state): State<Arc<DataGatewayState>>,
+    method: Method,
+    headers: HeaderMap,
+    Path((project_ref, deployment_id)): Path<(String, String)>,
+) -> Response {
+    if let Ok(tenant) = state.snapshots.resolve_active_tenant(&project_ref) {
+        if !state
+            .rate_limiter
+            .check_rps(&project_ref, tenant.rate_limit_rps)
+        {
+            return map_gateway_err(DataGatewayError::RateLimited {
+                project_ref,
+                limit_rps: tenant.rate_limit_rps,
+            });
+        }
+    }
+    state
+        .frontend_plane
+        .serve_asset(&method, &headers, &project_ref, &deployment_id, "")
+}
+
+async fn handle_frontend_asset(
+    State(state): State<Arc<DataGatewayState>>,
+    method: Method,
+    headers: HeaderMap,
+    Path((project_ref, deployment_id, asset_path)): Path<(String, String, String)>,
+) -> Response {
+    if let Ok(tenant) = state.snapshots.resolve_active_tenant(&project_ref) {
+        if !state
+            .rate_limiter
+            .check_rps(&project_ref, tenant.rate_limit_rps)
+        {
+            return map_gateway_err(DataGatewayError::RateLimited {
+                project_ref,
+                limit_rps: tenant.rate_limit_rps,
+            });
+        }
+    }
+    state
+        .frontend_plane
+        .serve_asset(&method, &headers, &project_ref, &deployment_id, &asset_path)
 }
 
 #[cfg(test)]

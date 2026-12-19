@@ -80,7 +80,9 @@ fn decode_png16(input: &[u8], max_pixels: usize) -> Result<Option<HdrBuffer>, Ga
     let header_w = reader.info().width;
     let header_h = reader.info().height;
     let header_pixels = validate_hdr_dims(header_w, header_h, max_pixels)?;
-    let buffer_size = reader.output_buffer_size();
+    let buffer_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| GatewayError::unprocessable("16-bit PNG decoded buffer size overflow"))?;
     if buffer_size > header_pixels.saturating_mul(8).saturating_mul(2) {
         return Err(GatewayError::unprocessable(
             "16-bit PNG decoded buffer exceeds HDR size limit",

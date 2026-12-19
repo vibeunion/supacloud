@@ -3,17 +3,18 @@ name = "supacloud-fs-authority"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Symlink-rejecting, fd-synced atomic release authority and generation pointer storage for SupaCloud"
+description = "Capability-confined (cap-std openat2), symlink-rejecting, fd-synced atomic release authority and generation pointer storage for SupaCloud"
 
 [dependencies]
 supacloud-contracts.workspace = true
+cap-std.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
-libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

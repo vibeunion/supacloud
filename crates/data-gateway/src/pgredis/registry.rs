@@ -1,12 +1,12 @@
 const DURATION_BUCKETS_MS: [f64; 10] = [0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0];
 use super::*;
 use crate::gateway::current_epoch_ms;
+use dashmap::DashMap;
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use supacloud_runtime_core::security::format_iso8601_utc_ms;
 
@@ -172,18 +172,11 @@ impl PgredisMetricsCollector {
             "# TYPE supacloud_pgredis_database_operation_limit gauge".to_owned(),
             format!("supacloud_pgredis_database_operation_limit {db_limit}"),
         ]);
-        format!(
-            "{}
-",
-            lines.join(
-                "
-"
-            )
-        )
+        format!("{}\n", lines.join("\n"))
     }
 }
 
-// ─── Multi-Tenant Registry with LRU Eviction & Lease Draining ────────────────
+// ─── Sharded Multi-Tenant Registry (`DashMap` + Per-Tenant Init Lock) ─────────
 
 struct RegistryEntry {
     project_ref: String,
@@ -373,7 +366,9 @@ pub struct TenantCacheRegistry {
     raw_pools: supacloud_runtime_core::pg_pool::TenantPgPoolRegistry,
     pub metrics: Arc<PgredisMetricsCollector>,
     pub budget: Option<Arc<DatabaseBudget>>,
-    entries: tokio::sync::Mutex<HashMap<String, Arc<RegistryEntry>>>,
+    entries: DashMap<String, Arc<RegistryEntry>>,
+    init_locks: DashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    evict_lock: Mutex<()>,
     custom_factory: Option<CustomBackendFactory>,
 }
 
@@ -392,7 +387,9 @@ impl TenantCacheRegistry {
             raw_pools,
             metrics: Arc::new(PgredisMetricsCollector::default()),
             budget,
-            entries: tokio::sync::Mutex::new(HashMap::new()),
+            entries: DashMap::new(),
+            init_locks: DashMap::new(),
+            evict_lock: Mutex::new(()),
             custom_factory,
         }
     }
@@ -417,67 +414,102 @@ impl TenantCacheRegistry {
     }
 
     pub async fn active_count(&self) -> usize {
-        self.entries.lock().await.len()
+        self.entries.len()
     }
 
-    pub async fn acquire(&self, project_ref: &str) -> Result<TenantCacheLease, PgredisError> {
-        let now_ms = current_epoch_ms();
-        let db_cfg = load_tenant_database_config(&self.config.tenants_dir, project_ref)?;
-        let mut map = self.entries.lock().await;
-
-        // Sweep idle zero-lease entries first.
+    fn sweep_idle_entries(&self, now_ms: u64) {
         let cutoff = now_ms.saturating_sub(self.config.tenant_idle_ms);
-        let idle_refs: Vec<String> = map
+        let idle_refs: Vec<String> = self
+            .entries
             .iter()
-            .filter_map(|(k, entry)| {
+            .filter_map(|item| {
+                let entry = item.value();
                 if entry.leases.load(Ordering::Acquire) == 0
                     && entry.last_used_ms.load(Ordering::Relaxed) <= cutoff
                 {
-                    Some(k.clone())
+                    Some(item.key().clone())
                 } else {
                     None
                 }
             })
             .collect();
         for k in idle_refs {
-            if let Some(retired) = map.remove(&k) {
+            if let Some((_, retired)) = self.entries.remove_if(&k, |_, entry| {
+                entry.leases.load(Ordering::Acquire) == 0
+                    && entry.last_used_ms.load(Ordering::Relaxed) <= cutoff
+            }) {
                 retired.retiring.store(true, Ordering::Release);
                 retired.backend.shutdown();
             }
         }
+    }
 
-        if let Some(existing) = map.get(project_ref) {
+    pub async fn acquire(&self, project_ref: &str) -> Result<TenantCacheLease, PgredisError> {
+        let now_ms = current_epoch_ms();
+        let db_cfg = load_tenant_database_config(&self.config.tenants_dir, project_ref)?;
+        self.sweep_idle_entries(now_ms);
+
+        // Sharded fast path: zero global lock on warm tenant hits!
+        if let Some(existing) = self.entries.get(project_ref) {
             if existing.fingerprint == db_cfg.fingerprint
                 && !existing.retiring.load(Ordering::Acquire)
             {
                 existing.leases.fetch_add(1, Ordering::AcqRel);
                 existing.last_used_ms.store(now_ms, Ordering::Relaxed);
                 return Ok(TenantCacheLease {
-                    entry: existing.clone(),
+                    entry: Arc::clone(existing.value()),
                 });
-            }
-            if let Some(old) = map.remove(project_ref) {
-                old.retiring.store(true, Ordering::Release);
-                if old.leases.load(Ordering::Acquire) == 0 {
-                    old.backend.shutdown();
-                }
             }
         }
 
-        while map.len() >= self.config.max_tenants {
-            let oldest = map
-                .iter()
-                .filter(|(_, e)| e.leases.load(Ordering::Acquire) == 0)
-                .min_by_key(|(_, e)| e.last_used_ms.load(Ordering::Relaxed))
-                .map(|(k, _)| k.clone());
-            let Some(victim_key) = oldest else {
-                return Err(PgredisError::Unavailable(
-                    "pgredis runtime tenant capacity is temporarily exhausted".to_owned(),
-                ));
-            };
-            if let Some(victim) = map.remove(&victim_key) {
-                victim.retiring.store(true, Ordering::Release);
-                victim.backend.shutdown();
+        // Per-tenant cold-init mutex so slow TCP/TLS handshakes for Tenant A never stall Tenant B!
+        let tenant_lock = self
+            .init_locks
+            .entry(project_ref.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone();
+        let _init_guard = tenant_lock.lock().await;
+
+        if let Some(existing) = self.entries.get(project_ref) {
+            if existing.fingerprint == db_cfg.fingerprint
+                && !existing.retiring.load(Ordering::Acquire)
+            {
+                existing.leases.fetch_add(1, Ordering::AcqRel);
+                existing.last_used_ms.store(now_ms, Ordering::Relaxed);
+                return Ok(TenantCacheLease {
+                    entry: Arc::clone(existing.value()),
+                });
+            }
+        }
+
+        if let Some((_, old)) = self.entries.remove(project_ref) {
+            old.retiring.store(true, Ordering::Release);
+            if old.leases.load(Ordering::Acquire) == 0 {
+                old.backend.shutdown();
+            }
+        }
+
+        {
+            let _evict = self.evict_lock.lock();
+            while self.entries.len() >= self.config.max_tenants {
+                let oldest = self
+                    .entries
+                    .iter()
+                    .filter(|item| item.value().leases.load(Ordering::Acquire) == 0)
+                    .min_by_key(|item| item.value().last_used_ms.load(Ordering::Relaxed))
+                    .map(|item| item.key().clone());
+                let Some(victim_key) = oldest else {
+                    return Err(PgredisError::Unavailable(
+                        "pgredis runtime tenant capacity is temporarily exhausted".to_owned(),
+                    ));
+                };
+                if let Some((_, victim)) = self
+                    .entries
+                    .remove_if(&victim_key, |_, e| e.leases.load(Ordering::Acquire) == 0)
+                {
+                    victim.retiring.store(true, Ordering::Release);
+                    victim.backend.shutdown();
+                }
             }
         }
 
@@ -503,12 +535,12 @@ impl TenantCacheRegistry {
             last_used_ms: AtomicU64::new(now_ms),
             retiring: AtomicBool::new(false),
         });
-        map.insert(project_ref.to_owned(), entry.clone());
+        self.entries
+            .insert(project_ref.to_owned(), Arc::clone(&entry));
         Ok(TenantCacheLease { entry })
     }
 
     pub async fn snapshot(&self) -> TenantCacheRegistrySnapshot {
-        let map = self.entries.lock().await;
         let mut hits = 0_u64;
         let mut misses = 0_u64;
         let mut negative_hits = 0_u64;
@@ -516,8 +548,9 @@ impl TenantCacheRegistry {
         let mut coalesced_reads = 0_u64;
         let mut bytes = 0_usize;
         let mut paused_tenants = 0_usize;
-        let mut tenants = Vec::with_capacity(map.len());
-        for entry in map.values() {
+        let mut tenants = Vec::with_capacity(self.entries.len());
+        for item in self.entries.iter() {
+            let entry = item.value();
             let s = entry.backend.l1_stats();
             hits += s.hits;
             misses += s.misses;
@@ -536,7 +569,7 @@ impl TenantCacheRegistry {
         }
         tenants.sort_by(|a, b| a.project_ref.cmp(&b.project_ref));
         TenantCacheRegistrySnapshot {
-            active_tenants: map.len(),
+            active_tenants: tenants.len(),
             max_tenants: self.config.max_tenants,
             connections_per_tenant: self.config.connections_per_tenant,
             l1: AggregatedL1Snapshot {
@@ -573,24 +606,26 @@ impl TenantCacheRegistry {
             }
             Err(other) => return Err(other),
         };
-        let map = self.entries.lock().await;
-        let entry = map.get(project_ref);
+        let entry = self.entries.get(project_ref);
         Ok(TenantCacheProjectStatus {
             project_ref: project_ref.to_owned(),
             configured: true,
             active: entry.is_some(),
-            configuration_current: entry.is_none_or(|e| e.fingerprint == cfg.fingerprint),
-            leases: entry.map_or(0, |e| e.leases.load(Ordering::Acquire)),
+            configuration_current: entry
+                .as_ref()
+                .is_none_or(|e| e.fingerprint == cfg.fingerprint),
+            leases: entry
+                .as_ref()
+                .map_or(0, |e| e.leases.load(Ordering::Acquire)),
             last_used_at: entry
+                .as_ref()
                 .map(|e| format_iso8601_utc_ms(e.last_used_ms.load(Ordering::Relaxed))),
         })
     }
 
     pub async fn sweep_expired(&self, limit: i64) -> usize {
-        let entries: Vec<Arc<RegistryEntry>> = {
-            let map = self.entries.lock().await;
-            map.values().cloned().collect()
-        };
+        let entries: Vec<Arc<RegistryEntry>> =
+            self.entries.iter().map(|i| Arc::clone(i.value())).collect();
         let mut total = 0;
         for entry in entries {
             if entry.retiring.load(Ordering::Acquire) {
@@ -603,5 +638,3 @@ impl TenantCacheRegistry {
         total
     }
 }
-
-// ─── Zero-Copy HTTP Request Dispatchers (`/internal/v1/cache` & `/ratelimit`) ─

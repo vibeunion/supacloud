@@ -102,11 +102,26 @@ install_prebuilt_artifacts() {
             sums_name="SHA256SUMS.rust-ops"
             curl -fsSL "${dl_base}/SHA256SUMS.rust-ops" -o "${stage_dir}/SHA256SUMS.rust-ops"
         fi
+        local platformd_installed="false"
+        local platformd_sha=""
         for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
             local asset="${svc}-linux-${arch}"
+            local expected_sha
+            expected_sha="$(awk -v file="$asset" '$2 == file || $2 == "*" file { print $1; exit }' "${stage_dir}/${sums_name}")"
+            if [[ "$platformd_installed" == "true" && -n "$expected_sha" && "$expected_sha" == "$platformd_sha" ]]; then
+                ln -f "${BIN_DIR}/supacloud-platformd" "${BIN_DIR}/${svc}" 2>/dev/null || install -m 0755 "${BIN_DIR}/supacloud-platformd" "${BIN_DIR}/${svc}"
+                continue
+            fi
             curl -fsSL "${dl_base}/${asset}" -o "${stage_dir}/${asset}"
             verify_sha256_entry "${stage_dir}/${sums_name}" "$asset" "${stage_dir}/${asset}"
-            install -m 0755 "${stage_dir}/${asset}" "${BIN_DIR}/${svc}"
+            if [[ "$platformd_installed" == "false" && -n "$expected_sha" ]]; then
+                install -m 0755 "${stage_dir}/${asset}" "${BIN_DIR}/supacloud-platformd"
+                ln -f "${BIN_DIR}/supacloud-platformd" "${BIN_DIR}/${svc}" 2>/dev/null || install -m 0755 "${stage_dir}/${asset}" "${BIN_DIR}/${svc}"
+                platformd_installed="true"
+                platformd_sha="$expected_sha"
+            else
+                install -m 0755 "${stage_dir}/${asset}" "${BIN_DIR}/${svc}"
+            fi
         done
     elif [[ -n "$ASSETS_DIR" ]]; then
         local local_sums=""
@@ -120,13 +135,36 @@ install_prebuilt_artifacts() {
                 break
             fi
         done
+        local platformd_candidate=""
+        if [[ -f "${ASSETS_DIR}/supacloud-platformd" ]]; then
+            platformd_candidate="${ASSETS_DIR}/supacloud-platformd"
+        elif [[ -f "${ASSETS_DIR}/supacloud-platformd-linux-${arch}" ]]; then
+            platformd_candidate="${ASSETS_DIR}/supacloud-platformd-linux-${arch}"
+        fi
+        local platformd_sha=""
+        if [[ -n "$platformd_candidate" ]]; then
+            if [[ "$MODE" == "dry-run" ]]; then
+                echo "[DRY-RUN] verify_sha256 + install -m 0755 ${platformd_candidate} ${BIN_DIR}/supacloud-platformd"
+            else
+                if [[ -z "$local_sums" ]]; then
+                    echo "Missing SHA256SUMS(.rust-ops) in ${ASSETS_DIR} (or parent directory); refusing unverified binary install" >&2
+                    exit 1
+                fi
+                verify_sha256_entry "$local_sums" "$(basename "$platformd_candidate")" "$platformd_candidate"
+                install -m 0755 "$platformd_candidate" "${BIN_DIR}/supacloud-platformd"
+                platformd_sha="$(awk -v file="$(basename "$platformd_candidate")" '$2 == file || $2 == "*" file { print $1; exit }' "$local_sums")"
+            fi
+        fi
         for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
             local candidate="${ASSETS_DIR}/${svc}"
             if [[ ! -f "$candidate" && -f "${ASSETS_DIR}/${svc}-linux-${arch}" ]]; then
                 candidate="${ASSETS_DIR}/${svc}-linux-${arch}"
             fi
+            if [[ ! -f "$candidate" && -n "$platformd_candidate" ]]; then
+                candidate="$platformd_candidate"
+            fi
             if [[ "$MODE" == "dry-run" ]]; then
-                echo "[DRY-RUN] verify_sha256 + install -m 0755 ${candidate} ${BIN_DIR}/${svc}"
+                echo "[DRY-RUN] verify_sha256 + install/hardlink ${candidate} -> ${BIN_DIR}/${svc}"
             else
                 if [[ ! -f "$candidate" ]]; then
                     echo "Prebuilt binary not found at ${candidate}" >&2
@@ -136,8 +174,20 @@ install_prebuilt_artifacts() {
                     echo "Missing SHA256SUMS(.rust-ops) in ${ASSETS_DIR} (or parent directory); refusing unverified binary install" >&2
                     exit 1
                 fi
-                verify_sha256_entry "$local_sums" "$(basename "$candidate")" "$candidate"
-                install -m 0755 "$candidate" "${BIN_DIR}/${svc}"
+                local cand_name
+                cand_name="$(basename "$candidate")"
+                verify_sha256_entry "$local_sums" "$cand_name" "$candidate"
+                local cand_sha
+                cand_sha="$(awk -v file="$cand_name" '$2 == file || $2 == "*" file { print $1; exit }' "$local_sums")"
+                if [[ -z "$platformd_sha" && -n "$cand_sha" ]]; then
+                    install -m 0755 "$candidate" "${BIN_DIR}/supacloud-platformd"
+                    platformd_sha="$cand_sha"
+                fi
+                if [[ -n "$platformd_sha" && "$cand_sha" == "$platformd_sha" && -x "${BIN_DIR}/supacloud-platformd" ]]; then
+                    ln -f "${BIN_DIR}/supacloud-platformd" "${BIN_DIR}/${svc}" 2>/dev/null || install -m 0755 "$candidate" "${BIN_DIR}/${svc}"
+                else
+                    install -m 0755 "$candidate" "${BIN_DIR}/${svc}"
+                fi
             fi
         done
     fi

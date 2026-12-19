@@ -106,11 +106,34 @@ pub async fn run_jit_gateway_from_env() {
         control_addr
     );
 
+    let uds_cancel = tokio_util::sync::CancellationToken::new();
+    #[cfg(unix)]
+    let uds_task = std::env::var("JIT_GATEWAY_UDS_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| {
+            let sock = std::path::PathBuf::from(p.trim());
+            info!(
+                "supacloud-jit-gateway UDS listener bound at {}",
+                sock.display()
+            );
+            let app_uds = app.clone();
+            let tok = uds_cancel.clone();
+            tokio::spawn(async move {
+                let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock, app_uds, tok).await;
+            })
+        });
+
     let listener = tokio::net::TcpListener::bind(&control_addr).await.unwrap();
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .unwrap();
+    uds_cancel.cancel();
+    #[cfg(unix)]
+    if let Some(t) = uds_task {
+        let _ = t.await;
+    }
     wake_proxy.shutdown().await;
 }
 

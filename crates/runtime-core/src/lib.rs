@@ -1,8 +1,12 @@
+pub mod jwt;
 pub mod lifecycle;
 pub mod observability;
 pub mod pg_pool;
+pub mod process;
+pub mod rate_limit;
 pub mod security;
 pub mod ssrf;
+pub mod uds;
 
 use std::env;
 use std::io;
@@ -149,5 +153,74 @@ mod tests {
             serde_json::from_str::<BoundaryManifest>(&json).expect("manifest should parse"),
             manifest
         );
+    }
+
+    #[test]
+    fn unified_jwt_verifier_and_governor_gcra_work_without_locks() {
+        use crate::jwt::{StructuralJwk, UnifiedJwtVerifier};
+        use crate::rate_limit::TenantGcraRateLimiter;
+
+        let verifier = UnifiedJwtVerifier::new(Some("global-secret-key-for-runtime-core".into()));
+        let jwk = StructuralJwk {
+            kid: "es256-test-kid".into(),
+            kty: "EC".into(),
+            alg: "ES256".into(),
+            crv: Some("P-256".into()),
+            x: Some("hwhsUGLzMz1lbe9D90SCNUGlxhmxbt3s9qLk_qjfesU".into()),
+            y: Some("XB4LWdVUEUQe5c0SFP6gRC7gqpCo7mQ0gHUHeYJ4xHk".into()),
+            n: None,
+            e: None,
+        };
+        let es256_token = "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzMjU2LXRlc3Qta2lkIiwidHlwIjoiSldUIn0.eyJyb2xlIjoiYXV0aGVudGljYXRlZCIsInN1YiI6InVzZXItMSIsImV4cCI6NDEwMjQ0NDgwMH0.NJsYOSvcCwhJZP2z2XlU4SN215gutX6T9EG5k5j3Z5GiZpc_cQ7HqOBCsshgHn1i3ezvTmn-wJ8LyGoa4qcacQ";
+        let claims = verifier
+            .verify_structural_jwks(es256_token, std::slice::from_ref(&jwk))
+            .expect("ES256 structural JWK must verify");
+        assert_eq!(claims.role.as_deref(), Some("authenticated"));
+        // Second call hits moka DecodingKey cache
+        assert!(verifier
+            .verify_structural_jwks(es256_token, &[jwk])
+            .is_some());
+
+        let limiter = TenantGcraRateLimiter::new();
+        assert!(limiter.check_rps("vxmnblbzsxzutzrjntyu", 2));
+        assert!(limiter.check_rps("vxmnblbzsxzutzrjntyu", 2));
+        assert!(!limiter.check_rps("vxmnblbzsxzutzrjntyu", 2));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn axum_serves_cleanly_over_unix_domain_socket() {
+        use axum::{routing::get, Json, Router};
+        use tokio_util::sync::CancellationToken;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("supacloud-test.sock");
+        let cancel = CancellationToken::new();
+        let cancel_srv = cancel.clone();
+        let sock_srv = sock.clone();
+        let app = Router::new().route(
+            "/health",
+            get(|| async { Json(serde_json::json!({"transport": "uds"})) }),
+        );
+        let handle = tokio::spawn(async move {
+            crate::uds::serve_axum_over_uds(sock_srv, app, cancel_srv)
+                .await
+                .unwrap();
+        });
+        for _ in 0..50 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let (status, body) = crate::uds::uds_http1_exchange(&sock, "GET", "/health", &[], &[])
+            .await
+            .unwrap();
+        assert_eq!(status, 200);
+        let val: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(val["transport"], "uds");
+        cancel.cancel();
+        let _ = handle.await;
+        assert!(!sock.exists(), "UDS socket must be unlinked on shutdown");
     }
 }

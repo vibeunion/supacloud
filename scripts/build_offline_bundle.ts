@@ -12,7 +12,7 @@
  */
 
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, lstat, mkdir, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   CORE_OFFLINE_COMPONENTS,
@@ -334,6 +334,7 @@ async function materializeComponentFile(options: {
   componentId: string;
   version: string;
   architecture: OfflineArchitecture;
+  dedupBinByHash?: Map<string, string>;
 }): Promise<{ sha256: string; sizeBytes: number }> {
   const targetPath = path.join(options.stagingDir, options.relativePath);
   await mkdir(path.dirname(targetPath), { recursive: true });
@@ -342,12 +343,31 @@ async function materializeComponentFile(options: {
     const candidatePath = path.join(options.artifactsSourceDir, options.relativePath);
     const stat = await lstat(candidatePath).catch(() => null);
     if (stat?.isFile()) {
-      await copyFile(candidatePath, targetPath);
-      const raw = new Uint8Array(await readFile(targetPath));
-      if (options.relativePath.includes("/bin/")) {
-        await chmod(targetPath, 0o755);
+      const raw = new Uint8Array(await readFile(candidatePath));
+      const sha256 = sha256Hex(raw);
+      const sizeBytes = raw.byteLength;
+      const dedupKey = `${sha256}:${sizeBytes}`;
+      const existingBinPath =
+        options.relativePath.includes("/bin/") && options.dedupBinByHash
+          ? options.dedupBinByHash.get(dedupKey)
+          : undefined;
+      if (existingBinPath && existingBinPath !== targetPath) {
+        await unlink(targetPath).catch(() => undefined);
+        const linked = await link(existingBinPath, targetPath)
+          .then(() => true)
+          .catch(() => false);
+        if (!linked) {
+          await copyFile(candidatePath, targetPath);
+          await chmod(targetPath, 0o755);
+        }
+      } else {
+        await copyFile(candidatePath, targetPath);
+        if (options.relativePath.includes("/bin/")) {
+          await chmod(targetPath, 0o755);
+          options.dedupBinByHash?.set(dedupKey, targetPath);
+        }
       }
-      return { sha256: sha256Hex(raw), sizeBytes: raw.byteLength };
+      return { sha256, sizeBytes };
     }
     if (!options.syntheticSmoke) {
       throw new Error(
@@ -493,10 +513,17 @@ export async function buildOfflineBundle(
     let totalUnpackedBytes = 0;
 
     if (options.kind === "core") {
+      const dedupBinByHash = new Map<string, string>();
       for (const id of CORE_OFFLINE_COMPONENTS) {
         const spec = CORE_ARTIFACT_SPECS[id];
         const compVer =
-          id === "management-api" || id === "realtime-gateway" || id === "image-gateway" || id === "jit-gateway"
+          id === "management-api" ||
+          id === "realtime-gateway" ||
+          id === "image-gateway" ||
+          id === "jit-gateway" ||
+          id === "opsd" ||
+          id === "data-gateway" ||
+          id === "worker-supervisor"
             ? options.releaseVersion
             : spec.defaultVersion;
         const riskClass = classifyComponentUpgradeRisk(id);
@@ -508,6 +535,7 @@ export async function buildOfflineBundle(
           componentId: id,
           version: compVer,
           architecture: options.architecture,
+          dedupBinByHash,
         });
         totalUnpackedBytes += materialized.sizeBytes;
         components.push({

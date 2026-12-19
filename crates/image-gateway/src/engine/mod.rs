@@ -69,7 +69,14 @@ pub fn process_image(
     }
 
     let c2pa_payload = if !options.is_meta && options.keep_c2pa {
-        extract_c2pa_payload(input).map(|(_, data)| data)
+        extract_c2pa_payload(input).map(|(_, data)| {
+            if data.len() >= 8 && &data[4..8] == b"jumb" {
+                supacloud_image_core::c2pa::append_c2pa_transform_action(&data, "c2pa.resized")
+                    .unwrap_or(data)
+            } else {
+                data
+            }
+        })
     } else {
         None
     };

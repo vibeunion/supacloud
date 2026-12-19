@@ -1,4 +1,6 @@
+pub mod ai_gateway;
 pub mod capability;
+pub mod frontend_plane;
 pub mod gateway;
 pub mod locks;
 pub mod pgredis;
@@ -106,6 +108,7 @@ pub async fn run_data_gateway_from_env() {
         .or_else(|_| std::env::var("MANAGEMENT_API_URL"))
         .unwrap_or_else(|_| "http://127.0.0.1:9090".to_owned());
 
+    let jwt_secret_str = std::env::var("JWT_SECRET").ok().filter(|s| !s.is_empty());
     let shared_state = Arc::new(server::DataGatewayState {
         snapshots,
         queue,
@@ -113,11 +116,17 @@ pub async fn run_data_gateway_from_env() {
         dev_sessions: Arc::new(gateway::DevSessionRegistry::default()),
         pgredis,
         locks,
+        rate_limiter: Arc::new(supacloud_runtime_core::rate_limit::TenantGcraRateLimiter::new()),
+        jwt_verifier: Arc::new(supacloud_runtime_core::jwt::UnifiedJwtVerifier::new(
+            jwt_secret_str.clone(),
+        )),
+        ai_gateway: Arc::new(ai_gateway::AiGatewayRegistry::from_env()),
+        frontend_plane: Arc::new(frontend_plane::FrontendReleaseServer::from_env(&state_dir)),
         worker_supervisor_url: std::env::var("WORKER_SUPERVISOR_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:9114".to_owned()),
         storage_upstream_url,
         storage_cfg: storage_cfg.clone(),
-        jwt_secret_fallback: std::env::var("JWT_SECRET").ok().map(String::into_bytes),
+        jwt_secret_fallback: jwt_secret_str.map(String::into_bytes),
         internal_token,
         platform_capability_secret,
         http: reqwest::Client::builder()
@@ -143,6 +152,25 @@ pub async fn run_data_gateway_from_env() {
     }
 
     let app = server::build_data_gateway_router(shared_state);
+    #[cfg(unix)]
+    if let Ok(uds_raw) = std::env::var("DATA_GATEWAY_UDS_PATH") {
+        let uds_trimmed = uds_raw.trim().to_owned();
+        if !uds_trimmed.is_empty() {
+            let uds_app = app.clone();
+            let cancel = lifecycle.child_token();
+            tracing::info!(
+                "SupaCloud Rust Data-Plane Gateway UDS listener active on {uds_trimmed}"
+            );
+            lifecycle.spawn(async move {
+                let _ = supacloud_runtime_core::uds::serve_axum_over_uds(
+                    PathBuf::from(&uds_trimmed),
+                    uds_app,
+                    cancel,
+                )
+                .await;
+            });
+        }
+    }
     tracing::info!("SupaCloud Rust Data-Plane Gateway listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, app)
@@ -185,6 +213,8 @@ mod tests {
                         .replace("{ref}", ":ref")
                         .replace("{slug}", ":slug")
                         .replace("{session_id}", ":session_id")
+                        .replace("{deployment_id}", ":deployment_id")
+                        .replace("{*asset_path}", "*asset_path")
                         .replace("{*rest}", "*rest");
                     registered.push(normalized);
                 }

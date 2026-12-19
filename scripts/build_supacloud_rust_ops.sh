@@ -5,6 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/dist}"
 TARGET="${SUPACLOUD_RUST_OPS_TARGET:-}"
 SUFFIX="${SUPACLOUD_RUST_OPS_SUFFIX:-}"
+EMIT_PLATFORMD="${SUPACLOUD_EMIT_PLATFORMD:-false}"
+EMIT_JIT_GATEWAY="${SUPACLOUD_EMIT_JIT_GATEWAY:-false}"
+LINK_MODE="${SUPACLOUD_RUST_OPS_LINK_MODE:-copy}"
 
 mkdir -p "$OUT_DIR"
 
@@ -13,43 +16,65 @@ if ! command -v cargo >/dev/null 2>&1; then
     exit 1
 fi
 
-CRATES=(
-    "opsd:supacloud-opsd"
-    "data-gateway:supacloud-data-gateway"
-    "worker-supervisor:supacloud-worker-supervisor"
+MANIFEST="${SCRIPT_DIR}/crates/platformd/Cargo.toml"
+MULTICALL_BIN="supacloud-platformd"
+
+echo "=> Building unified multicall ${MULTICALL_BIN}${SUFFIX} (release --locked${TARGET:+, target=${TARGET}})..."
+if [[ -n "$TARGET" ]]; then
+    cargo build --release --locked --manifest-path "$MANIFEST" --target "$TARGET"
+    TARGET_BIN="${SCRIPT_DIR}/crates/target/${TARGET}/release/${MULTICALL_BIN}"
+    if [[ ! -f "$TARGET_BIN" ]]; then
+        TARGET_BIN="${SCRIPT_DIR}/crates/platformd/target/${TARGET}/release/${MULTICALL_BIN}"
+    fi
+else
+    cargo build --release --locked --manifest-path "$MANIFEST"
+    TARGET_BIN="${SCRIPT_DIR}/crates/target/release/${MULTICALL_BIN}"
+    if [[ ! -f "$TARGET_BIN" ]]; then
+        TARGET_BIN="${SCRIPT_DIR}/crates/platformd/target/release/${MULTICALL_BIN}"
+    fi
+fi
+
+if [[ ! -f "$TARGET_BIN" ]]; then
+    echo "Build output not found at ${TARGET_BIN}" >&2
+    exit 1
+fi
+
+SERVICES=(
+    "supacloud-opsd"
+    "supacloud-data-gateway"
+    "supacloud-worker-supervisor"
 )
+if [[ "$EMIT_JIT_GATEWAY" == "true" ]]; then
+    SERVICES+=("supacloud-jit-gateway")
+fi
 
 BINS=()
-for entry in "${CRATES[@]}"; do
-    crate_dir="${entry%%:*}"
-    bin_name="${entry##*:}"
-    manifest="${SCRIPT_DIR}/crates/${crate_dir}/Cargo.toml"
+PRIMARY_DEST=""
+
+if [[ "$EMIT_PLATFORMD" == "true" ]]; then
+    PRIMARY_OUT="${MULTICALL_BIN}${SUFFIX}"
+    PRIMARY_DEST="${OUT_DIR}/${PRIMARY_OUT}"
+    install -m 0755 "$TARGET_BIN" "$PRIMARY_DEST"
+    BINS+=("$PRIMARY_OUT")
+    echo "=> Installed ${PRIMARY_DEST} (unified multicall binary)"
+fi
+
+for bin_name in "${SERVICES[@]}"; do
     out_name="${bin_name}${SUFFIX}"
-
-    echo "=> Building ${out_name} (release --locked${TARGET:+, target=${TARGET}})..."
-    if [[ -n "$TARGET" ]]; then
-        cargo build --release --locked --manifest-path "$manifest" --target "$TARGET"
-        target_bin="${SCRIPT_DIR}/crates/target/${TARGET}/release/${bin_name}"
-        if [[ ! -f "$target_bin" ]]; then
-            target_bin="${SCRIPT_DIR}/crates/${crate_dir}/target/${TARGET}/release/${bin_name}"
-        fi
-    else
-        cargo build --release --locked --manifest-path "$manifest"
-        target_bin="${SCRIPT_DIR}/crates/target/release/${bin_name}"
-        if [[ ! -f "$target_bin" ]]; then
-            target_bin="${SCRIPT_DIR}/crates/${crate_dir}/target/release/${bin_name}"
-        fi
-    fi
-
-    if [[ ! -f "$target_bin" ]]; then
-        echo "Build output not found at ${target_bin}" >&2
-        exit 1
-    fi
-
     dest_bin="${OUT_DIR}/${out_name}"
-    install -m 0755 "$target_bin" "$dest_bin"
+    if [[ -z "$PRIMARY_DEST" ]]; then
+        install -m 0755 "$TARGET_BIN" "$dest_bin"
+        PRIMARY_DEST="$dest_bin"
+        echo "=> Installed ${dest_bin}"
+    elif [[ "$LINK_MODE" == "hardlink" ]]; then
+        rm -f "$dest_bin"
+        ln "$PRIMARY_DEST" "$dest_bin" 2>/dev/null || install -m 0755 "$TARGET_BIN" "$dest_bin"
+        echo "=> Hardlinked ${dest_bin} -> $(basename "$PRIMARY_DEST")"
+    else
+        install -m 0755 "$TARGET_BIN" "$dest_bin"
+        echo "=> Installed ${dest_bin} (multicall personality)"
+    fi
     BINS+=("$out_name")
-    echo "=> Installed ${dest_bin}"
 done
 
 if command -v sha256sum >/dev/null 2>&1; then
@@ -58,4 +83,4 @@ elif command -v shasum >/dev/null 2>&1; then
     (cd "$OUT_DIR" && shasum -a 256 "${BINS[@]}" > SHA256SUMS.rust-ops)
 fi
 
-echo "=> Rust operations binaries ready in ${OUT_DIR} (SHA256SUMS.rust-ops emitted)"
+echo "=> Rust operations binaries ready in ${OUT_DIR} via single supacloud-platformd compilation (SHA256SUMS.rust-ops emitted)"

@@ -99,6 +99,12 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
         dev_sessions: Arc::new(DevSessionRegistry::default()),
         pgredis,
         locks,
+        rate_limiter: Arc::new(TenantGcraRateLimiter::new()),
+        jwt_verifier: Arc::new(UnifiedJwtVerifier::default()),
+        ai_gateway: Arc::new(AiGatewayRegistry::default()),
+        frontend_plane: Arc::new(FrontendReleaseServer::new(
+            tmp.path().join("frontend-deployments"),
+        )),
         worker_supervisor_url: closed_loopback,
         storage_upstream_url,
         storage_cfg: crate::storage_plane::StorageDataPlaneConfig {
@@ -595,4 +601,347 @@ async fn pgredis_zero_copy_kv_l1_ratelimit_admin_metrics_and_fencing_locks_idemp
         .await
         .unwrap();
     assert_eq!(idem_mismatch["state"], "mismatch");
+}
+
+#[tokio::test]
+async fn asymmetric_jwks_jwt_governor_gcra_moka_singleflight_ai_failover_sse_frontend_and_uds_work()
+{
+    use crate::ai_gateway::{AiProviderKind, AiUpstreamEntry, ProjectAiGatewayConfig};
+    use crate::pgredis::{TenantL1Cache, TenantL1Options};
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use ring::rand::SystemRandom;
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+    use supacloud_contracts::JwksRsaOrEcPublicKey;
+    use supacloud_fs_authority::{
+        FrontendAuthorityStore, StoredFrontendActiveAuthority, FRONTEND_ACTIVE_RELEASE_SCHEMA,
+    };
+
+    // 1. Asymmetric ES256 JWKS verification via UnifiedJwtVerifier
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+    let kp =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let pub_bytes = kp.public_key().as_ref();
+    assert_eq!(pub_bytes[0], 0x04);
+    let x_b64 = URL_SAFE_NO_PAD.encode(&pub_bytes[1..33]);
+    let y_b64 = URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]);
+
+    let hdr = URL_SAFE_NO_PAD.encode(r#"{"alg":"ES256","typ":"JWT","kid":"ec-k1"}"#);
+    let exp = (current_epoch_ms() / 1000) + 600;
+    let claims = URL_SAFE_NO_PAD.encode(format!(
+        r#"{{"role":"authenticated","sub":"u1","exp":{exp}}}"#
+    ));
+    let signing_input = format!("{hdr}.{claims}");
+    let sig = kp.sign(&rng, signing_input.as_bytes()).unwrap();
+    let es256_jwt = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()));
+
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, "http://127.0.0.1:9".to_owned());
+
+    // Publish generation 2 snapshot with ES256 JWK and rate_limit_rps = 2
+    {
+        let key = b"test-signing-key-32-bytes-minimum!".to_vec();
+        let mut tenants = BTreeMap::new();
+        tenants.insert(
+            "vxmnblbzsxzutzrjntyu".to_owned(),
+            TenantDataPlaneProjection {
+                project_ref: "vxmnblbzsxzutzrjntyu".to_owned(),
+                status: TenantServingStatus::Active,
+                postrust_port: 3101,
+                rate_limit_rps: 2,
+                storage_max_object_bytes: 1024 * 1024,
+                opaque_keys: vec![OpaqueKeyDigestEntry {
+                    key_id: "k1".to_owned(),
+                    digest_sha256: hash_opaque_api_key("sb_publishable_demo"),
+                    role: ApiPrincipalRole::Anon,
+                    expires_at_ms: None,
+                }],
+                jwks_public_keys: vec![JwksRsaOrEcPublicKey {
+                    kid: "ec-k1".to_owned(),
+                    kty: "EC".to_owned(),
+                    alg: "ES256".to_owned(),
+                    crv: Some("P-256".to_owned()),
+                    x: Some(x_b64),
+                    y: Some(y_b64),
+                    n: None,
+                    e: None,
+                }],
+                background_routes: BTreeMap::from([("api".to_owned(), vec!["/async".to_owned()])]),
+                active_function_release_id: None,
+                active_frontend_release_id: None,
+            },
+        );
+        let mut snap = DataPlaneSnapshot::unsigned(2, "2026-12-19T01:00:00Z", false, tenants);
+        SnapshotFileStore::new(tmp.path())
+            .publish_signed(&mut snap, &key)
+            .unwrap();
+        assert_eq!(state.snapshots.reload_from_disk().unwrap(), 2);
+    }
+
+    let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_listener.local_addr().unwrap();
+    let gw_app = build_data_gateway_router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_listener, gw_app).await;
+    });
+    let gw_base = format!("http://{gw_addr}");
+    let client = reqwest::Client::new();
+
+    // ES256 JWT succeeds on background route (1st request within burst=2)
+    let r1 = client
+        .post(format!("{gw_base}/functions/v1/api/async"))
+        .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+        .bearer_auth(&es256_jwt)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status().as_u16(), 202);
+
+    // 2nd request succeeds, 3rd immediate request hits governor GCRA 429 RATE_LIMITED
+    let r2 = client
+        .post(format!("{gw_base}/functions/v1/api/async"))
+        .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+        .bearer_auth(&es256_jwt)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status().as_u16(), 202);
+
+    let r3 = client
+        .post(format!("{gw_base}/functions/v1/api/async"))
+        .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+        .bearer_auth(&es256_jwt)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status().as_u16(), 429);
+
+    // 2. moka::future::Cache::try_get_with_by_ref native singleflight coalescing
+    let l1 = Arc::new(TenantL1Cache::new(TenantL1Options::default(), false));
+    let loader_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let l1_c = Arc::clone(&l1);
+        let calls_c = Arc::clone(&loader_calls);
+        handles.push(tokio::spawn(async move {
+            l1_c.coalesce_l2_read("hot-key", |_gen| async move {
+                calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                Ok(Some(Bytes::from_static(b"{\"v\":1}")))
+            })
+            .await
+            .unwrap()
+        }));
+    }
+    for h in handles {
+        assert_eq!(h.await.unwrap(), Some(Bytes::from_static(b"{\"v\":1}")));
+    }
+    assert_eq!(loader_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(l1.stats(current_epoch_ms()).coalesced_reads >= 7);
+
+    // 3. AI Gateway multi-provider failover (503 primary -> Anthropic SSE secondary normalized to OpenAI SSE!)
+    let ai_mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ai_mock_addr = ai_mock_listener.local_addr().unwrap();
+    let ai_mock = Router::new()
+        .route(
+            "/flaky/chat/completions",
+            post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "overloaded") }),
+        )
+        .route(
+            "/anthropic/messages",
+            post(|| async {
+                let sse = concat!(
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello Rust!\"}}\n\n",
+                    "event: message_stop\n",
+                    "data: {\"type\":\"message_stop\"}\n\n"
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            }),
+        );
+    tokio::spawn(async move {
+        let _ = axum::serve(ai_mock_listener, ai_mock).await;
+    });
+
+    state.ai_gateway.upsert_config(
+        "vxmnblbzsxzutzrjntyu",
+        ProjectAiGatewayConfig {
+            enabled: true,
+            rate_limit_rpm: 120,
+            request_timeout_ms: 5_000,
+            allow_private_upstream: true,
+            upstreams: vec![
+                AiUpstreamEntry {
+                    id: "primary-openai".to_owned(),
+                    provider: AiProviderKind::Custom,
+                    base_url: Some(format!("http://{ai_mock_addr}/flaky")),
+                    api_key: "sk-primary".to_owned(),
+                    default_model: Some("gpt-4o-mini".to_owned()),
+                    enabled: true,
+                    priority: 1,
+                },
+                AiUpstreamEntry {
+                    id: "backup-claude".to_owned(),
+                    provider: AiProviderKind::Anthropic,
+                    base_url: Some(format!("http://{ai_mock_addr}/anthropic")),
+                    api_key: "sk-ant".to_owned(),
+                    default_model: Some("claude-sonnet".to_owned()),
+                    enabled: true,
+                    priority: 2,
+                },
+            ],
+        },
+    );
+
+    let ai_resp = client
+        .post(format!(
+            "{gw_base}/ai/v1/projects/vxmnblbzsxzutzrjntyu/chat/completions"
+        ))
+        .header("x-supacloud-internal-auth", TEST_PGREDIS_SECRET)
+        .json(&json!({
+            "messages": [{ "role": "user", "content": "hi" }],
+            "stream": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ai_resp.status().as_u16(), 200);
+    assert_eq!(
+        ai_resp
+            .headers()
+            .get("x-supacloud-ai-provider")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "backup-claude"
+    );
+    let sse_text = ai_resp.text().await.unwrap();
+    assert!(sse_text.contains("Hello Rust!"));
+    assert!(sse_text.contains("data: [DONE]"));
+
+    // 4. cap-std confined Static Frontend Release Plane (.br negotiation, ETag 304, SPA fallback)
+    let fe_root = tmp.path().join("frontend-deployments");
+    let build_dir = fe_root.join("vxmnblbzsxzutzrjntyu/web-app/releases/rel-2026-01/build");
+    std::fs::create_dir_all(build_dir.join("assets")).unwrap();
+    std::fs::write(
+        build_dir.join("index.html"),
+        b"<!doctype html><div id=app></div>",
+    )
+    .unwrap();
+    std::fs::write(build_dir.join("assets/app.js"), b"console.log(1)").unwrap();
+    std::fs::write(build_dir.join("assets/app.js.br"), b"BR_COMPRESSED").unwrap();
+
+    let fe_store = FrontendAuthorityStore::new(&fe_root);
+    let authority = StoredFrontendActiveAuthority {
+        schema: FRONTEND_ACTIVE_RELEASE_SCHEMA.to_owned(),
+        project_ref: "vxmnblbzsxzutzrjntyu".to_owned(),
+        deployment_id: "web-app".to_owned(),
+        release_id: "rel-2026-01".to_owned(),
+        sha256: "a".repeat(64),
+        tree_sha256: "b".repeat(64),
+        activation_id: "act-1".to_owned(),
+        activated_at: "2026-12-19T01:00:00Z".to_owned(),
+        mutation_id: "mut-1".to_owned(),
+    };
+    fe_store
+        .compare_and_swap_active(
+            "vxmnblbzsxzutzrjntyu",
+            "web-app",
+            "absent",
+            "absent",
+            Some(&authority),
+        )
+        .unwrap();
+
+    // Wait 1s so rate_limit_rps=2 refills for frontend checks
+    tokio::time::sleep(Duration::from_millis(1050)).await;
+
+    let fe_br = client
+        .get(format!(
+            "{gw_base}/frontend/v1/projects/vxmnblbzsxzutzrjntyu/deployments/web-app/assets/app.js"
+        ))
+        .header("accept-encoding", "gzip, br")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fe_br.status().as_u16(), 200);
+    assert_eq!(
+        fe_br
+            .headers()
+            .get("content-encoding")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "br"
+    );
+    let etag = fe_br
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(fe_br.bytes().await.unwrap().as_ref(), b"BR_COMPRESSED");
+
+    // 304 Not Modified on matching ETag
+    let fe_304 = client
+        .get(format!(
+            "{gw_base}/frontend/v1/projects/vxmnblbzsxzutzrjntyu/deployments/web-app/assets/app.js"
+        ))
+        .header("accept-encoding", "gzip, br")
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fe_304.status().as_u16(), 304);
+
+    tokio::time::sleep(Duration::from_millis(1050)).await;
+
+    // SPA fallback on extensionless client route `/dashboard/settings` -> serves `index.html`
+    let fe_spa = client
+        .get(format!(
+            "{gw_base}/frontend/v1/projects/vxmnblbzsxzutzrjntyu/deployments/web-app/dashboard/settings"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fe_spa.status().as_u16(), 200);
+    assert!(fe_spa.text().await.unwrap().contains("<div id=app>"));
+
+    // 5. Unix Domain Socket (UDS) transport end-to-end
+    #[cfg(unix)]
+    {
+        let uds_path = tmp.path().join("data-gw.sock");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let uds_app = build_data_gateway_router(state.clone());
+        let uds_clone = uds_path.clone();
+        let cancel_child = cancel.clone();
+        tokio::spawn(async move {
+            let _ =
+                supacloud_runtime_core::uds::serve_axum_over_uds(uds_clone, uds_app, cancel_child)
+                    .await;
+        });
+        for _ in 0..20 {
+            if uds_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let (code, body_bytes) =
+            supacloud_runtime_core::uds::uds_http1_exchange(&uds_path, "GET", "/health", &[], &[])
+                .await
+                .unwrap();
+        assert_eq!(code, 200);
+        let health_json: Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(health_json["ok"], true);
+        cancel.cancel();
+    }
 }

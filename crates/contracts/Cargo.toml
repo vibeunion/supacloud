@@ -3,7 +3,7 @@ name = "supacloud-contracts"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Shared zero-I/O release control, Saga checkpoint, SQL rollback safety, and signed data-plane snapshot contracts for SupaCloud"
+description = "Shared zero-I/O release control, Saga checkpoint, AST SQL rollback safety, and signed data-plane snapshot contracts for SupaCloud"
 
 [dependencies]
 serde.workspace = true
@@ -15,3 +15,5 @@ hex.workspace = true
 thiserror.workspace = true
 schemars.workspace = true
 uuid.workspace = true
+sqlparser.workspace = true
+globset.workspace = true

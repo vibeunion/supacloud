@@ -424,10 +424,30 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         control_token: std::env::var("OPSD_CONTROL_TOKEN").ok(),
     }));
 
+    let uds_cancel = tokio_util::sync::CancellationToken::new();
+    #[cfg(unix)]
+    let uds_task = std::env::var("OPSD_UDS_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| {
+            let sock = PathBuf::from(p.trim());
+            info!("supacloud-opsd UDS listener bound at {}", sock.display());
+            let app_uds = app.clone();
+            let tok = uds_cancel.clone();
+            tokio::spawn(async move {
+                let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock, app_uds, tok).await;
+            })
+        });
+
     info!("SupaCloud Autonomous Rust Control-Plane (supacloud-opsd) listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .unwrap();
+    uds_cancel.cancel();
+    #[cfg(unix)]
+    if let Some(t) = uds_task {
+        let _ = t.await;
+    }
 }

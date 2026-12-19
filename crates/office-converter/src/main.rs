@@ -1,8 +1,7 @@
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
-
-use office_oxide::Document;
+use supacloud_office_converter::convert_legacy_office_to_ooxml;
 
 fn usage() -> &'static str {
     "usage: supacloud-office-converter --input PATH --output PATH"
@@ -17,44 +16,6 @@ fn argument(args: &[String], name: &str) -> Result<PathBuf, String> {
         .filter(|value| !value.is_empty() && !value.starts_with('-'))
         .map(PathBuf::from)
         .ok_or_else(|| usage().to_string())
-}
-
-fn extension(path: &Path) -> Result<String, String> {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .map(|value| value.to_ascii_lowercase())
-        .ok_or_else(|| "missing file extension".to_string())
-}
-
-fn expected_output(input: &str) -> Option<&'static str> {
-    match input {
-        "doc" => Some("docx"),
-        "xls" => Some("xlsx"),
-        "ppt" => Some("pptx"),
-        _ => None,
-    }
-}
-
-fn convert(input: &Path, output: &Path) -> Result<(), String> {
-    let input_ext = extension(input)?;
-    let output_ext = extension(output)?;
-    let expected = expected_output(&input_ext)
-        .ok_or_else(|| "only .doc, .xls and .ppt inputs are supported".to_string())?;
-    if output_ext != expected {
-        return Err(format!("output extension must be .{expected}"));
-    }
-    if !input.is_file() {
-        return Err("input is not a regular file".to_string());
-    }
-
-    let document = Document::open(input).map_err(|error| format!("open failed: {error}"))?;
-    document
-        .save_as(output)
-        .map_err(|error| format!("conversion failed: {error}"))?;
-    if !output.is_file() {
-        return Err("converter did not produce an output file".to_string());
-    }
-    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -88,7 +49,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    match convert(&input, &output) {
+    match convert_legacy_office_to_ooxml(&input, &output) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

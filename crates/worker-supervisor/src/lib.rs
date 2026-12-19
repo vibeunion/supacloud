@@ -74,12 +74,34 @@ pub async fn run_worker_supervisor_from_env() {
         internal_token,
     }));
 
+    #[cfg(unix)]
+    let uds_task = std::env::var("WORKER_SUPERVISOR_UDS_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| {
+            let sock = std::path::PathBuf::from(p.trim());
+            tracing::info!(
+                "supacloud-worker-supervisor UDS listener bound at {}",
+                sock.display()
+            );
+            let app_uds = app.clone();
+            let tok = lifecycle.token();
+            tokio::spawn(async move {
+                let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock, app_uds, tok).await;
+            })
+        });
+
     tracing::info!("SupaCloud Rust Worker Pool Supervisor listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .unwrap();
+    lifecycle.cancel();
+    #[cfg(unix)]
+    if let Some(t) = uds_task {
+        let _ = t.await;
+    }
 
     if let Some(rt) = scheduler_runtime {
         let _ = rt.shutdown_and_drain(Duration::from_secs(5)).await;
