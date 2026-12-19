@@ -47,9 +47,13 @@ agree. Published templates retain version literals so that the compiler and CLI
 do not acquire a runtime dependency on the adapter just to read its metadata.
 
 An exact RC peer prevents silently claiming support for untested versions, but
-it also requires coordinated adapter releases and consumer upgrades. A security
-fix in a newer RC still needs prompt review, testing and a deliberate update;
-an exact pin is not a reason to postpone security maintenance.
+it also requires coordinated adapter releases and consumer upgrades. Changing
+the exact RC peer is a breaking pre-1.0 change: mark the release-please commit
+as breaking and publish a new minor `@supacloud/elysia` line so applications
+generated with an earlier `^0.x` range keep their tested peer tuple. Apply the
+same rule to the exact `typebox` peer of `@supacloud/commands`. A security fix in
+a newer RC still needs prompt review, testing and a deliberate update; an exact
+pin is not a reason to postpone security maintenance.
 
 `node scripts/check-elysia-compatibility.mjs` checks those declarations, the
 adapter's resolved lockfile tuple, each direct consumer's locked Elysia version

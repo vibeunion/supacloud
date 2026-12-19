@@ -60,8 +60,11 @@ results. The contract-upgrade gate checks the TypeScript CLI and API. These test
 do not establish a wider RC version matrix or Node.js runtime compatibility.
 
 Keep the exact Elysia peer until additional versions have their own acceptance
-evidence. A server using this adapter still installs Elysia; application metadata
-and business modules need not import native Elysia types. Publication rewrites
+evidence. Because the peer is exact, changing it is a breaking pre-1.0 change:
+publish it as a new minor line of `@supacloud/elysia` so applications generated
+with an earlier `^0.x` range stay on their tested peer tuple. A server using
+this adapter still installs Elysia; application metadata and business modules
+need not import native Elysia types. Publication rewrites
 `@supacloud/app` from `file:../app` to that sibling's exact version. Every static
 import of `@supacloud/app` or a subpath, including `@supacloud/app/pending-work`,
 must be an export of the published app tarball, runtime JavaScript file included.
