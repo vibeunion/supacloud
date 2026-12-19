@@ -1,4 +1,4 @@
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 FROM oven/bun:${BUN_VERSION}
 
 WORKDIR /app/packages/pgredis-runtime

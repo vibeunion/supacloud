@@ -178,3 +178,11 @@ The source-build patch (`docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch`
 | Pigsty | v4.6.0（原生新装 `PG_VERSION=18`） | v4.7.0（原生新装 `PG_VERSION=19`） | 上游将 PostgreSQL 19.0 纳入稳定 `pgsql` 源（EL9/10、Debian 12/13、Ubuntu 22/24/26 双架构；EL8 上限保持 PG15–18；PG14 退役），扩展目录扩充至 632 项（+7），PIG 1.13.0、Grafana 13.4.0、VictoriaMetrics 1.158.0、VictoriaLogs 1.55.0、etcd 3.7.4。`conf/supabase.yml`（`self-hosted/v0.8.6`）将 `pg_libs` 中的 `pgsodium` 切换为 `supabase_vault`（配合 `pg_secret_key` / `/pg/bin/pg-getkey`），仍包含 `timescaledb`、`supabase_etl_admin` `bypassrls: true` 与 `172.16.0.0/12` HBA 规则；`node_admin_ssh_exchange` 默认改为 `false`，证书签发由 certbot 改为 `lego`（`acme_sign: false`） | 所有安装与升级入口锁定 `v4.7.0`，新装显式向 `./configure -c supabase -v "${PG_VERSION}"` 传入 `19`，详见 [Upgrade to Pigsty 4.7](./upgrade-to-pigsty-4.7.md)。`patch_pigsty_tenant_hba.py` 与 `pigsty.ts` 同步剥离 `pg_libs` 和 `pg_databases` 中的 `timescaledb`，并保留 `172.17.0.0/16` HBA 收敛与 `supabase_etl_admin` `NOBYPASSRLS`。`scripts/upgrade_pigsty.sh` 自动保持存量主机的活跃 PG 主版本并拒绝跨大版本就地覆盖 `PGDATA`，同时修复为优先调用 `deploy.yml`。租户已有扩展在显式 `ALTER EXTENSION ... UPDATE` 前不会自动升级 |
 
 本节仅记录仓库配置、脚本与本地契约测试同步，未在任何真实服务器执行升级或部署（合码≠上线），不构成第二至第四道验收门的线上通过记录。
+
+## 2026-12-19 Bun 1.5.0 运行时基线
+
+| 组件 | 旧版本 | 当前版本 | 破坏性/迁移关注点 | 本仓库处理 |
+| --- | --- | --- | --- | --- |
+| Bun | 1.4.5 | 1.5.0 | `Bun.serve()`、`bun build` 与 `Bun.build()` 默认切换为生产模式；`bun test` 异步断言（`.resolves`/`.rejects`/异步 `toThrow`）必须显式 `await`；内置 ICU 升级至 79.1 且多处底层 C 库迁至 Rust；新增实验性 `bun compile`（`--compile --aot`）原生机器码编译器（不支持 `--target` 交叉编译，且无 JIT 会使运行时 `new Function` 动态生成代码走解释器） | 安装器、全部 CI 与验收工作流、Docker 与 Podman 容器、`packageManager`、`@types/bun`、CLI 脚手架模板、Lite `engines.bun` 与 `BUN-1.5.0-RUNTIME-NOTICES.txt` 及各包 `bun.lock` 同步到 `1.5.0`；现有单文件发布与跨架构构建保持 `bun build --compile`（JIT/bytecode）路径，不默认启用实验性 `--aot` |
+
+本节仅记录仓库配置、锁文件与本地契约测试同步，未在任何真实主机执行升级或生产部署（合码≠上线）。

@@ -7,7 +7,7 @@ services:
       args:
         GOTRUE_IMAGE: supabase/gotrue:v2.199.0
         VLOGS_IMAGE: victoriametrics/victoria-logs:v1.55.0
-        BUN_VERSION: "1.4.5"
+        BUN_VERSION: "1.5.0"
     image: supacloud-dev:local
     container_name: supacloud-dev
     init: true

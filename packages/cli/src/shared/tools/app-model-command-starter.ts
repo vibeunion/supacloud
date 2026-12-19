@@ -382,7 +382,7 @@ export function modelCommandTemplateFiles(name: string, sdk: StarterSdkDependenc
     ...receiptFunctions,
     ".gitignore": files[".gitignore"] + "generated/delivery/\n",
     "package.json": json({
-      name, version: "0.0.0", private: true, type: "module", engines: { bun: ">=1.4.5" },
+      name, version: "0.0.0", private: true, type: "module", engines: { bun: ">=1.5.0" },
       scripts: {
         "db:generate": "supacloud-model generate && supacloud-db generate", "db:check": "supacloud-model check && supacloud-db check",
         "db:diff": "supacloud db plan --dir migrations", "db:plan": "supacloud db plan --dir migrations", "db:apply": "supacloud db apply --dir migrations", "db:pull": "supacloud-model pull",
@@ -399,7 +399,7 @@ export function modelCommandTemplateFiles(name: string, sdk: StarterSdkDependenc
         "@supacloud/commands": "^" + commands.version, "@supacloud/contracts": "^" + contracts.version,
         "@supacloud/db": "^" + db.version, "@supacloud/db-zenstack": "^" + dbZenstack.version,
         ...db.dependencies, ...dbZenstack.dependencies, typebox: "1.4.9", effect: "4.2.1", elysia: "2.0.0-rc.9", ...sdk },
-      devDependencies: { "@supacloud/compiler": "^" + compiler.version, "@supacloud/model-tooling": "^" + modelTooling.version, "@types/bun": "^1.4.5", typescript: "7.1.1-rc" },
+      devDependencies: { "@supacloud/compiler": "^" + compiler.version, "@supacloud/model-tooling": "^" + modelTooling.version, "@types/bun": "^1.5.0", typescript: "7.1.1-rc" },
     }),
     "supacloud.config.ts": `import { defineSupacloudConfig } from "@supacloud/compiler";
 export default defineSupacloudConfig({

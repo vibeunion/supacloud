@@ -6,7 +6,7 @@ skipped database test is not success.
 
 ## Supported Baseline
 
-The current acceptance target is Bun 1.4.5, Elysia 2.0.0-rc.9, Effect 4.2.1,
+The current acceptance target is Bun 1.5.0, Elysia 2.0.0-rc.9, Effect 4.2.1,
 `typebox` 1.4.9, `exact-mirror` 1.2.8, and TypeScript 7.1.1-rc for both the
 CLI and the semantic API. `packages/elysia/compatibility.json` is checked
 against installed versions. The adapter's Elysia peer is exact for this RC.

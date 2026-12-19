@@ -24,7 +24,9 @@ async function withServer(
 const retry = createRetryInterceptor(2, 0);
 
 describe("HTTP replay policy at the network boundary", () => {
-  for (const method of ["POST", "put", "PATCH", "DELETE", "CUSTOM"]) {
+  // Bun 1.5 rejects the synthetic CUSTOM method at the HTTP parser, so use a
+  // registered non-read method that still exercises the single-send write path.
+  for (const method of ["POST", "put", "PATCH", "DELETE", "PROPFIND"]) {
     test(`${method} is single-send even on transient failure and with an idempotency header`, async () => {
       let requests = 0;
       await withServer(() => { requests++; return new Response(null, { status: 503 }); }, async (baseUrl) => {

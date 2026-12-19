@@ -52,7 +52,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BUN_VERSION: "1.4.5"
+  BUN_VERSION: "1.5.0"
   GO_VERSION: "1.27.1"
   XCADDY_VERSION: "v0.4.7"
 
@@ -185,10 +185,10 @@ jobs:
           sudo install -d -m 0755 /usr/local/libexec/supacloud
           sudo install -m 0755 "$ACCEPTANCE_DIR/systemd-unit" /usr/local/libexec/supacloud/systemd-unit
           sudo install -m 0644 "$ACCEPTANCE_DIR/supacloud-systemd-unit@.service" /etc/systemd/system/supacloud-systemd-unit@.service
-          sudo install -D -m 0755 "$(command -v bun)" /opt/supacloud/bun/1.4.5/bun
+          sudo install -D -m 0755 "$(command -v bun)" /opt/supacloud/bun/1.5.0/bun
           sudo install -m 0755 "$(command -v bun)" /usr/local/bin/bun
           sudo install -m 0755 packages/management-api/dist/supacloud-caddy-linux-amd64 /usr/local/bin/caddy
-          test -x /opt/supacloud/bun/1.4.5/bun
+          test -x /opt/supacloud/bun/1.5.0/bun
           sudo systemctl daemon-reload
           sudo env \
             SUPACLOUD_LINUX_ACCEPTANCE=1 \
