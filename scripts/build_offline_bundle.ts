@@ -108,11 +108,11 @@ const CORE_ARTIFACT_SPECS: Readonly<
     defaultVersion: "0.159.0",
     systemdUnit: "supacloud-realtime-gateway.service",
   },
-  caddy: {
-    relativePath: "core/bin/supacloud-caddy",
+  "edge-gateway": {
+    relativePath: "core/bin/supacloud-edge-gateway",
     deliveryKind: "native-binary",
-    defaultVersion: "2.11.9",
-    systemdUnit: "supacloud-caddy.service",
+    defaultVersion: "0.159.0",
+    systemdUnit: "supacloud-edge-gateway.service",
   },
   "management-api": {
     relativePath: "core/bin/supacloud",
@@ -523,7 +523,7 @@ export async function buildOfflineBundle(
           id === "jit-gateway" ||
           id === "opsd" ||
           id === "data-gateway" ||
-          id === "worker-supervisor"
+          id === "worker-supervisor" || id === "edge-gateway"
             ? options.releaseVersion
             : spec.defaultVersion;
         const riskClass = classifyComponentUpgradeRisk(id);

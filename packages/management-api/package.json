@@ -16,7 +16,6 @@
     "frontend:archive-cutover": "bun run scripts/frontend-archive-cutover.ts",
     "tsc": "tsc",
     "typecheck": "tsc --noEmit",
-    "typecheck:caddy-tests": "tsc --project tsconfig.caddy-tests.json",
     "typecheck:frontend-cutover": "tsc --project tsconfig.frontend-cutover.json",
     "typecheck:graphql-tests": "tsc --project tsconfig.graphql-tests.json",
     "typecheck:application-releases": "tsc --project tsconfig.application-release-tests.json",

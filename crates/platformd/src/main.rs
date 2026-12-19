@@ -29,7 +29,10 @@ fn detect_personality(
         "supacloud-jit-gateway" | "jit-gateway" => {
             return Ok((DaemonPersonality::JitGateway, false))
         }
-        "supacloud-edge-gateway" | "edge-gateway" | "supacloud-pingap" => {
+        name if name == "edge-gateway"
+            || name == "supacloud-pingap"
+            || name.starts_with("supacloud-edge-gateway") =>
+        {
             return Ok((DaemonPersonality::EdgeGateway, false))
         }
         _ => {}
@@ -51,7 +54,24 @@ fn detect_personality(
     }
 }
 
+fn ensure_default_ssl_cert_file() {
+    if std::env::var_os("SSL_CERT_FILE").is_some() {
+        return;
+    }
+    for candidate in [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem",
+    ] {
+        if Path::new(candidate).is_file() {
+            std::env::set_var("SSL_CERT_FILE", candidate);
+            break;
+        }
+    }
+}
+
 fn main() {
+    ensure_default_ssl_cert_file();
     let args: Vec<String> = std::env::args().collect();
     let argv0 = args
         .first()

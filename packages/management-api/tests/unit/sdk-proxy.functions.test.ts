@@ -1413,8 +1413,8 @@ describe("sdkProxyRoutes functions proxy", () => {
         method: "GET",
         headers: {
           host: "127.0.0.1:9090",
-          // Caddy joins a route that defines both the canonical "X-Project-Ref"
-          // and lower-case "x-project-ref" into "ref,ref".
+          // An upstream proxy may join canonical "X-Project-Ref" and
+          // lower-case "x-project-ref" into "ref,ref".
           "x-project-ref": "proj_from_header,proj_from_header",
         },
       });

@@ -8,7 +8,7 @@
  * This file handles: CRUD, build, gateway routing, process management
  *
  * Deployment flow:
- *   static on Caddy: build -> precompress -> switch file_server route
+ *   static on Pingap: build -> precompress -> reconcile static_release route
  *   SSR: build -> start process -> readiness -> switch proxy route
  */
 import { $ } from "bun";
@@ -640,8 +640,8 @@ export class FrontendService {
       const deployment = await this.getDeployment(projectRef, deploymentId);
       if (!deployment) return "not_found";
       await this.stopProcess(projectRef, deploymentId);
-      await this.removeGatewayRoute(deployment);
       await $`rm -rf ${this.joinPath(this.baseDir, projectRef, deploymentId)}`.quiet();
+      await this.removeGatewayRoute(deployment);
       return "deleted";
     });
   }
@@ -944,16 +944,18 @@ export class FrontendService {
         if (!deployment) throw new Error("Deployment not found");
         const buildDir = this.joinPath(this.baseDir, projectRef, deploymentId, "build");
         const backupDir = await this.publishPreparedBuild(prepared.stagingDir, buildDir);
+        const nextDeployment: FrontendDeployment = {
+          ...deployment,
+          status: "success" as const,
+          last_deployed_at: new Date().toISOString(),
+          build_log: maskFrontendBuildLog(prepared.buildLog, Object.values(deployment.env_vars)),
+          updated_at: new Date().toISOString(),
+        };
         try {
-          await this.publishLegacyRoute(deployment, buildDir);
-          await this.writeDeployment({
-            ...deployment,
-            status: "success" as const,
-            last_deployed_at: new Date().toISOString(),
-            build_log: maskFrontendBuildLog(prepared.buildLog, Object.values(deployment.env_vars)),
-            updated_at: new Date().toISOString(),
-          });
+          await this.writeDeployment(nextDeployment);
+          await this.publishLegacyRoute(nextDeployment, buildDir);
         } catch (error: unknown) {
+          await this.writeDeployment(deployment).catch(() => undefined);
           await this.restorePreviousBuild(buildDir, backupDir);
           throw error;
         }
@@ -995,9 +997,10 @@ export class FrontendService {
     const backupDir = await this.publishPreparedBuild(prepared.stagingDir, buildDir);
     try {
       await this.startReadyLegacySsrProcess(deployment, buildDir);
-      await this.applyGatewayRoute(deployment, buildDir, true, null);
       await this.writeSuccessfulDeployment(deployment, prepared.buildLog);
+      await this.applyGatewayRoute({ ...deployment, status: "success" }, buildDir, true, null);
     } catch (publishError: unknown) {
+      await this.writeDeployment(deployment).catch(() => undefined);
       await this.rollbackLegacySsrBuild(deployment, buildDir, backupDir, publishError);
     }
     if (backupDir) await this.removeLegacyBuildArtifact(backupDir);
@@ -1152,45 +1155,24 @@ export class FrontendService {
 
   private async applyGatewayRoute(
     deployment: FrontendDeployment,
-    buildDir: string,
-    isSSR: boolean,
-    activeBuildDir: string | null,
-    activeReleaseId: string | null = null,
+    _buildDir: string,
+    _isSSR: boolean,
+    _activeBuildDir: string | null,
+    _activeReleaseId: string | null = null,
   ): Promise<void> {
-    const port = 30000 + parseInt(deployment.id, 16) % 10000;
-    const { gatewayService } = await import("./gateway.service");
-    const { projectService } = await import("./project.service");
-    const { normalizeDeliveryOptimization } = await import("./delivery-optimization");
-    const projectSettings = await projectService.getProjectSettings(deployment.project_ref).catch(() => null);
-    const deliveryOptimization = normalizeDeliveryOptimization(projectSettings?.["delivery_optimization"]);
-    await gatewayService.configureFrontendRoute({
-      projectRef: deployment.project_ref,
-      deploymentId: deployment.id,
-      hosts: [deployment.domain, ...deployment.custom_domains],
-      ...(activeBuildDir || !isSSR
-        ? {
-            mode: "static",
-            root: activeBuildDir || buildDir,
-            ...(activeBuildDir && activeReleaseId ? { releaseId: activeReleaseId } : {}),
-          }
-        : { mode: "proxy", port }),
-      cacheStaticAssets: !isSSR && deliveryOptimization.cache_mode !== "disabled",
-      cacheMode: deliveryOptimization.cache_mode,
-      cacheTtlSeconds: deliveryOptimization.cache_ttl_seconds,
-      cacheStaleWhileRevalidateSeconds: deliveryOptimization.stale_while_revalidate_seconds,
-      ...(deployment.response_headers && Object.keys(deployment.response_headers).length
-        ? { responseHeaders: deployment.response_headers }
-        : {}),
-      ...(deployment.cache_rules?.length
-        ? { cacheRules: deployment.cache_rules.map((rule) => ({ path: rule.path, cacheControl: rule.cache_control })) }
-        : {}),
-      ...(deployment.https_redirect === false ? { httpsRedirect: false } : {}),
-    });
+    const { rustOpsdService } = await import("./rust-opsd.service");
+    const res = await rustOpsdService.reconcileGateway({ projectRef: deployment.project_ref });
+    if (!res.ok) {
+      throw new Error(res.error || `Edge gateway reconcile failed (${res.status})`);
+    }
   }
 
   private async removeGatewayRoute(deployment: FrontendDeployment): Promise<void> {
-    const { gatewayService } = await import("./gateway.service");
-    await gatewayService.removeFrontendRoute(deployment.project_ref, deployment.id);
+    const { rustOpsdService } = await import("./rust-opsd.service");
+    const res = await rustOpsdService.reconcileGateway({ projectRef: deployment.project_ref });
+    if (!res.ok) {
+      throw new Error(res.error || `Edge gateway reconcile failed (${res.status})`);
+    }
   }
 
   private async commitRedirectMutation(
@@ -1218,11 +1200,12 @@ export class FrontendService {
       activeBuildDir,
       activeBuildDir ? activeReleaseId : null,
     );
-    await apply(updated);
+    await this.writeDeployment(updated);
     try {
-      await this.writeDeployment(updated);
+      await apply(updated);
     } catch (commitError: unknown) {
       try {
+        await this.writeDeployment(previous);
         await apply(previous);
       } catch (rollbackError: unknown) {
         throw new AggregateError(
@@ -1241,11 +1224,12 @@ export class FrontendService {
     await this.assertLegacyMutationAllowed(updated.project_ref, updated.id);
     const buildDir = this.joinPath(this.baseDir, updated.project_ref, updated.id, "build");
     const isSSR = FRAMEWORK_DEFAULTS[previous.framework].is_ssr;
-    await this.applyGatewayRoute(updated, buildDir, isSSR, null);
+    await this.writeDeployment(updated);
     try {
-      await this.writeDeployment(updated);
+      await this.applyGatewayRoute(updated, buildDir, isSSR, null);
     } catch (commitError: unknown) {
       try {
+        await this.writeDeployment(previous);
         await this.applyGatewayRoute(previous, buildDir, FRAMEWORK_DEFAULTS[previous.framework].is_ssr, null);
       } catch (rollbackError: unknown) {
         throw new AggregateError(
@@ -1286,7 +1270,7 @@ export class FrontendService {
     await $`chmod 600 ${envFile}`.quiet();
 
     if (!isSSR) {
-      throw new Error("Static frontend deployments are served directly by Caddy");
+      throw new Error("Static frontend deployments are served directly by Pingap edge gateway");
     }
 
     const systemdUnit = deployment.framework === "sveltekit"

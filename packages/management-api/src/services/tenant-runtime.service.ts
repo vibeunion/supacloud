@@ -444,7 +444,7 @@ db-anon-role = "anon"
 jwt-secret = ${quoteTomlBasicString(request.jwtVerifierSecret)}
 ${jwtAudience}
 server-port = ${request.port}
-# Loopback only. Caddy on this host dials 127.0.0.1.
+# Loopback only. Pingap edge gateway on this host dials 127.0.0.1.
 server-host = "127.0.0.1"
 admin-server-port = ${request.adminPort}
 db-pool = ${request.databasePool}
@@ -3052,9 +3052,9 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                 { id: "realtime", name: "Realtime", unit: config.realtimeEngine === "container" ? "supacloud-realtime" : "supacloud-realtime-gateway", container: config.realtimeEngine === "container" ? "supacloud-realtime" : undefined },
                 { id: "storage", name: "Storage", unit: "supacloud-storage" },
                 {
-                    id: "caddy",
-                    name: "Caddy",
-                    unit: "supacloud-caddy",
+                    id: "edge-gateway",
+                    name: "Edge Gateway",
+                    unit: "supacloud-edge-gateway",
                 },
             ];
 

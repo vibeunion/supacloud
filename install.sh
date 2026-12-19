@@ -63,8 +63,6 @@ PGREDIS_INSTALL_TRANSACTION_DIR=""
 CREDENTIALS_FILE="${SUPACLOUD_CREDENTIALS_FILE:-/etc/supabase/supacloud-credentials.env}"
 MASTER_TOKEN_FILE="${SUPACLOUD_MASTER_TOKEN_FILE:-/etc/supabase/master-token.env}"
 BUN_VERSION="${BUN_VERSION:-1.5.0}"
-GO_VERSION="${GO_VERSION:-1.27.1}"
-XCADDY_VERSION="${XCADDY_VERSION:-v0.4.7}"
 
 # shellcheck source=scripts/lib/install_config.sh
 source "${SCRIPT_DIR}/scripts/lib/install_config.sh"
@@ -1493,7 +1491,7 @@ select_pgredis_runtime_binary_source() {
         "${SCRIPT_DIR}/packages/pgredis-runtime/${asset_name}"
 }
 
-select_caddy_binary_source() {
+select_edge_gateway_binary_source() {
     local asset_name="$1"
     supacloud_select_binary_source "$asset_name" \
         "${SCRIPT_DIR}/packages/management-api/${asset_name}" \
@@ -2002,129 +2000,95 @@ configure_external_s3() {
 }
 
 # ========== Install Pigsty ==========
-# ========== Install Caddy Gateway (Default Edge proxy + TLS) ==========
-install_caddy_gateway() {
-    log_step "Installing SupaCloud Caddy Gateway..."
+# ========== Install Pingap Edge Gateway (Default Edge proxy + TLS) ==========
+install_edge_gateway() {
+    log_step "Installing SupaCloud Pingap Edge Gateway..."
 
-    # Caddy owns public 80/443. Stop legacy listeners (kong included for historical cleanups)
+    # Pingap owns public 80/443. Stop legacy listeners (kong included for historical cleanups)
     # so they cannot conflict with customer traffic.
-    for svc in nginx angie kong caddy; do
+    for svc in nginx angie kong; do
         if systemctl list-unit-files "${svc}.service" &>/dev/null || systemctl list-units "${svc}.service" &>/dev/null; then
             systemctl stop "$svc" 2>/dev/null || true
             systemctl disable "$svc" 2>/dev/null || true
         fi
     done
 
-    mkdir -p /etc/supacloud/caddy /var/lib/supacloud/caddy /opt/supacloud/bin
-    rm -rf /var/lib/supacloud/caddy/http-cache /var/lib/supacloud/caddy/http-cache-v2 /data/supacloud-public-image-cache
+    mkdir -p /etc/supacloud/pingap /var/lib/supacloud/pingap /opt/supacloud/bin
+    rm -rf /data/supacloud-public-image-cache
 
     local arch="amd64"
     case "$(uname -m)" in
         aarch64|arm64) arch="arm64" ;;
     esac
     local local_asset=""
-    local caddy_asset_name="supacloud-caddy-linux-${arch}"
+    local edge_gateway_asset_name="supacloud-edge-gateway-linux-${arch}"
     supacloud_resolve_artifact_policy || return 1
     if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
-        local_asset=$(select_caddy_binary_source "$caddy_asset_name") || return 1
+        local_asset=$(select_edge_gateway_binary_source "$edge_gateway_asset_name") || return 1
     else
-        local_asset=$(select_caddy_binary_source "$caddy_asset_name" || true)
+        local_asset=$(select_edge_gateway_binary_source "$edge_gateway_asset_name" || true)
     fi
-    local target="/usr/local/bin/supacloud-caddy"
+    local target="/usr/local/bin/supacloud-edge-gateway"
 
     if [[ -n "$local_asset" ]]; then
-        # setup.sh places an attested release artifact in dist/. Always install
-        # it, even when an older target already exists, so reruns cannot retain
-        # an unverified or stale gateway binary.
-        supacloud_atomic_install_binary "$local_asset" "$caddy_asset_name" "$target" || return 1
-        log_info "Installed validated supacloud-caddy artifact from $local_asset"
+        supacloud_atomic_install_binary "$local_asset" "$edge_gateway_asset_name" "$target" || return 1
+        log_info "Installed validated supacloud-edge-gateway artifact from $local_asset"
+    elif [[ -x "/usr/local/bin/supacloud-platformd" ]]; then
+        ln -f /usr/local/bin/supacloud-platformd "$target"
+        log_info "Linked supacloud-edge-gateway from multicall supacloud-platformd"
     elif [[ -x "$target" ]]; then
-        log_info "supacloud-caddy already installed: $($target version 2>/dev/null | head -1 || echo installed)"
-    elif [[ -n "${SUPACLOUD_CADDY_URL:-}" ]]; then
-        curl -fsSL "$SUPACLOUD_CADDY_URL" -o "$target"
+        log_info "supacloud-edge-gateway already installed: $($target --version 2>/dev/null | head -1 || echo installed)"
+    elif [[ -n "${SUPACLOUD_EDGE_GATEWAY_URL:-}" ]]; then
+        curl -fsSL "$SUPACLOUD_EDGE_GATEWAY_URL" -o "$target"
         chmod 0755 "$target"
-    elif [[ -x "${SCRIPT_DIR}/scripts/build_supacloud_caddy.sh" ]] && command -v go >/dev/null 2>&1; then
-        log_info "Building supacloud-caddy locally with xcaddy and rate-limit module..."
-        GOTOOLCHAIN="go${GO_VERSION}" GOBIN=/usr/local/bin go install "github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}"
-        PATH="/usr/local/bin:$PATH" GO_VERSION="$GO_VERSION" XCADDY_VERSION="$XCADDY_VERSION" \
-            OUT_DIR=/tmp/supacloud-caddy-build "${SCRIPT_DIR}/scripts/build_supacloud_caddy.sh"
-        install -m 0755 "/tmp/supacloud-caddy-build/supacloud-caddy-linux-${arch}" "$target"
-        rm -rf /tmp/supacloud-caddy-build
-    elif [[ "${SUPACLOUD_ALLOW_STOCK_CADDY_FALLBACK:-false}" == "true" ]]; then
-        log_warn "Installing stock Caddy fallback without SupaCloud rate-limit module. Do not use this for production rate limiting."
-        local caddy_version="${CADDY_VERSION:-2.11.9}"
-        local caddy_url="https://github.com/caddyserver/caddy/releases/download/v${caddy_version}/caddy_${caddy_version}_linux_${arch}.tar.gz"
-        mkdir -p /tmp/supacloud-caddy
-        supacloud_download_url "$caddy_url" /tmp/supacloud-caddy/caddy.tar.gz
-        tar -xzf /tmp/supacloud-caddy/caddy.tar.gz -C /tmp/supacloud-caddy caddy
-        install -m 0755 /tmp/supacloud-caddy/caddy "$target"
-        rm -rf /tmp/supacloud-caddy
+    elif [[ -x "${SCRIPT_DIR}/scripts/build_supacloud_edge_gateway.sh" ]] && command -v cargo >/dev/null 2>&1; then
+        log_info "Building supacloud-edge-gateway locally via Cargo..."
+        OUT_DIR=/tmp/supacloud-edge-gateway-build SUPACLOUD_EDGE_GATEWAY_OUTFILE="$edge_gateway_asset_name" \
+            "${SCRIPT_DIR}/scripts/build_supacloud_edge_gateway.sh"
+        install -m 0755 "/tmp/supacloud-edge-gateway-build/${edge_gateway_asset_name}" "$target"
+        rm -rf /tmp/supacloud-edge-gateway-build
     else
-        log_error "supacloud-caddy artifact not found. Provide SUPACLOUD_CADDY_URL, include supacloud-caddy-linux-${arch}, or install Go so the installer can build it."
+        log_error "supacloud-edge-gateway artifact not found. Provide SUPACLOUD_EDGE_GATEWAY_URL or include ${edge_gateway_asset_name}."
         return 1
     fi
 
-    # The empty TLS connection policy is intentional: without it Caddy can keep
-    # :443 as a plain HTTP listener when loading JSON with both :80 and :443.
-    cat > /etc/supacloud/caddy/config.json <<'EOF'
-{
-  "admin": { "listen": "127.0.0.1:2019" },
-  "logging": {
-    "logs": {
-      "supacloud_notice_do_not_edit_caddy_config_json_use_supacloud_cli_management_api_or_web_console": {
-        "writer": { "output": "discard" },
-        "level": "INFO"
-      }
-    }
-  },
-  "storage": { "module": "file_system", "root": "/var/lib/supacloud/caddy" },
-  "apps": {
-    "tls": {
-      "automation": {
-        "on_demand": {
-          "permission": {
-            "module": "http",
-            "endpoint": "http://127.0.0.1:9090/v1/gateway/caddy/ask"
-          }
-        },
-        "policies": [{ "on_demand": true, "key_type": "p256" }]
-      }
-    },
-    "http": {
-      "servers": {
-        "supacloud": {
-          "listen": [":80", ":443"],
-          "tls_connection_policies": [{}],
-          "routes": []
-        }
-      }
-    }
-  }
-}
-EOF
-    cat > /etc/supacloud/caddy/DO-NOT-EDIT.txt <<'EOF'
-SupaCloud generated Caddy configuration
+    if [[ ! -f /etc/supacloud/pingap/pingap.toml ]]; then
+        cat > /etc/supacloud/pingap/pingap.toml <<'EOF'
+[basic]
+threads = 4
+work_stealing = true
+grace_period = "30s"
+graceful_shutdown_timeout = "10s"
 
-Do not edit /etc/supacloud/caddy/config.json by hand.
-SupaCloud regenerates this Caddy JSON during route, domain, certificate, rate-limit, and frontend deployment reconciliation.
+[servers.supacloud_http]
+addr = "0.0.0.0:80"
+locations = []
+EOF
+    fi
+    cat > /etc/supacloud/pingap/DO-NOT-EDIT.txt <<'EOF'
+SupaCloud generated Pingap configuration
+
+Do not edit /etc/supacloud/pingap/pingap.toml by hand.
+SupaCloud reconciles this Pingap TOML autonomously from authoritative state.
 Change via: supacloud CLI, SupaCloud management API, SupaCloud web console.
 EOF
-    chmod 644 /etc/supacloud/caddy/DO-NOT-EDIT.txt
+    chmod 644 /etc/supacloud/pingap/DO-NOT-EDIT.txt
 
-    cat > /etc/systemd/system/supacloud-caddy.service <<'EOF'
+    cat > /etc/systemd/system/supacloud-edge-gateway.service <<'EOF'
 [Unit]
-Description=SupaCloud Caddy Edge Gateway
+Description=SupaCloud Pingap Edge Gateway
 After=network-online.target
 Wants=network-online.target
+StartLimitBurst=5
+StartLimitIntervalSec=60
 
 [Service]
-Type=notify
+Type=simple
 User=root
 Group=root
 EnvironmentFile=-/etc/supabase/management-api.env
-ExecStart=/usr/local/bin/supacloud-caddy run --config /etc/supacloud/caddy/config.json
-ExecReload=/usr/local/bin/supacloud-caddy reload --config /etc/supacloud/caddy/config.json --force
-TimeoutStopSec=5s
+ExecStart=/usr/local/bin/supacloud-edge-gateway -c /etc/supacloud/pingap/pingap.toml
+TimeoutStopSec=10s
 LimitNOFILE=1048576
 Restart=on-failure
 RestartSec=5s
@@ -2134,10 +2098,9 @@ WantedBy=multi-user.target
 EOF
 
     systemctl daemon-reload
-    systemctl enable supacloud-caddy
-    # supacloud may not be installed yet on first run; start will be retried by lifecycle/pre-start.
-    systemctl restart supacloud-caddy || log_warn "supacloud-caddy start deferred; management API will populate routes after install."
-    log_info "SupaCloud Caddy Gateway installation completed."
+    systemctl enable supacloud-edge-gateway
+    systemctl restart supacloud-edge-gateway || log_warn "supacloud-edge-gateway start deferred; autonomous reconciler will hydrate routes after install."
+    log_info "SupaCloud Pingap Edge Gateway installation completed."
 }
 
 cleanup_legacy_supabase_compose_stack() {
@@ -2503,7 +2466,7 @@ update_pigsty_config() {
 
         sed -i "s|supa.pigsty|${SUPABASE_PUBLIC_DOMAIN}|g" "$PIGSTY_YML"
     else
-        log_info "Skipping Pigsty app domain/certbot patch; SupaCloud Caddy owns public HTTP(S)."
+        log_info "Skipping Pigsty app domain/certbot patch; SupaCloud Pingap Edge Gateway owns public HTTP(S)."
     fi
     
     # Patch secret YAML scalars from a protected temporary input. Secret values
@@ -2532,7 +2495,7 @@ update_pigsty_config() {
     configure_s3_in_pigsty
     # Container/CI environment detection limit variables now moved to ansible-playbook command line (EXTRA_ARGS)
     
-    # -- Disable Pigsty's Nginx management (SupaCloud Caddy owns 80/443 by default) -----
+    # -- Disable Pigsty's Nginx management (SupaCloud Pingap Edge Gateway owns 80/443 by default) -----
     # Must be injected after ./configure and before bootstrap/install, otherwise Pigsty will still try to install Nginx
     if [[ -f "$PIGSTY_YML" ]]; then
         if ! grep -q 'nginx_enabled' "$PIGSTY_YML"; then
@@ -3837,10 +3800,10 @@ install_management_api() {
         LEGO_BIN "${LEGO_BIN:-lego}" \
         ACME_STATE_DIR "${ACME_STATE_DIR:-/var/lib/supacloud/lego}" \
         ACME_HTTP_WEBROOT "${ACME_HTTP_WEBROOT:-/var/lib/supacloud/acme-challenges}" \
-        CADDY_ADMIN_URL "${CADDY_ADMIN_URL:-http://127.0.0.1:2019}" \
-        CADDY_CONFIG_PATH "${CADDY_CONFIG_PATH:-/etc/supacloud/caddy/config.json}" \
-        CADDY_STATE_DIR "${CADDY_STATE_DIR:-/var/lib/supacloud/caddy}" \
-        CADDY_BINARY_PATH "${CADDY_BINARY_PATH:-/usr/local/bin/supacloud-caddy}" \
+        SUPACLOUD_GATEWAY_ADMIN_URL "${SUPACLOUD_GATEWAY_ADMIN_URL:-http://127.0.0.1:2019}" \
+        SUPACLOUD_GATEWAY_CONFIG_PATH "${SUPACLOUD_GATEWAY_CONFIG_PATH:-/etc/supacloud/pingap/pingap.toml}" \
+        SUPACLOUD_GATEWAY_STATE_DIR "${SUPACLOUD_GATEWAY_STATE_DIR:-/var/lib/supacloud/pingap}" \
+        SUPACLOUD_GATEWAY_BINARY_PATH "${SUPACLOUD_GATEWAY_BINARY_PATH:-/usr/local/bin/supacloud-edge-gateway}" \
         SUPACLOUD_ALERT_WEBHOOK_URL "${SUPACLOUD_ALERT_WEBHOOK_URL:-}" \
         SUPACLOUD_WATCHDOG_JOURNAL_WINDOW "${SUPACLOUD_WATCHDOG_JOURNAL_WINDOW:-5 minutes ago}"; then
         log_error "Failed to write the Management API environment"
@@ -5814,12 +5777,12 @@ show_completion() {
     echo ""
     echo "Next Steps:"
     echo "  1. Point the DNS A record for ${SUPABASE_PUBLIC_DOMAIN} to the server's public IP"
-    echo "  2. Configure customer domains in the console; SupaCloud uses Caddy Automatic HTTPS by default"
+    echo "  2. Configure customer domains in the console; SupaCloud uses Pingap Automatic HTTPS (tls-rustls) by default"
     echo ""
     echo "Common Commands:"
     echo "  Check container status: podman ps"
     echo "  Check logs: podman logs <container_name>"
-    echo "  Restart services: systemctl restart supacloud supacloud-caddy"
+    echo "  Restart services: systemctl restart supacloud supacloud-edge-gateway"
     echo ""
     echo "Multi-tenant Management:"
     echo "  sc list              - List all projects"
@@ -5875,7 +5838,6 @@ tune_postgres() {
 deploy_ai_breadcrumbs() {
     log_step "Deploying AI Agent Breadcrumbs (Traps)..."
 
-    # 1. Canonical SupaCloud architecture hint
     mkdir -p /etc/supacloud
     cat << "EOF" > /etc/supacloud/ARCHITECTURE.md
 # ==============================================================================
@@ -5888,41 +5850,27 @@ deploy_ai_breadcrumbs() {
 # are not part of the default public HTTP(S) path.
 #
 # ARCHITECTURE:
-# 1. SupaCloud Caddy Gateway listens on 80 and 443.
-# 2. TLS/routes are managed dynamically via Caddy Admin API (http://127.0.0.1:2019).
+# 1. SupaCloud Pingap Edge Gateway (supacloud-edge-gateway) listens on 80 and 443.
+# 2. TLS/routes are reconciled autonomously by Rust Pingap (http://127.0.0.1:2019).
 # 3. Management web-console assets are served by the management API on 9090.
 #    Tenant frontend deployments run as per-deployment static/SSR services
-#    and are exposed through Caddy routes.
+#    and are exposed through Pingap routes.
 #
 # STRICT RULES:
 # - DO NOT configure Nginx/Angie for SupaCloud public routing.
 # - DO NOT introduce alternate public gateways for SupaCloud routing.
-# - To inspect routes or TLS, query Caddy: `curl -sS http://127.0.0.1:2019/config/`
-# - Logs: `journalctl -u supacloud -f`
+# - To inspect gateway health, query: `curl -sS http://127.0.0.1:2019/health`
+# - Logs: `journalctl -u supacloud -u supacloud-edge-gateway -f`
 # ==============================================================================
 EOF
 
-    # 2. Host web server trap files. These are documentation breadcrumbs only.
-    # They intentionally point future operators/agents back to Caddy + SupaCloud.
     mkdir -p /etc/nginx
     cat << "EOF" > /etc/nginx/nginx.conf
 # ==============================================================================
 # SupaCloud Breadcrumb: Nginx is not the serving path
 # ==============================================================================
 # Do not configure or start host Nginx for this SupaCloud node.
-#
-# Public HTTP(S):
-# - SupaCloud Caddy Gateway owns ports 80/443.
-# - TLS/routes are managed through Caddy Admin API on http://127.0.0.1:2019.
-#
-# Frontend and console:
-# - Web-console assets are served by the SupaCloud management API on 9090.
-# - Tenant frontend deployments run behind Caddy as per-deployment static/SSR services.
-# - Caddy routes browser traffic to SupaCloud; Nginx is not involved.
-#
-# Useful checks:
-# - curl -sS http://127.0.0.1:2019/config/
-# - journalctl -u supacloud -f
+# SupaCloud Pingap Edge Gateway owns ports 80/443 (http://127.0.0.1:2019/health).
 # ==============================================================================
 
 events {
@@ -5940,8 +5888,7 @@ EOF
 # SupaCloud Breadcrumb: Angie is not the serving path
 # ==============================================================================
 # Do not configure or start host Angie for this SupaCloud node.
-# SupaCloud Caddy Gateway owns ports 80/443. Web-console assets are served by the management API on 9090; tenant frontends run behind Caddy as per-deployment services.
-# Inspect Caddy routes with: curl -sS http://127.0.0.1:2019/config/
+# SupaCloud Pingap Edge Gateway owns ports 80/443 (http://127.0.0.1:2019/health).
 # ==============================================================================
 
 events {
@@ -5951,17 +5898,6 @@ events {
 http {
     # Breadcrumb only. Do not add server blocks here for SupaCloud.
 }
-EOF
-
-    mkdir -p /etc/caddy
-    cat << "EOF" > /etc/caddy/Caddyfile
-# ==============================================================================
-# SupaCloud Breadcrumb: Caddy is the serving path
-# ==============================================================================
-# This file is documentation only. SupaCloud writes JSON config to
-# /etc/supacloud/caddy/config.json and publishes it via Caddy Admin API.
-# Inspect routes with: curl -sS http://127.0.0.1:2019/config/
-# ==============================================================================
 EOF
 
     mkdir -p /opt/supacloud/functions
@@ -6023,8 +5959,8 @@ main() {
     configure_pg_hba
     configure_low_memory_tcp_guardrails
     
-    # Gateway setup runs after Pigsty so Caddy can publish routes through its Admin API.
-    install_caddy_gateway
+    # Gateway setup runs after Pigsty so Pingap Edge Gateway can reconcile routes autonomously.
+    install_edge_gateway
 
     # Performance tuning after Pigsty PG initialization
     tune_postgres

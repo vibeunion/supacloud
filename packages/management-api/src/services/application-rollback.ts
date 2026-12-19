@@ -6,7 +6,7 @@ import {
 import { ApplicationActiveStorage } from "./application-active-storage";
 import { ApplicationConfigurations } from "./application-configuration";
 import { ApplicationReleaseStorage } from "./application-release-storage";
-import { gatewayService } from "./gateway.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import { readActiveProjectMutationForResource } from "./project-mutation.service";
 import { stableSha256, stableStringify } from "../utils/stable-json";
 
@@ -48,7 +48,7 @@ export class ApplicationRollbackSnapshots {
     });
     this.verifyRoute = dependencies.verifyRoute ?? (async record => {
       if (!record.hosts) throw new Error("APPLICATION_ROLLBACK_HOSTS_REQUIRED");
-      await gatewayService.verifyApplicationRoute({ runtime: record.runtime, hosts: record.hosts });
+      await rustOpsdService.verifyApplicationGatewayRoute({ runtime: record.runtime, hosts: record.hosts });
     });
   }
 

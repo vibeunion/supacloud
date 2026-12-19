@@ -151,7 +151,7 @@ recovery drill must also:
 2. Restore the database and record the actual recovery timestamp.
 3. Restore the project's object storage and runtime metadata.
 4. Reconcile migrations and component versions.
-5. Verify Management API, Caddy, PostgREST, GoTrue, Edge Runtime, Realtime,
+5. Verify Management API, Pingap, PostgREST, GoTrue, Edge Runtime, Realtime,
    and pgredis health.
 6. Verify authenticated access and cross-tenant denial.
 7. Record measured RPO, RTO, backup identity, and unresolved deviations.

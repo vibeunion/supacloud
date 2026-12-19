@@ -40,7 +40,7 @@ export const CORE_OFFLINE_COMPONENTS = [
   "postrust",
   "gotrue",
   "realtime-gateway",
-  "caddy",
+  "edge-gateway",
   "management-api",
   "edge-runtime",
   "pgredis-runtime",

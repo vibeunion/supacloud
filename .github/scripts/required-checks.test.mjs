@@ -91,21 +91,16 @@ test('binary builds remain downstream of the aggregate quality gate', () => {
   assert.doesNotMatch(job('build-binaries'), /always\(\)|continue-on-error/);
 });
 
-test('Caddy caches never replace native build and smoke checks', () => {
-  for (const id of ['caddy-edge-proxy-smoke', 'build-binaries']) {
+test('Edge Gateway Cargo caches never replace native build and smoke checks', () => {
+  for (const id of ['edge-gateway-proxy-smoke', 'build-binaries']) {
     const source = job(id);
     assert.doesNotMatch(source.split(/^ {4}steps:/m)[0], /\$\{\{ runner\./);
-    assert.ok(source.indexOf('Configure Caddy Go cache paths') >= 0);
-    assert.ok(source.indexOf('Configure Caddy Go cache paths') < source.indexOf('Restore Caddy Go cache'));
-    assert.ok(source.includes('echo "GOCACHE=$RUNNER_TEMP/caddy-go-build" >> "$GITHUB_ENV"'));
-    assert.ok(source.includes('echo "GOMODCACHE=$RUNNER_TEMP/caddy-go-mod" >> "$GITHUB_ENV"'));
-    assert.match(source, /path: \|\n {12}\$\{\{ env\.GOCACHE \}\}\n {12}\$\{\{ env\.GOMODCACHE \}\}/);
-    assert.match(source, /hashFiles\('scripts\/build_supacloud_caddy\.sh', 'docker\/self-host\/caddy\/Dockerfile'\)/);
-    assert.match(source, /go install github\.com\/caddyserver\/xcaddy\/cmd\/xcaddy@\$\{XCADDY_VERSION\}/);
-    assert.match(source, /bash scripts\/build_supacloud_caddy\.sh/);
+    assert.ok(source.indexOf('Restore Edge Gateway Cargo cache') >= 0);
+    assert.match(source, /hashFiles\('crates\/Cargo\.lock', 'scripts\/build_supacloud_edge_gateway\.sh'\)/);
+    assert.match(source, /bash scripts\/build_supacloud_edge_gateway\.sh/);
     assert.doesNotMatch(source, /cache-hit|continue-on-error/);
   }
-  assert.match(job('caddy-edge-proxy-smoke'), /bash scripts\/test_supacloud_caddy_edge_proxy\.sh/);
+  assert.match(job('edge-gateway-proxy-smoke'), /bash scripts\/test_supacloud_edge_gateway_proxy\.sh/);
 });
 
 test('the aggregate succeeds only when all required jobs succeed', () => {

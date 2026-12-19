@@ -18,7 +18,7 @@ export function serviceControlFixture(projectRef = "a", mode: "local" | "owner" 
   };
   const units = {
     postgresql: "patroni", postrust: `supacloud-postrust@${projectRef}`, gotrue: `supacloud-gotrue@${authority}`,
-    realtime: "supacloud-realtime", storage: "supacloud-storage", caddy: "supacloud-caddy",
+    realtime: "supacloud-realtime", storage: "supacloud-storage", "edge-gateway": "supacloud-edge-gateway",
   };
   return {
     project_ref: projectRef, auth_runtime: authRuntime,

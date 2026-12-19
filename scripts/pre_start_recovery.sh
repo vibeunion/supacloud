@@ -61,7 +61,7 @@ fix_gotrue_search_path() {
 }
 
 ensure_gateway_running() {
-    local gateway_unit="${GATEWAY_UNIT:-supacloud-caddy}"
+    local gateway_unit="${GATEWAY_UNIT:-supacloud-edge-gateway}"
     if systemctl list-unit-files "${gateway_unit}.service" &>/dev/null || systemctl list-units "${gateway_unit}.service" &>/dev/null; then
         if systemctl is-active --quiet "$gateway_unit" 2>/dev/null; then
             log_info "$gateway_unit service already running"

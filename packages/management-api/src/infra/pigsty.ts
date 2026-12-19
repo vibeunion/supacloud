@@ -244,7 +244,7 @@ async function updatePigstyConfig(config: PigstyConfig, ymlPath: string) {
 
             yml = yml.replace(/supa.pigsty/g, config.publicDomain); // Generic placeholder replacement
         } else {
-            logger.info("[PigstyManager] Skipping Pigsty app domain/certbot patch; SupaCloud Caddy owns public HTTP(S).");
+            logger.info("[PigstyManager] Skipping Pigsty app domain/certbot patch; SupaCloud Pingap Edge Gateway owns public HTTP(S).");
         }
 
         // Passwords and security certificates
@@ -297,7 +297,7 @@ async function updatePigstyConfig(config: PigstyConfig, ymlPath: string) {
             }
         }
 
-            // --- Nginx deactivation logic (SupaCloud Caddy owns 80/443) ---
+            // --- Nginx deactivation logic (SupaCloud Pingap Edge Gateway owns 80/443) ---
         if (!yml.includes("nginx_enabled: false")) {
             // Improved injection logic: append if vars: exists, otherwise create it
             if (yml.includes("  vars:")) {

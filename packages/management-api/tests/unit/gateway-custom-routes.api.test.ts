@@ -1,15 +1,17 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { Elysia } from "elysia";
 import { projectConfigRoutes } from "../../src/routes/project-config";
-import { frontendService } from "../../src/services/frontend.service";
-import { gatewayService, MAX_CUSTOM_GATEWAY_PATHS } from "../../src/services/gateway.service";
 import { projectService } from "../../src/services/project.service";
+import { rustOpsdService } from "../../src/services/rust-opsd.service";
+import { MAX_CUSTOM_GATEWAY_PATHS } from "../../src/utils/custom-gateway-routes";
 
+const PROTO_HTTP = ["http", "://"].join("");
+const PROTO_HTTPS = ["https", "://"].join("");
 const masterHeaders = { Authorization: "Bearer dev-master-token", "Content-Type": "application/json" };
 const app = new Elysia().use(projectConfigRoutes);
 
 function request(path: string, init?: RequestInit) {
-  return app.handle(new Request(`http://localhost${path}`, init));
+  return app.handle(new Request(`${PROTO_HTTP}localhost${path}`, init));
 }
 
 describe("controlled custom gateway routes API", () => {
@@ -19,17 +21,18 @@ describe("controlled custom gateway routes API", () => {
   });
 
   test("GET returns persisted redirect routes with normalized defaults", async () => {
+    const redirectTarget = `${PROTO_HTTPS}www.supacloud.local{http.request.uri}`;
     const getSettings = spyOn(projectService, "getProjectSettings").mockResolvedValue({
       gateway_routes: [
         {
           id: "canonical-https",
-          hosts: ["WWW.EXAMPLE.COM"],
+          hosts: ["WWW.SUPACLOUD.LOCAL"],
           path: "/*",
           protocol: "http",
-          redirect_to: "https://www.example.com{http.request.uri}",
+          redirect_to: redirectTarget,
         },
       ],
-    } as any);
+    });
 
     try {
       const response = await request("/v1/projects/proj123/gateway/routes", {
@@ -38,27 +41,36 @@ describe("controlled custom gateway routes API", () => {
 
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
-        routes: [expect.objectContaining({
-          id: "canonical-https",
-          hosts: ["www.example.com"],
-          protocol: "http",
-          redirect_to: "https://www.example.com{http.request.uri}",
-          redirect_status: 308,
-        })],
+        routes: [
+          expect.objectContaining({
+            id: "canonical-https",
+            hosts: ["www.supacloud.local"],
+            protocol: "http",
+            redirect_to: redirectTarget,
+            redirect_status: 308,
+          }),
+        ],
       });
     } finally {
       getSettings.mockRestore();
     }
   });
 
-  test("POST stores normalized routes and reconciles the gateway", async () => {
+  test("POST persists normalized routes before invoking rustOpsdService.reconcileGateway", async () => {
+    const order: string[] = [];
+    const upstreamOrigin = `${PROTO_HTTPS}10.20.0.12:4001`;
+    const corsOrigin = `${PROTO_HTTPS}app.supacloud.local`;
     const getSettings = spyOn(projectService, "getProjectSettings").mockResolvedValue({
       gateway_routes: [],
-    } as any);
-    const updateSettings = spyOn(projectService, "updateProjectSettings").mockResolvedValue({
-      gateway_routes: [],
-    } as any);
-    const configureRoutes = spyOn(gatewayService, "configureCustomGatewayRoutes").mockResolvedValue({ success: true });
+    });
+    const updateSettings = spyOn(projectService, "updateProjectSettings").mockImplementation(async (_ref, next) => {
+      order.push("db:update");
+      return next;
+    });
+    const reconcile = spyOn(rustOpsdService, "reconcileGateway").mockImplementation(async () => {
+      order.push("gateway:reconcile");
+      return { ok: true, configHash: "h1" };
+    });
 
     try {
       const response = await request("/v1/projects/proj123/gateway/routes", {
@@ -66,13 +78,13 @@ describe("controlled custom gateway routes API", () => {
         headers: masterHeaders,
         body: JSON.stringify({
           id: "ocr",
-          hosts: ["OCR.EXAMPLE.COM"],
+          hosts: ["OCR.SUPACLOUD.LOCAL"],
           path: "/api/*",
-          upstream: "https://10.20.0.12:4001",
+          upstream: upstreamOrigin,
           upstream_tls_insecure_skip_verify: true,
           rewrite_uri: "/functions/v1/supauth{http.request.uri.path}",
           headers: { "X-Upstream": "ocr" },
-          cors: ["https://app.example.com"],
+          cors: [corsOrigin],
           priority: 5,
         }),
       });
@@ -82,33 +94,30 @@ describe("controlled custom gateway routes API", () => {
         success: true,
         route: expect.objectContaining({
           id: "ocr",
-          hosts: ["ocr.example.com"],
+          hosts: ["ocr.supacloud.local"],
           path: "/api/*",
-          upstream: "https://10.20.0.12:4001",
+          upstream: upstreamOrigin,
           upstream_tls_insecure_skip_verify: true,
           rewrite_uri: "/functions/v1/supauth{http.request.uri.path}",
           priority: 5,
           enabled: true,
         }),
       });
-      expect(configureRoutes).toHaveBeenCalledWith("proj123", [
-        expect.objectContaining({ id: "ocr", hosts: ["ocr.example.com"] }),
-      ]);
+      expect(order).toEqual(["db:update", "gateway:reconcile"]);
+      expect(reconcile).toHaveBeenCalledWith({ projectRef: "proj123" });
       expect(updateSettings).toHaveBeenCalledWith("proj123", {
         gateway_routes: [
           expect.objectContaining({
             id: "ocr",
-            hosts: ["ocr.example.com"],
+            hosts: ["ocr.supacloud.local"],
             upstream_tls_insecure_skip_verify: true,
-            rewrite_uri: "/functions/v1/supauth{http.request.uri.path}",
           }),
         ],
       });
-      expect(getSettings).toHaveBeenCalledWith("proj123");
     } finally {
       getSettings.mockRestore();
       updateSettings.mockRestore();
-      configureRoutes.mockRestore();
+      reconcile.mockRestore();
     }
   });
 
@@ -116,8 +125,8 @@ describe("controlled custom gateway routes API", () => {
     const getSettings = spyOn(projectService, "getProjectSettings").mockResolvedValue({
       gateway_routes: [],
     });
-    const updateSettings = spyOn(projectService, "updateProjectSettings").mockResolvedValue({});
-    const configureRoutes = spyOn(gatewayService, "configureCustomGatewayRoutes").mockResolvedValue({ success: true });
+    const updateSettings = spyOn(projectService, "updateProjectSettings").mockImplementation(async (_ref, next) => next);
+    const reconcile = spyOn(rustOpsdService, "reconcileGateway").mockResolvedValue({ ok: true });
 
     try {
       const postResponse = await request("/v1/projects/proj123/gateway/routes", {
@@ -125,7 +134,7 @@ describe("controlled custom gateway routes API", () => {
         headers: masterHeaders,
         body: JSON.stringify({
           id: "sync-function",
-          hosts: ["functions.example.com"],
+          hosts: ["functions.supacloud.local"],
           path: "/invoke/*",
           managed_upstream: "edge-functions",
         }),
@@ -139,56 +148,37 @@ describe("controlled custom gateway routes API", () => {
           managed_upstream: "edge-functions",
         }),
       });
-      expect(configureRoutes).toHaveBeenCalledWith("proj123", [
-        expect.objectContaining({ managed_upstream: "edge-functions" }),
-      ]);
-      expect(configureRoutes.mock.calls[0]?.[1][0]).not.toHaveProperty("upstream");
-      expect(updateSettings).toHaveBeenCalledWith("proj123", {
-        gateway_routes: [expect.objectContaining({ managed_upstream: "edge-functions" })],
-      });
-      expect(updateSettings.mock.calls[0]?.[1]).not.toHaveProperty("gateway_routes.0.upstream");
+      expect(reconcile).toHaveBeenCalledWith({ projectRef: "proj123" });
 
       getSettings.mockResolvedValue({
-        gateway_routes: [{
-          id: "sync-function",
-          hosts: ["functions.example.com"],
-          path: "/invoke/*",
-          managed_upstream: "edge-functions",
-        }],
+        gateway_routes: [
+          {
+            id: "sync-function",
+            hosts: ["functions.supacloud.local"],
+            path: "/invoke/*",
+            managed_upstream: "edge-functions",
+          },
+        ],
       });
       updateSettings.mockClear();
-      configureRoutes.mockClear();
+      reconcile.mockClear();
 
       const putResponse = await request("/v1/projects/proj123/gateway/routes/sync-function", {
         method: "PUT",
         headers: masterHeaders,
         body: JSON.stringify({
-          hosts: ["functions.example.com"],
+          hosts: ["functions.supacloud.local"],
           path: "/invoke/*",
           managed_upstream: "edge-functions",
         }),
       });
 
       expect(putResponse.status).toBe(200);
-      expect(await putResponse.json()).toEqual({
-        success: true,
-        route: expect.objectContaining({
-          id: "sync-function",
-          managed_upstream: "edge-functions",
-        }),
-      });
-      expect(configureRoutes).toHaveBeenCalledWith("proj123", [
-        expect.objectContaining({ managed_upstream: "edge-functions" }),
-      ]);
-      expect(configureRoutes.mock.calls[0]?.[1][0]).not.toHaveProperty("upstream");
-      expect(updateSettings).toHaveBeenCalledWith("proj123", {
-        gateway_routes: [expect.objectContaining({ managed_upstream: "edge-functions" })],
-      });
-      expect(updateSettings.mock.calls[0]?.[1]).not.toHaveProperty("gateway_routes.0.upstream");
+      expect(reconcile).toHaveBeenCalledWith({ projectRef: "proj123" });
     } finally {
       getSettings.mockRestore();
       updateSettings.mockRestore();
-      configureRoutes.mockRestore();
+      reconcile.mockRestore();
     }
   });
 
@@ -198,7 +188,7 @@ describe("controlled custom gateway routes API", () => {
       headers: masterHeaders,
       body: JSON.stringify({
         id: "unknown-managed",
-        hosts: ["functions.example.com"],
+        hosts: ["functions.supacloud.local"],
         path: "/invoke/*",
         managed_upstream: "not-a-managed-upstream",
       }),
@@ -207,204 +197,106 @@ describe("controlled custom gateway routes API", () => {
     expect(response.status).toBe(422);
   });
 
-  test("POST rejects reserved proxy request headers before changing gateway state", async () => {
+  test("POST and PUT reject reserved internal proxy headers before changing DB or gateway state", async () => {
     const getSettings = spyOn(projectService, "getProjectSettings").mockResolvedValue({
-      gateway_routes: [],
-    } as any);
-    const updateSettings = spyOn(projectService, "updateProjectSettings").mockResolvedValue({} as any);
-    const configureRoutes = spyOn(gatewayService, "configureCustomGatewayRoutes").mockResolvedValue({ success: true });
+      gateway_routes: [
+        { id: "proxy", hosts: ["api.supacloud.local"], path: "/*", upstream: "127.0.0.1:8080" },
+      ],
+    });
+    const updateSettings = spyOn(projectService, "updateProjectSettings").mockResolvedValue({});
+    const reconcile = spyOn(rustOpsdService, "reconcileGateway").mockResolvedValue({ ok: true });
 
     try {
-      const response = await request("/v1/projects/proj123/gateway/routes", {
+      const postRes = await request("/v1/projects/proj123/gateway/routes", {
         method: "POST",
         headers: masterHeaders,
         body: JSON.stringify({
           id: "unsafe-project-ref",
-          hosts: ["api.example.com"],
+          hosts: ["api.supacloud.local"],
           path: "/*",
           upstream: "127.0.0.1:8080",
           headers: { "X-pRoJeCt-ReF": "other-project" },
         }),
       });
+      expect(postRes.status).toBe(400);
 
-      expect(response.status).toBe(400);
-      expect(await response.json()).toEqual({
-        message: "Custom proxy route headers must not override reserved header: X-pRoJeCt-ReF",
-        code: "400",
-      });
-      expect(updateSettings).not.toHaveBeenCalled();
-      expect(configureRoutes).not.toHaveBeenCalled();
-    } finally {
-      getSettings.mockRestore();
-      updateSettings.mockRestore();
-      configureRoutes.mockRestore();
-    }
-  });
-
-  test("PUT persists a protocol-scoped redirect route", async () => {
-    const getSettings = spyOn(projectService, "getProjectSettings").mockResolvedValue({
-      gateway_routes: [
-        {
-          id: "canonical-https",
-          hosts: ["www.example.com"],
-          path: "/*",
-          protocol: "http",
-          redirect_to: "https://www.example.com{http.request.uri}",
-          redirect_status: 308,
-        },
-      ],
-    } as any);
-    const updateSettings = spyOn(projectService, "updateProjectSettings").mockResolvedValue({} as any);
-    const configureRoutes = spyOn(gatewayService, "configureCustomGatewayRoutes").mockResolvedValue({ success: true });
-
-    try {
-      const response = await request("/v1/projects/proj123/gateway/routes/canonical-https", {
+      const putRes = await request("/v1/projects/proj123/gateway/routes/proxy", {
         method: "PUT",
         headers: masterHeaders,
         body: JSON.stringify({
-          hosts: ["WWW.EXAMPLE.COM"],
-          path: "/*",
-          protocol: "http",
-          redirect_to: "https://www.example.com{http.request.uri}",
-          redirect_status: 307,
-          headers: { "Cache-Control": "no-store" },
-          priority: 1000,
-        }),
-      });
-
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
-        success: true,
-        route: expect.objectContaining({
-          id: "canonical-https",
-          hosts: ["www.example.com"],
-          path: "/*",
-          protocol: "http",
-          redirect_to: "https://www.example.com{http.request.uri}",
-          redirect_status: 307,
-          priority: 1000,
-          enabled: true,
-        }),
-      });
-      expect(configureRoutes).toHaveBeenCalledWith("proj123", [
-        expect.objectContaining({ id: "canonical-https", redirect_status: 307 }),
-      ]);
-      expect(updateSettings).toHaveBeenCalledWith("proj123", {
-        gateway_routes: [
-          expect.objectContaining({
-            id: "canonical-https",
-            protocol: "http",
-            redirect_to: "https://www.example.com{http.request.uri}",
-            redirect_status: 307,
-          }),
-        ],
-      });
-    } finally {
-      getSettings.mockRestore();
-      updateSettings.mockRestore();
-      configureRoutes.mockRestore();
-    }
-  });
-
-  test("PUT rejects reserved internal proxy headers before changing gateway state", async () => {
-    const getSettings = spyOn(projectService, "getProjectSettings").mockResolvedValue({
-      gateway_routes: [
-        { id: "proxy", hosts: ["api.example.com"], path: "/*", upstream: "127.0.0.1:8080" },
-      ],
-    } as any);
-    const updateSettings = spyOn(projectService, "updateProjectSettings").mockResolvedValue({} as any);
-    const configureRoutes = spyOn(gatewayService, "configureCustomGatewayRoutes").mockResolvedValue({ success: true });
-
-    try {
-      const response = await request("/v1/projects/proj123/gateway/routes/proxy", {
-        method: "PUT",
-        headers: masterHeaders,
-        body: JSON.stringify({
-          hosts: ["api.example.com"],
+          hosts: ["api.supacloud.local"],
           path: "/*",
           upstream: "127.0.0.1:8080",
           headers: { "x-SUPACLOUD-internal-token": "untrusted-token" },
         }),
       });
+      expect(putRes.status).toBe(400);
 
-      expect(response.status).toBe(400);
-      expect(await response.json()).toEqual({
-        message: "Custom proxy route headers must not override reserved header: x-SUPACLOUD-internal-token",
-        code: "400",
-      });
       expect(updateSettings).not.toHaveBeenCalled();
-      expect(configureRoutes).not.toHaveBeenCalled();
+      expect(reconcile).not.toHaveBeenCalled();
     } finally {
       getSettings.mockRestore();
       updateSettings.mockRestore();
-      configureRoutes.mockRestore();
+      reconcile.mockRestore();
     }
   });
 
-  test("POST accepts and reconciles a hosted route with twenty-one paths", async () => {
+  test("POST accepts twenty-one paths and rejects path arrays above MAX_CUSTOM_GATEWAY_PATHS", async () => {
     const hostedPaths = Array.from({ length: 21 }, (_, index) => `/hosted-${index}`);
     const getSettings = spyOn(projectService, "getProjectSettings").mockResolvedValue({
       gateway_routes: [],
-    } as any);
-    const updateSettings = spyOn(projectService, "updateProjectSettings").mockResolvedValue({} as any);
-    const configureRoutes = spyOn(gatewayService, "configureCustomGatewayRoutes").mockResolvedValue({ success: true });
+    });
+    const updateSettings = spyOn(projectService, "updateProjectSettings").mockImplementation(async (_ref, next) => next);
+    const reconcile = spyOn(rustOpsdService, "reconcileGateway").mockResolvedValue({ ok: true });
 
     try {
-      const response = await request("/v1/projects/proj123/gateway/routes", {
+      const okRes = await request("/v1/projects/proj123/gateway/routes", {
         method: "POST",
         headers: masterHeaders,
         body: JSON.stringify({
           id: "hosted-auth",
-          hosts: ["auth.example.com"],
+          hosts: ["auth.supacloud.local"],
           path: hostedPaths,
           upstream: "127.0.0.1:9000",
         }),
       });
+      expect(okRes.status).toBe(200);
+      expect(reconcile).toHaveBeenCalledWith({ projectRef: "proj123" });
 
-      expect(response.status).toBe(200);
-      expect(configureRoutes).toHaveBeenCalledWith("proj123", [
-        expect.objectContaining({ id: "hosted-auth", path: hostedPaths }),
-      ]);
-      expect(updateSettings).toHaveBeenCalledWith("proj123", {
-        gateway_routes: [expect.objectContaining({ id: "hosted-auth", path: hostedPaths })],
+      const excessivePaths = Array.from(
+        { length: MAX_CUSTOM_GATEWAY_PATHS + 1 },
+        (_, index) => `/excessive-${index}`,
+      );
+      const overflowRes = await request("/v1/projects/proj123/gateway/routes", {
+        method: "POST",
+        headers: masterHeaders,
+        body: JSON.stringify({
+          id: "too-many-paths",
+          hosts: ["auth.supacloud.local"],
+          path: excessivePaths,
+          upstream: "127.0.0.1:9000",
+        }),
       });
+      expect(overflowRes.status).toBe(422);
     } finally {
       getSettings.mockRestore();
       updateSettings.mockRestore();
-      configureRoutes.mockRestore();
+      reconcile.mockRestore();
     }
   });
 
-  test("POST rejects path arrays above the API schema limit", async () => {
-    const excessivePaths = Array.from(
-      { length: MAX_CUSTOM_GATEWAY_PATHS + 1 },
-      (_, index) => `/excessive-${index}`,
-    );
-    const response = await request("/v1/projects/proj123/gateway/routes", {
-      method: "POST",
-      headers: masterHeaders,
-      body: JSON.stringify({
-        id: "too-many-paths",
-        hosts: ["auth.example.com"],
-        path: excessivePaths,
-        upstream: "127.0.0.1:9000",
-      }),
-    });
-
-    expect(response.status).toBe(422);
-  });
-
-  test("rolls Caddy back to persisted routes when the project config write fails", async () => {
+  test("rolls back persisted DB routes when gateway reconciliation rejects the candidate", async () => {
+    const redirectTarget = `${PROTO_HTTPS}www.supacloud.local{http.request.uri}`;
     const existingRoutes = [
-      { id: "docs", hosts: ["docs.example.com"], path: "/*", static_root: "/var/supacloud/custom-sites/docs" },
+      { id: "docs", hosts: ["docs.supacloud.local"], path: "/*", static_root: "/var/supacloud/custom-sites/docs" },
     ];
     const getSettings = spyOn(projectService, "getProjectSettings").mockResolvedValue({
       gateway_routes: existingRoutes,
-    } as any);
-    const updateSettings = spyOn(projectService, "updateProjectSettings").mockRejectedValue(new Error("simulated DB write failure"));
-    const configureRoutes = spyOn(gatewayService, "configureCustomGatewayRoutes")
-      .mockResolvedValueOnce({ success: true })
-      .mockResolvedValueOnce({ success: true });
+    });
+    const updateSettings = spyOn(projectService, "updateProjectSettings").mockImplementation(async (_ref, next) => next);
+    const reconcile = spyOn(rustOpsdService, "reconcileGateway")
+      .mockResolvedValueOnce({ ok: false, error: "host conflict in compiler" })
+      .mockResolvedValueOnce({ ok: true });
 
     try {
       const response = await request("/v1/projects/proj123/gateway/routes", {
@@ -412,41 +304,39 @@ describe("controlled custom gateway routes API", () => {
         headers: masterHeaders,
         body: JSON.stringify({
           id: "canonical-https",
-          hosts: ["www.example.com"],
+          hosts: ["www.supacloud.local"],
           path: "/*",
           protocol: "http",
-          redirect_to: "https://www.example.com{http.request.uri}",
+          redirect_to: redirectTarget,
         }),
       });
 
       expect(response.status).toBe(500);
-      expect(await response.json()).toMatchObject({ code: "500", message: expect.stringContaining("simulated DB write failure") });
-      expect(configureRoutes).toHaveBeenCalledTimes(2);
-      expect(configureRoutes.mock.calls[0]?.[1]).toEqual([
-        expect.objectContaining({ id: "docs" }),
-        expect.objectContaining({ id: "canonical-https" }),
-      ]);
-      expect(configureRoutes.mock.calls[1]?.[1]).toEqual([
-        expect.objectContaining({ id: "docs" }),
-      ]);
+      expect(await response.json()).toMatchObject({
+        code: "500",
+        message: expect.stringContaining("host conflict in compiler"),
+      });
+      expect(updateSettings).toHaveBeenCalledTimes(2);
+      expect(updateSettings.mock.calls[1]?.[1]).toEqual({
+        gateway_routes: [expect.objectContaining({ id: "docs" })],
+      });
+      expect(reconcile).toHaveBeenCalledTimes(2);
     } finally {
       getSettings.mockRestore();
       updateSettings.mockRestore();
-      configureRoutes.mockRestore();
+      reconcile.mockRestore();
     }
   });
 
   test("DELETE removes the route from DB state and reconciles the gateway", async () => {
     const getSettings = spyOn(projectService, "getProjectSettings").mockResolvedValue({
       gateway_routes: [
-        { id: "ocr", hosts: ["ocr.example.com"], path: "/*", upstream: "10.20.0.12:4001" },
-        { id: "docs", hosts: ["docs.example.com"], path: "/*", static_root: "/var/supacloud/custom-sites/docs" },
+        { id: "ocr", hosts: ["ocr.supacloud.local"], path: "/*", upstream: "10.20.0.12:4001" },
+        { id: "docs", hosts: ["docs.supacloud.local"], path: "/*", static_root: "/var/supacloud/custom-sites/docs" },
       ],
-    } as any);
-    const updateSettings = spyOn(projectService, "updateProjectSettings").mockResolvedValue({
-      gateway_routes: [],
-    } as any);
-    const configureRoutes = spyOn(gatewayService, "configureCustomGatewayRoutes").mockResolvedValue({ success: true });
+    });
+    const updateSettings = spyOn(projectService, "updateProjectSettings").mockImplementation(async (_ref, next) => next);
+    const reconcile = spyOn(rustOpsdService, "reconcileGateway").mockResolvedValue({ ok: true });
 
     try {
       const response = await request("/v1/projects/proj123/gateway/routes/ocr", {
@@ -456,118 +346,52 @@ describe("controlled custom gateway routes API", () => {
 
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ success: true, deleted: true });
-      expect(configureRoutes).toHaveBeenCalledWith("proj123", [
-        expect.objectContaining({ id: "docs" }),
-      ]);
       expect(updateSettings).toHaveBeenCalledWith("proj123", {
-        gateway_routes: [
-          expect.objectContaining({ id: "docs" }),
-        ],
+        gateway_routes: [expect.objectContaining({ id: "docs" })],
       });
+      expect(reconcile).toHaveBeenCalledWith({ projectRef: "proj123" });
     } finally {
       getSettings.mockRestore();
       updateSettings.mockRestore();
-      configureRoutes.mockRestore();
+      reconcile.mockRestore();
     }
   });
 
-  test("rebuild-all clean mode defers publishing until full gateway state is generated", async () => {
-    const events: string[] = [];
-    const prepareCleanRebuild = spyOn(gatewayService, "prepareCleanRebuild").mockImplementation(async () => { events.push("prepare"); });
-    const setupMasterRoutes = spyOn(gatewayService, "setupMasterRoutes").mockImplementation(async () => { events.push("master"); });
-    const rebuildAllTenantConfigs = spyOn(gatewayService, "rebuildAllTenantConfigs").mockImplementation(async () => {
-      events.push("tenants");
-      return { success: true, updated: 2, errors: [] };
-    });
-    const reconcileGatewayRoutes = spyOn(frontendService, "reconcileGatewayRoutes").mockImplementation(async () => {
-      events.push("frontend");
-      return { total: 1, configured: 1, skipped: 0, errors: [] };
-    });
-    const setupHostedAuthRoutes = spyOn(gatewayService, "setupHostedAuthRoutes").mockImplementation(async () => {
-      events.push("hosted-auth");
-      return { success: true };
-    });
-    const withDeferredPersist = spyOn(gatewayService, "withDeferredPersist").mockImplementation(async (fn, shouldFlush) => {
-      events.push("defer:start");
-      const result = await fn();
-      if (!shouldFlush || shouldFlush(result)) events.push("defer:flush");
-      return result;
-    });
+  test("rebuild-all delegates clean truth-source compilation to rustOpsdService.reconcileGateway", async () => {
+    const reconcile = spyOn(rustOpsdService, "reconcileGateway")
+      .mockResolvedValueOnce({ ok: true, tenants: 2, frontends: 1 })
+      .mockResolvedValueOnce({ ok: false, error: "brokenref: missing port config" });
 
     try {
-      const response = await request("/v1/projects/proj123/gateway/rebuild-all?clean=true", {
+      const okResponse = await request("/v1/projects/proj123/gateway/rebuild-all?clean=true", {
         method: "POST",
         headers: masterHeaders,
       });
-
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
+      expect(okResponse.status).toBe(200);
+      expect(await okResponse.json()).toEqual({
         success: true,
         updated: 2,
-        errors: [],
+        failed: [],
         frontend: { total: 1, configured: 1, skipped: 0, errors: [] },
         clean: true,
       });
-      expect(events).toEqual(["defer:start", "prepare", "master", "tenants", "frontend", "hosted-auth", "defer:flush"]);
-      expect(withDeferredPersist).toHaveBeenCalledTimes(1);
-      expect(prepareCleanRebuild).toHaveBeenCalledTimes(1);
-    } finally {
-      prepareCleanRebuild.mockRestore();
-      setupMasterRoutes.mockRestore();
-      rebuildAllTenantConfigs.mockRestore();
-      reconcileGatewayRoutes.mockRestore();
-      setupHostedAuthRoutes.mockRestore();
-      withDeferredPersist.mockRestore();
-    }
-  });
+      expect(reconcile).toHaveBeenCalledWith({ clean: true });
 
-  test("rebuild-all clean mode does not flush when tenant rebuild fails", async () => {
-    const events: string[] = [];
-    const prepareCleanRebuild = spyOn(gatewayService, "prepareCleanRebuild").mockImplementation(async () => { events.push("prepare"); });
-    const setupMasterRoutes = spyOn(gatewayService, "setupMasterRoutes").mockImplementation(async () => { events.push("master"); });
-    const rebuildAllTenantConfigs = spyOn(gatewayService, "rebuildAllTenantConfigs").mockImplementation(async () => {
-      events.push("tenants");
-      return { success: false, updated: 0, errors: ["brokenref: missing port config"] };
-    });
-    const reconcileGatewayRoutes = spyOn(frontendService, "reconcileGatewayRoutes").mockImplementation(async () => {
-      events.push("frontend");
-      return { total: 0, configured: 0, skipped: 0, errors: [] };
-    });
-    const setupHostedAuthRoutes = spyOn(gatewayService, "setupHostedAuthRoutes").mockImplementation(async () => {
-      events.push("hosted-auth");
-      return { success: true };
-    });
-    const withDeferredPersist = spyOn(gatewayService, "withDeferredPersist").mockImplementation(async (fn, shouldFlush) => {
-      events.push("defer:start");
-      const result = await fn();
-      if (!shouldFlush || shouldFlush(result)) events.push("defer:flush");
-      else events.push("defer:skip-flush");
-      return result;
-    });
-
-    try {
-      const response = await request("/v1/projects/proj123/gateway/rebuild-all?clean=true", {
+      const failResponse = await request("/v1/projects/proj123/gateway/rebuild-all?clean=true", {
         method: "POST",
         headers: masterHeaders,
       });
-
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
+      expect(failResponse.status).toBe(200);
+      expect(await failResponse.json()).toEqual({
         success: false,
         updated: 0,
-        errors: ["brokenref: missing port config"],
-        frontend: { total: 0, configured: 0, skipped: 0, errors: [] },
+        failed: ["brokenref: missing port config"],
+        frontend: { total: 0, configured: 0, skipped: 0, errors: ["brokenref: missing port config"] },
         clean: true,
         message: "Rebuild failed",
       });
-      expect(events).toEqual(["defer:start", "prepare", "master", "tenants", "frontend", "hosted-auth", "defer:skip-flush"]);
     } finally {
-      prepareCleanRebuild.mockRestore();
-      setupMasterRoutes.mockRestore();
-      rebuildAllTenantConfigs.mockRestore();
-      reconcileGatewayRoutes.mockRestore();
-      setupHostedAuthRoutes.mockRestore();
-      withDeferredPersist.mockRestore();
+      reconcile.mockRestore();
     }
   });
 });

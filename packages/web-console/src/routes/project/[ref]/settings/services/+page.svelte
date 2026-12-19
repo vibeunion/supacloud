@@ -28,7 +28,7 @@
     gotrue: { name: "GoTrue", icon: Shield },
     realtime: { name: "Realtime", icon: Radio },
     storage: { name: "Storage", icon: HardDrive },
-    caddy: { name: "Caddy", icon: Activity },
+    "edge-gateway": { name: "Pingap Edge Gateway", icon: Activity },
   };
 
   async function load(): Promise<void> {

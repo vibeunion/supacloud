@@ -1,7 +1,7 @@
 import { parseAuthRuntimeDescriptor, type AuthRuntimeDescriptor } from "./auth-runtime";
 import { requestValidatedJson } from "./validated-json";
 
-export const serviceIds = ["postgresql", "postrust", "gotrue", "realtime", "storage", "caddy"] as const;
+export const serviceIds = ["postgresql", "postrust", "gotrue", "realtime", "storage", "edge-gateway"] as const;
 export type ServiceId = typeof serviceIds[number];
 export type ServiceAction = "start" | "stop" | "restart";
 export type ProjectAction = "restore" | "restart" | "pause";
@@ -43,7 +43,7 @@ export function parseServiceControlState(value: unknown, projectRef: string): Se
   const expectedUnits: Record<ServiceId, string> = {
     postgresql: "patroni", postrust: `supacloud-postrust@${projectRef}`,
     gotrue: `supacloud-gotrue@${authRuntime.authority_project_ref}`,
-    realtime: "supacloud-realtime", storage: "supacloud-storage", caddy: "supacloud-caddy",
+    realtime: "supacloud-realtime", storage: "supacloud-storage", "edge-gateway": "supacloud-edge-gateway",
   };
   const seen = new Set<ServiceId>();
   const services = data.services.map((item: unknown): ControlledService => {

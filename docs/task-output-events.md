@@ -190,7 +190,7 @@ database. They test real HTTP/service/SDK/database composition with fixture iden
 not a live GoTrue issuer or model. Unit tests alone are not rollout acceptance.
 
 Remaining gates include real authenticated browser/gateway/GoTrue/model execution,
-provider cancellation, multi-process runtime crash and Caddy reload scenarios,
+provider cancellation, multi-process runtime crash and Pingap reload scenarios,
 production timer deployment and measured throughput/capacity/SLOs. Shared output
 quotas and a deployable retention command are implemented; production activation
 and capacity evidence are still required.

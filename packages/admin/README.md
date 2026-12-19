@@ -131,7 +131,7 @@ npx @supacloud/admin project service_control --ref abc123 --service gotrue --ser
 ```
 
 `ssh versions` emits JSON with `schema_version: 1` and fixed
-`management_api`, `edge_runtime`, `caddy`, and `web_console` component fields.
+`management_api`, `edge_runtime`, `pingap`, and `web_console` component fields.
 Each component reports `status` as `ok`, `unknown`, or `error`; a failed probe
 never substitutes a guessed version. Binary evidence is bound to the active
 systemd `ExecStart`, and Web Console evidence comes from its component marker
@@ -286,7 +286,7 @@ an invalid cached asset fails instead of being installed.
 With `--artifact_transport remote` (the default), omitting
 `--edge_runtime_version` retains the Management and Web Console-only upgrade
 behavior and reports that Edge Runtime was not upgraded. Local transport
-requires exact Management and Edge Runtime versions. Caddy and GoTrue are
+requires exact Management and Edge Runtime versions. Pingap and GoTrue are
 outside this transaction and are not replaced.
 
 The remote transport allows the same 30-minute transaction window plus bounded
@@ -433,7 +433,7 @@ gives up.
 Credentials remain environment-only; logical backup commands accept no token,
 password, or service-role flags.
 
-Gateway / Caddy commands (config is injected via the Caddy JSON Admin API; requires admin privileges):
+Gateway / Pingap commands (config is injected via the Pingap JSON Admin API; requires admin privileges):
 
 - `gateway routes` — list custom gateway routes
 - `gateway upsert_route` — create or replace a route

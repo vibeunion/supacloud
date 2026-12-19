@@ -9,6 +9,12 @@ import {
   type TenantDataPlaneProjection,
   type TenantServingStatus,
 } from "@supacloud/delivery/release-saga-contract";
+import { config } from "../config";
+import type { ApplicationGatewayInput } from "./application-gateway";
+import {
+  FRONTEND_GATEWAY_DURABILITY_UNKNOWN_CODE,
+  type FrontendReleaseGateway,
+} from "./frontend-release-contract";
 
 function resolvePostrustPort(cfg: Record<string, unknown>): number {
   for (const key of ["postrust_port", "pgrst_port", "postgrest_port", "rest_port"]) {
@@ -77,11 +83,61 @@ export interface DataPlaneReconcileReport {
   status: number;
 }
 
+export interface GatewayReconcileOptions {
+  projectRef?: string | undefined;
+  studioDomain?: string | undefined;
+  studioPort?: number | undefined;
+  clean?: boolean | undefined;
+  applicationUpsert?: unknown;
+  applicationRemove?: {
+    project_ref: string;
+    application_id: string;
+    environment_id: string;
+    activation_id: string;
+  } | undefined;
+}
+
+export interface GatewayReconcileResult {
+  ok: boolean;
+  status: number;
+  configHash?: string | undefined;
+  tenants?: number | undefined;
+  frontends?: number | undefined;
+  applications?: number | undefined;
+  certificates?: number | undefined;
+  errorCode?: string | undefined;
+  error?: string | undefined;
+}
+
+export interface DeployGatewayCertificateInput {
+  projectRef: string;
+  cert: string;
+  key: string;
+  domains: string[];
+  existingCertificateId?: string | undefined;
+}
+
+export interface DeployGatewayCertificateResult {
+  ok: boolean;
+  certificateId?: string | undefined;
+  configHash?: string | undefined;
+  error?: string | undefined;
+}
+
+export interface ApplicationDeploymentGatewayPort {
+  configureApplicationRoute(input: ApplicationGatewayInput): Promise<void>;
+  removeApplicationRoute(input: ApplicationGatewayInput): Promise<void>;
+  verifyApplicationRoute(input: ApplicationGatewayInput): Promise<void>;
+  verifyApplicationRouteAbsent(input: ApplicationGatewayInput): Promise<void>;
+}
+
 export interface RustOpsdServiceOptions {
   opsdBaseUrl?: string;
   opsdControlToken?: string | undefined;
   dataGatewayBaseUrl?: string;
   dataGatewayInternalToken?: string | undefined;
+  gatewayBaseUrl?: string;
+  gatewayAdminToken?: string | undefined;
   timeoutMs?: number;
   fetchImpl?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 }
@@ -89,6 +145,7 @@ export interface RustOpsdServiceOptions {
 const LOOPBACK_HOST = "127.0.0.1";
 const DEFAULT_OPSD_PORT = 9110;
 const DEFAULT_DATA_GATEWAY_PORT = 9112;
+const DEFAULT_GATEWAY_ADMIN_PORT = 2019;
 
 function loopbackOrigin(port: number): string {
   return ["http", `://${LOOPBACK_HOST}:${port}`].join("");
@@ -118,13 +175,24 @@ async function parseJsonSafe(response: Response): Promise<Record<string, unknown
   }
 }
 
+function createDurabilityUnknownError(message: string): Error & { code: string } {
+  const err = new Error(message) as Error & { code: string };
+  err.code = FRONTEND_GATEWAY_DURABILITY_UNKNOWN_CODE;
+  return err;
+}
+
 export class RustOpsdService {
   private readonly opsdBaseUrl: string;
   private readonly opsdControlToken: string | undefined;
   private readonly dataGatewayBaseUrl: string;
   private readonly dataGatewayInternalToken: string | undefined;
+  private readonly explicitGatewayBaseUrl: string | undefined;
+  private readonly explicitGatewayAdminToken: string | undefined;
   private readonly timeoutMs: number;
   private readonly fetchImpl: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+  readonly frontendReleaseGateway: FrontendReleaseGateway;
+  readonly applicationDeploymentGateway: ApplicationDeploymentGatewayPort;
 
   constructor(options: RustOpsdServiceOptions = {}) {
     this.opsdBaseUrl = normalizeBaseUrl(
@@ -141,8 +209,85 @@ export class RustOpsdService {
       options.dataGatewayInternalToken
       ?? process.env["DATA_GATEWAY_INTERNAL_TOKEN"]?.trim()
       ?? undefined;
+    this.explicitGatewayBaseUrl = options.gatewayBaseUrl
+      ? normalizeBaseUrl(options.gatewayBaseUrl, loopbackOrigin(DEFAULT_GATEWAY_ADMIN_PORT))
+      : undefined;
+    this.explicitGatewayAdminToken = options.gatewayAdminToken;
     this.timeoutMs = options.timeoutMs ?? 60_000;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+
+    this.frontendReleaseGateway = {
+      configureFrontendRoute: async (route) => {
+        const res = await this.reconcileGateway({ projectRef: route.projectRef });
+        if (!res.ok) {
+          if (res.errorCode === FRONTEND_GATEWAY_DURABILITY_UNKNOWN_CODE) {
+            throw createDurabilityUnknownError(res.error ?? "Gateway durability could not be proven");
+          }
+          throw new Error(res.error ?? `Edge gateway reconcile failed (${res.status})`);
+        }
+      },
+      removeFrontendRoute: async (projectRef) => {
+        const res = await this.reconcileGateway({ projectRef });
+        if (!res.ok) {
+          if (res.errorCode === FRONTEND_GATEWAY_DURABILITY_UNKNOWN_CODE) {
+            throw createDurabilityUnknownError(res.error ?? "Gateway durability could not be proven");
+          }
+          throw new Error(res.error ?? `Edge gateway reconcile failed (${res.status})`);
+        }
+      },
+      readFrontendStaticRoot: (projectRef, deploymentId) =>
+        this.readFrontendGatewayStaticRoot(projectRef, deploymentId),
+    };
+
+    this.applicationDeploymentGateway = {
+      configureApplicationRoute: async (input) => {
+        const res = await this.reconcileGateway({
+          projectRef: input.runtime.release.project_ref,
+          applicationUpsert: input,
+        });
+        if (!res.ok) {
+          throw new Error(res.error ?? `Application route reconcile failed (${res.status})`);
+        }
+      },
+      removeApplicationRoute: async (input) => {
+        const res = await this.reconcileGateway({
+          projectRef: input.runtime.release.project_ref,
+          applicationRemove: {
+            project_ref: input.runtime.release.project_ref,
+            application_id: input.runtime.release.application_id,
+            environment_id: input.runtime.environmentId,
+            activation_id: input.runtime.activationId,
+          },
+        });
+        if (!res.ok) {
+          throw new Error(res.error ?? `Application route removal failed (${res.status})`);
+        }
+      },
+      verifyApplicationRoute: (input) => this.verifyApplicationGatewayRoute(input),
+      verifyApplicationRouteAbsent: (input) => this.verifyApplicationGatewayRouteAbsent(input),
+    };
+  }
+
+  private resolveGatewayBaseUrl(): string {
+    return (
+      this.explicitGatewayBaseUrl
+      ?? normalizeBaseUrl(
+        config.gatewayAdminUrl,
+        loopbackOrigin(DEFAULT_GATEWAY_ADMIN_PORT),
+      )
+    );
+  }
+
+  private gatewayHeaders(contentTypeJson: boolean): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (contentTypeJson) {
+      headers["content-type"] = "application/json";
+    }
+    const token = (this.explicitGatewayAdminToken ?? config.gatewayAdminToken)?.trim();
+    if (token) {
+      headers["authorization"] = `Bearer ${token}`;
+    }
+    return headers;
   }
 
   private opsdHeaders(principal?: RustOpsPrincipal): Record<string, string> {
@@ -200,6 +345,197 @@ export class RustOpsdService {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async checkGatewayHealth(): Promise<{
+    ok: boolean;
+    status: number;
+    configHash?: string | undefined;
+    error?: string | undefined;
+  }> {
+    const resp = await this.requestJson(`${this.resolveGatewayBaseUrl()}/health`, {
+      method: "GET",
+      headers: this.gatewayHeaders(false),
+    });
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      configHash: typeof resp.body["config_hash"] === "string" ? resp.body["config_hash"] : undefined,
+      error: resp.ok
+        ? undefined
+        : String(resp.body["error"] ?? resp.body["message"] ?? `HTTP ${resp.status}`),
+    };
+  }
+
+  async waitForGatewayReady(
+    options: { maxAttempts?: number; intervalMs?: number } = {},
+  ): Promise<{ ready: boolean; attempts: number; error?: string | undefined }> {
+    const maxAttempts = Math.max(1, options.maxAttempts ?? 60);
+    const intervalMs = Math.max(0, options.intervalMs ?? 1000);
+    let lastError: string | undefined;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const probe = await this.checkGatewayHealth();
+      if (probe.ok) {
+        return { ready: true, attempts: attempt };
+      }
+      lastError = probe.error;
+      if (attempt < maxAttempts && intervalMs > 0) {
+        await Bun.sleep(intervalMs);
+      }
+    }
+    return {
+      ready: false,
+      attempts: maxAttempts,
+      error: lastError ?? "supacloud-edge-gateway Admin API did not become ready",
+    };
+  }
+
+  async reconcileGateway(
+    options: GatewayReconcileOptions = {},
+  ): Promise<GatewayReconcileResult> {
+    const payload: Record<string, unknown> = {};
+    if (options.projectRef !== undefined) payload["project_ref"] = options.projectRef;
+    if (options.studioDomain !== undefined) payload["studio_domain"] = options.studioDomain;
+    if (options.studioPort !== undefined) payload["studio_port"] = options.studioPort;
+    if (options.clean !== undefined) payload["clean"] = options.clean;
+    if (options.applicationUpsert !== undefined) {
+      payload["application_upsert"] = options.applicationUpsert;
+    }
+    if (options.applicationRemove !== undefined) {
+      payload["application_remove"] = options.applicationRemove;
+    }
+
+    const resp = await this.requestJson(`${this.resolveGatewayBaseUrl()}/api/v1/reconcile`, {
+      method: "POST",
+      headers: this.gatewayHeaders(true),
+      body: JSON.stringify(payload),
+    });
+
+    const errorCode =
+      typeof resp.body["error_code"] === "string" ? resp.body["error_code"] : undefined;
+    const errorMsg =
+      typeof resp.body["error"] === "string"
+        ? resp.body["error"]
+        : typeof resp.body["message"] === "string"
+          ? resp.body["message"]
+          : undefined;
+
+    return {
+      ok: resp.ok && resp.body["ok"] !== false,
+      status: resp.status,
+      configHash: typeof resp.body["config_hash"] === "string" ? resp.body["config_hash"] : undefined,
+      tenants: typeof resp.body["tenants"] === "number" ? resp.body["tenants"] : undefined,
+      frontends: typeof resp.body["frontends"] === "number" ? resp.body["frontends"] : undefined,
+      applications: typeof resp.body["applications"] === "number" ? resp.body["applications"] : undefined,
+      certificates: typeof resp.body["certificates"] === "number" ? resp.body["certificates"] : undefined,
+      errorCode,
+      error: resp.ok ? undefined : (errorMsg ?? `HTTP ${resp.status}`),
+    };
+  }
+
+  scheduleGatewaySync(projectRef?: string): void {
+    const isTestEnv =
+      process.env.NODE_ENV === "test"
+      || process.env["BUN_ENV"] === "test";
+    if (isTestEnv && process.env["SUPACLOUD_FORCE_OPSD_HOOKS"] !== "1") {
+      return;
+    }
+    void (async () => {
+      try {
+        const { sql } = await import("../db");
+        const payload = projectRef ?? "";
+        await sql`SELECT pg_notify('supacloud_gateway_sync', ${payload})`;
+      } catch {
+        // Fallback to direct loopback RPC if PG notify is unavailable
+      }
+      await this.reconcileGateway(projectRef ? { projectRef } : {});
+    })().catch(() => undefined);
+  }
+
+  async readFrontendGatewayStaticRoot(
+    projectRef: string,
+    deploymentId: string,
+  ): Promise<string | null> {
+    const url = `${this.resolveGatewayBaseUrl()}/api/v1/frontends/${encodeURIComponent(projectRef)}/${encodeURIComponent(deploymentId)}`;
+    const resp = await this.requestJson(url, {
+      method: "GET",
+      headers: this.gatewayHeaders(false),
+    });
+    if (!resp.ok) {
+      throw new Error(
+        String(resp.body["error"] ?? resp.body["message"] ?? `Frontend gateway readback failed (${resp.status})`),
+      );
+    }
+    const root = resp.body["static_root"];
+    if (root === null || root === undefined) return null;
+    if (typeof root === "string") return root;
+    throw new Error("Invalid static_root returned by supacloud-edge-gateway");
+  }
+
+  async verifyApplicationGatewayRoute(input: ApplicationGatewayInput): Promise<void> {
+    const resp = await this.requestJson(
+      `${this.resolveGatewayBaseUrl()}/api/v1/applications/verify`,
+      {
+        method: "POST",
+        headers: this.gatewayHeaders(true),
+        body: JSON.stringify(input),
+      },
+    );
+    if (!resp.ok || resp.body["ok"] !== true) {
+      throw new Error(
+        String(resp.body["error"] ?? resp.body["message"] ?? "APPLICATION_GATEWAY_VERIFY_FAILED"),
+      );
+    }
+  }
+
+  async verifyApplicationGatewayRouteAbsent(input: ApplicationGatewayInput): Promise<void> {
+    const resp = await this.requestJson(
+      `${this.resolveGatewayBaseUrl()}/api/v1/applications/verify-absent`,
+      {
+        method: "POST",
+        headers: this.gatewayHeaders(true),
+        body: JSON.stringify(input),
+      },
+    );
+    if (!resp.ok || resp.body["ok"] !== true) {
+      throw new Error(
+        String(resp.body["error"] ?? resp.body["message"] ?? "APPLICATION_GATEWAY_STILL_ROUTED"),
+      );
+    }
+  }
+
+  async deployGatewayCertificate(
+    input: DeployGatewayCertificateInput,
+  ): Promise<DeployGatewayCertificateResult> {
+    const resp = await this.requestJson(
+      `${this.resolveGatewayBaseUrl()}/api/v1/certificates/deploy`,
+      {
+        method: "POST",
+        headers: this.gatewayHeaders(true),
+        body: JSON.stringify({
+          project_ref: input.projectRef,
+          cert: input.cert,
+          key: input.key,
+          domains: input.domains,
+          ...(input.existingCertificateId === undefined
+            ? {}
+            : { existing_certificate_id: input.existingCertificateId }),
+        }),
+      },
+    );
+    if (!resp.ok || resp.body["ok"] !== true) {
+      return {
+        ok: false,
+        error: String(resp.body["error"] ?? resp.body["message"] ?? `Certificate deploy failed (${resp.status})`),
+      };
+    }
+    return {
+      ok: true,
+      certificateId:
+        typeof resp.body["certificate_id"] === "string" ? resp.body["certificate_id"] : undefined,
+      configHash:
+        typeof resp.body["config_hash"] === "string" ? resp.body["config_hash"] : undefined,
+    };
   }
 
   async submitProjectRelease(
@@ -354,6 +690,7 @@ export class RustOpsdService {
       return;
     }
     void this.reconcileTenantsFromDatabase().catch(() => undefined);
+    this.scheduleGatewaySync();
   }
 
   async syncTenantsToDataPlane(

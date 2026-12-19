@@ -6,7 +6,7 @@ This document details the technical solution design for multi-project management
 
 ## 1. Architecture Overview
 
-Multiple Supabase projects are run with logical isolation by sharing infrastructure (Pigsty PostgreSQL, the SupaCloud Caddy gateway, and object storage).
+Multiple Supabase projects are run with logical isolation by sharing infrastructure (Pigsty PostgreSQL, the SupaCloud Pingap gateway, and object storage).
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -26,7 +26,7 @@ Multiple Supabase projects are run with logical isolation by sharing infrastruct
 ├─────────────────────────────────────────────────────────────┤
 │                    Shared Infrastructure                     │
 │  ┌────────────┐  ┌────────────┐  ┌────────────┐             │
-│  │ PostgreSQL │  │   Caddy    │  │ Obj Storage│             │
+│  │ PostgreSQL │  │   Pingap    │  │ Obj Storage│             │
 │  │  (Pigsty)  │  │  Gateway   │  │(JuiceFS/…) │             │
 │  └────────────┘  └────────────┘  └────────────┘             │
 └─────────────────────────────────────────────────────────────┘
@@ -93,13 +93,13 @@ CREATE INDEX idx_projects_status ON projects(status);
 
 ### 2.4 DNS and Routing Isolation
 
-Dynamic Vhost generation via Caddy Admin API-driven routing. Management API publishes Caddy routes programmatically.
+Dynamic Vhost generation via Pingap Edge Gateway Admin API-driven routing. Management API publishes Pingap routes programmatically.
 
 | Domain Pattern | Routing Target |
 |----------------|----------------|
-| `api.example.com` | Shared Caddy Gateway |
+| `api.example.com` | Shared Pingap Gateway |
 | `studio.example.com` | Shared Studio Console |
-| `<project>.api.example.com` | Caddy + Tenant Header |
+| `<project>.api.example.com` | Pingap + Tenant Header |
 
 ---
 
@@ -128,9 +128,9 @@ Migration is project-scoped and writes ES256 `JWT_KEYS` / `JWT_JWKS` material in
 
 Existing `anon` and `service_role` API keys remain project-scoped and verifiable during migration. They are not shared across projects or accounts.
 
-### 3.4 Caddy Gateway Integration
+### 3.4 Pingap Gateway Integration
 
-Caddy dynamically routes requests for different projects based on `Host` header and the route JSON published by Management API.
+Pingap dynamically routes requests for different projects based on `Host` header and the route JSON published by Management API.
 
 ---
 
@@ -246,7 +246,7 @@ storage_manager.sh credentials <project_ref>
 
 #### Gateway routing
 
-Caddy routing is no longer managed through a standalone shell helper. The Management API publishes tenant routes, rate limiting, CORS, and TLS state directly to the Caddy Admin API.
+Pingap routing is no longer managed through a standalone shell helper. The Management API publishes tenant routes, rate limiting, CORS, and TLS state directly to the Pingap Edge Gateway Admin API.
 
 ---
 
@@ -362,7 +362,7 @@ supacloud_project_storage_bytes{project_ref="abc123"}
 3. Create database → Rollback on failure
 4. Create storage bucket → Rollback database on failure
 5. Generate JWT keys
-6. Configure Caddy routing
+6. Configure Pingap routing
 7. Update status: active
 ```
 
@@ -380,7 +380,7 @@ supacloud_project_storage_bytes{project_ref="abc123"}
 |-------|------|--------|
 | 1 | Basic API + Database layer | Runnable CRUD API |
 | 2 | Shell script integration | Complete project creation flow |
-| 3 | Caddy dynamic routing | Multi-tenant domain support |
+| 3 | Pingap dynamic routing | Multi-tenant domain support |
 | 4 | Monitoring integration | Grafana multi-project dashboard |
 | 5 | CLI segmentation | Separate operator and project-user workflows |
 

@@ -99,6 +99,6 @@ command with optional systemd units. They do not change attempt settlement seman
 
 Remaining production gates: real authenticated browser/gateway/GoTrue end-to-end
 execution, live model integration and cancellation, multi-process runtime crash
-and Caddy reload scenarios, actual retention scheduler deployment, and measured
+and Pingap reload scenarios, actual retention scheduler deployment, and measured
 SLO/capacity acceptance. Fixture HTTP tests are not a claim that all of these
 rollout gates have passed.

@@ -146,7 +146,7 @@ cleanup exclusion, grants and the actual HTTP/service error mapping. The command
 compiled in CI and fails without the required pin/configuration.
 
 This is not proof of production throughput, real-browser/GoTrue/model end-to-end behavior,
-provider physical cancellation, multi-process runtime crash/Caddy reload recovery, or a
+provider physical cancellation, multi-process runtime crash/Pingap reload recovery, or a
 production timer installation. Those remain explicit rollout acceptance gates. The
 shared ledger does not replace existing task concurrency, gateway limits or Realtime
 connection controls, and does not claim exactly-once external execution.

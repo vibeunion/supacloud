@@ -250,10 +250,10 @@ GET /v1/projects/:ref/frontend/frameworks
   `@sveltejs/adapter-node`。SupaCloud 会校验 `build/index.js`，保留
   `package.json` 与已安装的生产依赖，并通过 Node 启动服务。
 - SSG/SPA 项目使用 `framework: "sveltekit-static"`，并配置
-  `@sveltejs/adapter-static`。产物由 Caddy 直接托管，不启动 SSR 进程。
+  `@sveltejs/adapter-static`。产物由 Pingap 直接托管，不启动 SSR 进程。
 - SSR 默认探测 `/`；可以通过 `health_check_path` 改成 `/healthz`、
   `/ready` 等应用路由。任意非 5xx 响应表示进程已经就绪。
-- SvelteKit SSR service 会信任 Caddy 注入的 `x-forwarded-proto`、
+- SvelteKit SSR service 会信任 Pingap 注入的 `x-forwarded-proto`、
   `x-forwarded-host` 和 `x-forwarded-port`，以便 form actions、重定向和
   服务端 URL 推导使用外部访问地址。
 
@@ -375,11 +375,11 @@ curl -X POST http://localhost:9090/v1/projects/my-project/frontend/deployments/a
 | `success` | 构建成功，已部署 |
 | `failed` | 构建失败 |
 
-## Caddy 路由
+## Pingap 路由
 
-系统会在部署构建成功后，通过 SupaCloud Caddy API 为默认域名和自定义域名创建托管路由。
-默认域名格式为 `<部署ID>.<项目ref>.<BASE_DOMAIN>`；静态站点由 Caddy 直接提供文件服务，
-SSR 站点则由 Caddy 反向代理到对应的受管进程。无需安装或维护 Nginx。
+系统会在部署构建成功后，通过 SupaCloud Pingap API 为默认域名和自定义域名创建托管路由。
+默认域名格式为 `<部署ID>.<项目ref>.<BASE_DOMAIN>`；静态站点由 Pingap 直接提供文件服务，
+SSR 站点则由 Pingap 反向代理到对应的受管进程。无需安装或维护 Nginx。
 
 ## 前端发布版本指针
 

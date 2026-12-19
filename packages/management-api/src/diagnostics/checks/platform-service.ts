@@ -44,7 +44,7 @@ registerCheck({
   repairable: false,
   async run(): Promise<DiagnosticCheckResult | null> {
     const { config } = await import("../../config");
-    const gateway = { unit: "supacloud-caddy", label: "Caddy Gateway" };
+    const gateway = { unit: "supacloud-edge-gateway", label: "Pingap Edge Gateway" };
     const services = [
       { unit: "supacloud", label: "Management API" },
       gateway,

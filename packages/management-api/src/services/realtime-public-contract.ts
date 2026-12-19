@@ -2,7 +2,7 @@
  * Published Realtime contract for `@supabase/supabase-js`.
  *
  * The client connects to `wss://<project-api-host>/realtime/v1/websocket`.
- * Caddy forwards that path to Management API. Management API accepts the
+ * The edge gateway forwards that path to Management API. Management API accepts the
  * upgrade and proxies the socket to the Realtime gateway
  * (`REALTIME_ADMIN_URL`, default `http://127.0.0.1:4000`), rewriting
  * `/realtime/v1` to `/socket`. The default gateway is the Rust

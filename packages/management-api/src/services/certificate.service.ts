@@ -10,7 +10,7 @@ import {
   resolveProjectStudioHost,
 } from "../utils/project-routing";
 import { normalizeFrontendCertificateDomain } from "../utils/frontend-security";
-import { gatewayService } from "./gateway.service";
+import { rustOpsdService } from "./rust-opsd.service";
 
 export type CertificateMode = "lego" | "manual";
 export type CertificateChallenge = "dns-01" | "http-01";
@@ -165,14 +165,14 @@ export class CertificateService {
     if (!settings) return { success: false, error: "Project not found" };
     const domains = normalizeDomains(input.domains).length > 0 ? normalizeDomains(input.domains) : settings.domains;
 
-    const result = await gatewayService.upsertCertificateForSnis({
+    const result = await rustOpsdService.deployGatewayCertificate({
       projectRef: ref,
       cert: input.cert,
       key: input.key,
-      snis: domains,
+      domains,
       existingCertificateId: settings.certificate_id,
     });
-    if (!result.success || !result.certificateId) {
+    if (!result.ok || !result.certificateId) {
       await this.updateSettings(ref, { ...settings, domains, status: "error", last_error: result.error || "Failed to deploy certificate" });
       return { success: false, error: result.error || "Failed to deploy certificate" };
     }

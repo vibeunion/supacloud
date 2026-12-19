@@ -365,7 +365,7 @@ export async function runSupAuthAcceptance(directory: string, artifactDigest: st
           OAUTH_RUNTIME_URL: gateway, OAUTH_RUNTIME_INTERNAL_URL: `http://127.0.0.1:${project.config.gotrue_port}`,
           SUPAUTH_PUBLIC_URL: facade, SUPACLOUD_DATABASE_URL: tenantConnection.url,
           ...ssoEnvironment(email, adminOAuthClientId),
-          NODE_EXTRA_CA_CERTS: "/var/lib/supacloud/caddy/pki/authorities/local/root.crt",
+          NODE_EXTRA_CA_CERTS: "/var/lib/supacloud/pingap/certs/local-ca.crt",
           NO_PROXY: "*",
         },
       });

@@ -992,26 +992,22 @@ export class DatabaseService {
 
   async setupUpstream(
     projectRef: string,
-    pgrstPort: string,
-    gotruePort: string,
-    customApiDomain?: string,
-    opts?: { functionsPort?: number; storagePort?: number; realtimeApiPort?: number; realtimeWsPort?: number },
+    _pgrstPort: string,
+    _gotruePort: string,
+    _customApiDomain?: string,
+    _opts?: { functionsPort?: number; storagePort?: number; realtimeApiPort?: number; realtimeWsPort?: number },
   ): Promise<{ success: boolean; error?: string }> {
-    const { gatewayService } = await import("./gateway.service");
-    return await gatewayService.setupUpstream(
-      projectRef,
-      pgrstPort,
-      gotruePort,
-      customApiDomain,
-      opts,
-    );
+    const { rustOpsdService } = await import("./rust-opsd.service");
+    const res = await rustOpsdService.reconcileGateway({ projectRef });
+    return res.ok ? { success: true } : { success: false, error: res.error || "Edge gateway reconcile failed" };
   }
 
   async removeService(
     projectRef: string,
   ): Promise<{ success: boolean; error?: string }> {
-    const { gatewayService } = await import("./gateway.service");
-    return await gatewayService.removeService(projectRef);
+    const { rustOpsdService } = await import("./rust-opsd.service");
+    const res = await rustOpsdService.reconcileGateway({ projectRef });
+    return res.ok ? { success: true } : { success: false, error: res.error || "Edge gateway reconcile failed" };
   }
 }
 

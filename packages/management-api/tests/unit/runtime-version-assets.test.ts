@@ -136,11 +136,11 @@ describe("runtime companion version assets", () => {
     expect(setup).toContain('chmod 600 "$CONFIG_FILE"');
     expect(setup).toContain('CONFIG_FILE="${SUPACLOUD_INSTALL_CONFIG_FILE:-/etc/supabase/install.env}"');
     expect(setup).not.toContain('CONFIG_FILE="config.env"');
-    expect(setup).toContain('CADDY_BIN_NAME="supacloud-caddy-linux-amd64"');
+    expect(setup).toContain('EDGE_GATEWAY_BIN_NAME="supacloud-edge-gateway-linux-amd64"');
     expect(setup).toContain('IMAGE_BIN_NAME="supacloud-image-linux-amd64"');
     expect(setup).toContain('REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-amd64"');
-    expect(setup).toContain('web-console-build.tar.gz "$CADDY_BIN_NAME"');
-    expect(setup).toContain('supacloud_download_release_asset "$management_release" "$CADDY_BIN_NAME"');
+    expect(setup).toContain('web-console-build.tar.gz "$EDGE_GATEWAY_BIN_NAME"');
+    expect(setup).toContain('supacloud_download_release_asset "$management_release" "$EDGE_GATEWAY_BIN_NAME"');
     expect(setup).toContain('supacloud_download_release_asset "$management_release" "$IMAGE_BIN_NAME"');
     expect(setup).toContain('supacloud_download_release_asset "$management_release" "$REALTIME_GATEWAY_BIN_NAME"');
     expect(setup).toContain("same-release SHA256 and GitHub attestation verification");
@@ -171,7 +171,7 @@ describe("runtime companion version assets", () => {
     expect(setup).not.toContain("need_management_release");
     expect(setup).toContain('supacloud_download_release_asset "$management_release" "$BIN_NAME" "dist/${BIN_NAME}" binary');
     expect(setup).toContain('supacloud_download_release_asset "$management_release" web-console-build.tar.gz "dist/web-console-build.tar.gz" tar');
-    expect(setup).toContain('supacloud_download_release_asset "$management_release" "$CADDY_BIN_NAME" "dist/${CADDY_BIN_NAME}" binary');
+    expect(setup).toContain('supacloud_download_release_asset "$management_release" "$EDGE_GATEWAY_BIN_NAME" "dist/${EDGE_GATEWAY_BIN_NAME}" binary');
     expect(installer).toContain("supacloud_resolve_artifact_policy");
     expect(installer).toContain('SUPACLOUD_RESOLVED_ARTIFACT_MODE="$requested_mode"');
     expect(installer).toContain("deploy_web_console_tar_atomic");
@@ -279,7 +279,7 @@ describe("runtime companion version assets", () => {
     const webBuild = join(dir, "packages/web-console/build");
     const managementAsset = "supacloud-linux-amd64";
     const edgeAsset = "supacloud-edge-runtime-linux-amd64";
-    const caddyAsset = "supacloud-caddy-linux-amd64";
+    const edgeGatewayAsset = "supacloud-edge-gateway-linux-amd64";
     try {
       mkdirSync(dist, { recursive: true });
       mkdirSync(managementPackage, { recursive: true });
@@ -296,7 +296,7 @@ describe("runtime companion version assets", () => {
 
       copyFileSync(elf, join(managementPackage, managementAsset));
       copyFileSync(elf, join(edgePackage, edgeAsset));
-      copyFileSync(elf, join(dir, caddyAsset));
+      copyFileSync(elf, join(dir, edgeGatewayAsset));
       writeFileSync(join(webBuild, "index.html"), "local web build");
       writeFileSync(join(webBuild, ".supacloud-component.json"), "{}\n");
 
@@ -310,7 +310,7 @@ describe("runtime companion version assets", () => {
             ROOT: dir,
             MANAGEMENT_ASSET: managementAsset,
             EDGE_ASSET: edgeAsset,
-            CADDY_ASSET: caddyAsset,
+            EDGE_GATEWAY_ASSET: edgeGatewayAsset,
             SUPACLOUD_SETUP_ARTIFACT_MODE: "release",
             SUPACLOUD_FORCE_VERIFIED_RELEASE_ASSETS: "false",
             ...extraEnv,
@@ -347,7 +347,7 @@ describe("runtime companion version assets", () => {
       for (const command of [
         'select_management_binary_source "$MANAGEMENT_ASSET"',
         'select_edge_runtime_binary_source "$EDGE_ASSET"',
-        'select_caddy_binary_source "$CADDY_ASSET"',
+        'select_edge_gateway_binary_source "$EDGE_GATEWAY_ASSET"',
         "select_web_console_source",
       ]) {
         expect(invoke(command).status).not.toBe(0);
@@ -355,7 +355,7 @@ describe("runtime companion version assets", () => {
 
       copyFileSync(elf, join(dist, managementAsset));
       copyFileSync(elf, join(dist, edgeAsset));
-      copyFileSync(elf, join(dist, caddyAsset));
+      copyFileSync(elf, join(dist, edgeGatewayAsset));
       const tarResult = spawnSync("tar", [
         "-czf", join(dist, "web-console-build.tar.gz"), "-C", webBuild, ".",
       ], { encoding: "utf8" });
@@ -369,7 +369,7 @@ describe("runtime companion version assets", () => {
       const selected = [
         invoke('select_management_binary_source "$MANAGEMENT_ASSET"'),
         invoke('select_edge_runtime_binary_source "$EDGE_ASSET"'),
-        invoke('select_caddy_binary_source "$CADDY_ASSET"'),
+        invoke('select_edge_gateway_binary_source "$EDGE_GATEWAY_ASSET"'),
         invoke("select_web_console_source"),
       ];
       for (const result of selected) {
@@ -415,7 +415,7 @@ describe("runtime companion version assets", () => {
     const selfHostEnvGenerator = readRepoFile("docker/self-host/init-env.py");
     const edgeDockerfile = readRepoFile("packages/edge-runtime/Dockerfile");
     const selfHostEdgeDockerfile = readRepoFile("docker/self-host/edge-runtime.Dockerfile");
-    const caddyBuilder = readRepoFile("scripts/build_supacloud_caddy.sh");
+    const edgeGatewayBuilder = readRepoFile("scripts/build_supacloud_edge_gateway.sh");
     const workflow = readRepoFile(".github/workflows/release-please.yml");
 
     for (const unit of [managementUnit, realtimeUnit]) {
@@ -489,15 +489,11 @@ describe("runtime companion version assets", () => {
     expect(systemdBrokerUnit).toContain("ProtectSystem=strict");
     expect(serviceRenderer).not.toContain("/opt/supacloud/config.env");
     expect(serviceRenderer).toContain("/etc/supabase/management-api.env");
-    expect(installer).toContain('XCADDY_VERSION="${XCADDY_VERSION:-v0.4.7}"');
-    expect(installer).toContain('xcaddy/cmd/xcaddy@${XCADDY_VERSION}');
-    expect(workflow).toContain('XCADDY_VERSION: "v0.4.7"');
-    expect(workflow).toContain('xcaddy/cmd/xcaddy@${XCADDY_VERSION}');
-    expect(caddyBuilder).toContain('XCADDY_VERSION="${XCADDY_VERSION:-v0.4.7}"');
-    expect(caddyBuilder).toContain('xcaddy/cmd/xcaddy@${XCADDY_VERSION}');
-    expect(installer).not.toContain("xcaddy/cmd/xcaddy@latest");
-    expect(workflow).not.toContain("xcaddy/cmd/xcaddy@latest");
-    expect(caddyBuilder).not.toContain("xcaddy/cmd/xcaddy@latest");
+    expect(installer).toContain("scripts/build_supacloud_edge_gateway.sh");
+    expect(workflow).toContain("scripts/build_supacloud_edge_gateway.sh");
+    expect(edgeGatewayBuilder).toContain("supacloud-platformd");
+    expect(installer).not.toContain("xcaddy");
+    expect(workflow).not.toContain("xcaddy");
   });
 
   test("setup release mode re-resolves and re-verifies all component assets on consecutive runs", () => {
@@ -507,7 +503,7 @@ describe("runtime companion version assets", () => {
       spawnSync("mkdir", ["-p", join(dir, "dist"), join(dir, "packages/web-console/build")]);
       writeFileSync(join(dir, "dist/supacloud-linux-amd64"), "stale-local-management");
       writeFileSync(join(dir, "dist/supacloud-edge-runtime-linux-amd64"), "stale-local-edge");
-      writeFileSync(join(dir, "dist/supacloud-caddy-linux-amd64"), "stale-local-caddy");
+      writeFileSync(join(dir, "dist/supacloud-edge-gateway-linux-amd64"), "stale-local-edge-gateway");
       writeFileSync(join(dir, "dist/web-console-build.tar.gz"), "stale-local-web");
       writeFileSync(join(dir, "packages/web-console/build/index.html"), "stale-local-build");
 
@@ -532,7 +528,7 @@ describe("runtime companion version assets", () => {
       for (const asset of [
         "supacloud-linux-amd64",
         "web-console-build.tar.gz",
-        "supacloud-caddy-linux-amd64",
+        "supacloud-edge-gateway-linux-amd64",
         "supacloud-image-linux-amd64",
         "supacloud-realtime-gateway-linux-amd64",
         "supacloud-edge-runtime-linux-amd64",
@@ -1419,14 +1415,14 @@ describe("runtime companion version assets", () => {
 
   test("platform component defaults stay aligned across installers, CI, and Podman", () => {
     const installer = readRepoFile("install.sh");
-    const caddyBuilder = readRepoFile("scripts/build_supacloud_caddy.sh");
+    const edgeGatewayBuilder = readRepoFile("scripts/build_supacloud_edge_gateway.sh");
     const runtime = readRepoFile("scripts/lib/tenant_runtime.sh");
     const realtimeUnit = readRepoFile("infrastructure/systemd/supacloud-realtime.service");
     const workflow = readRepoFile(".github/workflows/management-api.yml");
     const podmanInstaller = readRepoFile("podman/self-host/install.sh");
     const podmanPostgresContainerfile = readRepoFile("podman/self-host/postgres/Containerfile");
     const podmanUnits = [
-      "supacloud-caddy.container",
+      "supacloud-edge-gateway.container",
       "supacloud-gotrue.container",
       "supacloud-postrust.container",
     ].map((name) => readRepoFile(`podman/self-host/quadlet/${name}`));
@@ -1436,8 +1432,8 @@ describe("runtime companion version assets", () => {
     expect(installer).toContain("Podman Quadlet single-node provider");
     expect(podmanInstaller).toContain("podman build");
     expect(podmanPostgresContainerfile).toContain("FROM postgres:19-bookworm");
-    expect(installer).toContain('CADDY_VERSION:-2.11.9');
-    expect(caddyBuilder).toContain('CADDY_VERSION="${CADDY_VERSION:-v2.11.9}"');
+    expect(installer).toContain("supacloud-edge-gateway");
+    expect(edgeGatewayBuilder).toContain("SUPACLOUD_EDGE_GATEWAY_OUTFILE:-supacloud-edge-gateway");
 
     expect(runtime).toContain('POSTRUST_DEFAULT_VERSION="v3.5.0+supacloud.1"');
     expect(runtime).toContain('GOTRUE_DEFAULT_VERSION="v2.199.0"');
@@ -1477,7 +1473,7 @@ describe("runtime companion version assets", () => {
     for (const unit of podmanUnits) {
       expect(unit).toContain("Image=");
     }
-    expect(podmanUnits[0]).toContain("localhost/supacloud-caddy:local");
+    expect(podmanUnits[0]).toContain("localhost/supacloud-edge-gateway:local");
     expect(podmanUnits[1]).toContain("supabase/gotrue:v2.199.0");
     expect(podmanUnits[2]).toContain("localhost/supacloud-postrust:local");
     expect(podmanUnits[2]).not.toContain("docker.io/postrust/postrust:");

@@ -7892,6 +7892,7 @@ dependencies = [
  "supacloud-fs-authority",
  "tempfile",
  "tokio",
+ "tokio-postgres",
  "tokio-test",
  "toml",
  "tracing",

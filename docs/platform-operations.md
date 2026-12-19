@@ -11,7 +11,7 @@ single-process state, upgrades and snapshots, use the
 ## Primary supported profile
 
 The first stable platform baseline is Linux with systemd, using the native
-Pigsty `v4.7.0` / PostgreSQL 19 path, SupaCloud-managed Caddy, and published
+Pigsty `v4.7.0` / PostgreSQL 19 path, SupaCloud-managed Pingap, and published
 verified artifacts. The primary acceptance target is Ubuntu 24.04 LTS on
 `amd64`; other installer paths and `arm64` require separate evidence.
 
@@ -47,7 +47,7 @@ Do not wrap the root bootstrap URL in a third-party proxy. Network release artif
 
 ### Source/development installation
 
-A source checkout contains no release artifacts. Build Management API, Edge Runtime, pgredis-runtime, custom Caddy and Web Console before opting into local artifact mode. Follow the package scripts and dependency installation order in [Management API CI](../.github/workflows/management-api.yml); building only Management API is insufficient. The [Caddy build script](../scripts/build_supacloud_caddy.sh) records toolchain pins.
+A source checkout contains no release artifacts. Build Management API, Edge Runtime, pgredis-runtime, custom Pingap and Web Console before opting into local artifact mode. Follow the package scripts and dependency installation order in [Management API CI](../.github/workflows/management-api.yml); building only Management API is insufficient. The [Pingap build script](../scripts/build_supacloud_pingap.sh) records toolchain pins.
 
 Only after all required local outputs exist and pass their checks, run from the repository root:
 
@@ -104,10 +104,10 @@ Day-2 delivery, platform governance, autonomous maintenance, and out-of-band bre
 | Project secrets, OAuth clients, declarative storage buckets, project S3 cutover | **Project / Admin Key** | `supacloud secrets`, `auth oauth-clients`, `storage config_*` | No |
 | Tenant bootstrap, project gateway rate-limit tiers, CIDR allowlists, custom routes | **Admin Key** | `supacloud-admin project bootstrap`, `gateway config/upsert_route`, `platform update_network` | No |
 | Global API read/write rate limits, default log level, CORS, auto-GC retention thresholds | **Admin Key** | `supacloud-admin platform set_settings / effective_settings` (encrypted at rest, hot-reloaded) | No |
-| Shared runtime service restarts (Edge Runtime, Caddy, Storage) and system component logs | **Admin Key + Self-Healing** | `supacloud-admin platform service_control`, `platform logs` | No |
+| Shared runtime service restarts (Edge Runtime, Pingap, Storage) and system component logs | **Admin Key + Self-Healing** | `supacloud-admin platform service_control`, `platform logs` | No |
 | PostgreSQL physical/logical backups, verified logical restore, Patroni switchover & reload | **Auto-Ops + Admin Key** | `supacloud-admin platform create_backup / db_switchover / db_reload` | No |
 | Routine published platform upgrades and status polling | **Admin Key + Host Broker** | `supacloud-admin platform upgrade_trigger / upgrade_inspect` (isolated transient systemd unit) | No (SSH break-glass only) |
-| TLS issuance/renewal, rollback-snapshot & run-record disk watermark GC, crash recovery | **Automated Operations** | Caddy On-Demand TLS, 30-day Lego auto-renewal sweep, periodic & low-disk watermark GC (`platform gc_plan/gc_apply`) | No |
+| TLS issuance/renewal, rollback-snapshot & run-record disk watermark GC, crash recovery | **Automated Operations** | Pingap On-Demand TLS, 30-day Lego auto-renewal sweep, periodic & low-disk watermark GC (`platform gc_plan/gc_apply`) | No |
 | Day-0 bare-host bootstrap, root trust anchors (`DATABASE_URL`, `MASTER_TOKEN`, KMS keys), dead-control-plane or corrupted-meta-DB disaster PITR | **Break-Glass SSH** | `cloud-init` / `supacloud-admin ssh install`, local `0600` `/etc/supabase/management-api.env`, out-of-band `pgBackRest` PITR | **Yes** |
 
 `/etc/supabase/management-api.env` is reserved for bootstrap root trust anchors (`DATABASE_URL`, `MASTER_TOKEN`, `SECRETS_ENCRYPTION_KEY`, `SUPAOAUTH_BFF_SIGNING_SECRET`, `SUPACLOUD_KMS_*`), which are rejected over HTTP `/v1/platform/settings` to prevent control-plane lockout. Dynamic runtime knobs are managed over HTTP with Admin Key:
@@ -138,7 +138,7 @@ npx @supacloud/admin ssh upgrade \
 
 Local transport downloads exact releases on the Admin host, verifies the manifest, SHA256, size, source commit and architecture, then uploads an atomic SFTP staging tree. After establishing root ownership, the server re-verifies offline and runs the **target** Management binary for the transaction. Local transport accepts `direct` or `none`; the server needs neither GitHub/TUF egress nor a permanent verifier. A compatible installed `gh` is reused; otherwise a pinned temporary verifier stays inside the removable staging tree.
 
-The coordinated Management/Web Console/Edge Runtime transaction requires persisted `EDGE_RUNTIME_MODE=external`. Embedded mode is rejected before coordinated activation changes artifacts or services. The Edge executable path, port, mode and enabled state are preserved. **Caddy and GoTrue are outside this transaction and are not replaced.**
+The coordinated Management/Web Console/Edge Runtime transaction requires persisted `EDGE_RUNTIME_MODE=external`. Embedded mode is rejected before coordinated activation changes artifacts or services. The Edge executable path, port, mode and enabled state are preserved. **Pingap and GoTrue are outside this transaction and are not replaced.**
 
 Remote transport also uses the target Management binary. Local, remote and direct-server upgrades share a nonblocking host-wide lock. To intentionally upgrade only Management and Web Console, use remote transport and omit `--edge_runtime_version`:
 
@@ -161,7 +161,7 @@ Frontend releases use immutable archive hashes and activation compare-and-swap v
 
 Embedded Edge Runtime is managed by `supacloud.service`; external mode uses `supacloud-edge-runtime.service`. Do not run both at once. Public `/functions/v1/*` and `/realtime/v1/websocket` traffic enters Management API, not worker/Realtime internals directly. The Realtime socket is proxied to the Rust gateway (Elixir only when `SUPACLOUD_REALTIME_ENGINE=container`) and does not fail over to Bun LISTEN/NOTIFY. See [background functions](background-functions.md) and the [Realtime public contract](edge-runtime-guide.md#realtime-gateway-model).
 
-Caddy routing is published as validated JSON through its Admin API, not by hand-editing a production Caddyfile. See [gateway ownership and recovery](gateway-customization.md). [pgredis-runtime](pgredis-runtime.md) is a private data plane: browsers do not call its internal port and workers do not receive PostgreSQL credentials. PGMQ remains the platform queue.
+Pingap routing is published as validated JSON through its Admin API, not by hand-editing a production pingap.toml. See [gateway ownership and recovery](gateway-customization.md). [pgredis-runtime](pgredis-runtime.md) is a private data plane: browsers do not call its internal port and workers do not receive PostgreSQL credentials. PGMQ remains the platform queue.
 
 Authenticated REST and Auth do not enter the Management API. Functions and
 Storage try it first and fail over when the connection is refused. Realtime

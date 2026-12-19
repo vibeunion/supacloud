@@ -23,6 +23,7 @@ const assertActivationCheckpointIdentity = mock((
 });
 
 mock.module("../../src/services/frontend-release-contract", () => ({
+  FRONTEND_GATEWAY_DURABILITY_UNKNOWN_CODE: "GATEWAY_DURABILITY_UNKNOWN",
   assertActivationCheckpointIdentity,
   frontendReleaseMutationPlatformSupported: () => true,
   parseActivationCheckpoint: (checkpoint: unknown) => checkpoint,
@@ -42,7 +43,6 @@ mock.module("../../src/services/frontend-release-mutation", () => ({
 mock.module("../../src/services/frontend-release-storage", () => ({
   FrontendReleaseStorage: class {},
 }));
-mock.module("../../src/services/gateway.service", () => ({ gatewayService: {} }));
 mock.module("../../src/utils/logger", () => ({ logger: { error: () => undefined } }));
 
 const recoveryWorker = await import(
@@ -103,7 +103,7 @@ describe("frontend release startup recovery", () => {
 
   test("settles activation recovery before gateway reconciliation and HTTP listen", () => {
     const durableGateIndex = indexSource.indexOf("await waitForGatewayBeforeServe()");
-    const strictHydrateIndex = indexSource.indexOf("gatewayService.ensureGatewayReady", indexSource.indexOf("async function waitForGatewayBeforeServe"));
+    const strictHydrateIndex = indexSource.indexOf("rustOpsdService.waitForGatewayReady", indexSource.indexOf("async function waitForGatewayBeforeServe"));
     const recoveryIndex = indexSource.indexOf("await recoverFrontendReleasesBeforeServe()");
     const gatewayIndex = indexSource.indexOf("await reconcileGatewayBeforeServe()", recoveryIndex);
     const serveIndex = indexSource.indexOf("Bun.serve({");
@@ -137,15 +137,15 @@ describe("frontend release startup recovery", () => {
     expect(startSource).not.toContain("void serializedRecoveryBatch()");
   });
 
-  test("starts the Caddy Admin API independently from Management", () => {
-    const caddyStart = selfHostCompose.indexOf("\n  caddy:\n");
-    const caddySource = selfHostCompose.slice(caddyStart, selfHostCompose.indexOf("\nvolumes:\n", caddyStart));
+  test("starts the Pingap Edge Gateway Admin API independently from Management", () => {
+    const gwStart = selfHostCompose.indexOf("\n  edge-gateway:\n");
+    const gwSource = selfHostCompose.slice(gwStart, selfHostCompose.indexOf("\nvolumes:\n", gwStart));
 
-    expect(caddyStart).toBeGreaterThan(-1);
-    expect(caddySource).not.toContain("depends_on:");
-    expect(caddySource).toContain("127.0.0.1:2019/config/");
-    expect(caddySource).not.toContain("edge-runtime:");
-    expect(caddySource).not.toContain("condition: service_healthy");
+    expect(gwStart).toBeGreaterThan(-1);
+    expect(gwSource).not.toContain("depends_on:");
+    expect(gwSource).toContain("127.0.0.1:2019/health");
+    expect(gwSource).not.toContain("edge-runtime:");
+    expect(gwSource).not.toContain("condition: service_healthy");
   });
 
   test("drains every full recovery batch before accepting a settled state", async () => {

@@ -13,7 +13,7 @@ import { ApplicationReadiness } from "./application-readiness";
 import { ApplicationReleaseStorage } from "./application-release-storage";
 import { applicationRuntimePlan, ApplicationSystemdRuntime, type ApplicationRuntimeInput } from "./application-runtime";
 import { ApplicationRuntimeFiles, type ApplicationTargetEnvironment } from "./application-runtime-files";
-import { gatewayService, type GatewayProvider } from "./gateway.service";
+import { rustOpsdService, type ApplicationDeploymentGatewayPort } from "./rust-opsd.service";
 import { stableSha256, stableStringify } from "../utils/stable-json";
 import { ApplicationConfigurations } from "./application-configuration";
 import { ApplicationRuntimeAllocations, type ApplicationRuntimeAllocation } from "./application-runtime-allocation";
@@ -55,8 +55,8 @@ export interface ApplicationDeploymentDependencies {
     & Partial<Pick<ApplicationActiveStorage, "readForApplication" | "clear">>;
   readiness?: Pick<ApplicationReadiness, "requireReady">;
   migrations?: Pick<ApplicationMigrations, "inspect">;
-  gateway?: Pick<GatewayProvider, "configureApplicationRoute" | "verifyApplicationRoute">
-    & Partial<Pick<GatewayProvider, "removeApplicationRoute" | "verifyApplicationRouteAbsent">>;
+  gateway?: Pick<ApplicationDeploymentGatewayPort, "configureApplicationRoute" | "verifyApplicationRoute">
+    & Partial<Pick<ApplicationDeploymentGatewayPort, "removeApplicationRoute" | "verifyApplicationRouteAbsent">>;
   configurations?: Pick<ApplicationConfigurations, "resolve">;
   allocations?: Pick<ApplicationRuntimeAllocations, "allocate">
     & Partial<Pick<ApplicationRuntimeAllocations, "read" | "retire">>;
@@ -111,7 +111,7 @@ export class ApplicationDeploymentService {
     this.active = active;
     const readiness = dependencies.readiness ?? new ApplicationReadiness();
     const migrations = dependencies.migrations ?? new ApplicationMigrations({ storage });
-    const gateway = dependencies.gateway ?? gatewayService;
+    const gateway = dependencies.gateway ?? rustOpsdService.applicationDeploymentGateway;
     this.gateway = gateway;
     this.mutations = dependencies.mutations ?? createApplicationActivationMutations();
     this.activation = new ApplicationActivationService({

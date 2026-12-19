@@ -115,7 +115,7 @@ mock.module("../../src/services/migration-lock", () => ({
 
 const { projectRepository } = await import("../../src/repositories/project.repository");
 const { taskRepository } = await import("../../src/repositories/task.repository");
-const { gatewayService } = await import("../../src/services/gateway.service");
+const { rustOpsdService } = await import("../../src/services/rust-opsd.service");
 
 const projectRepositoryMock = {
   findAll: spyOn(projectRepository, "findAll"),
@@ -133,9 +133,9 @@ const taskRepositoryMock = {
   createTask: spyOn(taskRepository, "createTask"),
 };
 
-const gatewayServiceMock = {
-  setupUpstream: spyOn(gatewayService, "setupUpstream"),
-  setupJwt: spyOn(gatewayService, "setupJwt"),
+const gatewayReconcileMock = {
+  reconcileGateway: spyOn(rustOpsdService, "reconcileGateway"),
+  scheduleBackgroundReconcile: spyOn(rustOpsdService, "scheduleBackgroundReconcile"),
 };
 
 const { ProjectService } = await import("../../src/services/project.service");
@@ -180,8 +180,8 @@ describe("ProjectService - Comprehensive", () => {
     projectRepositoryMock.updateOpaqueApiKeys.mockReset();
     projectRepositoryMock.softDelete.mockReset();
     taskRepositoryMock.createTask.mockReset();
-    gatewayServiceMock.setupUpstream.mockReset();
-    gatewayServiceMock.setupJwt.mockReset();
+    gatewayReconcileMock.reconcileGateway.mockReset();
+    gatewayReconcileMock.scheduleBackgroundReconcile.mockReset();
     jwtServiceMock.generateProjectRef.mockReset();
     jwtServiceMock.generateSecret.mockReset();
     jwtServiceMock.generateAnonKey.mockReset();
@@ -233,8 +233,8 @@ describe("ProjectService - Comprehensive", () => {
     projectRepositoryMock.updateOpaqueApiKeys.mockResolvedValue(mockProject);
     projectRepositoryMock.softDelete.mockResolvedValue(mockProject);
     taskRepositoryMock.createTask.mockResolvedValue({ id: "tsk_1" });
-    gatewayServiceMock.setupUpstream.mockResolvedValue({ success: true });
-    gatewayServiceMock.setupJwt.mockResolvedValue({ success: true });
+    gatewayReconcileMock.reconcileGateway.mockResolvedValue({ ok: true, status: 200, configHash: "test-hash" });
+    gatewayReconcileMock.scheduleBackgroundReconcile.mockImplementation(() => {});
     jwtServiceMock.generateProjectRef.mockReturnValue("newref1234");
     jwtServiceMock.generateSecret.mockReturnValue("rotated-jwt-secret");
     jwtServiceMock.generateAnonKey.mockResolvedValue("rotated-anon-key");
@@ -535,18 +535,7 @@ describe("ProjectService - Comprehensive", () => {
     const result = await service.restartProject("test123abc");
 
     expect(result).toBe(true);
-    expect(gatewayServiceMock.setupUpstream).toHaveBeenCalledWith(
-      "test123abc",
-      3234,
-      4234,
-      {
-        postrust_port: 3234,
-        gotrue_port: 4234,
-        custom_domain: "xg.aizhuliren.cn",
-        api_domain: "api.xg.aizhuliren.cn",
-        studio_domain: "studio.xg.aizhuliren.cn",
-      },
-    );
+    expect(gatewayReconcileMock.reconcileGateway).toHaveBeenCalledWith({ projectRef: "test123abc" });
   });
 
   test("getProjectSettings returns config", async () => {
@@ -617,18 +606,7 @@ describe("ProjectService - Comprehensive", () => {
       api_domain: "api.xg.aizhuliren.cn",
       studio_domain: "studio.xg.aizhuliren.cn",
     });
-    expect(gatewayServiceMock.setupUpstream).toHaveBeenCalledWith(
-      "test123abc",
-      3234,
-      4234,
-      {
-        postrust_port: 3234,
-        gotrue_port: 4234,
-        custom_domain: "xg.aizhuliren.cn",
-        api_domain: "api.xg.aizhuliren.cn",
-        studio_domain: "studio.xg.aizhuliren.cn",
-      },
-    );
+    expect(gatewayReconcileMock.reconcileGateway).toHaveBeenCalledWith({ projectRef: "test123abc" });
   });
 
   test("updateProjectSettings reconciles gateway routes for additional API domain changes", async () => {
@@ -670,20 +648,7 @@ describe("ProjectService - Comprehensive", () => {
       ],
     });
     expect(tenantRuntimeServiceMock.restartRuntime).toHaveBeenCalledWith("test123abc");
-    expect(gatewayServiceMock.setupUpstream).toHaveBeenCalledWith(
-      "test123abc",
-      3260,
-      3360,
-      {
-        postrust_port: 3260,
-        gotrue_port: 3360,
-        api_domain: "api.xgic-ingest.192.168.1.48.sslip.io",
-        additional_api_domains: [
-          "ingest-api.ai.example.team",
-          "api.xgic-ingest.ai.example.team",
-        ],
-      },
-    );
+    expect(gatewayReconcileMock.reconcileGateway).toHaveBeenCalledWith({ projectRef: "test123abc" });
   });
 
   test("getApiKeys returns api keys", async () => {
@@ -774,7 +739,7 @@ describe("ProjectService - Comprehensive", () => {
       secret_key: "sb_secret_rotated",
     });
     expect(projectRepositoryMock.updateApiKeys).not.toHaveBeenCalled();
-    expect(gatewayServiceMock.setupJwt).not.toHaveBeenCalled();
+    expect(gatewayReconcileMock.reconcileGateway).not.toHaveBeenCalled();
     expect(realtimeServiceMock.updateTenant).not.toHaveBeenCalled();
     expect(tenantRuntimeServiceMock.restartRuntime).not.toHaveBeenCalled();
   });

@@ -22,7 +22,7 @@ usage() {
 Usage: install.sh [options]
 
 Installs the single-node SupaCloud profile using Podman Quadlet and systemd.
-It provisions the bundled PostgreSQL, Caddy, GoTrue, Postrust, Realtime,
+It provisions the bundled PostgreSQL, Pingap Edge Gateway, GoTrue, Postrust, Realtime,
 Management API, Edge Runtime, pgredis runtime and VictoriaLogs components.
 
 Options:
@@ -233,9 +233,9 @@ ensure_env PGRST_DB_SCHEMAS public,storage,graphql_public
 ensure_env PGRST_DB_ANON_ROLE anon
 ensure_env PGRST_JWT_SECRET "$jwt_secret"
 ensure_env PGRST_SERVER_PROXY_URI "$PUBLIC_URL"
-ensure_env CADDY_ADMIN_URL http://caddy:2019
-ensure_env CADDY_CONFIG_PATH /etc/supacloud/caddy/config.json
-ensure_env CADDY_STATE_DIR /var/lib/supacloud/caddy
+ensure_env SUPACLOUD_GATEWAY_ADMIN_URL http://edge-gateway:2019
+ensure_env SUPACLOUD_GATEWAY_CONFIG_PATH /etc/supacloud/pingap/pingap.toml
+ensure_env SUPACLOUD_GATEWAY_STATE_DIR /var/lib/supacloud/pingap
 ensure_env MANAGEMENT_API_INTERNAL management-api:9090
 ensure_env EDGE_RUNTIME_MODE external
 ensure_env MANAGEMENT_API_URL http://management-api:9090
@@ -316,13 +316,12 @@ python3 "$SCRIPT_DIR/render-env.py" "$CONFIG_DIR"
 for directory in \
   "$STATE_DIR/postgres" "$STATE_DIR/tenants" "$STATE_DIR/pgredis-tenants" \
   "$STATE_DIR/functions" "$STATE_DIR/storage" "$STATE_DIR/frontends" \
-  "$STATE_DIR/caddy" "$STATE_DIR/caddy-state" "$STATE_DIR/victorialogs"; do
+  "$STATE_DIR/pingap" "$STATE_DIR/pingap-state" "$STATE_DIR/victorialogs"; do
   mkdir -p "$directory"
 done
 
 # Render the same supporting files for dry-runs and real installs.
-mkdir -p "$(prefix_path /etc/supacloud/podman/caddy)"
-install -m 0644 "$SCRIPT_DIR/caddy/Caddyfile" "$(prefix_path /etc/supacloud/podman/caddy/Caddyfile)"
+mkdir -p "$(prefix_path /etc/supacloud/podman)"
 install -m 0755 "$SCRIPT_DIR/wait-health.sh" "$(prefix_path /etc/supacloud/podman/wait-health.sh)"
 
 if [[ "$SKIP_BUILD" != "true" && "$DRY_RUN" != "true" ]]; then
@@ -335,7 +334,7 @@ if [[ "$SKIP_BUILD" != "true" && "$DRY_RUN" != "true" ]]; then
   podman build --pull=missing -f "$SCRIPT_DIR/management-api.Containerfile" -t localhost/supacloud-management-api:local "$REPO_ROOT"
   podman build --pull=missing -f "$SCRIPT_DIR/edge-runtime.Containerfile" -t localhost/supacloud-edge-runtime:local "$REPO_ROOT"
   podman build --pull=missing -f "$SCRIPT_DIR/pgredis-runtime.Containerfile" -t localhost/supacloud-pgredis-runtime:local "$REPO_ROOT"
-  podman build --pull=missing -f "$SCRIPT_DIR/caddy/Containerfile" -t localhost/supacloud-caddy:local "$SCRIPT_DIR/caddy"
+  podman build --pull=missing -f "$SCRIPT_DIR/edge-gateway.Containerfile" -t localhost/supacloud-edge-gateway:local "$REPO_ROOT"
   podman build --pull=missing -f "$REPO_ROOT/docker/self-host/postrust/Dockerfile" -t localhost/supacloud-postrust:local "$REPO_ROOT"
 fi
 

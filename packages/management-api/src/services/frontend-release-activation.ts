@@ -335,7 +335,7 @@ export class FrontendReleaseActivationService {
     throw frontendReleaseError(
       "FRONTEND_RELEASE_READBACK_MISMATCH",
       503,
-      "Frontend active release and Caddy route do not match",
+      "Frontend active release and edge gateway route do not match",
     );
   }
 

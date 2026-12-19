@@ -16,7 +16,7 @@ SupaCloud (:9090)             Edge Runtime (EDGE_RUNTIME_PORT, default :9005)
                               ├── Isolated runtime sandbox
                               └── /preheat endpoint (import ahead of the request)
 
-Caddy Gateway (Admin API-driven):
+Pingap Gateway (Admin API-driven):
   Automatic HTTPS, security headers, route JSON publishing, CORS, rate limiting
   /api/*        → :9090 (Management API)
   /functions/*  → :9090, then Edge Runtime if that listener refuses the connection
@@ -45,7 +45,7 @@ Important:
 
 `EDGE_FUNCTIONS_CORS_MODE` selects who owns CORS for all public Function routes:
 
-- `auto` (default): Management API/Caddy handles Function preflight and response
+- `auto` (default): Management API/Pingap handles Function preflight and response
   CORS with `Access-Control-Allow-Origin: *`, matching Supabase's browser-facing
   Function default. It does not grant credentialed cross-origin requests, and it
   does not change JWT or application authorization.
@@ -147,7 +147,7 @@ SUPACLOUD_EDGE_TLS_INSECURE_SKIP_VERIFY=true
 ```
 
 The bypass is scoped to HTTPS `fetch()` calls inside Edge Function workers. It
-does not disable TLS verification for the Management API, Caddy, tenant
+does not disable TLS verification for the Management API, Pingap, tenant
 PostgREST/GoTrue services, or other host processes.
 
 ## Trusted Egress Origins
@@ -473,7 +473,7 @@ Browser websocket traffic should enter through the Management API first:
 - upstream owner: Management API websocket proxy on `:9090`
 - internal upstream: the Rust Realtime gateway on `:4000` (`SUPACLOUD_REALTIME_ENGINE=container` is the explicit Elixir rollback)
 
-Do not route browser websocket traffic straight from Caddy to the Realtime process's `/socket` path. That older topology is prone to:
+Do not route browser websocket traffic straight from Pingap to the Realtime process's `/socket` path. That older topology is prone to:
 
 - tenant host/path mismatches
 - wrong upstream rewrite behavior
@@ -482,7 +482,7 @@ Do not route browser websocket traffic straight from Caddy to the Realtime proce
 The current supported model is:
 
 ```text
-browser -> Caddy -> Management API (:9090) -> Realtime upstream
+browser -> Pingap -> Management API (:9090) -> Realtime upstream
 ```
 
 The Rust gateway enforces `realtime.messages` RLS for `private` channels, so a

@@ -52,7 +52,7 @@ SupaCloud 是一个**可自托管的多项目应用平台**。它让团队在自
 - 独立数据库 `supa_<ref>` 与独立数据库角色；
 - 独立 Postrust / GoTrue 进程与端口；
 - 独立 JWT Secret，形成认证密码学边界；
-- 独立 Caddy 路由、域名、CORS 与限流；
+- 独立 Pingap 路由、域名、CORS 与限流；
 - 独立 Storage 命名空间，或独立 S3 绑定；
 - 独立函数、任务、日志与发布记录；
 - 请求级、项目作用域的 Worker 能力，而不是共享数据库凭据。
@@ -198,7 +198,7 @@ SupaCloud 的文档反复区分：
 | --- | --- |
 | 多项目数据库与运行时如何隔离 | 每个项目独立的 `supa_<ref>` 数据库、Postrust/GoTrue 进程、JWT 密钥和路由 |
 | 项目如何创建、暂停、恢复、重启、删除 | Management API 提供项目生命周期与组件级控制 |
-| 项目域名、TLS、CORS、限流如何管理 | Caddy Admin API 驱动的网关，按项目动态发布路由 |
+| 项目域名、TLS、CORS、限流如何管理 | Pingap Edge Gateway Admin API 驱动的网关，按项目动态发布路由 |
 | 前端和函数如何发布、回滚、验证 | 不可变发布物、激活版本、读回与对账 |
 | 长任务、定时任务、失败重试如何处理 | PGMQ、后台函数、任务回执、DLQ 与 Web Console 任务视图 |
 | 日志、指标、追踪如何统一 | VictoriaLogs + 内置采集器 + Prometheus 指标 + SLO 规则 |
@@ -277,7 +277,7 @@ SupaCloud 的目标是**项目级协议与工作流兼容**，不是复刻 Supab
 └───────────────┬───────────────────────────────┬─────────────────────┘
                 │ 发布路由 / 启停 / 生成配置      │ 任务与事件
 ┌───────────────▼──────────────┐   ┌────────────▼─────────────────────┐
-│       Caddy Gateway          │   │  Edge Runtime (Bun + Elysia)     │
+│       Pingap Gateway          │   │  Edge Runtime (Bun + Elysia)     │
 │  TLS / 路由 / CORS / 限流     │   │  Worker Thread Pool / Preheat    │
 └───────┬──────────┬───────────┘   └────────────┬─────────────────────┘
         │          │                            │ 项目作用域能力
@@ -314,7 +314,7 @@ SupaCloud 的目标是**项目级协议与工作流兼容**，不是复刻 Supab
 
 **数据面**承载项目流量：
 
-- Caddy → Postrust / GoTrue / Storage / Functions / Realtime；
+- Pingap → Postrust / GoTrue / Storage / Functions / Realtime；
 - 每项目 PostgreSQL 数据库；
 - Edge Runtime 函数执行；
 - pgredis 私有缓存数据面；
@@ -376,9 +376,9 @@ SupaCloud 刻意区分三个本地命令面，避免“一个 CLI 包办所有�
 - 可从租户 API 域名推导 Management API 主机和项目 ref；
 - 支持 `--ref` 显式指定项目。
 
-### 7.4 Caddy 网关
+### 7.4 Pingap 网关
 
-网关以系统服务方式运行 Caddy，并通过 **Caddy Admin API** 发布 JSON 配置，而不是手工编辑生产 Caddyfile。
+网关以系统服务方式运行 Pingap，并通过 **Pingap Edge Gateway Admin API** 发布 JSON 配置，而不是手工编辑生产 pingap.toml。
 
 能力包括：
 
@@ -483,7 +483,7 @@ SupaCloud 把“函数调用”扩展为可运营的任务模型：
 - 变更与失效通知在同一 PostgreSQL 事务中提交；
 - 重连后先清空租户 L1 再恢复读；
 - Web Console 只能通过认证的 Management API 代理执行有界操作；
-- 不实现队列或平台限流，PGMQ 与 Caddy 仍是各自能力的唯一所有者。
+- 不实现队列或平台限流，PGMQ 与 Pingap 仍是各自能力的唯一所有者。
 
 ### 7.11 可观测性
 
@@ -507,7 +507,7 @@ Compose 形态只持久化 Edge Function 日志，因为其没有可信的租户
 | --- | --- |
 | 平台发布 | Management API、Web Console、运行时产物、配置契约和支持组件版本的已验证组合 |
 | 项目应用发布 | 函数、前端资产、运行时配置、迁移清单等不可变项目产物集合 |
-| 基础设施升级 | Pigsty、PostgreSQL、Caddy、GoTrue、Realtime、存储或操作系统的独立迁移与回滚边界 |
+| 基础设施升级 | Pigsty、PostgreSQL、Pingap、GoTrue、Realtime、存储或操作系统的独立迁移与回滚边界 |
 | 恢复回执 | 指定快照被恢复并验证的证据，包括实测 RPO/RTO 与未解决偏差 |
 
 关键原则：
@@ -591,7 +591,7 @@ Lite 适合本地开发、小规模单项目和边缘部署，但不能作为 Fu
 | 数据库 | PostgreSQL 18（Pigsty 4.5.0 基线）、PGlite（Lite） |
 | 数据库 API | Postrust REST、Postrust Hasura GraphQL、pg-meta 风格元数据 API |
 | 认证 | GoTrue、项目级 OAuth 2.1 / OIDC、JWT/JWKS、MFA、SSO、中国区 OAuth |
-| 网关 | Caddy + Admin API、自动 HTTPS、CORS、限流 |
+| 网关 | Pingap + Admin API、自动 HTTPS、CORS、限流 |
 | 边缘函数 | Bun + Elysia Worker Thread Pool、Deno 兼容层 |
 | 队列与工作流 | PGMQ、pgflow、持久命令、审批 |
 | 缓存 | pgredis-runtime（私有数据面） |
@@ -665,7 +665,7 @@ supacloud/
 4. 创建独立数据库 `supa_<ref>`、角色与凭据；
 5. 生成项目 JWT、API Key、Auth 配置；
 6. 启动/生成 Postrust 与 GoTrue 运行时；
-7. 通过 Caddy Admin API 发布项目路由；
+7. 通过 Pingap Edge Gateway Admin API 发布项目路由；
 8. 初始化 Storage 元数据与默认 bucket；
 9. 读回数据库、运行时、路由与健康状态；
 10. 持久化操作结果，返回可诊断的项目端点。
@@ -735,7 +735,7 @@ supacloud/
 | 主要验收 OS | Ubuntu 24.04 LTS |
 | 主要验收架构 | `amd64` |
 | 数据库底座 | Pigsty 4.5.0 / PostgreSQL 18 |
-| 网关 | SupaCloud 管理的 Caddy systemd 服务 |
+| 网关 | SupaCloud 管理的 Pingap systemd 服务 |
 | 平台运行时 | Management API、Web Console、项目运行时、VictoriaLogs |
 | 存储 | JuiceFS + PostgreSQL 元数据，或项目级 S3 绑定 |
 | 产物模式 | 已发布、校验和与来源验证的 Release 产物 |
@@ -751,7 +751,7 @@ curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh |
 
 ### 11.2 Docker Compose 自托管
 
-`docker/self-host` 提供官方 Compose 形态，包含 PostgreSQL、GoTrue、Postrust、Management API、Caddy、VictoriaLogs 等组件。它适合希望以容器方式体验或部署的用户，但与原生 systemd 基线有不同边界：
+`docker/self-host` 提供官方 Compose 形态，包含 PostgreSQL、GoTrue、Postrust、Management API、Pingap、VictoriaLogs 等组件。它适合希望以容器方式体验或部署的用户，但与原生 systemd 基线有不同边界：
 
 - 日志持久化范围不同；
 - 部分主机级能力不可用；
@@ -769,7 +769,7 @@ Lite 适合本地优先、小规模单项目和无需 Docker 的场景。它不�
 
 ### 11.4 源码/开发安装
 
-源码 checkout 不包含发布产物。需要先构建 Management API、Edge Runtime、pgredis-runtime、自定义 Caddy 和 Web Console，再显式选择本地产物模式：
+源码 checkout 不包含发布产物。需要先构建 Management API、Edge Runtime、pgredis-runtime、自定义 Pingap 和 Web Console，再显式选择本地产物模式：
 
 ```bash
 sudo env SUPACLOUD_SETUP_ARTIFACT_MODE=local \
@@ -870,7 +870,7 @@ supacloud-cli database query --sql "select now()"
 - 独立数据库角色与凭据；
 - 独立 JWT Secret（Local Auth 模式）；
 - Postrust/GoTrue 独立进程与端口；
-- Caddy 按项目路由，拒绝跨项目 Host/Key 混用；
+- Pingap 按项目路由，拒绝跨项目 Host/Key 混用；
 - Storage 从可信来源解析租户并拒绝不一致；
 - Edge Worker 只获得请求级、项目作用域能力。
 
@@ -897,7 +897,7 @@ supacloud-cli database query --sql "select now()"
 - 离线验证使用受信任的 Sigstore 根；
 - 升级使用主机级锁和唯一临时 systemd 单元；
 - 不接受“旧二进制执行新升级契约”；
-- Caddy 与 GoTrue 是独立升级面，不包含在协调式 Management/Web Console/Edge Runtime 事务中。
+- Pingap 与 GoTrue 是独立升级面，不包含在协调式 Management/Web Console/Edge Runtime 事务中。
 
 ## 15. 适用与不适用
 

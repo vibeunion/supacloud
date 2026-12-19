@@ -1,7 +1,7 @@
 # SupaCloud Management API Server (HTTP API + Control Reconcilers Role)
 #
 # Runs only the HTTP API and control-plane reconcilers (--role=api), allowing
-# horizontal scaling behind Caddy/Nginx with shared Postgres distributed governance
+# horizontal scaling behind Pingap/Nginx with shared Postgres distributed governance
 # state while delegating heavy queue/pipeline workers to supacloud-worker.service.
 
 [Unit]
@@ -32,7 +32,7 @@ ProtectSystem=full
 ProtectHome=false
 RuntimeDirectory=supacloud-unit-requests
 RuntimeDirectoryMode=0700
-ReadWritePaths=/etc/supabase /run/supacloud-unit-requests /etc/supacloud/caddy /opt/supacloud /tmp /var/log/supacloud /var/lib/supacloud
+ReadWritePaths=/etc/supabase /run/supacloud-unit-requests /etc/supacloud/pingap /opt/supacloud /tmp /var/log/supacloud /var/lib/supacloud
 
 SystemCallFilter=@system-service @chown
 SystemCallFilter=~@mount @reboot @swap @raw-io @keyring

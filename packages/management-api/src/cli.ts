@@ -1,28 +1,31 @@
 /**
  * SupaCloud Management CLI
- * 
+ *
  * Provides utility commands for cluster administrators.
  */
 import { logger } from "./utils/logger";
 import { config as appConfig } from "./config";
-import { gatewayService } from "./services/gateway.service";
+import { rustOpsdService } from "./services/rust-opsd.service";
 
-async function setupStudioDomain(domain: string) {
+async function setupStudioDomain(domain: string | undefined) {
   if (!domain) {
     logger.error("Usage: bun run src/cli.ts setup-studio-domain <domain>");
     process.exit(1);
   }
 
   const STUDIO_INTERNAL = appConfig.studioInternal;
-  
-  logger.info(`Provisioning global Studio & Management API through ${gatewayService.name} gateway for domain ${domain}...`);
+
+  logger.info(`Provisioning global Studio & Management API through supacloud-edge-gateway for domain ${domain}...`);
 
   try {
     const studioPort = Number(STUDIO_INTERNAL.split(":").pop() || "3000");
-    await gatewayService.withDeferredPersist(async () => {
-      await gatewayService.setupMasterRoutes();
-      await gatewayService.configureStudioDomain(domain, studioPort);
+    const result = await rustOpsdService.reconcileGateway({
+      studioDomain: domain,
+      studioPort,
     });
+    if (!result.ok) {
+      throw new Error(result.error || `Edge gateway reconcile failed (${result.status})`);
+    }
 
     logger.info(`\n\nSuccessfully bound Global Studio to: https://${domain}`);
     logger.info(`Make sure to point your DNS A record for ${domain} to this server's IP address.\n`);
@@ -59,7 +62,7 @@ Available Commands:
   }
 }
 
-main().catch(err => {
+main().catch((err) => {
   logger.error(err);
   process.exit(1);
 });

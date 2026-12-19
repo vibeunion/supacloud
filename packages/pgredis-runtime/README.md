@@ -25,7 +25,7 @@ PostgreSQL 核心事务、JSONB、UNLOGGED 表和 LISTEN/NOTIFY；这些扩展�
   持有的数据库操作/事务，避免多租户突发压垮数据库。
 - Management API 可通过独立内部令牌访问有界管理接口，提供平台/项目状态、
   精确键操作，以及必须匹配项目 Ref 的命名空间清空。Web Console 不直连本服务。
-- PGMQ 仍是 SupaCloud 唯一队列实现，Caddy 仍负责网关限流。
+- PGMQ 仍是 SupaCloud 唯一队列实现，Pingap 仍负责网关限流。
 - 当前使用上游 `@postgresx/noredis` 的 `PgKvCache`，包括其 TTL 清理、L1 失效、读合并
   （singleflight）和可选负缓存/字节预算实现。L1 仅存在于每租户 runtime client，并通过
   PostgreSQL `LISTEN/NOTIFY` 跨实例失效；监听不健康时清空并暂停 L1，重连确认后再恢复。
@@ -51,5 +51,5 @@ binding，避免模块缓存或异步任务继承下一租户上下文。
 - `POST /internal/v1/admin/cache`：Management API 使用内部令牌代理精确键操作；`flush` 必须同时提交匹配的 `confirmProjectRef`。
 - `GET /internal/v1/admin/metrics`：返回 Prometheus 文本格式的缓存数据面指标。
 
-管理接口只监听私有网络，不通过 Caddy 路由，也不返回租户数据库 URL、凭据或配置指纹。
+管理接口只监听私有网络，不通过 Pingap 路由，也不返回租户数据库 URL、凭据或配置指纹。
 完整操作说明见 [`../../docs/pgredis-runtime.md`](../../docs/pgredis-runtime.md)。

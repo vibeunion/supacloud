@@ -24,7 +24,7 @@ Pigsty 可以负责或提供：
 Pigsty 自身并不负责以下内容：
 
 - SupaCloud 项目与租户之间的硬隔离
-- Caddy 路由、TLS、租户级限流策略与网关策略
+- Pingap 路由、TLS、租户级限流策略与网关策略
 - Management API 授权、双人审核（maker-checker）、审计日志与操作幂等性
 - PostgREST、GoTrue、Edge Runtime、Realtime 与 pgredis 的生命周期协同
 - 发布版本兼容性、构建产物唯一标识（artifact identity）、部署回执与回滚机制

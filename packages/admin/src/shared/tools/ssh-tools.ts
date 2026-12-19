@@ -151,12 +151,15 @@ const BINARY_PROBES = {
             },
         },
     },
-    caddy: {
-        unit: "supacloud-caddy.service",
-        source: "systemd:supacloud-caddy.service:ExecStart",
+    edge_gateway: {
+        unit: "supacloud-edge-gateway.service",
+        source: "systemd:supacloud-edge-gateway.service:ExecStart",
         commands: {
-            "/usr/local/bin/supacloud-caddy": {
-                command: fixedBinaryProbeCommand("/usr/local/bin/supacloud-caddy", "version"),
+            "/usr/local/bin/supacloud-edge-gateway": {
+                command: fixedBinaryProbeCommand("/usr/local/bin/supacloud-edge-gateway", "--version"),
+            },
+            "/opt/supacloud/bin/supacloud-edge-gateway": {
+                command: fixedBinaryProbeCommand("/opt/supacloud/bin/supacloud-edge-gateway", "--version"),
             },
         },
     },
@@ -1146,10 +1149,10 @@ async function webConsoleEvidence(ssh: SshTransport): Promise<WebConsoleEvidence
 }
 
 async function platformVersions(ssh: SshTransport) {
-    const [managementApi, edgeRuntime, caddy, webConsole] = await Promise.all([
+    const [managementApi, edgeRuntime, edgeGateway, webConsole] = await Promise.all([
         binaryComponentEvidence(ssh, BINARY_PROBES.management_api),
         binaryComponentEvidence(ssh, BINARY_PROBES.edge_runtime),
-        binaryComponentEvidence(ssh, BINARY_PROBES.caddy),
+        binaryComponentEvidence(ssh, BINARY_PROBES.edge_gateway),
         webConsoleEvidence(ssh),
     ]);
     return {
@@ -1157,7 +1160,7 @@ async function platformVersions(ssh: SshTransport) {
         components: {
             management_api: managementApi,
             edge_runtime: edgeRuntime,
-            caddy,
+            edge_gateway: edgeGateway,
             web_console: webConsole,
         },
     };

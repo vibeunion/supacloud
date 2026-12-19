@@ -1,7 +1,7 @@
 /**
  * Data plane runtime control surface for a project (Phase 2).
  *
- * Implements provisioning, port persistence, systemd lifecycle, atomic Caddy
+ * Implements provisioning, port persistence, systemd lifecycle, atomic Pingap edge
  * cutover, rollback, and schema sync as defined in
  * `docs/adr/2026-11-24-postrust-dataplane-unification.md`.
  *
@@ -461,12 +461,13 @@ async function defaultRunSystemctl(args: readonly string[]): Promise<{ exitCode:
 
 async function defaultSetupGatewayUpstream(
   projectRef: string,
-  pgrstPort: number,
-  gotruePort: number,
-  projectConfig: Record<string, unknown>,
+  _pgrstPort: number,
+  _gotruePort: number,
+  _projectConfig: Record<string, unknown>,
 ): Promise<{ success: boolean; error?: string }> {
-  const { gatewayService } = await import("./gateway.service");
-  return gatewayService.setupUpstream(projectRef, pgrstPort, gotruePort, projectConfig);
+  const { rustOpsdService } = await import("./rust-opsd.service");
+  const res = await rustOpsdService.reconcileGateway({ projectRef });
+  return res.ok ? { success: true } : { success: false, error: res.error || "Edge gateway reconcile failed" };
 }
 
 /** Desired state defaults to `stopped`: nothing is live until provisioned and started. */
@@ -863,7 +864,7 @@ export const dataPlaneRuntimeService = {
   },
 
   /**
-   * Atomically switch Caddy `/rest/v1*` and `/graphql/v1*` upstreams from
+   * Atomically switch Pingap edge `/rest/v1*` and `/graphql/v1*` upstreams from
    * Postrust to the verified running `supacloud-dataplane@<ref>` unit.
    * Postrust remains untouched so rollback is instant.
    */
@@ -944,7 +945,7 @@ export const dataPlaneRuntimeService = {
   },
 
   /**
-   * Atomically restore Caddy `/rest/v1*` and `/graphql/v1*` back to Postrust.
+   * Atomically restore Pingap edge `/rest/v1*` and `/graphql/v1*` back to Postrust.
    * Optionally stops the data plane unit after traffic has moved back.
    */
   async rollback(

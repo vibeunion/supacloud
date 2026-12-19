@@ -82,7 +82,8 @@ const PLATFORM_UNIT_ALIASES: Readonly<Record<string, CanonicalPlatformService>> 
   edge_runtime: "edge_runtime",
   "edge-runtime": "edge_runtime",
   gateway: "gateway",
-  caddy: "gateway",
+  "edge-gateway": "gateway",
+  pingap: "gateway",
   storage: "storage",
   realtime: "realtime",
   postgresql: "postgresql",
@@ -101,7 +102,7 @@ const PLATFORM_LOG_UNITS: Readonly<
 > = {
   supacloud: ["supacloud.service"],
   edge_runtime: ["supacloud-edge-runtime.service"],
-  gateway: ["supacloud-caddy.service"],
+  gateway: ["supacloud-edge-gateway.service"],
   storage: ["supacloud-storage.service"],
   realtime: ["supacloud-realtime-gateway.service", "supacloud-realtime.service"],
   postgresql: ["patroni.service"],
@@ -189,7 +190,7 @@ function systemdUnitForService(service: CanonicalPlatformService): string {
     case "edge_runtime":
       return "supacloud-edge-runtime.service";
     case "gateway":
-      return "supacloud-caddy.service";
+      return "supacloud-edge-gateway.service";
     case "storage":
       return "supacloud-storage.service";
     case "realtime":

@@ -28,7 +28,6 @@ import {
   type VerifiedStagedFrontendArchive,
   type VerifiedStagedFrontendBlob,
 } from "./frontend-release-contract";
-import { gatewayService } from "./gateway.service";
 import {
   frontendReleaseMutationStore,
   type FrontendReleaseMutationStore,
@@ -79,7 +78,7 @@ export class FrontendReleaseService {
   private readonly deploymentLock: FrontendDeploymentLock;
 
   constructor(options: FrontendReleaseServiceOptions = {}) {
-    const gateway = options.gateway ?? gatewayService;
+    const gateway = options.gateway ?? rustOpsdService.frontendReleaseGateway;
     const mutations = options.mutations ?? frontendReleaseMutationStore();
     this.deploymentLock = options.deploymentLock ?? withFrontendDeploymentLock;
     this.mutations = mutations;
@@ -336,7 +335,7 @@ export class FrontendReleaseService {
         const expectedRoot = this.storage.releaseBuildDir(projectRef, deploymentId, snapshot.active_release_id);
         if (root !== expectedRoot) {
           throw frontendReleaseError(
-            "FRONTEND_RELEASE_READBACK_MISMATCH", 503, "Frontend active release and Caddy route do not match",
+            "FRONTEND_RELEASE_READBACK_MISMATCH", 503, "Frontend active release and edge gateway route do not match",
           );
         }
       }

@@ -85,7 +85,7 @@ export async function runPlatformBusinessWorkflow(env: NodeJS.ProcessEnv = proce
     const platformOrigin = `https://${settings.ref}.api.localhost`;
     const transport = ((input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
-      assert.equal(new URL(request.url).origin, platformOrigin, "SDK must stay on the tenant Caddy origin");
+      assert.equal(new URL(request.url).origin, platformOrigin, "SDK must stay on the tenant edge gateway origin");
       return fetch(request, {
         redirect: "error", signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]),
       });

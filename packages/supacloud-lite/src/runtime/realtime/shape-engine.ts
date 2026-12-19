@@ -1257,11 +1257,11 @@ export class LiteShapeStreamEngine {
     ctx: RequestContext,
     input: {
       mode: 'initial' | 'refetch'
-      limit?: number
-      cursor?: string | null
-      snapshotId?: string | null
-      chunkIndex?: number
-      filterValue?: string | null
+      limit?: number | undefined
+      cursor?: string | null | undefined
+      snapshotId?: string | null | undefined
+      chunkIndex?: number | undefined
+      filterValue?: string | null | undefined
     }
   ): Promise<{
     payload: LiteShapeSnapshotPayload

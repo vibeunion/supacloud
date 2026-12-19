@@ -10,7 +10,7 @@ import {
   parseActivationCheckpoint,
   type ActivateFrontendReleaseInput,
 } from "../services/frontend-release-contract";
-import { gatewayService } from "../services/gateway.service";
+import { rustOpsdService } from "../services/rust-opsd.service";
 import {
   claimRecoverableFrontendReleases,
   frontendReleaseMutationStore,
@@ -47,7 +47,7 @@ function recoveryServices() {
   const mutations = frontendReleaseMutationStore();
   const activation = new FrontendReleaseActivationService({
     storage: new FrontendReleaseStorage(),
-    gateway: gatewayService,
+    gateway: rustOpsdService.frontendReleaseGateway,
     mutations,
   });
   return { activation, mutations };

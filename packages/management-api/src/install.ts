@@ -506,7 +506,7 @@ async function runInteractiveConfig(
                 ]
             }),
             enableSsl: () => p.confirm({
-                message: 'Enable automatic SSL/HTTPS (via Caddy Automatic HTTPS)?',
+                message: "Enable automatic SSL/HTTPS (via Pingap Let's Encrypt TLS)?",
                 initialValue: true
             }),
             acmeClient: ({ results }) => results.enableSsl ? p.select({

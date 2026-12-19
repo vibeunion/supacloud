@@ -316,7 +316,7 @@ probe_health "supacloud-opsd" "$OPSD_ENDPOINT"
 run_step systemctl enable --now supacloud-data-gateway.service
 probe_health "supacloud-data-gateway" "$DGW_ENDPOINT"
 
-echo "=== Step 5/6: Reload signed tenant snapshot into data-gateway & switch Caddy hot-path flag ==="
+echo "=== Step 5/6: Reload signed tenant snapshot into data-gateway & switch Pingap hot-path flag ==="
 if [[ "$MODE" == "dry-run" ]]; then
     echo "[DRY-RUN] curl -fsS -X POST ${DGW_ENDPOINT}/internal/snapshot/reload"
 else
@@ -333,7 +333,7 @@ fi
 run_step systemctl disable --now supacloud-pgredis-runtime.service || true
 run_step systemctl disable --now supacloud-storage-data-plane.service || true
 
-echo "=== Step 6/6: Lift quiesce barrier & reconcile Caddy routes onto Rust data-gateway (:9112) ==="
+echo "=== Step 6/6: Lift quiesce barrier & reconcile Pingap routes onto Rust data-gateway (:9112) ==="
 set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"
 run_step systemctl reload-or-restart supacloud.service
 echo "=== Planned-downtime Rust cutover complete (mode=${MODE}) ==="

@@ -50,7 +50,6 @@ import { grafanaProxyRoutes, handleGrafanaRequest } from "./routes/grafana";
 import { closeTaskWebSocket, messageTaskWebSocket, openTaskWebSocket } from "./routes/ws";
 import { isS3DataPlaneRequest } from "./utils/storage-s3-paths";
 import { studioAuthRoutes } from "./routes/studio-auth";
-import { caddyAskRoutes } from "./routes/caddy-ask";
 import { mcpRoutes } from "./mcp/server";
 import { appMcpRoutes, isAppMcpRequest } from "./mcp/app-server";
 import { parseErrorResponse, validationErrorResponse } from "./utils/http-validation";
@@ -316,21 +315,26 @@ async function getIndexHtml(): Promise<string | null> {
 }
 
 async function waitForGatewayBeforeServe(): Promise<void> {
-  const { gatewayService } = await import("./services/gateway.service");
+  const { rustOpsdService } = await import("./services/rust-opsd.service");
   const maxAttempts = Number(process.env.GATEWAY_READY_MAX_ATTEMPTS || 60);
   const intervalMs = Number(process.env.GATEWAY_READY_INTERVAL_MS || 1000);
-  const result = await gatewayService.ensureGatewayReady({ maxAttempts, intervalMs });
+  const result = await rustOpsdService.waitForGatewayReady({ maxAttempts, intervalMs });
   if (!result.ready) {
-    throw new Error(result.error || "Caddy Admin API did not become ready");
+    throw new Error(result.error || "supacloud-edge-gateway Admin API did not become ready");
   }
 }
 
 async function reconcileGatewayBeforeServe(): Promise<void> {
-  const { reconcileCanonicalGatewayRoutes } = await import("./services/gateway.service");
-  const state = await reconcileCanonicalGatewayRoutes();
-  logger.info("[Bootstrap] Canonical gateway reconciliation completed", {
-    tenants: state.tenants.updated,
-    frontends: state.frontends.configured,
+  const { rustOpsdService } = await import("./services/rust-opsd.service");
+  const state = await rustOpsdService.reconcileGateway();
+  if (!state.ok) {
+    throw new Error(state.error || "Autonomous Pingap edge gateway startup reconciliation failed");
+  }
+  logger.info("[Bootstrap] Canonical Pingap edge gateway reconciliation completed", {
+    tenants: state.tenants ?? 0,
+    frontends: state.frontends ?? 0,
+    applications: state.applications ?? 0,
+    configHash: state.configHash ?? "",
   });
   try {
     // Do not block Management API startup on Realtime; the health worker and
@@ -620,8 +624,7 @@ const app = new Elysia({ strictPath: false })
     return buildStudioCompatibilityProfile();
   })
 
-  // Compatibility path for manual/lego HTTP-01 challenge files. The default
-  // Caddy flow uses Automatic HTTPS with the on-demand permission endpoint.
+  // Compatibility path for manual/lego HTTP-01 challenge files.
   .get("/.well-known/acme-challenge/:token", async ({ params, set }) => {
     const token = String(params.token || "");
     if (!/^[A-Za-z0-9_-]+$/.test(token)) {
@@ -642,7 +645,6 @@ const app = new Elysia({ strictPath: false })
     }
   })
 
-  .use(caddyAskRoutes)
 
   // WebSocket routes perform their own cookie/project-token authentication.
   .use((await import("./routes/ws")).wsRoutes)
@@ -1777,8 +1779,6 @@ async function bootstrap() {
         await import("./workers/frontend-release-recovery.worker");
       startFrontendReleaseRecoveryWorker();
 
-      const { startGatewayHealthWorker } = await import("./workers/gateway-health.worker");
-      startGatewayHealthWorker();
 
       const { startGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
       startGraphqlAllowlistInvalidation();
@@ -1920,9 +1920,6 @@ export function startManagementApi(): void {
         const { stopFrontendReleaseRecoveryWorker } =
           await import("./workers/frontend-release-recovery.worker");
         stopFrontendReleaseRecoveryWorker();
-        const { stopGatewayHealthWorker } =
-          await import("./workers/gateway-health.worker");
-        stopGatewayHealthWorker();
         const { stopGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
         stopGraphqlAllowlistInvalidation();
         const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");

@@ -212,7 +212,7 @@ export function configuredApplicationPortRange(): ApplicationPortRange {
     ...[config.pgrstPortBase, config.gotruePortBase].map(start =>
       validRange({ start, end: start + tenantSize - 1 + 99 })),
   ];
-  const adminPort = Number(new URL(config.caddyAdminUrl).port || 80);
+  const adminPort = Number(new URL(config.gatewayAdminUrl).port || 2019);
   for (const port of [config.port, config.pgPort, config.poolerPort, adminPort]) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       throw new ApplicationRuntimeAllocationError("APPLICATION_PORT_RANGE_INVALID");

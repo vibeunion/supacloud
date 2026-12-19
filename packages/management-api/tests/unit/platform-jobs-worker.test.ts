@@ -382,9 +382,9 @@ describe("system-auto-ops service (logs, service control, disk GC, ACME renewal,
           exitCode: 0,
           stdout: JSON.stringify({
             __REALTIME_TIMESTAMP: "1765584000000000",
-            _SYSTEMD_UNIT: "supacloud-caddy.service",
+            _SYSTEMD_UNIT: "supacloud-edge-gateway.service",
             PRIORITY: "6",
-            MESSAGE: "Caddy gateway reload completed",
+            MESSAGE: "Edge gateway reload completed",
           }),
           stderr: "",
         }),
@@ -392,7 +392,7 @@ describe("system-auto-ops service (logs, service control, disk GC, ACME renewal,
     );
     expect(fallbackRes.backend).toBe("journald");
     expect(fallbackRes.result.length).toBe(1);
-    expect(fallbackRes.result[0]?.service).toBe("supacloud-caddy");
+    expect(fallbackRes.result[0]?.service).toBe("supacloud-edge-gateway");
   });
 
   test("controlPlatformService guards self-stop lockout, schedules detached self-restart, and handles embedded Edge Runtime", async () => {

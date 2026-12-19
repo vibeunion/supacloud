@@ -16,7 +16,7 @@ systemd target and health checks
 one SupaCloud node
 ```
 
-每个组件保持独立容器和数据目录。Management API、Caddy、PostgREST、GoTrue、
+每个组件保持独立容器和数据目录。Management API、Pingap、PostgREST、GoTrue、
 Realtime、Edge Runtime、Worker 和日志组件分别拥有生命周期边界；systemd target
 只负责统一启动、停止和状态汇总。
 
@@ -26,7 +26,7 @@ Realtime、Edge Runtime、Worker 和日志组件分别拥有生命周期边界�
 Helm/Kustomize 资源，至少包含：
 
 - 无状态 Management API、Edge Runtime、Worker 和 Realtime Deployment；
-- Caddy/Ingress 与 TLS Secret；
+- Pingap/Ingress 与 TLS Secret；
 - 项目级 ConfigMap/Secret 和受限 ServiceAccount；
 - readiness/liveness/startup probe；
 - PodDisruptionBudget、滚动升级和资源配额；

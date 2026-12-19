@@ -3,7 +3,7 @@ import { projectRepository } from "../repositories/project.repository";
 import { databaseService } from "./database.service";
 import { storageService } from "./storage.service";
 import { routerService } from "./router.service";
-import { gatewayService } from "./gateway.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import { tenantRuntimeService } from "./tenant-runtime.service";
 import { logger } from "../utils/logger";
 import { createPgListener, type PgListenerHandle } from "../lib/pg-listen";
@@ -246,18 +246,17 @@ export class TaskWorker {
                         return false;
                     }
 
-                    // Register this tenant's independent upstream in the configured gateway
-                    const upstreamRes = await databaseService.setupUpstream(project_ref, port, gotruePort);
-                    if (!upstreamRes.success) {
-                        logger.error(`[TaskWorker] Failed to setup gateway upstream for ${project_ref}`);
-                        return false;
-                    }
-
-                    // Save ports to project config
+                    // Save ports to project config truth source before gateway reconciliation
                     await projectRepository.updateConfig(project_ref, mergeProjectConfig(project.config, {
                         postrust_port: parseInt(port),
                         gotrue_port: parseInt(gotruePort),
                     }));
+
+                    const upstreamRes = await databaseService.setupUpstream(project_ref, port, gotruePort);
+                    if (!upstreamRes.success) {
+                        logger.error(`[TaskWorker] Failed to reconcile gateway upstream for ${project_ref}`);
+                        return false;
+                    }
 
                     logger.info(`[TaskWorker] Runtime started for ${project_ref} on ports (pgrst:${port}, gotrue:${gotruePort})`);
                     return true;
@@ -319,12 +318,19 @@ export class TaskWorker {
                         logger.info(`[TaskWorker] Running in CI mode, skipping actual gateway provision for ${project_ref}`);
                         return true;
                     }
-                    // Apply JWT credentials, CORS, and rate limiting through the gateway provider
                     try {
-                        await gatewayService.setupJwt(project_ref, project.jwt_secret);
-                        await gatewayService.setCors(project_ref);
-                        await gatewayService.setRateLimit(project_ref, "free");
-                        logger.info(`[TaskWorker] Gateway policy configured for ${project_ref}`);
+                        const normalized = normalizeProjectConfig(project.config);
+                        if (!normalized["rate_limit"]) {
+                            await projectRepository.updateConfig(project_ref, mergeProjectConfig(project.config, {
+                                rate_limit: { tier: "free", second: 60, minute: 3000, hour: 100000, enabled: true },
+                                rate_limit_tier: "free",
+                            }));
+                        }
+                        const rec = await rustOpsdService.reconcileGateway({ projectRef: project_ref });
+                        if (!rec.ok) {
+                            throw new Error(rec.error || "Edge gateway reconcile failed");
+                        }
+                        logger.info(`[TaskWorker] Gateway policy reconciled for ${project_ref}`);
                         return true;
                     } catch (err: unknown) {
                         logger.error(`[TaskWorker] Gateway config failed for ${project_ref}`, { error: err instanceof Error ? err.message : String(err) });
@@ -373,7 +379,7 @@ export class TaskWorker {
                     await tenantRuntimeService.stopRuntime(project_ref);
                     // Remove gateway routes.
                     try {
-                        await gatewayService.removeService(project_ref);
+                        await rustOpsdService.reconcileGateway({ projectRef: project_ref });
                     } catch (e: unknown) {
                         logger.warn(`[TaskWorker] Gateway cleanup failed for ${project_ref} (non-fatal): ${e}`);
                     }

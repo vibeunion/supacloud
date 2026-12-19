@@ -44,7 +44,7 @@ The first stable release should publish one primary deployment profile:
 | Primary OS acceptance target | Ubuntu 24.04 LTS |
 | Primary architecture acceptance target | `amd64` |
 | Database substrate | Pigsty `v4.7.0`, PostgreSQL 19 |
-| Gateway | SupaCloud-managed Caddy systemd service with safe response compression and static-asset cache defaults |
+| Gateway | SupaCloud-managed Pingap systemd service with safe response compression and static-asset cache defaults |
 | Platform runtime | Management API, Web Console, project runtimes, and VictoriaLogs |
 | Storage | JuiceFS with PostgreSQL metadata, unless a project explicitly binds a supported S3-compatible backend |
 | Artifact mode | Published, checksum-verified, provenance-verified release artifacts |
@@ -59,13 +59,13 @@ of this release's Pigsty baseline.
 The primary acceptance run must record the selected Edge Runtime mode. The
 coordinated Management/Web Console/Edge Runtime upgrade path requires
 `EDGE_RUNTIME_MODE=external`; embedded mode is not silently treated as
-equivalent upgrade evidence. Caddy and GoTrue remain separate upgrade surfaces.
+equivalent upgrade evidence. Pingap and GoTrue remain separate upgrade surfaces.
 
 ## Support matrix
 
 | Area | Status | Boundary and evidence |
 | --- | --- | --- |
-| Native single-host Full Platform | Stable baseline target | Ubuntu 24.04 LTS, `amd64`, systemd, Pigsty `v4.7.0` / PostgreSQL 19, SupaCloud-managed Caddy, and published verified artifacts; Gates 2-4 are still required before claiming production acceptance |
+| Native single-host Full Platform | Stable baseline target | Ubuntu 24.04 LTS, `amd64`, systemd, Pigsty `v4.7.0` / PostgreSQL 19, SupaCloud-managed Pingap, and published verified artifacts; Gates 2-4 are still required before claiming production acceptance |
 | Lite | Separate bounded product | Single-project local-first runtime with its own compatibility and recovery evidence; not evidence for Full Platform readiness |
 | Podman single-node and other installer paths | Deployment-specific / separate acceptance | Follow their documented boundaries; do not treat them as equivalent proof of the Pigsty baseline |
 | `arm64` and other operating systems | Deployment-specific / separate acceptance | Require explicit installation, upgrade, and recovery evidence for the selected combination |
@@ -130,10 +130,10 @@ available.
 
 ### Delivery optimization boundary
 
-The single-host baseline enables safe delivery defaults at the managed Caddy
+The single-host baseline enables safe delivery defaults at the managed Pingap
 gateway without an extra gateway-tier HTTP cache plugin. Responses use negotiated
 `zstd`/`gzip` compression where the existing route contract allows it. Static
-frontend assets are served directly by Caddy `file_server` (with precompressed
+frontend assets are served directly by Pingap `file_server` (with precompressed
 `br`/`zstd`/`gzip` sidecars and OS page-cache reuse) and governed via explicit
 `Cache-Control` headers. HTML (`no-cache`), missing asset `404` responses
 (`no-cache`), release pointers (`no-store`), API/Auth, uploads, cookie-bearing
@@ -163,7 +163,7 @@ Use separate records and acceptance for:
 | --- | --- |
 | Platform release | A verified combination of Management API, Web Console, runtime artifacts, configuration contract, and supported component versions |
 | Project application release | An immutable project artifact set such as functions, frontend assets, runtime configuration, and migration inventory |
-| Infrastructure upgrade | A Pigsty, PostgreSQL, Caddy, GoTrue, Realtime, storage, or operating-system change with its own migration and rollback boundary |
+| Infrastructure upgrade | A Pigsty, PostgreSQL, Pingap, GoTrue, Realtime, storage, or operating-system change with its own migration and rollback boundary |
 | Restore receipt | Evidence that a specified snapshot was restored and verified, including measured RPO/RTO and unresolved deviations |
 
 A binary rollback does not undo a database migration or an external side
@@ -218,7 +218,7 @@ configuration. The evidence must identify:
 - rollback target and the remaining manual recovery path
 
 The first baseline may upgrade Management API and Web Console separately from
-Caddy, GoTrue, Realtime, or PostgreSQL, but the release notes must say so
+Pingap, GoTrue, Realtime, or PostgreSQL, but the release notes must say so
 explicitly.
 
 ### Gate 4: Independent full-project recovery

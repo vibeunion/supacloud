@@ -1,10 +1,19 @@
 //! Loopback-authenticated Pingap Admin REST API plugin (`"pingap:admin"`),
-//! handling live health/status probes, single-item DAG `POST`/`DELETE` mutations,
-//! atomic `POST /api/configs/import` full TOML/JSON imports, and certificate listing.
+//! handling live health/status probes, autonomous truth-source reconciliation
+//! barriers (`/api/v1/reconcile`), frontend release & application activation
+//! read-back verifiers, manual/Lego certificate deployment, and DAG config APIs.
 
+use crate::compiler::{
+    read_frontend_static_root, verify_application_activation, verify_application_activation_absent,
+};
 use crate::providers::{
     certificate_provider, compute_toml_sha256, reload_from_manager, validate_and_apply_config,
 };
+use crate::state_store::store_manual_certificate;
+use crate::truth_source::{
+    EdgeReconcileCoordinator, ReconcileRequest, parse_application_active_json,
+};
+use crate::world::{ApplicationActivationSpec, normalize_host};
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
@@ -15,13 +24,24 @@ use pingap_config::{
 };
 use pingap_core::{Ctx, HttpResponse, Plugin, PluginStep, RequestPluginResult};
 use pingora::proxy::Session;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[derive(Debug, Deserialize)]
+struct DeployCertificateRequest {
+    project_ref: String,
+    cert: String,
+    key: String,
+    domains: Vec<String>,
+    existing_certificate_id: Option<String>,
+}
+
 pub struct SupacloudAdminPlugin {
     config_manager: Arc<ConfigManager>,
+    reconciler: Arc<EdgeReconcileCoordinator>,
     bearer_token: Option<String>,
     start_time_sec: u64,
     last_hash: RwLock<String>,
@@ -30,6 +50,7 @@ pub struct SupacloudAdminPlugin {
 impl SupacloudAdminPlugin {
     pub fn new(
         config_manager: Arc<ConfigManager>,
+        reconciler: Arc<EdgeReconcileCoordinator>,
         bearer_token: Option<String>,
         initial_hash: String,
     ) -> Self {
@@ -39,6 +60,7 @@ impl SupacloudAdminPlugin {
             .unwrap_or(0);
         Self {
             config_manager,
+            reconciler,
             bearer_token: bearer_token
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
@@ -52,7 +74,6 @@ impl SupacloudAdminPlugin {
     }
 
     fn is_authorized(&self, session: &Session, path: &str) -> bool {
-        // Unauthenticated liveness probe on loopback /health is safe for opsd/systemd checks
         if path == "/health" || path == "/ping" {
             return true;
         }
@@ -123,6 +144,220 @@ impl SupacloudAdminPlugin {
                 }
             }),
         )
+    }
+
+    async fn handle_reconcile(&self, session: &mut Session) -> HttpResponse {
+        let body = match Self::read_body_bytes(session, 16 * 1024 * 1024).await {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        let req: ReconcileRequest = if body.iter().all(u8::is_ascii_whitespace) {
+            ReconcileRequest::default()
+        } else {
+            match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(err) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({
+                            "ok": false,
+                            "error_code": "INVALID_RECONCILE_PAYLOAD",
+                            "error": format!("invalid reconcile JSON: {err}"),
+                        }),
+                    );
+                }
+            }
+        };
+
+        match self.reconciler.reconcile(req).await {
+            Ok(receipt) => {
+                self.set_active_hash(receipt.config_hash.clone());
+                let val = serde_json::to_value(&receipt).unwrap_or_else(|_| json!({ "ok": true }));
+                json_response(StatusCode::OK, &val)
+            }
+            Err(err) => {
+                let status =
+                    StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                json_response(
+                    status,
+                    &json!({
+                        "ok": false,
+                        "error_code": err.code,
+                        "error": err.message,
+                    }),
+                )
+            }
+        }
+    }
+
+    fn handle_read_frontend(&self, project_ref: &str, deployment_id: &str) -> HttpResponse {
+        let current = self.config_manager.get_current_config();
+        match read_frontend_static_root(&current, project_ref, deployment_id) {
+            Ok(static_root) => json_response(
+                StatusCode::OK,
+                &json!({
+                    "ok": true,
+                    "project_ref": project_ref,
+                    "deployment_id": deployment_id,
+                    "static_root": static_root,
+                }),
+            ),
+            Err(err) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({
+                    "ok": false,
+                    "error_code": "FRONTEND_ROUTE_AMBIGUOUS",
+                    "error": err,
+                }),
+            ),
+        }
+    }
+
+    async fn handle_verify_application(&self, session: &mut Session, absent: bool) -> HttpResponse {
+        let body = match Self::read_body_bytes(session, 4 * 1024 * 1024).await {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        let Ok(val) = serde_json::from_slice::<Value>(&body) else {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({ "ok": false, "error": "invalid application verification JSON" }),
+            );
+        };
+        let spec: ApplicationActivationSpec = if let Some(parsed) =
+            parse_application_active_json(&val)
+        {
+            parsed
+        } else {
+            match serde_json::from_value::<ApplicationActivationSpec>(val) {
+                Ok(s) => s,
+                Err(err) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({ "ok": false, "error": format!("invalid application payload: {err}") }),
+                    );
+                }
+            }
+        };
+
+        let live = self.config_manager.get_current_config();
+        let live_check = if absent {
+            verify_application_activation_absent(&live, &spec)
+        } else {
+            verify_application_activation(&live, &spec)
+        };
+        if let Err(err) = live_check {
+            return json_response(
+                StatusCode::CONFLICT,
+                &json!({
+                    "ok": false,
+                    "surface": "live",
+                    "error": err,
+                }),
+            );
+        }
+
+        let durable = match self.reconciler.load_durable_running_config() {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &json!({
+                        "ok": false,
+                        "surface": "durable",
+                        "error": err,
+                    }),
+                );
+            }
+        };
+        let durable_check = if absent {
+            verify_application_activation_absent(&durable, &spec)
+        } else {
+            verify_application_activation(&durable, &spec)
+        };
+        if let Err(err) = durable_check {
+            return json_response(
+                StatusCode::CONFLICT,
+                &json!({
+                    "ok": false,
+                    "surface": "durable",
+                    "error": err,
+                }),
+            );
+        }
+
+        json_response(StatusCode::OK, &json!({ "ok": true }))
+    }
+
+    async fn handle_deploy_certificate(&self, session: &mut Session) -> HttpResponse {
+        let body = match Self::read_body_bytes(session, 4 * 1024 * 1024).await {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        let payload: DeployCertificateRequest = match serde_json::from_slice(&body) {
+            Ok(p) => p,
+            Err(err) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({ "ok": false, "error": format!("invalid certificate payload: {err}") }),
+                );
+            }
+        };
+        let domains: Vec<String> = payload
+            .domains
+            .iter()
+            .map(|d| normalize_host(d))
+            .filter(|d| !d.is_empty())
+            .collect();
+        let (cert_id, _, _) = match store_manual_certificate(
+            self.reconciler.state_dir(),
+            &payload.project_ref,
+            &domains,
+            &payload.cert,
+            &payload.key,
+            payload.existing_certificate_id.as_deref(),
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({ "ok": false, "error": err }),
+                );
+            }
+        };
+
+        match self
+            .reconciler
+            .reconcile(ReconcileRequest {
+                project_ref: Some(payload.project_ref),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(receipt) => {
+                self.set_active_hash(receipt.config_hash.clone());
+                json_response(
+                    StatusCode::OK,
+                    &json!({
+                        "ok": true,
+                        "certificate_id": cert_id,
+                        "config_hash": receipt.config_hash,
+                    }),
+                )
+            }
+            Err(err) => {
+                let status =
+                    StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                json_response(
+                    status,
+                    &json!({
+                        "ok": false,
+                        "error_code": err.code,
+                        "error": err.message,
+                    }),
+                )
+            }
+        }
     }
 
     async fn handle_get_configs(&self, accept_toml: bool) -> HttpResponse {
@@ -240,7 +475,6 @@ impl SupacloudAdminPlugin {
             }
         };
 
-        // Validate & hot-swap in memory BEFORE persisting so broken imports never corrupt disk
         let previous = self.config_manager.get_current_config();
         let hash = match validate_and_apply_config(&self.config_manager, &running) {
             Ok(h) => h,
@@ -297,7 +531,6 @@ impl SupacloudAdminPlugin {
         };
         let is_json = text.trim_start().starts_with('{');
 
-        // Unified typed update across all categories
         let write_result: Result<(), String> = match cat {
             Category::Server => match parse_item::<ServerConf>(text, is_json) {
                 Ok(val) => self
@@ -478,6 +711,33 @@ impl Plugin for SupacloudAdminPlugin {
         let resp = match (method, path.as_str()) {
             (Method::GET, "/health") | (Method::GET, "/api/basic") => self.handle_get_basic().await,
             (Method::GET, "/ping") => HttpResponse::text("pong"),
+            (Method::POST, "/api/v1/reconcile") => self.handle_reconcile(session).await,
+            (Method::POST, "/api/v1/applications/verify") => {
+                self.handle_verify_application(session, false).await
+            }
+            (Method::POST, "/api/v1/applications/verify-absent") => {
+                self.handle_verify_application(session, true).await
+            }
+            (Method::POST, "/api/v1/certificates/deploy") => {
+                self.handle_deploy_certificate(session).await
+            }
+            (Method::GET, p) if p.starts_with("/api/v1/frontends/") => {
+                let tail = p
+                    .trim_start_matches("/api/v1/frontends/")
+                    .trim_end_matches('/');
+                if let Some((proj, dep)) = tail.split_once('/')
+                    && !proj.is_empty()
+                    && !dep.is_empty()
+                    && !dep.contains('/')
+                {
+                    self.handle_read_frontend(proj, dep)
+                } else {
+                    json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({ "error": "expected /api/v1/frontends/{project_ref}/{deployment_id}" }),
+                    )
+                }
+            }
             (Method::GET, "/api/configs") | (Method::GET, "/api/configs/") => {
                 self.handle_get_configs(accept_toml).await
             }

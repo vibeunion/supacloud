@@ -111,8 +111,8 @@ bin/
 # SupaCloud Runtime Data (tenant instances)
 instances/
 
-# Runtime generated Caddy configs
-templates/base/volumes/caddy/sites/*.caddy
+# Runtime generated Pingap configs
+templates/base/volumes/pingap/*.toml
 
 # Runtime database data
 templates/base/volumes/db/data/

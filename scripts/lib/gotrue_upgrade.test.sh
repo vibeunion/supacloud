@@ -37,12 +37,12 @@ good_checksum=$(sha256sum "$good_archive" | awk '{print $1}')
 tenant_dir="${tmp_dir}/tenants"
 backup_root="${tmp_dir}/backups"
 unit_path="${tmp_dir}/supacloud-gotrue@.service"
-caddy_path="${tmp_dir}/caddy.json"
+gateway_path="${tmp_dir}/pingap.toml"
 mkdir -p "$tenant_dir"
 printf 'GOTRUE_API_PORT=4101\nSECRET=masked-by-inventory\n' > "${tenant_dir}/tenant1_gotrue.env"
 chmod 600 "${tenant_dir}/tenant1_gotrue.env"
 printf 'ExecStart=%s\n' "$old_binary" > "$unit_path"
-printf '{}\n' > "$caddy_path"
+printf '{}\n' > "$gateway_path"
 
 write_binary() {
     local version="$1"
@@ -122,7 +122,7 @@ supacloud_download_url() {
 export SUPACLOUD_GOTRUE_TENANT_CONFIG_DIR="$tenant_dir"
 export SUPACLOUD_GOTRUE_BACKUP_ROOT="$backup_root"
 export SUPACLOUD_GOTRUE_UNIT_PATH="$unit_path"
-export CADDY_CONFIG_PATH="$caddy_path"
+export SUPACLOUD_GATEWAY_CONFIG_PATH="$gateway_path"
 export SUPACLOUD_GOTRUE_HEALTH_ATTEMPTS=1
 export SUPACLOUD_GOTRUE_HEALTH_DELAY_SECONDS=0
 export GOTRUE_VERSION=v2.194.0

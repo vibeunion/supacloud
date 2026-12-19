@@ -59,15 +59,15 @@ describe("pgredis-runtime platform boundary", () => {
   test("keeps self-host pgredis private to Edge and PostgreSQL networks", () => {
     const compose = readRepoFile("docker/self-host/docker-compose.yml");
     const pgredis = composeService(compose, "pgredis-runtime");
-    const caddy = composeService(compose, "caddy");
+    const edgeGateway = composeService(compose, "edge-gateway");
 
     expect(pgredis).not.toContain("ports:");
     expect(pgredis).toContain("pgredis-database");
     expect(pgredis).toContain("edge-pgredis");
     expect(pgredis).toContain("pgredis-tenant-config");
     expect(pgredis).not.toContain("tenant-config:/etc/supabase/tenants");
-    expect(caddy).not.toContain("pgredis-runtime");
-    expect(caddy).not.toContain("edge-pgredis");
+    expect(edgeGateway).not.toContain("pgredis-runtime");
+    expect(edgeGateway).not.toContain("edge-pgredis");
   });
 
   test("keeps the single development container from publishing pgredis", () => {

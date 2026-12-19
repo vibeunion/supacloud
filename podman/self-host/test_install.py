@@ -106,7 +106,7 @@ exec bash podman/self-host/install.sh --dry-run --root-dir "$PODMAN_FIXTURE_ROOT
             "supacloud-pgredis-runtime.container",
             "supacloud-management-api.container",
             "supacloud-edge-runtime.container",
-            "supacloud-caddy.container",
+            "supacloud-edge-gateway.container",
             "supacloud.network",
         }
         self.assertEqual({path.name for path in QUADLET.iterdir()}, expected)
@@ -137,7 +137,7 @@ exec bash podman/self-host/install.sh --dry-run --root-dir "$PODMAN_FIXTURE_ROOT
             self.assertNotIn("SECRETS_ENCRYPTION_KEY", edge)
             self.assertNotIn("DATABASE_URL", environment("pgredis-runtime"))
             self.assertNotIn("MASTER_TOKEN", environment("postgres"))
-            self.assertEqual(environment("caddy"), {})
+            self.assertEqual(environment("edge-gateway"), {})
             self.assertEqual(environment("victorialogs"), {})
             self.assertEqual(environment("management-api")["LEGACY_SECRETS_MIGRATION_FILE"],
                              "/run/secrets/supacloud-legacy-secrets-migration")
@@ -205,7 +205,7 @@ main
             SELF_HOST / "management-api.Containerfile",
             SELF_HOST / "edge-runtime.Containerfile",
             SELF_HOST / "pgredis-runtime.Containerfile",
-            SELF_HOST / "caddy/Containerfile",
+            SELF_HOST / "edge-gateway.Containerfile",
         ):
             self.assertTrue(path.is_file(), path)
             self.assertNotIn("docker/self-host", path.read_text(encoding="utf-8"))

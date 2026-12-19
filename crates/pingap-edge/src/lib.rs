@@ -1,22 +1,27 @@
 #![forbid(unsafe_code)]
 
-//! `supacloud-pingap-edge`: Pingora + Pingap (`tls-rustls`) edge gateway personality
-//! for `supacloud-platformd` (`supacloud-edge-gateway`), replacing Caddy.
+//! `supacloud-pingap-edge`: Autonomous Pingora + Pingap (`tls-rustls`) edge gateway
+//! personality for `supacloud-platformd` (`supacloud-edge-gateway`).
 
 pub mod admin_plugin;
-pub mod cert_migrator;
 pub mod compat_plugin;
+pub mod compiler;
+pub mod invariants;
 pub mod providers;
+pub mod state_store;
 pub mod static_release_plugin;
+pub mod truth_source;
+pub mod world;
 
 use crate::admin_plugin::SupacloudAdminPlugin;
-use crate::cert_migrator::discover_legacy_caddy_certificates;
 use crate::compat_plugin::register_supacloud_compat_plugin;
 use crate::providers::{
     certificate_provider, install_admin_plugin, location_provider, plugin_provider,
     server_locations_provider, upstream_provider, validate_and_apply_config,
 };
+use crate::state_store::enforce_boot_durability_guard;
 use crate::static_release_plugin::register_supacloud_static_release_plugin;
+use crate::truth_source::{EdgeReconcileCoordinator, spawn_autonomous_reconcile_loop};
 use clap::Parser;
 use pingap_acme::new_lets_encrypt_service;
 use pingap_certificate::{
@@ -24,7 +29,7 @@ use pingap_certificate::{
     new_self_signed_certificate_validity_service, validate_servers_tls_for_backend,
 };
 use pingap_config::{
-    Category, ConfigManager, MissingReference, PingapConfig, PingapTomlConfig, new_config_manager,
+    ConfigManager, MissingReference, PingapConfig, PingapTomlConfig, new_config_manager,
 };
 use pingap_core::BackgroundTaskService;
 use pingap_logger::parse_access_log_directive;
@@ -34,10 +39,10 @@ use pingora::server;
 use pingora::server::configuration::{Opt, ServerConf as PingoraServerConf};
 use pingora::services::background::background_service;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::info;
 
 static CUSTOM_PLUGINS_REGISTERED: OnceLock<()> = OnceLock::new();
 
@@ -49,7 +54,7 @@ pub fn ensure_custom_plugins_registered() {
     });
 }
 
-const DEFAULT_BOOTSTRAP_TOML: &str = r#"[basic]
+pub const DEFAULT_BOOTSTRAP_TOML: &str = r#"[basic]
 name = "supacloud-edge-gateway"
 log_level = "INFO"
 
@@ -78,7 +83,7 @@ locations = ["supacloud_bootstrap_unmatched"]
 #[command(
     name = "supacloud-edge-gateway",
     version,
-    about = "SupaCloud Pingap (tls-rustls) Edge Gateway"
+    about = "SupaCloud Autonomous Pingap (tls-rustls) Edge Gateway"
 )]
 pub struct EdgeGatewayArgs {
     /// Configuration TOML file or directory path
@@ -93,7 +98,7 @@ pub struct EdgeGatewayArgs {
     #[arg(long)]
     pub admin: Option<String>,
 
-    /// Optional legacy subcommand compatibility (`version`, `validate`)
+    /// Optional subcommand (`version`, `validate`)
     pub subcommand: Option<String>,
 }
 
@@ -101,60 +106,12 @@ fn listens_on_port_80(addr: &str) -> bool {
     addr.split(',').any(|part| part.trim().ends_with(":80"))
 }
 
-fn ensure_config_bootstrapped(conf_path: &str) -> Result<(), String> {
-    let p = Path::new(conf_path);
-    if p.exists() {
-        return Ok(());
-    }
-    if conf_path.ends_with(".toml") {
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(p, DEFAULT_BOOTSTRAP_TOML).map_err(|e| e.to_string())?;
-    } else {
-        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        let basic = p.join("basic.toml");
-        if !basic.exists() {
-            std::fs::write(&basic, DEFAULT_BOOTSTRAP_TOML).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
 fn load_running_config_blocking(
     rt: &tokio::runtime::Runtime,
     cm: &ConfigManager,
-    migrate_legacy_certs: bool,
 ) -> Result<(PingapTomlConfig, PingapConfig), String> {
     rt.block_on(async {
         let _ = cm.migrate_layout().await;
-        if migrate_legacy_certs {
-            let legacy_dir = std::env::var("SUPACLOUD_LEGACY_CADDY_STATE_DIR")
-                .unwrap_or_else(|_| "/var/lib/supacloud/caddy".to_owned());
-            let migrated = discover_legacy_caddy_certificates(Path::new(&legacy_dir));
-            if !migrated.is_empty()
-                && let Ok(existing) = cm.load_all().await {
-                    let existing_certs = existing.certificates.unwrap_or_default();
-                    for cert in migrated {
-                        let domain_covered = existing_certs.values().any(|c| {
-                            c.clone()
-                                .try_into::<pingap_config::CertificateConf>()
-                                .ok()
-                                .and_then(|conf| conf.domains)
-                                .is_some_and(|d| {
-                                    d.split(',').any(|item| item.trim() == cert.domain)
-                                })
-                        });
-                        if !domain_covered && !existing_certs.contains_key(&cert.id)
-                            && let Err(err) = cm
-                                .update(Category::Certificate, &cert.id, &cert.to_certificate_conf())
-                                .await
-                            {
-                                warn!(error = %err, domain = %cert.domain, "Skipped legacy Caddy certificate import");
-                            }
-                    }
-                }
-        }
         let doc = cm
             .load_all()
             .await
@@ -178,7 +135,7 @@ pub fn validate_config_only(conf_path: &str) -> Result<String, String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let (_doc, running) = load_running_config_blocking(&rt, &cm, false)?;
+    let (_doc, running) = load_running_config_blocking(&rt, &cm)?;
     validate_and_apply_config(&cm, &running)
 }
 
@@ -227,7 +184,8 @@ where
         json: true,
     });
 
-    ensure_config_bootstrapped(&conf_path)?;
+    enforce_boot_durability_guard(Path::new(&conf_path), DEFAULT_BOOTSTRAP_TOML)?;
+
     let config_manager = Arc::new(
         new_config_manager(&conf_path)
             .map_err(|e| format!("failed to open config '{conf_path}': {e}"))?,
@@ -237,7 +195,7 @@ where
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let (_doc, running_config) = load_running_config_blocking(&init_rt, &config_manager, true)?;
+    let (_doc, running_config) = load_running_config_blocking(&init_rt, &config_manager)?;
     drop(init_rt);
 
     let admin_token = std::env::var("SUPACLOUD_GATEWAY_ADMIN_TOKEN")
@@ -245,8 +203,14 @@ where
         .or_else(|| std::env::var("PINGAP_ADMIN_TOKEN").ok())
         .filter(|s| !s.trim().is_empty());
 
+    let reconciler = Arc::new(EdgeReconcileCoordinator::from_env(
+        config_manager.clone(),
+        PathBuf::from(&conf_path),
+    ));
+
     let admin_plugin = Arc::new(SupacloudAdminPlugin::new(
         config_manager.clone(),
+        reconciler.clone(),
         admin_token,
         String::new(),
     ));
@@ -254,6 +218,17 @@ where
 
     let initial_hash = validate_and_apply_config(&config_manager, &running_config)?;
     admin_plugin.set_active_hash(initial_hash);
+
+    let autonomous_disabled = std::env::var("PINGAP_DISABLE_AUTONOMOUS_RECONCILE")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if !autonomous_disabled {
+        let admin_for_hook = admin_plugin.clone();
+        spawn_autonomous_reconcile_loop(
+            reconciler,
+            Arc::new(move |hash| admin_for_hook.set_active_hash(hash)),
+        );
+    }
 
     let admin_addr = args
         .admin
@@ -379,63 +354,129 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compiler::{
+        compile_world_to_pingap, read_frontend_static_root, verify_application_activation,
+        verify_application_activation_absent,
+    };
+    use crate::state_store::{
+        BootConfigDisposition, INITIALIZED_MARKER_BODY, INITIALIZED_MARKER_FILE,
+        persist_canonical_pingap_toml,
+    };
+    use crate::world::{
+        ApplicationActivationSpec, ApplicationTargetRouteSpec, FrontendSiteSpec,
+        GatewayEnvironmentSpec, GatewayWorldState, RateLimitWindowSpec, TenantProjectSpec,
+    };
+    use std::collections::BTreeMap;
     use tempfile::tempdir;
 
     #[test]
-    fn validates_bootstrap_and_custom_plugin_toml_cleanly() {
+    fn enforces_fail_closed_boot_guard_when_initialized_marker_outlives_config() {
         let dir = tempdir().expect("tempdir");
-        let static_dir = dir.path().join("site");
-        std::fs::create_dir_all(&static_dir).expect("mkdir site");
-        std::fs::write(static_dir.join("index.html"), b"ok").expect("write html");
+        let conf_path = dir.path().join("pingap.toml");
 
-        let conf_file = dir.path().join("pingap.toml");
-        let sample = format!(
-            r#"[basic]
-name = "supacloud-test"
+        let disp =
+            enforce_boot_durability_guard(&conf_path, DEFAULT_BOOTSTRAP_TOML).expect("fresh boot");
+        assert_eq!(disp, BootConfigDisposition::FreshBootstrap);
+        assert!(conf_path.is_file());
 
-[upstreams.postrust_demo]
-addrs = ["127.0.0.1:3001"]
-
-[upstreams.mgmt_api]
-addrs = ["127.0.0.1:8080"]
-
-[plugins.compat_rest]
-category = "supacloud_compat"
-block_postrust_internal = true
-unquote_postrust_columns = true
-strip_prefix = "/rest/v1"
-management_upstream = "mgmt_api"
-route_opaque_keys_to_management = true
-route_openapi_root_to_management = true
-
-[plugins.static_site]
-category = "supacloud_static_release"
-root = "{}"
-release_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
-[locations.loc_rest]
-host = "demo.api.localhost"
-path = "/rest/v1"
-weight = 200
-upstream = "postrust_demo"
-plugins = ["compat_rest"]
-
-[locations.loc_site]
-host = "app.localhost"
-path = "/"
-weight = 100
-plugins = ["static_site"]
-
-[servers.http]
-addr = "127.0.0.1:18080"
-locations = ["loc_rest", "loc_site"]
-"#,
-            static_dir.display()
+        persist_canonical_pingap_toml(&conf_path, DEFAULT_BOOTSTRAP_TOML, true)
+            .expect("persist canonical");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(INITIALIZED_MARKER_FILE)).unwrap(),
+            INITIALIZED_MARKER_BODY
         );
-        std::fs::write(&conf_file, sample).expect("write toml");
 
-        let hash = validate_config_only(conf_file.to_str().expect("utf8 path"))
-            .expect("validate config must succeed");
+        std::fs::remove_file(&conf_path).expect("simulate lost config");
+        let err = enforce_boot_durability_guard(&conf_path, DEFAULT_BOOTSTRAP_TOML)
+            .expect_err("must fail closed");
+        assert!(err.contains("refusing bootstrap after initialized Pingap config was lost"));
+    }
+
+    #[test]
+    fn compiles_autonomous_world_state_and_verifies_frontend_and_application_invariants() {
+        ensure_custom_plugins_registered();
+        let dir = tempdir().expect("tempdir");
+        let static_dir = dir.path().join("frontend-release-a");
+        std::fs::create_dir_all(&static_dir).expect("mkdir");
+        std::fs::write(static_dir.join("index.html"), b"<h1>ok</h1>").expect("write");
+
+        let rel_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let app_spec = ApplicationActivationSpec {
+            project_ref: "demo".to_owned(),
+            application_id: "portal".to_owned(),
+            environment_id: "prod".to_owned(),
+            release_id: rel_id.to_owned(),
+            activation_id: "11111111-1111-4111-8111-111111111111".to_owned(),
+            targets: vec![ApplicationTargetRouteSpec {
+                target: "web".to_owned(),
+                hosts: vec!["portal.supacloud.internal".to_owned()],
+                port: 39123,
+            }],
+        };
+
+        let world = GatewayWorldState {
+            env: GatewayEnvironmentSpec {
+                base_domain: "supacloud.internal".to_owned(),
+                tls_issuer: "internal".to_owned(),
+                ..Default::default()
+            },
+            projects: vec![TenantProjectSpec {
+                project_ref: "demo".to_owned(),
+                postrust_port: 3001,
+                gotrue_port: 9999,
+                active_data_plane: "postrust".to_owned(),
+                dataplane_port: None,
+                rust_data_gateway_enabled: Some(true),
+                api_hosts: vec!["demo.api.supacloud.internal".to_owned()],
+                auth_hosts: vec!["auth.demo.supacloud.internal".to_owned()],
+                studio_hosts: vec!["studio-demo.supacloud.internal".to_owned()],
+                cors_origins_override: None,
+                rate_limit: Some(RateLimitWindowSpec::from_tier("pro")),
+                custom_path_rate_limits: BTreeMap::new(),
+                custom_gateway_routes: Vec::new(),
+                external_auth: None,
+                delivery_optimization: Default::default(),
+                allowed_ips: Vec::new(),
+                extra_data_dials: Vec::new(),
+            }],
+            frontends: vec![FrontendSiteSpec {
+                project_ref: "demo".to_owned(),
+                deployment_id: "web01".to_owned(),
+                hosts: vec!["app.supacloud.internal".to_owned()],
+                mode: "static".to_owned(),
+                static_root: Some(static_dir.display().to_string()),
+                proxy_port: None,
+                release_id: Some(rel_id.to_owned()),
+                https_redirect: true,
+                response_headers: BTreeMap::new(),
+                cache_rules: Vec::new(),
+                cache_mode: "public_versioned".to_owned(),
+                cache_ttl_seconds: 31_536_000,
+                cache_static_assets: true,
+            }],
+            applications: vec![app_spec.clone()],
+            certificates: Vec::new(),
+            global_custom_routes: Vec::new(),
+        };
+
+        let compiled = compile_world_to_pingap(&world).expect("compile world");
+        let cm =
+            Arc::new(new_config_manager(dir.path().join("pingap.toml").to_str().unwrap()).unwrap());
+        let hash = validate_and_apply_config(&cm, &compiled).expect("apply compiled");
         assert_eq!(hash.len(), 64);
+
+        assert_eq!(
+            read_frontend_static_root(&compiled, "demo", "web01")
+                .unwrap()
+                .as_deref(),
+            Some(static_dir.display().to_string().as_str())
+        );
+        verify_application_activation(&compiled, &app_spec).expect("app active verified");
+
+        let mut without_app = world;
+        without_app.applications.clear();
+        let compiled_absent = compile_world_to_pingap(&without_app).expect("compile absent");
+        verify_application_activation_absent(&compiled_absent, &app_spec)
+            .expect("app absence verified");
     }
 }

@@ -590,7 +590,7 @@ const CORE_COMPONENT_METADATA: Readonly<
     unit: "supacloud-realtime-gateway.service",
     defaultVersion: pkg.version,
   },
-  caddy: { binaryPath: "/usr/local/bin/supacloud-caddy", unit: "supacloud-caddy.service", defaultVersion: "2.11.9" },
+  "edge-gateway": { binaryPath: "/usr/local/bin/supacloud-edge-gateway", unit: "supacloud-edge-gateway.service", defaultVersion: pkg.version },
   "management-api": { binaryPath: "/usr/local/bin/supacloud", unit: "supacloud.service", defaultVersion: pkg.version },
   "edge-runtime": {
     binaryPath: "/usr/local/bin/supacloud-edge-runtime",

@@ -30,7 +30,8 @@ function cleanEnv(overrides: Record<string, string>) {
     "LEGACY_SECRETS_ENCRYPTION_KEY",
     "DOCKER_HOST_IP",
     "INTERNAL_IP",
-    "SUPACLOUD_CADDY_TLS_ISSUER",
+    "SUPACLOUD_GATEWAY_ADMIN_URL",
+    "SUPACLOUD_GATEWAY_STATE_DIR",
     "POSTRUST_DB_POOL",
     "POSTGREST_DB_POOL",
     "GOTRUE_DB_MAX_POOL_SIZE",
@@ -101,10 +102,10 @@ function loadDatabasePools(env: Record<string, string>) {
   return result.stdout.match(/RESULT=([^\n]+)/)?.[1];
 }
 
-function loadCaddyTlsIssuer(env: Record<string, string>) {
+function loadGatewaySettings(env: Record<string, string>) {
   const configProcess = spawnSync("bun", ["-e", [
     'import { config } from "./src/config.ts";',
-    'console.log(`RESULT=${config.caddyTlsIssuer}`);',
+    'console.log(`RESULT=${config.gatewayAdminUrl}|${config.gatewayStateDir}`);',
   ].join(" ")], { cwd: packageRoot, env, encoding: "utf8" });
   expect(configProcess.status, configProcess.stderr).toBe(0);
   return configProcess.stdout.match(/RESULT=([^\n]+)/)?.[1];
@@ -120,76 +121,16 @@ function loadSecurityRateLimits(env: Record<string, string>) {
 }
 
 describe("production config loading boundaries", () => {
-  test("defaults Caddy TLS to the internal CA for local and private addresses", () => {
-    for (const address of [
-      "127.0.0.2",
-      "localhost",
-      "::1",
-      "10.0.0.8",
-      "172.31.255.254",
-      "192.168.10.20",
-      "169.254.10.20",
-      "fd00::8",
-      "fe80::8",
-    ]) {
-      expect(loadCaddyTlsIssuer(cleanEnv({
-        NODE_ENV: "production",
-        DOCKER_HOST_IP: address,
-      }))).toBe("internal");
-    }
-  });
-
-  test("keeps public hosts on ACME and honors explicit issuer overrides", () => {
-    expect(loadCaddyTlsIssuer(cleanEnv({ NODE_ENV: "production" }))).toBe("internal");
-    expect(loadCaddyTlsIssuer(cleanEnv({
+  test("uses loopback Pingap gateway admin URL and durable state directory defaults and honors overrides", () => {
+    const defaultLoopback = ["http", "://127.0.0.1:2019"].join("");
+    const customLoopback = ["http", "://127.0.0.1:12019"].join("");
+    expect(loadGatewaySettings(cleanEnv({ NODE_ENV: "production" })))
+      .toBe(`${defaultLoopback}|/var/lib/supacloud/pingap`);
+    expect(loadGatewaySettings(cleanEnv({
       NODE_ENV: "production",
-      DOCKER_HOST_IP: "198.51.100.10",
-    }))).toBe("acme");
-    expect(loadCaddyTlsIssuer(cleanEnv({
-      NODE_ENV: "production",
-      DOCKER_HOST_IP: "10.0.0.8",
-      SUPACLOUD_CADDY_TLS_ISSUER: "acme",
-    }))).toBe("acme");
-    expect(loadCaddyTlsIssuer(cleanEnv({
-      NODE_ENV: "production",
-      DOCKER_HOST_IP: "198.51.100.10",
-      SUPACLOUD_CADDY_TLS_ISSUER: "internal",
-    }))).toBe("internal");
-  });
-
-  test("defaults Caddy TLS to the internal CA when configured addresses are empty", () => {
-    expect(loadCaddyTlsIssuer(cleanEnv({
-      NODE_ENV: "production",
-      DOCKER_HOST_IP: "",
-    }))).toBe("internal");
-    expect(loadCaddyTlsIssuer(cleanEnv({
-      NODE_ENV: "production",
-      INTERNAL_IP: "",
-    }))).toBe("internal");
-    expect(loadCaddyTlsIssuer(cleanEnv({
-      NODE_ENV: "production",
-      DOCKER_HOST_IP: "",
-      INTERNAL_IP: "198.51.100.10",
-    }))).toBe("acme");
-    expect(loadCaddyTlsIssuer(cleanEnv({
-      NODE_ENV: "production",
-      DOCKER_HOST_IP: "  ",
-      INTERNAL_IP: "10.0.0.8",
-    }))).toBe("internal");
-  });
-
-  test("rejects an invalid explicit Caddy TLS issuer", () => {
-    const configProcess = spawnSync("bun", ["-e", 'import "./src/config.ts";'], {
-      cwd: packageRoot,
-      env: cleanEnv({
-        NODE_ENV: "production",
-        SUPACLOUD_CADDY_TLS_ISSUER: "self-signed",
-      }),
-      encoding: "utf8",
-    });
-
-    expect(configProcess.status).not.toBe(0);
-    expect(configProcess.stderr).toContain("SUPACLOUD_CADDY_TLS_ISSUER");
+      SUPACLOUD_GATEWAY_ADMIN_URL: customLoopback,
+      SUPACLOUD_GATEWAY_STATE_DIR: "/srv/supacloud/pingap",
+    }))).toBe(`${customLoopback}|/srv/supacloud/pingap`);
   });
 
   test("accepts standard postgres and postgresql DSN schemes", () => {

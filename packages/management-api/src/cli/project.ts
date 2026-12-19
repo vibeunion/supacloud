@@ -40,7 +40,7 @@ export function normalizeHostProjectServiceName(raw: string): HostProjectService
     const normalized = raw.trim().toLowerCase();
     if (normalized === "rest") return "postrust";
     if (normalized === "auth") return "gotrue";
-    if (normalized === "caddy") return "gateway";
+    if (normalized === "edge-gateway" || normalized === "pingap") return "gateway";
     if ((HOST_PROJECT_SERVICE_NAMES as readonly string[]).includes(normalized)) {
         return normalized as HostProjectServiceName;
     }

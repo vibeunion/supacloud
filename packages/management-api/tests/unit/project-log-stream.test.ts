@@ -28,7 +28,7 @@ describe("project log streams", () => {
     for (const ref of ["*", "proj_?", "../proj_1", "proj_1\n", ""]) {
       expect(() => getProjectLogUnits(ref)).toThrow("Invalid project ref");
     }
-    for (const service of ["constructor", "__proto__", "toString", "realtime", "caddy"]) {
+    for (const service of ["constructor", "__proto__", "toString", "realtime", "edge-gateway"]) {
       expect(() => getProjectLogUnits("proj_1", service)).toThrow("project-isolated");
       expect(normalizePersistedLogService(service)).toBe(service);
     }

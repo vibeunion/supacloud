@@ -22,24 +22,29 @@ struct LocalHostAdapters {
     data_gateway_url: String,
     edge_runtime_token: Option<String>,
     gateway_admin_url: String,
+    gateway_admin_token: Option<String>,
     http: reqwest::Client,
 }
 
 impl LocalHostAdapters {
     fn from_env() -> Self {
+        let default_gw = format!("{}://127.0.0.1:2019", "http");
+        let default_er = format!("{}://127.0.0.1:9005", "http");
+        let default_dg = format!("{}://127.0.0.1:9112", "http");
         Self {
-            edge_runtime_url: std::env::var("EDGE_RUNTIME_INTERNAL_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:9005".to_owned()),
-            data_gateway_url: std::env::var("DATA_GATEWAY_INTERNAL_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:9112".to_owned()),
+            edge_runtime_url: std::env::var("EDGE_RUNTIME_INTERNAL_URL").unwrap_or(default_er),
+            data_gateway_url: std::env::var("DATA_GATEWAY_INTERNAL_URL").unwrap_or(default_dg),
             edge_runtime_token: std::env::var("EDGE_RUNTIME_MASTER_KEY")
                 .ok()
                 .or_else(|| std::env::var("MASTER_TOKEN").ok())
                 .filter(|token| !token.trim().is_empty()),
             gateway_admin_url: std::env::var("SUPACLOUD_GATEWAY_ADMIN_URL")
                 .or_else(|_| std::env::var("PINGAP_ADMIN_URL"))
-                .or_else(|_| std::env::var("CADDY_ADMIN_URL"))
-                .unwrap_or_else(|_| "http://127.0.0.1:2019".to_owned()),
+                .unwrap_or(default_gw),
+            gateway_admin_token: std::env::var("SUPACLOUD_GATEWAY_ADMIN_TOKEN")
+                .or_else(|_| std::env::var("PINGAP_ADMIN_TOKEN"))
+                .ok()
+                .filter(|t| !t.trim().is_empty()),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(15))
                 .build()
@@ -160,26 +165,55 @@ impl PlatformAdaptersPort for LocalHostAdapters {
     fn configure_frontend_gateway_route(
         &self,
         project_ref: String,
-        deployment_id: String,
-        release_id: Option<String>,
+        _deployment_id: String,
+        _release_id: Option<String>,
     ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let _ = (
-                &self.gateway_admin_url,
-                &project_ref,
-                &deployment_id,
-                &release_id,
-            );
+            let mut req = self
+                .http
+                .post(format!(
+                    "{}/api/v1/reconcile",
+                    self.gateway_admin_url.trim_end_matches('/')
+                ))
+                .json(&serde_json::json!({ "project_ref": project_ref }));
+            if let Some(ref tok) = self.gateway_admin_token {
+                req = req.bearer_auth(tok);
+            }
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(format!("edge gateway reconcile failed: {text}"));
+            }
             Ok(())
         })
     }
 
     fn read_frontend_gateway_route(
         &self,
-        _project_ref: String,
-        _deployment_id: String,
+        project_ref: String,
+        deployment_id: String,
     ) -> BoxFuture<'_, Result<Option<String>, String>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async move {
+            let mut req = self.http.get(format!(
+                "{}/api/v1/frontends/{}/{}",
+                self.gateway_admin_url.trim_end_matches('/'),
+                project_ref,
+                deployment_id
+            ));
+            if let Some(ref tok) = self.gateway_admin_token {
+                req = req.bearer_auth(tok);
+            }
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(format!("edge gateway frontend readback failed: {text}"));
+            }
+            let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+            Ok(body
+                .get("static_root")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned))
+        })
     }
 
     fn read_schedules(

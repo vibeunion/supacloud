@@ -8,10 +8,10 @@ export const BLOCKED_POSTRUST_REST_PATH_REGEXP =
     "^/rest/v1/(?:admin(?:/.*)?|_(?:/.*)?|api/graphql(?:/.*)?|v1/graphql(?:/.*)?|v1alpha1/graphql(?:/.*)?|[Rr][Pp][Cc]/[Gg][Rr][Aa][Pp][Hh][Qq][Ll](?:/.*)?)/?$";
 
 /**
- * Caddy rewrites the `columns` query value with these operations, in order.
+ * The edge gateway rewrites the `columns` query value with these operations, in order.
  * The first pattern strips one pair of surrounding quotes from each field.
  * The second turns a doubled quote, which is how a quote inside a name is
- * escaped, back into one quote. Kept in this shape so the gateway JSON and
+ * escaped, back into one quote. Kept in this shape so the gateway compiler and
  * the proxy helper stay the same translation.
  */
 export const POSTRUST_COLUMNS_QUOTE_PATTERN = String.raw`\s*"((?:[^"]|"")*)"\s*`;
@@ -40,7 +40,7 @@ export function normalizePostrustColumnsParam(value: string): string {
     }).join(",");
 }
 
-/** The same translation Caddy applies on the public `/rest/v1*` route. */
+/** The same translation the edge gateway applies on the public `/rest/v1*` route. */
 export function applyPublicColumnsQueryRewrite(value: string): string {
     const stripped = value.replace(new RegExp(POSTRUST_COLUMNS_QUOTE_PATTERN, "g"), "$1");
     return stripped.replaceAll("\"\"", "\"");

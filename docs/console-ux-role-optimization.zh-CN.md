@@ -22,7 +22,7 @@
 
 | 角色视角 | 核心关注数据与高频操作 | 屏蔽/默认折叠的低频或无关信息 |
 | --- | --- | --- |
-| **Platform Operator**（平台运维 / `platformAdmin`） | 多项目整体健康率、异常/死信任务、运行时服务单元（`patroni`、`supacloud-postrust@<ref>`、`supacloud-gotrue@<ref>`、`realtime`、`storage`、`caddy`）、活跃 SQL 会话、集群调优/备份/诊断 | 正常态项目应用层明细可折叠查看，优先保留故障服务与死信异常自动展开告警 |
+| **Platform Operator**（平台运维 / `platformAdmin`） | 多项目整体健康率、异常/死信任务、运行时服务单元（`patroni`、`supacloud-postrust@<ref>`、`supacloud-gotrue@<ref>`、`realtime`、`storage`、`pingap`）、活跃 SQL 会话、集群调优/备份/诊断 | 正常态项目应用层明细可折叠查看，优先保留故障服务与死信异常自动展开告警 |
 | **App Developer**（应用开发 / 项目 `member`、`admin`） | 快速跳转 SQL 编辑器、表编辑器、Auth 用户与策略、Edge Functions、对象存储、Connect/API 凭据、缓存命中率与连接配额 | 默认折叠底层 systemd `controlUnit` 名称、`runtimeMode` 与平台宿主机全局运行明细（除非发生服务异常） |
 | **Project Owner / Admin** | 项目运行态健康度、任务异常与 Top 失败原因、认证体系模式（Local / SupAuth / External）、最近注册用户摘要、协作者与项目设置 | 健康状态下底层基础设施单元折叠为摘要行，点击按需展开 |
 | **Read-only Viewer**（只读/审计） | 项目概览健康度、服务可用性徽章、日志检索与监控指标入口 | 避免把高危操作或无关底层细节铺在首屏 |

@@ -88,7 +88,7 @@ The projection proves how SupaCloud currently resolves the configured public ori
 
 - DNS resolves to the intended gateway;
 - a certificate has been issued or deployed;
-- Caddy has published the route;
+- Pingap has published the route;
 - API, Auth, or Studio is healthy;
 - a custom hostname verification challenge has completed.
 

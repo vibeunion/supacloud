@@ -1,6 +1,6 @@
 import { getProjectDb, resolveDbName, sql } from "../db";
 import { getAuthRuntimeDescriptor } from "./auth-runtime.service";
-import { gatewayService } from "./gateway.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import {
   ApplicationDeploymentService,
   type ApplicationDeploymentDependencies,
@@ -158,11 +158,11 @@ export function createDefaultApplicationRouteComposition(
     },
     files,
     runtime,
-    gateway: gatewayService,
+    gateway: rustOpsdService.applicationDeploymentGateway,
     retirementVerifier: async ({ allocation, configuration }) => {
       const gatewayInput = { runtime: allocation.runtime, hosts: configuration.hosts };
       await runtime.requireStopped(allocation.runtime);
-      await gatewayService.verifyApplicationRouteAbsent(gatewayInput);
+      await rustOpsdService.verifyApplicationGatewayRouteAbsent(gatewayInput);
     },
   };
 

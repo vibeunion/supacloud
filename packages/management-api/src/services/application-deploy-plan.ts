@@ -14,7 +14,7 @@ import { ApplicationReleaseStorage } from "./application-release-storage";
 import { ApplicationMigrations } from "./application-migrations";
 import { ApplicationReadiness } from "./application-readiness";
 import { applicationRuntimePlan } from "./application-runtime";
-import { gatewayService } from "./gateway.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import { readActiveProjectMutationForResource } from "./project-mutation.service";
 import { stableSha256, stableStringify } from "../utils/stable-json";
 
@@ -74,7 +74,7 @@ export class ApplicationDeployPlans {
     });
     this.verifyRoute = dependencies.verifyRoute ?? (async record => {
       if (!record.hosts) throw new Error("APPLICATION_DEPLOY_PLAN_HOSTS_REQUIRED");
-      await gatewayService.verifyApplicationRoute({ runtime: record.runtime, hosts: record.hosts });
+      await rustOpsdService.verifyApplicationGatewayRoute({ runtime: record.runtime, hosts: record.hosts });
     });
   }
 

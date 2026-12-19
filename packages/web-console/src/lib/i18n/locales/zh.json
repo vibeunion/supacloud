@@ -1375,7 +1375,7 @@
     "remove_domain_confirm": "要删除自定义域名“{domain}”吗？",
     "dns_configuration_required": "需要配置 DNS",
     "dns_configuration_description": "请在您的域名服务商处添加以下 DNS 记录：",
-    "domain_bind_description": "为项目 API 绑定自定义域名。TLS 证书由 Caddy 管理。",
+    "domain_bind_description": "为项目 API 绑定自定义域名。TLS 证书由 Pingap 管理。",
     "add_domain": "添加域名",
     "domain_added": "已成功添加自定义域名",
     "domain_removed": "已删除自定义域名",
@@ -1801,7 +1801,7 @@
     "queue_owner": "队列边界",
     "queue_owner_desc": "PGMQ 仍是平台唯一队列实现。",
     "rate_limit_owner": "限流边界",
-    "rate_limit_owner_desc": "Caddy 仍负责网关级限流。",
+    "rate_limit_owner_desc": "Pingap 仍负责网关级限流。",
     "request_failed": "缓存请求失败"
   },
   "Sidebar": {
@@ -2913,7 +2913,7 @@
     "service_name_gotrue": "GoTrue 认证服务",
     "service_name_realtime": "Realtime 实时网关",
     "service_name_storage": "Storage 对象网关",
-    "service_name_caddy": "Caddy 入口网关",
+    "service_name_edge_gateway": "Pingap 边缘网关",
     "runtime_mode_local": "独立本地",
     "runtime_mode_owner": "SupAuth 权威主项目",
     "runtime_mode_shared": "SupAuth 共享模式",

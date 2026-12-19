@@ -14,7 +14,7 @@ The long-term shape is still one data contract: the compiler and ZenStack own th
 | Dialect | Postrust Hasura: `query_root`, `where`, `order_by`, `limit` |
 | Flag | `SUPACLOUD_POSTRUST_GRAPHQL` does not control this route |
 
-The Caddy project route matches `/graphql/v1*` and rewrites that URI to `/v1/graphql` on `127.0.0.1:<tenant REST port>`. Opaque `sb_publishable_` and `sb_secret_` keys still match the management API proxy first. That proxy translates the opaque key, leaves the caller `Authorization` bearer in place, and forwards to the same `/v1/graphql` upstream. A JWT-shaped key that does not match the opaque matcher goes to the loopback rewrite directly, the same split REST already uses.
+The Pingap project route matches `/graphql/v1*` and rewrites that URI to `/v1/graphql` on `127.0.0.1:<tenant REST port>`. Opaque `sb_publishable_` and `sb_secret_` keys still match the management API proxy first. That proxy translates the opaque key, leaves the caller `Authorization` bearer in place, and forwards to the same `/v1/graphql` upstream. A JWT-shaped key that does not match the opaque matcher goes to the loopback rewrite directly, the same split REST already uses.
 
 `anon`, `authenticated`, and `service_role` stay cluster-wide `NOLOGIN`. The connection user stays the per-project `authenticator_*` role. Postrust sets the database role from the verified token's `role` claim. `supabase_auth_admin` and `supabase_admin` are unchanged. Isolation stays one database per project.
 
@@ -61,7 +61,7 @@ The same file skips when `SUPACLOUD_TEST_POSTRUST_GRAPHQL` is not `1` or `POSTRU
 
 ## What stays default-off
 
-`SUPACLOUD_POSTRUST_GRAPHQL` still opens only `POST /internal/postrust/graphql` on the management listener, and only for a credential `hasProjectServiceRoleCredential` accepts. An `anon` or `authenticated` key alone is 401 and is not forwarded. Unset, empty, `false`, `1`, `yes`, and `TRUE` leave that listener path closed. Project Caddy renders still delete a stale `route-project-<ref>-postrust-graphql` and do not add one. That path is not the public API and does not replace opaque-key translation on `/graphql/v1`.
+`SUPACLOUD_POSTRUST_GRAPHQL` still opens only `POST /internal/postrust/graphql` on the management listener, and only for a credential `hasProjectServiceRoleCredential` accepts. An `anon` or `authenticated` key alone is 401 and is not forwarded. Unset, empty, `false`, `1`, `yes`, and `TRUE` leave that listener path closed. Project Pingap renders still delete a stale `route-project-<ref>-postrust-graphql` and do not add one. That path is not the public API and does not replace opaque-key translation on `/graphql/v1`.
 
 ## Hosted documents
 

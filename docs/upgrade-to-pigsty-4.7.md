@@ -12,7 +12,7 @@ Upstream Pigsty v4.7.0 (tagged 2026-12-16) promotes **PostgreSQL 19.0** to its s
 - Changes the fresh-installation native PostgreSQL default (`PG_VERSION`) from `18` to `19` and passes `-v "${PG_VERSION}"` to Pigsty `./configure -c supabase`, injecting `pg_version: 19`, `C.UTF-8` locale defaults, and `pg19-*` extension bundles.
 - **Preserves existing PostgreSQL major versions during in-place host upgrades:** `scripts/upgrade_pigsty.sh` detects an existing cluster's active major (`/pg/data/PG_VERSION`, live `psql`, or backed-up `pigsty.yml`) when `PG_VERSION` is not overridden, and refuses to apply a mismatched `PG_VERSION` against an existing `PGDATA` directory. Pigsty `./configure -v 19` configures new deployments only and does **not** migrate an existing PostgreSQL 18 data directory; cross-major cluster upgrades remain separate backup/restore or `pg_upgrade` operations per [PostgreSQL Major Upgrade](./postgres-major-upgrade.md).
 - Fixes `scripts/upgrade_pigsty.sh` playbook dispatch to prefer `deploy.yml` (Pigsty 4.x) before legacy `install.yml`.
-- Keeps SupaCloud-owned Caddy, VictoriaLogs, tenant runtimes, and storage behavior unchanged.
+- Keeps SupaCloud-owned Pingap, VictoriaLogs, tenant runtimes, and storage behavior unchanged.
 - Continues to run the historical `upgrade_pigsty_4_4_compat.sh` migration idempotently. Its file name and migration identifiers intentionally remain unchanged because they describe the release that introduced those database changes.
 - Does not enable the legacy Pigsty Supabase Compose application stack unless an operator explicitly opts into that historical path.
 
@@ -32,7 +32,7 @@ Comparing `conf/supabase.yml` and core roles between `v4.6.0` and `v4.7.0` (temp
 | `pg_libs` replaces `pgsodium` with `supabase_vault`, adds `pg_secret_key` / `/pg/bin/pg-getkey` (`/pg/conf/pg.key` `0600`), drops `pgsodium` from `postgres` database extensions, and revokes default Pigsty role privileges on schema `vault` in `files/supabase.sql` | Aligns with upstream Supabase Vault (`0.3.2+`) fixed-schema (`vault`) root-key preloading without requiring `pgsodium` in `shared_preload_libraries`. Existing hosts that explicitly use `pgsodium` in tenant databases should verify `pgsodium` objects before removing any custom preload entry. |
 | `timescaledb` remains in stock `conf/supabase.yml` (`pg_libs` and `pg_databases[0].extensions`) | SupaCloud does not use `timescaledb`. `patch_pigsty_tenant_hba.py` and `packages/management-api/src/infra/pigsty.ts` now strip `timescaledb` from **both** `pg_libs` and `pg_databases` so `CREATE EXTENSION timescaledb` cannot fail without `shared_preload_libraries`. |
 | `supabase_etl_admin` keeps `bypassrls: true` and Docker-network `pg_hba` rules keep `172.16.0.0/12` for `postgres` and `_supabase` | As in `v4.6.0`, the native installer and upgrade reset `supabase_etl_admin` to `bypassrls: false` and narrow both stock Docker HBA rules to `172.17.0.0/16` before Pigsty renders `pg_hba.conf`. Tenant HBA pairing (`ensure_pigsty_tenant_hba_rule`) continues to enforce `samerole` + reject rules on loopback. |
-| Certbot replaced by `lego` (`acme_sign: false`), `infra_portal.supa` binds `127.0.0.1:8000`, and `node_admin_ssh_exchange` defaults to `false` | SupaCloud disables Pigsty Nginx (`nginx_enabled: false`) and manages public HTTP(S) and ACME through SupaCloud Caddy/Lego. `node_admin_ssh_exchange: false` avoids mutating admin SSH trust on single-node `--connection=local` installs; multi-node Pigsty operators who rely on mutual admin SSH key distribution must opt in explicitly (`node_admin_ssh_exchange: true`). |
+| Certbot replaced by `lego` (`acme_sign: false`), `infra_portal.supa` binds `127.0.0.1:8000`, and `node_admin_ssh_exchange` defaults to `false` | SupaCloud disables Pigsty Nginx (`nginx_enabled: false`) and manages public HTTP(S) and ACME through SupaCloud Pingap/Lego. `node_admin_ssh_exchange: false` avoids mutating admin SSH trust on single-node `--connection=local` installs; multi-node Pigsty operators who rely on mutual admin SSH key distribution must opt in explicitly (`node_admin_ssh_exchange: true`). |
 
 ## Before upgrading
 
@@ -111,7 +111,7 @@ root-owned leftover aborts the full backup with `[041] Permission denied`. See
 [Pigsty Backup Operations](./pigsty-backup-operations.md#repository-transport-and-pgdata-prerequisites)
 for the repository transport checks that also belong to this step.
 
-Also verify the Management API, project Postrust/GoTrue services, Caddy routes, Grafana, backups, and at least one project SDK request. Re-check `pg_hba.conf` for leftover `172.16.0.0/12` rules and for the re-applied tenant `samerole` + reject pairing.
+Also verify the Management API, project Postrust/GoTrue services, Pingap routes, Grafana, backups, and at least one project SDK request. Re-check `pg_hba.conf` for leftover `172.16.0.0/12` rules and for the re-applied tenant `samerole` + reject pairing.
 
 For a production claim, also retain a signed isolated restore receipt from
 [`scripts/test-project-restore-drill.ts`](../scripts/test-project-restore-drill.ts)

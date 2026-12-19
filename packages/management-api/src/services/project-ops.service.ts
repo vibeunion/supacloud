@@ -43,8 +43,19 @@ export class ProjectOpsService {
     const project = await projectRepository.findByRef(ref);
     if (!project) return false;
 
+    const previousConfig = normalizeProjectConfig(project.config);
+    await projectRepository.updateConfig(
+      ref,
+      mergeProjectConfig(project.config, {
+        network_restrictions: { allowed_address_ranges: allowedIps },
+      }),
+    );
     const result = await routerService.updateNetworkRestrictions(ref, allowedIps);
-    return result.success;
+    if (!result.success) {
+      await projectRepository.updateConfig(ref, previousConfig).catch(() => null);
+      return false;
+    }
+    return true;
   }
 
   // --- Custom Domain ---
@@ -66,43 +77,49 @@ export class ProjectOpsService {
     if (!project) return false;
 
     const normalizedDomain = normalizeFrontendCustomDomain(domain);
+    const previousConfig = normalizeProjectConfig(project.config);
+    await projectRepository.updateConfig(
+      ref,
+      mergeProjectConfig(project.config, { custom_domain: normalizedDomain }),
+    );
     const result = await routerService.bindCustomDomain(ref, normalizedDomain);
-    if (result.success) {
-      await projectRepository.updateConfig(
-        ref,
-        mergeProjectConfig(project.config, { custom_domain: normalizedDomain }),
-      );
-      try {
-        const { tenantRuntimeService } = await import("./tenant-runtime.service");
-        await tenantRuntimeService.restartRuntime(ref);
-      } catch (err: unknown) {
-        logger.warn(`Failed to restart runtime after binding custom domain for ${ref}`, { error: err });
-      }
+    if (!result.success) {
+      await projectRepository.updateConfig(ref, previousConfig).catch(() => null);
+      return false;
     }
-    return result.success;
+    try {
+      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      await tenantRuntimeService.restartRuntime(ref);
+    } catch (err: unknown) {
+      logger.warn(`Failed to restart runtime after binding custom domain for ${ref}`, { error: err });
+    }
+    return true;
   }
 
   async deleteCustomDomain(ref: string): Promise<boolean> {
     const project = await projectRepository.findByRef(ref);
     if (!project) return false;
 
-    const projectConfig = normalizeProjectConfig(project.config);
-    const domain = projectConfig["custom_domain"] as string | undefined;
+    const previousConfig = normalizeProjectConfig(project.config);
+    const domain = previousConfig["custom_domain"] as string | undefined;
     if (!domain) return true;
 
+    const newConfig = { ...previousConfig };
+    delete newConfig["custom_domain"];
+    await projectRepository.updateConfig(ref, newConfig);
+
     const result = await routerService.removeCustomDomain(ref, domain);
-    if (result.success) {
-      const newConfig = normalizeProjectConfig(project.config);
-      delete newConfig["custom_domain"];
-      await projectRepository.updateConfig(ref, newConfig);
-      try {
-        const { tenantRuntimeService } = await import("./tenant-runtime.service");
-        await tenantRuntimeService.restartRuntime(ref);
-      } catch (err: unknown) {
-        logger.warn(`Failed to restart runtime after deleting custom domain for ${ref}`, { error: err });
-      }
+    if (!result.success) {
+      await projectRepository.updateConfig(ref, previousConfig).catch(() => null);
+      return false;
     }
-    return result.success;
+    try {
+      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      await tenantRuntimeService.restartRuntime(ref);
+    } catch (err: unknown) {
+      logger.warn(`Failed to restart runtime after deleting custom domain for ${ref}`, { error: err });
+    }
+    return true;
   }
 }
 

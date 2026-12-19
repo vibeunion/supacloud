@@ -20,7 +20,7 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
 吸收 OneinStack / LNMP「解压即自包含目录 + 同级扩展自动发现 + 内置管理命令」的直观体验，同时采用现代不可变原子目录 `/opt/supacloud/releases/<version>`：
 
 1. **核心全量离线底座包 (`supacloud-offline-v<ver>-linux-<arch>.run` 与 `.tar.xz`)**
-   - 内置全部 **12 个核心组件**：PostgreSQL 19（`supacloud-postgres-19.oci.tar`，含核心扩展）、Postrust、GoTrue、Realtime Gateway、Caddy、Management API、Edge Runtime、pgredis-runtime、Image Gateway、JIT Gateway、VictoriaLogs、Web Console。
+   - 内置全部 **12 个核心组件**：PostgreSQL 19（`supacloud-postgres-19.oci.tar`，含核心扩展）、Postrust、GoTrue、Realtime Gateway、Pingap、Management API、Edge Runtime、pgredis-runtime、Image Gateway、JIT Gateway、VictoriaLogs、Web Console。
    - Image Gateway 同时内置标准版 `core/bin/supacloud-image` 与 ONNX 完整版 `core/bin/supacloud-image-onnx`（manifest 额外记录 `image-gateway-onnx`，约增加 25 MB 未压缩 / 7–9 MB 压缩体积）。ONNX 能力仍默认关闭，需在 image-service 环境显式设置 `IMGPROXY_ENABLE_ONNX=1` 并配置检测/分类模型路径后生效；模型文件不随核心包内置。
    - 自带 `install.sh`、`bin/supacloudctl`、`systemd/*.service`（含 `systemd/external/*.service` 外部数据库单元模板）、`SUPACLOUD-OFFLINE-BUNDLE.json`、`SUPACLOUD-OFFLINE-BUNDLE.sig`（Ed25519 离线签名）与 `SHA256SUMS`。
    - 官方 `.run` 为单文件自解压安装包：内嵌静态 `unxz`（XZ Utils 5.8.4，0BSD 许可）与 `.tar.xz` 载荷，目标宿主机无需安装 `xz` 即可一条命令解压安装。
@@ -109,7 +109,7 @@ Web Console 登录后进入 **平台管理 → 离线包与组件 (`/platform/pa
 
 ## 5. 离线升级的 Class A / B / C 事务分级与自动回滚
 
-- **Class A（无状态二进制/静态前端替换）**：涵盖 `postrust`、`caddy`、`web-console`、`realtime-gateway`、`victoria-logs` 等。解压至 `/opt/supacloud/releases/v<new>` 后原子切换 `/opt/supacloud/current` 并平滑重启对应单元；回滚仅需切回软链（`< 5s`）。
+- **Class A（无状态二进制/静态前端替换）**：涵盖 `postrust`、`pingap`、`web-console`、`realtime-gateway`、`victoria-logs` 等。解压至 `/opt/supacloud/releases/v<new>` 后原子切换 `/opt/supacloud/current` 并平滑重启对应单元；回滚仅需切回软链（`< 5s`）。
 - **Class B（前向兼容控制面/元数据迁移）**：涵盖 `management-api`、`gotrue`、`edge-runtime`、PostgreSQL 同大版本小版本补丁。升级事务在获取宿主机升级互斥锁后，强制先生成并校验 `pg_dump` 备份（自动兼容内置库或 `SUPACLOUD_DATABASE_URL` 外部库，`pg_restore --list` 可读、SHA-256 回执），失败立即中止；随后加载 OCI 镜像、安装 systemd 单元、`daemon-reload`、重启服务并做 active 健康探针，失败自动恢复并重启旧版本。
 - **Class C（跨大版本数据库引擎升级，如 PG 18 -> PG 19）**：预检自动拦截原位覆盖，引导进入独立的 `pg_upgrade --link --check` 集群大版本升级证据流。
 

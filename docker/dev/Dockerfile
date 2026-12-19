@@ -8,26 +8,17 @@ ARG BUN_VERSION=1.5.0
 FROM ${GOTRUE_IMAGE} AS gotrue-src
 FROM ${VLOGS_IMAGE} AS vlogs-src
 
-FROM caddy:2.11.9-builder@sha256:409a9e515de42fb07fda78ac23b0c37f75d6a039858c399cad3de5c1c97eeeeb AS caddy-builder
+FROM rust:1.100.1-bookworm AS edge-gateway-builder
 
-ARG GOPROXY=https://proxy.golang.org,direct
-ENV GOTOOLCHAIN=go1.27.1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      pkg-config protobuf-compiler cmake clang \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN set -eux; \
-    ok=0; \
-    for attempt in 1 2 3 4 5; do \
-      if go version \
-        && GOBIN=/usr/bin go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7 \
-        && xcaddy build v2.11.9 \
-            --with github.com/mholt/caddy-ratelimit@5625512f24f6f59d6f64fb3aafe5eecff0b286db \
-            --output /usr/bin/caddy; then \
-        ok=1; \
-        break; \
-      fi; \
-      echo "caddy build attempt ${attempt} failed" >&2; \
-      sleep 5; \
-    done; \
-    test "$ok" = 1
+WORKDIR /build
+COPY crates ./crates
+
+RUN cargo build --manifest-path crates/Cargo.toml --locked --release -p supacloud-platformd \
+    && install -D -m 0755 crates/target/release/supacloud-platformd /out/supacloud-edge-gateway
 
 FROM rust:1.100.1-bookworm AS postrust-builder
 
@@ -169,7 +160,7 @@ RUN chmod 0755 \
 COPY --from=gotrue-src /usr/local/bin/auth /usr/local/bin/auth
 COPY --from=gotrue-src /usr/local/etc/auth /usr/local/etc/auth
 COPY --from=vlogs-src /victoria-logs-prod /usr/local/bin/victoria-logs-prod
-COPY --from=caddy-builder /usr/bin/caddy /usr/bin/caddy
+COPY --from=edge-gateway-builder /out/supacloud-edge-gateway /usr/local/bin/supacloud-edge-gateway
 COPY --from=postrust-builder /out/postrust /usr/local/bin/postrust
 COPY --from=management /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=management /app /opt/supacloud/app
@@ -187,18 +178,17 @@ RUN set -eux; \
       else useradd --uid 1000 --gid bun --create-home --home-dir /home/bun bun; fi; \
     fi; \
     mkdir -p \
-      /etc/caddy \
       /etc/supabase/tenants \
       /etc/supabase/pgredis-tenants \
-      /etc/supacloud/caddy \
+      /etc/supacloud/pingap \
       /opt/supacloud/functions \
-      /tmp/supacloud-caddy \
+      /var/lib/supacloud/pingap \
       /var/lib/supacloud/log-collector \
       /victoria-logs-data \
       /data \
       /config; \
     chown bun:bun /etc/supabase/pgredis-tenants; \
-    chmod 0755 /usr/local/bin/auth /usr/local/bin/postrust /usr/local/bin/victoria-logs-prod /usr/bin/caddy /usr/local/bin/bun
+    chmod 0755 /usr/local/bin/auth /usr/local/bin/postrust /usr/local/bin/victoria-logs-prod /usr/local/bin/supacloud-edge-gateway /usr/local/bin/bun
 
 ENV GOTRUE_DB_MIGRATIONS_PATH=/usr/local/etc/auth/migrations \
     PGRST_SERVER_HOST=0.0.0.0 \

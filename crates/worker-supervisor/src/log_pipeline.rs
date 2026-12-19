@@ -245,9 +245,7 @@ pub fn project_log_fields(unit: &str) -> (Option<String>, String, Option<String>
     }
     match unit {
         "supacloud-edge-runtime.service" => (None, "functions-runtime".to_owned(), None),
-        "supacloud-edge-gateway.service" | "supacloud-caddy.service" => {
-            (None, "gateway".to_owned(), None)
-        }
+        "supacloud-edge-gateway.service" => (None, "gateway".to_owned(), None),
         "supacloud-opsd.service" => (None, "opsd".to_owned(), None),
         "supacloud-data-gateway.service" => (None, "data-gateway".to_owned(), None),
         "supacloud-worker-supervisor.service" => (None, "worker-supervisor".to_owned(), None),

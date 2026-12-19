@@ -1,0 +1,20 @@
+[Unit]
+Description=SupaCloud Pingap Edge Gateway
+After=network-online.target
+Wants=network-online.target
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=-/etc/supabase/management-api.env
+ExecStart=/usr/local/bin/supacloud-edge-gateway -c /etc/supacloud/pingap/pingap.toml
+TimeoutStopSec=10s
+LimitNOFILE=1048576
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

@@ -8,7 +8,7 @@ import { ApplicationReleaseStorage } from "../packages/management-api/src/servic
 import { ApplicationRuntimeFiles } from "../packages/management-api/src/services/application-runtime-files";
 import { ApplicationSystemdRuntime, applicationRuntimePlan } from "../packages/management-api/src/services/application-runtime";
 import { ApplicationReadiness } from "../packages/management-api/src/services/application-readiness";
-import { CaddyGatewayProvider } from "../packages/management-api/src/services/gateway.service";
+import { RustOpsdService } from "../packages/management-api/src/services/rust-opsd.service";
 import { removeManagedSystemdUnit } from "../packages/management-api/src/services/systemd-unit-broker";
 
 // This runner owns ports 80/443/2019 and requires a disposable, dedicated machine.
@@ -16,7 +16,7 @@ assert.equal(process.platform, "linux");
 assert.equal(process.getuid?.(), 0);
 assert.equal(process.env["SUPACLOUD_LINUX_ACCEPTANCE"], "1");
 assert.equal(Bun.version, "1.5.0");
-assert.equal(config.caddyTlsIssuer, "internal");
+assert.equal(config.gatewayTlsIssuer, "internal");
 const build = JSON.parse(await readFile(join(import.meta.dir, "acceptance-build.json"), "utf8"));
 assert.equal(build.schema, "supacloud.linux-delivery-build.v1");
 for (const [name, digest] of Object.entries(build.files)) {
@@ -32,9 +32,17 @@ try {
 }
 await mkdir("/var/lib/supacloud-delivery-acceptance", { recursive: true });
 const root = await mkdtemp("/var/lib/supacloud-delivery-acceptance/run-");
-config.caddyConfigPath = join(root, "caddy/config.json");
-config.caddyStateDir = join(root, "caddy/state");
-config.caddyAdminUrl = "http://127.0.0.1:2019";
+const pingapDir = join(root, "pingap");
+const pingapStateDir = join(root, "pingap-state");
+const frontendsDir = join(root, "frontends");
+const appStateDir = join(root, "application-state");
+await mkdir(pingapDir, { recursive: true });
+await mkdir(pingapStateDir, { recursive: true });
+await mkdir(frontendsDir, { recursive: true });
+await mkdir(appStateDir, { recursive: true });
+config.gatewayConfigPath = join(pingapDir, "pingap.toml");
+config.gatewayStateDir = pingapStateDir;
+config.gatewayAdminUrl = "http://127.0.0.1:2019";
 const manifestPath = resolve(process.argv[2] ?? join(import.meta.dir, "archive/delivery.manifest.json"));
 const archive = await readDeliveryExecutableArchive(manifestPath);
 const storage = new ApplicationReleaseStorage(join(root, "releases"));
@@ -52,19 +60,28 @@ const plan = applicationRuntimePlan(input);
 const runtime = new ApplicationSystemdRuntime();
 const readiness = new ApplicationReadiness();
 const route = { runtime: input, hosts: { api: ["delivery.example.test"] } };
-const bootstrap = join(root, "bootstrap.json");
-await writeFile(bootstrap, JSON.stringify({ admin: { listen: "127.0.0.1:2019" } }));
+await writeFile(
+  config.gatewayConfigPath,
+  [
+    "[basic]",
+    "threads = 2",
+    "work_stealing = true",
+    "",
+    "[servers.supacloud_http]",
+    'addr = "0.0.0.0:80"',
+    "locations = []",
+    "",
+  ].join("\n"),
+);
+await writeFile(join(pingapStateDir, "INITIALIZED"), "initialized\n");
 const cancellation = new AbortController();
-let caddy: ReturnType<typeof Bun.spawn> | undefined;
+let edgeGateway: ReturnType<typeof Bun.spawn> | undefined;
 const interrupt = () => {
   cancellation.abort(new Error("Linux acceptance interrupted"));
-  // Close the owned server's sockets even when /load hangs; do not leave a
-  // Promise.race loser applying effects while systemd cleanup is running.
-  if (caddy?.exitCode === null) caddy.kill("SIGKILL");
+  if (edgeGateway?.exitCode === null) edgeGateway.kill("SIGKILL");
 };
 process.on("SIGINT", interrupt);
 process.on("SIGTERM", interrupt);
-// Finish each in-flight effect before cleanup; never race a systemctl start with stop.
 async function step<T>(operation: () => Promise<T>): Promise<T> {
   cancellation.signal.throwIfAborted();
   const result = await operation();
@@ -74,23 +91,31 @@ async function step<T>(operation: () => Promise<T>): Promise<T> {
 const evidence: Record<string, unknown> = {
   schema: "supacloud.linux-delivery-acceptance.v1", root,
   bun: Bun.version, releaseId: release.release_id, activationId: input.activationId,
-  scope: "real-systemd-journald-caddy; no business database or activation journal",
+  scope: "real-systemd-journald-pingap; no business database or activation journal",
   build,
 };
 let failure: unknown;
 try {
-  caddy = Bun.spawn({
-    cmd: [config.caddyBinaryPath, "run", "--config", bootstrap],
-    stdout: Bun.file(join(root, "caddy.stdout.log")), stderr: Bun.file(join(root, "caddy.stderr.log")),
+  edgeGateway = Bun.spawn({
+    cmd: [config.gatewayBinaryPath, "supacloud-edge-gateway", "-c", config.gatewayConfigPath, "--admin", "127.0.0.1:2019"],
+    env: {
+      ...process.env,
+      SUPACLOUD_GATEWAY_CONFIG_PATH: config.gatewayConfigPath,
+      SUPACLOUD_GATEWAY_STATE_DIR: config.gatewayStateDir,
+      SUPACLOUD_FRONTEND_DIR: frontendsDir,
+      SUPACLOUD_APPLICATION_STATE_DIR: appStateDir,
+      PINGAP_DISABLE_ACME: "1",
+    },
+    stdout: Bun.file(join(root, "edge-gateway.stdout.log")),
+    stderr: Bun.file(join(root, "edge-gateway.stderr.log")),
   });
   let connected = false;
   for (let attempt = 0; attempt < 50; attempt++) {
     cancellation.signal.throwIfAborted();
-    assert.equal(caddy.exitCode, null, "Owned Caddy exited before startup");
+    assert.equal(edgeGateway.exitCode, null, "Owned Pingap Edge Gateway exited before startup");
     try {
-      const response = await fetch(`${config.caddyAdminUrl}/config/`, { signal: AbortSignal.timeout(1000) });
+      const response = await fetch(`${config.gatewayAdminUrl}/health`, { signal: AbortSignal.timeout(1000) });
       assert.equal(response.status, 200);
-      assert.deepEqual(await response.json(), JSON.parse(await readFile(bootstrap, "utf8")));
       connected = true;
       break;
     } catch (error) {
@@ -118,21 +143,20 @@ try {
     }
   }
   evidence["initialReadiness"] = ready;
-  const provider = new CaddyGatewayProvider();
-  assert.equal(caddy.exitCode, null);
-  assert.equal((await step(() => provider.ensureGatewayReady({ maxAttempts: 10, intervalMs: 200 }))).ready, true);
-  await step(() => provider.configureApplicationRoute(route));
-  await step(() => provider.verifyApplicationRoute(route));
+  const opsd = new RustOpsdService({ gatewayBaseUrl: config.gatewayAdminUrl });
+  assert.equal(edgeGateway.exitCode, null);
+  assert.equal((await step(() => opsd.waitForGatewayReady({ maxAttempts: 10, intervalMs: 200 }))).ready, true);
+  await step(() => opsd.applicationDeploymentGateway.configureApplicationRoute(route));
+  await step(() => opsd.applicationDeploymentGateway.verifyApplicationRoute(route));
   const response = await fetch("http://127.0.0.1/", {
     headers: { host: "delivery.example.test" }, redirect: "manual", signal: AbortSignal.timeout(5000),
   });
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "linux-delivery-ready");
-  evidence["httpThroughCaddy"] = true;
-  await step(() => new CaddyGatewayProvider().verifyApplicationRoute(route));
+  evidence["httpThroughEdgeGateway"] = true;
+  await step(() => new RustOpsdService({ gatewayBaseUrl: config.gatewayAdminUrl }).applicationDeploymentGateway.verifyApplicationRoute(route));
   evidence["providerRestartReadback"] = true;
 
-  // Real supervisor restart must produce fresh PIDs and journal invocation identities.
   await step(() => runtime.stop(input));
   assert.equal((await step(() => readiness.inspect(input))).ready, false);
   await step(() => runtime.start(input));
@@ -142,13 +166,14 @@ try {
     assert.notEqual(target.invocation_id, previous.invocation_id);
   }
   evidence["restartedReadiness"] = restarted;
+
   await fetch(`http://127.0.0.1:${port}/not-ready`, { signal: AbortSignal.timeout(5000) });
   const unhealthy = await step(() => readiness.inspect(input));
   assert.equal(unhealthy.ready, false);
   assert.equal(unhealthy.targets.find(target => target.kind === "http")?.code, "HTTP_NOT_READY");
   assert.equal(unhealthy.targets.find(target => target.kind === "worker")?.ready, true);
   evidence["unhealthyReadiness"] = unhealthy;
-  assert.equal(caddy.exitCode, null, "Owned Caddy exited during acceptance");
+  assert.equal(edgeGateway.exitCode, null, "Owned Pingap Edge Gateway exited during acceptance");
   cancellation.signal.throwIfAborted();
 } catch (error) {
   failure = error;
@@ -163,10 +188,10 @@ try {
     try { await removeManagedSystemdUnit(target.unit); }
     catch (error) { cleanup.push(String(error)); }
   }
-  if (caddy) {
-    if (caddy.exitCode === null) caddy.kill("SIGTERM");
-    const timeout = setTimeout(() => caddy?.kill("SIGKILL"), 5000);
-    await caddy.exited;
+  if (edgeGateway) {
+    if (edgeGateway.exitCode === null) edgeGateway.kill("SIGTERM");
+    const timeout = setTimeout(() => edgeGateway?.kill("SIGKILL"), 5000);
+    await edgeGateway.exited;
     clearTimeout(timeout);
   }
   process.off("SIGINT", interrupt);

@@ -2,14 +2,15 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CADDY_BINARY="${CADDY_BINARY:-$ROOT_DIR/packages/management-api/dist/supacloud-caddy-linux-amd64}"
+EDGE_GATEWAY_BINARY="${EDGE_GATEWAY_BINARY:-$ROOT_DIR/packages/management-api/dist/supacloud-edge-gateway-linux-amd64}"
 BUN_BINARY="${BUN_BINARY:-bun}"
 EDGE_PORT="${EDGE_PORT:-19090}"
-CADDY_PORT="${CADDY_PORT:-18081}"
-PROJECT_REF="caddyedgecompat"
+GATEWAY_PORT="${GATEWAY_PORT:-18081}"
+GATEWAY_ADMIN_PORT="${GATEWAY_ADMIN_PORT:-12019}"
+PROJECT_REF="pingapedgecompat"
 
-if [[ ! -x "$CADDY_BINARY" ]]; then
-  echo "Caddy smoke binary is not executable: $CADDY_BINARY" >&2
+if [[ ! -x "$EDGE_GATEWAY_BINARY" ]]; then
+  echo "Edge gateway smoke binary is not executable: $EDGE_GATEWAY_BINARY" >&2
   exit 1
 fi
 if ! command -v "$BUN_BINARY" >/dev/null 2>&1; then
@@ -17,15 +18,18 @@ if ! command -v "$BUN_BINARY" >/dev/null 2>&1; then
   exit 1
 fi
 
-work_dir="$(mktemp -d "$HOME/.supacloud-caddy-edge.XXXXXX")"
+work_dir="$(mktemp -d "$HOME/.supacloud-edge-gateway.XXXXXX")"
 functions_dir="$work_dir/functions"
 tenants_dir="$work_dir/tenants"
 static_dir="$work_dir/static"
+state_dir="$work_dir/state"
+frontends_dir="$work_dir/frontends"
+apps_dir="$work_dir/apps"
 cancel_started_path=""
 edge_log="$work_dir/edge-runtime.log"
-caddy_log="$work_dir/caddy.log"
+gateway_log="$work_dir/edge-gateway.log"
 edge_pid=""
-caddy_pid=""
+gateway_pid=""
 slow_client_pid=""
 
 terminate_process() {
@@ -47,14 +51,15 @@ terminate_process() {
 
 cleanup() {
   terminate_process "$slow_client_pid"
-  terminate_process "$caddy_pid"
+  terminate_process "$gateway_pid"
   terminate_process "$edge_pid"
   rm -rf "$work_dir"
 }
 trap cleanup EXIT
 
-mkdir -p "$functions_dir/$PROJECT_REF" "$tenants_dir" "$static_dir"
+mkdir -p "$functions_dir/$PROJECT_REF" "$tenants_dir" "$static_dir" "$state_dir" "$frontends_dir" "$apps_dir"
 printf 'supacloud-static-delivery-smoke\n' >"$static_dir/app.js"
+printf 'initialized\n' >"$state_dir/INITIALIZED"
 cancel_started_path="$(cd "$functions_dir/$PROJECT_REF" && pwd -P)/slow-request-started"
 cat >"$tenants_dir/$PROJECT_REF.env" <<EOF
 CANCEL_STARTED_PATH=$cancel_started_path
@@ -85,90 +90,79 @@ cat >"$functions_dir/$PROJECT_REF/supauth.config.json" <<'EOF'
 {"verify_jwt":false}
 EOF
 
-cat >"$work_dir/caddy.json" <<EOF
-{
-  "admin": { "disabled": true },
-  "apps": {
-    "http": {
-      "servers": {
-        "supacloud": {
-          "listen": ["127.0.0.1:$CADDY_PORT"],
-          "automatic_https": { "disable": true },
-          "routes": [{
-            "match": [{ "host": ["static.edge.test"], "path": ["/*"] }],
-            "handle": [
-              {
-                "handler": "headers",
-                "response": {
-                  "set": {
-                    "Cache-Control": ["public, max-age=31536000, immutable"]
-                  }
-                }
-              },
-              {
-                "handler": "file_server",
-                "root": "$static_dir",
-                "precompressed": { "br": {}, "zstd": {}, "gzip": {} }
-              }
-            ],
-            "terminal": true
-          }, {
-            "match": [{ "host": ["auth.edge.test"], "path": ["/__rate_limit_probe"] }],
-            "handle": [
-              {
-                "handler": "rate_limit",
-                "rate_limits": {
-                  "smoke": {
-                    "key": "{http.request.remote.host}",
-                    "window": "1m",
-                    "max_events": 2
-                  }
-                }
-              },
-              { "handler": "static_response", "status_code": 200, "body": "ok" }
-            ],
-            "terminal": true
-          }, {
-            "match": [{ "host": ["auth.edge.test"] }],
-            "handle": [
-              {
-                "handler": "rewrite",
-                "uri": "/functions/v1/supauth{http.request.uri.path}"
-              },
-              {
-                "handler": "reverse_proxy",
-                "upstreams": [{ "dial": "127.0.0.1:$EDGE_PORT" }],
-                "headers": {
-                  "request": {
-                    "set": {
-                      "Host": ["{http.request.host}"],
-                      "X-Project-Ref": ["$PROJECT_REF"],
-                      "X-Forwarded-Host": ["{http.request.host}"],
-                      "X-Forwarded-Proto": ["{http.request.scheme}"]
-                    }
-                  }
-                },
-                "transport": {
-                  "protocol": "http",
-                  "read_timeout": "500s",
-                  "write_timeout": "500s"
-                },
-                "flush_interval": -1
-              }
-            ]
-          }]
-        }
-      }
-    }
-  }
-}
+cat >"$work_dir/pingap.toml" <<EOF
+[basic]
+threads = 2
+work_stealing = true
+grace_period = "5s"
+graceful_shutdown_timeout = "2s"
+
+[upstreams.edge_runtime]
+addrs = ["127.0.0.1:$EDGE_PORT"]
+connection_timeout = "5s"
+read_timeout = "500s"
+write_timeout = "500s"
+
+[plugins.static_site]
+category = "supacloud_static_release"
+root = "$static_dir"
+cache_mode = "public"
+asset_cache_control = "public, max-age=31536000, immutable"
+spa_fallback = false
+
+[plugins.smoke_rate_limit]
+category = "limit"
+type = "rate"
+tag = "ip"
+max = 2
+interval = "1m"
+status = 429
+
+[plugins.rate_probe_ok]
+category = "supacloud_compat"
+static_status = 200
+static_body = "ok"
+
+[plugins.supauth_compat]
+category = "supacloud_compat"
+rewrite_uri = "/functions/v1/supauth{http.request.uri.path}"
+
+[locations.loc_static]
+host = "static.edge.test"
+path = "/"
+plugins = ["static_site"]
+weight = 200
+
+[locations.loc_rate_probe]
+host = "auth.edge.test"
+path = "/__rate_limit_probe"
+plugins = ["smoke_rate_limit", "rate_probe_ok"]
+weight = 300
+
+[locations.loc_supauth]
+host = "auth.edge.test"
+path = "/"
+upstream = "edge_runtime"
+plugins = ["supauth_compat"]
+proxy_set_headers = [
+  "Host: auth.edge.test",
+  "X-Project-Ref: $PROJECT_REF",
+  "X-Forwarded-Host: auth.edge.test",
+  "X-Forwarded-Proto: \$scheme",
+]
+enable_reverse_proxy_headers = true
+weight = 100
+
+[servers.supacloud_http]
+addr = "127.0.0.1:$GATEWAY_PORT"
+locations = ["loc_rate_probe", "loc_static", "loc_supauth"]
 EOF
 
 EDGE_RUNTIME_HOST=127.0.0.1 \
 EDGE_RUNTIME_PORT="$EDGE_PORT" \
 EDGE_FUNCTIONS_DIR="$functions_dir" \
 EDGE_FUNCTIONS_BASE_DIR="$functions_dir" \
-EDGE_RUNTIME_MASTER_KEY=caddy-edge-smoke \
+EDGE_RUNTIME_MASTER_KEY=pingap-edge-smoke \
 TENANTS_DIR="$tenants_dir" \
 WORKER_POOL_SIZE=1 \
 "$BUN_BINARY" "$ROOT_DIR/packages/edge-runtime/server.ts" >"$edge_log" 2>&1 &
@@ -190,56 +184,64 @@ if [[ "$edge_ready" != true ]]; then
   exit 1
 fi
 
-XDG_DATA_HOME="$work_dir/caddy-data" \
-XDG_CONFIG_HOME="$work_dir/caddy-config" \
-"$CADDY_BINARY" run --config "$work_dir/caddy.json" >"$caddy_log" 2>&1 &
-caddy_pid=$!
+gw_subcmd=()
+if [[ "$(basename "$EDGE_GATEWAY_BINARY")" != supacloud-edge-gateway* ]]; then
+  gw_subcmd=(supacloud-edge-gateway)
+fi
 
-caddy_ready=false
+SUPACLOUD_GATEWAY_CONFIG_PATH="$work_dir/pingap.toml" \
+SUPACLOUD_GATEWAY_STATE_DIR="$state_dir" \
+SUPACLOUD_FRONTEND_DIR="$frontends_dir" \
+SUPACLOUD_APPLICATION_STATE_DIR="$apps_dir" \
+PINGAP_DISABLE_ACME=1 \
+PINGAP_DISABLE_AUTONOMOUS_RECONCILE=1 \
+"$EDGE_GATEWAY_BINARY" "${gw_subcmd[@]}" -c "$work_dir/pingap.toml" --admin "127.0.0.1:$GATEWAY_ADMIN_PORT" >"$gateway_log" 2>&1 &
+gateway_pid=$!
+
+gateway_ready=false
 for _ in $(seq 1 40); do
-  if curl -fsS -H "Host: auth.edge.test" \
-    "http://127.0.0.1:$CADDY_PORT/api/v1/health" >/dev/null 2>&1; then
-    caddy_ready=true
+  if curl -fsS "http://127.0.0.1:$GATEWAY_ADMIN_PORT/health" >/dev/null 2>&1 \
+    && curl -fsS -H "Host: auth.edge.test" "http://127.0.0.1:$GATEWAY_PORT/api/v1/health" >/dev/null 2>&1; then
+    gateway_ready=true
     break
   fi
-  if ! kill -0 "$caddy_pid" 2>/dev/null; then
+  if ! kill -0 "$gateway_pid" 2>/dev/null; then
     break
   fi
   sleep 0.25
 done
-if [[ "$caddy_ready" != true ]]; then
-  cat "$caddy_log" >&2
+if [[ "$gateway_ready" != true ]]; then
+  cat "$gateway_log" >&2
   cat "$edge_log" >&2
   exit 1
 fi
 
 curl -fsS --max-time 5 -D "$work_dir/static-first.headers" -o "$work_dir/static-first.body" \
-  -H "Host: static.edge.test" "http://127.0.0.1:$CADDY_PORT/app.js"
+  -H "Host: static.edge.test" "http://127.0.0.1:$GATEWAY_PORT/app.js"
 curl -fsS --max-time 5 -D "$work_dir/static-second.headers" -o "$work_dir/static-second.body" \
-  -H "Host: static.edge.test" "http://127.0.0.1:$CADDY_PORT/app.js"
-if grep -qi '^Cache-Status:' "$work_dir/static-first.headers" \
-  || ! grep -qi '^Cache-Control: public, max-age=31536000, immutable' "$work_dir/static-first.headers" \
-  || ! grep -qi '^Cache-Control: public, max-age=31536000, immutable' "$work_dir/static-second.headers" \
+  -H "Host: static.edge.test" "http://127.0.0.1:$GATEWAY_PORT/app.js"
+if ! grep -qi '^cache-control: public, max-age=31536000, immutable' "$work_dir/static-first.headers" \
+  || ! grep -qi '^cache-control: public, max-age=31536000, immutable' "$work_dir/static-second.headers" \
   || ! cmp -s "$work_dir/static-first.body" "$work_dir/static-second.body"; then
-  echo "Caddy static file_server did not produce the expected immutable Cache-Control contract" >&2
+  echo "Pingap static directory plugin did not produce the expected immutable Cache-Control contract" >&2
   cat "$work_dir/static-first.headers" >&2
   cat "$work_dir/static-second.headers" >&2
-  cat "$caddy_log" >&2
+  cat "$gateway_log" >&2
   exit 1
 fi
 
 for expected_status in 200 200 429; do
   actual_status="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
-    -H "Host: auth.edge.test" "http://127.0.0.1:$CADDY_PORT/__rate_limit_probe")"
+    -H "Host: auth.edge.test" "http://127.0.0.1:$GATEWAY_PORT/__rate_limit_probe")"
   if [[ "$actual_status" != "$expected_status" ]]; then
-    echo "Caddy rate limit: expected $expected_status, got $actual_status" >&2
-    cat "$caddy_log" >&2
+    echo "Pingap rate limit: expected $expected_status, got $actual_status" >&2
+    cat "$gateway_log" >&2
     exit 1
   fi
 done
 
 curl -fsS --max-time 10 -H "Host: auth.edge.test" \
-  "http://127.0.0.1:$CADDY_PORT/api/v1/slow" >/dev/null 2>&1 &
+  "http://127.0.0.1:$GATEWAY_PORT/api/v1/slow" >/dev/null 2>&1 &
 slow_client_pid=$!
 
 slow_started=false
@@ -255,7 +257,7 @@ for _ in $(seq 1 100); do
 done
 if [[ "$slow_started" != true ]]; then
   echo "Client disconnected before the slow Edge Function started" >&2
-  cat "$caddy_log" >&2
+  cat "$gateway_log" >&2
   cat "$edge_log" >&2
   exit 1
 fi
@@ -263,17 +265,17 @@ terminate_process "$slow_client_pid"
 slow_client_pid=""
 
 cancel_released_worker=false
-for _ in $(seq 1 20); do
+for _ in $(seq 1 30); do
   if curl -fsS --max-time 2 -H "Host: auth.edge.test" \
-    "http://127.0.0.1:$CADDY_PORT/api/v1/health" >/dev/null 2>&1; then
+    "http://127.0.0.1:$GATEWAY_PORT/api/v1/health" >/dev/null 2>&1; then
     cancel_released_worker=true
     break
   fi
   sleep 0.1
 done
 if [[ "$cancel_released_worker" != true ]]; then
-  echo "Caddy disconnect did not release the Edge Runtime worker" >&2
-  cat "$caddy_log" >&2
+  echo "Pingap disconnect did not release the Edge Runtime worker" >&2
+  cat "$gateway_log" >&2
   cat "$edge_log" >&2
   exit 1
 fi
@@ -285,7 +287,7 @@ for probe_id in $(seq 1 12); do
     -H "Host: auth.edge.test" \
     -H "Content-Type: text/plain" \
     --data 'round-trip' \
-    "http://127.0.0.1:$CADDY_PORT/api/v1/health" >"$work_dir/response-$probe_id.txt" &
+    "http://127.0.0.1:$GATEWAY_PORT/api/v1/health" >"$work_dir/response-$probe_id.txt" &
   probe_pids+=("$!")
 done
 
@@ -305,11 +307,11 @@ for probe_id in $(seq 1 12); do
 done
 
 if [[ "$probe_failed" == true ]]; then
-  echo "Unexpected Caddy to Edge Runtime response" >&2
+  echo "Unexpected Pingap to Edge Runtime response" >&2
   echo "expected: $expected_response" >&2
-  cat "$caddy_log" >&2
+  cat "$gateway_log" >&2
   cat "$edge_log" >&2
   exit 1
 fi
 
-echo "Caddy static file delivery, rate limiting, disconnect cancellation, and 12 concurrent Edge Runtime round-trips passed"
+echo "Pingap static file delivery, rate limiting, disconnect cancellation, and 12 concurrent Edge Runtime round-trips passed"

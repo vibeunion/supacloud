@@ -590,7 +590,7 @@ async function authorizeTusSession(
 export const storageCompatRoutes = new Elysia({ prefix: "" })
 
     // ── CORS: Storage API must manage its own CORS response headers ──
-    // Caddy gateway enables preserveUpstreamCors on storage routes and no longer strips upstream CORS headers.
+    // The edge gateway preserves upstream CORS headers on storage routes without stripping them.
     // Set CORS headers for all Storage API responses to ensure cross-origin access (especially image loads from public buckets) works properly.
     .options('/*', ({ headers, set }) => {
         const origin = headers['origin'] || headers['Origin'] || '';

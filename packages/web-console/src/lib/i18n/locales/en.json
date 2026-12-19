@@ -1375,7 +1375,7 @@
     "remove_domain_confirm": "Remove custom domain \"{domain}\"?",
     "dns_configuration_required": "DNS Configuration Required",
     "dns_configuration_description": "Add the following DNS records to your domain registrar:",
-    "domain_bind_description": "Bind a custom domain for your project API. TLS certificates are managed through Caddy.",
+    "domain_bind_description": "Bind a custom domain for your project API. TLS certificates are managed through Pingap.",
     "add_domain": "Add Domain",
     "domain_added": "Custom domain added successfully",
     "domain_removed": "Custom domain removed",
@@ -1801,7 +1801,7 @@
     "queue_owner": "Queue Boundary",
     "queue_owner_desc": "PGMQ remains the platform's only queue implementation.",
     "rate_limit_owner": "Rate-Limit Boundary",
-    "rate_limit_owner_desc": "Caddy remains responsible for gateway rate limiting.",
+    "rate_limit_owner_desc": "Pingap remains responsible for gateway rate limiting.",
     "request_failed": "Cache request failed"
   },
   "Sidebar": {
@@ -2913,7 +2913,7 @@
     "service_name_gotrue": "GoTrue Auth",
     "service_name_realtime": "Realtime Gateway",
     "service_name_storage": "Storage API",
-    "service_name_caddy": "Caddy Gateway",
+    "service_name_edge_gateway": "Pingap Edge Gateway",
     "runtime_mode_local": "Local",
     "runtime_mode_owner": "SupAuth Owner",
     "runtime_mode_shared": "SupAuth Shared",

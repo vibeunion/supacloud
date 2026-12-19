@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MANIFEST_PATH="$ROOT_DIR/crates/Cargo.toml"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/crates/target}"
+OUT_DIR="${OUT_DIR:-$ROOT_DIR/packages/management-api/dist}"
+PROFILE="${SUPACLOUD_EDGE_GATEWAY_PROFILE:-release}"
+
+mkdir -p "$OUT_DIR"
+
+write_checksum() {
+  local dir="$1"
+  local file="$2"
+  local sum_file="$3"
+  (
+    cd "$dir"
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum "$file" >> "$sum_file"
+    else
+      shasum -a 256 "$file" >> "$sum_file"
+    fi
+  )
+}
+
+build_one() {
+  local rust_target="$1"
+  local outfile="$2"
+  local cargo_args=(build --manifest-path "$MANIFEST_PATH" --locked -p supacloud-platformd)
+  local profile_dir="debug"
+  if [[ "$PROFILE" == "release" ]]; then
+    cargo_args+=(--release)
+    profile_dir="release"
+  fi
+  if [[ -n "$rust_target" ]]; then
+    cargo_args+=(--target "$rust_target")
+  fi
+  CARGO_TARGET_DIR="$TARGET_DIR" cargo "${cargo_args[@]}"
+  local bin_path="$TARGET_DIR/$profile_dir/supacloud-platformd"
+  if [[ -n "$rust_target" ]]; then
+    bin_path="$TARGET_DIR/$rust_target/$profile_dir/supacloud-platformd"
+  fi
+  install -m 0755 "$bin_path" "$OUT_DIR/$outfile"
+  write_checksum "$OUT_DIR" "$outfile" "SHA256SUMS.edge-gateway"
+}
+
+rm -f "$OUT_DIR/SHA256SUMS.edge-gateway"
+
+if [[ -n "${EDGE_GATEWAY_BUILD_TARGETS:-}" ]]; then
+  IFS=',' read -r -a requested_targets <<< "$EDGE_GATEWAY_BUILD_TARGETS"
+  for item in "${requested_targets[@]}"; do
+    case "$item" in
+      linux-amd64)
+        build_one "x86_64-unknown-linux-gnu" "supacloud-edge-gateway-linux-amd64"
+        ;;
+      linux-arm64)
+        CC_aarch64_unknown_linux_gnu="${CC_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-gcc}"         CXX_aarch64_unknown_linux_gnu="${CXX_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-g++}"         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-g++}"           build_one "aarch64-unknown-linux-gnu" "supacloud-edge-gateway-linux-arm64"
+        ;;
+      host)
+        OUTFILE="${SUPACLOUD_EDGE_GATEWAY_OUTFILE:-supacloud-edge-gateway}"
+        build_one "" "$OUTFILE"
+        ;;
+      *)
+        echo "Unsupported EDGE_GATEWAY_BUILD_TARGETS entry: $item" >&2
+        exit 1
+        ;;
+    esac
+  done
+else
+  OUTFILE="${SUPACLOUD_EDGE_GATEWAY_OUTFILE:-supacloud-edge-gateway}"
+  TARGET="${SUPACLOUD_EDGE_GATEWAY_TARGET:-}"
+  build_one "$TARGET" "$OUTFILE"
+fi

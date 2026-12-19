@@ -225,7 +225,7 @@ class MemoryGateway {
       this.durabilityUnknownAfterApply = false;
       this.root = route.root;
       throw Object.assign(new Error("gateway durability unknown"), {
-        code: "CADDY_GATEWAY_DURABILITY_UNKNOWN",
+        code: "GATEWAY_DURABILITY_UNKNOWN",
       });
     }
     if (this.failAfterApply) {
@@ -590,7 +590,7 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     });
   }
 
-  test("rejects stale CAS before changing authority or Caddy", async () => {
+  test("rejects stale CAS before changing authority or gateway", async () => {
     const prepared = await fixture();
     await createFixtureRelease(prepared.service, prepared);
     const stale = activation(prepared);
@@ -618,7 +618,7 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     expect(prepared.mutations.mutations.size).toBe(0);
   });
 
-  test("never applies authority or Caddy after losing the fenced lease", async () => {
+  test("never applies authority or gateway after losing the fenced lease", async () => {
     const prepared = await fixture();
     await createFixtureRelease(prepared.service, prepared);
     prepared.mutations.rejectNextLease = true;
@@ -712,7 +712,7 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     });
   }
 
-  test("restores old authority and records a terminal failure when Caddy keeps the old root", async () => {
+  test("restores old authority and records a terminal failure when gateway keeps the old root", async () => {
     const prepared = await fixture();
     await createFixtureRelease(prepared.service, prepared);
     prepared.gateway.failNext = true;
@@ -735,7 +735,7 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     ]);
   });
 
-  test("finishes activation when Caddy applied the desired root before losing its response", async () => {
+  test("finishes activation when gateway applied the desired root before losing its response", async () => {
     const prepared = await fixture();
     await createFixtureRelease(prepared.service, prepared);
     prepared.gateway.failAfterApply = true;
@@ -745,7 +745,7 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     expect(prepared.gateway.root).toContain(prepared.sha256);
   });
 
-  test("records outcome_unknown when the desired Caddy root is live but durability is unknown", async () => {
+  test("records outcome_unknown when the desired gateway root is live but durability is unknown", async () => {
     const prepared = await fixture();
     await createFixtureRelease(prepared.service, prepared);
     prepared.gateway.durabilityUnknownAfterApply = true;
@@ -808,7 +808,7 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     expect(prepared.mutations.mutations.get(MUTATION_ID)?.state.status).toBe("outcome_unknown");
   });
 
-  test("records outcome_unknown without a successful receipt when Caddy readback fails", async () => {
+  test("records outcome_unknown without a successful receipt when gateway readback fails", async () => {
     const prepared = await fixture();
     await createFixtureRelease(prepared.service, prepared);
     prepared.gateway.failNext = true;

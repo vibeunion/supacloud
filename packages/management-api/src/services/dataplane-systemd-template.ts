@@ -6,7 +6,7 @@
  * with it. Only the program behind the unit changes.
  *
  * Rendering does not enable the unit or switch any traffic. Provisioning and
- * the Caddy handover belong to the control-plane switch phase of
+ * the edge gateway handover belong to the control-plane switch phase of
  * `docs/adr/2026-11-24-postrust-dataplane-unification.md`.
  */
 

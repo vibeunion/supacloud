@@ -135,7 +135,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      caddy:
+      edge-gateway:
         condition: service_healthy
       victorialogs:
         condition: service_started
@@ -160,9 +160,9 @@ services:
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY}
       SUPAOAUTH_BFF_SIGNING_SECRET: ${SUPAOAUTH_BFF_SIGNING_SECRET}
       BASE_DOMAIN: ${BASE_DOMAIN:-localhost}
-      CADDY_ADMIN_URL: http://caddy:2019
-      CADDY_CONFIG_PATH: /etc/supacloud/caddy/config.json
-      CADDY_STATE_DIR: /var/lib/supacloud/caddy
+      SUPACLOUD_GATEWAY_ADMIN_URL: http://edge-gateway:2019
+      SUPACLOUD_GATEWAY_CONFIG_PATH: /etc/supacloud/pingap/pingap.toml
+      SUPACLOUD_GATEWAY_STATE_DIR: /var/lib/supacloud/pingap
       MANAGEMENT_API_INTERNAL: management-api:9090
       EDGE_RUNTIME_MODE: external
       EDGE_RUNTIME_URL: http://edge-runtime:9005
@@ -195,8 +195,8 @@ services:
       - pgredis-tenant-config:/etc/supabase/pgredis-tenants
       - functions-data:/data/functions
       - frontend-data:/var/supacloud/frontends
-      - caddy-managed-config:/etc/supacloud/caddy
-      - caddy-managed-state:/var/lib/supacloud/caddy
+      - pingap-managed-config:/etc/supacloud/pingap
+      - pingap-managed-state:/var/lib/supacloud/pingap
       - log-collector-state:/var/lib/supacloud/log-collector
       - type: bind
         source: ${LEGACY_SECRETS_MIGRATION_FILE}
@@ -303,28 +303,24 @@ services:
       - pgredis-database
       - edge-pgredis
 
-  caddy:
+  edge-gateway:
     build:
-      context: ./caddy
-    image: supacloud-caddy:2.11.9-ratelimit
+      context: ../..
+      dockerfile: docker/self-host/edge-gateway.Dockerfile
+    image: supacloud-edge-gateway:local
     restart: unless-stopped
-    entrypoint: ["/usr/local/bin/supacloud-caddy-entrypoint"]
     volumes:
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
       - frontend-data:/var/supacloud/frontends:ro
-      - caddy-managed-config:/etc/supacloud/caddy:ro
-      - caddy-managed-state:/var/lib/supacloud/caddy
+      - pingap-managed-config:/etc/supacloud/pingap
+      - pingap-managed-state:/var/lib/supacloud/pingap
     ports:
-      - "${CADDY_HTTP_PORT:-8000}:80"
-      - "${CADDY_HTTPS_PORT:-8443}:443"
+      - "${GATEWAY_HTTP_PORT:-8000}:80"
+      - "${GATEWAY_HTTPS_PORT:-8443}:443"
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--output-document=/dev/null", "http://127.0.0.1:2019/config/"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--output-document=/dev/null", "http://127.0.0.1:2019/health"]
       interval: 5s
       timeout: 3s
       retries: 12
-      start_period: 5s
 
 volumes:
   postgres-data:
@@ -332,10 +328,8 @@ volumes:
   pgredis-tenant-config:
   functions-data:
   frontend-data:
-  caddy-managed-config:
-  caddy-managed-state:
-  caddy-data:
-  caddy-config:
+  pingap-managed-config:
+  pingap-managed-state:
   victorialogs-data:
   log-collector-state:
   rabbitmq-data:

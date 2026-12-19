@@ -301,7 +301,7 @@ describe("data plane phase 2 lifecycle, cutover, and rollback", () => {
       return currentConfig;
     };
     dataPlaneRuntimeInternals.setupGatewayUpstream = async (_ref, _pgrst, _gotrue, cfg) => {
-      if (gatewayCallShouldFail) return { success: false, error: "Caddy unreachable" };
+      if (gatewayCallShouldFail) return { success: false, error: "Edge gateway unreachable" };
       gatewayActivePlane = String(cfg["active_data_plane"] ?? "postrust");
       return { success: true };
     };

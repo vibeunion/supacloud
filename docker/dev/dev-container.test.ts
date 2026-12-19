@@ -28,8 +28,8 @@ test("development entrypoint starts the stack in one lifecycle", () => {
   expect(entrypoint).toContain("start_detached postrust postrust");
   expect(entrypoint).toContain('PORT="${API_PORT:-9090}"');
   expect(entrypoint).toContain('PORT="${EDGE_RUNTIME_PORT:-9005}"');
-  expect(entrypoint).toContain("caddy run --config /etc/caddy/Caddyfile --adapter caddyfile");
-  expect(entrypoint).not.toContain("supacloud-caddy-entrypoint");
+  expect(entrypoint).toContain("/usr/local/bin/supacloud-edge-gateway -c /etc/supacloud/pingap/pingap.toml --admin 127.0.0.1:2019");
+  expect(entrypoint).toContain('wait_for_http edge-gateway "http://127.0.0.1:2019/health"');
 });
 
 test("development image keeps the self-host Postgres extension package set", () => {

@@ -9,7 +9,6 @@ import {
 export type { QueueSettings } from "../utils/pgmq-settings";
 import { jwtService } from "./jwt.service";
 import { databaseService } from "./database.service";
-import { gatewayService } from "./gateway.service";
 import { rustOpsdService } from "./rust-opsd.service";
 import { taskRepository } from "../repositories/task.repository";
 import type { Project, ProjectStatus } from "../db";
@@ -202,13 +201,8 @@ export class ProjectService {
       return;
     }
 
-    const result = await gatewayService.setupUpstream(
-      ref,
-      tenantPorts.pgrstPort,
-      tenantPorts.gotruePort,
-      routingConfig,
-    );
-    if (!result.success) {
+    const result = await rustOpsdService.reconcileGateway({ projectRef: ref });
+    if (!result.ok) {
       throw new Error(result.error || "gateway route reconcile failed");
     }
   }
@@ -545,7 +539,7 @@ export class ProjectService {
       checkService(`supacloud-postrust@${ref}`),
       checkService(`supacloud-gotrue@${ref}`),
       checkService(config.realtimeEngine === "container" ? "supacloud-realtime" : "supacloud-realtime-gateway"),
-      checkService("supacloud-caddy"),
+      checkService("supacloud-edge-gateway"),
       checkContainer("supacloud-realtime"),
     ]);
 
@@ -596,7 +590,7 @@ export class ProjectService {
         { name: "GoTrue", status: gotrueStatus },
         { name: "Realtime", status: realtimeStatus },
         { name: "Storage", status: storageStatus },
-        { name: "Caddy", status: gatewaySystemd },
+        { name: "Edge Gateway", status: gatewaySystemd },
       ],
     };
   }
@@ -1152,11 +1146,6 @@ export class ProjectService {
       service_role_key: previous.service_role_key,
     }));
     await attempt(async () => {
-      if (!(await gatewayService.setupJwt(ref, previous.jwt_secret))) {
-        throw new Error(`Project ${ref} gateway JWT rollback failed`);
-      }
-    });
-    await attempt(async () => {
       const { realtimeService } = await import("./realtime.service");
       const dbName = await resolveDbName(ref);
       const restored = await realtimeService.updateTenant({
@@ -1211,11 +1200,6 @@ export class ProjectService {
         anon_key: anonKey,
         service_role_key: serviceRoleKey,
       });
-
-      // 3. Update Gateway JWT
-      if (!(await gatewayService.setupJwt(ref, jwtSecret))) {
-        throw new Error(`Project ${ref} gateway JWT update failed`);
-      }
 
       // 4. Update Realtime JWT
       const { realtimeService } = await import("./realtime.service");

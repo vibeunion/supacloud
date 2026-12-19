@@ -81,7 +81,7 @@ log "Kernel version: $(uname -r), io_uring support: $(${IO_URING_SUPPORTED} && e
 
 # ── Dynamically calculate parameter values ────────────────────────────────
 
-# shared_buffers: Reduce to 10%-15% on small machines to conserve memory for Caddy gateway and JuiceFS OSM cache
+# shared_buffers: Reduce to 10%-15% on small machines to conserve memory for Pingap gateway and JuiceFS OSM cache
 SHARED_BUFFERS_GB=$(awk "BEGIN {printf \"%.0f\", ${TOTAL_MEM_GB} * 0.12}")
 [[ ${SHARED_BUFFERS_GB} -lt 1 ]] && SHARED_BUFFERS_GB=1
 SHARED_BUFFERS="256MB" # Conservative setting on micro instances

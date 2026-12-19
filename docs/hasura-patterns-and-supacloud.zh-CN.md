@@ -42,7 +42,7 @@ SupaCloud 现有的核心优势是：**数据库是事实来源，控制面是�
 ### 2.1 全量平台
 
 ```text
-Caddy Gateway
+Pingap Gateway
   ├─ PostgREST（每项目独立进程）──> 租户 PostgreSQL
   ├─ GoTrue（每项目或共享 SupAuth）─> auth schema / 外部身份中心
   ├─ Management API（Elysia）──────> 控制面数据库、项目生命周期、配置

@@ -20,7 +20,7 @@ describe("Postrust columns parameter", () => {
         expect(normalizePostrustColumnsParam("\"a\"\"b\"")).toBe("a\"b");
     });
 
-    test("the public Caddy columns rewrite matches the proxy helper", () => {
+    test("the public edge gateway columns rewrite matches the proxy helper", () => {
         for (const value of [
             "\"task\",\"is_complete\"",
             "task,is_complete",
@@ -62,7 +62,7 @@ describe("Postrust private surfaces", () => {
         }
     });
 
-    test("the public Caddy regexp matches the same suffixes the proxy refuses", () => {
+    test("the public edge gateway regexp matches the same suffixes the proxy refuses", () => {
         const pattern = new RegExp(BLOCKED_POSTRUST_REST_PATH_REGEXP);
         for (const path of [
             "/rest/v1/admin",

@@ -6,7 +6,7 @@
  *   1. SQL Expand vs Destructive DDL rollback safety classification parity
  *   2. Release Saga v2 submission + Canary 5xx Auto-CAS Rollback receipt handling (`422 RELEASE_AUTO_ROLLED_BACK`)
  *   3. Planned-downtime quiesce barrier (`503 MAINTENANCE_CUTOVER_IN_PROGRESS`)
- *   4. Signed DataPlaneSnapshot publish -> Data Gateway reload -> Caddy hot-path `:9112` cutover
+ *   4. Signed DataPlaneSnapshot publish -> Data Gateway reload -> Pingap hot-path `:9112` cutover
  */
 
 import { RELEASE_CONTRACT_SCHEMA, releaseScopeSha256 } from "../packages/delivery/src/release-contract";

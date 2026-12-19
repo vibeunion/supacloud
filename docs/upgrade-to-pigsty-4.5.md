@@ -11,7 +11,7 @@ Upstream Pigsty v4.5.0 identifies PostgreSQL 18.6 as its current PostgreSQL 18 b
 ## Scope of this upgrade
 
 - Changes every SupaCloud installer default from `v4.4.0` to `v4.5.0`.
-- Keeps SupaCloud-owned Caddy, VictoriaLogs, tenant runtimes, and storage behavior unchanged.
+- Keeps SupaCloud-owned Pingap, VictoriaLogs, tenant runtimes, and storage behavior unchanged.
 - Continues to run the historical `upgrade_pigsty_4_4_compat.sh` migration idempotently. Its file name and migration identifiers intentionally remain unchanged because they describe the release that introduced those database changes.
 - Does not enable the legacy Pigsty Supabase Compose application stack unless an operator explicitly opts into that historical path.
 
@@ -86,7 +86,7 @@ systemctl --failed
 sudo -u postgres psql -Atqc 'select version();'
 ```
 
-Also verify the Management API, project Postrust/GoTrue services, Caddy routes, Grafana, backups, and at least one project SDK request.
+Also verify the Management API, project Postrust/GoTrue services, Pingap routes, Grafana, backups, and at least one project SDK request.
 
 For a production claim, also retain a signed isolated restore receipt from
 [`scripts/test-project-restore-drill.ts`](../scripts/test-project-restore-drill.ts)

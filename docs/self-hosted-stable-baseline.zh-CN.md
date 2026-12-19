@@ -40,7 +40,7 @@ Supabase 风格项目。
 | 首要操作系统验收目标 | Ubuntu 24.04 LTS |
 | 首要架构验收目标 | `amd64` |
 | 数据库底座 | Pigsty `v4.7.0`、PostgreSQL 19 |
-| 网关 | SupaCloud 管理的 Caddy systemd 服务，默认启用安全的响应压缩与静态资源缓存策略 |
+| 网关 | SupaCloud 管理的 Pingap systemd 服务，默认启用安全的响应压缩与静态资源缓存策略 |
 | 平台运行时 | Management API、Web Console、项目运行时和 VictoriaLogs |
 | 存储 | PostgreSQL 元数据的 JuiceFS；项目显式绑定受支持的 S3 兼容后端时另行验收 |
 | 制品模式 | 已发布、校验和通过且来源证明通过的 Release 制品 |
@@ -51,13 +51,13 @@ Supabase 风格项目。
 
 首轮验收必须记录选用的 Edge Runtime 模式。Management/Web Console/Edge Runtime
 协同升级要求持久化 `EDGE_RUNTIME_MODE=external`；嵌入模式不能被默认为同等升级证据。
-Caddy 与 GoTrue 仍是独立的升级面。
+Pingap 与 GoTrue 仍是独立的升级面。
 
 ## 支持矩阵
 
 | 范围 | 状态 | 边界与证据 |
 | --- | --- | --- |
-| 原生单机 Full Platform | 稳定基线目标 | Ubuntu 24.04 LTS、`amd64`、systemd、Pigsty `v4.7.0` / PostgreSQL 19、SupaCloud 管理的 Caddy 和已发布且经过验证的制品；在声明生产验收前仍需完成第二至第四道验收门 |
+| 原生单机 Full Platform | 稳定基线目标 | Ubuntu 24.04 LTS、`amd64`、systemd、Pigsty `v4.7.0` / PostgreSQL 19、SupaCloud 管理的 Pingap 和已发布且经过验证的制品；在声明生产验收前仍需完成第二至第四道验收门 |
 | Lite | 独立有边界产品 | 单项目本地优先运行时，有自己的兼容性与恢复证据；不能证明 Full Platform 已就绪 |
 | Podman 单机与其他安装路径 | 特定部署方式支持／需单独验收 | 遵循各自文档边界，不能作为 Pigsty 原生基线的等价证明 |
 | `arm64` 与其他操作系统 | 特定部署方式支持／需单独验收 | 必须针对选定组合提供明确的安装、升级和恢复证据 |
@@ -116,8 +116,8 @@ Realtime 仍进入 Management API。本地契约、边界和唯一一次实测�
 
 ### 交付优化边界
 
-单机基线在受管 Caddy 网关启用安全的交付默认值，不再挂载网关层 HTTP 磁盘缓存插件。
-现有路由契约允许时使用协商的 `zstd`/`gzip` 压缩；静态前端资源直接由 Caddy
+单机基线在受管 Pingap 网关启用安全的交付默认值，不再挂载网关层 HTTP 磁盘缓存插件。
+现有路由契约允许时使用协商的 `zstd`/`gzip` 压缩；静态前端资源直接由 Pingap
 `file_server`（配合 `br`/`zstd`/`gzip` 预压缩产物与操作系统 Page Cache）提供服务，
 并通过显式 `Cache-Control` 响应头控制客户端与上游 CDN 缓存策略。HTML（`no-cache`）、
 缺失静态资源 `404`（`no-cache`）、发布指针（`no-store`）、API/Auth、上传、带 Cookie
@@ -140,7 +140,7 @@ WAL 传输和节点原语应通过明确的提供方契约使用，不在平台�
 | --- | --- |
 | 平台发布 | Management API、Web Console、运行时制品、配置契约和组件版本组成的已验证组合 |
 | 项目应用发布 | 函数、前端、运行时配置和迁移清单等不可变项目制品集合 |
-| 基础设施升级 | Pigsty、PostgreSQL、Caddy、GoTrue、Realtime、存储或操作系统变更，各自有迁移和回滚边界 |
+| 基础设施升级 | Pigsty、PostgreSQL、Pingap、GoTrue、Realtime、存储或操作系统变更，各自有迁移和回滚边界 |
 | 恢复回执 | 指定快照被恢复并验证后的证据，包含实测 RPO/RTO 与未解决偏差 |
 
 二进制回滚不会撤销数据库迁移或外部副作用；项目恢复不等于集群 PITR；备份清单
@@ -189,7 +189,7 @@ WAL 传输和节点原语应通过明确的提供方契约使用，不在平台�
 - 观察超时或中断后的处置结果
 - 回滚目标以及仍需人工执行的恢复路径
 
-首个基线可以将 Management API/Web Console 与 Caddy、GoTrue、Realtime 或
+首个基线可以将 Management API/Web Console 与 Pingap、GoTrue、Realtime 或
 PostgreSQL 分开升级，但发布说明必须明确写出边界。
 
 ### 第四门：独立环境完整恢复

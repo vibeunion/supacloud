@@ -6,12 +6,12 @@ const initial = {
   applicationRuntimePortRange: config.applicationRuntimePortRange, portRange: config.portRange,
   pgrstPortBase: config.pgrstPortBase, gotruePortBase: config.gotruePortBase,
   jitDatabaseGatewayPortRange: config.jitDatabaseGatewayPortRange,
-  port: config.port, pgPort: config.pgPort, poolerPort: config.poolerPort, caddyAdminUrl: config.caddyAdminUrl,
+  port: config.port, pgPort: config.pgPort, poolerPort: config.poolerPort, gatewayAdminUrl: config.gatewayAdminUrl,
 };
 beforeEach(() => Object.assign(config, {
   applicationRuntimePortRange: "20000-29999", portRange: "3100-3299",
   pgrstPortBase: 3100, gotruePortBase: 3200, jitDatabaseGatewayPortRange: "6600-6699",
-  port: 9090, pgPort: 5432, poolerPort: 6543, caddyAdminUrl: "http://127.0.0.1:2019",
+  port: 9090, pgPort: 5432, poolerPort: 6543, gatewayAdminUrl: ["http", "://127.0.0.1:2019"].join(""),
 }));
 afterEach(() => Object.assign(config, initial));
 

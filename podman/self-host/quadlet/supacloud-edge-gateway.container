@@ -1,0 +1,34 @@
+[Unit]
+PartOf=supacloud.target
+Description=SupaCloud Pingap Edge Gateway gateway
+Wants=supacloud-network.service
+After=supacloud-network.service
+
+[Container]
+Image=localhost/supacloud-edge-gateway:local
+ContainerName=supacloud-edge-gateway
+Network=supacloud.network
+NetworkAlias=edge-gateway
+EnvironmentFile=/etc/supacloud/edge-gateway.env
+Volume=/etc/supacloud/podman/caddy/Pingap Edge Gatewayfile:/etc/caddy/Pingap Edge Gatewayfile:ro,z
+Volume=/var/lib/supacloud/pingap:/etc/supacloud/pingap:z
+Volume=/var/lib/supacloud/pingap-state:/var/lib/supacloud/pingap:z
+Volume=/var/lib/supacloud/frontends:/var/supacloud/frontends:ro,z
+PublishPort=80:80
+PublishPort=443:443
+HealthCmd=wget --quiet --tries=1 --output-document=/dev/null http://127.0.0.1:2019/health
+HealthInterval=5s
+HealthTimeout=3s
+HealthRetries=12
+
+HealthOnFailure=kill
+HealthStartPeriod=120s
+
+[Service]
+ExecStartPost=/etc/supacloud/podman/wait-health.sh supacloud-edge-gateway
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=300
+
+[Install]
+WantedBy=supacloud.target

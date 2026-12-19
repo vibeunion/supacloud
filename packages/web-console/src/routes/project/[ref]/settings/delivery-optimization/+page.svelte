@@ -118,7 +118,7 @@
     </div>
 
     <div class="rounded-lg border border-blue-500/20 bg-blue-500/5 p-4 text-xs text-blue-700">
-      当前策略会驱动 SupaCloud 管理的 Caddy 静态资源缓存。缓存响应会返回标准 <code>Cache-Status</code>，后续可在控制台展示命中率和节省流量。
+      当前策略会驱动 SupaCloud 管理的 Pingap 静态资源缓存。缓存响应会返回标准 <code>Cache-Status</code>，后续可在控制台展示命中率和节省流量。
     </div>
   {/if}
 </div>

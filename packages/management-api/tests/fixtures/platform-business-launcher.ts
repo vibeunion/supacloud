@@ -87,7 +87,7 @@ assert.equal(process.env.SUPACLOUD_BUSINESS_WORKFLOW_TEST, "1");
 const ref = process.env.SUPACLOUD_TEST_PROJECT_REF!;
 assert.match(ref, /^[a-z0-9]{10,20}$/);
 assert.ok(process.env.DATABASE_URL && process.env.MASTER_TOKEN && process.env.SUPACLOUD_BUSINESS_ARCHIVE);
-assert.ok(process.env.NODE_EXTRA_CA_CERTS, "Trust the dedicated Caddy test CA explicitly");
+assert.ok(process.env.NODE_EXTRA_CA_CERTS, "Trust the dedicated edge gateway test CA explicitly");
 const manifest = process.env.SUPACLOUD_BUSINESS_ARCHIVE;
 await readDeliveryExecutableArchive(manifest);
 const migrations = await readDeliveryMigrationArchive(manifest, "api");
