@@ -364,6 +364,7 @@ pub async fn api_snapshot_shape(
     let rls_for_post = rls.clone();
     let (snapshot, mut post_changes, next_offset, min_retained_offset) =
         align_raw_snapshot_with_slot(&slot, pre_offset, raw, "initial", query.chunk_index);
+    let is_single_page = query.cursor.is_none() && query.snapshot_id.is_none();
     if !snapshot.has_more && rls_for_post.is_some() {
         let mut seeded: HashSet<String> = snapshot.rows.iter().map(|r| r.key.clone()).collect();
         post_changes = filter_deltas_for_subscriber_rls(
@@ -373,7 +374,7 @@ pub async fn api_snapshot_shape(
             post_changes,
             rls_for_post.as_ref(),
             Some(&mut seeded),
-            true,
+            is_single_page,
         )
         .await
         .unwrap_or_default();
@@ -564,7 +565,7 @@ pub(crate) async fn pull_shape_aligned(
                 post_changes,
                 Some(rls_ctx),
                 Some(&mut seeded),
-                true,
+                !has_continuation,
             )
             .await
             .map_err(|err| (StatusCode::FORBIDDEN, err))?;

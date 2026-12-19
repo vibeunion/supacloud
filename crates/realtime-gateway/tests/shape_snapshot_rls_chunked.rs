@@ -1168,3 +1168,614 @@ async fn live_cdc_websocket_and_http_pull_enforce_per_subscriber_rls_and_evict_o
     let _ = bob_ws.close(None).await;
     task.abort();
 }
+
+// ---------------------------------------------------------------------------
+// Real PostgreSQL 18 + wal2json End-to-End Integration Test:
+// - `pg_export_snapshot()` + `SET TRANSACTION SNAPSHOT` multi-chunk WS & HTTP
+// - Mid-pagination MVCC freeze + LSN-aligned post-snapshot delta cutover
+// - Cross-subscriber `snapshot_id` hijack rejection
+// - Real PostgreSQL RLS (`SET LOCAL` `authenticated` + `request.jwt.claim.sub`)
+// - Live `wal2json` CDC per-subscriber RLS isolation, ownership-transfer
+//   synthetic `delete` eviction, and `REPLICA IDENTITY FULL` delete sanitization
+// ---------------------------------------------------------------------------
+
+struct RealPg18RlsCluster {
+    data_dir: std::path::PathBuf,
+    bin_dir: std::path::PathBuf,
+    port: u16,
+}
+
+impl RealPg18RlsCluster {
+    fn start() -> Option<Self> {
+        let bin_dir = match std::env::var("POSTGRES_BIN") {
+            Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v),
+            _ => discover_pg18_bin()?,
+        };
+        for bin in ["initdb", "pg_ctl", "psql"] {
+            if !bin_dir.join(bin).is_file() {
+                return None;
+            }
+        }
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let base = if std::path::Path::new("/tmp").is_dir() {
+            std::path::PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let data_dir = base.join(format!(
+            "sc-rls-pg18-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&data_dir).ok()?;
+
+        if !std::process::Command::new(bin_dir.join("initdb"))
+            .args([
+                "-D",
+                data_dir.to_str()?,
+                "--username=postgres",
+                "--auth=trust",
+                "--no-sync",
+            ])
+            .output()
+            .ok()?
+            .status
+            .success()
+        {
+            let _ = std::fs::remove_dir_all(&data_dir);
+            return None;
+        }
+
+        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
+        let port = probe.local_addr().ok()?.port();
+        drop(probe);
+
+        if !std::process::Command::new(bin_dir.join("pg_ctl"))
+            .args([
+                "-D",
+                data_dir.to_str()?,
+                "-l",
+                data_dir.join("pg.log").to_str()?,
+                "-w",
+                "start",
+                "-o",
+                &format!(
+                    "-k {} -p {port} -c listen_addresses=127.0.0.1 -c timezone=UTC \
+                     -c wal_level=logical -c max_replication_slots=8 -c max_wal_senders=8 \
+                     -c output_plugin_libraries=pgoutput,test_decoding,wal2json",
+                    data_dir.display()
+                ),
+            ])
+            .output()
+            .ok()?
+            .status
+            .success()
+        {
+            let _ = std::fs::remove_dir_all(&data_dir);
+            return None;
+        }
+
+        let cluster = Self {
+            data_dir,
+            bin_dir,
+            port,
+        };
+        let ver_num: i32 = cluster
+            .try_psql("SHOW server_version_num")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if ver_num < 180_000 {
+            return None;
+        }
+        if cluster
+            .try_psql("SELECT pg_create_logical_replication_slot('rls_chunk_probe', 'wal2json')")
+            .is_err()
+        {
+            return None;
+        }
+        let _ = cluster.try_psql("SELECT pg_drop_replication_slot('rls_chunk_probe')");
+        Some(cluster)
+    }
+
+    fn try_psql(&self, sql: &str) -> Result<String, String> {
+        let out = std::process::Command::new(self.bin_dir.join("psql"))
+            .args([
+                "-h",
+                "127.0.0.1",
+                "-p",
+                &self.port.to_string(),
+                "-U",
+                "postgres",
+                "-d",
+                "postgres",
+                "-qAt",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-c",
+                sql,
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+}
+
+impl Drop for RealPg18RlsCluster {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(self.bin_dir.join("pg_ctl"))
+            .args([
+                "-D",
+                self.data_dir.to_str().unwrap_or_default(),
+                "-m",
+                "immediate",
+                "stop",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let _ = std::fs::remove_dir_all(&self.data_dir);
+    }
+}
+
+fn discover_pg18_bin() -> Option<std::path::PathBuf> {
+    for candidate in [
+        "/opt/homebrew/opt/postgresql@18/bin",
+        "/usr/lib/postgresql/18/bin",
+    ] {
+        let dir = std::path::PathBuf::from(candidate);
+        if dir.join("initdb").is_file() {
+            return Some(dir);
+        }
+    }
+    if let Ok(output) = std::process::Command::new("pg_config")
+        .arg("--bindir")
+        .output()
+    {
+        if output.status.success() {
+            let dir = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            if dir.join("initdb").is_file() {
+                return Some(dir);
+            }
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn real_postgres_18_wal2json_chunked_exported_snapshot_and_subscriber_rls_isolation_e2e() {
+    let Some(pg) = RealPg18RlsCluster::start() else {
+        eprintln!(
+            "skipping real PostgreSQL 18 RLS + chunked snapshot + wal2json E2E: no local PostgreSQL 18/wal2json"
+        );
+        return;
+    };
+
+    pg.try_psql(
+        "CREATE ROLE anon NOLOGIN NOINHERIT;
+         CREATE ROLE authenticated NOLOGIN NOINHERIT;
+         CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS;
+         GRANT anon, authenticated, service_role TO postgres;
+         GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+
+         CREATE TABLE public.rls_tasks (
+           org_id text NOT NULL,
+           seq_id integer NOT NULL,
+           row_uid uuid NOT NULL DEFAULT uuidv7(),
+           title text NOT NULL,
+           owner_id text NOT NULL,
+           secret text NOT NULL DEFAULT '',
+           PRIMARY KEY (org_id, seq_id)
+         );
+         ALTER TABLE public.rls_tasks REPLICA IDENTITY FULL;
+         ALTER TABLE public.rls_tasks ENABLE ROW LEVEL SECURITY;
+         GRANT SELECT ON public.rls_tasks TO authenticated, service_role;
+
+         CREATE POLICY rls_tasks_subscriber_owner_select ON public.rls_tasks
+           FOR SELECT TO authenticated
+           USING (owner_id = current_setting('request.jwt.claim.sub', true));
+
+         INSERT INTO public.rls_tasks (org_id, seq_id, title, owner_id, secret) VALUES
+           ('org-1', 10, 'Alice 10', 'u-alice', 'sec-a10'),
+           ('org-1', 20, 'Alice 20', 'u-alice', 'sec-a20'),
+           ('org-1', 30, 'Alice 30', 'u-alice', 'sec-a30'),
+           ('org-1', 40, 'Bob 40',   'u-bob',   'sec-b40'),
+           ('org-1', 50, 'Bob 50',   'u-bob',   'sec-b50'),
+           ('org-2', 99, 'Other Org', 'u-alice', 'sec-o99');
+
+         CREATE PUBLICATION supabase_realtime FOR TABLE public.rls_tasks;",
+    )
+    .expect("bootstrap PG18 RLS schema");
+
+    let port_probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let gw_port = port_probe.local_addr().unwrap().port();
+    drop(port_probe);
+
+    let mut gw = std::process::Command::new(env!("CARGO_BIN_EXE_supacloud-realtime-gateway"))
+        .env("REALTIME_BIND_HOST", "127.0.0.1")
+        .env("REALTIME_PORT", gw_port.to_string())
+        .env("REALTIME_CONTROL_TOKEN", CONTROL_TOKEN)
+        .env("RUST_LOG", "error")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn realtime-gateway");
+
+    let http = reqwest::Client::new();
+    let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(resp) = http
+            .get(format!("http://127.0.0.1:{gw_port}/healthcheck"))
+            .send()
+            .await
+        {
+            if resp.status() == 200 {
+                break;
+            }
+        }
+        assert!(tokio::time::Instant::now() < ready_deadline);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let tenant_id = "real-pg18-rls";
+    let reg_tenant = http
+        .post(format!("http://127.0.0.1:{gw_port}/api/tenants"))
+        .bearer_auth(CONTROL_TOKEN)
+        .json(&json!({
+            "id": tenant_id,
+            "jwt_secret": TENANT_SECRET,
+            "db_host": "127.0.0.1",
+            "db_port": pg.port,
+            "db_name": "postgres",
+            "db_user": "postgres",
+            "db_password": "",
+            "publication": "supabase_realtime",
+            "poll_interval_ms": 35
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_tenant.status(), 201);
+
+    let reg_shape = http
+        .post(format!(
+            "http://127.0.0.1:{gw_port}/api/tenants/{tenant_id}/shapes"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .json(&json!({
+            "shape_key": "org1-tasks",
+            "schema": "public",
+            "table": "rls_tasks",
+            "where_eq": { "org_id": "org-1" },
+            "columns": ["org_id", "seq_id", "title", "owner_id"],
+            "max_buffer": 64
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_shape.status(), 201);
+
+    let alice_jwt = sign_jwt("authenticated", "u-alice");
+    let bob_jwt = sign_jwt("authenticated", "u-bob");
+    let svc_jwt = sign_jwt("service_role", "svc-admin");
+
+    // 1. Multi-chunk WebSocket snapshot (`?chunk_size=2`) under real PG18 `pg_export_snapshot()`
+    //    + `SET TRANSACTION SNAPSHOT` + `SET LOCAL` `authenticated` RLS role!
+    let (mut alice_ws, _) = connect_async(format!(
+        "ws://127.0.0.1:{gw_port}/realtime/v1/shapes/{tenant_id}/org1-tasks?apikey={alice_jwt}&offset=0&chunk_size=2"
+    ))
+    .await
+    .unwrap();
+
+    let mut alice_snap_keys = Vec::new();
+    for expected_chunk in 0..2 {
+        let frame: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(5), alice_ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame["event"], "shape_snapshot");
+        assert_eq!(frame["chunk_index"], expected_chunk);
+        assert_eq!(frame["rls_role"], "authenticated");
+        assert_eq!(frame["has_more"], expected_chunk == 0);
+        assert_eq!(frame["truncated"], false);
+        for row in frame["rows"].as_array().unwrap() {
+            assert!(row["record"].get("secret").is_none());
+            assert!(row["record"].get("virtual_label").is_none());
+            alice_snap_keys.push(row["key"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(
+        alice_snap_keys,
+        vec!["org-1:10", "org-1:20", "org-1:30"],
+        "Alice must receive strictly her 3 org-1 rows across 2 exported-snapshot chunks"
+    );
+    let alice_up: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(5), alice_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(alice_up["event"], "shape_up_to_date");
+
+    // Bob's WebSocket receives strictly `[org-1:40, org-1:50]` in 1 chunk
+    let (mut bob_ws, _) = connect_async(format!(
+        "ws://127.0.0.1:{gw_port}/realtime/v1/shapes/{tenant_id}/org1-tasks?apikey={bob_jwt}&offset=0&chunk_size=2"
+    ))
+    .await
+    .unwrap();
+    let bob_snap: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(5), bob_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bob_snap["event"], "shape_snapshot");
+    assert_eq!(bob_snap["has_more"], false);
+    let bob_keys: Vec<&str> = bob_snap["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(bob_keys, vec!["org-1:40", "org-1:50"]);
+    let bob_up: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(5), bob_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bob_up["event"], "shape_up_to_date");
+
+    // `service_role` bypasses RLS and sees all 5 `org-1` rows
+    let svc_http_snap: Value = http
+        .get(format!(
+            "http://127.0.0.1:{gw_port}/api/tenants/{tenant_id}/shapes/org1-tasks/snapshot"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &svc_jwt)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(svc_http_snap["snapshot"]["row_count"], 5);
+
+    // 2. HTTP multi-page `pg_export_snapshot()` + `SET TRANSACTION SNAPSHOT` MVCC freeze
+    //    with concurrent mid-pagination SQL INSERT + cross-subscriber hijack defense!
+    let http_p1: Value = http
+        .get(format!(
+            "http://127.0.0.1:{gw_port}/api/tenants/{tenant_id}/shapes/org1-tasks/snapshot?limit=2"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &alice_jwt)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(http_p1["snapshot"]["row_count"], 2);
+    assert_eq!(http_p1["snapshot"]["has_more"], true);
+    let cursor1 = http_p1["snapshot"]["next_cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let snap_id = http_p1["snapshot"]["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Commit a new Alice row `(org-1, 25)` right between `(org-1, 20)` and `(org-1, 30)`!
+    pg.try_psql(
+        "INSERT INTO public.rls_tasks (org_id, seq_id, title, owner_id, secret)
+         VALUES ('org-1', 25, 'Alice Mid-Page 25', 'u-alice', 'sec-a25');",
+    )
+    .unwrap();
+
+    // Wait for `wal2json` CDC to deliver `org-1:25` to Alice's live WebSocket (and NOT Bob's!)
+    let alice_live_25: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(5), alice_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(alice_live_25["event"], "shape_change");
+    assert_eq!(alice_live_25["change"]["op"], "insert");
+    assert_eq!(alice_live_25["change"]["key"], "org-1:25");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(90), bob_ws.next())
+            .await
+            .is_err(),
+        "Bob must never receive Alice's RLS-restricted wal2json INSERT"
+    );
+
+    // Bob attempts to hijack Alice's exported PostgreSQL snapshot lease -> 400 Bad Request
+    let hijack = http
+        .get(format!(
+            "http://127.0.0.1:{gw_port}/api/tenants/{tenant_id}/shapes/org1-tasks/snapshot?limit=2&cursor={cursor1}&snapshot_id={snap_id}"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &bob_jwt)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hijack.status(), 400);
+
+    // Alice pulls Page 2 using `SET TRANSACTION SNAPSHOT`:
+    // `snapshot.rows` stays frozen at Page 1's MVCC snapshot (`[org-1:30]` only!),
+    // while `changes` delivers the post-snapshot WAL delta `org-1:25`!
+    let http_p2: Value = http
+        .get(format!(
+            "http://127.0.0.1:{gw_port}/api/tenants/{tenant_id}/shapes/org1-tasks/snapshot?limit=2&cursor={cursor1}&snapshot_id={snap_id}&chunk_index=1"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &alice_jwt)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(http_p2["snapshot"]["has_more"], false);
+    assert_eq!(http_p2["snapshot"]["row_count"], 1);
+    assert_eq!(http_p2["snapshot"]["rows"][0]["key"], "org-1:30");
+    assert_eq!(http_p2["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(http_p2["changes"][0]["key"], "org-1:25");
+
+    // 3. Live `wal2json` INSERT for Bob (`org-1:60`): Bob receives `insert`, Alice receives NOTHING
+    pg.try_psql(
+        "INSERT INTO public.rls_tasks (org_id, seq_id, title, owner_id, secret)
+         VALUES ('org-1', 60, 'Bob Secret Live 60', 'u-bob', 'sec-b60');",
+    )
+    .unwrap();
+    let bob_live_60: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(5), bob_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bob_live_60["event"], "shape_change");
+    assert_eq!(bob_live_60["change"]["op"], "insert");
+    assert_eq!(bob_live_60["change"]["key"], "org-1:60");
+    assert!(bob_live_60["change"]["record"].get("secret").is_none());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(90), alice_ws.next())
+            .await
+            .is_err(),
+        "Alice must never receive Bob's RLS-restricted wal2json INSERT"
+    );
+
+    // 4. Live `wal2json` ownership-transfer UPDATE (`org-1:10` transferred `u-alice` -> `u-bob`):
+    //    Alice receives synthetic `op = "delete"` (`record: {}`), Bob receives `op = "update"`!
+    pg.try_psql(
+        "UPDATE public.rls_tasks
+            SET owner_id = 'u-bob', title = 'Transferred 10 to Bob'
+          WHERE org_id = 'org-1' AND seq_id = 10;",
+    )
+    .unwrap();
+
+    let alice_evict_10: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(5), alice_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(alice_evict_10["event"], "shape_change");
+    assert_eq!(alice_evict_10["change"]["op"], "delete");
+    assert_eq!(alice_evict_10["change"]["key"], "org-1:10");
+    assert_eq!(alice_evict_10["change"]["record"], json!({}));
+
+    let bob_gain_10: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(5), bob_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bob_gain_10["event"], "shape_change");
+    assert_eq!(bob_gain_10["change"]["op"], "update");
+    assert_eq!(bob_gain_10["change"]["key"], "org-1:10");
+    assert_eq!(
+        bob_gain_10["change"]["record"]["title"],
+        "Transferred 10 to Bob"
+    );
+
+    // 5. Live `wal2json` REPLICA IDENTITY FULL DELETE of Bob's `org-1:40`:
+    //    Bob receives sanitized `op = "delete"` (`record: {}`), Alice receives NOTHING!
+    pg.try_psql("DELETE FROM public.rls_tasks WHERE org_id = 'org-1' AND seq_id = 40;")
+        .unwrap();
+
+    let bob_del_40: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(5), bob_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bob_del_40["event"], "shape_change");
+    assert_eq!(bob_del_40["change"]["op"], "delete");
+    assert_eq!(bob_del_40["change"]["key"], "org-1:40");
+    assert_eq!(bob_del_40["change"]["record"], json!({}));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(90), alice_ws.next())
+            .await
+            .is_err(),
+        "Alice must never receive Bob's RLS-restricted wal2json DELETE"
+    );
+
+    // 6. Incremental HTTP `/pull?offset=0&snapshot=never` with Alice's `X-Subscriber-Jwt`
+    //    exposes Alice's `org-1:25` insert and sanitized delete tombstones, NEVER Bob's rows!
+    let alice_pull: Value = http
+        .get(format!(
+            "http://127.0.0.1:{gw_port}/api/tenants/{tenant_id}/shapes/org1-tasks/pull?offset=0&snapshot=never"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &alice_jwt)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut saw_alice_25 = false;
+    for ch in alice_pull["changes"].as_array().unwrap() {
+        if ch["op"] != "delete" {
+            assert_eq!(
+                ch["key"], "org-1:25",
+                "Alice incremental HTTP pull must never leak Bob's upserts: {ch}"
+            );
+            saw_alice_25 = true;
+        } else {
+            assert_eq!(ch["record"], json!({}));
+        }
+    }
+    assert!(saw_alice_25);
+
+    let _ = alice_ws.close(None).await;
+    let _ = bob_ws.close(None).await;
+    let _ = gw.kill();
+    let _ = gw.wait();
+}
