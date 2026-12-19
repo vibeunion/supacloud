@@ -295,9 +295,9 @@ export function baseTemplateFiles(
         "@supacloud/commands": `^${commandsMetadata.version}`,
         "@supacloud/contracts": `^${contractsMetadata.version}`,
         "@supacloud/elysia": `^${elysiaMetadata.version}`,
-        effect: "4.2.0",
-        elysia: "2.0.0-rc.7",
-        typebox: "1.4.7",
+        effect: "4.2.1",
+        elysia: "2.0.0-rc.9",
+        typebox: "1.4.9",
         ...sdkDependencies,
       },
       devDependencies: {

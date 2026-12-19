@@ -43,7 +43,7 @@
     "prepublishOnly": "bun run build"
   },
   "dependencies": {
-    "typebox": "1.4.7"
+    "typebox": "1.4.9"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",

@@ -398,7 +398,7 @@ export function modelCommandTemplateFiles(name: string, sdk: StarterSdkDependenc
       dependencies: { "@supacloud/app": "^" + app.version, "@supacloud/elysia": "^" + elysia.version,
         "@supacloud/commands": "^" + commands.version, "@supacloud/contracts": "^" + contracts.version,
         "@supacloud/db": "^" + db.version, "@supacloud/db-zenstack": "^" + dbZenstack.version,
-        ...db.dependencies, ...dbZenstack.dependencies, typebox: "1.4.7", effect: "4.2.0", elysia: "2.0.0-rc.7", ...sdk },
+        ...db.dependencies, ...dbZenstack.dependencies, typebox: "1.4.9", effect: "4.2.1", elysia: "2.0.0-rc.9", ...sdk },
       devDependencies: { "@supacloud/compiler": "^" + compiler.version, "@supacloud/model-tooling": "^" + modelTooling.version, "@types/bun": "^1.4.5", typescript: "7.1.1-rc" },
     }),
     "supacloud.config.ts": `import { defineSupacloudConfig } from "@supacloud/compiler";
