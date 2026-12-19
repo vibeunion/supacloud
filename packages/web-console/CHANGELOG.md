@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.71.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.70.1...web-console-v0.71.0) (2026-12-19)
+
+
+### Features
+
+* **runtime,aot:** upgrade Bun baseline to 1.5.0 with TypeBox static AOT codegen and native Bun.serve host ([#3262](https://github.com/vibeunion/supacloud/issues/3262)) ([21f8ba3](https://github.com/vibeunion/supacloud/commit/21f8ba39628a55314c3c83eb9c2e88aa5de6a9e6))
+
 ## [0.70.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.70.0...web-console-v0.70.1) (2026-12-19)
 
 

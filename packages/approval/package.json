@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/approval",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "PostgreSQL durable approvals with shared schema validation and optional advisory models",
   "type": "module",
   "main": "./dist/index.js",
