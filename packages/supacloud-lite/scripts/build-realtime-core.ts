@@ -21,9 +21,9 @@ import { $ } from 'bun'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import {
-  coreArtifactPath,
   libraryNameForPlatform,
   platformFromRustTarget,
+  resolveCoreArtifactPath,
   type CorePlatform,
 } from './realtime-core-targets.js'
 
@@ -112,7 +112,7 @@ export async function buildRealtimeCore(
   const filename = libraryNameForPlatform(
     target ? platformFromRustTarget(target) : (process.platform as CorePlatform)
   )
-  const artifact = coreArtifactPath(crateDir, target, options.debug ? 'debug' : 'release')
+  const profile = options.debug ? 'debug' : 'release'
 
   if (!options.reuseExisting) {
     const args = ['build', '--manifest-path', join(crateDir, 'Cargo.toml')]
@@ -122,6 +122,7 @@ export async function buildRealtimeCore(
     await $`cargo ${args}`.cwd(crateDir)
   }
 
+  const artifact = resolveCoreArtifactPath(crateDir, target, profile)
   const bytes = await readFile(artifact)
   const sha256 = createHash('sha256').update(bytes).digest('hex')
 

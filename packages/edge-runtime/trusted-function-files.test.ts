@@ -163,4 +163,42 @@ describe("trusted Function runtime files", () => {
       }
     },
   );
+
+  test("preserves unpatched host fs access after sandbox syncBuiltinESMExports", async () => {
+    const root = await mkdtemp(join(trustedTemporaryRoot, ".supacloud-runtime-sandbox-fs-"));
+    const tenantRoot = join(root, "tenant");
+    const outsideArtifact = join(root, "trusted-host-artifact.js");
+    await mkdir(tenantRoot, { recursive: true });
+    await writeFile(outsideArtifact, "export default () => new Response('ok');");
+    try {
+      const script = [
+        `import { readFunctionFile } from ${JSON.stringify(join(import.meta.dir, "trusted-function-files.ts"))};`,
+        `import { disableSubprocessApis, initializeProjectRootControl } from ${JSON.stringify(join(import.meta.dir, "runtime-sandbox.ts"))};`,
+        `import { lstat } from "node:fs/promises";`,
+        `const setProjectRoot = initializeProjectRootControl();`,
+        `disableSubprocessApis();`,
+        `setProjectRoot(${JSON.stringify(tenantRoot)});`,
+        `const trusted = await readFunctionFile(${JSON.stringify(outsideArtifact)});`,
+        `let tenantBlocked = false;`,
+        `try { await lstat(${JSON.stringify(outsideArtifact)}); } catch (err) {`,
+        `  tenantBlocked = String(err).includes("Direct file system module access is disabled");`,
+        `}`,
+        `console.log(JSON.stringify({ bytes: trusted.bytes.toString(), tenantBlocked }));`,
+      ].join("\n");
+      const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
+      const [exitCode, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect(stderr).toBe("");
+      expect(exitCode).toBe(0);
+      expect(JSON.parse(stdout)).toEqual({
+        bytes: "export default () => new Response('ok');",
+        tenantBlocked: true,
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

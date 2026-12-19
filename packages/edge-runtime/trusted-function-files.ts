@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { lstat, open, readlink, realpath, type FileHandle } from "node:fs/promises";
+import * as nodeFsPromises from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join, parse, relative, resolve, sep } from "node:path";
+
+// Snapshot host fs primitives at module evaluation time so worker-executor's
+// subsequent disableSubprocessApis() + syncBuiltinESMExports() sandbox patch
+// does not rewrite live ESM bindings used for trusted Linux /proc/self/fd checks.
+const lstat = nodeFsPromises.lstat.bind(nodeFsPromises);
+const open = nodeFsPromises.open.bind(nodeFsPromises);
+const readlink = nodeFsPromises.readlink.bind(nodeFsPromises);
+const realpath = nodeFsPromises.realpath.bind(nodeFsPromises);
 
 const DIRECTORY_OPEN_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const FILE_OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW;

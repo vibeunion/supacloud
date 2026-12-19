@@ -56,7 +56,7 @@ try {
   await cp(join(options.outDir, "delivery"), join(output, "archive"), { recursive: true });
   const bundle = await Bun.build({
     entrypoints: [resolve(import.meta.dir, "linux-delivery-acceptance.ts")],
-    outdir: output, target: "bun", packages: "bundle",
+    outdir: output, target: "bun", packages: "bundle", env: "disable",
   });
   if (!bundle.success) throw new AggregateError(bundle.logs, "Linux acceptance bundling failed");
   await cp(resolve(import.meta.dir, "lib/systemd_unit_broker.sh"), join(output, "systemd-unit"));

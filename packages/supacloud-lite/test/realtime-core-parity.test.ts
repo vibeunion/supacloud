@@ -19,6 +19,8 @@ import { RealtimeEngine, type RealtimeSocketLike } from '../src/runtime/realtime
 const packageDir = resolve(import.meta.dir, '..')
 const libraryName = realtimeCoreLibraryName()
 const libraryPath = [
+  join(packageDir, '..', '..', 'crates', 'target', 'debug', libraryName),
+  join(packageDir, '..', '..', 'crates', 'target', 'release', libraryName),
   join(packageDir, '..', '..', 'crates', 'realtime-core', 'target', 'debug', libraryName),
   join(packageDir, '..', '..', 'crates', 'realtime-core', 'target', 'release', libraryName),
   join(packageDir, 'dist', 'native', libraryName),

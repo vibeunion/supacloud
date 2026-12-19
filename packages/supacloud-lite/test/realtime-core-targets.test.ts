@@ -8,6 +8,7 @@ import {
   libraryNameForPlatform,
   parseRequestedTargets,
   platformFromRustTarget,
+  resolveCoreArtifactPath,
   resolveStagedCore,
   STANDALONE_TARGETS,
 } from '../scripts/realtime-core-targets.js'
@@ -78,5 +79,29 @@ describe('standalone Realtime core targets', () => {
     await writeFile(fallback, 'fallback')
     expect(resolveStagedCore(packageDir, target, { env: { SUPACLOUD_LITE_REALTIME_CORE_DIR: override } })).toBe(library)
     expect(resolveStagedCore(packageDir, target, { env: {} })).toBe(fallback)
+  })
+
+  test('resolves built cdylib across unified Cargo workspace and crate target dirs', async () => {
+    const repoRoot = await temporaryDirectory()
+    const workspaceDir = join(repoRoot, 'crates')
+    const crateDir = join(workspaceDir, 'realtime-core')
+    await mkdir(crateDir, { recursive: true })
+    expect(resolveCoreArtifactPath(crateDir, 'x86_64-unknown-linux-gnu', 'release')).toBe(
+      join(crateDir, 'target', 'x86_64-unknown-linux-gnu', 'release', 'libsupacloud_realtime_core.so')
+    )
+
+    await writeFile(join(workspaceDir, 'Cargo.toml'), '[workspace]\nmembers = ["realtime-core"]\n')
+    const workspaceArtifact = join(
+      workspaceDir,
+      'target',
+      'x86_64-unknown-linux-gnu',
+      'release',
+      'libsupacloud_realtime_core.so'
+    )
+    expect(resolveCoreArtifactPath(crateDir, 'x86_64-unknown-linux-gnu', 'release')).toBe(workspaceArtifact)
+
+    await mkdir(dirname(workspaceArtifact), { recursive: true })
+    await writeFile(workspaceArtifact, 'cdylib')
+    expect(resolveCoreArtifactPath(crateDir, 'x86_64-unknown-linux-gnu', 'release')).toBe(workspaceArtifact)
   })
 })

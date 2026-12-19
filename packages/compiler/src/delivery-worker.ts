@@ -129,6 +129,7 @@ ${databaseState}
     deliveryProcess.on("SIGTERM", requestShutdown);
     deliveryProcess.on("uncaughtException", runtimeFailure);
     deliveryProcess.on("unhandledRejection", runtimeFailure);
+    keepAlive = setInterval(() => {}, 60000);
     const createHost: (
       modules: ReturnType<typeof createCompiledModules>, lifecycle: ${lifecycleType},
     ) => DeliveryWorkerHost | Promise<DeliveryWorkerHost> = createDeliveryWorker;
@@ -164,6 +165,7 @@ ${databaseStartup}
           console.log(JSON.stringify({ event: "delivery-worker-health", identity, observedAt: new Date().toISOString(), ready: false }));
         } finally { healthPending = false; }
       };
+      clearInterval(keepAlive);
       keepAlive = setInterval(() => { void health(); }, execution ? 5000 : 1000);
       await health();
       console.log(JSON.stringify({ event: "delivery-worker-started", ...(identity ? { identity } : {}) }));

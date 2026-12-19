@@ -21,6 +21,7 @@ try {
     target: "bun",
     outdir,
     naming: bundleName,
+    env: "disable",
   });
   if (!bundle.success) {
     for (const log of bundle.logs) console.error(log);

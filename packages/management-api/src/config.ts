@@ -56,10 +56,10 @@ if (process.env["SUPACLOUD_LOAD_LEGACY_CONFIG_ENV"] === "true") {
   loadEnvFile(LEGACY_CONFIG_ENV);
 }
 
-const runtimeNodeEnv = process.env.NODE_ENV
+const runtimeNodeEnv = process.env["NODE_ENV"]
   ?? process.env["BUN_ENV"]
   ?? (hasManagementRuntimeEnv ? "production" : "development");
-process.env.NODE_ENV ??= runtimeNodeEnv;
+process.env["NODE_ENV"] ??= runtimeNodeEnv;
 if (runtimeNodeEnv === "development" || runtimeNodeEnv === "test") {
   loadEnvFile(LOCAL_ENV);
 }
@@ -376,13 +376,13 @@ export const config: Config = {
   caddyAdminUrl: getEnv("CADDY_ADMIN_URL", "http://127.0.0.1:2019"),
   caddyConfigPath: getEnv(
     "CADDY_CONFIG_PATH",
-    process.env.NODE_ENV === "test" || process.env["BUN_ENV"] === "test"
+    process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
       ? "/tmp/supacloud-caddy-test/config.json"
       : "/etc/supacloud/caddy/config.json",
   ),
   caddyStateDir: getEnv(
     "CADDY_STATE_DIR",
-    process.env.NODE_ENV === "test" || process.env["BUN_ENV"] === "test"
+    process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
       ? "/tmp/supacloud-caddy-test/state"
       : "/var/lib/supacloud/caddy",
   ),
@@ -427,7 +427,7 @@ export const config: Config = {
   homePath: getEnv("HOME", "/root"),
   masterToken: getEnv(
     "MASTER_TOKEN",
-    process.env.NODE_ENV === "test" || process.env["BUN_ENV"] === "test"
+    process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
       ? "dev-master-token"
       : "",
   ),
@@ -516,7 +516,7 @@ export const config: Config = {
     "EDGE_RUNTIME_MASTER_KEY",
     getEnv(
       "MASTER_TOKEN",
-      process.env.NODE_ENV === "test" || process.env["BUN_ENV"] === "test"
+      process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
         ? "dev-master-token"
         : "",
     ),
@@ -528,7 +528,7 @@ export const config: Config = {
   restProxyTimeoutMs: Number(getEnv("REST_PROXY_TIMEOUT_MS", "300000")),
   secretsEncryptionKey: getEnv(
     "SECRETS_ENCRYPTION_KEY",
-    process.env.NODE_ENV === "test" || process.env["BUN_ENV"] === "test"
+    process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
       ? "dev-secrets-encryption-key-change-me"
       : "",
   ),
@@ -540,7 +540,7 @@ export const config: Config = {
   kmsAllowPrivateEndpoint: getEnv("SUPACLOUD_KMS_ALLOW_PRIVATE", "false") === "true",
   supaoauthBffSigningSecret: getEnv(
     "SUPAOAUTH_BFF_SIGNING_SECRET",
-    process.env.NODE_ENV === "test" || process.env["BUN_ENV"] === "test"
+    process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
       ? "dev-supaoauth-bff-signing-secret-change-me"
       : "",
   ),
@@ -561,7 +561,7 @@ export const config: Config = {
         "EDGE_RUNTIME_MASTER_KEY",
         getEnv(
           "MASTER_TOKEN",
-          process.env.NODE_ENV === "test" || process.env["BUN_ENV"] === "test"
+          process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
             ? "dev-master-token"
             : "",
         ),
