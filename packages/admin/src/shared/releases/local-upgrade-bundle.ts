@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, chmodSync, constants as fsConstants, copyFileSync, createWriteStream, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
@@ -5,7 +6,7 @@ import { get } from "node:https";
 import { tmpdir } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { Readable, Transform } from "node:stream";
+import { Transform, type Readable } from "node:stream";
 
 import {
     RELEASE_ATTESTATION_NAME,
@@ -477,6 +478,25 @@ function githubCliExecutable(environment: NodeJS.ProcessEnv): string {
 
 type GithubCliResult = { exitCode: number; stdout: string; stderr: string };
 
+function collectProcessStream(stream: Readable | null | undefined): Promise<string> {
+    if (!stream) return Promise.resolve("");
+    return new Promise((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        stream.on("data", (chunk: Buffer | string) => {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        stream.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        stream.once("error", reject);
+    });
+}
+
+function waitForProcessClose(child: ChildProcess): Promise<number> {
+    return new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (code) => resolve(code ?? 1));
+    });
+}
+
 function spawnGithubCli(arguments_: string[], download = false) {
     const environment = directEnvironment();
     if (download) {
@@ -485,7 +505,8 @@ function spawnGithubCli(arguments_: string[], download = false) {
             if (process.env[key]) environment[key] = process.env[key];
         }
     }
-    return Bun.spawn([githubCliExecutable(environment), ...arguments_], {
+    // 使用 Node 标准 child_process 保持 npx / bunx 两种运行方式一致。
+    return spawn(githubCliExecutable(environment), arguments_, {
         env: environment,
         stdio: ["ignore", "pipe", "pipe"],
     });
@@ -503,15 +524,15 @@ export async function runGithubCli(arguments_: string[], timeoutMs: number): Pro
 
     try {
         const [rawStdout, rawStderr, exitCode] = await Promise.all([
-            child.stdout ? new Response(child.stdout).text() : Promise.resolve(""),
-            child.stderr ? new Response(child.stderr).text() : Promise.resolve(""),
-            child.exited,
+            collectProcessStream(child.stdout),
+            collectProcessStream(child.stderr),
+            waitForProcessClose(child),
         ]);
         clearTimeout(timeout);
         if (forceKillTimer) clearTimeout(forceKillTimer);
         const stdout = rawStdout.slice(-8_000);
         const stderr = rawStderr.slice(-8_000);
-        return { exitCode: timedOut ? 124 : (exitCode ?? 1), stdout, stderr };
+        return { exitCode: timedOut ? 124 : exitCode, stdout, stderr };
     } catch (error) {
         clearTimeout(timeout);
         if (forceKillTimer) clearTimeout(forceKillTimer);
@@ -527,6 +548,7 @@ export async function runGithubCliDownload(
     timeoutMs: number,
 ): Promise<GithubCliResult> {
     const child = spawnGithubCli(arguments_, true);
+    const exitPromise = waitForProcessClose(child);
     let timedOut = false;
     let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
     const timeout = setTimeout(() => {
@@ -535,16 +557,12 @@ export async function runGithubCliDownload(
         forceKillTimer = setTimeout(() => child.kill("SIGKILL"), GH_TERMINATION_GRACE_MS);
     }, timeoutMs);
 
-    const stderrPromise = (async () => {
-        try {
-            return child.stderr ? (await new Response(child.stderr).text()).slice(-8_000) : "";
-        } catch {
-            return "";
-        }
-    })();
+    const stderrPromise = collectProcessStream(child.stderr)
+        .then(text => text.slice(-8_000))
+        .catch(() => "");
 
     const write = pipeline(
-        Readable.fromWeb(child.stdout as unknown as Parameters<typeof Readable.fromWeb>[0]),
+        child.stdout!,
         boundedWriter(maxBytes),
         createWriteStream(destination, { flags: "wx", mode: 0o600 }),
     ).catch((error: unknown) => {
@@ -555,7 +573,7 @@ export async function runGithubCliDownload(
     try {
         const [writeState, exitState, stderrState] = await Promise.allSettled([
             write,
-            child.exited,
+            exitPromise,
             stderrPromise,
         ]);
         if (writeState.status === "rejected") throw writeState.reason;

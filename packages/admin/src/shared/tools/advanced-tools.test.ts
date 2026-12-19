@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseToolArguments } from "../schema";
 import type { ToolSchema } from "../schema";
 import { validateExecutionPolicyCoverage } from "../execution-policy";
@@ -19,6 +22,40 @@ function platformTool(http: Record<string, unknown>) {
     if (!schema || !callback) throw new Error("platform tool was not registered");
     return { schema, callback };
 }
+
+function edgeFunctionsTool(http: Record<string, unknown>) {
+    let callback: ((args: Record<string, unknown>) => Promise<ToolResponse>) | undefined;
+    registerAdvancedTools({
+        tool(name, _description, _toolSchema, toolCallback) {
+            if (name === "edge_functions") callback = toolCallback;
+        },
+    }, http as never);
+    if (!callback) throw new Error("edge_functions tool was not registered");
+    return callback;
+}
+
+describe("admin edge function runner", () => {
+    test("checks source and bundled paths through the Node-compatible build runner", async () => {
+        const callback = edgeFunctionsTool({});
+        const fromCode = await callback({
+            action: "check",
+            ref: "demo",
+            code: "export default { fetch: () => new Response('ok') };",
+        });
+        expect(fromCode.content[0]!.text).toContain("Syntax check passed");
+        const invalid = await callback({ action: "check", ref: "demo", code: "export default {" });
+        expect(invalid.content[0]!.text).toContain("Syntax check failed");
+
+        const directory = mkdtempSync(join(tmpdir(), "supacloud-admin-edge-"));
+        try {
+            writeFileSync(join(directory, "index.ts"), "export default { fetch: () => new Response('ok') };");
+            const fromPath = await callback({ action: "check", ref: "demo", path: directory });
+            expect(fromPath.content[0]!.text).toContain("Syntax check passed");
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+});
 
 describe("admin platform backup & Admin Key control-plane CLI", () => {
     test("passes complete execution policy coverage for registered platform tool schema", () => {

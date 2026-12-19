@@ -1,6 +1,9 @@
 /**
  * Advanced — Split into 3 compound tools: edge_functions, secrets, platform
  */
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { Type } from "typebox";
 import { optional, stringEnum, withDescription } from "../schema";
 import type { HttpResult, HttpTransport } from "../transports/http";
@@ -60,6 +63,30 @@ function formatJsonResult(response: HttpResult<unknown>): {
     };
 }
 
+type BunBuildResult = { exitCode: number; stdout: string; stderr: string };
+
+function runBunBuild(arguments_: string[]): Promise<BunBuildResult> {
+    return new Promise((resolve, reject) => {
+        const child = spawn("bun", arguments_, { stdio: ["ignore", "pipe", "pipe"] });
+        const stdout: Buffer[] = [];
+        const stderr: Buffer[] = [];
+        child.stdout?.on("data", (chunk: Buffer | string) => {
+            stdout.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        child.stderr?.on("data", (chunk: Buffer | string) => {
+            stderr.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        child.once("error", reject);
+        child.once("close", (code) => {
+            resolve({
+                exitCode: code ?? 1,
+                stdout: Buffer.concat(stdout).toString("utf8"),
+                stderr: Buffer.concat(stderr).toString("utf8"),
+            });
+        });
+    });
+}
+
 export function registerAdvancedTools(server: ToolServer, http: HttpTransport): void {
 
     // ═══ Edge Functions (5→1) ═══
@@ -88,61 +115,49 @@ Actions: list, deploy, deploy_bundle, source, delete, check`,
 
             // Helper for local TS syntax check
             const checkSyntax = async (sourceCode: string): Promise<{ ok: boolean; err?: string }> => {
-                const os = require("os");
-                const fs = require("fs");
-                const tmpFile = `${os.tmpdir()}/supacloud_edge_${Date.now()}.ts`;
-                await Bun.write(tmpFile, sourceCode);
+                const tmpFile = `${tmpdir()}/supacloud_edge_${Date.now()}.ts`;
+                writeFileSync(tmpFile, sourceCode, { mode: 0o600 });
                 try {
-                    const proc = Bun.spawn(["bun", "build", tmpFile, "--external=*"], {
-                        stdout: "pipe",
-                        stderr: "pipe",
-                    });
-                    const exitCode = await proc.exited;
-                    if (exitCode === 0) {
+                    const proc = await runBunBuild(["build", tmpFile, "--external=*"]);
+                    if (proc.exitCode === 0) {
                         return { ok: true };
                     }
-                    const stdout = await new Response(proc.stdout).text();
-                    const stderr = await new Response(proc.stderr).text();
-                    return { ok: false, err: stdout + "\n" + (stderr || `exit code ${exitCode}`) };
+                    return {
+                        ok: false,
+                        err: proc.stdout + "\n" + (proc.stderr || `exit code ${proc.exitCode}`),
+                    };
                 } catch (e: unknown) {
                     return { ok: false, err: e instanceof Error ? e.message : String(e) };
                 } finally {
-                    try { fs.unlinkSync(tmpFile); } catch {}
+                    try { unlinkSync(tmpFile); } catch {}
                 }
             };
 
             // Resolve code from path if provided
             if (pathArg && !code) {
                 try {
-                    const fs = require("fs");
-                    const os = require("os");
-
-                    const stat = fs.statSync(pathArg);
+                    const stat = statSync(pathArg);
                     let resolvedEntrypoint = pathArg;
                     if (stat.isDirectory()) {
                         resolvedEntrypoint = `${pathArg}/index.ts`;
-                        if (!fs.existsSync(resolvedEntrypoint)) {
+                        if (!existsSync(resolvedEntrypoint)) {
                             throw new Error(`Directory provided but no index.ts found at ${resolvedEntrypoint}`);
                         }
                     }
 
                     // For edge functions, local auto-bundling is highly recommended to resolve multi-file imports
                     // We bundle the function to a temp file, then read it as the deployment code.
-                    const tmpOut = `${os.tmpdir()}/supacloud_bundled_${Date.now()}.js`;
+                    const tmpOut = `${tmpdir()}/supacloud_bundled_${Date.now()}.js`;
                     try {
-                        const proc = Bun.spawn(["bun", "build", resolvedEntrypoint, "--target", "bun", "--outfile", tmpOut], {
-                            stdout: "pipe",
-                            stderr: "pipe",
-                        });
-                        const exitCode = await proc.exited;
-                        const stderr = await new Response(proc.stderr).text();
-                        const fileHandle = Bun.file(tmpOut);
-                        if (exitCode !== 0 || !(await fileHandle.exists())) {
-                            throw new Error(`Bundle failed: ${stderr || `exit code ${exitCode}`}`);
+                        const proc = await runBunBuild([
+                            "build", resolvedEntrypoint, "--target", "bun", "--outfile", tmpOut,
+                        ]);
+                        if (proc.exitCode !== 0 || !existsSync(tmpOut)) {
+                            throw new Error(`Bundle failed: ${proc.stderr || `exit code ${proc.exitCode}`}`);
                         }
-                        code = await fileHandle.text();
+                        code = readFileSync(tmpOut, "utf8");
                     } finally {
-                        try { fs.unlinkSync(tmpOut); } catch {}
+                        try { unlinkSync(tmpOut); } catch {}
                     }
                 } catch (e: unknown) {
                     throw new Error(`Failed to bundle/read path ${pathArg}: ${e instanceof Error ? e.message : String(e)}`);
