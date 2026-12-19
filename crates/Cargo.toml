@@ -10,6 +10,7 @@ members = [
     "opsd",
     "data-gateway",
     "worker-supervisor",
+    "pingap-edge",
     "platformd",
     "image-core",
     "image-gateway",
@@ -26,6 +27,7 @@ default-members = [
     "opsd",
     "data-gateway",
     "worker-supervisor",
+    "pingap-edge",
     "platformd",
     "image-core",
     "image-gateway",
@@ -49,6 +51,9 @@ supacloud-opsd = { path = "opsd" }
 supacloud-data-gateway = { path = "data-gateway" }
 supacloud-worker-supervisor = { path = "worker-supervisor" }
 supacloud-jit-gateway = { path = "jit-gateway" }
+supacloud-pingap-edge = { path = "pingap-edge" }
+http = "1"
+regex = "1"
 
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query"] }
 tokio = { version = "1", features = ["full"] }

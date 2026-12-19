@@ -21,7 +21,7 @@ struct LocalHostAdapters {
     edge_runtime_url: String,
     data_gateway_url: String,
     edge_runtime_token: Option<String>,
-    caddy_admin_url: String,
+    gateway_admin_url: String,
     http: reqwest::Client,
 }
 
@@ -36,7 +36,9 @@ impl LocalHostAdapters {
                 .ok()
                 .or_else(|| std::env::var("MASTER_TOKEN").ok())
                 .filter(|token| !token.trim().is_empty()),
-            caddy_admin_url: std::env::var("CADDY_ADMIN_URL")
+            gateway_admin_url: std::env::var("SUPACLOUD_GATEWAY_ADMIN_URL")
+                .or_else(|_| std::env::var("PINGAP_ADMIN_URL"))
+                .or_else(|_| std::env::var("CADDY_ADMIN_URL"))
                 .unwrap_or_else(|_| "http://127.0.0.1:2019".to_owned()),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(15))
@@ -163,7 +165,7 @@ impl PlatformAdaptersPort for LocalHostAdapters {
     ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let _ = (
-                &self.caddy_admin_url,
+                &self.gateway_admin_url,
                 &project_ref,
                 &deployment_id,
                 &release_id,

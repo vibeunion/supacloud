@@ -43,6 +43,7 @@ SERVICES=(
     "supacloud-opsd"
     "supacloud-data-gateway"
     "supacloud-worker-supervisor"
+    "supacloud-edge-gateway"
 )
 if [[ "$EMIT_JIT_GATEWAY" == "true" ]]; then
     SERVICES+=("supacloud-jit-gateway")

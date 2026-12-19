@@ -184,7 +184,7 @@ jobs:
 
       - name: Install dependencies and build web-console + delivery
         run: |
-          sudo apt-get update && sudo apt-get install -y musl-tools podman patch xz-utils
+          sudo apt-get update && sudo apt-get install -y musl-tools podman patch xz-utils protobuf-compiler
           bun install --frozen-lockfile
           bash scripts/prepare_management_api_dependencies.sh
           (cd packages/edge-runtime && bun install --frozen-lockfile)

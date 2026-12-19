@@ -6,6 +6,7 @@ enum DaemonPersonality {
     DataGateway,
     WorkerSupervisor,
     JitGateway,
+    EdgeGateway,
 }
 
 fn detect_personality(
@@ -28,6 +29,9 @@ fn detect_personality(
         "supacloud-jit-gateway" | "jit-gateway" => {
             return Ok((DaemonPersonality::JitGateway, false))
         }
+        "supacloud-edge-gateway" | "edge-gateway" | "supacloud-pingap" => {
+            return Ok((DaemonPersonality::EdgeGateway, false))
+        }
         _ => {}
     }
 
@@ -38,14 +42,16 @@ fn detect_personality(
             Ok((DaemonPersonality::WorkerSupervisor, true))
         }
         "jit-gateway" | "supacloud-jit-gateway" => Ok((DaemonPersonality::JitGateway, true)),
+        "edge-gateway" | "supacloud-edge-gateway" | "pingap" => {
+            Ok((DaemonPersonality::EdgeGateway, true))
+        }
         other => Err(format!(
-            "Usage: supacloud-platformd <opsd|data-gateway|worker-supervisor|jit-gateway> [args...] (got '{other}')"
+            "Usage: supacloud-platformd <opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway> [args...] (got '{other}')"
         )),
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     let args: Vec<String> = std::env::args().collect();
     let argv0 = args
         .first()
@@ -61,23 +67,47 @@ async fn main() {
         }
     };
 
+    if personality == DaemonPersonality::EdgeGateway {
+        let mut edge_args = Vec::with_capacity(args.len());
+        edge_args.push("supacloud-edge-gateway".to_owned());
+        let skip = if consumed_subcommand { 2 } else { 1 };
+        edge_args.extend(args.into_iter().skip(skip));
+        if let Err(err) = supacloud_pingap_edge::run_edge_gateway_from_iter(edge_args) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let forwarded_args: Vec<String> = if consumed_subcommand {
         args.into_iter().skip(2).collect()
     } else {
         args.into_iter().skip(1).collect()
     };
 
-    match personality {
-        DaemonPersonality::Opsd => {
-            supacloud_runtime_core::init_tracing("info,supacloud_opsd=debug");
-            supacloud_opsd::entry::run_opsd_with_args(&forwarded_args).await
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to initialize Tokio runtime");
+
+    rt.block_on(async move {
+        match personality {
+            DaemonPersonality::Opsd => {
+                supacloud_runtime_core::init_tracing("info,supacloud_opsd=debug");
+                supacloud_opsd::entry::run_opsd_with_args(&forwarded_args).await
+            }
+            DaemonPersonality::DataGateway => {
+                supacloud_data_gateway::run_data_gateway_from_env().await
+            }
+            DaemonPersonality::WorkerSupervisor => {
+                supacloud_worker_supervisor::run_worker_supervisor_from_env().await
+            }
+            DaemonPersonality::JitGateway => {
+                supacloud_jit_gateway::run_jit_gateway_from_env().await
+            }
+            DaemonPersonality::EdgeGateway => unreachable!(),
         }
-        DaemonPersonality::DataGateway => supacloud_data_gateway::run_data_gateway_from_env().await,
-        DaemonPersonality::WorkerSupervisor => {
-            supacloud_worker_supervisor::run_worker_supervisor_from_env().await
-        }
-        DaemonPersonality::JitGateway => supacloud_jit_gateway::run_jit_gateway_from_env().await,
-    }
+    });
 }
 
 #[cfg(test)]
@@ -91,6 +121,10 @@ mod tests {
             (DaemonPersonality::DataGateway, false)
         );
         assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-edge-gateway", Some("-t")).unwrap(),
+            (DaemonPersonality::EdgeGateway, false)
+        );
+        assert_eq!(
             detect_personality("/usr/local/bin/supacloud-opsd", Some("cutover")).unwrap(),
             (DaemonPersonality::Opsd, false)
         );
@@ -101,6 +135,10 @@ mod tests {
         assert_eq!(
             detect_personality("supacloud-platformd", Some("jit-gateway")).unwrap(),
             (DaemonPersonality::JitGateway, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("edge-gateway")).unwrap(),
+            (DaemonPersonality::EdgeGateway, true)
         );
         assert!(detect_personality("supacloud-platformd", Some("unknown")).is_err());
     }

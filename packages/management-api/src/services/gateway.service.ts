@@ -21,7 +21,7 @@ import {
     DEFAULT_DELIVERY_OPTIMIZATION,
     type DeliveryCacheMode,
 } from "./delivery-optimization";
-import { assertUniqueCaddyIds, isolateCaddyCachePaths, runCaddyStartupPreflight } from "./caddy-startup-preflight";
+import { assertUniqueCaddyIds, runCaddyStartupPreflight } from "./caddy-startup-preflight";
 import {
     BLOCKED_POSTRUST_REST_PATH_REGEXP,
     POSTRUST_COLUMNS_QUERY_REPLACE,
@@ -609,6 +609,62 @@ export class CaddyGatewayProvider implements GatewayProvider {
         return parsedConfig;
     }
 
+    private isLegacyReleaseRequestHeader(handler: Record<string, unknown>): boolean {
+        if (handler["handler"] !== "headers" || handler["response"] !== undefined) return false;
+        const request = recordOrEmpty(handler["request"]);
+        const requestKeys = Object.keys(request);
+        if (requestKeys.length !== 1 || requestKeys[0] !== "set") return false;
+        const set = recordOrEmpty(request["set"]);
+        const setKeys = Object.keys(set);
+        return setKeys.length === 1 && setKeys[0] === "X-SupaCloud-Frontend-Release";
+    }
+
+    private isLegacyPublicImageCacheChildRoute(route: Record<string, unknown>): boolean {
+        const handle = Array.isArray(route["handle"]) ? route["handle"] : [];
+        const hasCache = handle.some((item) => isRecord(item) && item["handler"] === "cache");
+        if (!hasCache) return false;
+        const matchers = Array.isArray(route["match"]) ? route["match"] : [];
+        return matchers.some((matcher) => {
+            if (!isRecord(matcher) || !Array.isArray(matcher["path"])) return false;
+            return matcher["path"].includes("/storage/v1/render/image/public/*")
+                || matcher["path"].includes("/render/image/public/*");
+        });
+    }
+
+    private cleanLegacyCacheHandlerList(handlers: unknown[]): Record<string, unknown>[] {
+        const cleaned: Record<string, unknown>[] = [];
+        for (const rawHandler of handlers) {
+            if (!isRecord(rawHandler)) continue;
+            if (rawHandler["handler"] === "cache") continue;
+            if (this.isLegacyReleaseRequestHeader(rawHandler)) continue;
+            if (rawHandler["handler"] === "subroute" && Array.isArray(rawHandler["routes"]) && !("errors" in rawHandler)) {
+                const childRoutes: Record<string, unknown>[] = [];
+                for (const rawChild of rawHandler["routes"]) {
+                    if (!isRecord(rawChild)) continue;
+                    if (this.isLegacyPublicImageCacheChildRoute(rawChild)) continue;
+                    const nextChild = { ...rawChild };
+                    if (Array.isArray(nextChild["handle"])) {
+                        nextChild["handle"] = this.cleanLegacyCacheHandlerList(nextChild["handle"]);
+                    }
+                    childRoutes.push(nextChild);
+                }
+                if (childRoutes.length === 0) continue;
+                cleaned.push({ ...rawHandler, routes: childRoutes });
+                continue;
+            }
+            cleaned.push(rawHandler);
+        }
+        return cleaned;
+    }
+
+    private stripLegacyCacheHandlers(route: CaddyRoute): CaddyRoute {
+        const cloned = JSON.parse(JSON.stringify(route)) as CaddyRoute;
+        if (Array.isArray(cloned["handle"])) {
+            cloned["handle"] = this.cleanLegacyCacheHandlerList(cloned["handle"]);
+        }
+        return cloned;
+    }
+
     private async hydrateFromDisk(): Promise<void> {
         if (this.hydrated) return;
         const parsed = await this.readDurableConfig();
@@ -620,8 +676,9 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 const id = typeof route?.["@id"] === "string" ? route["@id"] : "";
                 if (!id || id === CADDY_UNMATCHED_HOST_ROUTE_ID) continue;
                 if (id.startsWith(SECURITY_RATE_LIMIT_ROUTE_PREFIX)) continue;
-                if (!this.routesById.has(id)) this.routesById.set(id, this.migrateHydratedRoute(id, route));
-                this.hydrateRateLimitFromRoute(id, route);
+                const sanitized = this.stripLegacyCacheHandlers(route);
+                if (!this.routesById.has(id)) this.routesById.set(id, this.migrateHydratedRoute(id, sanitized));
+                this.hydrateRateLimitFromRoute(id, sanitized);
             }
             this.hydrateCertificatesFromConfig(parsed);
         }
@@ -954,33 +1011,85 @@ export class CaddyGatewayProvider implements GatewayProvider {
         return this.projectRefFromRouteId(routeId);
     }
 
+    private isMediaHeavyRateLimitSubroute(handler: Record<string, unknown>): boolean {
+        if (handler["handler"] !== "subroute" || "errors" in handler || !Array.isArray(handler["routes"])) return false;
+        if (handler["routes"].length !== 1) return false;
+        const child = handler["routes"][0];
+        if (!isRecord(child) || !Array.isArray(child["match"]) || !Array.isArray(child["handle"])) return false;
+        const firstMatch = child["match"][0];
+        if (!isRecord(firstMatch) || !Array.isArray(firstMatch["path"])) return false;
+        return firstMatch["path"].includes("/storage/v1/render/pdf/*")
+            && child["handle"].some((item) => isRecord(item) && item["handler"] === "rate_limit");
+    }
+
+    private makeMediaHeavyRateLimitSubroute(
+        projectRef: string,
+        limits: { second: number; minute: number; hour: number },
+        proxy: Record<string, unknown>,
+    ): Record<string, unknown> {
+        return {
+            handler: "subroute",
+            routes: [{
+                match: [{ path: [
+                    "/storage/v1/render/pdf/*",
+                    "/render/pdf/*",
+                    "/storage/v1/render/video/*",
+                    "/render/video/*",
+                ] }],
+                handle: [this.makeRateLimitHandler(projectRef, {
+                    second: Math.min(limits.second, 20),
+                    minute: Math.min(limits.minute, 300),
+                    hour: Math.min(limits.hour, 5000),
+                }, "media_heavy"), JSON.parse(JSON.stringify(proxy)) as Record<string, unknown>],
+                terminal: true,
+            }],
+        };
+    }
+
     private renderRouteForCaddy(route: CaddyRoute): CaddyRoute {
         const rendered = JSON.parse(JSON.stringify(route)) as CaddyRoute;
         delete rendered["__supacloud_priority"];
         const id = String(rendered["@id"] || "");
         if (id.startsWith(SECURITY_RATE_LIMIT_ROUTE_PREFIX)) return rendered;
-        const handle = Array.isArray(rendered["handle"]) ? rendered["handle"] as Record<string, unknown>[] : [];
-        const withoutRateLimit = handle.filter((handler) => handler["handler"] !== "rate_limit");
+        const hasHandleArray = Array.isArray(rendered["handle"]);
+        const handle = hasHandleArray ? rendered["handle"] as Record<string, unknown>[] : [];
+        const withoutRateLimit = handle.filter((handler) =>
+            handler["handler"] !== "rate_limit" && !this.isMediaHeavyRateLimitSubroute(handler),
+        );
 
         const customLimits = this.customRateLimits.get(id);
+        const projectRef = customLimits ? null : this.projectRefForRoute(id);
+        const limit = projectRef ? this.rateLimits.get(projectRef) : undefined;
         let rateLimitHandler: Record<string, unknown> | null = null;
         if (customLimits) {
             rateLimitHandler = this.makeRateLimitHandler(id, customLimits, "custom");
         } else {
-            const projectRef = this.projectRefForRoute(id);
-            const limit = projectRef ? this.rateLimits.get(projectRef) : undefined;
             const isApiRoute = id.startsWith("route-project-") && !id.endsWith("-acme") && !id.endsWith("-studio");
             if (projectRef && limit?.enabled && isApiRoute) {
                 rateLimitHandler = this.makeRateLimitHandler(projectRef, limit, "api");
             }
         }
 
+        let mutated = withoutRateLimit.length !== handle.length;
         if (rateLimitHandler) {
             const transformIndex = withoutRateLimit.findIndex((handler) =>
                 handler["handler"] === "rewrite" || handler["handler"] === "reverse_proxy",
             );
             const insertAt = transformIndex >= 0 ? transformIndex : withoutRateLimit.length;
             withoutRateLimit.splice(insertAt, 0, rateLimitHandler);
+            mutated = true;
+        }
+
+        if (!customLimits && projectRef && limit?.enabled && id === caddyRouteId(projectRef, "storage")) {
+            const proxyIndex = withoutRateLimit.findIndex((handler) => handler["handler"] === "reverse_proxy");
+            const proxy = proxyIndex >= 0 ? withoutRateLimit[proxyIndex] : undefined;
+            if (proxy && proxyIndex >= 0) {
+                withoutRateLimit.splice(proxyIndex, 0, this.makeMediaHeavyRateLimitSubroute(projectRef, limit, proxy));
+                mutated = true;
+            }
+        }
+
+        if (hasHandleArray && mutated) {
             rendered["handle"] = withoutRateLimit;
         }
 
@@ -1006,9 +1115,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
         const validationRoot = await fs.mkdtemp(`${candidatePath}.validation-`);
         const validationPath = path.join(validationRoot, "config.json");
         try {
-            await fs.writeFile(validationPath, JSON.stringify(
-                isolateCaddyCachePaths(candidateConfig, path.join(validationRoot, "http-cache")),
-            ));
+            await fs.writeFile(validationPath, JSON.stringify(candidateConfig));
             const result = await $`${config.caddyBinaryPath} validate --config ${validationPath}`.nothrow().quiet();
             if (result.exitCode !== 0) {
                 const detail = result.stderr.toString() || result.stdout.toString();
@@ -1294,34 +1401,6 @@ export class CaddyGatewayProvider implements GatewayProvider {
         return makeEncodeHandler();
     }
 
-    private makeStaticCacheHandler(
-        cacheControl: string,
-        ttlSeconds = 31_536_000,
-        staleSeconds = 3600,
-    ): Record<string, unknown> {
-        return {
-            handler: "cache",
-            Configuration: {
-                DefaultCache: {
-                    allowed_http_verbs: ["GET", "HEAD"],
-                    cache_name: "supacloud-static",
-                    default_cache_control: cacheControl,
-                    ttl: `${ttlSeconds}s`,
-                    stale: `${staleSeconds}s`,
-                    badger: {
-                        found: true,
-                        // Use a fresh directory so a hot reload opens the cache with the new options.
-                        path: path.join(config.caddyStateDir, "http-cache-v2"),
-                        configuration: { MemTableSize: 64 * 1024 * 1024 },
-                    },
-                    key: {
-                        headers: ["Accept", "Accept-Encoding", "X-SupaCloud-Frontend-Release"],
-                    },
-                },
-            },
-        };
-    }
-
     private makeStaticSecurityHeaders(): Record<string, unknown> {
         return {
             handler: "headers",
@@ -1341,17 +1420,6 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 set: Object.fromEntries(
                     Object.entries(headers).map(([name, value]) => [name, [value]]),
                 ),
-            },
-        };
-    }
-
-    private makeStaticReleaseRequestHeader(releaseId: string): Record<string, unknown> {
-        return {
-            handler: "headers",
-            request: {
-                set: {
-                    "X-SupaCloud-Frontend-Release": [releaseId],
-                },
             },
         };
     }
@@ -1408,9 +1476,9 @@ export class CaddyGatewayProvider implements GatewayProvider {
     private makeStaticAssetRoute(
         root: string,
         cacheControl: string,
-        cache?: { enabled: boolean; mode?: DeliveryCacheMode; ttlSeconds: number; staleSeconds: number },
+        mode?: DeliveryCacheMode,
     ): CaddyRoute {
-        const assetPaths = cache?.mode === "public"
+        const assetPaths = mode === "public"
             ? [
                 "/_app/*", "/assets/*", "/static/*", "/images/*", "/fonts/*",
                 "/favicon.ico", "/robots.txt", "*.css", "*.js", "*.mjs",
@@ -1427,11 +1495,6 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 },
             }],
             handle: [
-                ...(cache?.enabled === false ? [] : [this.makeStaticCacheHandler(
-                    cacheControl,
-                    cache?.ttlSeconds,
-                    cache?.staleSeconds,
-                )]),
                 this.makeStaticCacheHeaders(cacheControl),
                 {
                     handler: "rewrite",
@@ -1471,7 +1534,6 @@ export class CaddyGatewayProvider implements GatewayProvider {
         root: string,
         accept: string,
         suffix: ".avif" | ".webp",
-        cache?: { enabled: boolean; ttlSeconds: number; staleSeconds: number },
         cacheControl = "public, max-age=31536000, immutable",
     ): CaddyRoute {
         return {
@@ -1485,21 +1547,21 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 },
             }],
             handle: [
-                ...(cache?.enabled === false ? [] : [this.makeStaticCacheHandler(
-                    cacheControl,
-                    cache?.ttlSeconds,
-                    cache?.staleSeconds,
-                )]), {
-                handler: "headers",
-                response: {
-                    add: {
-                        Vary: ["Accept"],
+                this.makeStaticCacheHeaders(cacheControl),
+                {
+                    handler: "headers",
+                    response: {
+                        add: {
+                            Vary: ["Accept"],
+                        },
                     },
                 },
-            }, {
-                handler: "rewrite",
-                uri: "{http.matchers.file.relative}",
-            }, makeStaticFileServer(root)],
+                {
+                    handler: "rewrite",
+                    uri: "{http.matchers.file.relative}",
+                },
+                makeStaticFileServer(root),
+            ],
             terminal: true,
         };
     }
@@ -1539,18 +1601,11 @@ export class CaddyGatewayProvider implements GatewayProvider {
         const cacheMode = route.cacheMode ?? "public_versioned";
         const cacheEnabled = route.cacheStaticAssets !== false && cacheMode !== "disabled";
         const cacheTtlSeconds = route.cacheTtlSeconds ?? DEFAULT_DELIVERY_OPTIMIZATION.cache_ttl_seconds;
-        const cacheStaleSeconds = route.cacheStaleWhileRevalidateSeconds ?? DEFAULT_DELIVERY_OPTIMIZATION.stale_while_revalidate_seconds;
         const assetCacheControl = !cacheEnabled
             ? "no-cache"
             : cacheMode === "public"
                 ? `public, max-age=${cacheTtlSeconds}`
                 : `public, max-age=${cacheTtlSeconds}, immutable`;
-        const assetCache = {
-            enabled: cacheEnabled,
-            mode: cacheMode,
-            ttlSeconds: cacheTtlSeconds,
-            staleSeconds: cacheStaleSeconds,
-        };
         const defaultCache = "public, max-age=3600";
 
         return {
@@ -1562,7 +1617,6 @@ export class CaddyGatewayProvider implements GatewayProvider {
             handle: [
                 this.makeStaticSecurityHeaders(),
                 ...(route.responseHeaders && Object.keys(route.responseHeaders).length ? [this.makeStaticResponseHeaders(route.responseHeaders)] : []),
-                ...(route.releaseId ? [this.makeStaticReleaseRequestHeader(route.releaseId)] : []),
                 this.makeStaticCacheHeaders(defaultCache),
                 this.makeEncodeHandler(),
                 {
@@ -1573,9 +1627,9 @@ export class CaddyGatewayProvider implements GatewayProvider {
                             match: [{ path: [rule.path] }],
                             handle: [this.makeStaticCacheHeaders(rule.cacheControl)],
                         })),
-                        this.makeStaticImageVariantRoute(route.root, "image/avif", ".avif", assetCache, assetCacheControl),
-                        this.makeStaticImageVariantRoute(route.root, "image/webp", ".webp", assetCache, assetCacheControl),
-                        this.makeStaticAssetRoute(route.root, assetCacheControl, assetCache),
+                        this.makeStaticImageVariantRoute(route.root, "image/avif", ".avif", assetCacheControl),
+                        this.makeStaticImageVariantRoute(route.root, "image/webp", ".webp", assetCacheControl),
+                        this.makeStaticAssetRoute(route.root, assetCacheControl, cacheMode),
                         this.makeMissingStaticAssetRoute(cacheMode),
                         {
                             match: [{ path: ["/", "*.html"] }],
@@ -1590,30 +1644,6 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 },
             ],
             terminal: true,
-        };
-    }
-
-    private makePublicImageCacheHandler(): Record<string, unknown> {
-        return {
-            handler: "cache",
-            Configuration: {
-                DefaultCache: {
-                    allowed_http_verbs: ["GET", "HEAD"],
-                    cache_name: "supacloud-public-images",
-                    ttl: "1h",
-                    stale: "24h",
-                    headers: ["Accept"],
-                    storers: ["simplefs"],
-                    simplefs: {
-                        found: true,
-                        path: "/data/supacloud-public-image-cache",
-                        configuration: {
-                            size: 2048,
-                            directory_size: "5GB",
-                        },
-                    },
-                },
-            },
         };
     }
 
@@ -1664,7 +1694,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
         pathRegexp?: string;
         encodeMigrationInventory?: boolean;
         encodeResponses?: boolean;
-        cachePublicImages?: boolean;
+        limitMediaHeavyRenders?: boolean;
         rateLimit?: { second: number; minute: number; hour: number };
     }): CaddyRoute {
         const requestHeaders: Record<string, CaddyHeaderValue> = {
@@ -1708,48 +1738,12 @@ export class CaddyGatewayProvider implements GatewayProvider {
         if (opts.encodeResponses) handle.push(this.makeEncodeHandler());
         const proxy = makeReverseProxy(opts.upstream, requestHeaders, opts.readTimeout, opts.preserveUpstreamCors, opts.streaming, opts.upstreamTls, opts.upstreamTlsInsecureSkipVerify);
         attachControlPlaneFailover(proxy, opts.failoverUpstream);
-        if (opts.cachePublicImages) {
-            const cachedProxy = makeReverseProxy(opts.upstream, requestHeaders, opts.readTimeout, opts.preserveUpstreamCors, opts.streaming, opts.upstreamTls, opts.upstreamTlsInsecureSkipVerify);
-            attachControlPlaneFailover(cachedProxy, opts.failoverUpstream);
+        if (opts.limitMediaHeavyRenders) {
             const projectRateLimit = this.rateLimits.get(opts.projectRef);
             const effectiveRateLimit = opts.rateLimit ?? (projectRateLimit?.enabled ? projectRateLimit : undefined);
-            handle.push({
-                handler: "subroute",
-                routes: [
-                    {
-                        match: [{ path: [
-                            "/storage/v1/render/image/public/*",
-                            "/render/image/public/*",
-                            "/storage/v1/render/image/info/public/*",
-                            "/render/image/info/public/*",
-                            "/storage/v1/render/pdf/public/*",
-                            "/render/pdf/public/*",
-                            "/storage/v1/render/pdf/meta/public/*",
-                            "/render/pdf/meta/public/*",
-                            "/storage/v1/render/video/frame/public/*",
-                            "/render/video/frame/public/*",
-                            "/storage/v1/render/video/meta/public/*",
-                            "/render/video/meta/public/*",
-                        ] }],
-                        handle: [this.makePublicImageCacheHandler(), cachedProxy],
-                        terminal: true,
-                    },
-                    ...(effectiveRateLimit ? [{
-                        match: [{ path: [
-                            "/storage/v1/render/pdf/*",
-                            "/render/pdf/*",
-                            "/storage/v1/render/video/*",
-                            "/render/video/*",
-                        ] }],
-                        handle: [this.makeRateLimitHandler(opts.projectRef, {
-                            second: Math.min(effectiveRateLimit.second, 20),
-                            minute: Math.min(effectiveRateLimit.minute, 300),
-                            hour: Math.min(effectiveRateLimit.hour, 5000),
-                        }, "media_heavy"), proxy],
-                        terminal: true,
-                    }] : []),
-                ],
-            });
+            if (effectiveRateLimit) {
+                handle.push(this.makeMediaHeavyRateLimitSubroute(opts.projectRef, effectiveRateLimit, proxy));
+            }
         }
         handle.push(proxy);
 
@@ -2252,7 +2246,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
                     corsOrigins,
                     preserveUpstreamCors: true,
                     streaming: false,
-                    cachePublicImages: true,
+                    limitMediaHeavyRenders: true,
                 }),
                 this.makeRoute({ id: caddyRouteId(projectRef, "realtime-api"), hosts, path: "/realtime/v1/api*", upstream: `${hostIp}:${config.port}`, projectRef, readTimeout: 60_000, corsOrigins }),
                 this.makeRoute({ id: caddyRouteId(projectRef, "realtime"), hosts, path: "/realtime/v1/websocket*", upstream: `${hostIp}:${config.port}`, projectRef, readTimeout: 86_400_000, corsOrigins }),

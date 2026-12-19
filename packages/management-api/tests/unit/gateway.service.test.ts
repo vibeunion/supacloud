@@ -3,7 +3,6 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { config } from "../../src/config";
-import { isolateCaddyCachePaths } from "../../src/services/caddy-startup-preflight";
 import {
     makeCorsHeaderHandler,
     makeCorsSubroute,
@@ -76,7 +75,12 @@ function findCorsSubroute(route: unknown) {
         return candidate.handler === "subroute"
             && Array.isArray(routes)
             && !candidate.errors
-            && !routes.some((child) => findHandlerDeep(child, "cache"));
+            && routes.some((child) => {
+                const headersHandler = findHandlerDeep(child, "headers");
+                const response = headersHandler?.response as Record<string, unknown> | undefined;
+                const set = response?.set as Record<string, unknown> | undefined;
+                return Boolean(set && "Access-Control-Allow-Origin" in set);
+            });
     });
 }
 
@@ -573,7 +577,6 @@ describe("CaddyGatewayProvider", () => {
         const restEncode = findHandler(rest, "encode");
         const opaqueRestEncode = findHandler(opaqueRest, "encode");
         const storageEncode = findHandler(storage, "encode");
-        const publicImageCache = findHandlerDeep(storage, "cache");
 
         expect(rest?.match?.[0]?.path).toEqual(["/rest/v1*"]);
         const blocked = routes.find((route: any) => route["@id"] === "route-project-testref123-rest-blocked");
@@ -612,24 +615,8 @@ describe("CaddyGatewayProvider", () => {
         });
         expect(opaqueRestEncode).toEqual(restEncode);
         expect(storageEncode).toBeUndefined();
-        expect(publicImageCache).toMatchObject({
-            Configuration: {
-                DefaultCache: {
-                    allowed_http_verbs: ["GET", "HEAD"],
-                    cache_name: "supacloud-public-images",
-                    ttl: "1h",
-                    stale: "24h",
-                    headers: ["Accept"],
-                    storers: ["simplefs"],
-                    simplefs: {
-                        found: true,
-                        path: "/data/supacloud-public-image-cache",
-                        configuration: { size: 2048, directory_size: "5GB" },
-                    },
-                },
-            },
-        });
-        expect(JSON.stringify(storage)).toContain('"handler":"cache"');
+        expect(findHandlerDeep(storage, "cache")).toBeUndefined();
+        expect(JSON.stringify(storage)).not.toContain('"handler":"cache"');
         expect(JSON.stringify(storageResumable)).not.toContain('"handler":"cache"');
         expect(management?.handle).toContainEqual(inventoryCompression);
         for (const route of [rest, storage, storageResumable, functions, admin, realtime]) {
@@ -1317,37 +1304,10 @@ describe("CaddyGatewayProvider", () => {
         expect(subroutes.indexOf(pointerRoute)).toBeLessThan(avifRouteIndex);
         expect(avifRouteIndex).toBeLessThan(assetRouteIndex);
         expect(webpRouteIndex).toBeLessThan(assetRouteIndex);
+        expect(findHandlerDeep(route, "cache")).toBeUndefined();
+        expect(JSON.stringify(route)).not.toContain("X-SupaCloud-Frontend-Release");
         expect(assetRoute?.match?.[0]?.file?.try_files).toEqual(["{http.request.uri.path}"]);
-        expect(assetRoute?.handle?.[0]?.handler).toBe("cache");
-        expect(assetRoute?.handle?.[0]?.Configuration?.DefaultCache?.cache_name).toBe("supacloud-static");
-        expect(assetRoute?.handle?.[0]?.Configuration?.DefaultCache?.badger).toEqual({
-            found: true,
-            path: resolve(config.caddyStateDir, "http-cache-v2"),
-            configuration: { MemTableSize: 64 * 1024 * 1024 },
-        });
-        const isolated = isolateCaddyCachePaths({
-            asset: assetRoute,
-            avif: avifRoute,
-            webp: webpRoute,
-            previous: { path: resolve(config.caddyStateDir, "http-cache") },
-        }, "/tmp/isolated-http-cache");
-        for (const cacheRoute of [isolated.asset, isolated.avif, isolated.webp]) {
-            expect(findHandlerDeep(cacheRoute, "cache")).toMatchObject({
-                Configuration: {
-                    DefaultCache: {
-                        badger: {
-                            path: "/tmp/isolated-http-cache/0",
-                            configuration: { MemTableSize: 64 * 1024 * 1024 },
-                        },
-                    },
-                },
-            });
-        }
-        expect(isolated.previous).toEqual({ path: "/tmp/isolated-http-cache/1" });
-        expect(assetRoute?.handle?.[0]?.Configuration?.DefaultCache?.key?.headers).toContain(
-            "X-SupaCloud-Frontend-Release",
-        );
-        expect(assetRoute?.handle?.[1]?.response?.set?.["Cache-Control"]).toEqual(["public, max-age=31536000, immutable"]);
+        expect(assetRoute?.handle?.[0]?.response?.set?.["Cache-Control"]).toEqual(["public, max-age=31536000, immutable"]);
         expect(assetRoute?.handle?.at(-1)?.handler).toBe("file_server");
         expect(assetRoute?.terminal).toBe(true);
         expect(missingAssetRoute?.handle?.[0]?.response?.set?.["Cache-Control"]).toEqual(["no-cache"]);
@@ -1364,11 +1324,11 @@ describe("CaddyGatewayProvider", () => {
         expect(webpRoute?.match?.[0]?.file?.try_files).toEqual(["{http.request.uri.path}.webp"]);
         expect(avifRoute?.handle?.at(-1)?.handler).toBe("file_server");
         expect(avifRoute?.terminal).toBe(true);
-        expect(avifRoute?.handle?.[0]?.handler).toBe("cache");
+        expect(avifRoute?.handle?.[0]?.response?.set?.["Cache-Control"]).toEqual(["public, max-age=31536000, immutable"]);
         expect(avifRoute?.handle?.[1]?.response?.add?.Vary).toEqual(["Accept"]);
         expect(webpRoute?.handle?.at(-1)?.handler).toBe("file_server");
         expect(webpRoute?.terminal).toBe(true);
-        expect(webpRoute?.handle?.[0]?.handler).toBe("cache");
+        expect(webpRoute?.handle?.[0]?.response?.set?.["Cache-Control"]).toEqual(["public, max-age=31536000, immutable"]);
         expect(webpRoute?.handle?.[1]?.response?.add?.Vary).toEqual(["Accept"]);
         expect(fileServer?.handler).toBe("file_server");
         expect(fileServer?.root).toBe("/var/supacloud/frontends/proj123/0000002b/build");
@@ -1420,10 +1380,10 @@ describe("CaddyGatewayProvider", () => {
             const route = routes.find((item: any) => item["@id"] === "route-frontend-public-assets-0000002d");
             const subroute = route?.handle?.find((handler: any) => handler.handler === "subroute");
             const assetRoute = subroute?.routes?.find((item: any) => item.match?.[0]?.file?.try_files?.includes("{http.request.uri.path}"));
+            expect(findHandlerDeep(route, "cache")).toBeUndefined();
             expect(assetRoute?.match?.[0]?.path).toContain("/images/*");
             expect(assetRoute?.match?.[0]?.path).toContain("*.css");
-            expect(assetRoute?.handle?.[0]?.Configuration?.DefaultCache?.ttl).toBe("600s");
-            expect(assetRoute?.handle?.[1]?.response?.set?.["Cache-Control"]).toEqual(["public, max-age=600"]);
+            expect(assetRoute?.handle?.[0]?.response?.set?.["Cache-Control"]).toEqual(["public, max-age=600"]);
         } finally {
             restore();
         }
@@ -3668,6 +3628,121 @@ describe("gateway-health worker", () => {
             expect(await runGatewayHealthCheck({ reconcileAll })).toBe(false);
             expect(await runGatewayHealthCheck({ reconcileAll })).toBe(true);
             expect(attempts).toBe(2);
+        } finally {
+            restore();
+        }
+    });
+
+    test("setRateLimit attaches media_heavy render rate limit subroute to storage without cache handlers", async () => {
+        const calls: Array<{ url: string; method: string; body: unknown }> = [];
+        const restore = captureFetch(calls);
+        try {
+            const provider = new CaddyGatewayProvider();
+            await provider.setupUpstream("mediaref", 3000, 9999);
+            await provider.setRateLimit("mediaref", { second: 50, minute: 500, hour: 10000 });
+
+            const load = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+            const body = load?.body as { apps?: { http?: { servers?: { supacloud?: { routes?: CaddyRoute[] } } } } } | undefined;
+            const routes = body?.apps?.http?.servers?.supacloud?.routes ?? [];
+            const storage = routes.find((route) => route["@id"] === "route-project-mediaref-storage");
+
+            expect(findHandlerDeep(storage, "cache")).toBeUndefined();
+            const storageHandle = Array.isArray(storage?.["handle"]) ? storage["handle"] as Record<string, unknown>[] : [];
+            const mediaSubroute = storageHandle.find((item) => item["handler"] === "subroute");
+            const childRoutes = Array.isArray(mediaSubroute?.["routes"]) ? mediaSubroute["routes"] as Record<string, unknown>[] : [];
+            expect(childRoutes).toHaveLength(1);
+            const mediaMatch = Array.isArray(childRoutes[0]?.["match"]) ? childRoutes[0]["match"][0] as Record<string, unknown> : undefined;
+            expect(mediaMatch?.["path"]).toEqual([
+                "/storage/v1/render/pdf/*",
+                "/render/pdf/*",
+                "/storage/v1/render/video/*",
+                "/render/video/*",
+            ]);
+            const mediaRateLimit = findHandler(childRoutes[0], "rate_limit");
+            const zones = (mediaRateLimit?.["rate_limits"] ?? {}) as Record<string, { window?: string; max_events?: number }>;
+            expect(Object.values(zones)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ window: "1s", max_events: 20 }),
+                expect.objectContaining({ window: "1m", max_events: 300 }),
+            ]));
+        } finally {
+            restore();
+        }
+    });
+
+    test("hydrateFromDisk strips legacy Badger and SimpleFS cache handlers from persisted config.json", async () => {
+        const calls: Array<{ url: string; method: string; body: unknown }> = [];
+        const restore = captureFetch(calls);
+        try {
+            await mkdir(resolve(config.caddyConfigPath, ".."), { recursive: true });
+            await writeFile(config.caddyConfigPath, JSON.stringify({
+                admin: { listen: "127.0.0.1:2019" },
+                apps: {
+                    http: {
+                        servers: {
+                            supacloud: {
+                                listen: [":80", ":443"],
+                                routes: [
+                                    {
+                                        "@id": "route-project-legacyref-storage",
+                                        match: [{ host: ["legacyref.api.supacloud.local"], path: ["/storage/v1*"] }],
+                                        handle: [
+                                            {
+                                                handler: "subroute",
+                                                routes: [{
+                                                    match: [{ path: ["/storage/v1/render/image/public/*", "/render/image/public/*"] }],
+                                                    handle: [
+                                                        { handler: "cache", Configuration: { DefaultCache: { cache_name: "supacloud-public-images" } } },
+                                                        makeReverseProxy(`127.0.0.1:${config.port}`, {}),
+                                                    ],
+                                                    terminal: true,
+                                                }],
+                                            },
+                                            makeReverseProxy(`127.0.0.1:${config.port}`, {}),
+                                        ],
+                                    },
+                                    {
+                                        "@id": "route-frontend-legacyref-web",
+                                        match: [{ host: ["legacy.example.com"], path: ["/*"] }],
+                                        handle: [
+                                            { handler: "headers", request: { set: { "X-SupaCloud-Frontend-Release": ["a".repeat(64)] } } },
+                                            {
+                                                handler: "subroute",
+                                                routes: [{
+                                                    match: [{ path: ["/_app/*"] }],
+                                                    handle: [
+                                                        { handler: "cache", Configuration: { DefaultCache: { cache_name: "supacloud-static" } } },
+                                                        { handler: "headers", response: { set: { "Cache-Control": ["public, max-age=31536000, immutable"] } } },
+                                                        { handler: "file_server", root: "/var/supacloud/frontends/legacyref/web" },
+                                                    ],
+                                                    terminal: true,
+                                                }],
+                                            },
+                                        ],
+                                        terminal: true,
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            }));
+
+            const provider = new CaddyGatewayProvider();
+            await provider.setupMasterRoutes();
+
+            const load = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+            const serialized = JSON.stringify(load?.body ?? {});
+            expect(serialized).not.toContain('"handler":"cache"');
+            expect(serialized).not.toContain("supacloud-public-images");
+            expect(serialized).not.toContain("supacloud-static");
+            expect(serialized).not.toContain("X-SupaCloud-Frontend-Release");
+
+            const body = load?.body as { apps?: { http?: { servers?: { supacloud?: { routes?: CaddyRoute[] } } } } } | undefined;
+            const routes = body?.apps?.http?.servers?.supacloud?.routes ?? [];
+            const storage = routes.find((route) => route["@id"] === "route-project-legacyref-storage");
+            const storageHandle = Array.isArray(storage?.["handle"]) ? storage["handle"] as Record<string, unknown>[] : [];
+            expect(storageHandle.some((item) => item["handler"] === "subroute")).toBe(false);
+            expect(storageHandle.some((item) => item["handler"] === "reverse_proxy")).toBe(true);
         } finally {
             restore();
         }
