@@ -43,6 +43,19 @@ import {
   type CompiledEffectDescriptor,
   type SupaCloudEffectRuntime,
 } from "./effect";
+export {
+  BUN_NATIVE_HTTP_METHODS,
+  createBunNativeRouter,
+  type BunNativeCompiledPatternSegment,
+  type BunNativeHttpMethod,
+  type BunNativeRouteHandler,
+  type BunNativeRouter,
+  type BunNativeRouterContext,
+  type BunNativeRouterOptions,
+  type BunNativeRouterRouteOptions,
+  type ExtractBunNativeRouteParams,
+  type TypedValueValidator,
+} from "./bun-native-router";
 
 export type CompiledValueValidator = (value: unknown) => boolean;
 

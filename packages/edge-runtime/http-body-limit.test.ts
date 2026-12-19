@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
-import { Elysia } from "elysia";
+import { createBunNativeRouter } from "@supacloud/elysia/bun-native/router";
 import { resolveMaxBodySizeBytes, resolveMaxHttpBodySizeBytes } from "./worker-pool";
 
 const mebibyte = 1024 * 1024;
@@ -43,8 +43,8 @@ function probe(port: number, bytes: number): Promise<{ status: number; body: str
 }
 
 test("real HTTP listener accepts large headers through 501 MiB and rejects one byte over", async () => {
-  const app = new Elysia()
-    .post("/upload", { parse: "none" }, () => new Response("application gate reached", { status: 401 }))
+  const app = createBunNativeRouter()
+    .post("/upload", () => new Response("application gate reached", { status: 401 }), { parse: "none" })
     .listen({ hostname: "127.0.0.1", port: 0, maxRequestBodySize: resolveMaxHttpBodySizeBytes("501") });
   try {
     const port = app.server?.port;

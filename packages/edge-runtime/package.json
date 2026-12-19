@@ -11,6 +11,7 @@
     "bench:http": "bun http-dispatch-benchmark.ts",
     "dev": "bun run --watch server.ts",
     "start": "bun run server.ts",
+    "generate:aot": "bun run scripts/generate-aot-validators.ts",
     "build:amd64": "bun run scripts/build-compiled.ts --target bun-linux-x64 --outfile supacloud-edge-runtime-linux-amd64",
     "build:arm64": "bun run scripts/build-compiled.ts --target bun-linux-arm64 --outfile supacloud-edge-runtime-linux-arm64",
     "build:linux": "bun run build:amd64 && bun run build:arm64",
@@ -23,16 +24,16 @@
   },
   "dependencies": {
     "@supacloud/delivery": "file:../delivery",
+    "@supacloud/elysia": "file:../elysia",
     "@supabase/supabase-js": "^2.120.0",
-    "elysia": "2.0.0-rc.9",
     "es-module-lexer": "3.0.6",
-    "exact-mirror": "1.2.8",
     "jose": "^6.3.1",
     "typebox": "1.4.9"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
+    "elysia": "2.0.0-rc.9",
     "typescript": "7.1.1-rc"
   }
 }
