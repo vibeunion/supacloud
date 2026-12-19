@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.56.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.56.0...supacloud-lite-v0.56.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.6 in published peer graph ([#3265](https://github.com/vibeunion/supacloud/issues/3265)) ([5285b21](https://github.com/vibeunion/supacloud/commit/5285b21159af0384ff24c22bca26962dfcd5b19f))
+
 ## [0.56.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.55.0...supacloud-lite-v0.56.0) (2026-12-19)
 
 
