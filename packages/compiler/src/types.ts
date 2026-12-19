@@ -743,6 +743,11 @@ export interface ApplicationGraph {
    * Omitted from app.manifest.json.
    */
   tokenNames?: Record<string, string>;
+  /**
+   * Statically extracted JSON Schema / TypeBox route contracts keyed by `${importPath}:${symbol}`.
+   * Omitted from app.manifest.json.
+   */
+  routeSchemas?: Record<string, Record<string, unknown>>;
   /** Incremental cache statistics (modules reused vs reanalyzed). */
   cacheStats?: {
     reusedModules: string[];
@@ -853,6 +858,10 @@ export interface CompileOptions {
   generateI18n?: boolean;
   /** Emit PII-redacted Office Excel/Word contracts in office-contracts.ts. */
   generateOfficeContracts?: boolean;
+  /** Embed static TypeBox Code() route validators into application.ts (default: true). */
+  generateRouteValidators?: boolean;
+  /** Emit standalone generated/validators.ts module (default: false). */
+  generateValidators?: boolean;
 }
 
 export interface EffectCompilerOptions {
@@ -1115,6 +1124,8 @@ export interface CachedModuleEntry {
   module: ModuleNode;
   /** Direct handler declarations retained for inspection on cache hits. */
   handlerFiles?: string[];
+  /** Statically extracted route schemas owned by this module's controllers. */
+  routeSchemas?: Record<string, Record<string, unknown>>;
   /** Files owned by this module (normalized relative paths). */
   ownedFiles: string[];
   /** File hash mapping for owned files. */

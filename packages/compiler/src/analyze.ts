@@ -44,6 +44,7 @@ import { camelName, joinRoutePaths } from "./util";
 import { scanCommandBoundaries } from "./command-boundary";
 import { scanRuntimeDi } from "./static-di";
 import { apiOrigin } from "./api-source";
+import { extractStaticSchemaFromDeclaration, routeSchemaGraphKey } from "./route-schema-aot";
 
 const DEFAULT_INCLUDE = ["**/*.module.ts", "**/*.ts"];
 const ROUTE_DECORATORS: Record<string, RouteNode["method"]> = {
@@ -140,6 +141,10 @@ interface AnalysisContext {
   infraResources: Map<ClassDeclaration, InfraResourceNode>;
   /** Logical resource name -> actual declaration, for duplicate detection and lookups. */
   infraResourceClasses: Map<string, ClassDeclaration>;
+  /** Statically extracted JSON Schema / TypeBox route contracts (`${importPath}:${symbol}`). */
+  routeSchemas: Map<string, Record<string, unknown>>;
+  /** Deduplicates AST schema extraction across routes sharing a symbol. */
+  routeSchemaAttempted: Set<string>;
   diagnostics: Diagnostic[];
   effectOptions: RequiredEffectCompilerOptions;
 }
@@ -274,6 +279,8 @@ async function analyzeProjectNow(
     moduleHandlerFiles: new Map(),
     infraResources: new Map(),
     infraResourceClasses: new Map(),
+    routeSchemas: new Map(),
+    routeSchemaAttempted: new Set(),
     diagnostics: [],
     effectOptions: {
       ...DEFAULT_EFFECT_ANALYSIS_OPTIONS,
@@ -390,11 +397,14 @@ async function analyzeProjectNow(
       const hasChangedFile = entry.ownedFiles.some((f) => changedFiles.has(f));
       const moduleFileExists = currentFileHashes.has(entry.module.file);
       const isAffectedByDep = affectedModuleNames.has(modName);
-      if (!hasChangedFile && !isAffectedByDep && moduleFileExists && entry.handlerFiles !== undefined) {
+      if (!hasChangedFile && !isAffectedByDep && moduleFileExists && entry.handlerFiles !== undefined && entry.routeSchemas !== undefined) {
         modulesToKeep.set(modName, entry);
         reusedModules.push(modName);
         finalModules.push(entry.module);
         ctx.moduleHandlerFiles.set(modName, entry.handlerFiles);
+        for (const [schemaKey, schemaValue] of Object.entries(entry.routeSchemas)) {
+          ctx.routeSchemas.set(schemaKey, schemaValue);
+        }
         if (entry.diagnostics) finalDiagnostics.push(...entry.diagnostics);
       }
     }
@@ -418,6 +428,7 @@ async function analyzeProjectNow(
       cache.modules.set(parsed.name, {
         module: parsed,
         handlerFiles: ctx.moduleHandlerFiles.get(parsed.name) ?? [],
+        routeSchemas: collectModuleRouteSchemas(parsed, ctx.routeSchemas),
         ownedFiles: [...ownedFiles],
         fileHashes,
         diagnostics: moduleDiagnostics,
@@ -694,6 +705,7 @@ async function analyzeProjectNow(
     ...(resourceUses.length > 0 ? { resourceUses } : {}),
     diagnostics: ctx.diagnostics.map(withDiagnosticMetadata),
     tokenNames,
+    ...(ctx.routeSchemas.size > 0 ? { routeSchemas: Object.fromEntries(ctx.routeSchemas) } : {}),
     moduleHandlerFiles: Object.fromEntries(ctx.moduleHandlerFiles),
     ...(cache ? { cacheStats: { reusedModules, reanalyzedModules } } : {}),
   };
@@ -715,7 +727,12 @@ async function collectModuleSourceClosure(module: ModuleNode, ctx: AnalysisConte
 
   addRelativeModule(module.file);
   for (const provider of module.providers) addRelativeModule(provider.importPath);
-  for (const controller of module.controllers) addRelativeModule(controller.importPath);
+  for (const controller of module.controllers) {
+    addRelativeModule(controller.importPath);
+    for (const schemaImport of Object.values(controller.schemaImports ?? {})) {
+      addRelativeModule(schemaImport);
+    }
+  }
 
   const ownedFiles = new Set<string>();
   const queue = [...seeds];
@@ -2840,6 +2857,9 @@ async function parseController(
             const declaration = (await resolveDeclaration(schemaExpr, ctx))[0];
             const opaque = (await isOpaqueSchema(schemaExpr, declaration, ctx));
             (route.schemaKinds ??= {})[field] = opaque ? "opaque" : "declared";
+            if (!opaque) {
+              await recordStaticRouteSchema(importPath, schemaExpr.text, declaration, ctx);
+            }
           }
         }
         const responsesObject = (await resolveStaticObjectLiteral(responsesExpr, ctx));
@@ -2894,6 +2914,9 @@ async function parseController(
             const opaque = (await isOpaqueSchema(schemaExpr, declaration, ctx));
             const previousKind = route.schemaKinds?.response;
             (route.schemaKinds ??= {}).response = opaque || previousKind === "opaque" ? "opaque" : "declared";
+            if (!opaque) {
+              await recordStaticRouteSchema(importPath, schemaExpr.text, declaration, ctx);
+            }
           }
           if (Object.keys(responses).length > 0) route.responses = responses;
         }
@@ -3162,6 +3185,49 @@ async function jobSchemaKind(
   ctx: AnalysisContext,
 ): Promise<JobSchemaKind> {
   return (await isOpaqueSchema(identifier, declaration, ctx)) ? "opaque" : "declared";
+}
+
+async function recordStaticRouteSchema(
+  importPath: string | undefined,
+  symbol: string,
+  declaration: ts.Declaration | undefined,
+  ctx: AnalysisContext,
+): Promise<void> {
+  if (!declaration) return;
+  const key = routeSchemaGraphKey(importPath, symbol);
+  if (ctx.routeSchemaAttempted.has(key)) return;
+  ctx.routeSchemaAttempted.add(key);
+  const extracted = await extractStaticSchemaFromDeclaration(
+    declaration,
+    async (identifier) => (await resolveDeclaration(identifier, ctx))[0],
+  );
+  if (extracted.kind === "resolved") {
+    ctx.routeSchemas.set(key, extracted.schema as Record<string, unknown>);
+  }
+}
+
+function collectModuleRouteSchemas(
+  module: ModuleNode,
+  allRouteSchemas: ReadonlyMap<string, Record<string, unknown>>,
+): Record<string, Record<string, unknown>> {
+  const owned: Record<string, Record<string, unknown>> = {};
+  for (const controller of module.controllers) {
+    for (const route of controller.routes) {
+      for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+        const symbol = route[field];
+        if (!symbol) continue;
+        const key = routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol);
+        const schema = allRouteSchemas.get(key);
+        if (schema) owned[key] = schema;
+      }
+      for (const symbol of Object.values(route.responses ?? {})) {
+        const key = routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol);
+        const schema = allRouteSchemas.get(key);
+        if (schema) owned[key] = schema;
+      }
+    }
+  }
+  return owned;
 }
 
 /** 判断边界自身是否接受任意值，不把嵌套扩展字段误当作整个边界无校验。 */
@@ -3533,19 +3599,23 @@ async function tokenNameOf(expr: Expression, ctx: AnalysisContext): Promise<{ na
   return { name: nodeText(expr), kind: "class" };
 }
 
-/** Resolves identifier to its declarations (following import aliases). */
+/** Resolves identifier to its declarations (following import and barrel re-export aliases). */
 async function resolveDeclaration(id: Identifier, ctx: AnalysisContext): Promise<ts.Declaration[]> {
   let symbol = (await ctx.checker.getSymbolAtLocation(id));
   if (!symbol) return [];
   let declarations = (await ts.declarationsOf(symbol));
-  for (let guard: number = 0; guard < 4; guard += 1) {
-    const isAlias = declarations.some(
+  for (let guard: number = 0; guard < 8; guard += 1) {
+    const isAlias = (symbol.flags & ts.SymbolFlags.Alias) !== 0 || declarations.some(
       (d) =>
-        ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d),
+        ts.isImportSpecifier(d)
+        || ts.isImportClause(d)
+        || ts.isNamespaceImport(d)
+        || ts.isExportSpecifier(d),
     );
     if (!isAlias) break;
     if (!(symbol.flags & ts.SymbolFlags.Alias)) break;
     const aliased = (await ctx.checker.getAliasedSymbol(symbol));
+    if (aliased === symbol) break;
     symbol = aliased;
     declarations = (await ts.declarationsOf(aliased));
   }
