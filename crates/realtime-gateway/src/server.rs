@@ -6,6 +6,7 @@ use crate::crdt::{
     api_apply_update, api_compact_room, api_delete_room, api_get_room, api_list_rooms,
     crdt_ws_handler, CrdtRoomHub,
 };
+use crate::crdt_retention::{api_prune_all_snapshots, api_prune_tenant_snapshots};
 use crate::postgres::PostgresListenerManager;
 use crate::protocol::PhoenixV2Message;
 use crate::shape_stream::{
@@ -111,6 +112,11 @@ pub fn create_router(state: AppState) -> Router {
             post(api_compact_room),
         )
         .route(
+            "/api/tenants/{id}/crdt/prune",
+            post(api_prune_tenant_snapshots),
+        )
+        .route("/api/crdt/prune", post(api_prune_all_snapshots))
+        .route(
             "/api/tenants/{id}/shapes",
             post(api_register_shape).get(api_list_shapes),
         )
@@ -149,6 +155,8 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         "connections": state.hub.connection_count(),
         "topics": state.hub.topic_count(),
         "crdt_rooms": state.crdt_hub.room_count(),
+        "crdt_snapshot_days": state.crdt_hub.retention_config().crdt_snapshot_days,
+        "crdt_snapshots_swept_total": state.crdt_hub.swept_snapshots_total(),
         "shape_streams": state.shape_hub.stream_count(),
     }))
 }
@@ -164,6 +172,9 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
          # HELP supacloud_realtime_crdt_rooms Current active CRDT rooms\n\
          # TYPE supacloud_realtime_crdt_rooms gauge\n\
          supacloud_realtime_crdt_rooms {}\n\
+         # HELP supacloud_realtime_crdt_snapshots_swept_total Expired CRDT snapshots deleted by retention sweeper\n\
+         # TYPE supacloud_realtime_crdt_snapshots_swept_total counter\n\
+         supacloud_realtime_crdt_snapshots_swept_total {}\n\
          # HELP supacloud_realtime_shape_streams Current active local-first shape streams\n\
          # TYPE supacloud_realtime_shape_streams gauge\n\
          supacloud_realtime_shape_streams {}\n\
@@ -173,6 +184,7 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
         state.hub.connection_count(),
         state.hub.topic_count(),
         state.crdt_hub.room_count(),
+        state.crdt_hub.swept_snapshots_total(),
         state.shape_hub.stream_count(),
         state.hub.lagging_drops_total()
     )

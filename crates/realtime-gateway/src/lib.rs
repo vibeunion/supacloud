@@ -3,6 +3,7 @@ pub mod broadcast;
 #[cfg(test)]
 mod contract;
 pub mod crdt;
+pub mod crdt_retention;
 pub mod crdt_store;
 pub mod filter;
 pub mod postgres;
@@ -16,6 +17,9 @@ pub mod wal;
 
 pub use broadcast::{ChannelHub, PostgresChangeEvent, PostgresChangeSubscription};
 pub use crdt::{CrdtPersistenceConfig, CrdtRoomHub, CrdtSubscriberLease};
+pub use crdt_retention::{
+    CrdtRetentionConfig, CrdtRetentionHandle, CrdtSweepReport, CrdtTenantSweepReport,
+};
 pub use crdt_store::{
     canonical_crdt_topic, canonical_room_id, CrdtSnapshotStore, MemoryCrdtSnapshotStore,
     PersistedCrdtRecord, PostgresCrdtSnapshotStore, ENSURE_CRDT_SNAPSHOTS_SQL,

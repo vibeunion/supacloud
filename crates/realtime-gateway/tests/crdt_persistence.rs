@@ -703,4 +703,230 @@ async fn postgres_crdt_snapshot_store_persists_rls_protected_bytea_scales_to_zer
         .unwrap()
         .get(0);
     assert_eq!(remaining, 0);
+
+    // Verify retention sweep against real PostgreSQL (`crdtSnapshotDays = 0` no-op vs `crdtSnapshotDays = 7` sweep)
+    hub2.apply_raw_yjs_update_persisted(
+        "pg-tenant",
+        "realtime:stale-pg-doc",
+        "peer-1",
+        300,
+        &build_yjs_v1_insert(3, "AgedOutPostgres;"),
+    )
+    .await
+    .unwrap();
+    hub2.apply_raw_yjs_update_persisted(
+        "pg-tenant",
+        "realtime:fresh-pg-doc",
+        "peer-2",
+        400,
+        &build_yjs_v1_insert(4, "FreshPostgres;"),
+    )
+    .await
+    .unwrap();
+    hub2.flush_all().await;
+
+    client
+        .execute(
+            "UPDATE realtime.crdt_snapshots SET updated_at = now() - interval '15 days' WHERE topic = 'realtime:stale-pg-doc'",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // Default `crdt_snapshot_days = 0.0` keeps aged rows forever
+    let noop_sweep = hub2.sweep_expired_for_tenant("pg-tenant").await.unwrap();
+    assert!(!noop_sweep.enabled);
+    assert_eq!(noop_sweep.swept_snapshots, 0);
+
+    // Cold-start a hub configured with `crdt_snapshot_days = 7.0` and verify sweep deletes only `realtime:stale-pg-doc`
+    let cold_retention_hub = CrdtRoomHub::with_store_and_retention(
+        pg_store,
+        CrdtPersistenceConfig::default(),
+        supacloud_realtime_gateway::CrdtRetentionConfig {
+            crdt_snapshot_days: 7.0,
+            sweep_interval: Duration::from_secs(3600),
+        },
+    );
+    let active_sweep = cold_retention_hub
+        .sweep_expired_for_tenant("pg-tenant")
+        .await
+        .unwrap();
+    assert!(active_sweep.enabled);
+    assert_eq!(active_sweep.swept_snapshots, 1);
+    assert_eq!(
+        active_sweep.swept_topics,
+        vec!["realtime:stale-pg-doc".to_string()]
+    );
+
+    let left_topics: Vec<String> = client
+        .query(
+            "SELECT topic FROM realtime.crdt_snapshots ORDER BY topic ASC",
+            &[],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(left_topics, vec!["realtime:fresh-pg-doc".to_string()]);
+}
+
+#[tokio::test]
+async fn router_http_crdt_prune_endpoints_honor_retention_days_protect_live_ws_and_expose_metrics()
+{
+    let store = MemoryCrdtSnapshotStore::new();
+    let now = SystemTime::now();
+    let twenty_days_ago = now - Duration::from_secs(20 * 86_400);
+
+    store.seed_raw_at(
+        TENANT_ID,
+        "realtime:aged-idle",
+        build_yjs_v1_insert(1, "AgedIdle;"),
+        1,
+        twenty_days_ago,
+    );
+    store.seed_raw_at(
+        TENANT_ID,
+        "realtime:aged-live-ws",
+        build_yjs_v1_insert(2, "AgedButOpenOnWs;"),
+        1,
+        twenty_days_ago,
+    );
+    store.seed_raw_at(
+        TENANT_ID,
+        "realtime:recent-doc",
+        build_yjs_v1_insert(3, "RecentDoc;"),
+        1,
+        now,
+    );
+
+    let registry = TenantRegistry::new(None);
+    registry.register(
+        TenantConfig::from_registration(json!({
+            "id": TENANT_ID,
+            "jwt_secret": TENANT_SECRET,
+            "db_name": "postgres",
+            "db_password": "pw"
+        }))
+        .expect("valid db-backed tenant"),
+    );
+    let hub = ChannelHub::new();
+    let pg_manager = PostgresListenerManager::new(hub.clone());
+    let crdt_hub = CrdtRoomHub::with_store_and_retention(
+        store.clone(),
+        CrdtPersistenceConfig {
+            debounce: Duration::from_millis(15),
+            idle_evict_after: Duration::from_secs(30),
+        },
+        supacloud_realtime_gateway::CrdtRetentionConfig::default(), // default 0.0 days (disabled)
+    );
+    let state = AppState {
+        registry,
+        hub,
+        pg_manager,
+        crdt_hub: crdt_hub.clone(),
+        shape_hub: ShapeStreamHub::new(),
+        control_token: CONTROL_TOKEN.to_owned(),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, create_router(state)).await;
+    });
+
+    let http = reqwest::Client::new();
+    let jwt = hs256_jwt("authenticated", "retention-user");
+
+    // 1. Open a live Phoenix CRDT WebSocket on `realtime:aged-live-ws` so it holds an active lease!
+    let ws_url = format!(
+        "ws://127.0.0.1:{port}/realtime/v1/websocket?apikey={jwt}&ref={TENANT_ID}&vsn=2.0.0"
+    );
+    let (mut live_ws, _) = connect_async(&ws_url).await.expect("connect live ws");
+    live_ws
+        .send(WsMessage::Text(
+            r#"["1","1","realtime:aged-live-ws","phx_join",{"config":{"presence":{"enabled":false},"crdt":{"enabled":true}}}]"#
+                .into(),
+        ))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let _ = tokio::time::timeout(Duration::from_secs(2), live_ws.next())
+            .await
+            .unwrap();
+    }
+
+    // 2. Empty-body POST `/api/tenants/{id}/crdt/prune` uses default `crdt_snapshot_days = 0` -> no-op!
+    let noop_res: Value = http
+        .post(format!(
+            "http://127.0.0.1:{port}/api/tenants/{TENANT_ID}/crdt/prune"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(noop_res["enabled"], false);
+    assert_eq!(noop_res["swept_snapshots"], 0);
+    assert!(store.get_raw(TENANT_ID, "realtime:aged-idle").is_some());
+
+    // 3. Global POST `/api/crdt/prune` with `{"crdtSnapshotDays": 7}` sweeps `realtime:aged-idle`,
+    //    preserves `realtime:recent-doc`, AND protects `realtime:aged-live-ws` because of live WS!
+    let prune_res: Value = http
+        .post(format!("http://127.0.0.1:{port}/api/crdt/prune"))
+        .bearer_auth(CONTROL_TOKEN)
+        .json(&json!({ "crdtSnapshotDays": 7 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(prune_res["enabled"], true);
+    assert_eq!(prune_res["tenants_scanned"], 1);
+    assert_eq!(prune_res["swept_snapshots"], 1);
+    assert_eq!(
+        prune_res["swept_topics_by_tenant"][TENANT_ID],
+        json!(["realtime:aged-idle"])
+    );
+    assert!(store.get_raw(TENANT_ID, "realtime:aged-idle").is_none());
+    assert!(store.get_raw(TENANT_ID, "realtime:aged-live-ws").is_some());
+    assert!(store.get_raw(TENANT_ID, "realtime:recent-doc").is_some());
+
+    // 4. Verify `/healthcheck` and `/metrics` expose `supacloud_realtime_crdt_snapshots_swept_total 1`
+    let health: Value = http
+        .get(format!("http://127.0.0.1:{port}/healthcheck"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["crdt_snapshots_swept_total"], 1);
+
+    let metrics_txt = http
+        .get(format!("http://127.0.0.1:{port}/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(metrics_txt.contains("supacloud_realtime_crdt_snapshots_swept_total 1"));
+
+    // 5. Negative `crdt_snapshot_days` is rejected with 400 Bad Request
+    let bad_res = http
+        .post(format!(
+            "http://127.0.0.1:{port}/api/tenants/{TENANT_ID}/crdt/prune"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .json(&json!({ "crdt_snapshot_days": -3 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_res.status(), 400);
+
+    let _ = live_ws.close(None).await;
+    server.abort();
 }

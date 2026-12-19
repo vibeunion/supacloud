@@ -1,4 +1,7 @@
-use crate::crdt_store::{canonical_room_id, CrdtSnapshotStore, PostgresCrdtSnapshotStore};
+use crate::crdt_retention::CrdtRetentionConfig;
+use crate::crdt_store::{
+    canonical_crdt_topic, canonical_room_id, CrdtSnapshotStore, PostgresCrdtSnapshotStore,
+};
 use crate::server::AppState;
 use crate::tenant::TenantRegistry;
 use axum::{
@@ -50,6 +53,31 @@ impl Default for CrdtPersistenceConfig {
             debounce: Duration::from_millis(25),
             idle_evict_after: Duration::from_secs(30),
         }
+    }
+}
+
+impl CrdtPersistenceConfig {
+    pub fn from_env() -> Self {
+        let mut cfg = Self::default();
+        if let Ok(raw) = std::env::var("REALTIME_CRDT_DEBOUNCE_MS") {
+            if let Ok(ms) = raw.trim().parse::<u64>() {
+                cfg.debounce = Duration::from_millis(ms);
+            }
+        }
+        if let Ok(raw) = std::env::var("REALTIME_CRDT_IDLE_EVICT_MS") {
+            if let Ok(ms) = raw.trim().parse::<u64>() {
+                if ms > 0 {
+                    cfg.idle_evict_after = Duration::from_millis(ms);
+                }
+            }
+        } else if let Ok(raw) = std::env::var("REALTIME_CRDT_IDLE_EVICT_SECS") {
+            if let Ok(secs) = raw.trim().parse::<u64>() {
+                if secs > 0 {
+                    cfg.idle_evict_after = Duration::from_secs(secs);
+                }
+            }
+        }
+        cfg
     }
 }
 
@@ -122,7 +150,10 @@ pub struct CrdtRoomHub {
     rooms: DashMap<(String, String), Arc<RoomSlot>>,
     store: Option<Arc<dyn CrdtSnapshotStore>>,
     config: CrdtPersistenceConfig,
+    retention: CrdtRetentionConfig,
     deleted_epochs: DashMap<(String, String), u64>,
+    sweep_lock: Mutex<()>,
+    swept_snapshots_total: AtomicU64,
 }
 
 impl std::fmt::Debug for CrdtRoomHub {
@@ -131,6 +162,11 @@ impl std::fmt::Debug for CrdtRoomHub {
             .field("room_count", &self.rooms.len())
             .field("has_store", &self.store.is_some())
             .field("config", &self.config)
+            .field("retention", &self.retention)
+            .field(
+                "swept_snapshots_total",
+                &self.swept_snapshots_total.load(Ordering::Relaxed),
+            )
             .finish()
     }
 }
@@ -141,7 +177,10 @@ impl Default for CrdtRoomHub {
             rooms: DashMap::new(),
             store: None,
             config: CrdtPersistenceConfig::default(),
+            retention: CrdtRetentionConfig::default(),
             deleted_epochs: DashMap::new(),
+            sweep_lock: Mutex::new(()),
+            swept_snapshots_total: AtomicU64::new(0),
         }
     }
 }
@@ -153,12 +192,22 @@ impl CrdtRoomHub {
     }
 
     /// Production constructor backed by each tenant's PostgreSQL `realtime.crdt_snapshots`
-    /// table and Scale-to-Zero idle room eviction.
+    /// table, Scale-to-Zero idle room eviction, and environment-configured retention.
     pub fn with_tenant_registry(registry: Arc<TenantRegistry>) -> Arc<Self> {
-        Self::with_store(
-            PostgresCrdtSnapshotStore::new(registry),
-            CrdtPersistenceConfig::default(),
+        Self::with_tenant_registry_and_config(
+            registry,
+            CrdtPersistenceConfig::from_env(),
+            CrdtRetentionConfig::from_env(),
         )
+    }
+
+    /// Production constructor with explicit persistence and retention parameters.
+    pub fn with_tenant_registry_and_config(
+        registry: Arc<TenantRegistry>,
+        config: CrdtPersistenceConfig,
+        retention: CrdtRetentionConfig,
+    ) -> Arc<Self> {
+        Self::with_store_and_retention(PostgresCrdtSnapshotStore::new(registry), config, retention)
     }
 
     /// Custom store and timing constructor (used for fast Scale-to-Zero tests).
@@ -166,16 +215,111 @@ impl CrdtRoomHub {
         store: Arc<dyn CrdtSnapshotStore>,
         config: CrdtPersistenceConfig,
     ) -> Arc<Self> {
+        Self::with_store_and_retention(store, config, CrdtRetentionConfig::default())
+    }
+
+    /// Custom store, persistence timing, and retention constructor.
+    pub fn with_store_and_retention(
+        store: Arc<dyn CrdtSnapshotStore>,
+        config: CrdtPersistenceConfig,
+        retention: CrdtRetentionConfig,
+    ) -> Arc<Self> {
         Arc::new(Self {
             rooms: DashMap::new(),
             store: Some(store),
             config,
+            retention,
             deleted_epochs: DashMap::new(),
+            sweep_lock: Mutex::new(()),
+            swept_snapshots_total: AtomicU64::new(0),
         })
     }
 
     pub fn room_count(&self) -> usize {
         self.rooms.len()
+    }
+
+    pub fn retention_config(&self) -> CrdtRetentionConfig {
+        self.retention
+    }
+
+    pub fn swept_snapshots_total(&self) -> u64 {
+        self.swept_snapshots_total.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn store(&self) -> Option<&Arc<dyn CrdtSnapshotStore>> {
+        self.store.as_ref()
+    }
+
+    pub(crate) async fn acquire_sweep_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.sweep_lock.lock().await
+    }
+
+    pub(crate) fn fence_and_collect_protected_topics(
+        &self,
+        tenant_id: &str,
+        cutoff_ms: u64,
+    ) -> Vec<String> {
+        let entries: Vec<(String, Arc<RoomSlot>)> = self
+            .rooms
+            .iter()
+            .filter(|e| e.key().0 == tenant_id)
+            .map(|e| (e.key().1.clone(), e.value().clone()))
+            .collect();
+        let mut protected = Vec::new();
+        for (room_id, slot) in entries {
+            let active = slot.active_subscribers.load(Ordering::Acquire) > 0;
+            let dirty = slot.persisted_version.load(Ordering::Acquire)
+                < slot.dirty_version.load(Ordering::Acquire);
+            let recent = slot.last_activity_ms.load(Ordering::Acquire) >= cutoff_ms;
+            if active || dirty || recent {
+                protected.push(canonical_crdt_topic(&room_id));
+                protected.push(room_id);
+            } else {
+                let key = (tenant_id.to_owned(), room_id);
+                {
+                    let mut ep = self.deleted_epochs.entry(key.clone()).or_insert(0);
+                    *ep += 1;
+                }
+                slot.deleted.store(true, Ordering::Release);
+                self.rooms.remove_if(&key, |_, current| {
+                    Arc::ptr_eq(current, &slot)
+                        && current.active_subscribers.load(Ordering::Acquire) == 0
+                        && current.persisted_version.load(Ordering::Acquire)
+                            >= current.dirty_version.load(Ordering::Acquire)
+                });
+            }
+        }
+        protected
+    }
+
+    pub(crate) fn record_and_fence_swept_topics(&self, tenant_id: &str, swept_topics: &[String]) {
+        for topic in swept_topics {
+            let room_id = canonical_room_id(topic);
+            let key = (tenant_id.to_owned(), room_id);
+            if let Some(slot) = self.rooms.get(&key).map(|e| e.value().clone()) {
+                let active = slot.active_subscribers.load(Ordering::Acquire) > 0;
+                let dirty = slot.persisted_version.load(Ordering::Acquire)
+                    < slot.dirty_version.load(Ordering::Acquire);
+                if !active && !dirty {
+                    {
+                        let mut ep = self.deleted_epochs.entry(key.clone()).or_insert(0);
+                        *ep += 1;
+                    }
+                    slot.deleted.store(true, Ordering::Release);
+                    self.rooms.remove_if(&key, |_, current| {
+                        Arc::ptr_eq(current, &slot)
+                            && current.active_subscribers.load(Ordering::Acquire) == 0
+                            && current.persisted_version.load(Ordering::Acquire)
+                                >= current.dirty_version.load(Ordering::Acquire)
+                    });
+                }
+            }
+        }
+        let count = u64::try_from(swept_topics.len()).unwrap_or(0);
+        self.swept_snapshots_total
+            .fetch_add(count, Ordering::Relaxed);
+        metrics::counter!("supacloud_realtime_crdt_snapshots_swept_total").increment(count);
     }
 
     pub fn active_subscriber_count(&self, tenant_id: &str, room_id: &str) -> usize {
@@ -1351,5 +1495,152 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert_eq!(hub.room_count(), 0);
         assert!(store.get_raw("tenant-1", "realtime:doc-collab").is_none());
+    }
+
+    #[tokio::test]
+    async fn retention_sweeper_defaults_to_disabled_and_sweeps_aged_snapshots_while_protecting_active_rooms(
+    ) {
+        let store = MemoryCrdtSnapshotStore::new();
+        let now = SystemTime::now();
+        let fifteen_days_ago = now - Duration::from_secs(15 * 86_400);
+        let twenty_days_ago = now - Duration::from_secs(20 * 86_400);
+
+        store.seed_raw_at(
+            "tenant-1",
+            "realtime:stale-doc",
+            build_yjs_v1_insert(1, "Stale;"),
+            1,
+            fifteen_days_ago,
+        );
+        store.seed_raw_at(
+            "tenant-1",
+            "realtime:fresh-doc",
+            build_yjs_v1_insert(2, "Fresh;"),
+            1,
+            now,
+        );
+        store.seed_raw_at(
+            "tenant-1",
+            "realtime:active-open-doc",
+            build_yjs_v1_insert(3, "OpenSession;"),
+            1,
+            twenty_days_ago,
+        );
+
+        // 1. Default crdt_snapshot_days = 0.0 (keep forever, matching supacloud-lite RetentionService)
+        let default_hub = CrdtRoomHub::with_store(store.clone(), CrdtPersistenceConfig::default());
+        let disabled_report = default_hub
+            .sweep_expired_for_tenant("tenant-1")
+            .await
+            .unwrap();
+        assert!(!disabled_report.enabled);
+        assert_eq!(disabled_report.swept_snapshots, 0);
+        assert!(store.get_raw("tenant-1", "realtime:stale-doc").is_some());
+
+        // 2. Active crdt_snapshot_days = 7.0 sweeps stale-doc, keeps fresh-doc, AND protects active-open-doc!
+        let active_hub = CrdtRoomHub::with_store_and_retention(
+            store.clone(),
+            CrdtPersistenceConfig {
+                debounce: Duration::from_millis(10),
+                idle_evict_after: Duration::from_secs(60),
+            },
+            CrdtRetentionConfig {
+                crdt_snapshot_days: 7.0,
+                sweep_interval: Duration::from_secs(3600),
+            },
+        );
+
+        // Acquire an active WebSocket subscriber lease on `active-open-doc` before sweeping
+        let (_snap, _rx, lease) = active_hub
+            .subscribe_persisted("tenant-1", "active-open-doc", 0)
+            .await;
+        assert_eq!(
+            active_hub.active_subscriber_count("tenant-1", "active-open-doc"),
+            1
+        );
+
+        let sweep1 = active_hub
+            .sweep_expired_for_tenant_with_days("tenant-1", None, now)
+            .await
+            .unwrap();
+        assert!(sweep1.enabled);
+        assert_eq!(sweep1.swept_snapshots, 1);
+        assert_eq!(sweep1.swept_topics, vec!["realtime:stale-doc".to_string()]);
+        assert!(store.get_raw("tenant-1", "realtime:stale-doc").is_none());
+        assert!(store.get_raw("tenant-1", "realtime:fresh-doc").is_some());
+        assert!(
+            store
+                .get_raw("tenant-1", "realtime:active-open-doc")
+                .is_some(),
+            "active subscriber lease must protect room snapshot from premature retention deletion"
+        );
+
+        // 3. Once subscriber disconnects and 8 days advance past last activity, sweep reaps it cleanly
+        drop(lease);
+        let eight_days_later = now + Duration::from_secs(8 * 86_400);
+        let sweep2 = active_hub
+            .sweep_expired_for_tenant_with_days("tenant-1", None, eight_days_later)
+            .await
+            .unwrap();
+        assert_eq!(sweep2.swept_snapshots, 2);
+        assert!(store
+            .get_raw("tenant-1", "realtime:active-open-doc")
+            .is_none());
+        assert!(store.get_raw("tenant-1", "realtime:fresh-doc").is_none());
+        assert_eq!(active_hub.room_count(), 0);
+        assert_eq!(active_hub.swept_snapshots_total(), 3);
+    }
+
+    #[tokio::test]
+    async fn background_retention_worker_sweeps_on_boot_and_interval_and_drains_cleanly() {
+        let store = MemoryCrdtSnapshotStore::new();
+        let registry = TenantRegistry::new(None);
+        registry.register(
+            crate::tenant::TenantConfig::from_registration(json!({
+                "id": "t-bg",
+                "jwt_secret": "bg-retention-test-secret-at-least-32-characters",
+                "db_name": "postgres",
+                "db_password": "pw"
+            }))
+            .unwrap(),
+        );
+
+        let stale_at = SystemTime::now() - Duration::from_secs(14 * 86_400);
+        store.seed_raw_at(
+            "t-bg",
+            "realtime:boot-stale",
+            build_yjs_v1_insert(1, "BootStale;"),
+            1,
+            stale_at,
+        );
+
+        let hub = CrdtRoomHub::with_store_and_retention(
+            store.clone(),
+            CrdtPersistenceConfig::default(),
+            CrdtRetentionConfig {
+                crdt_snapshot_days: 7.0,
+                sweep_interval: Duration::from_millis(25),
+            },
+        );
+        let worker = hub.start_retention_worker(registry);
+
+        // Wait for boot pass
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        assert!(store.get_raw("t-bg", "realtime:boot-stale").is_none());
+        assert_eq!(hub.swept_snapshots_total(), 1);
+
+        // Seed another aged snapshot and verify periodic tick sweeps it automatically
+        store.seed_raw_at(
+            "t-bg",
+            "realtime:tick-stale",
+            build_yjs_v1_insert(2, "TickStale;"),
+            1,
+            stale_at,
+        );
+        tokio::time::sleep(Duration::from_millis(65)).await;
+        assert!(store.get_raw("t-bg", "realtime:tick-stale").is_none());
+        assert_eq!(hub.swept_snapshots_total(), 2);
+
+        worker.shutdown().await;
     }
 }

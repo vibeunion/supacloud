@@ -15,10 +15,11 @@
 use crate::postgres::connection_config;
 use crate::tenant::{TenantConfig, TenantRegistry};
 use dashmap::DashMap;
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio_postgres::NoTls;
 
 const SCHEMA_ENSURE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -53,7 +54,7 @@ END
 $$;";
 
 const LOAD_SNAPSHOT_SQL: &str = "\
-SELECT topic, snapshot, byte_length, revision
+SELECT topic, snapshot, byte_length, revision, updated_at
 FROM realtime.crdt_snapshots
 WHERE topic = $1 OR topic = $2
 ORDER BY (topic = $1) DESC
@@ -74,9 +75,20 @@ DELETE FROM realtime.crdt_snapshots
 WHERE topic = $1 OR topic = $2";
 
 const LIST_SNAPSHOTS_SQL: &str = "\
-SELECT topic, snapshot, byte_length, revision
+SELECT topic, snapshot, byte_length, revision, updated_at
 FROM realtime.crdt_snapshots
 ORDER BY updated_at DESC";
+
+const PRUNE_EXPIRED_ALL_SQL: &str = "\
+DELETE FROM realtime.crdt_snapshots
+WHERE updated_at < $1
+RETURNING topic";
+
+const PRUNE_EXPIRED_EXCLUDING_SQL: &str = "\
+DELETE FROM realtime.crdt_snapshots
+WHERE updated_at < $1
+  AND NOT (topic = ANY($2))
+RETURNING topic";
 
 /// Normalize a room identifier (`doc-1` or `realtime:doc-1`) to the canonical
 /// `realtime:<room>` topic primary key stored in `realtime.crdt_snapshots`.
@@ -105,6 +117,7 @@ pub struct PersistedCrdtRecord {
     pub snapshot: Vec<u8>,
     pub byte_length: i32,
     pub revision: u64,
+    pub updated_at: SystemTime,
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -133,6 +146,16 @@ pub trait CrdtSnapshotStore: Send + Sync + 'static {
         &'a self,
         tenant_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<PersistedCrdtRecord>, String>>;
+
+    /// Delete inactive `realtime.crdt_snapshots` rows with `updated_at < cutoff`
+    /// while preserving any topics in `protected_topics` (e.g. currently subscribed
+    /// or dirty rooms in `CrdtRoomHub`), returning the deleted `topic` keys.
+    fn prune_expired_snapshots<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        cutoff: SystemTime,
+        protected_topics: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<String>, String>>;
 }
 
 /// Production tenant-PostgreSQL CRDT snapshot store backed by `tokio_postgres`.
@@ -157,19 +180,23 @@ impl PostgresCrdtSnapshotStore {
         })
     }
 
+    pub fn is_database_configured(tenant: &TenantConfig) -> bool {
+        !(tenant.db_name.trim().is_empty() && tenant.db_password == "unused")
+    }
+
     fn resolve_configured_tenant(&self, tenant_id: &str) -> Result<TenantConfig, String> {
         let tenant = self
             .registry
             .resolve_tenant(tenant_id)
             .ok_or_else(|| format!("unknown tenant '{tenant_id}'"))?;
         // Synthetic socket-only fixtures register `db_password = "unused"` with no database.
-        if tenant.db_name.trim().is_empty() && tenant.db_password == "unused" {
+        if !Self::is_database_configured(&tenant) {
             return Err(format!("tenant '{tenant_id}' has no database configured"));
         }
         Ok(tenant)
     }
 
-    async fn connect_and_ensure(
+    async fn connect_raw(
         &self,
         tenant_id: &str,
     ) -> Result<(TenantConfig, tokio_postgres::Client), String> {
@@ -183,7 +210,14 @@ impl PostgresCrdtSnapshotStore {
         tokio::spawn(async move {
             let _ = connection.await;
         });
+        Ok((tenant, client))
+    }
 
+    async fn connect_and_ensure(
+        &self,
+        tenant_id: &str,
+    ) -> Result<(TenantConfig, tokio_postgres::Client), String> {
+        let (tenant, client) = self.connect_raw(tenant_id).await?;
         let needs_ddl = self
             .ensured_tenants
             .get(&tenant.id)
@@ -221,11 +255,13 @@ impl CrdtSnapshotStore for PostgresCrdtSnapshotStore {
             let snapshot: Vec<u8> = row.get(1);
             let byte_length: i32 = row.get(2);
             let revision_i64: i64 = row.get(3);
+            let updated_at: SystemTime = row.get(4);
             Ok(Some(PersistedCrdtRecord {
                 topic,
                 snapshot,
                 byte_length,
                 revision: u64::try_from(revision_i64.max(1)).unwrap_or(1),
+                updated_at,
             }))
         })
     }
@@ -291,21 +327,61 @@ impl CrdtSnapshotStore for PostgresCrdtSnapshotStore {
                 let snapshot: Vec<u8> = row.get(1);
                 let byte_length: i32 = row.get(2);
                 let revision_i64: i64 = row.get(3);
+                let updated_at: SystemTime = row.get(4);
                 out.push(PersistedCrdtRecord {
                     topic,
                     snapshot,
                     byte_length,
                     revision: u64::try_from(revision_i64.max(1)).unwrap_or(1),
+                    updated_at,
                 });
             }
             Ok(out)
         })
     }
+
+    fn prune_expired_snapshots<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        cutoff: SystemTime,
+        protected_topics: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let (_tenant, client) = self.connect_raw(tenant_id).await?;
+            let exists = client
+                .query_opt(
+                    "SELECT to_regclass('realtime.crdt_snapshots') IS NOT NULL",
+                    &[],
+                )
+                .await
+                .map_err(|e| format!("failed to probe realtime.crdt_snapshots: {e}"))?
+                .is_some_and(|row| row.get::<_, bool>(0));
+            if !exists {
+                return Ok(Vec::new());
+            }
+
+            let rows = if protected_topics.is_empty() {
+                client
+                    .query(PRUNE_EXPIRED_ALL_SQL, &[&cutoff])
+                    .await
+                    .map_err(|e| format!("failed to prune realtime.crdt_snapshots: {e}"))?
+            } else {
+                client
+                    .query(PRUNE_EXPIRED_EXCLUDING_SQL, &[&cutoff, &protected_topics])
+                    .await
+                    .map_err(|e| format!("failed to prune realtime.crdt_snapshots: {e}"))?
+            };
+
+            let mut deleted: Vec<String> = rows.into_iter().map(|r| r.get(0)).collect();
+            deleted.sort();
+            Ok(deleted)
+        })
+    }
 }
 
 /// Deterministic in-memory `CrdtSnapshotStore` speaking the exact
-/// `realtime.crdt_snapshots` topic/bytea/revision contract for fast unit &
-/// Scale-to-Zero state-machine tests.
+/// `realtime.crdt_snapshots` topic/bytea/revision/updated_at contract for fast
+/// unit & Scale-to-Zero state-machine tests.
 #[derive(Debug, Default)]
 pub struct MemoryCrdtSnapshotStore {
     rows: DashMap<(String, String), PersistedCrdtRecord>,
@@ -321,6 +397,18 @@ impl MemoryCrdtSnapshotStore {
     /// Seed a raw `realtime.crdt_snapshots` row directly (e.g., simulating a row
     /// written earlier by `supacloud-lite`).
     pub fn seed_raw(&self, tenant_id: &str, topic: &str, snapshot: Vec<u8>, revision: u64) {
+        self.seed_raw_at(tenant_id, topic, snapshot, revision, SystemTime::now());
+    }
+
+    /// Seed a raw `realtime.crdt_snapshots` row with a specific `updated_at` timestamp.
+    pub fn seed_raw_at(
+        &self,
+        tenant_id: &str,
+        topic: &str,
+        snapshot: Vec<u8>,
+        revision: u64,
+        updated_at: SystemTime,
+    ) {
         let byte_length = i32::try_from(snapshot.len()).unwrap_or(i32::MAX);
         self.rows.insert(
             (tenant_id.to_owned(), topic.to_owned()),
@@ -329,8 +417,23 @@ impl MemoryCrdtSnapshotStore {
                 snapshot,
                 byte_length,
                 revision: revision.max(1),
+                updated_at,
             },
         );
+    }
+
+    /// Backdate or adjust `updated_at` on an existing row for retention sweep tests.
+    pub fn set_updated_at(&self, tenant_id: &str, topic: &str, updated_at: SystemTime) -> bool {
+        let primary = canonical_crdt_topic(topic);
+        if let Some(mut entry) = self.rows.get_mut(&(tenant_id.to_owned(), primary)) {
+            entry.updated_at = updated_at;
+            return true;
+        }
+        if let Some(mut entry) = self.rows.get_mut(&(tenant_id.to_owned(), topic.to_owned())) {
+            entry.updated_at = updated_at;
+            return true;
+        }
+        false
     }
 
     pub fn get_raw(&self, tenant_id: &str, topic: &str) -> Option<PersistedCrdtRecord> {
@@ -372,6 +475,7 @@ impl CrdtSnapshotStore for MemoryCrdtSnapshotStore {
                 self.rows.remove(&(tenant_id.to_owned(), bare));
             }
             let byte_length = i32::try_from(snapshot.len()).unwrap_or(i32::MAX);
+            let now = SystemTime::now();
             let mut next_revision = 1_u64;
             self.rows
                 .entry((tenant_id.to_owned(), primary.clone()))
@@ -379,6 +483,7 @@ impl CrdtSnapshotStore for MemoryCrdtSnapshotStore {
                     existing.revision += 1;
                     existing.snapshot = snapshot.to_vec();
                     existing.byte_length = byte_length;
+                    existing.updated_at = now;
                     next_revision = existing.revision;
                 })
                 .or_insert_with(|| PersistedCrdtRecord {
@@ -386,6 +491,7 @@ impl CrdtSnapshotStore for MemoryCrdtSnapshotStore {
                     snapshot: snapshot.to_vec(),
                     byte_length,
                     revision: 1,
+                    updated_at: now,
                 });
             Ok(next_revision)
         })
@@ -422,6 +528,38 @@ impl CrdtSnapshotStore for MemoryCrdtSnapshotStore {
                 .collect();
             out.sort_by(|a, b| a.topic.cmp(&b.topic));
             Ok(out)
+        })
+    }
+
+    fn prune_expired_snapshots<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        cutoff: SystemTime,
+        protected_topics: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let protected: HashSet<&str> = protected_topics.iter().map(String::as_str).collect();
+            let candidates: Vec<(String, String)> = self
+                .rows
+                .iter()
+                .filter(|entry| {
+                    entry.key().0 == tenant_id
+                        && entry.value().updated_at < cutoff
+                        && !protected.contains(entry.value().topic.as_str())
+                })
+                .map(|entry| entry.key().clone())
+                .collect();
+
+            let mut deleted = Vec::with_capacity(candidates.len());
+            for key in candidates {
+                if let Some((_, removed)) = self.rows.remove_if(&key, |_, current| {
+                    current.updated_at < cutoff && !protected.contains(current.topic.as_str())
+                }) {
+                    deleted.push(removed.topic);
+                }
+            }
+            deleted.sort();
+            Ok(deleted)
         })
     }
 }
