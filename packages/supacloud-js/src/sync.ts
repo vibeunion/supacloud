@@ -195,6 +195,8 @@ export class SupaCloudShapeStore<
   private stagingChunks = 0;
   private stagingMustRefetch = false;
   private countedCurrentRecovery = false;
+  private recoveringExpiredOffset = false;
+  private pendingPostStagingDeltas: Array<ShapeChangeEvent<TRecord>> = [];
 
   private persistenceTail: Promise<void> = Promise.resolve();
   private detachPersistenceFn: (() => void) | null = null;
@@ -301,6 +303,45 @@ export class SupaCloudShapeStore<
     this.currentLsn = state.lsn;
     this.currentRlsRole = state.rlsRole;
     this.stagingRows = null;
+    this.recoveringExpiredOffset = false;
+    this.pendingPostStagingDeltas = [];
+  }
+
+  /**
+   * Marks an expired-offset recovery cycle active so concurrent live WebSocket
+   * `shape_change` deltas (such as RLS ownership-transfer `delete` evictions)
+   * arriving during async multi-chunk HTTP recovery are buffered and replayed
+   * in monotonic offset order right after snapshot replacement.
+   */
+  beginOffsetRecovery(): void {
+    this.recoveringExpiredOffset = true;
+    this.upToDate = false;
+  }
+
+  /**
+   * Releases an aborted expired-offset recovery barrier and replays any buffered
+   * deltas greater than `currentOffset`.
+   */
+  cancelOffsetRecovery(): void {
+    this.recoveringExpiredOffset = false;
+    if (this.stagingRows === null) {
+      this.drainPendingPostStagingDeltas();
+    }
+  }
+
+  private drainPendingPostStagingDeltas(): void {
+    if (
+      this.pendingPostStagingDeltas.length === 0 ||
+      this.stagingRows !== null ||
+      this.recoveringExpiredOffset
+    ) {
+      return;
+    }
+    const pending = this.pendingPostStagingDeltas.splice(0);
+    pending.sort((a, b) => a.offset - b.offset);
+    for (const delta of pending) {
+      this.applyChange(delta);
+    }
   }
 
   /**
@@ -426,7 +467,7 @@ export class SupaCloudShapeStore<
    */
   applySnapshotPayload(
     snapshot: ShapeSnapshotPayload<TRecord>,
-    options: { mustRefetch?: boolean } = {},
+    options: { mustRefetch?: boolean; deferPendingDrain?: boolean } = {},
   ): void {
     const chunkIndex = snapshot.chunk_index ?? 0;
     if (chunkIndex === 0 || this.stagingRows === null) {
@@ -438,6 +479,8 @@ export class SupaCloudShapeStore<
       this.stagingChunks = 0;
       this.stagingMustRefetch = Boolean(options.mustRefetch || snapshot.mode === "refetch");
       this.upToDate = false;
+    } else if (options.mustRefetch || snapshot.mode === "refetch") {
+      this.stagingMustRefetch = true;
     }
 
     for (const item of snapshot.rows) {
@@ -469,6 +512,7 @@ export class SupaCloudShapeStore<
     const recovered = this.stagingMustRefetch;
 
     this.stagingRows = null;
+    this.recoveringExpiredOffset = false;
     this.rows = committedRows;
     this.currentOffset = snapOffset;
     this.currentLsn = snapLsn;
@@ -490,12 +534,22 @@ export class SupaCloudShapeStore<
       chunkCount,
       recovered,
     });
+
+    if (!options.deferPendingDrain) {
+      this.drainPendingPostStagingDeltas();
+    }
   }
 
   /**
    * Applies an incremental `shape_change` delta strictly when `change.offset > currentOffset`.
+   * If a multi-chunk snapshot or expired-offset recovery is currently in flight, buffers the
+   * delta so it replays cleanly after `snapshot_replaced` rather than mutating stale rows.
    */
   applyChange(change: ShapeChangeEvent<TRecord>): boolean {
+    if (this.stagingRows !== null || this.recoveringExpiredOffset) {
+      this.pendingPostStagingDeltas.push(change);
+      return false;
+    }
     if (change.offset <= this.currentOffset) {
       return false;
     }
@@ -517,22 +571,42 @@ export class SupaCloudShapeStore<
   /**
    * Applies an HTTP `pullRealtime` or `pullSnapshot` response envelope.
    */
-  applyPullResponse(response: RealtimeShapePullResponse<TRecord>): void {
+  applyPullResponse(
+    response: RealtimeShapePullResponse<TRecord>,
+    options: { mustRefetch?: boolean } = {},
+  ): void {
+    const forcedRefetch = Boolean(
+      options.mustRefetch || response.must_refetch || response.recovered_via_snapshot,
+    );
     if (response.snapshot) {
       this.applySnapshotPayload(response.snapshot, {
-        mustRefetch: Boolean(response.must_refetch || response.recovered_via_snapshot),
+        mustRefetch: forcedRefetch,
+        deferPendingDrain: true,
       });
     }
     if (!response.snapshot?.has_more) {
-      for (const change of response.changes) {
-        this.applyChange(change);
+      if (this.pendingPostStagingDeltas.length > 0) {
+        const merged = [
+          ...response.changes,
+          ...this.pendingPostStagingDeltas.splice(0),
+        ];
+        merged.sort((a, b) => a.offset - b.offset);
+        for (const change of merged) {
+          this.applyChange(change);
+        }
+      } else {
+        for (const change of response.changes) {
+          this.applyChange(change);
+        }
       }
       if (response.up_to_date) {
         this.upToDate = true;
         if (response.next_offset > this.currentOffset) {
           this.currentOffset = response.next_offset;
         }
-        const recovered = Boolean(response.recovered_via_snapshot);
+        const recovered = Boolean(
+          options.mustRefetch || response.recovered_via_snapshot || response.must_refetch,
+        );
         if (recovered && !this.countedCurrentRecovery) {
           this.recoveries += 1;
         }
@@ -865,6 +939,7 @@ export class SupaCloudSyncClient {
       maxPages?: number;
       filterValue?: string | null;
       clientId?: string;
+      recovery?: boolean;
     } = {},
   ): Promise<SupaCloudShapeStore<TRecord>> {
     const pageSize = Math.max(1, Math.trunc(options.pageSize ?? 1000));
@@ -887,7 +962,7 @@ export class SupaCloudSyncClient {
         },
         options,
       );
-      store.applyPullResponse(page);
+      store.applyPullResponse(page, { mustRefetch: Boolean(options.recovery) });
       chunkIndex += 1;
 
       const snap = page.snapshot;
@@ -896,6 +971,111 @@ export class SupaCloudSyncClient {
       }
       cursor = snap.next_cursor;
       snapshotId = snap.snapshot_id;
+    }
+
+    await store.flushPersistence();
+
+    if (options.clientId) {
+      await this.ackCheckpoint(
+        {
+          client_id: options.clientId,
+          shape_key: shapeKey,
+          last_cursor: String(store.offset),
+        },
+        options,
+      );
+    }
+
+    return store;
+  }
+
+  /**
+   * Synchronizes `store` over `POST .../shapes/{shape}/pull` (`engine: "realtime"`):
+   * - Applies incremental deltas (including RLS ownership-transfer `delete` evictions)
+   *   when `store.offset` is still within the server's retention window.
+   * - Automatically drains all multi-chunk exported `REPEATABLE READ` snapshot pages
+   *   (`snapshot_cursor` + `snapshot_id`) on initial sync (`offset = 0`) or expired-cursor
+   *   recovery (`must_refetch = true`), atomically replacing local PostgreSQL / PGlite cache.
+   */
+  async syncShapeRealtime<
+    TRecord extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    shapeKey: string,
+    store: SupaCloudShapeStore<TRecord> = new SupaCloudShapeStore<TRecord>(),
+    options: SupaCloudSyncRequestOptions & {
+      pageSize?: number;
+      deltaLimit?: number;
+      maxPages?: number;
+      filterValue?: string | null;
+      snapshot?: "auto" | "always" | "never";
+      clientId?: string;
+    } = {},
+  ): Promise<SupaCloudShapeStore<TRecord>> {
+    const pageSize = Math.max(1, Math.trunc(options.pageSize ?? 1000));
+    const deltaLimit = Math.max(1, Math.trunc(options.deltaLimit ?? 1000));
+    const maxPages = Math.max(1, Math.trunc(options.maxPages ?? 200));
+
+    let sinceOffset = store.offset;
+    let cursor: string | null = null;
+    let snapshotId: string | null = null;
+    let chunkIndex = 0;
+    let latchedRefetch = false;
+
+    for (let step = 0; step < maxPages; step += 1) {
+      options.signal?.throwIfAborted();
+      const page: RealtimeShapePullResponse<TRecord> = await this.pullRealtime<TRecord>(
+        shapeKey,
+        {
+          since_offset: sinceOffset,
+          limit: deltaLimit,
+          snapshot: options.snapshot ?? "auto",
+          snapshot_limit: pageSize,
+          ...(cursor ? { snapshot_cursor: cursor } : {}),
+          ...(snapshotId ? { snapshot_id: snapshotId } : {}),
+          ...(options.filterValue !== undefined ? { filter_value: options.filterValue } : {}),
+        },
+        options,
+      );
+
+      if (page.snapshot) {
+        if (
+          chunkIndex === 0 &&
+          Boolean(
+            page.must_refetch ||
+              page.recovered_via_snapshot ||
+              page.snapshot.mode === "refetch",
+          )
+        ) {
+          latchedRefetch = true;
+        }
+        const normalizedSnapshot: ShapeSnapshotPayload<TRecord> = {
+          ...page.snapshot,
+          chunk_index: chunkIndex,
+        };
+        store.applyPullResponse(
+          { ...page, snapshot: normalizedSnapshot },
+          { mustRefetch: latchedRefetch },
+        );
+        chunkIndex += 1;
+
+        if (
+          normalizedSnapshot.has_more &&
+          normalizedSnapshot.next_cursor &&
+          normalizedSnapshot.snapshot_id
+        ) {
+          cursor = normalizedSnapshot.next_cursor;
+          snapshotId = normalizedSnapshot.snapshot_id;
+          continue;
+        }
+        break;
+      }
+
+      store.applyPullResponse(page);
+      if (!page.up_to_date && page.changes.length > 0 && store.offset > sinceOffset) {
+        sinceOffset = store.offset;
+        continue;
+      }
+      break;
     }
 
     await store.flushPersistence();
@@ -978,6 +1158,12 @@ export class SupaCloudSyncClient {
       try {
         const text = typeof evt.data === "string" ? evt.data : String(evt.data);
         const frame = JSON.parse(text) as ShapeStreamFrame<TRecord>;
+        if (
+          frame.event === "shape_offset_expired" &&
+          options.autoHealExpiredOffset !== false
+        ) {
+          store.beginOffsetRecovery();
+        }
         store.applyStreamFrame(frame);
 
         if (frame.event === "shape_up_to_date" && options.onCheckpoint) {
@@ -995,10 +1181,18 @@ export class SupaCloudSyncClient {
         ) {
           void this.hydrateShapeStore<TRecord>(shapeKey, store, {
             subscriberJwt: token,
+            recovery: true,
             ...(options.chunkSize !== undefined ? { pageSize: options.chunkSize } : {}),
-          }).catch((err: unknown) =>
-            options.onError?.(err instanceof Error ? err : new Error(String(err))),
-          );
+          })
+            .then(async () => {
+              if (!closed && options.onCheckpoint) {
+                await options.onCheckpoint(store.offset, store.lsn);
+              }
+            })
+            .catch((err: unknown) => {
+              store.cancelOffsetRecovery();
+              options.onError?.(err instanceof Error ? err : new Error(String(err)));
+            });
         }
       } catch (err: unknown) {
         options.onError?.(err instanceof Error ? err : new Error(String(err)));
