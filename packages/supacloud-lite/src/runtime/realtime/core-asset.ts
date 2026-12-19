@@ -10,7 +10,8 @@
  *    publishes prebuilt cores for every supported platform.
  * 4. `<dir of executable>/native/<library>` — sidecar layout for unpacked
  *    installs.
- * 5. `crates/realtime-core/target/{release,debug}` — development builds.
+ * 5. `crates/realtime-core/target/{release,debug}` and unified workspace
+ *    `crates/target/{release,debug}` — development builds.
  *
  * Missing or mismatched resources fail closed with
  * {@link RealtimeCoreUnavailableError}; there is no silent fallback to an
@@ -181,10 +182,11 @@ async function resolveLibraryPath(
   let current = here
   for (let depth = 0; depth < 8; depth += 1) {
     for (const profile of ['release', 'debug']) {
-      for (const candidate of [
-        join(current, 'crates', 'target', profile, name),
+      const devCandidates = [
         join(current, 'crates', 'realtime-core', 'target', profile, name),
-      ]) {
+        join(current, 'crates', 'target', profile, name),
+      ]
+      for (const candidate of devCandidates) {
         if (existsSync(candidate)) {
           return { path: candidate, cleanup: async () => {} }
         }
@@ -211,7 +213,7 @@ export async function openRealtimeCore(
     throw new RealtimeCoreUnavailableError(
       `realtime core library not found. Looked for ${realtimeCoreLibraryName()} in ` +
         `$SUPACLOUD_LITE_REALTIME_CORE, the embedded standalone asset, ` +
-        `${join(executableDir(), 'native')} and crates/realtime-core/target. ` +
+        `${join(executableDir(), 'native')}, crates/realtime-core/target and crates/target. ` +
         `Run "bun run build:realtime-core" or use a standalone build that embeds it.`
     )
   }

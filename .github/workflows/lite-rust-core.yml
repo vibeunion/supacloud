@@ -8,6 +8,8 @@ name: SupaCloud Lite Rust Realtime core
 on:
   pull_request:
     paths:
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
       - "crates/realtime-core/**"
       - "packages/supacloud-lite/src/runtime/realtime/**"
       - "packages/supacloud-lite/src/project-runtime.ts"
@@ -23,6 +25,8 @@ on:
   push:
     branches: ["main"]
     paths:
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
       - "crates/realtime-core/**"
       - "packages/supacloud-lite/src/runtime/realtime/**"
       - "packages/supacloud-lite/src/project-runtime.ts"

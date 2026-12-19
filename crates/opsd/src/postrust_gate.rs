@@ -411,13 +411,7 @@ impl PostrustRuntimePort for HostPostrustRuntime {
             if before.is_some() && before != after {
                 return Err("MainPID starttime changed before SIGUSR1".to_owned());
             }
-            #[cfg(unix)]
-            {
-                let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) };
-                if rc != 0 {
-                    return Err(std::io::Error::last_os_error().to_string());
-                }
-            }
+            supacloud_runtime_core::process::send_os_pid_sigusr1(pid)?;
             Ok(())
         })
     }

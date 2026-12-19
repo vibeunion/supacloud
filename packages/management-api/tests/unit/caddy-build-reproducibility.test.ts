@@ -219,30 +219,22 @@ exit 1
     );
   });
 
-  test("pins the HTTP cache handler and Badger storage modules", () => {
-    expect(builder).toContain('CACHE_MODULE_VERSION="${CACHE_MODULE_VERSION:-07d7af2130699eb840e1f4ed49ef817da4201c2e}"');
-    expect(builder).toContain('CACHE_STORAGE_MODULE_VERSION="${CACHE_STORAGE_MODULE_VERSION:-81250fe6fc63358ff9f12faa72b01f36e48ed60c}"');
-    expect(builder).toContain('BADGER_STORAGE_MODULE_VERSION="${BADGER_STORAGE_MODULE_VERSION:-v0.0.23}"');
-    expect(builder).toContain("github.com/caddyserver/cache-handler@");
-    expect(builder).toContain("github.com/darkweak/storages/simplefs/caddy@");
-    expect(builder).toContain("github.com/darkweak/storages/badger/caddy@");
-    expect(caddyDockerfile).toContain("github.com/caddyserver/cache-handler@07d7af2130699eb840e1f4ed49ef817da4201c2e");
-    expect(caddyDockerfile).toContain("github.com/darkweak/storages/simplefs/caddy@81250fe6fc63358ff9f12faa72b01f36e48ed60c");
-    expect(caddyDockerfile).toContain("github.com/darkweak/storages/badger/caddy@v0.0.23");
+  test("excludes deprecated HTTP cache handler, Badger, and SimpleFS storage modules", () => {
+    for (const source of [builder, caddyDockerfile, devDockerfile]) {
+      expect(source).not.toContain("github.com/caddyserver/cache-handler");
+      expect(source).not.toContain("github.com/darkweak/storages/simplefs/caddy");
+      expect(source).not.toContain("github.com/darkweak/storages/badger/caddy");
+    }
+    expect(builder).not.toContain("CACHE_MODULE");
+    expect(builder).not.toContain("BADGER_STORAGE_MODULE");
   });
 
-  test("Caddy smoke covers the Badger static cache miss and hit contract", () => {
-    expect(caddySmoke).toContain('"handler": "cache"');
-    expect(caddySmoke).toContain('"cache_name": "supacloud-static"');
-    expect(caddySmoke).toContain('"found": true');
-    expect(caddySmoke).toContain('^Cache-Status: .*fwd=uri-miss');
-    expect(caddySmoke).toContain('^Cache-Status: .*hit');
+  test("Caddy smoke covers immutable static file_server Cache-Control without cache-handler", () => {
+    expect(caddySmoke).not.toContain('"handler": "cache"');
+    expect(caddySmoke).not.toContain('"cache_name"');
+    expect(caddySmoke).toContain('"handler": "file_server"');
+    expect(caddySmoke).toContain('"precompressed": { "br": {}, "zstd": {}, "gzip": {} }');
     expect(caddySmoke).toContain('^Cache-Control: public, max-age=31536000, immutable');
-  });
-
-  test("pins the public image cache storage to an immutable upstream commit", () => {
-    expect(builder).toContain("81250fe6fc63358ff9f12faa72b01f36e48ed60c");
-    expect(builder).toContain("github.com/darkweak/storages/simplefs/caddy@");
   });
 
   test("self-host and development Compose build the pinned custom Caddy image", () => {
@@ -253,12 +245,6 @@ exit 1
     expect(caddyDockerfile).toContain("xcaddy/cmd/xcaddy@v0.4.7");
     expect(caddyDockerfile).toContain(
       "github.com/mholt/caddy-ratelimit@5625512f24f6f59d6f64fb3aafe5eecff0b286db",
-    );
-    expect(caddyDockerfile).toContain(
-      "github.com/caddyserver/cache-handler@07d7af2130699eb840e1f4ed49ef817da4201c2e",
-    );
-    expect(caddyDockerfile).toContain(
-      "github.com/darkweak/storages/simplefs/caddy@81250fe6fc63358ff9f12faa72b01f36e48ed60c",
     );
     expect(caddyDockerfile).not.toContain("@latest");
     expect(caddyDockerfile).toContain('ENTRYPOINT ["/usr/local/bin/supacloud-caddy-entrypoint"]');
@@ -297,9 +283,9 @@ exit 1
     );
     expect(integration).toContain("supacloud-caddy:2.11.9-ratelimit list-modules");
     expect(integration).toContain("grep -Fx http.handlers.rate_limit");
-    expect(integration).toContain("grep -Fx http.handlers.cache");
-    expect(integration).toContain("grep -Fx storages.cache.simplefs");
-    expect(integration).toContain("grep -Fx storages.cache.badger");
+    expect(integration).not.toContain("http.handlers.cache");
+    expect(integration).not.toContain("storages.cache.simplefs");
+    expect(integration).not.toContain("storages.cache.badger");
     expect(integration).toContain("grep -Fx http.matchers.query");
     expect(integration).toContain(
       '$RUNNER_TEMP/caddy-ci.json:/etc/supacloud/caddy/config.json:ro',

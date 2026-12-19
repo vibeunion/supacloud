@@ -242,6 +242,7 @@ const AUTH_FAILURE_WINDOW_MS = Number(process.env.EDGE_AUTH_FAILURE_WINDOW_MS) |
 const AUTH_FAILURE_LIMIT = Number(process.env.EDGE_AUTH_FAILURE_LIMIT) || 8;
 const AUTH_FAILURE_COOLDOWN_MS = Number(process.env.EDGE_AUTH_FAILURE_COOLDOWN_MS) || 60_000;
 const AUTH_FAILURE_MAX_ENTRIES = Number(process.env.EDGE_AUTH_FAILURE_MAX_ENTRIES) || 2_048;
+const LOCKS_DATA_GATEWAY_URL = process.env.LOCKS_DATA_GATEWAY_URL?.trim() || "";
 const PGREDIS_RUNTIME_INTERNAL_URL = process.env.PGREDIS_RUNTIME_INTERNAL_URL?.trim() || "";
 const PGREDIS_RUNTIME_INTERNAL_TOKEN = process.env.PGREDIS_RUNTIME_INTERNAL_TOKEN?.trim() || "";
 const PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS = Number(process.env.PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS) || 5_000;
@@ -885,6 +886,7 @@ async function dispatchFunction(
         if (scopes.length === 0) return undefined;
         return {
           managementApiUrl: MGMT_API,
+          ...(LOCKS_DATA_GATEWAY_URL ? { locksApiUrl: LOCKS_DATA_GATEWAY_URL } : {}),
           projectRef,
           capabilityToken: createPlatformCapability(PLATFORM_CAPABILITY_SECRET, {
             projectRef,

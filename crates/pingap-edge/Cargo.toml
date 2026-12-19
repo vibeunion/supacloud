@@ -1,0 +1,45 @@
+[package]
+name = "supacloud-pingap-edge"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+supacloud-fs-authority = { path = "../fs-authority" }
+
+ahash = "0.8"
+arc-swap = "1.7"
+async-trait.workspace = true
+bytes.workspace = true
+cap-std.workspace = true
+clap = { version = "4.5", default-features = false, features = ["derive", "std", "help", "usage"] }
+hex.workspace = true
+http.workspace = true
+moka.workspace = true
+parking_lot.workspace = true
+pingap-acme = { version = "0.16.1", default-features = false, features = ["tls-rustls"] }
+pingap-cache = { version = "0.16.1" }
+pingap-certificate = { version = "0.16.1", default-features = false, features = ["tls-rustls"] }
+pingap-config = { version = "0.16.1" }
+pingap-core = { version = "0.16.1" }
+pingap-location = { version = "0.16.1" }
+pingap-logger = { version = "0.16.1" }
+pingap-performance = { version = "0.16.1", default-features = false, features = ["tls-rustls"] }
+pingap-plugin = { version = "0.16.1" }
+pingap-proxy = { version = "0.16.1", default-features = false, features = ["tls-rustls"] }
+pingap-upstream = { version = "0.16.1", default-features = false, features = ["tls-rustls"] }
+pingap-util = { version = "0.16.1" }
+pingora = { version = "0.9.0", default-features = false, features = ["lb", "cache", "rustls"] }
+regex.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+toml = "1.1"
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio-test = "0.4"

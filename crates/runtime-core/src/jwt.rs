@@ -1,0 +1,236 @@
+use arc_swap::ArcSwap;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use jsonwebtoken::jwk::{Jwk, JwkSet};
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use moka::sync::Cache;
+use ring::digest::{digest, SHA256};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifiedJwtClaims {
+    pub role: Option<String>,
+    pub sub: Option<String>,
+    pub exp: Option<u64>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructuralJwk {
+    pub kid: String,
+    pub kty: String,
+    pub alg: String,
+    pub crv: Option<String>,
+    pub x: Option<String>,
+    pub y: Option<String>,
+    pub n: Option<String>,
+    pub e: Option<String>,
+}
+
+/// Unified JWT & JWKS verifier shared by `data-gateway` and `realtime-gateway`.
+/// Uses `ArcSwap` for zero-lock global HS256 secret rotation and a `moka::sync::Cache`
+/// keyed by SHA-256 material fingerprint so EC/RSA/OKP public key parsing is amortized to O(1).
+pub struct UnifiedJwtVerifier {
+    global_hs256_secret: ArcSwap<Option<String>>,
+    decoding_keys: Cache<String, Arc<DecodingKey>>,
+}
+
+impl Default for UnifiedJwtVerifier {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl UnifiedJwtVerifier {
+    pub fn new(global_secret: Option<String>) -> Self {
+        Self {
+            global_hs256_secret: ArcSwap::from_pointee(global_secret.filter(|s| !s.is_empty())),
+            decoding_keys: Cache::builder().max_capacity(4_096).build(),
+        }
+    }
+
+    pub fn set_global_secret(&self, secret: String) {
+        let next = (!secret.is_empty()).then_some(secret);
+        self.global_hs256_secret.store(Arc::new(next));
+    }
+
+    pub fn decode_unverified(token: &str) -> Option<VerifiedJwtClaims> {
+        let mut parts = token.split('.');
+        let _header = parts.next()?;
+        let payload = parts.next()?;
+        let _sig = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        serde_json::from_slice::<VerifiedJwtClaims>(&bytes).ok()
+    }
+
+    pub fn extract_raw_payload_json(token: &str) -> Option<Value> {
+        let payload = token.split('.').nth(1)?;
+        let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        serde_json::from_slice::<Value>(&bytes).ok()
+    }
+
+    fn hs256_key(&self, secret: &str) -> Option<Arc<DecodingKey>> {
+        let fp = format!(
+            "hs256:{}",
+            hex::encode(digest(&SHA256, secret.as_bytes()).as_ref())
+        );
+        if let Some(cached) = self.decoding_keys.get(&fp) {
+            return Some(cached);
+        }
+        let parsed = Arc::new(DecodingKey::from_secret(secret.as_bytes()).ok()?);
+        self.decoding_keys.insert(fp, Arc::clone(&parsed));
+        Some(parsed)
+    }
+
+    fn jwk_key(&self, jwk: &Jwk) -> Option<Arc<DecodingKey>> {
+        if !jwk.is_supported() {
+            return None;
+        }
+        let serialized = serde_json::to_vec(jwk).ok()?;
+        let fp = format!("jwk:{}", hex::encode(digest(&SHA256, &serialized).as_ref()));
+        if let Some(cached) = self.decoding_keys.get(&fp) {
+            return Some(cached);
+        }
+        let parsed = Arc::new(DecodingKey::from_jwk(jwk).ok()?);
+        self.decoding_keys.insert(fp, Arc::clone(&parsed));
+        Some(parsed)
+    }
+
+    fn structural_jwk_key(&self, key: &StructuralJwk) -> Option<(Algorithm, Arc<DecodingKey>)> {
+        let alg = match key.alg.as_str() {
+            "ES256" => Algorithm::ES256,
+            "RS256" => Algorithm::RS256,
+            "EdDSA" => Algorithm::EdDSA,
+            _ => match key.kty.as_str() {
+                "EC" => Algorithm::ES256,
+                "RSA" => Algorithm::RS256,
+                "OKP" => Algorithm::EdDSA,
+                _ => return None,
+            },
+        };
+        let fp_src = format!(
+            "struct:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}",
+            key.kid, key.kty, key.alg, key.crv, key.x, key.y, key.n, key.e
+        );
+        let fp = hex::encode(digest(&SHA256, fp_src.as_bytes()).as_ref());
+        if let Some(cached) = self.decoding_keys.get(&fp) {
+            return Some((alg, cached));
+        }
+        let dk = match key.kty.as_str() {
+            "EC" => DecodingKey::from_ec_components(key.x.as_deref()?, key.y.as_deref()?).ok()?,
+            "RSA" => DecodingKey::from_rsa_components(key.n.as_deref()?, key.e.as_deref()?).ok()?,
+            "OKP" => DecodingKey::from_ed_components(key.x.as_deref()?).ok()?,
+            _ => return None,
+        };
+        let arc = Arc::new(dk);
+        self.decoding_keys.insert(fp, Arc::clone(&arc));
+        Some((alg, arc))
+    }
+
+    fn verify_with_key(
+        token: &str,
+        alg: Algorithm,
+        key: &DecodingKey,
+    ) -> Option<VerifiedJwtClaims> {
+        let mut validation = Validation::new(alg);
+        validation.required_spec_claims.clear();
+        validation.validate_aud = false;
+        validation.validate_exp = false; // Checked explicitly with 0 leeway to match legacy semantics
+        let decoded = decode::<VerifiedJwtClaims>(token, key, &validation).ok()?;
+        if let Some(exp) = decoded.claims.exp {
+            if exp < jsonwebtoken::get_current_timestamp() {
+                return None;
+            }
+        }
+        Some(decoded.claims)
+    }
+
+    pub fn verify_hs256(
+        &self,
+        token: &str,
+        tenant_secret: Option<&str>,
+    ) -> Option<VerifiedJwtClaims> {
+        let header = decode_header(token).ok()?;
+        if header.alg != Algorithm::HS256 {
+            return None;
+        }
+        if let Some(sec) = tenant_secret.filter(|s| !s.is_empty()) {
+            let dk = self.hs256_key(sec)?;
+            if let Some(claims) = Self::verify_with_key(token, Algorithm::HS256, &dk) {
+                return Some(claims);
+            }
+        }
+        let global = self.global_hs256_secret.load();
+        if let Some(ref g) = **global {
+            let dk = self.hs256_key(g)?;
+            if let Some(claims) = Self::verify_with_key(token, Algorithm::HS256, &dk) {
+                return Some(claims);
+            }
+        }
+        None
+    }
+
+    pub fn verify_jwk_set(&self, token: &str, jwks: &JwkSet) -> Option<VerifiedJwtClaims> {
+        let header = decode_header(token).ok()?;
+        if !matches!(
+            header.alg,
+            Algorithm::ES256 | Algorithm::RS256 | Algorithm::EdDSA
+        ) {
+            return None;
+        }
+        let candidates: Vec<&Jwk> = match header.kid.as_deref() {
+            Some(kid) => jwks.find(kid).into_iter().collect(),
+            None => jwks.keys.iter().collect(),
+        };
+        for jwk in candidates {
+            let Some(dk) = self.jwk_key(jwk) else {
+                continue;
+            };
+            if let Some(claims) = Self::verify_with_key(token, header.alg, &dk) {
+                return Some(claims);
+            }
+        }
+        None
+    }
+
+    pub fn verify_structural_jwks(
+        &self,
+        token: &str,
+        keys: &[StructuralJwk],
+    ) -> Option<VerifiedJwtClaims> {
+        if keys.is_empty() {
+            return None;
+        }
+        let header = decode_header(token).ok()?;
+        if !matches!(
+            header.alg,
+            Algorithm::ES256 | Algorithm::RS256 | Algorithm::EdDSA
+        ) {
+            return None;
+        }
+        for k in keys {
+            if let Some(ref wanted_kid) = header.kid {
+                if !k.kid.is_empty() && &k.kid != wanted_kid {
+                    continue;
+                }
+            }
+            let Some((key_alg, dk)) = self.structural_jwk_key(k) else {
+                continue;
+            };
+            if key_alg != header.alg {
+                continue;
+            }
+            if let Some(claims) = Self::verify_with_key(token, header.alg, &dk) {
+                return Some(claims);
+            }
+        }
+        None
+    }
+}

@@ -1,9 +1,8 @@
 [package]
 name = "supacloud-worker-supervisor"
 version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
-description = "Rust Process Pool Supervisor, Per-Tenant Fair-Share Backpressure, Explicit Lifecycle Drain, and OS Quarantine Fence for thin Bun JS Edge Workers"
+edition.workspace = true
+license.workspace = true
 
 [lib]
 name = "supacloud_worker_supervisor"
@@ -14,21 +13,34 @@ name = "supacloud-worker-supervisor"
 path = "src/main.rs"
 
 [dependencies]
-supacloud-runtime-core = { path = "../runtime-core" }
-supacloud-contracts = { path = "../contracts" }
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
-tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
-tower-http = { version = "0.6", features = ["trace"] }
-parking_lot = "0.12"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-uuid = { version = "1", features = ["v4", "fast-rng"] }
-thiserror = "2"
-tracing = "0.1"
-libc = "0.2"
+supacloud-runtime-core.workspace = true
+supacloud-contracts.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-postgres.workspace = true
+deadpool-postgres.workspace = true
+dashmap.workspace = true
+rustix.workspace = true
+jiff.workspace = true
+croner.workspace = true
+metrics.workspace = true
+backon.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+bytes.workspace = true
+tower-http.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ring.workspace = true
+base64.workspace = true
+hex.workspace = true
+url.workspace = true
+ipnet.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 
-[profile.release]
-lto = "thin"
-codegen-units = 1
-strip = true
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,12 +1,11 @@
 use crate::broadcast::ChannelHub;
 use crate::tenant::TenantConfig;
 use crate::wal::{self, ChangeFeed, PublicationFilter};
-use parking_lot::Mutex;
+use dashmap::DashMap;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 use tokio_postgres::error::SqlState;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -103,56 +102,63 @@ $1, NULL, $2, \
 'actions', '', \
 'add-tables', '')";
 
+struct TenantListenerControl {
+    stop_tx: oneshot::Sender<()>,
+    wake_notify: Arc<Notify>,
+}
+
 pub struct PostgresListenerManager {
     hub: Arc<ChannelHub>,
-    active_listeners: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    active_listeners: Arc<DashMap<String, TenantListenerControl>>,
 }
 
 impl PostgresListenerManager {
     pub fn new(hub: Arc<ChannelHub>) -> Arc<Self> {
+        let active_listeners: Arc<DashMap<String, TenantListenerControl>> =
+            Arc::new(DashMap::new());
+        let listeners_for_hook = Arc::clone(&active_listeners);
+        hub.set_tenant_wake_hook(Arc::new(move |tenant_id: &str| {
+            if let Some(ctrl) = listeners_for_hook.get(tenant_id) {
+                ctrl.wake_notify.notify_one();
+            }
+        }));
         Arc::new(Self {
             hub,
-            active_listeners: Mutex::new(HashMap::new()),
+            active_listeners,
         })
     }
 
     /// Start a Postgres CDC poller for a given tenant
     pub fn start_listener(&self, tenant: TenantConfig) {
         let tenant_id = tenant.id.clone();
-        let mut map = self.active_listeners.lock();
-
-        // If listener already running for this tenant, stop previous one
-        if let Some(stop_tx) = map.remove(&tenant_id) {
-            let _ = stop_tx.send(());
+        if let Some((_, prev)) = self.active_listeners.remove(&tenant_id) {
+            let _ = prev.stop_tx.send(());
         }
 
         let (stop_tx, stop_rx) = oneshot::channel();
-        map.insert(tenant_id.clone(), stop_tx);
+        let wake_notify = Arc::new(Notify::new());
+        self.active_listeners.insert(
+            tenant_id,
+            TenantListenerControl {
+                stop_tx,
+                wake_notify: Arc::clone(&wake_notify),
+            },
+        );
 
         let hub = self.hub.clone();
         tokio::spawn(async move {
-            run_listener_loop(hub, tenant, stop_rx).await;
+            run_listener_loop(hub, tenant, stop_rx, wake_notify).await;
         });
     }
 
     /// Stop listener for a tenant
     pub fn stop_listener(&self, tenant_id: &str) {
-        let mut map = self.active_listeners.lock();
-        if let Some(stop_tx) = map.remove(tenant_id) {
-            let _ = stop_tx.send(());
+        if let Some((_, prev)) = self.active_listeners.remove(tenant_id) {
+            let _ = prev.stop_tx.send(());
         }
     }
 }
 
-/// Builds the connection from the tenant's fields instead of interpolating a
-/// keyword string.
-///
-/// The string form broke in two ways: an empty password produced
-/// `password=` and `tokio-postgres` rejected the whole string as invalid (so a
-/// trust-authenticated or otherwise passwordless tenant silently received no
-/// CDC at all), and a password containing a space or a quote corrupted the
-/// keyword/value parsing. Setting the fields directly has neither problem, and
-/// an absent `dbname` still defaults to the user name on the server.
 pub(crate) fn connection_config(tenant: &TenantConfig) -> tokio_postgres::Config {
     let mut config = tokio_postgres::Config::new();
     config
@@ -193,13 +199,18 @@ fn change_feed(tenant: &TenantConfig) -> ChangeFeed {
 
 enum Outcome {
     Stopped,
+    IdleStandby,
     Retry(String),
 }
+
+const IDLE_DISCONNECT_GRACE: Duration = Duration::from_secs(2);
+const IDLE_SLOT_STANDBY_HEARTBEAT: Duration = Duration::from_secs(30);
 
 async fn run_listener_loop(
     hub: Arc<ChannelHub>,
     tenant: TenantConfig,
     mut stop_rx: oneshot::Receiver<()>,
+    wake_notify: Arc<Notify>,
 ) {
     let tenant_id = tenant.id.clone();
     let feed = change_feed(&tenant);
@@ -215,8 +226,6 @@ async fn run_listener_loop(
     let mut attempts = 0_u32;
 
     loop {
-        // Built per attempt, not once: `Config::connect` borrows it across the
-        // await, and a reconnect should not reuse a stale configuration.
         let config = connection_config(&tenant);
         let connection = tokio::select! {
             _ = &mut stop_rx => {
@@ -229,21 +238,36 @@ async fn run_listener_loop(
 
         match connection {
             Ok((client, connection)) => {
-                info!(tenant = %tenant_id, "Connected to Postgres for the change stream");
+                debug!(tenant = %tenant_id, "Connected to Postgres for the change stream");
                 backoff = Duration::from_millis(500);
-                // The protocol only advances while the connection is polled, so
-                // it owns a task of its own and the poller uses the client.
                 let driver = tokio::spawn(async move {
                     if let Err(error) = connection.await {
                         debug!(error = %error, "Postgres change stream connection closed");
                     }
                 });
-                let outcome = poll_changes(&hub, &tenant_id, &client, &feed, &mut stop_rx).await;
+                let outcome =
+                    poll_changes(&hub, &tenant_id, &client, &feed, &mut stop_rx, &wake_notify)
+                        .await;
                 driver.abort();
                 match outcome {
                     Outcome::Stopped => {
                         info!(tenant = %tenant_id, "Stopping Postgres CDC poller");
                         return;
+                    }
+                    Outcome::IdleStandby => {
+                        debug!(
+                            tenant = %tenant_id,
+                            "No active WebSocket subscribers; releasing Postgres socket for Scale-to-Zero standby"
+                        );
+                        drop(client);
+                        if hub.tenant_connection_count(&tenant_id) == 0 {
+                            tokio::select! {
+                                _ = &mut stop_rx => return,
+                                _ = wake_notify.notified() => {}
+                                _ = tokio::time::sleep(IDLE_SLOT_STANDBY_HEARTBEAT) => {}
+                            }
+                        }
+                        continue;
                     }
                     Outcome::Retry(error) => {
                         warn!(tenant = %tenant_id, error = %error, "Postgres CDC poller stopped, reconnecting");
@@ -251,9 +275,6 @@ async fn run_listener_loop(
                 }
             }
             Err(error) => {
-                // A tenant whose database is unreachable gets no CDC at all, so
-                // the first failure belongs in the log at a level an operator
-                // sees. The retries stay at debug.
                 if attempts == 1 {
                     warn!(tenant = %tenant_id, error = %error, "Failed to connect to Postgres for the change stream, retrying...");
                 } else {
@@ -271,13 +292,15 @@ async fn run_listener_loop(
     }
 }
 
-/// Streams the slot into the hub until the connection or the tenant goes away.
+/// Streams the slot into the hub while subscribers exist, and releases the PG
+/// connection after `IDLE_DISCONNECT_GRACE` when 0 sockets are connected.
 async fn poll_changes(
     hub: &Arc<ChannelHub>,
     tenant_id: &str,
     client: &tokio_postgres::Client,
     feed: &ChangeFeed,
     stop_rx: &mut oneshot::Receiver<()>,
+    wake_notify: &Arc<Notify>,
 ) -> Outcome {
     let slot = match ensure_slot(client, &feed.slot).await {
         Ok(slot) => slot,
@@ -292,10 +315,14 @@ async fn poll_changes(
         },
     };
     let mut broadcast_polling = true;
-    // Existing tenants may predate the pinned partition set. Create today's
-    // partitions before the first join probe rather than waiting six hours.
     if let Err(error) = client.batch_execute(ENSURE_MESSAGE_PARTITIONS_SQL).await {
         debug!(tenant = %tenant_id, %error, "Could not create realtime.messages partitions");
+    }
+    if let Err(error) = client
+        .batch_execute(crate::crdt_store::ENSURE_CRDT_SNAPSHOTS_SQL)
+        .await
+    {
+        debug!(tenant = %tenant_id, %error, "Could not ensure realtime.crdt_snapshots table");
     }
     let mut partitions_refreshed_at = std::time::Instant::now();
 
@@ -303,10 +330,27 @@ async fn poll_changes(
     let mut publication_missing = false;
     let mut refresh_at = std::time::Instant::now();
     let mut warned_missing_publication = false;
+    let mut idle_since: Option<std::time::Instant> = None;
 
     loop {
+        if hub.tenant_connection_count(tenant_id) == 0 {
+            let since = *idle_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= IDLE_DISCONNECT_GRACE {
+                // Drain/advance slot once before parking into Scale-to-Zero standby
+                let _ = client
+                    .query(DISCARD_SLOT_SQL, &[&slot, &feed.max_changes])
+                    .await;
+                return Outcome::IdleStandby;
+            }
+        } else {
+            idle_since = None;
+        }
+
         tokio::select! {
             _ = &mut *stop_rx => return Outcome::Stopped,
+            _ = wake_notify.notified() => {
+                idle_since = None;
+            }
             _ = tokio::time::sleep(feed.interval) => {}
         }
         if client.is_closed() {

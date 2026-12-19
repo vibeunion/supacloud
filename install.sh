@@ -1869,6 +1869,20 @@ install_pgredis_runtime() {
     mkdir -p "$PGREDIS_RUNTIME_SOURCE_DIR"
     install -d -o supacloud-pgredis -g supacloud-pgredis -m 0700 \
         "$PGREDIS_TENANT_CONFIG_DIR"
+    local effective_pgredis_engine="${SUPACLOUD_PGREDIS_ENGINE:-${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}}"
+    if [[ "$effective_pgredis_engine" != "legacy-bun" ]]; then
+        local pgredis_token
+        pgredis_token="$(supacloud_stable_secret "$PGREDIS_RUNTIME_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN "$(openssl rand -hex 32)")"
+        supacloud_write_service_env_pairs "$PGREDIS_RUNTIME_ENV_FILE" \
+            PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
+            PGREDIS_RUNTIME_HOST 127.0.0.1 \
+            PGREDIS_RUNTIME_PORT "${DATA_GATEWAY_PORT:-9112}" \
+            PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" || return 1
+        chmod 600 "$PGREDIS_RUNTIME_ENV_FILE"
+        systemctl disable --now supacloud-pgredis-runtime >/dev/null 2>&1 || true
+        log_info "pgredis-runtime consolidated into Rust supacloud-data-gateway (127.0.0.1:${DATA_GATEWAY_PORT:-9112}); standalone Bun service skipped"
+        return 0
+    fi
     if [[ -z "$PGR_BIN_NAME" && "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
         log_error "Forced release mode does not support architecture: $ARCH"
         return 1
@@ -2002,6 +2016,7 @@ install_caddy_gateway() {
     done
 
     mkdir -p /etc/supacloud/caddy /var/lib/supacloud/caddy /opt/supacloud/bin
+    rm -rf /var/lib/supacloud/caddy/http-cache /var/lib/supacloud/caddy/http-cache-v2 /data/supacloud-public-image-cache
 
     local arch="amd64"
     case "$(uname -m)" in
@@ -2029,14 +2044,14 @@ install_caddy_gateway() {
         curl -fsSL "$SUPACLOUD_CADDY_URL" -o "$target"
         chmod 0755 "$target"
     elif [[ -x "${SCRIPT_DIR}/scripts/build_supacloud_caddy.sh" ]] && command -v go >/dev/null 2>&1; then
-        log_info "Building supacloud-caddy locally with xcaddy, rate-limit, and HTTP cache modules..."
+        log_info "Building supacloud-caddy locally with xcaddy and rate-limit module..."
         GOTOOLCHAIN="go${GO_VERSION}" GOBIN=/usr/local/bin go install "github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}"
         PATH="/usr/local/bin:$PATH" GO_VERSION="$GO_VERSION" XCADDY_VERSION="$XCADDY_VERSION" \
             OUT_DIR=/tmp/supacloud-caddy-build "${SCRIPT_DIR}/scripts/build_supacloud_caddy.sh"
         install -m 0755 "/tmp/supacloud-caddy-build/supacloud-caddy-linux-${arch}" "$target"
         rm -rf /tmp/supacloud-caddy-build
     elif [[ "${SUPACLOUD_ALLOW_STOCK_CADDY_FALLBACK:-false}" == "true" ]]; then
-        log_warn "Installing stock Caddy fallback without SupaCloud rate-limit/cache modules. Do not use this for production delivery optimization."
+        log_warn "Installing stock Caddy fallback without SupaCloud rate-limit module. Do not use this for production rate limiting."
         local caddy_version="${CADDY_VERSION:-2.11.9}"
         local caddy_url="https://github.com/caddyserver/caddy/releases/download/v${caddy_version}/caddy_${caddy_version}_linux_${arch}.tar.gz"
         mkdir -p /tmp/supacloud-caddy
@@ -3509,6 +3524,12 @@ install_storage_data_plane() {
     local unit_dst="/etc/systemd/system/supacloud-storage-data-plane.service"
     local binary="/usr/local/bin/supacloud"
     local port="${STORAGE_DATA_PLANE_PORT:-9108}"
+    local effective_storage_engine="${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}"
+    if [[ "$effective_storage_engine" != "legacy-bun" ]]; then
+        systemctl disable --now supacloud-storage-data-plane >/dev/null 2>&1 || true
+        log_info "Rust supacloud-data-gateway owns storage data-plane (:9112 + :${port}); standalone Bun supacloud-storage-data-plane.service disabled"
+        return 0
+    fi
     if [[ ! -f "$unit_src" ]]; then
         log_error "Missing storage data-plane unit: $unit_src"
         return 1
@@ -3666,6 +3687,19 @@ install_management_api() {
     # registration with "Bad key size". Generate a literal 16-char secret instead.
     REALTIME_DB_ENC_KEY="${REALTIME_DB_ENC_KEY:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" REALTIME_DB_ENC_KEY "$(openssl rand -base64 18 | tr -d '\n=+/ ' | cut -c1-16)")}"
     local pgredis_token pgbackrest_config
+    local effective_data_gateway_engine="${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}"
+    local effective_pgredis_engine="${SUPACLOUD_PGREDIS_ENGINE:-$effective_data_gateway_engine}"
+    local effective_pg_wake_proxy_engine="${SUPACLOUD_PG_WAKE_PROXY_ENGINE:-${JIT_DATABASE_GATEWAY_ENGINE:-rust}}"
+    local default_pgredis_internal_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
+    local default_pgredis_owner="root:root"
+    local default_locks_gateway_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
+    if [[ "$effective_pgredis_engine" == "legacy-bun" ]]; then
+        default_pgredis_internal_url="http://127.0.0.1:${PGREDIS_RUNTIME_PORT:-9011}"
+        default_pgredis_owner="supacloud-pgredis:supacloud-pgredis"
+    fi
+    if [[ "$effective_data_gateway_engine" == "legacy-bun" ]]; then
+        default_locks_gateway_url=""
+    fi
     pgredis_token="$(supacloud_stable_secret "$PGREDIS_RUNTIME_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN "$(openssl rand -hex 32)")"
     pgbackrest_config="${SUPACLOUD_PGBACKREST_CONFIG:-}"
     if [[ -z "$pgbackrest_config" && -f "$PGBACKREST_CONFIG_FILE" ]]; then
@@ -3692,7 +3726,12 @@ install_management_api() {
     fi
     mkdir -p /etc/supabase
     umask 077
-    printf 'JIT_GATEWAY_CONTROL_TOKEN=%s\n' "$JIT_DATABASE_GATEWAY_CONTROL_TOKEN" > /etc/supabase/jit-gateway.env
+    supacloud_write_service_env_pairs /etc/supabase/jit-gateway.env \
+        JIT_GATEWAY_CONTROL_TOKEN "$JIT_DATABASE_GATEWAY_CONTROL_TOKEN" \
+        DATABASE_URL "postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_meta" \
+        MANAGEMENT_API_URL "http://127.0.0.1:9090" \
+        MASTER_TOKEN "$MASTER_TOKEN" \
+        PG_WAKE_PROXY_PORT "${PG_WAKE_PROXY_PORT:-0}" || true
     chmod 600 /etc/supabase/jit-gateway.env
 
     local storage_max_size_mb="${STORAGE_MAX_SIZE_MB:-1024}"
@@ -3724,12 +3763,16 @@ install_management_api() {
         EDGE_RUNTIME_USER supacloud-edge \
         EDGE_RUNTIME_GROUP supacloud-edge \
         EDGE_MAX_BODY_SIZE_MB "${EDGE_MAX_BODY_SIZE_MB:-}" \
-        PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-http://127.0.0.1:${PGREDIS_RUNTIME_PORT:-9011}}" \
+        SUPACLOUD_DATA_GATEWAY_ENGINE "$effective_data_gateway_engine" \
+        SUPACLOUD_PGREDIS_ENGINE "$effective_pgredis_engine" \
+        SUPACLOUD_PG_WAKE_PROXY_ENGINE "$effective_pg_wake_proxy_engine" \
+        SUPACLOUD_WORKER_SUPERVISOR_ENGINE "${SUPACLOUD_WORKER_SUPERVISOR_ENGINE:-$effective_data_gateway_engine}" \
+        PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-$default_pgredis_internal_url}" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
         PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS "${PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS:-5000}" \
         PGREDIS_RUNTIME_CAPABILITY_TTL_MS "${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}" \
         PGREDIS_TENANT_CONFIG_DIR "$PGREDIS_TENANT_CONFIG_DIR" \
-        PGREDIS_TENANT_CONFIG_OWNER supacloud-pgredis:supacloud-pgredis \
+        PGREDIS_TENANT_CONFIG_OWNER "${PGREDIS_TENANT_CONFIG_OWNER:-$default_pgredis_owner}" \
         SUPACLOUD_PGBACKREST_CONFIG "$pgbackrest_config" \
         SUPACLOUD_PGBACKREST_STANZA "${SUPACLOUD_PGBACKREST_STANZA:-db-main}" \
         SUPACLOUD_PGBACKREST_USER "${SUPACLOUD_PGBACKREST_USER:-postgres}" \
@@ -3814,7 +3857,8 @@ install_management_api() {
         TENANTS_DIR /etc/supabase/tenants \
         SUPACLOUD_EDGE_TLS_CA_FILE "$edge_tls_ca_file" \
         SUPACLOUD_EDGE_TLS_INSECURE_SKIP_VERIFY "$edge_tls_insecure_skip_verify" \
-        PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-http://127.0.0.1:${PGREDIS_RUNTIME_PORT:-9011}}" \
+        LOCKS_DATA_GATEWAY_URL "${LOCKS_DATA_GATEWAY_URL:-$default_locks_gateway_url}" \
+        PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-$default_pgredis_internal_url}" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
         PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS "${PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS:-5000}" \
         PGREDIS_RUNTIME_CAPABILITY_TTL_MS "${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}"; then
@@ -3962,11 +4006,25 @@ install_jit_gateway_binary() {
             ;;
     esac
 
+    if [[ -x "/usr/local/bin/supacloud-platformd" ]]; then
+        ln -f /usr/local/bin/supacloud-platformd "$target" 2>/dev/null || install -m 0755 /usr/local/bin/supacloud-platformd "$target"
+        log_info "Linked supacloud-jit-gateway -> /usr/local/bin/supacloud-platformd (unified multicall binary)"
+        return 0
+    fi
+
     local candidate=""
     if [[ -f "${SCRIPT_DIR}/dist/supacloud-jit-gateway-linux-${arch}" ]]; then
         candidate="${SCRIPT_DIR}/dist/supacloud-jit-gateway-linux-${arch}"
     elif [[ -f "${SCRIPT_DIR}/dist/supacloud-jit-gateway" ]]; then
         candidate="${SCRIPT_DIR}/dist/supacloud-jit-gateway"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-platformd"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-jit-gateway" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-jit-gateway"
     elif [[ -f "${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway" ]]; then
         candidate="${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway"
     fi
@@ -3989,7 +4047,9 @@ install_jit_gateway_binary() {
     elif [[ -d "${SCRIPT_DIR}/crates/jit-gateway" ]] && command -v cargo >/dev/null 2>&1; then
         log_info "Compiling crates/jit-gateway release binary..."
         cargo build --release --locked --manifest-path "${SCRIPT_DIR}/crates/jit-gateway/Cargo.toml" || return 1
-        install -m 0755 "${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway" "$target"
+        local built_jit="${SCRIPT_DIR}/crates/target/release/supacloud-jit-gateway"
+        [[ -f "$built_jit" ]] || built_jit="${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway"
+        install -m 0755 "$built_jit" "$target"
         log_info "Installed supacloud-jit-gateway to $target"
         return 0
     fi
@@ -5283,6 +5343,8 @@ install_image_service_binary() {
         candidate="${SCRIPT_DIR}/dist/${prefix}-linux-${arch}"
     elif [[ -f "${SCRIPT_DIR}/dist/${prefix}" ]]; then
         candidate="${SCRIPT_DIR}/dist/${prefix}"
+    elif [[ "$variant" == "standard" && -f "${SCRIPT_DIR}/crates/target/release/supacloud-image" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-image"
     elif [[ "$variant" == "standard" && -f "${SCRIPT_DIR}/crates/image-gateway/target/release/supacloud-image" ]]; then
         candidate="${SCRIPT_DIR}/crates/image-gateway/target/release/supacloud-image"
     fi
@@ -5417,6 +5479,8 @@ install_realtime_gateway_binary() {
         candidate="${SCRIPT_DIR}/dist/supacloud-realtime-gateway-linux-${arch}"
     elif [[ -f "${SCRIPT_DIR}/dist/supacloud-realtime-gateway" ]]; then
         candidate="${SCRIPT_DIR}/dist/supacloud-realtime-gateway"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-realtime-gateway" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-realtime-gateway"
     elif [[ -f "${SCRIPT_DIR}/crates/realtime-gateway/target/release/supacloud-realtime-gateway" ]]; then
         candidate="${SCRIPT_DIR}/crates/realtime-gateway/target/release/supacloud-realtime-gateway"
     fi
@@ -5542,6 +5606,22 @@ deploy_service_containers() {
     log_info "Service containers deployed successfully!"
 }
 
+install_or_hardlink_multicall_binary() {
+    local source_bin="$1"
+    local target_bin="$2"
+    local platformd_target="/usr/local/bin/supacloud-platformd"
+    if [[ -f "$platformd_target" ]] && cmp -s "$source_bin" "$platformd_target"; then
+        ln -f "$platformd_target" "$target_bin" 2>/dev/null || install -m 0755 "$source_bin" "$target_bin"
+        return 0
+    fi
+    if [[ ! -f "$platformd_target" ]]; then
+        install -m 0755 "$source_bin" "$platformd_target"
+        ln -f "$platformd_target" "$target_bin" 2>/dev/null || install -m 0755 "$source_bin" "$target_bin"
+        return 0
+    fi
+    install -m 0755 "$source_bin" "$target_bin"
+}
+
 install_single_rust_ops_binary() {
     local svc="$1"
     local target="/usr/local/bin/${svc}"
@@ -5562,8 +5642,8 @@ install_single_rust_ops_binary() {
             log_error "Release artifact policy requires a valid $(basename "$release_candidate")"
             return 1
         fi
-        install -m 0755 "$release_candidate" "$target"
-        log_info "Installed ${svc} binary from ${release_candidate}"
+        install_or_hardlink_multicall_binary "$release_candidate" "$target"
+        log_info "Installed ${svc} binary from ${release_candidate} (multicall deduplicated)"
         return 0
     fi
 
@@ -5572,10 +5652,23 @@ install_single_rust_ops_binary() {
         candidate="${SCRIPT_DIR}/dist/${svc}-linux-${arch}"
     elif [[ -f "${SCRIPT_DIR}/dist/${svc}" ]]; then
         candidate="${SCRIPT_DIR}/dist/${svc}"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd-linux-${arch}"
+    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/dist/supacloud-platformd"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-platformd" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-platformd"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/${svc}" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/${svc}"
     fi
     if [[ -n "$candidate" ]]; then
-        install -m 0755 "$candidate" "$target"
+        install_or_hardlink_multicall_binary "$candidate" "$target"
         log_info "Installed ${svc} binary from ${candidate}"
+        return 0
+    fi
+    if [[ -x "/usr/local/bin/supacloud-platformd" ]]; then
+        ln -f /usr/local/bin/supacloud-platformd "$target" 2>/dev/null || install -m 0755 /usr/local/bin/supacloud-platformd "$target"
+        log_info "Linked ${svc} -> /usr/local/bin/supacloud-platformd"
         return 0
     fi
     if [[ -x "$target" ]]; then
@@ -5599,9 +5692,46 @@ deploy_rust_ops_services() {
         fi
     done
 
-    mkdir -p /var/lib/supacloud/functions /var/lib/supacloud/runtime
-    /usr/local/bin/supacloud-opsd cutover migrate \
-        --functions-root /var/lib/supacloud/functions \
+    local db_url master_tok pgredis_tok secrets_key logs_enabled vlogs_url log_state_dir s3_type s3_ep functions_dir
+    db_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" DATABASE_URL)"
+    master_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" MASTER_TOKEN)"
+    pgredis_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN)"
+    secrets_key="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SECRETS_ENCRYPTION_KEY)"
+    logs_enabled="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOGS_ENABLED)"
+    vlogs_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" VICTORIALOGS_URL)"
+    log_state_dir="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOG_COLLECTOR_STATE_DIR)"
+    s3_type="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_STORAGE_TYPE)"
+    s3_ep="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_ENDPOINT)"
+    functions_dir="${EDGE_FUNCTIONS_DIR:-/opt/supacloud/functions}"
+    mkdir -p /etc/supabase "$functions_dir" /var/lib/supacloud/runtime "${log_state_dir:-/var/lib/supacloud/log-collector}" "$PGREDIS_TENANT_CONFIG_DIR"
+    supacloud_write_service_env_pairs /etc/supabase/opsd.env \
+        DATABASE_URL "$db_url" \
+        MASTER_TOKEN "$master_tok" \
+        SUPACLOUD_FUNCTIONS_DIR "$functions_dir" \
+        SUPACLOUD_SNAPSHOT_DIR /var/lib/supacloud/runtime || return 1
+    supacloud_write_service_env_pairs /etc/supabase/data-gateway.env \
+        DATABASE_URL "$db_url" \
+        MASTER_TOKEN "$master_tok" \
+        PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_tok" \
+        PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" \
+        SUPACLOUD_PLATFORM_CAPABILITY_SECRET "$master_tok" \
+        DATA_GATEWAY_BIND_STORAGE_PORT "true" \
+        STORAGE_DATA_PLANE_PORT "${STORAGE_DATA_PLANE_PORT:-9108}" \
+        STORAGE_TYPE "${s3_type:-juicefs}" \
+        S3_STORAGE_TYPE "${s3_type:-juicefs}" \
+        S3_ENDPOINT "$s3_ep" || return 1
+    supacloud_write_service_env_pairs /etc/supabase/worker-supervisor.env \
+        DATABASE_URL "$db_url" \
+        MASTER_TOKEN "$master_tok" \
+        SECRETS_ENCRYPTION_KEY "$secrets_key" \
+        SUPACLOUD_LOGS_ENABLED "${logs_enabled:-true}" \
+        VICTORIALOGS_URL "${vlogs_url:-http://127.0.0.1:9428}" \
+        SUPACLOUD_LOG_COLLECTOR_STATE_DIR "${log_state_dir:-/var/lib/supacloud/log-collector}" \
+        EDGE_FUNCTIONS_DIR "$functions_dir" || return 1
+    chmod 600 /etc/supabase/opsd.env /etc/supabase/data-gateway.env /etc/supabase/worker-supervisor.env
+
+    DATABASE_URL="$db_url" MASTER_TOKEN="$master_tok" /usr/local/bin/supacloud-opsd cutover migrate \
+        --functions-root "$functions_dir" \
         --snapshot-dir /var/lib/supacloud/runtime || return 1
 
     systemctl daemon-reload

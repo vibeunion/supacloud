@@ -1,3 +1,4 @@
+use dashmap::DashMap;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -104,14 +105,9 @@ impl WorkerLifecycleDriver for OsSignalWorkerDriver {
     }
 
     fn force_kill_os_process(&self, _worker_id: String, os_pid: Option<u32>) {
-        #[cfg(unix)]
         if let Some(pid) = os_pid.filter(|p| *p > 1) {
-            unsafe {
-                let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
-            }
+            let _ = supacloud_runtime_core::process::terminate_os_pid_sigkill(pid);
         }
-        #[cfg(not(unix))]
-        let _ = os_pid;
     }
 }
 
@@ -126,7 +122,7 @@ pub struct PoolMetricsSnapshot {
 
 pub struct WorkerPoolSupervisor {
     slots: Mutex<HashMap<String, WorkerSlot>>,
-    tenant_inflight: Mutex<HashMap<String, usize>>,
+    tenant_inflight: DashMap<String, usize>,
     pub max_concurrent_per_tenant: usize,
     pub max_worker_rss_bytes: u64,
     pub destroy_timeout: Duration,
@@ -172,7 +168,7 @@ impl WorkerPoolSupervisor {
         }
         Self {
             slots: Mutex::new(slots),
-            tenant_inflight: Mutex::new(HashMap::new()),
+            tenant_inflight: DashMap::new(),
             max_concurrent_per_tenant,
             max_worker_rss_bytes,
             destroy_timeout,
@@ -194,8 +190,10 @@ impl WorkerPoolSupervisor {
         let deprecation_warning = self.compat_window.check_admission(compat_epoch)?;
 
         {
-            let mut inflight = self.tenant_inflight.lock();
-            let count = inflight.entry(project_ref.to_owned()).or_insert(0);
+            let mut count = self
+                .tenant_inflight
+                .entry(project_ref.to_owned())
+                .or_insert(0);
             if *count >= self.max_concurrent_per_tenant {
                 return Err(SupervisorError::TenantConcurrencyExceeded {
                     project_ref: project_ref.to_owned(),
@@ -227,8 +225,7 @@ impl WorkerPoolSupervisor {
         };
 
         let Some(worker_id) = selected_id else {
-            let mut inflight = self.tenant_inflight.lock();
-            if let Some(c) = inflight.get_mut(project_ref) {
+            if let Some(mut c) = self.tenant_inflight.get_mut(project_ref) {
                 *c = c.saturating_sub(1);
             }
             return Err(SupervisorError::NoHealthyWorker);
@@ -246,12 +243,13 @@ impl WorkerPoolSupervisor {
 
     fn release_admission(&self, worker_id: &str, project_ref: &str) {
         {
-            let mut inflight = self.tenant_inflight.lock();
-            if let Some(c) = inflight.get_mut(project_ref) {
+            let mut should_remove = false;
+            if let Some(mut c) = self.tenant_inflight.get_mut(project_ref) {
                 *c = c.saturating_sub(1);
-                if *c == 0 {
-                    inflight.remove(project_ref);
-                }
+                should_remove = *c == 0;
+            }
+            if should_remove {
+                self.tenant_inflight.remove_if(project_ref, |_, v| *v == 0);
             }
         }
         let mut slots = self.slots.lock();
@@ -369,7 +367,11 @@ impl WorkerPoolSupervisor {
             draining_workers: draining,
             quarantined_workers: quarantined,
             closed_workers: closed,
-            active_tenant_inflight: self.tenant_inflight.lock().clone(),
+            active_tenant_inflight: self
+                .tenant_inflight
+                .iter()
+                .map(|e| (e.key().clone(), *e.value()))
+                .collect(),
         }
     }
 }

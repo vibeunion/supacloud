@@ -1,17 +1,18 @@
 /**
  * Realtime core FFI throughput and Bun event-loop blocking benchmark.
  *
- * The core is called synchronously over `bun:ffi`; while a call is running the
- * Bun event loop cannot serve sockets, timers or PGlite. Every row reports:
+ * Exercises both ABI v1 JSON commands (`sc_realtime_core_handle`) and ABI v2
+ * binary fast-paths (`sc_realtime_core_handle_binary_v2`,
+ * `sc_realtime_core_yrs_merge_v2`) synchronously over `bun:ffi`.
  *
- * - the sync latency of the work itself (JSON encode -> FFI -> JSON decode)
+ * Every row reports:
+ * - the sync latency of the work itself
  * - the worst drift a 1 ms `setInterval` observes while calls run back to
  *   back, yielding to the loop between calls so the timer can actually fire
  *
- * Fan-out rows are replayed twice through `RealtimeEngine` with identical
- * sockets and frames: once with the TypeScript engine and once with the Rust
- * core injected. Numbers are synthetic, in-process and machine dependent; they
- * are regression guards, not a production SLA.
+ * Fan-out rows (both JSON and Phoenix v2 binary `userBroadcastPush`) are
+ * replayed twice through `RealtimeEngine` with identical sockets and frames:
+ * once with the TypeScript engine and once with the Rust core injected.
  *
  *   bun run scripts/benchmark-realtime-core.ts [--json] [--quick]
  *     [--connections 200] [--iterations 200] [--assert-max-lag 250]
@@ -21,7 +22,11 @@ import { cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CdcEvent, Database } from '../src/runtime/db/database.js'
 import { openRealtimeCore } from '../src/runtime/realtime/core-asset.js'
-import { realtimeCoreLibraryName, type CoreRequest } from '../src/runtime/realtime/core-ffi.js'
+import {
+  packYrsUpdates,
+  realtimeCoreLibraryName,
+  type CoreRequest,
+} from '../src/runtime/realtime/core-ffi.js'
 import {
   RealtimeEngine,
   type RealtimeProtocolCore,
@@ -36,7 +41,9 @@ const libraryPath =
     join(packageDir, '..', '..', 'crates', 'target', 'release', libraryName),
     join(packageDir, '..', '..', 'crates', 'target', 'debug', libraryName),
     join(packageDir, '..', '..', 'crates', 'realtime-core', 'target', 'release', libraryName),
+    join(packageDir, '..', '..', 'crates', 'target', 'release', libraryName),
     join(packageDir, '..', '..', 'crates', 'realtime-core', 'target', 'debug', libraryName),
+    join(packageDir, '..', '..', 'crates', 'target', 'debug', libraryName),
     join(packageDir, 'dist', 'native', libraryName),
   ].find((candidate) => existsSync(candidate))
 
@@ -166,6 +173,69 @@ function payload(bytes: number): Record<string, unknown> {
   return { blob: 'x'.repeat(Math.max(0, bytes - 12)) }
 }
 
+const utf8Encoder = new TextEncoder()
+
+/** Encode a Phoenix v2 binary `userBroadcastPush` frame (`[0x03, ...]`, JSON encoding = 1). */
+function encodeBinaryBroadcastPush(
+  topicName: string,
+  eventName: string,
+  body: Record<string, unknown>,
+  ref = '2',
+  joinRef = '1'
+): Uint8Array {
+  const joinBytes = utf8Encoder.encode(joinRef)
+  const refBytes = utf8Encoder.encode(ref)
+  const topicBytes = utf8Encoder.encode(topicName)
+  const eventBytes = utf8Encoder.encode(eventName)
+  const payloadBytes = utf8Encoder.encode(JSON.stringify(body))
+  const out = new Uint8Array(
+    7 +
+      joinBytes.byteLength +
+      refBytes.byteLength +
+      topicBytes.byteLength +
+      eventBytes.byteLength +
+      payloadBytes.byteLength
+  )
+  out[0] = 3
+  out[1] = joinBytes.byteLength
+  out[2] = refBytes.byteLength
+  out[3] = topicBytes.byteLength
+  out[4] = eventBytes.byteLength
+  out[5] = 0
+  out[6] = 1
+  let offset = 7
+  for (const part of [joinBytes, refBytes, topicBytes, eventBytes, payloadBytes]) {
+    out.set(part, offset)
+    offset += part.byteLength
+  }
+  return out
+}
+
+/**
+ * Build a deterministic Yjs v1 root-text insert update (`clientId` in `1..127`,
+ * `clock = 0`, root `Y.Text("doc")` insert) verified against `yrs::Update::decode_v1`.
+ */
+function buildYjsV1TextInsertUpdate(clientId: number, text: string): Uint8Array {
+  const docName = utf8Encoder.encode('doc')
+  const content = utf8Encoder.encode(text)
+  const out = new Uint8Array(6 + 1 + docName.byteLength + 1 + content.byteLength + 1)
+  let offset = 0
+  out[offset++] = 1 // 1 client entry
+  out[offset++] = 1 // 1 struct item
+  out[offset++] = clientId & 0x7f // varuint client id (< 128)
+  out[offset++] = 0 // starting clock = 0
+  out[offset++] = 4 // info: ContentString (4) with named parent
+  out[offset++] = 1 // parent_sub = null
+  out[offset++] = docName.byteLength
+  out.set(docName, offset)
+  offset += docName.byteLength
+  out[offset++] = content.byteLength
+  out.set(content, offset)
+  offset += content.byteLength
+  out[offset++] = 0 // 0 delete-set clients
+  return out
+}
+
 if (!libraryPath) {
   console.error(
     'realtime core library not found; run "bun run build:realtime-core" or set SUPACLOUD_LITE_REALTIME_CORE'
@@ -206,7 +276,7 @@ interface FanOutRow {
 }
 
 try {
-  // ── Core-only: what one synchronous `core.call` costs ──────────────────
+  // ── Core-only: what one synchronous FFI call costs ─────────────────────
   core.call({ op: 'disconnect', connection_id: 'bench-heartbeat' })
   const heartbeatRequest: CoreRequest = {
     op: 'frame',
@@ -256,6 +326,29 @@ try {
     coreFanOut[row.label] = await measure(() => core.call(request), row.count, coreResponseBytes(request))
   }
 
+  // ABI v2 binary broadcast push (`sc_realtime_core_handle_binary_v2`) + Yrs CRDT merge (`sc_realtime_core_yrs_merge_v2`)
+  await settleHeap()
+  resetCoreConnections({ broadcast: { self: false } }, connections)
+  const binaryPush1k = encodeBinaryBroadcastPush(topic, 'm', payload(1024))
+  const binaryV2SampleBytes = JSON.stringify(core.callBinaryFrame('bench-0', binaryPush1k)).length
+  const coreBinaryV2Broadcast1k = await measure(
+    () => core.callBinaryFrame('bench-0', binaryPush1k),
+    connections,
+    binaryV2SampleBytes
+  )
+
+  await settleHeap()
+  const yjsUpdates16 = Array.from({ length: 16 }, (_, idx) =>
+    buildYjsV1TextInsertUpdate(idx + 1, `peer-${idx + 1}-edit;`)
+  )
+  const packedYjs16 = packYrsUpdates(yjsUpdates16)
+  const mergedSample = core.mergePackedYrsUpdates(packedYjs16)
+  const coreBinaryV2YrsMerge16 = await measure(
+    () => core.mergePackedYrsUpdates(packedYjs16),
+    16,
+    mergedSample.byteLength
+  )
+
   const cdcCount = Math.min(connections, 20)
   resetCoreConnections(
     { postgres_changes: [{ id: 1, event: 'INSERT', schema: 'public', table: 'bench' }] },
@@ -269,7 +362,6 @@ try {
     record: payload(1024 * 1024),
     old_record: null,
   }
-  // Same shape the engine sends for a CDC event (see `dispatchCoreCdc`).
   const cdcRequest: CoreRequest = {
     op: 'cdc',
     event: {
@@ -306,6 +398,7 @@ try {
 
   interface EngineRow extends FanOutRow {
     cdc?: boolean
+    binaryPush?: boolean
   }
 
   async function measureEngine(row: EngineRow, protocolCore: RealtimeProtocolCore | undefined): Promise<Measurement> {
@@ -322,12 +415,14 @@ try {
       await settleFrame()
 
       const body = payload(row.bytes)
-      const frame = JSON.stringify({
-        topic,
-        event: 'broadcast',
-        ref: '2',
-        payload: { type: 'broadcast', event: 'm', payload: body },
-      })
+      const frame: string | Uint8Array = row.binaryPush
+        ? encodeBinaryBroadcastPush(topic, 'm', body)
+        : JSON.stringify({
+            topic,
+            event: 'broadcast',
+            ref: '2',
+            payload: { type: 'broadcast', event: 'm', payload: body },
+          })
       const event: CdcEvent = {
         schema: 'public',
         table: 'bench',
@@ -359,7 +454,12 @@ try {
     }
   }
 
-  const engineRows: EngineRow[] = [...fanOutRows, { label: 'cdc_1m_record_to_20', bytes: 1024 * 1024, count: cdcCount, cdc: true }]
+  const engineRows: EngineRow[] = [
+    ...fanOutRows,
+    { label: 'binary_v2_broadcast_1k', bytes: 1024, count: connections, binaryPush: true },
+    { label: 'binary_v2_broadcast_64k', bytes: 64 * 1024, count: connections, binaryPush: true },
+    { label: 'cdc_1m_record_to_20', bytes: 1024 * 1024, count: cdcCount, cdc: true },
+  ]
   const engineTypescript: Record<string, Measurement> = {}
   const engineRustCore: Record<string, Measurement> = {}
   for (const row of engineRows) {
@@ -376,12 +476,18 @@ try {
     platform: process.platform,
     arch: process.arch,
     cpus: cpus().length,
-    core: { path: opened.path, abi_version: core.abiVersion },
+    core: {
+      path: opened.path,
+      abi_version: core.abiVersion,
+      supports_binary_v2: core.supportsBinaryV2,
+    },
     parameters: { connections, iterations, quick },
     core_ffi: {
       heartbeat,
       join_50_bindings: joinMany,
       ...coreFanOut,
+      binary_v2_broadcast_1k: coreBinaryV2Broadcast1k,
+      binary_v2_yrs_merge_16: coreBinaryV2YrsMerge16,
       cdc_1m_record_to_20: coreCdc,
     },
     engine_typescript: engineTypescript,
@@ -392,11 +498,15 @@ try {
     console.log(JSON.stringify(report, null, 2))
   } else {
     const line = (name: string, entry: Measurement) =>
-      `${name.padEnd(28)} p50 ${String(entry.stats.p50_ms).padStart(8)} ms  p99 ${String(entry.stats.p99_ms).padStart(8)} ms  max ${String(entry.stats.max_ms).padStart(8)} ms  max lag ${String(entry.lag.max_lag_ms).padStart(8)} ms  blocked ${String(entry.lag.share_blocked_pct).padStart(5)} %`
-    console.log(`Realtime core FFI benchmark (${connections} connections, ${iterations} iterations)`)
+      `${name.padEnd(32)} p50 ${String(entry.stats.p50_ms).padStart(8)} ms  p99 ${String(entry.stats.p99_ms).padStart(8)} ms  max ${String(entry.stats.max_ms).padStart(8)} ms  max lag ${String(entry.lag.max_lag_ms).padStart(8)} ms  blocked ${String(entry.lag.share_blocked_pct).padStart(5)} %`
+    console.log(
+      `Realtime core FFI benchmark (${connections} connections, ${iterations} iterations, binary_v2=${core.supportsBinaryV2})`
+    )
     console.log(line('core heartbeat', heartbeat))
     console.log(line('core join 50 bindings', joinMany))
     for (const row of fanOutRows) console.log(line(`core ${row.label}`, coreFanOut[row.label]!))
+    console.log(line('core binary_v2_broadcast_1k', coreBinaryV2Broadcast1k))
+    console.log(line('core binary_v2_yrs_merge_16', coreBinaryV2YrsMerge16))
     console.log(line('core cdc 1 MiB x20', coreCdc))
     for (const [label, entry] of Object.entries(engineTypescript)) console.log(line(`ts engine ${label}`, entry))
     for (const [label, entry] of Object.entries(engineRustCore)) console.log(line(`rust engine ${label}`, entry))
@@ -407,6 +517,8 @@ try {
       ['core heartbeat', heartbeat],
       ['core join 50 bindings', joinMany],
       ...Object.entries(coreFanOut).map(([label, entry]) => [`core ${label}`, entry] as [string, Measurement]),
+      ['core binary_v2_broadcast_1k', coreBinaryV2Broadcast1k],
+      ['core binary_v2_yrs_merge_16', coreBinaryV2YrsMerge16],
       ['core cdc 1 MiB x20', coreCdc],
       ...Object.entries(engineRustCore).map(([label, entry]) => [`rust engine ${label}`, entry] as [string, Measurement]),
     ]
@@ -415,7 +527,6 @@ try {
       console.error(`${worstLabel}: event loop lag ${worst.lag.max_lag_ms} ms exceeded the ${assertMaxLag} ms budget`)
       process.exit(1)
     }
-    // Keep stdout pure JSON when a report is requested.
     ;(jsonOutput ? console.error : console.log)(
       `worst event loop lag ${worst.lag.max_lag_ms} ms (${worstLabel}) within the ${assertMaxLag} ms budget`
     )

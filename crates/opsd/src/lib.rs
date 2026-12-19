@@ -1,4 +1,5 @@
 pub mod auto_ops;
+pub mod entry;
 pub mod mutation_store;
 pub mod postrust_gate;
 pub mod saga_engine;
