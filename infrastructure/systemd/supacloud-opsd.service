@@ -11,10 +11,13 @@ Type=simple
 Environment=OPSD_BINARY=/usr/local/bin/supacloud-opsd
 Environment=OPSD_BIND_HOST=127.0.0.1
 Environment=OPSD_PORT=9110
-Environment=FUNCTIONS_ROOT=/var/lib/supacloud/functions
-Environment=FRONTEND_SITES_ROOT=/var/www/supacloud-sites
-Environment=POSTRUST_ENV_DIR=/etc/supabase/projects
-Environment=SNAPSHOT_DIR=/var/lib/supacloud/runtime
+Environment=SUPACLOUD_FUNCTIONS_DIR=/opt/supacloud/functions
+Environment=SUPACLOUD_FRONTEND_DIR=/var/supacloud/frontends
+Environment=SUPACLOUD_TENANTS_DIR=/etc/supabase/tenants
+Environment=SUPACLOUD_SNAPSHOT_DIR=/var/lib/supacloud/runtime
+Environment=SUPACLOUD_STATE_DIR=/var/lib/supacloud
+Environment=EDGE_RUNTIME_INTERNAL_URL=http://127.0.0.1:9005
+Environment=DATA_GATEWAY_INTERNAL_URL=http://127.0.0.1:9112
 EnvironmentFile=-/etc/supabase/opsd.env
 ExecStartPre=/bin/sh -ec 'test -x "$${OPSD_BINARY}"'
 ExecStart=/bin/sh -ec 'exec "$${OPSD_BINARY}" serve'

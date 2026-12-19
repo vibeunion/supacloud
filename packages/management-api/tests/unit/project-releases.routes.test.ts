@@ -8,7 +8,7 @@ const PROJECT_REF = "vxmnblbzsxzutzrjntyu";
 const MUTATION_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
 const TEST_ORIGIN = ["http", "://localhost"].join("");
-const DEV_TUNNEL_ORIGIN = ["http", "://127.0.0.1:8787"].join("");
+const DEV_TUNNEL_ORIGIN = "https://dev-tunnel.example.com";
 
 const requireProjectOrAdminAuth = mock(() => Promise.resolve(undefined));
 const getVerifiedRequestPrincipal = mock(() =>

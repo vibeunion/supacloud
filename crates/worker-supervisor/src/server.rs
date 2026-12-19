@@ -1,6 +1,6 @@
 use crate::pool::{SupervisorError, WorkerPoolSupervisor};
 use axum::{
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
     http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -173,6 +173,7 @@ async fn dispatch_root(
     method: Method,
     headers: HeaderMap,
     Path((project_ref, slug)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     body: axum::body::Bytes,
 ) -> Response {
     forward_to_bun_worker(
@@ -181,7 +182,7 @@ async fn dispatch_root(
         headers,
         project_ref,
         slug,
-        "/".to_owned(),
+        append_query("/".to_owned(), query),
         body,
     )
     .await
@@ -192,6 +193,7 @@ async fn dispatch_subpath(
     method: Method,
     headers: HeaderMap,
     Path((project_ref, slug, rest)): Path<(String, String, String)>,
+    RawQuery(query): RawQuery,
     body: axum::body::Bytes,
 ) -> Response {
     forward_to_bun_worker(
@@ -200,10 +202,17 @@ async fn dispatch_subpath(
         headers,
         project_ref,
         slug,
-        format!("/{rest}"),
+        append_query(format!("/{rest}"), query),
         body,
     )
     .await
+}
+
+fn append_query(path: String, query: Option<String>) -> String {
+    match query.as_deref().filter(|q| !q.is_empty()) {
+        Some(q) => format!("{path}?{q}"),
+        None => path,
+    }
 }
 
 async fn forward_to_bun_worker(
@@ -226,24 +235,76 @@ async fn forward_to_bun_worker(
         Err(err) => return map_sup_err(err),
     };
 
+    // Edge Runtime exposes `/<slug>` and reads the tenant from `x-project-ref`.
     let target = format!(
-        "{}/{}/{}{}",
-        state.bun_worker_url, project_ref, slug, subpath
+        "{}/{}{}",
+        state.bun_worker_url.trim_end_matches('/'),
+        slug,
+        subpath
     );
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
-    match state
-        .http
-        .request(req_method, &target)
-        .body(body.to_vec())
-        .send()
-        .await
-    {
+    let mut outbound = state.http.request(req_method, &target);
+    for (name, value) in &headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host"
+                | "content-length"
+                | "connection"
+                | "keep-alive"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+                | "x-project-ref"
+                | "x-supacloud-project-ref"
+        ) {
+            continue;
+        }
+        if let (Ok(n), Ok(v)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()),
+            reqwest::header::HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            outbound = outbound.header(n, v);
+        }
+    }
+    outbound = outbound
+        .header("x-project-ref", &project_ref)
+        .header("x-supacloud-project-ref", &project_ref)
+        .body(body.to_vec());
+    match outbound.send().await {
         Ok(resp) => {
             let code =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let resp_headers = resp.headers().clone();
             let bytes = resp.bytes().await.unwrap_or_default();
             let mut out = (code, bytes).into_response();
+            for (name, value) in &resp_headers {
+                let lower = name.as_str().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "connection"
+                        | "keep-alive"
+                        | "proxy-authenticate"
+                        | "proxy-authorization"
+                        | "te"
+                        | "trailer"
+                        | "transfer-encoding"
+                        | "upgrade"
+                        | "content-length"
+                ) {
+                    continue;
+                }
+                if let (Ok(n), Ok(v)) = (
+                    axum::http::HeaderName::from_bytes(name.as_str().as_bytes()),
+                    axum::http::HeaderValue::from_bytes(value.as_bytes()),
+                ) {
+                    out.headers_mut().insert(n, v);
+                }
+            }
             if let Some(w) = warning {
                 if let Ok(hv) = axum::http::HeaderValue::from_str(&w) {
                     out.headers_mut()

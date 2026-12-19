@@ -6,17 +6,19 @@ use crate::gateway::{
 };
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode},
+    extract::{Path, Query, RawQuery, State},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{any, delete, get, post},
     Json, Router,
 };
 use bytes::Bytes;
+use futures_util::{stream, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
+use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use supacloud_runtime_core::{health_payload, BoundaryManifest};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
@@ -131,6 +133,73 @@ fn map_gateway_err(err: DataGatewayError) -> Response {
         .into_response()
 }
 
+const HOP_BY_HOP_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+fn is_hop_by_hop_header(name: &str) -> bool {
+    HOP_BY_HOP_HEADERS.contains(&name)
+}
+
+fn apply_forward_request_headers(
+    builder: reqwest::RequestBuilder,
+    headers: &HeaderMap,
+    project_ref: &str,
+    role: &str,
+    request_id: &str,
+) -> reqwest::RequestBuilder {
+    let mut outbound = builder;
+    for (name, value) in headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if is_hop_by_hop_header(&lower)
+            || matches!(
+                lower.as_str(),
+                "x-project-ref"
+                    | "x-supacloud-project-ref"
+                    | "x-supacloud-role"
+                    | "x-supacloud-request-id"
+            )
+        {
+            continue;
+        }
+        if let (Ok(n), Ok(v)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()),
+            reqwest::header::HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            outbound = outbound.header(n, v);
+        }
+    }
+    outbound
+        .header("x-project-ref", project_ref)
+        .header("x-supacloud-project-ref", project_ref)
+        .header("x-supacloud-role", role)
+        .header("x-supacloud-request-id", request_id)
+}
+
+fn copy_upstream_response_headers(upstream: &reqwest::header::HeaderMap, out: &mut Response) {
+    for (name, value) in upstream {
+        let lower = name.as_str().to_ascii_lowercase();
+        if is_hop_by_hop_header(&lower) {
+            continue;
+        }
+        if let (Ok(n), Ok(v)) = (
+            HeaderName::from_bytes(name.as_str().as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            out.headers_mut().insert(n, v);
+        }
+    }
+}
+
 fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, DataGatewayError> {
     if let Some(explicit) = headers
         .get("x-supacloud-project-ref")
@@ -210,20 +279,55 @@ async fn stream_tail(
     Path(project_ref): Path<String>,
     Query(query): Query<TailQuery>,
 ) -> Response {
+    let slug_filter = query.slug.clone();
+    let min_status = query.min_status;
+    let receiver = state.telemetry.subscribe();
     let recent =
         state
             .telemetry
-            .recent_for_project(&project_ref, query.slug.as_deref(), query.min_status);
-    let mut payload = String::new();
-    for ev in &recent {
-        payload.push_str(&format_sse_tail_frame(ev));
-    }
+            .recent_for_project(&project_ref, slug_filter.as_deref(), min_status);
+    let initial = stream::iter(
+        recent
+            .into_iter()
+            .map(|ev| Ok::<Bytes, Infallible>(Bytes::from(format_sse_tail_frame(&ev)))),
+    );
+    let live = stream::unfold(
+        (receiver, project_ref, slug_filter, min_status),
+        |(mut receiver, project_ref, slug_filter, min_status)| async move {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(15), receiver.recv()).await {
+                    Ok(Ok(ev)) => {
+                        let matches = ev.project_ref == project_ref
+                            && slug_filter
+                                .as_deref()
+                                .is_none_or(|slug| ev.function_slug == slug)
+                            && min_status.is_none_or(|code| ev.status >= code);
+                        if matches {
+                            return Some((
+                                Ok::<Bytes, Infallible>(Bytes::from(format_sse_tail_frame(&ev))),
+                                (receiver, project_ref, slug_filter, min_status),
+                            ));
+                        }
+                    }
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => return None,
+                    Err(_) => {
+                        return Some((
+                            Ok::<Bytes, Infallible>(Bytes::from_static(b": keep-alive\n\n")),
+                            (receiver, project_ref, slug_filter, min_status),
+                        ));
+                    }
+                }
+            }
+        },
+    );
+    let body = Body::from_stream(initial.chain(live));
     Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "text/event-stream; charset=utf-8")
         .header("cache-control", "no-cache")
-        .body(Body::from(payload))
-        .unwrap()
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn create_dev_session(
@@ -270,9 +374,10 @@ async fn dispatch_function_root(
     method: Method,
     headers: HeaderMap,
     Path(slug): Path<String>,
+    RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Response {
-    handle_function_dispatch(state, method, headers, slug, "/".to_owned(), body).await
+    handle_function_dispatch(state, method, headers, slug, "/".to_owned(), query, body).await
 }
 
 async fn dispatch_function_subpath(
@@ -280,9 +385,19 @@ async fn dispatch_function_subpath(
     method: Method,
     headers: HeaderMap,
     Path((slug, rest)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Response {
-    handle_function_dispatch(state, method, headers, slug, format!("/{rest}"), body).await
+    handle_function_dispatch(
+        state,
+        method,
+        headers,
+        slug,
+        format!("/{rest}"),
+        query,
+        body,
+    )
+    .await
 }
 
 async fn handle_function_dispatch(
@@ -291,6 +406,7 @@ async fn handle_function_dispatch(
     headers: HeaderMap,
     slug: String,
     subpath: String,
+    query: Option<String>,
     body: Bytes,
 ) -> Response {
     let started = Instant::now();
@@ -313,6 +429,13 @@ async fn handle_function_dispatch(
             Err(err) => return map_gateway_err(err),
         };
 
+    let query_suffix = query
+        .as_deref()
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let path_with_query = format!("{subpath}{query_suffix}");
+
     if is_background_invocation(&tenant, &slug, &subpath) {
         let task_id = Uuid::new_v4().to_string();
         let payload_utf8 = String::from_utf8_lossy(&body).into_owned();
@@ -321,7 +444,7 @@ async fn handle_function_dispatch(
             project_ref: project_ref.clone(),
             function_slug: slug.clone(),
             method: method.as_str().to_owned(),
-            path: subpath.clone(),
+            path: path_with_query.clone(),
             role: role.as_claim_str().to_owned(),
             enqueued_at_ms: now,
         };
@@ -372,30 +495,39 @@ async fn handle_function_dispatch(
 
     let dev_routed = dev_override.is_some();
     let target_url = if let Some(dev) = dev_override {
-        format!("{}/functions/v1/{}{}", dev.upstream_origin, slug, subpath)
+        format!(
+            "{}/functions/v1/{}{}",
+            dev.upstream_origin.trim_end_matches('/'),
+            slug,
+            path_with_query
+        )
     } else {
         format!(
             "{}/dispatch/{}/{}{}",
-            state.worker_supervisor_url, project_ref, slug, subpath
+            state.worker_supervisor_url.trim_end_matches('/'),
+            project_ref,
+            slug,
+            path_with_query
         )
     };
 
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
-    let upstream_res = state
-        .http
-        .request(req_method, &target_url)
-        .header("x-supacloud-request-id", &request_id)
-        .header("x-supacloud-project-ref", &project_ref)
-        .header("x-supacloud-role", role.as_claim_str())
-        .body(body.to_vec())
-        .send()
-        .await;
+    let outbound = apply_forward_request_headers(
+        state.http.request(req_method, &target_url),
+        &headers,
+        &project_ref,
+        role.as_claim_str(),
+        &request_id,
+    )
+    .body(body.to_vec());
+    let upstream_res = outbound.send().await;
 
     match upstream_res {
         Ok(resp) => {
             let status_u16 = resp.status().as_u16();
-            let crashed = resp.headers().get("x-supacloud-worker-crashed").is_some();
+            let resp_headers = resp.headers().clone();
+            let crashed = resp_headers.get("x-supacloud-worker-crashed").is_some();
             let resp_bytes = resp.bytes().await.unwrap_or_default();
             state.telemetry.record(
                 TailTelemetryEvent {
@@ -412,11 +544,13 @@ async fn handle_function_dispatch(
                 },
                 crashed,
             );
-            (
+            let mut out = (
                 StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY),
                 resp_bytes,
             )
-                .into_response()
+                .into_response();
+            copy_upstream_response_headers(&resp_headers, &mut out);
+            out
         }
         Err(err) => {
             state.telemetry.record(
@@ -444,6 +578,7 @@ async fn proxy_storage(
     method: Method,
     headers: HeaderMap,
     Path(rest): Path<String>,
+    RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Response {
     let project_ref = match resolve_project_ref_header(&headers) {
@@ -473,23 +608,37 @@ async fn proxy_storage(
         return map_gateway_err(err);
     }
 
-    let url = format!("{}/storage/v1/{rest}", state.storage_upstream_url);
+    let query_suffix = query
+        .as_deref()
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let url = format!(
+        "{}/storage/v1/{}{}",
+        state.storage_upstream_url.trim_end_matches('/'),
+        rest,
+        query_suffix
+    );
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-    match state
-        .http
-        .request(req_method, &url)
-        .header("x-supacloud-project-ref", &project_ref)
-        .header("x-supacloud-role", role.as_claim_str())
-        .body(body.to_vec())
-        .send()
-        .await
-    {
+    let request_id = Uuid::new_v4().to_string();
+    let outbound = apply_forward_request_headers(
+        state.http.request(req_method, &url),
+        &headers,
+        &project_ref,
+        role.as_claim_str(),
+        &request_id,
+    )
+    .body(body.to_vec());
+    match outbound.send().await {
         Ok(resp) => {
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            let out = resp.bytes().await.unwrap_or_default();
-            (status, out).into_response()
+            let resp_headers = resp.headers().clone();
+            let out_bytes = resp.bytes().await.unwrap_or_default();
+            let mut out = (status, out_bytes).into_response();
+            copy_upstream_response_headers(&resp_headers, &mut out);
+            out
         }
         Err(err) => map_gateway_err(DataGatewayError::Upstream(err.to_string())),
     }

@@ -485,6 +485,12 @@ mod tests {
         let snap_fs = SnapshotFileStore::new(dir.path().join("state"));
 
         std::fs::create_dir_all(dir.path().join("functions/vxmnblbzsxzutzrjntyu")).unwrap();
+        std::fs::create_dir_all(dir.path().join("tenants")).unwrap();
+        std::fs::write(
+            dir.path().join("tenants/vxmnblbzsxzutzrjntyu.env"),
+            "SUPABASE_PUBLISHABLE_KEY=sb_publishable_cutover_key\nSUPABASE_SECRET_KEY=sb_secret_cutover_key\n",
+        )
+        .unwrap();
         let signing_key = b"cutover-hmac-signing-secret-2026-prod".to_vec();
 
         let cutover = PlannedDowntimeCutoverEngine {
@@ -494,6 +500,7 @@ mod tests {
             postrust_fs: pr_fs,
             snapshot_fs: snap_fs.clone(),
             snapshot_signing_key: signing_key.clone(),
+            tenants_root: dir.path().join("tenants"),
         };
 
         let receipt = cutover
@@ -511,6 +518,10 @@ mod tests {
             .unwrap()
             .expect("signed snapshot present");
         assert!(!loaded_snap.global_maintenance_quiesced);
-        assert!(loaded_snap.tenants.contains_key("vxmnblbzsxzutzrjntyu"));
+        let tenant = loaded_snap
+            .tenants
+            .get("vxmnblbzsxzutzrjntyu")
+            .expect("tenant projection present");
+        assert_eq!(tenant.opaque_keys.len(), 2);
     }
 }

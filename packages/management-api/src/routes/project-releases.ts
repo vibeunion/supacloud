@@ -34,8 +34,49 @@ function parseRegisterDevSessionBody(raw: unknown): RegisterDevSessionPayload {
   }
   const upstreamOrigin =
     typeof rec["upstream_origin"] === "string" ? rec["upstream_origin"].trim() : "";
-  if (!upstreamOrigin.startsWith("http://") && !upstreamOrigin.startsWith("https://")) {
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(upstreamOrigin);
+  } catch {
+    throw new Error("upstream_origin must be a valid http:// or https:// URL");
+  }
+  if (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") {
     throw new Error("upstream_origin must be an http:// or https:// URL");
+  }
+  if (parsedOrigin.username || parsedOrigin.password) {
+    throw new Error("upstream_origin must not contain credentials");
+  }
+  if (
+    (typeof rec["upstream_origin"] === "string" && upstreamOrigin !== parsedOrigin.origin)
+    || parsedOrigin.pathname !== "/"
+    || parsedOrigin.search
+    || parsedOrigin.hash
+  ) {
+    throw new Error("upstream_origin must be an origin without path, query, or fragment");
+  }
+  const host = parsedOrigin.hostname.toLowerCase().replace(/\/$/, "");
+  const blockedHost = host === "localhost"
+    || host.endsWith(".localhost")
+    || host.endsWith(".local")
+    || host.endsWith(".internal")
+    || host === "metadata.google.internal"
+    || host === "instance-data";
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  const privateIpv4 = ipv4 !== null && (
+    ipv4[1] === "10"
+    || ipv4[1] === "127"
+    || ipv4[1] === "0"
+    || (ipv4[1] === "169" && ipv4[2] === "254")
+    || (ipv4[1] === "172" && Number(ipv4[2]) >= 16 && Number(ipv4[2]) <= 31)
+    || (ipv4[1] === "192" && ipv4[2] === "168")
+    || (ipv4[1] === "100" && Number(ipv4[2]) >= 64 && Number(ipv4[2]) <= 127)
+  );
+  const privateIpv6 = host.startsWith("[::1]")
+    || host.startsWith("[fc")
+    || host.startsWith("[fd")
+    || host.startsWith("[fe80:");
+  if (blockedHost || privateIpv4 || privateIpv6) {
+    throw new Error("upstream_origin must not target loopback, private, link-local, or metadata addresses");
   }
   let functionSlug: string | null | undefined;
   if (rec["function_slug"] !== undefined && rec["function_slug"] !== null) {
@@ -61,7 +102,7 @@ function parseRegisterDevSessionBody(raw: unknown): RegisterDevSessionPayload {
   }
   return {
     environment_id: envId,
-    upstream_origin: upstreamOrigin,
+    upstream_origin: parsedOrigin.origin,
     ...(functionSlug !== undefined ? { function_slug: functionSlug } : {}),
     ...(ttlSeconds !== undefined ? { ttl_seconds: ttlSeconds } : {}),
   };

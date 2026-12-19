@@ -168,7 +168,7 @@ mod tests {
                 RegisterDevSessionInput {
                     environment_id: "production".to_owned(),
                     function_slug: Some("api".to_owned()),
-                    upstream_origin: "http://127.0.0.1:8787".to_owned(),
+                    upstream_origin: "https://dev-tunnel.example.com".to_owned(),
                     ttl_seconds: Some(300),
                 },
                 1_000
@@ -181,12 +181,24 @@ mod tests {
                 RegisterDevSessionInput {
                     environment_id: "staging".to_owned(),
                     function_slug: Some("api".to_owned()),
-                    upstream_origin: "http://127.0.0.1:8787".to_owned(),
+                    upstream_origin: "https://dev-tunnel.example.com".to_owned(),
                     ttl_seconds: Some(60),
                 },
                 1_000,
             )
             .expect("staging dev session");
+        assert!(dev_reg
+            .register(
+                "vxmnblbzsxzutzrjntyu",
+                RegisterDevSessionInput {
+                    environment_id: "staging".to_owned(),
+                    function_slug: Some("api".to_owned()),
+                    upstream_origin: "http://169.254.169.254".to_owned(),
+                    ttl_seconds: Some(60),
+                },
+                1_000,
+            )
+            .is_err());
         assert!(dev_reg
             .resolve_session("vxmnblbzsxzutzrjntyu", &sess.session_id, "api", 30_000)
             .is_some());

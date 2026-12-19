@@ -35,7 +35,7 @@ async fn main() {
     let app = build_supervisor_router(Arc::new(SupervisorHttpState {
         pool,
         bun_worker_url: std::env::var("BUN_EDGE_WORKER_INTERNAL_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:9105".to_owned()),
+            .unwrap_or_else(|_| "http://127.0.0.1:9005".to_owned()),
         http,
     }));
 
