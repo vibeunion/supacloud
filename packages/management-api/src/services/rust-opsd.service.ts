@@ -1,11 +1,26 @@
+import { createHash } from "node:crypto";
 import {
   DATA_PLANE_SNAPSHOT_SCHEMA,
   parseRustCutoverReceipt,
   type DataPlaneSnapshot,
+  type OpaqueKeyDigestEntry,
   type RustCutoverReceipt,
   type SubmitProjectReleaseInput,
   type TenantDataPlaneProjection,
+  type TenantServingStatus,
 } from "@supacloud/delivery/release-saga-contract";
+
+function resolvePostrustPort(cfg: Record<string, unknown>): number {
+  for (const key of ["postrust_port", "pgrst_port", "postgrest_port", "rest_port"]) {
+    const val = cfg[key];
+    if (typeof val === "number" && Number.isInteger(val) && val > 0 && val <= 65535) return val;
+    if (typeof val === "string" && /^[0-9]+$/.test(val.trim())) {
+      const parsed = Number(val.trim());
+      if (parsed > 0 && parsed <= 65535) return parsed;
+    }
+  }
+  return 3000;
+}
 
 export interface RustOpsPrincipal {
   type: "master" | "admin" | "project";
@@ -38,6 +53,28 @@ export interface SyncTenantsToDataPlaneResult {
   snapshot: DataPlaneSnapshot;
   publish: RustBridgeHttpResponse;
   reload: RustBridgeHttpResponse | null;
+}
+
+export interface DataPlaneProjectSnapshotRow {
+  ref: string;
+  status?: string | null;
+  config?: unknown;
+  publishable_key?: string | null;
+  secret_key_hash?: string | null;
+  anon_key_hash?: string | null;
+  service_role_key_hash?: string | null;
+}
+
+export interface DataPlaneReconcileOptions {
+  loadProjects?: () => Promise<DataPlaneProjectSnapshotRow[]>;
+}
+
+export interface DataPlaneReconcileReport {
+  ok: boolean;
+  reachable: boolean;
+  generation: number;
+  tenantCount: number;
+  status: number;
 }
 
 export interface RustOpsdServiceOptions {
@@ -284,6 +321,41 @@ export class RustOpsdService {
     });
   }
 
+  private lastGeneration = 0;
+  private reconcileInFlight: Promise<DataPlaneReconcileReport> | null = null;
+
+  async reloadPostrustSchema(
+    projectRef: string,
+    expectedSurface?: Record<string, unknown>,
+  ): Promise<RustBridgeHttpResponse> {
+    const url = `${this.opsdBaseUrl}/v1/projects/${encodeURIComponent(projectRef)}/postrust/reload`;
+    return this.requestJson(url, {
+      method: "POST",
+      headers: this.opsdHeaders(),
+      body: expectedSurface ? JSON.stringify(expectedSurface) : "",
+    });
+  }
+
+  schedulePostrustReload(projectRef: string): void {
+    const isTestEnv =
+      process.env.NODE_ENV === "test"
+      || process.env["BUN_ENV"] === "test";
+    if (isTestEnv && process.env["SUPACLOUD_FORCE_OPSD_HOOKS"] !== "1") {
+      return;
+    }
+    void this.reloadPostrustSchema(projectRef).catch(() => undefined);
+  }
+
+  scheduleBackgroundReconcile(): void {
+    const isTestEnv =
+      process.env.NODE_ENV === "test"
+      || process.env["BUN_ENV"] === "test";
+    if (isTestEnv && process.env["SUPACLOUD_FORCE_OPSD_HOOKS"] !== "1") {
+      return;
+    }
+    void this.reconcileTenantsFromDatabase().catch(() => undefined);
+  }
+
   async syncTenantsToDataPlane(
     input: SyncTenantsToDataPlaneInput,
   ): Promise<SyncTenantsToDataPlaneResult> {
@@ -315,6 +387,121 @@ export class RustOpsdService {
       publish,
       reload,
     };
+  }
+
+  async reconcileTenantsFromDatabase(
+    options: DataPlaneReconcileOptions = {},
+  ): Promise<DataPlaneReconcileReport> {
+    if (!options.loadProjects && this.reconcileInFlight) {
+      return this.reconcileInFlight;
+    }
+    const task = (async (): Promise<DataPlaneReconcileReport> => {
+      const rows: DataPlaneProjectSnapshotRow[] = options.loadProjects
+        ? await options.loadProjects()
+        : await (async () => {
+            const { sql } = await import("../db");
+            return await sql<DataPlaneProjectSnapshotRow[]>`
+              SELECT ref, status, config, publishable_key, secret_key_hash,
+                     anon_key_hash, service_role_key_hash
+              FROM projects
+              WHERE deleted_at IS NULL
+              ORDER BY ref
+            `;
+          })();
+
+      const tenants: Record<string, TenantDataPlaneProjection> = {};
+      for (const row of rows) {
+        if (!row.ref || typeof row.ref !== "string") continue;
+        const normalizedStatus = (row.status ?? "active").toLowerCase();
+        const servingStatus: TenantServingStatus =
+          normalizedStatus === "paused" || normalizedStatus === "inactive"
+            ? "paused"
+            : "active";
+        const cfgRecord =
+          row.config && typeof row.config === "object" && !Array.isArray(row.config)
+            ? (row.config as Record<string, unknown>)
+            : {};
+        const postrustPort = resolvePostrustPort(cfgRecord);
+        const opaqueKeys: OpaqueKeyDigestEntry[] = [];
+        if (typeof row.publishable_key === "string" && row.publishable_key.length > 0) {
+          opaqueKeys.push({
+            keyId: "publishable",
+            digestSha256: createHash("sha256").update(row.publishable_key, "utf8").digest("hex"),
+            role: "anon",
+          });
+        }
+        if (typeof row.secret_key_hash === "string" && /^[0-9a-f]{64}$/i.test(row.secret_key_hash)) {
+          opaqueKeys.push({
+            keyId: "secret",
+            digestSha256: row.secret_key_hash.toLowerCase(),
+            role: "service_role",
+          });
+        }
+        if (typeof row.anon_key_hash === "string" && /^[0-9a-f]{64}$/i.test(row.anon_key_hash)) {
+          opaqueKeys.push({
+            keyId: "anon",
+            digestSha256: row.anon_key_hash.toLowerCase(),
+            role: "anon",
+          });
+        }
+        if (
+          typeof row.service_role_key_hash === "string"
+          && /^[0-9a-f]{64}$/i.test(row.service_role_key_hash)
+        ) {
+          opaqueKeys.push({
+            keyId: "service_role",
+            digestSha256: row.service_role_key_hash.toLowerCase(),
+            role: "service_role",
+          });
+        }
+        const rawBg = cfgRecord["background_routes"];
+        const backgroundRoutes: Record<string, string[]> = {};
+        if (rawBg && typeof rawBg === "object" && !Array.isArray(rawBg)) {
+          for (const [slug, patterns] of Object.entries(rawBg as Record<string, unknown>)) {
+            if (Array.isArray(patterns)) {
+              backgroundRoutes[slug] = patterns.filter(
+                (item): item is string => typeof item === "string" && item.length > 0,
+              );
+            }
+          }
+        }
+        tenants[row.ref] = {
+          projectRef: row.ref,
+          status: servingStatus,
+          postrustPort,
+          rateLimitRps: 200,
+          storageMaxObjectBytes: 1024 * 1024 * 1024,
+          opaqueKeys,
+          jwksPublicKeys: [],
+          backgroundRoutes,
+          activeFunctionReleaseId: null,
+          activeFrontendReleaseId: null,
+        };
+      }
+
+      const nextGen = Math.max(Date.now(), this.lastGeneration + 1);
+      this.lastGeneration = nextGen;
+      const outcome = await this.syncTenantsToDataPlane({
+        generation: nextGen,
+        globalMaintenanceQuiesced: isCutoverQuiesced(),
+        tenants,
+      });
+      return {
+        ok: outcome.ok,
+        reachable: outcome.status !== 503,
+        generation: nextGen,
+        tenantCount: Object.keys(tenants).length,
+        status: outcome.status,
+      };
+    })();
+
+    if (!options.loadProjects) {
+      this.reconcileInFlight = task.finally(() => {
+        if (this.reconcileInFlight === task) this.reconcileInFlight = null;
+      });
+      return this.reconcileInFlight;
+    }
+    return task;
   }
 
   async cutoverPreflight(): Promise<RustBridgeHttpResponse> {

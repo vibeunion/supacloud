@@ -1,7 +1,9 @@
 use crate::auto_ops::{gc_project_function_generations, PlannedDowntimeCutoverEngine};
 use crate::mutation_store::{MutationPrincipal, MutationStorePort};
+use crate::postrust_gate::{await_postrust_schema_convergence, ExpectedSchemaSurface};
 use crate::saga_engine::{ReleaseSagaOrchestrator, SagaError};
 use axum::{
+    body::Bytes,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -11,7 +13,9 @@ use axum::{
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
-use supacloud_contracts::{DataPlaneSnapshot, SubmitProjectReleaseInput};
+use supacloud_contracts::{
+    is_operational_project_ref, DataPlaneSnapshot, SubmitProjectReleaseInput,
+};
 use supacloud_runtime_core::{health_payload, BoundaryManifest};
 use tower_http::trace::TraceLayer;
 
@@ -21,6 +25,7 @@ pub const OPSD_ROUTES: &[&str] = &[
     "GET /manifest",
     "POST /v1/projects/:ref/releases",
     "GET /v1/projects/:ref/releases/:mutation_id",
+    "POST /v1/projects/:ref/postrust/reload",
     "POST /v1/projects/:ref/gc",
     "POST /v1/ops/snapshot/publish",
     "GET /v1/ops/cutover/preflight",
@@ -71,6 +76,10 @@ pub fn build_opsd_router(state: Arc<OpsdAppState>) -> Router {
         .route(
             "/v1/projects/{ref}/releases/{mutation_id}",
             get(get_release_status),
+        )
+        .route(
+            "/v1/projects/{ref}/postrust/reload",
+            post(reload_postrust_schema),
         )
         .route("/v1/projects/{ref}/gc", post(gc_project))
         .route("/v1/ops/snapshot/publish", post(publish_snapshot))
@@ -277,6 +286,73 @@ async fn cutover_preflight(State(state): State<Arc<OpsdAppState>>, headers: Head
         Err(err) => (
             StatusCode::PRECONDITION_FAILED,
             Json(json!({ "ok": false, "message": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn reload_postrust_schema(
+    State(state): State<Arc<OpsdAppState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    body: Bytes,
+) -> Response {
+    if !authorized(&headers, state.control_token.as_deref()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "UNAUTHORIZED"})),
+        )
+            .into_response();
+    }
+    if !is_operational_project_ref(&project_ref) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error_code": "INVALID_PROJECT_REF"})),
+        )
+            .into_response();
+    }
+    let expected: ExpectedSchemaSurface = if body.is_empty() {
+        ExpectedSchemaSurface::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "ok": false,
+                        "error_code": "INVALID_SCHEMA_SURFACE",
+                        "message": err.to_string(),
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    match await_postrust_schema_convergence(
+        &project_ref,
+        &expected,
+        state.orchestrator.postrust.as_ref(),
+        &state.orchestrator.gate_timings,
+    )
+    .await
+    {
+        Ok(receipt) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "project_ref": project_ref,
+                "receipt": receipt,
+            })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false,
+                "error_code": "POSTRUST_SCHEMA_CONVERGENCE_FAILED",
+                "message": err.to_string(),
+            })),
         )
             .into_response(),
     }

@@ -193,6 +193,7 @@ export interface Config {
   edgeRuntimePort: number;
   edgeRuntimeInternal: string;
   edgeRuntimeBackgroundInternal: string;
+  dataGatewayEngine: "rust" | "legacy-bun";
   rustDataGatewayEnabled: boolean;
   rustDataGatewayPort: number;
   rustDataGatewayInternal: string;
@@ -270,6 +271,12 @@ const rustDataGatewayPort = Number(getEnv("DATA_GATEWAY_PORT", "9112"));
 const rustDataGatewayInternal = getEnv("DATA_GATEWAY_INTERNAL", `127.0.0.1:${rustDataGatewayPort}`);
 const rustOpsdPort = Number(getEnv("OPSD_PORT", "9110"));
 const rustWorkerSupervisorPort = Number(getEnv("WORKER_SUPERVISOR_PORT", "9114"));
+const rawDataGatewayEngine = getEnv("SUPACLOUD_DATA_GATEWAY_ENGINE", "").trim().toLowerCase();
+const legacyDataGatewayRollback =
+  rawDataGatewayEngine === "legacy-bun"
+  || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "false"
+  || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "0";
+const dataGatewayEngine: "rust" | "legacy-bun" = legacyDataGatewayRollback ? "legacy-bun" : "rust";
 const dockerHostIp = getEnv("DOCKER_HOST_IP").trim()
   || getEnv("INTERNAL_IP").trim()
   || "127.0.0.1";
@@ -497,9 +504,8 @@ export const config: Config = {
   edgeRuntimePort,
   edgeRuntimeInternal,
   edgeRuntimeBackgroundInternal: getEnv("EDGE_RUNTIME_BACKGROUND_INTERNAL", edgeRuntimeInternal),
-  rustDataGatewayEnabled:
-    getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "true"
-    || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "1",
+  dataGatewayEngine,
+  rustDataGatewayEnabled: dataGatewayEngine === "rust",
   rustDataGatewayPort,
   rustDataGatewayInternal,
   rustOpsdPort,

@@ -10,6 +10,7 @@ export type { QueueSettings } from "../utils/pgmq-settings";
 import { jwtService } from "./jwt.service";
 import { databaseService } from "./database.service";
 import { gatewayService } from "./gateway.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import { taskRepository } from "../repositories/task.repository";
 import type { Project, ProjectStatus } from "../db";
 import { resolveBucketName, resolveDbName, resolveRoleName, generateDbName } from "../db";
@@ -374,6 +375,7 @@ export class ProjectService {
         dbPassword,
         ...(domain === undefined ? {} : { domain }),
       });
+      rustOpsdService.scheduleBackgroundReconcile();
       logger.info(
         `[Saga] Initiated resource provisioning for project ${projectRef}`,
       );
@@ -393,6 +395,7 @@ export class ProjectService {
 
     // Soft delete database record
     await projectRepository.softDelete(ref);
+    rustOpsdService.scheduleBackgroundReconcile();
 
     // Asynchronously cleanup resources
     this.cleanupResources(ref).catch((error) => {
@@ -429,7 +432,9 @@ export class ProjectService {
     if (!runtimePause.success) {
       throw new Error("Project runtime could not be paused");
     }
-    return Boolean(await projectRepository.updateStatus(ref, "paused"));
+    const paused = Boolean(await projectRepository.updateStatus(ref, "paused"));
+    if (paused) rustOpsdService.scheduleBackgroundReconcile();
+    return paused;
   }
 
   // Pause project
@@ -472,6 +477,7 @@ export class ProjectService {
         });
       }
     }
+    rustOpsdService.scheduleBackgroundReconcile();
     return true;
   }
 
@@ -1242,6 +1248,7 @@ export class ProjectService {
       throw error;
     }
 
+    rustOpsdService.scheduleBackgroundReconcile();
     logger.info(
       `[ProjectService] Rotated API keys, synchronized secrets, and reloaded runtimes for ${ref}`,
     );
@@ -1270,6 +1277,7 @@ export class ProjectService {
       return null;
     }
 
+    rustOpsdService.scheduleBackgroundReconcile();
     logger.info(`[ProjectService] Rotated opaque API keys for ${ref}`);
     return {
       publishable_key: publishableKey,

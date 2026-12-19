@@ -19,6 +19,7 @@ use serde_json::json;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use supacloud_contracts::ApiPrincipalRole;
 use supacloud_runtime_core::{health_payload, BoundaryManifest};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
@@ -33,12 +34,11 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "POST /v1/projects/:ref/dev-sessions",
     "POST /v1/projects/:ref/dev-sessions/:session_id/heartbeat",
     "DELETE /v1/projects/:ref/dev-sessions/:session_id",
-    "POST /functions/v1/:slug",
-    "GET /functions/v1/:slug",
-    "POST /functions/v1/:slug/*rest",
-    "GET /functions/v1/:slug/*rest",
-    "POST /storage/v1/*rest",
-    "GET /storage/v1/*rest",
+    "ANY /functions/v1/:slug",
+    "ANY /functions/v1/:slug/*rest",
+    "ANY /storage/v1",
+    "ANY /storage/v1/",
+    "ANY /storage/v1/*rest",
 ];
 
 pub struct DataGatewayState {
@@ -81,6 +81,8 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
             "/functions/v1/{slug}/{*rest}",
             any(dispatch_function_subpath),
         )
+        .route("/storage/v1", any(proxy_storage_root))
+        .route("/storage/v1/", any(proxy_storage_root))
         .route("/storage/v1/{*rest}", any(proxy_storage))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -421,6 +423,9 @@ async fn handle_function_dispatch(
         Ok(t) => t,
         Err(err) => return map_gateway_err(err),
     };
+    if method == Method::OPTIONS {
+        return build_cors_preflight_response(&headers);
+    }
     let raw_cred = extract_raw_credential(&headers).unwrap_or("");
     let role =
         match authenticate_credential(&tenant, raw_cred, state.jwt_secret_fallback.as_deref(), now)
@@ -573,12 +578,98 @@ async fn handle_function_dispatch(
     }
 }
 
+const DEFAULT_CORS_ALLOW_HEADERS: &str = "authorization, apikey, content-type, x-client-info, x-upsert, tus-resumable, upload-length, upload-offset, upload-metadata, upload-defer-length, upload-concat, range, cache-control, x-supacloud-dev-session";
+const DEFAULT_CORS_EXPOSE_HEADERS: &str = "tus-resumable, upload-offset, upload-length, upload-expires, location, content-range, x-supacloud-request-id";
+
+fn build_cors_preflight_response(headers: &HeaderMap) -> Response {
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("*");
+    let allow_headers = headers
+        .get(axum::http::header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_CORS_ALLOW_HEADERS);
+
+    let mut out = StatusCode::NO_CONTENT.into_response();
+    let h = out.headers_mut();
+    if let Ok(val) = HeaderValue::from_str(origin) {
+        h.insert(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+    }
+    h.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"),
+    );
+    if let Ok(val) = HeaderValue::from_str(allow_headers) {
+        h.insert(axum::http::header::ACCESS_CONTROL_ALLOW_HEADERS, val);
+    }
+    h.insert(
+        axum::http::header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static(DEFAULT_CORS_EXPOSE_HEADERS),
+    );
+    h.insert(
+        axum::http::header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("86400"),
+    );
+    h.insert(
+        axum::http::header::VARY,
+        HeaderValue::from_static(
+            "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+        ),
+    );
+    out
+}
+
+fn is_public_or_presigned_storage_request(
+    method: &Method,
+    rest: &str,
+    query: Option<&str>,
+) -> bool {
+    let trimmed = rest.trim_start_matches('/');
+    let has_presigned_token = query.is_some_and(|q| {
+        q.split('&')
+            .any(|pair| pair.starts_with("token=") && pair.len() > "token=".len())
+    });
+    if matches!(*method, Method::GET | Method::HEAD)
+        && (trimmed.starts_with("object/public/")
+            || trimmed.starts_with("render/image/public/")
+            || trimmed.starts_with("object/sign/")
+            || has_presigned_token)
+    {
+        return true;
+    }
+    matches!(*method, Method::PUT | Method::POST) && has_presigned_token
+}
+
+async fn proxy_storage_root(
+    State(state): State<Arc<DataGatewayState>>,
+    method: Method,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Response {
+    handle_storage_proxy(state, method, headers, String::new(), query, body).await
+}
+
 async fn proxy_storage(
     State(state): State<Arc<DataGatewayState>>,
     method: Method,
     headers: HeaderMap,
     Path(rest): Path<String>,
     RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Response {
+    handle_storage_proxy(state, method, headers, rest, query, body).await
+}
+
+async fn handle_storage_proxy(
+    state: Arc<DataGatewayState>,
+    method: Method,
+    headers: HeaderMap,
+    rest: String,
+    query: Option<String>,
     body: Bytes,
 ) -> Response {
     let project_ref = match resolve_project_ref_header(&headers) {
@@ -589,16 +680,26 @@ async fn proxy_storage(
         Ok(t) => t,
         Err(err) => return map_gateway_err(err),
     };
+    if method == Method::OPTIONS {
+        return build_cors_preflight_response(&headers);
+    }
     let raw_cred = extract_raw_credential(&headers).unwrap_or("");
-    let role = match authenticate_credential(
-        &tenant,
-        raw_cred,
-        state.jwt_secret_fallback.as_deref(),
-        current_epoch_ms(),
-    ) {
-        Ok(r) => r,
-        Err(err) => return map_gateway_err(err),
+    let role = if raw_cred.is_empty()
+        && is_public_or_presigned_storage_request(&method, &rest, query.as_deref())
+    {
+        ApiPrincipalRole::Anon
+    } else {
+        match authenticate_credential(
+            &tenant,
+            raw_cred,
+            state.jwt_secret_fallback.as_deref(),
+            current_epoch_ms(),
+        ) {
+            Ok(r) => r,
+            Err(err) => return map_gateway_err(err),
+        }
     };
+
     let content_len = headers
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -607,18 +708,34 @@ async fn proxy_storage(
     if let Err(err) = enforce_storage_object_quota(&tenant, content_len) {
         return map_gateway_err(err);
     }
+    let tus_upload_len = headers
+        .get("upload-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if let Err(err) = enforce_storage_object_quota(&tenant, tus_upload_len) {
+        return map_gateway_err(err);
+    }
 
     let query_suffix = query
         .as_deref()
         .filter(|q| !q.is_empty())
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
-    let url = format!(
-        "{}/storage/v1/{}{}",
-        state.storage_upstream_url.trim_end_matches('/'),
-        rest,
-        query_suffix
-    );
+    let trimmed_rest = rest.trim_start_matches('/');
+    let url = if trimmed_rest.is_empty() {
+        format!(
+            "{}/storage/v1{}",
+            state.storage_upstream_url.trim_end_matches('/'),
+            query_suffix
+        )
+    } else {
+        format!(
+            "{}/storage/v1/{}{}",
+            state.storage_upstream_url.trim_end_matches('/'),
+            trimmed_rest,
+            query_suffix
+        )
+    };
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
     let request_id = Uuid::new_v4().to_string();
@@ -641,5 +758,156 @@ async fn proxy_storage(
             out
         }
         Err(err) => map_gateway_err(DataGatewayError::Upstream(err.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod single_track_gateway_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use supacloud_contracts::{
+        hash_opaque_api_key, DataPlaneSnapshot, OpaqueKeyDigestEntry, TenantDataPlaneProjection,
+        TenantServingStatus,
+    };
+    use supacloud_fs_authority::SnapshotFileStore;
+    use tempfile::TempDir;
+
+    struct NoopQueue;
+    impl BackgroundQueuePort for NoopQueue {
+        fn enqueue_background_invocation(
+            &self,
+            item: BackgroundQueueItem,
+            _payload: String,
+        ) -> crate::gateway::BoxFuture<'_, Result<String, DataGatewayError>> {
+            Box::pin(async move { Ok(item.task_id) })
+        }
+    }
+
+    fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGatewayState> {
+        let key = b"test-signing-key-32-bytes-minimum!".to_vec();
+        let mut tenants = BTreeMap::new();
+        tenants.insert(
+            "vxmnblbzsxzutzrjntyu".to_owned(),
+            TenantDataPlaneProjection {
+                project_ref: "vxmnblbzsxzutzrjntyu".to_owned(),
+                status: TenantServingStatus::Active,
+                postrust_port: 3101,
+                rate_limit_rps: 200,
+                storage_max_object_bytes: 1024 * 1024 * 1024,
+                opaque_keys: vec![OpaqueKeyDigestEntry {
+                    key_id: "k1".to_owned(),
+                    digest_sha256: hash_opaque_api_key("sb_publishable_demo"),
+                    role: ApiPrincipalRole::Anon,
+                    expires_at_ms: None,
+                }],
+                jwks_public_keys: Vec::new(),
+                background_routes: BTreeMap::new(),
+                active_function_release_id: None,
+                active_frontend_release_id: None,
+            },
+        );
+        let mut snap = DataPlaneSnapshot::unsigned(1, "2026-12-19T00:00:00Z", false, tenants);
+        let store = SnapshotFileStore::new(tmp.path());
+        store.publish_signed(&mut snap, &key).unwrap();
+        let closed_loopback = format!("{}://127.0.0.1:9", "http");
+        Arc::new(DataGatewayState {
+            snapshots: Arc::new(SnapshotRegistry::new(store, key, snap)),
+            queue: Arc::new(NoopQueue),
+            telemetry: Arc::new(TelemetryHub::new(64)),
+            dev_sessions: Arc::new(DevSessionRegistry::default()),
+            worker_supervisor_url: closed_loopback,
+            storage_upstream_url,
+            jwt_secret_fallback: None,
+            internal_token: None,
+            http: reqwest::Client::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn options_preflight_public_storage_and_tus_upload_length_quota_work_single_track() {
+        let storage_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let storage_addr = storage_listener.local_addr().unwrap();
+        let mock_storage = Router::new().route(
+            "/storage/v1/{*rest}",
+            any(|headers: HeaderMap, Path(rest): Path<String>| async move {
+                let role = headers
+                    .get("x-supacloud-role")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("missing")
+                    .to_owned();
+                (StatusCode::OK, Json(json!({ "rest": rest, "role": role })))
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(storage_listener, mock_storage).await;
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let storage_base = format!("{}://{}", "http", storage_addr);
+        let router = build_data_gateway_router(test_gateway_state(&tmp, storage_base));
+        let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(gw_listener, router).await;
+        });
+
+        let gw_base = format!("{}://{}", "http", gw_addr);
+        let origin_val = format!("{}://app.local.invalid", "https");
+        let client = reqwest::Client::new();
+
+        let resp = client
+            .request(
+                reqwest::Method::OPTIONS,
+                format!("{gw_base}/storage/v1/upload/resumable"),
+            )
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("origin", origin_val.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+        assert_eq!(
+            resp.headers().get("access-control-allow-origin").unwrap(),
+            origin_val.as_str()
+        );
+        assert!(resp
+            .headers()
+            .get("access-control-allow-headers")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("tus-resumable"));
+
+        let public_resp = client
+            .get(format!(
+                "{gw_base}/storage/v1/object/public/avatars/logo.png"
+            ))
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(public_resp.status(), reqwest::StatusCode::OK);
+        let public_json: serde_json::Value = public_resp.json().await.unwrap();
+        assert_eq!(public_json["role"], "anon");
+
+        let quota_resp = client
+            .post(format!("{gw_base}/storage/v1/upload/resumable"))
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .header("apikey", "sb_publishable_demo")
+            .header("upload-length", (1024_u64 * 1024 * 1024 + 1).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(quota_resp.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+        let unauth_resp = client
+            .get(format!(
+                "{gw_base}/storage/v1/object/authenticated/private/doc.pdf"
+            ))
+            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
 }

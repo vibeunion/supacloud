@@ -621,6 +621,23 @@ export async function controlPlatformService(
       }
     }
   }
+  if (
+    controlRes.exitCode === 0 &&
+    (service === "opsd" || service === "data_gateway") &&
+    (action === "start" || action === "restart" || action === "reload") &&
+    !deps.runCommand
+  ) {
+    try {
+      const { rustOpsdService } = await import("./rust-opsd.service");
+      await rustOpsdService.reconcileTenantsFromDatabase();
+    } catch (error: unknown) {
+      logger.warn("[SystemServices] Post-start Rust data-gateway snapshot reconciliation failed (non-fatal)", {
+        unit,
+        action,
+        error: sanitizeLogText(error instanceof Error ? error.message : String(error)),
+      });
+    }
+  }
   return {
     service,
     action,

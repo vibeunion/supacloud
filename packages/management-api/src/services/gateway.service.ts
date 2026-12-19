@@ -2144,7 +2144,9 @@ export class CaddyGatewayProvider implements GatewayProvider {
             const dataplanePort = resolveDataPlanePort(projectConfig);
             const useDataPlane = activeDataPlane === "dataplane" && dataplanePort !== undefined;
             const useRustDataGateway =
-                config.rustDataGatewayEnabled || projectConfig["rust_data_gateway_enabled"] === true;
+                projectConfig["rust_data_gateway_enabled"] === false
+                    ? false
+                    : config.rustDataGatewayEnabled || projectConfig["rust_data_gateway_enabled"] === true;
             const useRustStorageGateway = useRustDataGateway && !opts?.storagePort;
 
             const routes = [
@@ -2202,7 +2204,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
                     hosts,
                     path: "/functions/v1*",
                     upstream: useRustDataGateway ? config.rustDataGatewayInternal : `${hostIp}:${config.port}`,
-                    failoverUpstream: config.edgeRuntimeInternal,
+                    ...(useRustDataGateway ? {} : { failoverUpstream: config.edgeRuntimeInternal }),
                     projectRef,
                     headers: [
                         `Host:${projectRef}.api.${config.baseDomain}`,

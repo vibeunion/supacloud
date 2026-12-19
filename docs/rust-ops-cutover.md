@@ -12,7 +12,7 @@ This document specifies the Rust service architecture implementing Wrangler-grad
 | `crates/data-gateway` (`supacloud-data-gateway`) | `127.0.0.1:9112` (`supacloud-data-gateway.service`) | Lock-free signed snapshot tenant registry, constant-time `sb_*` opaque API key & JWT auth, direct `backgroundRoutes` PGMQ admission (`202 Accepted`), real-time SSE `/v1/projects/:ref/tail`, SSH-free `dev --remote` ephemeral session routing, and Storage 1 GiB quota proxy |
 | `crates/worker-supervisor` (`supacloud-worker-supervisor`) | `127.0.0.1:9114` (`supacloud-worker-supervisor.service`) | Worker lifecycle (`Loading -> Initializing -> Ready -> Draining -> Destroying -> Closed \| Quarantined`), per-tenant fair-share concurrency backpressure (`429`), `compat_epoch` admission window, and `SIGKILL` Quarantine on hung `destroy()` |
 | `@supacloud/delivery` (`release-saga-contract.ts`) | Shared TS library | Byte-identical TypeScript validators, SQL rollback safety classifier, and HMAC-SHA256 snapshot signer tested against `crates/contracts/contracts/wire.schema.json` |
-| `@supacloud/management-api` (`project-releases.ts`, `gateway.service.ts`) | `:8080` Studio/CLI BFF + Caddy reconciler | Collaborator RBAC (`operations.read` / `operations.manage`), `SUPACLOUD_CUTOVER_QUIESCED=1` downtime fence, `syncTenantsToDataPlane` snapshot publisher, and Caddy hot-path cutover (`SUPACLOUD_RUST_DATA_GATEWAY_ENABLED=true`) routing `/functions/v1*` and `/storage/v1*` directly to `127.0.0.1:9112` |
+| `@supacloud/management-api` (`project-releases.ts`, `gateway.service.ts`, `rust-opsd.service.ts`) | `:8080` Studio/CLI BFF + Caddy reconciler | Collaborator RBAC (`operations.read` / `operations.manage`), `SUPACLOUD_CUTOVER_QUIESCED=1` downtime fence, automatic `reconcileTenantsFromDatabase` + `reloadPostrustSchema` lifecycle hooks, and single-track default Caddy routing (`SUPACLOUD_DATA_GATEWAY_ENGINE=rust`) directing `/functions/v1*` and `/storage/v1*` to `127.0.0.1:9112` with zero direct Caddy -> `:9005` failover |
 
 All three Rust daemons run in independent systemd cgroups without `PartOf=supacloud.service` or `BindsTo=supacloud.service`, and ports `9110`, `9112`, `9114` are reserved in `RESERVED_PLATFORM_PORTS`.
 
@@ -22,8 +22,8 @@ Target production servers never install `rustc` or `cargo`. All Rust binaries (`
 
 1. **`.github/workflows/rust.yml`**: PR gate enforcing `cargo metadata --locked`, `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, and `cargo build --release --locked` across all 10 Rust crates.
 2. **`.github/workflows/release-please.yml`**: Cross-compiles `supacloud-{opsd,data-gateway,worker-supervisor}-linux-{amd64,arm64}`, verifies strict allowlist membership in `packages/management-api/src/release-manifest.ts` (`SUPACLOUD-RELEASE.json` + `SHA256SUMS`), attaches SLSA build provenance (`actions/attest-build-provenance@v4`), and publishes to GitHub Releases.
-3. **`.github/workflows/rust-ops-release.yml`**: Standalone dual-arch (`amd64` + `arm64`) release & PR smoke workflow producing `supacloud-rust-ops-linux-{amd64,arm64}.tar.zst` bundles (binaries + systemd units + `cutover_rust_ops.sh` + `SHA256SUMS.rust-ops`), smoke-testing extracted binaries with `PATH=/usr/bin:/bin` (no Rust toolchain).
-4. **`.github/workflows/offline-bundle-release.yml`**: Packages `core/bin/supacloud-{opsd,data-gateway,worker-supervisor}` into Ed25519-signed `.run` / `.tar.xz` air-gap installers (`CORE_OFFLINE_COMPONENTS` + `supacloudctl.sh`).
+3. **`.github/workflows/rust-ops-release.yml`**: PR & CI dual-arch (`amd64` + `arm64`) build and zero-Rust preflight smoke workflow (`PATH=/usr/bin:/bin`), while official release publishing is unified single-track into `release-please.yml` (`management-api-v*`) and `offline-bundle-release.yml`.
+4. **`.github/workflows/offline-bundle-release.yml` & `install.sh`**: Packages `core/bin/supacloud-{opsd,data-gateway,worker-supervisor}` into Ed25519-signed `.run` / `.tar.xz` installers and executes `supacloud-opsd cutover migrate` automatically during `install.sh` and `supacloudctl.sh` activation.
 
 ## 3. Unified Release Saga State Machine & Auto-CAS Rollback
 
@@ -52,6 +52,6 @@ sudo bash scripts/cutover_rust_ops.sh --apply --release-tag management-api-v0.16
 # Option C: Air-gapped host cutover from extracted supacloud-rust-ops-linux-<arch>.tar.zst or offline bundle
 sudo bash scripts/cutover_rust_ops.sh --apply --assets-dir /opt/supacloud/rust-ops/bin
 
-# Emergency rollback to pre-cutover topology (disables SUPACLOUD_RUST_DATA_GATEWAY_ENABLED & stops Rust units):
+# Emergency rollback to legacy Bun proxy path (sets SUPACLOUD_DATA_GATEWAY_ENGINE=legacy-bun & stops Rust units):
 sudo bash scripts/cutover_rust_ops.sh --rollback
 ```

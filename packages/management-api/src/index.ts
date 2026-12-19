@@ -354,6 +354,23 @@ async function reconcileGatewayBeforeServe(): Promise<void> {
           error: err instanceof Error ? err.message : String(err),
         });
       });
+    void import("./services/rust-opsd.service")
+      .then(({ rustOpsdService }) => rustOpsdService.reconcileTenantsFromDatabase())
+      .then((report) => {
+        if (report.ok) {
+          logger.info("[Bootstrap] Rust data-gateway snapshot reconciliation completed", {
+            generation: report.generation,
+            tenants: report.tenantCount,
+          });
+        } else {
+          logger.warn("[Bootstrap] Rust opsd/data-gateway not yet reachable during startup; health worker will reconcile on recovery");
+        }
+      })
+      .catch((err: unknown) => {
+        logger.warn("[Bootstrap] Rust data-gateway snapshot reconciliation deferred (non-fatal)", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
   } catch (err: unknown) {
     logger.warn("[Bootstrap] Realtime tenant reconciliation deferred (non-fatal)", {
       error: err instanceof Error ? err.message : String(err),
