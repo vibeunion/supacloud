@@ -327,18 +327,121 @@ export interface ReadCacheAspectOptions {
   readonly ttlSeconds: number;
   readonly keyFn: (context: AspectContext) => string;
   readonly shouldCache?: (result: unknown) => boolean;
+  /**
+   * Coalesces concurrent cold misses or revalidations for the same `cacheKey`
+   * into a single in-flight execution (default: `true`).
+   */
+  readonly singleflight?: boolean | undefined;
+  /**
+   * Optional stale-while-revalidate grace window (in seconds) beyond `ttlSeconds`.
+   * Within `[ttlSeconds, ttlSeconds + staleWhileRevalidateSeconds)`:
+   * - If `revalidate` is provided, every caller receives the cached snapshot in `0ms`
+   *   while a deduplicated background `revalidate(context)` refreshes the store.
+   * - Otherwise (using request-scoped `next()` under `invokeAspect` structured concurrency),
+   *   one singleflight leader refreshes via `next()` (falling back to the stale snapshot on
+   *   error when `staleIfError !== false`) while all concurrent readers return the stale
+   *   snapshot immediately in `0ms` without waiting on `next()`.
+   * When omitted or `0`, raw payloads are stored directly without envelope wrapping.
+   */
+  readonly staleWhileRevalidateSeconds?: number | undefined;
+  /**
+   * Return the stale cached snapshot instead of throwing when a leader refresh fails
+   * during the `staleWhileRevalidateSeconds` window (default: `true`).
+   */
+  readonly staleIfError?: boolean | undefined;
+  /**
+   * Optional out-of-band refresh loader decoupled from request-scoped `next()`.
+   * Enables `0ms` non-blocking background SWR even for the first reader under `invokeAspect`.
+   */
+  readonly revalidate?: ((context: AspectContext) => Promise<unknown>) | undefined;
+  /** Optional Edge Runtime lifetime hook (e.g. `ctx.waitUntil`) for background `revalidate` tasks. */
+  readonly waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
+  /** Optional clock override (ms) used for SWR freshness checks. */
+  readonly now?: (() => number) | undefined;
+  /** Observer invoked when a background or stale-window refresh throws. */
+  readonly onRevalidateError?: (
+    error: unknown,
+    context: AspectContext,
+    cacheKey: string,
+  ) => void;
+}
+
+interface ReadCacheSwrEnvelope {
+  readonly __supacloudReadCacheSwr: 1;
+  readonly freshUntilMs: number;
+  readonly payload: unknown;
+}
+
+function isReadCacheSwrEnvelope(value: unknown): value is ReadCacheSwrEnvelope {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    record["__supacloudReadCacheSwr"] === 1
+    && typeof record["freshUntilMs"] === "number"
+    && Number.isFinite(record["freshUntilMs"])
+    && Object.hasOwn(record, "payload")
+  );
 }
 
 /**
  * Read-through cache aspect strictly scoped to read-only operations.
  * Refuses `kind === "command"` (`ASPECT_CACHE_FORBIDDEN_ON_COMMAND`) and non-GET/HEAD
  * HTTP requests (`ASPECT_CACHE_READ_ONLY_METHOD`) so writes never skip handlers or ledger checks.
+ * Supports singleflight request coalescing (default `true`) and `staleWhileRevalidateSeconds`.
  */
 export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
   if (!Number.isFinite(options.ttlSeconds) || options.ttlSeconds <= 0) {
     throw new RangeError("createReadCacheAspect: ttlSeconds must be > 0");
   }
+  const swrSeconds = options.staleWhileRevalidateSeconds ?? 0;
+  if (!Number.isFinite(swrSeconds) || swrSeconds < 0) {
+    throw new RangeError("createReadCacheAspect: staleWhileRevalidateSeconds must be >= 0");
+  }
   const shouldCache = options.shouldCache ?? ((value) => value !== undefined);
+  const useSingleflight = options.singleflight !== false;
+  const serveStaleOnError = options.staleIfError !== false;
+  const now = options.now ?? (() => Date.now());
+  const inFlight = new Map<string, Promise<unknown>>();
+
+  const writeSnapshot = async (cacheKey: string, fresh: unknown): Promise<void> => {
+    if (!shouldCache(fresh)) return;
+    if (swrSeconds > 0) {
+      const envelope: ReadCacheSwrEnvelope = {
+        __supacloudReadCacheSwr: 1,
+        freshUntilMs: now() + options.ttlSeconds * 1000,
+        payload: fresh,
+      };
+      await options.store.set(cacheKey, envelope, options.ttlSeconds + swrSeconds);
+      return;
+    }
+    await options.store.set(cacheKey, fresh, options.ttlSeconds);
+  };
+
+  const runFetch = (cacheKey: string, loader: () => Promise<unknown>): Promise<unknown> => {
+    if (useSingleflight) {
+      const pending = inFlight.get(cacheKey);
+      if (pending !== undefined) {
+        return pending;
+      }
+    }
+    const task = (async () => {
+      const fresh = await loader();
+      await writeSnapshot(cacheKey, fresh);
+      return fresh;
+    })();
+    if (!useSingleflight) {
+      return task;
+    }
+    const tracked = task.finally(() => {
+      if (inFlight.get(cacheKey) === tracked) {
+        inFlight.delete(cacheKey);
+      }
+    });
+    inFlight.set(cacheKey, tracked);
+    return tracked;
+  };
 
   return async (context, next) => {
     if (context.kind === "command") {
@@ -352,14 +455,35 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
     const cacheKey = options.keyFn(context);
     const cached = await options.store.get(cacheKey);
     if (cached !== undefined) {
+      if (isReadCacheSwrEnvelope(cached)) {
+        if (now() < cached.freshUntilMs) {
+          return cached.payload;
+        }
+        if (options.revalidate) {
+          const revalidateLoader = options.revalidate;
+          const bgTask = runFetch(cacheKey, () => revalidateLoader(context)).catch((error: unknown) => {
+            options.onRevalidateError?.(error, context, cacheKey);
+          });
+          options.waitUntil?.(bgTask);
+          return cached.payload;
+        }
+        if (useSingleflight && inFlight.has(cacheKey)) {
+          return cached.payload;
+        }
+        try {
+          return await runFetch(cacheKey, async () => await next());
+        } catch (error) {
+          options.onRevalidateError?.(error, context, cacheKey);
+          if (serveStaleOnError) {
+            return cached.payload;
+          }
+          throw error;
+        }
+      }
       return cached;
     }
 
-    const fresh = await next();
-    if (shouldCache(fresh)) {
-      await options.store.set(cacheKey, fresh, options.ttlSeconds);
-    }
-    return fresh;
+    return await runFetch(cacheKey, async () => await next());
   };
 }
 
