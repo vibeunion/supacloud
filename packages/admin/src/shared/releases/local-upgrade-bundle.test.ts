@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
     assertLocalGithubVerifier,
@@ -432,6 +433,48 @@ describe("local upgrade download trust boundary", () => {
         await withFakeGithubCli("#!/bin/sh\nexit 0\n", async () => {
             await expect(assertLocalGithubVerifier()).rejects.toThrow("special permission bits");
         }, 0o4700);
+    });
+
+    test("runs local GitHub CLI helpers under Node without Bun globals", async () => {
+        const node = Bun.which("node");
+        if (!node) return;
+        const directory = mkdtempSync(join(tmpdir(), "supacloud-admin-node-runtime-"));
+        try {
+            const build = await Bun.build({
+                entrypoints: [join(import.meta.dir, "local-upgrade-bundle.ts")],
+                target: "node",
+                format: "esm",
+                outdir: directory,
+            });
+            expect(build.success).toBe(true);
+            const output = build.outputs.find(artifact => artifact.kind === "entry-point");
+            expect(output).toBeDefined();
+            const destination = join(directory, "download.bin");
+            const source = [
+                `import { readFileSync } from "node:fs";`,
+                `import { runGithubCli, runGithubCliDownload } from ${JSON.stringify(pathToFileURL(output!.path).href)};`,
+                `const verify = await runGithubCli(["attestation", "verify"], 5000);`,
+                `const download = await runGithubCliDownload(["release", "download"], ${JSON.stringify(destination)}, 1024, 5000);`,
+                `console.log(JSON.stringify({ verify, download, downloaded: readFileSync(${JSON.stringify(destination)}, "utf8") }));`,
+            ].join("\n");
+            await withFakeGithubCli([
+                "#!/usr/bin/env bash",
+                "if [ \"$1\" = \"release\" ]; then printf 'node-download'; else printf 'node-cli'; fi",
+            ].join("\n"), async () => {
+                const execution = Bun.spawnSync([node, "--input-type=module", "-e", source], {
+                    env: { ...process.env },
+                    stdout: "pipe",
+                    stderr: "pipe",
+                });
+                expect(execution.exitCode, execution.stderr.toString()).toBe(0);
+                const result = JSON.parse(execution.stdout.toString());
+                expect(result.verify).toEqual({ exitCode: 0, stdout: "node-cli", stderr: "" });
+                expect(result.download).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+                expect(result.downloaded).toBe("node-download");
+            });
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
     });
 
     test("waits for a timed-out gh process to exit after the kill grace", async () => {

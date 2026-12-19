@@ -85,6 +85,7 @@ import {
     upsertPersistedEdgeRuntimePort,
     upsertEdgeRuntimeIdentityDefaults,
     upgradeFailureReceiptLine,
+    upgradeSuccessMessage,
     UpgradeTransactionError,
     type UpgradeActivationState,
     upgradeRecoveryPaths,
@@ -565,6 +566,26 @@ describe("upgrade release selection", () => {
     })).rejects.toThrow("backup failed");
 
     expect(events).toEqual(["stop", "safety", "restore-env", "restart", "health"]);
+  });
+
+  test("keeps the structured control-plane safety receipt out of the success summary", () => {
+    const message = upgradeSuccessMessage({
+      plan: {
+        remoteVersion: "0.165.0",
+        binaryName: "supacloud-linux-amd64",
+        edgeRuntime: null,
+      },
+      state: {
+        downloadEndpointLabel: "offline bundle",
+        webConsoleEndpointLabel: null,
+        edgeRuntimeEndpointLabel: null,
+        controlPlaneSafety: controlPlaneSafetyEvidence,
+      },
+    } as never);
+    expect(message).toContain(`control-plane safety backup ${controlPlaneSafetyEvidence.backup_id}`);
+    expect(message).not.toContain("opaque_key_backfill_projects");
+    expect(message).not.toContain("candidate_counts");
+    expect(message).not.toContain(controlPlaneSafetyEvidence.backup_directory);
   });
 
   test("prints one machine-readable control-plane safety receipt without secrets", () => {
