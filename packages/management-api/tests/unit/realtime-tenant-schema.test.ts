@@ -188,9 +188,11 @@ describe("official realtime tenant schema", () => {
           return [{ state: pinned }];
         },
       })).toBe(false);
-      expect(presentCalls).toHaveLength(2);
+      expect(presentCalls).toHaveLength(4);
       expect(presentCalls[0]).toContain("realtime.list_changes(name,name,integer,integer)");
       expect(presentCalls[1]).toContain("PARTITION OF realtime.messages");
+      expect(presentCalls[2]).toContain("realtime.crdt_snapshots");
+      expect(presentCalls[3]).toContain("realtime.shape_streams");
 
       const divergentCalls: string[] = [];
       const divergent = {
@@ -205,8 +207,10 @@ describe("official realtime tenant schema", () => {
           return [{ state: divergent }];
         },
       }, "proj_elixir")).toBe(false);
-      expect(divergentCalls).toHaveLength(2);
+      expect(divergentCalls).toHaveLength(4);
       expect(divergentCalls[1]).toContain("PARTITION OF realtime.messages");
+      expect(divergentCalls[2]).toContain("realtime.crdt_snapshots");
+      expect(divergentCalls[3]).toContain("realtime.shape_streams");
       expect(warn).toHaveBeenCalledTimes(1);
       const warning = String(warn.mock.calls[0]?.[0]);
       expect(warning).toContain("proj_elixir");
@@ -220,11 +224,13 @@ describe("official realtime tenant schema", () => {
           return [{ state: emptyState() }];
         },
       })).toBe(true);
-      expect(applied).toHaveLength(3);
+      expect(applied).toHaveLength(5);
       expect(applied[1]).toContain("function realtime.list_changes");
       expect(applied[1]).not.toMatch(/create schema\s+"realtime"/i);
       expect(applied[1]).not.toMatch(/drop schema/i);
       expect(applied[2]).toContain("PARTITION OF realtime.messages");
+      expect(applied[3]).toContain("realtime.crdt_snapshots");
+      expect(applied[4]).toContain("realtime.shape_streams");
       expect(warn).toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();
