@@ -177,8 +177,8 @@ const CAPABILITY_FAMILY_RULES: readonly CapabilityFamilyRule[] = [
   {
     prefixes: [
       "/advisors", "/notebooks", "/applications", "/auto-branching", "/backups", "/branches", "/dashboard", "/database", "/diagnostics",
-      "/cache", "/extensions", "/frontend", "/functions", "/log-drains", "/logs", "/pg-meta", "/scaling",
-      "/mutations", "/pipelines", "/scheduled-functions", "/services", "/storage", "/task-events", "/tasks", "/types",
+      "/cache", "/dev-sessions", "/extensions", "/frontend", "/functions", "/log-drains", "/logs", "/pg-meta", "/releases", "/scaling",
+      "/mutations", "/pipelines", "/scheduled-functions", "/services", "/storage", "/tail", "/task-events", "/tasks", "/types",
     ],
     read: "operations.read",
     manage: "operations.manage",

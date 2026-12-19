@@ -11,6 +11,9 @@ import {
     releaseScopeSha256,
     type ReleaseComponent,
 } from "@supacloud/delivery/release-contract";
+import {
+    parseSubmitProjectReleaseInput,
+} from "@supacloud/delivery/release-saga-contract";
 import { releaseControlFailure, releaseControlSuccess, type ReleaseControlToolResponse } from "./release-control-response";
 import { PROJECT_ENDPOINT_RESPONSE_MAX_BYTES, projectApiOrigins } from "./project-endpoint-read";
 
@@ -26,7 +29,10 @@ type ReleaseOperation =
     | "release.scope_inspect"
     | "release.scope_rebind"
     | "release.scope_create"
-    | "release.contract_plan";
+    | "release.contract_plan"
+    | "release.contract_apply"
+    | "release.saga_status"
+    | "release.gc";
 
 type ReleaseCanaryStageReceipt = {
     fixtureId: string;
@@ -859,6 +865,7 @@ export function registerReleaseTools(
         "logical_backup_list", "logical_backup_status", "logical_backup_create", "logical_backup_restore",
         "postrust_status", "postrust_restart",
         "release_canary_fixture_stage_replay", "release_canary_fixture_disable_replay",
+        "contract_apply", "saga_status", "gc",
     ] as const;
     const allActions = [...remoteActions, ...localActions] as const;
 
@@ -868,7 +875,9 @@ export function registerReleaseTools(
         {
             action: withDescription(stringEnum(allActions), "Release control action"),
             ref: optional(Type.String(), options.projectRef ? "Optional override when not auto-linked" : "Project ref"),
-            file: optional(Type.String(), "[scope_inspect/scope_rebind/scope_create/contract_plan] Path to release scope or release contract JSON file"),
+            file: optional(Type.String(), "[scope_inspect/scope_rebind/scope_create/contract_plan/contract_apply] Path to release scope or release contract JSON file"),
+            payload_file: optional(Type.String(), "[contract_apply] Path to supacloud.project-release-apply.v1 JSON payload file"),
+            mutation_id: optional(Type.String(), "[contract_apply/saga_status] Exact lowercase UUIDv4 mutation ID"),
             files: optional(Type.String(), "[scope_rebind] Comma-separated list of release scope JSON files"),
             dir: optional(Type.String(), "[scope_rebind] Directory containing release scope JSON files (defaults to supacloud/example/release-scopes, release-scopes, or scopes)"),
             task: optional(Type.String(), "[scope_rebind/scope_create] Task ID or prefix filter for scope files"),
@@ -879,7 +888,7 @@ export function registerReleaseTools(
             migrations: optional(Type.String(), "[scope_create] Comma-separated list of migrations to apply"),
             web: optional(Type.Boolean(), "[scope_create] Whether web assets are included in release scope"),
             dry_run: optional(Type.Boolean(), "[scope_rebind] Perform calculation and validation without writing files"),
-            cwd: optional(Type.String(), "[scope_inspect/scope_rebind/scope_create/contract_plan] Base directory for relative file and git resolution"),
+            cwd: optional(Type.String(), "[scope_inspect/scope_rebind/scope_create/contract_plan/contract_apply] Base directory for relative file and git resolution"),
             require_current_source: optional(Type.Boolean(), "[contract_plan] Fail unless the contract sourceCommit equals current HEAD"),
             backup_id: optional(Type.String(), "[logical_backup_create/status/restore] Stable project-bound backup ID; create generates one when omitted"),
             expected_sha256: optional(Type.String(), "[logical_backup_restore] Exact lowercase SHA-256 from the selected project inventory"),
@@ -1089,6 +1098,95 @@ export function registerReleaseTools(
                     project_ref: projectRef,
                     receipt,
                     pending: false,
+                });
+            }
+            if (action === "contract_apply") {
+                const cwd = typeof args.cwd === "string" && args.cwd.trim() ? resolve(args.cwd.trim()) : process.cwd();
+                const rawPath = (typeof args.payload_file === "string" && args.payload_file.trim())
+                    || (typeof args.file === "string" && args.file.trim())
+                    || "supacloud.release-apply.json";
+                const payloadPath = resolve(cwd, rawPath);
+                if (!existsSync(payloadPath)) {
+                    throw new Error(`Release apply payload not found: ${rawPath}`);
+                }
+                const rawCandidate: unknown = JSON.parse(readFileSync(payloadPath, "utf8"));
+                const candidateObj = isRecord(rawCandidate) ? { ...rawCandidate } : rawCandidate;
+                if (isRecord(candidateObj) && typeof args.mutation_id === "string" && args.mutation_id.trim()) {
+                    candidateObj["mutationId"] = args.mutation_id.trim();
+                }
+                const parsed = parseSubmitProjectReleaseInput(candidateObj);
+                if (parsed.scope.targetProjectRef !== projectRef) {
+                    throw new Error(
+                        `Release apply targetProjectRef '${parsed.scope.targetProjectRef}' does not match requested project '${projectRef}'`,
+                    );
+                }
+                const state = {
+                    project_ref: projectRef,
+                    mutation_id: parsed.mutationId,
+                    release_id: parsed.scope.releaseId,
+                    scope_sha256: releaseScopeSha256(parsed.scope),
+                };
+                const mutation = await http.postReleaseMutation(
+                    `${endpoint(projectRef)}/releases`,
+                    parsed,
+                    { retryOnRateLimit: true },
+                );
+                if (!mutation.ok || mutation.status !== 200) {
+                    if (mutationOutcomeUnknown(mutation)) {
+                        const observed = await http.get(`${endpoint(projectRef)}/releases/${parsed.mutationId}`, {
+                            maxJsonBytes: MUTATION_MAX_BYTES,
+                            responseTimeoutMs: RELEASE_READ_RESPONSE_TIMEOUT_MS,
+                        });
+                        const observedState = observed.ok && observed.status === 200 && isRecord(observed.data)
+                            ? { ...state, observed_mutation: observed.data["mutation"] ?? null }
+                            : state;
+                        return releaseControlFailure(
+                            "release.contract_apply",
+                            "OUTCOME_UNKNOWN",
+                            mutation.transportError ? null : mutation.status,
+                            observedState,
+                        );
+                    }
+                    return mutationFailure("release.contract_apply", mutation, state);
+                }
+                const result = isRecord(mutation.data) ? mutation.data["result"] : null;
+                if (!result) {
+                    return releaseControlFailure("release.contract_apply", "OUTCOME_UNKNOWN", mutation.status, state);
+                }
+                return releaseControlSuccess("release.contract_apply", { ...state, result });
+            }
+            if (action === "saga_status") {
+                const mutationId = typeof args.mutation_id === "string" ? args.mutation_id.trim() : "";
+                if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(mutationId)) {
+                    throw new Error("'mutation_id' must be a lowercase UUIDv4");
+                }
+                const read = await http.get(`${endpoint(projectRef)}/releases/${mutationId}`, {
+                    maxJsonBytes: MUTATION_MAX_BYTES,
+                    responseTimeoutMs: RELEASE_READ_RESPONSE_TIMEOUT_MS,
+                });
+                if (!read.ok || read.status !== 200) {
+                    return httpFailure("release.saga_status", read);
+                }
+                if (!isRecord(read.data) || !isRecord(read.data["mutation"])) {
+                    return releaseControlFailure("release.saga_status", "INVALID_RESPONSE", read.status);
+                }
+                return releaseControlSuccess("release.saga_status", {
+                    project_ref: projectRef,
+                    mutation_id: mutationId,
+                    mutation: read.data["mutation"],
+                });
+            }
+            if (action === "gc") {
+                const mutation = await http.postReleaseMutation(`${endpoint(projectRef)}/releases/gc`);
+                if (!mutation.ok || mutation.status !== 200) {
+                    return mutationFailure("release.gc", mutation, { project_ref: projectRef });
+                }
+                if (!isRecord(mutation.data) || !Array.isArray(mutation.data["unlinked_generations"])) {
+                    return releaseControlFailure("release.gc", "INVALID_RESPONSE", mutation.status, { project_ref: projectRef });
+                }
+                return releaseControlSuccess("release.gc", {
+                    project_ref: projectRef,
+                    unlinked_generations: mutation.data["unlinked_generations"],
                 });
             }
             if (action !== "postrust_restart") throw new Error("Unknown release control action");

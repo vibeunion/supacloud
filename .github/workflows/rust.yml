@@ -20,6 +20,7 @@ on:
       - "scripts/build_supacloud_image.sh"
       - "scripts/build_supacloud_jit_gateway.sh"
       - "scripts/build_supacloud_realtime_gateway.sh"
+      - "scripts/build_supacloud_rust_ops.sh"
       - ".github/workflows/rust.yml"
   push:
     branches: [main, dev]
@@ -49,7 +50,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [image-core, image-gateway, runtime-core, jit-gateway, realtime-gateway]
+        crate:
+          - image-core
+          - image-gateway
+          - runtime-core
+          - jit-gateway
+          - realtime-gateway
+          - contracts
+          - fs-authority
+          - opsd
+          - data-gateway
+          - worker-supervisor
 
     steps:
       - name: Checkout code
@@ -101,7 +112,7 @@ jobs:
         run: cargo test --locked
 
       - name: Build the release binary the deploy scripts ship
-        if: matrix.crate != 'runtime-core'
+        if: matrix.crate != 'runtime-core' && matrix.crate != 'contracts' && matrix.crate != 'fs-authority'
         working-directory: crates/${{ matrix.crate }}
         run: cargo build --release --locked
 

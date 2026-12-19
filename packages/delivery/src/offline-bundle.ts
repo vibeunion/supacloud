@@ -46,6 +46,9 @@ export const CORE_OFFLINE_COMPONENTS = [
   "pgredis-runtime",
   "image-gateway",
   "jit-gateway",
+  "opsd",
+  "data-gateway",
+  "worker-supervisor",
   "victoria-logs",
   "web-console",
 ] as const;
@@ -196,6 +199,7 @@ export function classifyComponentUpgradeRisk(componentId: string, isMajorPgUpgra
   const classBComponents = new Set([
     "postgres",
     "management-api",
+    "opsd",
     "edge-runtime",
     "gotrue",
     "realtime-elixir",

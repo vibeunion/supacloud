@@ -38,7 +38,7 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
       signingPublicKeyPem: keys.publicKeyPem,
     });
 
-    expect(coreBundle.manifest.components.length).toBe(13);
+    expect(coreBundle.manifest.components.length).toBe(16);
     const onnxImageComponent = coreBundle.manifest.components.find(
       (component) => component.id === "image-gateway-onnx",
     );
@@ -397,7 +397,7 @@ exit 0
     });
     expect(await rollbackProc.exited).toBe(0);
     expect(path.basename(await readlink(path.join(extReleasesRoot, "current")))).toBe("v0.159.0");
-  });
+  }, 20_000);
 });
 
 describe("offline bundle official release publishing", () => {

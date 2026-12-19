@@ -90,6 +90,12 @@
       "bun": "./src/release-contract.ts",
       "import": "./dist/release-contract.js"
     },
+    "./release-saga-contract": {
+      "types": "./src/release-saga-contract.ts",
+      "supacloud-source": "./src/release-saga-contract.ts",
+      "bun": "./src/release-saga-contract.ts",
+      "import": "./dist/release-saga-contract.js"
+    },
     "./offline-bundle": {
       "types": "./src/offline-bundle.ts",
       "supacloud-source": "./src/offline-bundle.ts",
@@ -105,7 +111,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "bun build src/index.ts src/worker-execution.ts src/tenant-capacity.ts src/runtime-compat.ts src/delivery-schema.ts src/delivery-build-schema.ts src/delivery-files.ts src/delivery-artifact.ts src/frontend-archive.ts src/frontend-archive-reader.ts src/application-activation.ts src/application-development.ts src/deployment-evidence.ts src/platform-deployment.ts src/delivery-tuple.ts src/contract-matrix.ts src/example-stability.ts src/release-contract.ts src/offline-bundle.ts --outdir dist --target node --splitting --entry-naming [name].[ext]",
+    "build": "bun build src/index.ts src/worker-execution.ts src/tenant-capacity.ts src/runtime-compat.ts src/delivery-schema.ts src/delivery-build-schema.ts src/delivery-files.ts src/delivery-artifact.ts src/frontend-archive.ts src/frontend-archive-reader.ts src/application-activation.ts src/application-development.ts src/deployment-evidence.ts src/platform-deployment.ts src/delivery-tuple.ts src/contract-matrix.ts src/example-stability.ts src/release-contract.ts src/release-saga-contract.ts src/offline-bundle.ts --outdir dist --target node --splitting --entry-naming [name].[ext]",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "prepublishOnly": "bun run build"

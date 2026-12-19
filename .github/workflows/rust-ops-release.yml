@@ -1,0 +1,166 @@
+name: Rust Autonomous Ops & Data-Plane Release
+
+# Builds precompiled Linux amd64 & arm64 binaries for supacloud-opsd,
+# supacloud-data-gateway, and supacloud-worker-supervisor in GitHub Actions so
+# target servers never require a local Rust/Cargo toolchain during cutover.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/runtime-core/**"
+      - "crates/contracts/**"
+      - "crates/fs-authority/**"
+      - "crates/opsd/**"
+      - "crates/data-gateway/**"
+      - "crates/worker-supervisor/**"
+      - "infrastructure/systemd/supacloud-opsd.service"
+      - "infrastructure/systemd/supacloud-data-gateway.service"
+      - "infrastructure/systemd/supacloud-worker-supervisor.service"
+      - "scripts/build_supacloud_rust_ops.sh"
+      - "scripts/cutover_rust_ops.sh"
+      - ".github/workflows/rust-ops-release.yml"
+  push:
+    tags:
+      - "rust-ops-v*"
+  workflow_dispatch:
+    inputs:
+      upload_release_tag:
+        description: "Optional GitHub Release tag (e.g. rust-ops-v0.1.0) to publish attested binaries"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ops-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "3"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  build-rust-ops:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+
+      - name: Ensure requested targets on pinned rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            rustup target add "$target"
+          done
+
+      - name: Install Linux arm64 cross linker and zstd
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu zstd
+
+      - name: Build dual-arch Linux release binaries (amd64 + arm64)
+        run: |
+          mkdir -p release-assets stage-amd64 stage-arm64
+          OUT_DIR=stage-amd64 \
+            SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
+            bash scripts/build_supacloud_rust_ops.sh
+          OUT_DIR=stage-arm64 \
+            SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            bash scripts/build_supacloud_rust_ops.sh
+
+          cp stage-amd64/supacloud-*-linux-amd64 release-assets/
+          cp stage-arm64/supacloud-*-linux-arm64 release-assets/
+
+          for arch in amd64 arm64; do
+            bundle_root="$RUNNER_TEMP/rust-ops-bundle-${arch}"
+            mkdir -p "$bundle_root/bin" "$bundle_root/systemd" "$bundle_root/scripts"
+            for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
+              install -m 0755 "release-assets/${svc}-linux-${arch}" "$bundle_root/bin/${svc}"
+              install -m 0644 "infrastructure/systemd/${svc}.service" "$bundle_root/systemd/${svc}.service"
+            done
+            install -m 0755 scripts/cutover_rust_ops.sh "$bundle_root/scripts/cutover_rust_ops.sh"
+            (cd "$bundle_root/bin" && sha256sum supacloud-* > "$bundle_root/SHA256SUMS.rust-ops")
+            tar --zstd -cf "release-assets/supacloud-rust-ops-linux-${arch}.tar.zst" -C "$bundle_root" .
+          done
+
+          (cd release-assets && sha256sum * > SHA256SUMS.rust-ops)
+
+      - name: Smoke-verify extracted amd64 runtime without Rust/Cargo on PATH
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum -c SHA256SUMS.rust-ops)
+          smoke_dir="$RUNNER_TEMP/rust-ops-smoke"
+          mkdir -p "$smoke_dir/functions" "$smoke_dir/runtime"
+          tar --zstd -xf release-assets/supacloud-rust-ops-linux-amd64.tar.zst -C "$smoke_dir"
+          env PATH=/usr/bin:/bin "$smoke_dir/bin/supacloud-opsd" cutover preflight \
+            --functions-root "$smoke_dir/functions" \
+            --snapshot-dir "$smoke_dir/runtime"
+          env PATH=/usr/bin:/bin \
+            ASSETS_DIR="$smoke_dir/bin" \
+            bash "$smoke_dir/scripts/cutover_rust_ops.sh" --dry-run
+
+      - name: Upload prebuilt dual-arch CI artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: supacloud-rust-ops-release
+          path: release-assets/
+          if-no-files-found: error
+
+  publish-rust-ops-release:
+    needs: build-rust-ops
+    if: >-
+      ${{ startsWith(github.ref, 'refs/tags/rust-ops-v')
+          || (github.event_name == 'workflow_dispatch' && inputs.upload_release_tag != '') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: supacloud-rust-ops-release
+          path: release-assets
+
+      - name: Attest SLSA build provenance
+        id: attest
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Stage offline attestation bundle
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: install -m 0600 "$ATTESTATION_BUNDLE" release-assets/SUPACLOUD-RUST-OPS.attestation.jsonl
+
+      - name: Publish prebuilt binaries to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ inputs.upload_release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TARGET_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TARGET_TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "SupaCloud Rust Ops & Data-Plane ($TARGET_TAG)" \
+              --notes "Prebuilt Linux amd64 & arm64 release binaries and systemd bundles for supacloud-opsd, supacloud-data-gateway, and supacloud-worker-supervisor."
+          fi

@@ -52,7 +52,10 @@ export type CanonicalPlatformService =
   | "storage"
   | "realtime"
   | "postgresql"
-  | "pgredis";
+  | "pgredis"
+  | "opsd"
+  | "data_gateway"
+  | "worker_supervisor";
 
 export type PlatformServiceAction =
   | "status"
@@ -86,6 +89,11 @@ const PLATFORM_UNIT_ALIASES: Readonly<Record<string, CanonicalPlatformService>> 
   patroni: "postgresql",
   pgredis: "pgredis",
   "pgredis-runtime": "pgredis",
+  opsd: "opsd",
+  data_gateway: "data_gateway",
+  "data-gateway": "data_gateway",
+  worker_supervisor: "worker_supervisor",
+  "worker-supervisor": "worker_supervisor",
 };
 
 const PLATFORM_LOG_UNITS: Readonly<
@@ -98,6 +106,9 @@ const PLATFORM_LOG_UNITS: Readonly<
   realtime: ["supacloud-realtime-gateway.service", "supacloud-realtime.service"],
   postgresql: ["patroni.service"],
   pgredis: ["supacloud-pgredis-runtime.service"],
+  opsd: ["supacloud-opsd.service"],
+  data_gateway: ["supacloud-data-gateway.service"],
+  worker_supervisor: ["supacloud-worker-supervisor.service"],
 };
 
 export class SystemOpsValidationError extends Error {
@@ -148,7 +159,7 @@ function resolvePlatformLogUnits(unitOrService?: string): string[] {
   const canonical = PLATFORM_UNIT_ALIASES[normalized];
   if (!canonical) {
     throw new SystemOpsValidationError(
-      `Unsupported platform unit '${unitOrService}'. Supported: supacloud, edge_runtime, gateway, storage, realtime, postgresql, pgredis, all`,
+      `Unsupported platform unit '${unitOrService}'. Supported: supacloud, edge_runtime, gateway, storage, realtime, postgresql, pgredis, opsd, data_gateway, worker_supervisor, all`,
       "INVALID_PLATFORM_UNIT",
       400,
     );
@@ -163,7 +174,7 @@ export function resolveCanonicalPlatformService(
   const canonical = PLATFORM_UNIT_ALIASES[normalized];
   if (!canonical) {
     throw new SystemOpsValidationError(
-      `Unknown platform service '${rawService}'. Supported: supacloud, edge_runtime, gateway, storage, realtime, postgresql, pgredis`,
+      `Unknown platform service '${rawService}'. Supported: supacloud, edge_runtime, gateway, storage, realtime, postgresql, pgredis, opsd, data_gateway, worker_supervisor`,
       "UNKNOWN_PLATFORM_SERVICE",
       400,
     );
@@ -189,6 +200,12 @@ function systemdUnitForService(service: CanonicalPlatformService): string {
       return "patroni.service";
     case "pgredis":
       return "supacloud-pgredis-runtime.service";
+    case "opsd":
+      return "supacloud-opsd.service";
+    case "data_gateway":
+      return "supacloud-data-gateway.service";
+    case "worker_supervisor":
+      return "supacloud-worker-supervisor.service";
   }
 }
 
