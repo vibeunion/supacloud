@@ -22,6 +22,7 @@ export const RELEASE_BUNDLE_SIZE_LIMITS = {
   edgeRuntimeBinary: 160 * MEBIBYTE,
   webConsole: 64 * MEBIBYTE,
   caddy: 96 * MEBIBYTE,
+  edgeGateway: 96 * MEBIBYTE,
   total: 384 * MEBIBYTE,
 } as const;
 
@@ -35,6 +36,8 @@ const RELEASE_ASSETS: Record<ReleaseComponent, readonly string[]> = {
     "supacloud-caddy-linux-arm64",
     "supacloud-data-gateway-linux-amd64",
     "supacloud-data-gateway-linux-arm64",
+    "supacloud-edge-gateway-linux-amd64",
+    "supacloud-edge-gateway-linux-arm64",
     "supacloud-image-linux-amd64",
     "supacloud-image-linux-arm64",
     "supacloud-image-onnx-linux-amd64",
@@ -124,6 +127,7 @@ export function releaseAssetSizeLimit(component: ReleaseComponent, name: string)
   }
   if (name === "web-console-build.tar.gz") return RELEASE_BUNDLE_SIZE_LIMITS.webConsole;
   if (name.startsWith("supacloud-caddy-")) return RELEASE_BUNDLE_SIZE_LIMITS.caddy;
+  if (name.startsWith("supacloud-edge-gateway-")) return RELEASE_BUNDLE_SIZE_LIMITS.edgeGateway;
   return component === "management-api"
     ? RELEASE_BUNDLE_SIZE_LIMITS.managementBinary
     : RELEASE_BUNDLE_SIZE_LIMITS.edgeRuntimeBinary;
