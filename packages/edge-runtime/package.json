@@ -25,7 +25,7 @@
     "@supacloud/delivery": "file:../delivery",
     "@supabase/supabase-js": "^2.120.0",
     "elysia": "2.0.0-rc.9",
-    "es-module-lexer": "3.0.5",
+    "es-module-lexer": "3.0.6",
     "exact-mirror": "1.2.8",
     "jose": "^6.3.1",
     "typebox": "1.4.9"
