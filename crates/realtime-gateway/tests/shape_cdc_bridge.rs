@@ -700,6 +700,7 @@ async fn pgv3_wire_single_slot_dual_consumer_fans_out_to_phoenix_postgres_change
         ShapePersistenceConfig {
             debounce: Duration::from_millis(15),
             idle_evict_after: Duration::from_secs(30),
+            ..ShapePersistenceConfig::default()
         },
     )
     .await;
@@ -1026,6 +1027,7 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
     let fast_cfg = ShapePersistenceConfig {
         debounce: Duration::from_millis(15),
         idle_evict_after: Duration::from_millis(60),
+        ..ShapePersistenceConfig::default()
     };
     let (gw_port1, shape_hub1, pg_manager1, gw_task1) =
         spawn_gateway_with_cdc_and_shapes(store.clone(), fast_cfg).await;

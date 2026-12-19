@@ -12,6 +12,7 @@ pub mod protocol;
 pub mod server;
 pub mod shape_cdc;
 pub mod shape_retention;
+pub mod shape_snapshot;
 pub mod shape_store;
 pub mod shape_stream;
 mod subscriptions;
@@ -35,6 +36,11 @@ pub use server::{create_router, AppState};
 pub use shape_cdc::{parse_wal2json_v2_mutation, WalMutationKind, WalTableMutation};
 pub use shape_retention::{
     ShapeRetentionConfig, ShapeRetentionHandle, ShapeSweepReport, ShapeTenantSweepReport,
+};
+pub use shape_snapshot::{
+    format_pg_lsn, parse_pg_lsn, quote_pg_ident, MemoryShapeSnapshotProvider,
+    PostgresShapeSnapshotProvider, RawTableSnapshot, ShapeSnapshotPayload, ShapeSnapshotProvider,
+    ShapeSnapshotRow, SnapshotPreference, DEFAULT_MAX_SNAPSHOT_ROWS,
 };
 pub use shape_store::{
     canonical_shape_key, MemoryShapeStreamStore, PersistedShapeStream, PersistedShapeSummary,

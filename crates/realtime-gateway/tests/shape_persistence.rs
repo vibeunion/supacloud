@@ -85,6 +85,7 @@ async fn router_shape_ws_scale_to_zero_cold_start_recovery_gap_frame_and_http_re
     let fast_cfg = ShapePersistenceConfig {
         debounce: Duration::from_millis(15),
         idle_evict_after: Duration::from_millis(50),
+        ..ShapePersistenceConfig::default()
     };
     let (port1, shape_hub1, server1) =
         spawn_gateway_with_shape_store(store.clone(), fast_cfg, ShapeRetentionConfig::default())
@@ -504,6 +505,7 @@ async fn postgres_shape_stream_store_persists_rls_protected_deltas_scales_to_zer
         ShapePersistenceConfig {
             debounce: Duration::from_millis(15),
             idle_evict_after: Duration::from_millis(50),
+            ..ShapePersistenceConfig::default()
         },
     );
 

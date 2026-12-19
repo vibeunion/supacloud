@@ -87,7 +87,7 @@ WITH pub AS (
   LIMIT 1
 ),
 w2j AS MATERIALIZED (
-  SELECT x.seq, x.data::jsonb AS raw_wal, pub.w2j_add_tables
+  SELECT x.seq, x.lsn, x.data::jsonb AS raw_wal, pub.w2j_add_tables
   FROM pub
   CROSS JOIN LATERAL pg_logical_slot_get_changes(
     $2::name, null, $3::integer,
@@ -119,7 +119,7 @@ shape_rows AS (
   SELECT
     1::smallint AS row_kind,
     w2j.seq,
-    w2j.raw_wal AS wal,
+    jsonb_set(w2j.raw_wal, '{_lsn}', to_jsonb(w2j.lsn::text), true) AS wal,
     ARRAY[]::text[] AS subscription_ids,
     ARRAY[]::text[] AS errors
   FROM w2j
@@ -165,7 +165,7 @@ WITH pub AS (
   LIMIT 1
 ),
 w2j AS MATERIALIZED (
-  SELECT x.seq, x.data::jsonb AS raw_wal, pub.w2j_add_tables
+  SELECT x.seq, x.lsn, x.data::jsonb AS raw_wal, pub.w2j_add_tables
   FROM pub
   CROSS JOIN LATERAL pg_logical_slot_get_changes(
     $2::name, null, $3::integer,
@@ -197,7 +197,7 @@ shape_rows AS (
   SELECT
     1::smallint AS row_kind,
     w2j.seq,
-    w2j.raw_wal AS wal,
+    jsonb_set(w2j.raw_wal, '{_lsn}', to_jsonb(w2j.lsn::text), true) AS wal,
     ARRAY[]::text[] AS subscription_ids,
     ARRAY[]::text[] AS errors
   FROM w2j
@@ -217,7 +217,7 @@ ORDER BY seq ASC, row_kind ASC";
 /// PL/pgSQL functions installed.
 const SHAPE_ONLY_CHANGES_SQL: &str = "\
 WITH w2j AS MATERIALIZED (
-  SELECT x.seq, x.data::jsonb AS raw_wal
+  SELECT x.seq, x.lsn, x.data::jsonb AS raw_wal
   FROM pg_logical_slot_get_changes(
     $1::name, null, $2::integer,
     'include-pk', 'true',
@@ -229,7 +229,7 @@ WITH w2j AS MATERIALIZED (
     'add-tables', $4::text
   ) WITH ORDINALITY AS x(lsn, xid, data, seq)
 )
-SELECT w2j.raw_wal
+SELECT jsonb_set(w2j.raw_wal, '{_lsn}', to_jsonb(w2j.lsn::text), true)
 FROM w2j
 WHERE $4::text <> ''
   AND (
@@ -245,7 +245,7 @@ ORDER BY w2j.seq ASC";
 
 const SHAPE_ONLY_CHANGES_MEM_SQL: &str = "\
 WITH w2j AS MATERIALIZED (
-  SELECT x.seq, x.data::jsonb AS raw_wal
+  SELECT x.seq, x.lsn, x.data::jsonb AS raw_wal
   FROM pg_logical_slot_get_changes(
     $1::name, null, $2::integer,
     'include-pk', 'true',
@@ -257,7 +257,7 @@ WITH w2j AS MATERIALIZED (
     'add-tables', $4::text
   ) WITH ORDINALITY AS x(lsn, xid, data, seq)
 )
-SELECT w2j.raw_wal
+SELECT jsonb_set(w2j.raw_wal, '{_lsn}', to_jsonb(w2j.lsn::text), true)
 FROM w2j
 WHERE $4::text <> ''
   AND ((w2j.raw_wal ->> 'schema') || '.' || (w2j.raw_wal ->> 'table')) = ANY($5::text[])

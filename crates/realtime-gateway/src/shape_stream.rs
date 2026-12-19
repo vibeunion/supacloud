@@ -1,21 +1,22 @@
 use crate::server::AppState;
 use crate::shape_cdc::TenantWakeHook;
 use crate::shape_retention::ShapeRetentionConfig;
+use crate::shape_snapshot::{
+    clamp_max_snapshot_rows, pull_shape_aligned, serve_shape_websocket_aligned,
+    PostgresShapeSnapshotProvider, ShapeSnapshotPayload, ShapeSnapshotProvider, SnapshotPreference,
+    DEFAULT_MAX_SNAPSHOT_ROWS,
+};
 use crate::shape_store::{
     canonical_shape_key, PersistedShapeStream, PostgresShapeStreamStore, ShapeStreamStore,
 };
 use crate::tenant::TenantRegistry;
 use axum::{
-    extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
-        Path, Query, State,
-    },
+    extract::{ws::WebSocketUpgrade, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use dashmap::DashMap;
-use futures_util::{SinkExt, StreamExt};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -52,6 +53,8 @@ pub struct ShapePersistenceConfig {
     /// Scale-to-Zero idle grace period after active WebSocket subscribers drop to `0`
     /// before flushing dirty deltas and evicting the `ShapeSlot` ring buffer from RAM.
     pub idle_evict_after: Duration,
+    /// Maximum rows returned by an initial / `must_refetch` table snapshot query.
+    pub max_snapshot_rows: usize,
 }
 
 impl Default for ShapePersistenceConfig {
@@ -59,6 +62,7 @@ impl Default for ShapePersistenceConfig {
         Self {
             debounce: Duration::from_millis(25),
             idle_evict_after: Duration::from_secs(30),
+            max_snapshot_rows: DEFAULT_MAX_SNAPSHOT_ROWS,
         }
     }
 }
@@ -82,6 +86,11 @@ impl ShapePersistenceConfig {
                 if secs > 0 {
                     cfg.idle_evict_after = Duration::from_secs(secs);
                 }
+            }
+        }
+        if let Ok(raw) = std::env::var("REALTIME_SHAPE_MAX_SNAPSHOT_ROWS") {
+            if let Ok(rows) = raw.trim().parse::<usize>() {
+                cfg.max_snapshot_rows = clamp_max_snapshot_rows(rows);
             }
         }
         cfg
@@ -170,6 +179,8 @@ pub struct ShapePullResponse {
     pub must_refetch: bool,
     pub up_to_date: bool,
     pub changes: Vec<ShapeChangeEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<ShapeSnapshotPayload>,
 }
 
 #[derive(Debug)]
@@ -181,6 +192,7 @@ pub(crate) struct ShapeSlotState {
     pub(crate) persisted_offset: u64,
     pub(crate) buffer: VecDeque<ShapeChangeEvent>,
     pub(crate) known_keys: HashSet<String>,
+    pub(crate) offset_lsns: BTreeMap<u64, u64>,
 }
 
 impl ShapeSlotState {
@@ -193,6 +205,7 @@ impl ShapeSlotState {
             persisted_offset: 0,
             buffer: VecDeque::new(),
             known_keys: HashSet::new(),
+            offset_lsns: BTreeMap::new(),
         }
     }
 
@@ -306,6 +319,7 @@ impl ShapeSlotState {
             must_refetch,
             up_to_date,
             changes,
+            snapshot: None,
         }
     }
 }
@@ -388,6 +402,8 @@ pub struct ShapeStreamHub {
     pub(crate) tenant_subscribers: DashMap<String, AtomicUsize>,
     pub(crate) tenant_wake_hook: RwLock<Option<TenantWakeHook>>,
     pub(crate) cdc_events_total: AtomicU64,
+    pub(crate) snapshot_provider: RwLock<Option<Arc<dyn ShapeSnapshotProvider>>>,
+    pub(crate) snapshots_total: AtomicU64,
 }
 
 impl std::fmt::Debug for ShapeStreamHub {
@@ -395,6 +411,7 @@ impl std::fmt::Debug for ShapeStreamHub {
         f.debug_struct("ShapeStreamHub")
             .field("stream_count", &self.shapes.len())
             .field("has_store", &self.store.is_some())
+            .field("has_snapshot_provider", &self.has_snapshot_provider())
             .field("config", &self.config)
             .field("retention", &self.retention)
             .field(
@@ -404,6 +421,10 @@ impl std::fmt::Debug for ShapeStreamHub {
             .field(
                 "cdc_events_total",
                 &self.cdc_events_total.load(Ordering::Relaxed),
+            )
+            .field(
+                "snapshots_total",
+                &self.snapshots_total.load(Ordering::Relaxed),
             )
             .finish()
     }
@@ -424,6 +445,8 @@ impl Default for ShapeStreamHub {
             tenant_subscribers: DashMap::new(),
             tenant_wake_hook: RwLock::new(None),
             cdc_events_total: AtomicU64::new(0),
+            snapshot_provider: RwLock::new(None),
+            snapshots_total: AtomicU64::new(0),
         }
     }
 }
@@ -450,7 +473,13 @@ impl ShapeStreamHub {
         config: ShapePersistenceConfig,
         retention: ShapeRetentionConfig,
     ) -> Arc<Self> {
-        Self::with_store_and_retention(PostgresShapeStreamStore::new(registry), config, retention)
+        let hub = Self::with_store_and_retention(
+            PostgresShapeStreamStore::new(registry.clone()),
+            config,
+            retention,
+        );
+        hub.set_snapshot_provider(PostgresShapeSnapshotProvider::new(registry));
+        hub
     }
 
     pub fn with_store(
@@ -478,7 +507,13 @@ impl ShapeStreamHub {
             tenant_subscribers: DashMap::new(),
             tenant_wake_hook: RwLock::new(None),
             cdc_events_total: AtomicU64::new(0),
+            snapshot_provider: RwLock::new(None),
+            snapshots_total: AtomicU64::new(0),
         })
+    }
+
+    pub fn max_snapshot_rows(&self) -> usize {
+        clamp_max_snapshot_rows(self.config.max_snapshot_rows)
     }
 
     pub fn stream_count(&self) -> usize {
@@ -1103,6 +1138,7 @@ impl ShapeStreamHub {
             must_refetch: false,
             up_to_date: true,
             changes: Vec::new(),
+            snapshot: None,
         }
     }
 
@@ -1365,6 +1401,8 @@ pub struct PullShapeQuery {
     pub offset: u64,
     #[serde(default = "default_pull_limit")]
     pub limit: usize,
+    pub snapshot: Option<String>,
+    pub snapshot_limit: Option<usize>,
 }
 
 fn default_pull_limit() -> usize {
@@ -1376,6 +1414,8 @@ pub struct ShapeWsQuery {
     pub apikey: Option<String>,
     #[serde(default)]
     pub offset: u64,
+    pub snapshot: Option<String>,
+    pub snapshot_limit: Option<usize>,
 }
 
 pub async fn api_register_shape(
@@ -1467,12 +1507,18 @@ pub async fn api_pull_shape(
     Path((tenant_id, shape_key)): Path<(String, String)>,
     Query(query): Query<PullShapeQuery>,
 ) -> impl IntoResponse {
-    state.pg_manager.sync_if_ready(&tenant_id).await;
+    let pref = SnapshotPreference::from_param(query.snapshot.as_deref());
     Json(
-        state
-            .shape_hub
-            .pull_persisted(&tenant_id, &shape_key, query.offset, query.limit)
-            .await,
+        pull_shape_aligned(
+            &state,
+            &tenant_id,
+            &shape_key,
+            query.offset,
+            query.limit,
+            pref,
+            query.snapshot_limit,
+        )
+        .await,
     )
 }
 
@@ -1511,90 +1557,13 @@ pub async fn shape_ws_handler(
     }
 
     let offset = query.offset;
-    ws.on_upgrade(move |socket| handle_shape_socket(socket, state, tenant.id, shape_key, offset))
-}
-
-async fn handle_shape_socket(
-    socket: WebSocket,
-    state: AppState,
-    tenant_id: String,
-    shape_key: String,
-    since_offset: u64,
-) {
-    state.pg_manager.sync_if_ready(&tenant_id).await;
-    let (next_offset, backlog, must_refetch, mut rx, _lease) = state
-        .shape_hub
-        .subscribe_persisted(&tenant_id, &shape_key, since_offset)
-        .await;
-    let (mut ws_sender, mut ws_receiver) = socket.split();
-
-    if must_refetch {
-        let gap_frame = json!({
-            "event": "shape_offset_expired",
-            "shape_key": shape_key,
-            "requested_offset": since_offset,
-            "next_offset": next_offset,
-        })
-        .to_string();
-        if ws_sender
-            .send(Message::Text(gap_frame.into()))
-            .await
-            .is_err()
-        {
-            return;
-        }
-    }
-
-    for ev in backlog {
-        let frame = json!({
-            "event": "shape_change",
-            "change": ev,
-        })
-        .to_string();
-        if ws_sender.send(Message::Text(frame.into())).await.is_err() {
-            return;
-        }
-    }
-
-    let up_to_date_frame = json!({
-        "event": "shape_up_to_date",
-        "shape_key": shape_key,
-        "offset": next_offset,
-        "must_refetch": must_refetch,
+    let pref = SnapshotPreference::from_param(query.snapshot.as_deref());
+    let snap_limit = query.snapshot_limit;
+    ws.on_upgrade(move |socket| {
+        serve_shape_websocket_aligned(
+            socket, state, tenant.id, shape_key, offset, pref, snap_limit,
+        )
     })
-    .to_string();
-    if ws_sender
-        .send(Message::Text(up_to_date_frame.into()))
-        .await
-        .is_err()
-    {
-        return;
-    }
-
-    let send_task = tokio::spawn(async move {
-        while let Ok(ev) = rx.recv().await {
-            if ev.offset <= next_offset {
-                continue;
-            }
-            let text = json!({
-                "event": "shape_change",
-                "change": ev,
-            })
-            .to_string();
-            if ws_sender.send(Message::Text(text.into())).await.is_err() {
-                break;
-            }
-        }
-    });
-
-    while let Some(Ok(msg)) = ws_receiver.next().await {
-        if matches!(msg, Message::Close(_)) {
-            break;
-        }
-    }
-
-    send_task.abort();
-    debug!(tenant = %tenant_id, shape = %shape_key, "Shape stream WebSocket closed");
 }
 
 #[cfg(test)]
@@ -1672,6 +1641,7 @@ mod tests {
         let fast_cfg = ShapePersistenceConfig {
             debounce: Duration::from_millis(10),
             idle_evict_after: Duration::from_millis(45),
+            ..ShapePersistenceConfig::default()
         };
         let hub1 = ShapeStreamHub::with_store(store.clone(), fast_cfg);
 

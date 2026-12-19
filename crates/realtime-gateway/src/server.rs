@@ -10,6 +10,7 @@ use crate::crdt_retention::{api_prune_all_snapshots, api_prune_tenant_snapshots}
 use crate::postgres::PostgresListenerManager;
 use crate::protocol::PhoenixV2Message;
 use crate::shape_retention::{api_prune_all_shapes, api_prune_tenant_shapes};
+use crate::shape_snapshot::api_snapshot_shape;
 use crate::shape_stream::{
     api_delete_shape, api_ingest_shape, api_list_shapes, api_pull_shape, api_register_shape,
     shape_ws_handler, ShapeStreamHub,
@@ -134,6 +135,10 @@ pub fn create_router(state: AppState) -> Router {
             post(api_ingest_shape),
         )
         .route("/api/tenants/{id}/shapes/{shape}/pull", get(api_pull_shape))
+        .route(
+            "/api/tenants/{id}/shapes/{shape}/snapshot",
+            get(api_snapshot_shape),
+        )
         .route("/api/shapes/prune", post(api_prune_all_shapes))
         .route("/api/broadcast", post(api_broadcast))
         .route_layer(from_fn_with_state(state.clone(), require_control_token));
@@ -171,6 +176,7 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         "shape_stream_days": state.shape_hub.retention_config().shape_stream_days,
         "shape_streams_swept_total": state.shape_hub.swept_streams_total(),
         "shape_cdc_events_total": state.shape_hub.cdc_events_total(),
+        "shape_snapshots_total": state.shape_hub.snapshots_total(),
     }))
 }
 
@@ -197,6 +203,9 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
          # HELP supacloud_realtime_shape_cdc_events_total Postgres CDC WAL mutations automatically routed into Shape streams\n\
          # TYPE supacloud_realtime_shape_cdc_events_total counter\n\
          supacloud_realtime_shape_cdc_events_total {}\n\
+         # HELP supacloud_realtime_shape_snapshots_total Consistent tenant-table initial and must_refetch snapshots served\n\
+         # TYPE supacloud_realtime_shape_snapshots_total counter\n\
+         supacloud_realtime_shape_snapshots_total {}\n\
          # HELP supacloud_realtime_lagging_drops_total Messages dropped due to slow WebSocket consumers\n\
          # TYPE supacloud_realtime_lagging_drops_total counter\n\
          supacloud_realtime_lagging_drops_total {}\n",
@@ -207,6 +216,7 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
         state.shape_hub.stream_count(),
         state.shape_hub.swept_streams_total(),
         state.shape_hub.cdc_events_total(),
+        state.shape_hub.snapshots_total(),
         state.hub.lagging_drops_total()
     )
 }

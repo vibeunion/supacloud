@@ -53,6 +53,7 @@ pub struct WalTableMutation {
     pub old_record: Value,
     pub pk_columns: Vec<String>,
     pub ts_ms: i64,
+    pub lsn_u64: Option<u64>,
 }
 
 /// Parses a `wal2json` format-version-2 JSON payload into a structured table
@@ -130,6 +131,12 @@ pub fn parse_wal2json_v2_mutation(wal: &Value) -> Option<WalTableMutation> {
         .and_then(parse_wal_timestamp_ms)
         .unwrap_or_else(|| i64::try_from(now_epoch_ms()).unwrap_or(0));
 
+    let lsn_u64 = wal
+        .get("_lsn")
+        .or_else(|| wal.get("lsn"))
+        .and_then(Value::as_str)
+        .and_then(crate::shape_snapshot::parse_pg_lsn);
+
     Some(WalTableMutation {
         schema: schema.to_owned(),
         table: table.to_owned(),
@@ -139,6 +146,7 @@ pub fn parse_wal2json_v2_mutation(wal: &Value) -> Option<WalTableMutation> {
         old_record: Value::Object(identity_map),
         pk_columns,
         ts_ms,
+        lsn_u64,
     })
 }
 
@@ -678,8 +686,12 @@ fn apply_wal_mutation_to_slot(slot: &Arc<ShapeSlot>, mutation: &WalTableMutation
 
     state.has_data = true;
     state.next_offset += 1;
+    let assigned_offset = state.next_offset;
+    if let Some(lsn) = mutation.lsn_u64 {
+        state.offset_lsns.insert(assigned_offset, lsn);
+    }
     let event = ShapeChangeEvent {
-        offset: state.next_offset,
+        offset: assigned_offset,
         op: op.to_owned(),
         key: mutation.key.clone(),
         record,
@@ -687,7 +699,9 @@ fn apply_wal_mutation_to_slot(slot: &Arc<ShapeSlot>, mutation: &WalTableMutation
     };
     state.buffer.push_back(event.clone());
     while state.buffer.len() > state.definition.max_buffer {
-        state.buffer.pop_front();
+        if let Some(evicted) = state.buffer.pop_front() {
+            state.offset_lsns.remove(&evicted.offset);
+        }
     }
     let _ = slot.tx.send(event);
     true
@@ -736,6 +750,7 @@ mod tests {
         let fast_cfg = ShapePersistenceConfig {
             debounce: Duration::from_millis(10),
             idle_evict_after: Duration::from_millis(45),
+            ..ShapePersistenceConfig::default()
         };
         let hub = ShapeStreamHub::with_store(store.clone(), fast_cfg);
 
