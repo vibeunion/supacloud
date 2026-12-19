@@ -793,6 +793,9 @@ unit_names_for_release() {
       pgredis-runtime) printf '%s\n' supacloud-pgredis-runtime.service ;;
       image-gateway) printf '%s\n' supacloud-image.service ;;
       jit-gateway) printf '%s\n' supacloud-jit-gateway.service ;;
+      opsd) printf '%s\n' supacloud-opsd.service ;;
+      data-gateway) printf '%s\n' supacloud-data-gateway.service ;;
+      worker-supervisor) printf '%s\n' supacloud-worker-supervisor.service ;;
       victoria-logs) printf '%s\n' supacloud-victorialogs.service ;;
       web-console) printf '%s\n' supacloud.service ;;
     esac

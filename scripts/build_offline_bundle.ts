@@ -144,6 +144,24 @@ const CORE_ARTIFACT_SPECS: Readonly<
     defaultVersion: "0.159.0",
     systemdUnit: "supacloud-jit-gateway.service",
   },
+  opsd: {
+    relativePath: "core/bin/supacloud-opsd",
+    deliveryKind: "native-binary",
+    defaultVersion: "0.159.0",
+    systemdUnit: "supacloud-opsd.service",
+  },
+  "data-gateway": {
+    relativePath: "core/bin/supacloud-data-gateway",
+    deliveryKind: "native-binary",
+    defaultVersion: "0.159.0",
+    systemdUnit: "supacloud-data-gateway.service",
+  },
+  "worker-supervisor": {
+    relativePath: "core/bin/supacloud-worker-supervisor",
+    deliveryKind: "native-binary",
+    defaultVersion: "0.159.0",
+    systemdUnit: "supacloud-worker-supervisor.service",
+  },
   "victoria-logs": {
     relativePath: "core/bin/victoria-logs-prod",
     deliveryKind: "native-binary",

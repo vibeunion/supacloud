@@ -1,0 +1,34 @@
+[Unit]
+Description=SupaCloud Autonomous Release & Operations Daemon (Rust)
+Documentation=https://github.com/vibeunion/supacloud
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Own systemd cgroup. Do not BindsTo= or PartOf= supacloud.service so
+# Release Saga recovery and host cutover continue independently of Bun restarts.
+
+[Service]
+Type=simple
+Environment=OPSD_BINARY=/usr/local/bin/supacloud-opsd
+Environment=OPSD_BIND_HOST=127.0.0.1
+Environment=OPSD_PORT=9110
+Environment=FUNCTIONS_ROOT=/var/lib/supacloud/functions
+Environment=FRONTEND_SITES_ROOT=/var/www/supacloud-sites
+Environment=POSTRUST_ENV_DIR=/etc/supabase/projects
+Environment=SNAPSHOT_DIR=/var/lib/supacloud/runtime
+EnvironmentFile=-/etc/supabase/opsd.env
+ExecStartPre=/bin/sh -ec 'test -x "$${OPSD_BINARY}"'
+ExecStart=/bin/sh -ec 'exec "$${OPSD_BINARY}" serve'
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=supacloud-opsd
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+MemoryHigh=256M
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

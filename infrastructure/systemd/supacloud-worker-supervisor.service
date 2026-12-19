@@ -1,0 +1,35 @@
+[Unit]
+Description=SupaCloud Edge Worker Pool Supervisor & OS Quarantine Broker (Rust)
+Documentation=https://github.com/vibeunion/supacloud
+After=network-online.target
+Wants=network-online.target
+# Own systemd cgroup. Supervises worker slots, enforces per-tenant fair-share
+# concurrency budgets, drains retired generations, and SIGKILL-quarantines hung isolates.
+
+[Service]
+Type=simple
+Environment=WORKER_SUPERVISOR_BINARY=/usr/local/bin/supacloud-worker-supervisor
+Environment=WORKER_SUPERVISOR_BIND_HOST=127.0.0.1
+Environment=WORKER_SUPERVISOR_PORT=9114
+Environment=EDGE_RUNTIME_MIN_COMPAT_EPOCH=1
+Environment=EDGE_RUNTIME_MAX_COMPAT_EPOCH=2
+Environment=WORKER_MAX_CONCURRENT_PER_TENANT=64
+Environment=WORKER_DRAIN_TIMEOUT_MS=5000
+EnvironmentFile=-/etc/supabase/worker-supervisor.env
+ExecStartPre=/bin/sh -ec 'test -x "$${WORKER_SUPERVISOR_BINARY}"'
+ExecStart=/bin/sh -ec 'exec "$${WORKER_SUPERVISOR_BINARY}"'
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=supacloud-worker-supervisor
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+MemoryHigh=256M
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
