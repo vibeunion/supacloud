@@ -31,7 +31,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hub = ChannelHub::new();
     let registry = TenantRegistry::new(global_jwt_secret);
     let pg_manager = PostgresListenerManager::new(hub.clone());
-    let crdt_hub = CrdtRoomHub::new();
+    let crdt_hub = CrdtRoomHub::with_tenant_registry(registry.clone());
+    let crdt_retention_worker = crdt_hub.start_retention_worker(registry.clone());
+    let crdt_hub_shutdown = crdt_hub.clone();
     let shape_hub = ShapeStreamHub::new();
 
     let control_token = env::var("REALTIME_CONTROL_TOKEN").unwrap_or_default();
@@ -62,6 +64,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_graceful_shutdown(shutdown_signal())
     .await?;
 
+    crdt_retention_worker.shutdown().await;
+    crdt_hub_shutdown.flush_all().await;
     info!("Realtime Gateway stopped cleanly");
     Ok(())
 }

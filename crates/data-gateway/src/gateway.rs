@@ -1,17 +1,21 @@
+use arc_swap::ArcSwap;
+use dashmap::DashMap;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use supacloud_contracts::{
     hash_opaque_api_key, is_function_slug, is_operational_project_ref, match_background_route,
-    ApiPrincipalRole, DataPlaneSnapshot, TenantDataPlaneProjection, TenantServingStatus,
+    ApiPrincipalRole, DataPlaneSnapshot, JwksRsaOrEcPublicKey, TenantDataPlaneProjection,
+    TenantServingStatus,
 };
 use supacloud_fs_authority::SnapshotFileStore;
+use supacloud_runtime_core::jwt::{StructuralJwk, UnifiedJwtVerifier};
 use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -26,6 +30,8 @@ pub enum DataGatewayError {
     TenantUnavailable(String),
     #[error("authentication failed: {0}")]
     Unauthorized(String),
+    #[error("rate limit exceeded for project '{project_ref}' ({limit_rps} req/s)")]
+    RateLimited { project_ref: String, limit_rps: u32 },
     #[error("payload size {observed} exceeds maximum {limit} bytes")]
     PayloadTooLarge { observed: u64, limit: u64 },
     #[error("dev session rejected: {0}")]
@@ -34,10 +40,31 @@ pub enum DataGatewayError {
     Upstream(String),
 }
 
+struct IndexedSnapshot {
+    raw: Arc<DataPlaneSnapshot>,
+    tenants: HashMap<String, Arc<TenantDataPlaneProjection>>,
+}
+
+impl IndexedSnapshot {
+    fn from_snapshot(snap: DataPlaneSnapshot) -> Self {
+        let mut tenants = HashMap::with_capacity(snap.tenants.len());
+        for (project_ref, projection) in &snap.tenants {
+            tenants.insert(project_ref.clone(), Arc::new(projection.clone()));
+        }
+        Self {
+            raw: Arc::new(snap),
+            tenants,
+        }
+    }
+}
+
+/// Wait-free read-side snapshot registry backed by `ArcSwap`.
+/// Hot-path requests resolve `Arc<TenantDataPlaneProjection>` in O(1) without acquiring any `RwLock`
+/// or cloning `Vec`/`BTreeMap` fields inside `TenantDataPlaneProjection`.
 pub struct SnapshotRegistry {
     store: SnapshotFileStore,
     signing_key: Vec<u8>,
-    active: RwLock<Arc<DataPlaneSnapshot>>,
+    active: ArcSwap<IndexedSnapshot>,
 }
 
 impl SnapshotRegistry {
@@ -45,12 +72,12 @@ impl SnapshotRegistry {
         Self {
             store,
             signing_key,
-            active: RwLock::new(Arc::new(initial)),
+            active: ArcSwap::from_pointee(IndexedSnapshot::from_snapshot(initial)),
         }
     }
 
     pub fn current(&self) -> Arc<DataPlaneSnapshot> {
-        Arc::clone(&self.active.read())
+        Arc::clone(&self.active.load().raw)
     }
 
     pub fn reload_from_disk(&self) -> Result<u64, String> {
@@ -60,23 +87,24 @@ impl SnapshotRegistry {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "signed data-plane-snapshot.json not found on disk".to_owned())?;
         let gen = loaded.generation;
-        *self.active.write() = Arc::new(loaded);
+        self.active
+            .store(Arc::new(IndexedSnapshot::from_snapshot(loaded)));
         Ok(gen)
     }
 
     pub fn resolve_active_tenant(
         &self,
         project_ref: &str,
-    ) -> Result<TenantDataPlaneProjection, DataGatewayError> {
-        let snap = self.current();
-        if snap.global_maintenance_quiesced {
+    ) -> Result<Arc<TenantDataPlaneProjection>, DataGatewayError> {
+        let guard = self.active.load();
+        if guard.raw.global_maintenance_quiesced {
             return Err(DataGatewayError::MaintenanceQuiesced);
         }
-        let Some(tenant) = snap.tenants.get(project_ref) else {
+        let Some(tenant) = guard.tenants.get(project_ref) else {
             return Err(DataGatewayError::TenantUnavailable(project_ref.to_owned()));
         };
         match tenant.status {
-            TenantServingStatus::Active => Ok(tenant.clone()),
+            TenantServingStatus::Active => Ok(Arc::clone(tenant)),
             TenantServingStatus::MaintenanceQuiesced => Err(DataGatewayError::MaintenanceQuiesced),
             TenantServingStatus::Paused => {
                 Err(DataGatewayError::TenantUnavailable(project_ref.to_owned()))
@@ -85,11 +113,56 @@ impl SnapshotRegistry {
     }
 }
 
+fn shared_jwt_verifier() -> &'static UnifiedJwtVerifier {
+    static VERIFIER: OnceLock<UnifiedJwtVerifier> = OnceLock::new();
+    VERIFIER.get_or_init(UnifiedJwtVerifier::default)
+}
+
+fn to_structural_jwks(keys: &[JwksRsaOrEcPublicKey]) -> Vec<StructuralJwk> {
+    keys.iter()
+        .map(|k| StructuralJwk {
+            kid: k.kid.clone(),
+            kty: k.kty.clone(),
+            alg: k.alg.clone(),
+            crv: k.crv.clone(),
+            x: k.x.clone(),
+            y: k.y.clone(),
+            n: k.n.clone(),
+            e: k.e.clone(),
+        })
+        .collect()
+}
+
+fn map_role_claim(role: Option<&str>) -> Result<ApiPrincipalRole, DataGatewayError> {
+    match role {
+        Some("service_role") => Ok(ApiPrincipalRole::ServiceRole),
+        Some("authenticated") => Ok(ApiPrincipalRole::Authenticated),
+        Some("anon") => Ok(ApiPrincipalRole::Anon),
+        _ => Err(DataGatewayError::Unauthorized(
+            "unsupported JWT role claim".to_owned(),
+        )),
+    }
+}
+
+fn validate_data_plane_jwt_exp(exp: Option<u64>, now_secs: u64) -> Result<(), DataGatewayError> {
+    let Some(exp) = exp else {
+        return Err(DataGatewayError::Unauthorized(
+            "JWT is missing the required exp claim".to_owned(),
+        ));
+    };
+    if exp < now_secs {
+        return Err(DataGatewayError::Unauthorized("JWT expired".to_owned()));
+    }
+    Ok(())
+}
+
 /// Authenticates opaque `sb_publishable_*` / `sb_secret_*` keys and project JWTs
-/// directly against the signed in-memory snapshot with zero Management API dependency.
-pub fn authenticate_credential(
+/// (`HS256` as well as asymmetric `ES256`/`RS256`/`EdDSA` from `tenant.jwks_public_keys`)
+/// using `UnifiedJwtVerifier`'s `moka` cached `DecodingKey` pool.
+pub fn authenticate_credential_with_verifier(
     tenant: &TenantDataPlaneProjection,
     raw_credential: &str,
+    verifier: &UnifiedJwtVerifier,
     jwt_hs256_secret: Option<&[u8]>,
     now_ms: u64,
 ) -> Result<ApiPrincipalRole, DataGatewayError> {
@@ -121,30 +194,54 @@ pub fn authenticate_credential(
         ));
     }
 
-    if let Some(secret) = jwt_hs256_secret {
+    let now_secs = now_ms / 1_000;
+    if !tenant.jwks_public_keys.is_empty() {
+        let structural = to_structural_jwks(&tenant.jwks_public_keys);
+        if let Some(claims) = verifier.verify_structural_jwks(trimmed, &structural) {
+            validate_data_plane_jwt_exp(claims.exp, now_secs)?;
+            return map_role_claim(claims.role.as_deref());
+        }
+    }
+
+    if let Some(secret_bytes) = jwt_hs256_secret {
+        if let Ok(secret_str) = std::str::from_utf8(secret_bytes) {
+            if let Some(claims) = verifier.verify_hs256(trimmed, Some(secret_str)) {
+                validate_data_plane_jwt_exp(claims.exp, now_secs)?;
+                return map_role_claim(claims.role.as_deref());
+            }
+            return Err(DataGatewayError::Unauthorized("JWT invalid".to_owned()));
+        }
         #[derive(Deserialize)]
         struct RoleClaims {
             role: Option<String>,
         }
-        let decoding_key = jsonwebtoken::DecodingKey::from_secret(secret)
+        let decoding_key = jsonwebtoken::DecodingKey::from_secret(secret_bytes)
             .map_err(|e| DataGatewayError::Unauthorized(format!("JWT key invalid: {e}")))?;
         let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
         validation.validate_exp = true;
         let decoded = jsonwebtoken::decode::<RoleClaims>(trimmed, &decoding_key, &validation)
             .map_err(|e| DataGatewayError::Unauthorized(format!("JWT invalid: {e}")))?;
-        return match decoded.claims.role.as_deref() {
-            Some("service_role") => Ok(ApiPrincipalRole::ServiceRole),
-            Some("authenticated") => Ok(ApiPrincipalRole::Authenticated),
-            Some("anon") => Ok(ApiPrincipalRole::Anon),
-            _ => Err(DataGatewayError::Unauthorized(
-                "unsupported JWT role claim".to_owned(),
-            )),
-        };
+        return map_role_claim(decoded.claims.role.as_deref());
     }
 
     Err(DataGatewayError::Unauthorized(
         "unrecognized credential format".to_owned(),
     ))
+}
+
+pub fn authenticate_credential(
+    tenant: &TenantDataPlaneProjection,
+    raw_credential: &str,
+    jwt_hs256_secret: Option<&[u8]>,
+    now_ms: u64,
+) -> Result<ApiPrincipalRole, DataGatewayError> {
+    authenticate_credential_with_verifier(
+        tenant,
+        raw_credential,
+        shared_jwt_verifier(),
+        jwt_hs256_secret,
+        now_ms,
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -196,14 +293,13 @@ impl BackgroundQueuePort for InMemoryBackgroundQueue {
 }
 
 pub struct PostgresPgmqQueue {
-    client: Arc<tokio::sync::Mutex<tokio_postgres::Client>>,
+    pool: deadpool_postgres::Pool,
 }
 
 impl PostgresPgmqQueue {
-    pub fn new(client: tokio_postgres::Client) -> Self {
-        Self {
-            client: Arc::new(tokio::sync::Mutex::new(client)),
-        }
+    pub fn from_dsn(dsn: &str, max_size: usize) -> Result<Self, String> {
+        let pool = supacloud_runtime_core::pg_pool::build_pg_pool(dsn, max_size)?;
+        Ok(Self { pool })
     }
 }
 
@@ -225,13 +321,16 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                 "enqueued_at_ms": item.enqueued_at_ms,
                 "payload": payload_utf8,
             });
-            let db = self.client.lock().await;
-            db.execute(
-                "SELECT pgmq.send('edge_background_tasks', $1::jsonb)",
-                &[&envelope],
-            )
-            .await
-            .map_err(|e| DataGatewayError::Upstream(format!("PGMQ enqueue failed: {e}")))?;
+            let db = self.pool.get().await.map_err(|e| {
+                DataGatewayError::Upstream(format!("PGMQ pool checkout failed: {e}"))
+            })?;
+            let stmt = db
+                .prepare_cached("SELECT pgmq.send('edge_background_tasks', $1::jsonb)")
+                .await
+                .map_err(|e| DataGatewayError::Upstream(format!("PGMQ prepare failed: {e}")))?;
+            db.execute(&stmt, &[&envelope])
+                .await
+                .map_err(|e| DataGatewayError::Upstream(format!("PGMQ enqueue failed: {e}")))?;
             Ok(task_id)
         })
     }
@@ -260,7 +359,7 @@ pub struct TenantSloCounters {
 
 pub struct TelemetryHub {
     ring: RwLock<VecDeque<TailTelemetryEvent>>,
-    slo: RwLock<HashMap<String, TenantSloCounters>>,
+    slo: DashMap<String, TenantSloCounters>,
     tx: broadcast::Sender<TailTelemetryEvent>,
     capacity: usize,
 }
@@ -270,7 +369,7 @@ impl TelemetryHub {
         let (tx, _) = broadcast::channel(1024);
         Self {
             ring: RwLock::new(VecDeque::with_capacity(capacity)),
-            slo: RwLock::new(HashMap::new()),
+            slo: DashMap::new(),
             tx,
             capacity,
         }
@@ -278,8 +377,7 @@ impl TelemetryHub {
 
     pub fn record(&self, event: TailTelemetryEvent, worker_crash: bool) {
         {
-            let mut counters = self.slo.write();
-            let entry = counters.entry(event.project_ref.clone()).or_default();
+            let mut entry = self.slo.entry(event.project_ref.clone()).or_default();
             entry.total_requests = entry.total_requests.saturating_add(1);
             if event.status >= 500 {
                 entry.server_error_5xx = entry.server_error_5xx.saturating_add(1);
@@ -322,15 +420,14 @@ impl TelemetryHub {
 
     pub fn slo_snapshot(&self, project_ref: &str) -> TenantSloCounters {
         self.slo
-            .read()
             .get(project_ref)
-            .cloned()
+            .map(|c| c.value().clone())
             .unwrap_or_default()
     }
 }
 
-/// SSH-free `dev --remote` ephemeral session registry with strict non-production
-/// guard and automatic TTL expiration.
+/// SSH-free `dev --remote` ephemeral session registry backed by sharded `DashMap`
+/// with strict non-production guard and automatic TTL expiration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EphemeralDevSession {
     pub session_id: String,
@@ -351,88 +448,13 @@ pub struct RegisterDevSessionInput {
 
 #[derive(Default)]
 pub struct DevSessionRegistry {
-    sessions: RwLock<BTreeMap<String, EphemeralDevSession>>,
-}
-
-const BLOCKED_DEV_SESSION_HOSTS: &[&str] = &[
-    "localhost",
-    "metadata.google.internal",
-    "metadata.azure.internal",
-    "instance-data",
-];
-
-fn is_private_or_local_ipv4(ip: std::net::Ipv4Addr) -> bool {
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1])
-}
-
-fn is_private_or_local_ipv6(ip: std::net::Ipv6Addr) -> bool {
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_unique_local()
-        || ip.is_unicast_link_local()
-        || ip.is_multicast()
-        || ip.to_ipv4_mapped().is_some_and(is_private_or_local_ipv4)
+    sessions: DashMap<String, EphemeralDevSession>,
 }
 
 pub fn validate_dev_session_origin(raw: &str) -> Result<String, DataGatewayError> {
-    let trimmed = raw.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return Err(DataGatewayError::DevSessionRejected(
-            "upstream_origin must be http:// or https://".to_owned(),
-        ));
-    }
-    let rest = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
-        return Err(DataGatewayError::DevSessionRejected(
-            "upstream_origin must not contain credentials".to_owned(),
-        ));
-    }
-    let host = if let Some(stripped) = authority.strip_prefix('[') {
-        stripped
-            .split_once(']')
-            .map(|(host, _)| host)
-            .unwrap_or(authority)
-    } else {
-        authority.split(':').next().unwrap_or(authority)
-    };
-    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if host_lower.is_empty()
-        || BLOCKED_DEV_SESSION_HOSTS.contains(&host_lower.as_str())
-        || host_lower.ends_with(".localhost")
-        || host_lower.ends_with(".local")
-        || host_lower.ends_with(".internal")
-    {
-        return Err(DataGatewayError::DevSessionRejected(
-            "upstream_origin host is not permitted for dev sessions".to_owned(),
-        ));
-    }
-    if let Ok(ip) = host_lower.parse::<std::net::Ipv4Addr>() {
-        if is_private_or_local_ipv4(ip) {
-            return Err(DataGatewayError::DevSessionRejected(
-                "upstream_origin must not target loopback, private, link-local, or metadata addresses"
-                    .to_owned(),
-            ));
-        }
-    }
-    if let Ok(ip) = host_lower.parse::<std::net::Ipv6Addr>() {
-        if is_private_or_local_ipv6(ip) {
-            return Err(DataGatewayError::DevSessionRejected(
-                "upstream_origin must not target loopback, private, link-local, or metadata addresses"
-                    .to_owned(),
-            ));
-        }
-    }
-    Ok(trimmed.trim_end_matches('/').to_owned())
+    let parsed = supacloud_runtime_core::ssrf::parse_and_validate_outbound_url(raw, true, false)
+        .map_err(DataGatewayError::DevSessionRejected)?;
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 impl DevSessionRegistry {
@@ -476,9 +498,9 @@ impl DevSessionRegistry {
             upstream_origin,
             expires_at_ms: now_ms + u64::from(ttl_secs) * 1_000,
         };
-        let mut guard = self.sessions.write();
-        guard.retain(|_, s| s.expires_at_ms > now_ms);
-        guard.insert(session.session_id.clone(), session.clone());
+        self.sessions.retain(|_, s| s.expires_at_ms > now_ms);
+        self.sessions
+            .insert(session.session_id.clone(), session.clone());
         Ok(session)
     }
 
@@ -489,27 +511,22 @@ impl DevSessionRegistry {
         ttl_seconds: u32,
         now_ms: u64,
     ) -> Option<EphemeralDevSession> {
-        let mut guard = self.sessions.write();
-        let entry = guard.get_mut(session_id)?;
-        if entry.project_ref != project_ref || entry.expires_at_ms <= now_ms {
-            guard.remove(session_id);
-            return None;
+        if let Some(mut entry) = self.sessions.get_mut(session_id) {
+            if entry.project_ref != project_ref || entry.expires_at_ms <= now_ms {
+                drop(entry);
+                self.sessions.remove(session_id);
+                return None;
+            }
+            entry.expires_at_ms = now_ms + u64::from(ttl_seconds.clamp(30, 3600)) * 1_000;
+            return Some(entry.value().clone());
         }
-        entry.expires_at_ms = now_ms + u64::from(ttl_seconds.clamp(30, 3600)) * 1_000;
-        Some(entry.clone())
+        None
     }
 
     pub fn revoke(&self, project_ref: &str, session_id: &str) -> bool {
-        let mut guard = self.sessions.write();
-        if guard
-            .get(session_id)
-            .is_some_and(|s| s.project_ref == project_ref)
-        {
-            guard.remove(session_id);
-            true
-        } else {
-            false
-        }
+        self.sessions
+            .remove_if(session_id, |_, s| s.project_ref == project_ref)
+            .is_some()
     }
 
     pub fn resolve_session(
@@ -519,8 +536,7 @@ impl DevSessionRegistry {
         slug: &str,
         now_ms: u64,
     ) -> Option<EphemeralDevSession> {
-        let guard = self.sessions.read();
-        let s = guard.get(session_id)?;
+        let s = self.sessions.get(session_id)?;
         if s.project_ref != project_ref || s.expires_at_ms <= now_ms {
             return None;
         }
@@ -530,7 +546,7 @@ impl DevSessionRegistry {
         {
             return None;
         }
-        Some(s.clone())
+        Some(s.value().clone())
     }
 }
 
@@ -573,4 +589,17 @@ pub fn format_sse_tail_frame(event: &TailTelemetryEvent) -> String {
         "event: invocation\nid: {}\ndata: {data}\n\n",
         event.request_id
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_data_plane_jwt_exp;
+
+    #[test]
+    fn data_plane_jwt_requires_expiration_claim() {
+        assert!(validate_data_plane_jwt_exp(None, 100).is_err());
+        assert!(validate_data_plane_jwt_exp(Some(99), 100).is_err());
+        assert!(validate_data_plane_jwt_exp(Some(100), 100).is_ok());
+        assert!(validate_data_plane_jwt_exp(Some(101), 100).is_ok());
+    }
 }

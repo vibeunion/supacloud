@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -59,6 +60,7 @@ def run_entrypoint(config_contents: str | None, initialized: bool = False) -> tu
         return completed, calls
 
 
+@unittest.skipUnless(shutil.which("docker"), "docker compose is not installed")
 class CaddyComposeContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -84,6 +86,8 @@ class CaddyComposeContractTests(unittest.TestCase):
         self.assertFalse(volume(management, "/var/lib/supacloud/caddy").get("read_only", False))
         self.assertFalse(volume(caddy, "/var/lib/supacloud/caddy").get("read_only", False))
 
+
+class CaddyEntrypointDurabilityTests(unittest.TestCase):
     def test_bootstrap_tls_uses_only_a_fixed_internal_subject(self) -> None:
         bootstrap = BOOTSTRAP_CONFIG.read_text()
 
@@ -115,6 +119,82 @@ class CaddyComposeContractTests(unittest.TestCase):
         self.assertIn("initialized Caddy config was lost", missing.stderr)
         self.assertNotEqual(invalid.returncode, 0)
         self.assertEqual([call.split()[0] for call in invalid_calls], ["validate"])
+
+    def test_entrypoint_migrates_legacy_cache_handlers_without_mutating_read_only_config(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            root = pathlib.Path(temporary_dir)
+            managed_config = root / "config.json"
+            bootstrap_config = root / "Caddyfile"
+            captured_migrated = root / "migrated.json"
+            caddy_calls = root / "caddy.calls"
+            fake_caddy = root / "caddy"
+            bootstrap_config.write_text("bootstrap")
+            legacy_payload = json.dumps(
+                {
+                    "admin": {"listen": "0.0.0.0:2019"},
+                    "apps": {
+                        "http": {
+                            "servers": {
+                                "supacloud": {
+                                    "routes": [
+                                        {
+                                            "@id": "route-frontend-proj-web",
+                                            "handle": [
+                                                {
+                                                    "Configuration": {
+                                                        "DefaultCache": {
+                                                            "badger": {
+                                                                "found": True,
+                                                                "path": "/var/lib/supacloud/caddy/http-cache-v2",
+                                                            },
+                                                            "cache_name": "supacloud-static",
+                                                        }
+                                                    },
+                                                    "handler": "cache",
+                                                },
+                                                {"handler": "file_server", "root": "/var/supacloud/frontends/proj"},
+                                            ],
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                },
+                indent=2,
+            )
+            managed_config.write_text(legacy_payload)
+            managed_config.chmod(0o444)
+            fake_caddy.write_text(
+                '#!/bin/sh\n'
+                'printf "%s\\n" "$*" >> "$CADDY_CALLS"\n'
+                'if grep -q \'"handler"[[:space:]]*:[[:space:]]*"cache"\' "$3"; then exit 1; fi\n'
+                'cp "$3" "$CAPTURED_MIGRATED"\n'
+                'exit 0\n'
+            )
+            fake_caddy.chmod(0o755)
+            environment = os.environ | {
+                "PATH": f"{root}:{os.environ['PATH']}",
+                "CADDY_CALLS": str(caddy_calls),
+                "CAPTURED_MIGRATED": str(captured_migrated),
+                "SUPACLOUD_CADDY_CONFIG_PATH": str(managed_config),
+                "SUPACLOUD_CADDY_INITIALIZED_MARKER": str(root / "INITIALIZED"),
+                "SUPACLOUD_CADDY_BOOTSTRAP_CONFIG": str(bootstrap_config),
+            }
+            completed = subprocess.run([str(ENTRYPOINT)], capture_output=True, text=True, env=environment)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            calls = caddy_calls.read_text().splitlines()
+            self.assertEqual([call.split()[0] for call in calls], ["validate", "run"])
+            migrated = json.loads(captured_migrated.read_text())
+            handlers = migrated["apps"]["http"]["servers"]["supacloud"]["routes"][0]["handle"]
+            self.assertEqual(
+                handlers,
+                [
+                    {"handler": "headers"},
+                    {"handler": "file_server", "root": "/var/supacloud/frontends/proj"},
+                ],
+            )
+            self.assertEqual(managed_config.read_text(), legacy_payload)
 
 
 if __name__ == "__main__":

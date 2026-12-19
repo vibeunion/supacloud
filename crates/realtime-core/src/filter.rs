@@ -5,9 +5,10 @@
 //! comparison semantics closely enough for change delivery: stringified
 //! scalars, numeric coercion for ordered operators, and `null` awareness.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FilterOp {
     Eq(String),
     Neq(String),
@@ -20,7 +21,7 @@ pub enum FilterOp {
     IsNotNull,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColumnFilter {
     pub column: String,
     pub op: FilterOp,

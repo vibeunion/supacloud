@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use supacloud_contracts::{assert_public_mutation_payload, is_operational_project_ref, is_uuid_v4};
 use thiserror::Error;
-use tokio_postgres::Client;
 use uuid::Uuid;
 
 pub const RELEASE_SAGA_OPERATION: &str = "project.release.apply";
@@ -558,14 +557,17 @@ impl MutationStorePort for InMemoryMutationStore {
 /// Production PostgreSQL `project_mutations` store sharing the exact table
 /// schema and `FOR UPDATE` fencing semantics with Management API.
 pub struct PostgresMutationStore {
-    client: Arc<tokio::sync::Mutex<Client>>,
+    pool: deadpool_postgres::Pool,
 }
 
 impl PostgresMutationStore {
-    pub fn new(client: Client) -> Self {
-        Self {
-            client: Arc::new(tokio::sync::Mutex::new(client)),
-        }
+    pub fn new(pool: deadpool_postgres::Pool) -> Self {
+        Self { pool }
+    }
+
+    pub fn from_dsn(dsn: &str, max_conns: usize) -> Result<Self, String> {
+        let pool = supacloud_runtime_core::pg_pool::build_pg_pool(dsn, max_conns)?;
+        Ok(Self { pool })
     }
 }
 
@@ -577,7 +579,11 @@ impl MutationStorePort for PostgresMutationStore {
         Box::pin(async move {
             assert_public_mutation_payload(&input.initial_checkpoint)
                 .map_err(|e| MutationStoreError::InvalidInput(e.to_string()))?;
-            let mut db = self.client.lock().await;
+            let mut db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let tx = db
                 .transaction()
                 .await
@@ -743,7 +749,11 @@ impl MutationStorePort for PostgresMutationStore {
         Box::pin(async move {
             assert_public_mutation_payload(&checkpoint)
                 .map_err(|e| MutationStoreError::InvalidInput(e.to_string()))?;
-            let db = self.client.lock().await;
+            let db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let secs = f64::from(lease_seconds);
             let rows = db
                 .execute(
@@ -778,7 +788,11 @@ impl MutationStorePort for PostgresMutationStore {
         lease_seconds: u32,
     ) -> BoxFuture<'_, Result<(), MutationStoreError>> {
         Box::pin(async move {
-            let db = self.client.lock().await;
+            let db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let secs = f64::from(lease_seconds);
             let rows = db
                 .execute(
@@ -814,7 +828,11 @@ impl MutationStorePort for PostgresMutationStore {
         Box::pin(async move {
             assert_public_mutation_payload(&receipt)
                 .map_err(|e| MutationStoreError::InvalidInput(e.to_string()))?;
-            let db = self.client.lock().await;
+            let db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let rows = db
                 .execute(
                     "UPDATE project_mutations \
@@ -853,7 +871,11 @@ impl MutationStorePort for PostgresMutationStore {
         Box::pin(async move {
             assert_public_mutation_payload(&receipt)
                 .map_err(|e| MutationStoreError::InvalidInput(e.to_string()))?;
-            let db = self.client.lock().await;
+            let db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let status_str = status.as_str();
             let rows = db
                 .execute(
@@ -890,7 +912,11 @@ impl MutationStorePort for PostgresMutationStore {
         mutation_id: String,
     ) -> BoxFuture<'_, Result<Option<MutationRecord>, MutationStoreError>> {
         Box::pin(async move {
-            let db = self.client.lock().await;
+            let db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let row = db
                 .query_opt(
                     "SELECT operation, resource_key, request_fingerprint, principal_type, principal_id, \
@@ -928,7 +954,11 @@ impl MutationStorePort for PostgresMutationStore {
         limit: usize,
     ) -> BoxFuture<'_, Result<Vec<(MutationRecord, FencedLease)>, MutationStoreError>> {
         Box::pin(async move {
-            let mut db = self.client.lock().await;
+            let mut db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let tx = db
                 .transaction()
                 .await
@@ -1002,7 +1032,11 @@ impl MutationStorePort for PostgresMutationStore {
         project_ref: String,
     ) -> BoxFuture<'_, Result<bool, MutationStoreError>> {
         Box::pin(async move {
-            let db = self.client.lock().await;
+            let db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let row = db
                 .query_one(
                     "SELECT EXISTS ( \
@@ -1023,7 +1057,11 @@ impl MutationStorePort for PostgresMutationStore {
         reason_code: String,
     ) -> BoxFuture<'_, Result<usize, MutationStoreError>> {
         Box::pin(async move {
-            let db = self.client.lock().await;
+            let db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let receipt = json!({
                 "quiesced_by": "supacloud-opsd-cutover",
                 "reason_code": reason_code,

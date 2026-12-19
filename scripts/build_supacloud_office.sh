@@ -13,8 +13,16 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 echo "=> Building supacloud-office-converter..."
-(cd "$CRATE_DIR" && cargo build --release --locked)
-install -m 0755 \
-    "${CRATE_DIR}/target/release/supacloud-office-converter" \
-    "${OUT_DIR}/supacloud-office-converter"
+cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml"
+
+TARGET_BIN="${SCRIPT_DIR}/crates/target/release/supacloud-office-converter"
+if [[ ! -f "$TARGET_BIN" ]]; then
+    TARGET_BIN="${CRATE_DIR}/target/release/supacloud-office-converter"
+fi
+if [[ ! -f "$TARGET_BIN" ]]; then
+    echo "Build output not found at ${TARGET_BIN}" >&2
+    exit 1
+fi
+
+install -m 0755 "$TARGET_BIN" "${OUT_DIR}/supacloud-office-converter"
 echo "=> Successfully built: ${OUT_DIR}/supacloud-office-converter"

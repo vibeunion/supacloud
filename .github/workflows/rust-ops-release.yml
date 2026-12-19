@@ -1,20 +1,24 @@
 name: Rust Autonomous Ops & Data-Plane CI
 
-# Cross-compiles Linux amd64 & arm64 binaries for supacloud-opsd,
-# supacloud-data-gateway, and supacloud-worker-supervisor in GitHub Actions
-# and smoke-tests zero-Rust preflight. Official release publishing is unified
-# into release-please.yml (management-api-v*) and offline-bundle-release.yml.
+# Cross-compiles the unified multicall Linux amd64 & arm64 supacloud-platformd
+# binary (serving supacloud-opsd, supacloud-data-gateway,
+# supacloud-worker-supervisor, and supacloud-jit-gateway) in GitHub Actions
+# and smoke-tests zero-Rust preflight + hardlink inode deduplication.
 
 on:
   pull_request:
     branches: [main]
     paths:
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
       - "crates/runtime-core/**"
       - "crates/contracts/**"
       - "crates/fs-authority/**"
+      - "crates/jit-gateway/**"
       - "crates/opsd/**"
       - "crates/data-gateway/**"
       - "crates/worker-supervisor/**"
+      - "crates/platformd/**"
       - "infrastructure/systemd/supacloud-opsd.service"
       - "infrastructure/systemd/supacloud-data-gateway.service"
       - "infrastructure/systemd/supacloud-worker-supervisor.service"
@@ -63,31 +67,47 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
           sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-aarch64-linux-gnu zstd
+          sudo apt-get install -y gcc-aarch64-linux-gnu zstd protobuf-compiler
 
-      - name: Build dual-arch Linux release binaries (amd64 + arm64)
+      - name: Build dual-arch Linux multicall release binaries (amd64 + arm64)
         run: |
           mkdir -p release-assets stage-amd64 stage-arm64
           OUT_DIR=stage-amd64 \
+            SUPACLOUD_EMIT_PLATFORMD=true \
+            SUPACLOUD_EMIT_JIT_GATEWAY=true \
+            SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             bash scripts/build_supacloud_rust_ops.sh
           OUT_DIR=stage-arm64 \
+            SUPACLOUD_EMIT_PLATFORMD=true \
+            SUPACLOUD_EMIT_JIT_GATEWAY=true \
+            SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
             bash scripts/build_supacloud_rust_ops.sh
 
-          cp stage-amd64/supacloud-*-linux-amd64 release-assets/
-          cp stage-arm64/supacloud-*-linux-arm64 release-assets/
+          cp stage-amd64/supacloud-platformd-linux-amd64 release-assets/
+          cp stage-arm64/supacloud-platformd-linux-arm64 release-assets/
+          for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor supacloud-jit-gateway; do
+            ln -f release-assets/supacloud-platformd-linux-amd64 "release-assets/${svc}-linux-amd64"
+            ln -f release-assets/supacloud-platformd-linux-arm64 "release-assets/${svc}-linux-arm64"
+          done
 
           for arch in amd64 arm64; do
             bundle_root="$RUNNER_TEMP/rust-ops-bundle-${arch}"
             mkdir -p "$bundle_root/bin" "$bundle_root/systemd" "$bundle_root/scripts"
+            install -m 0755 "release-assets/supacloud-platformd-linux-${arch}" "$bundle_root/bin/supacloud-platformd"
+            for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor supacloud-jit-gateway; do
+              ln -f "$bundle_root/bin/supacloud-platformd" "$bundle_root/bin/${svc}"
+            done
             for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
-              install -m 0755 "release-assets/${svc}-linux-${arch}" "$bundle_root/bin/${svc}"
               install -m 0644 "infrastructure/systemd/${svc}.service" "$bundle_root/systemd/${svc}.service"
             done
+            if [[ -f "infrastructure/systemd/supacloud-jit-gateway.service" ]]; then
+              install -m 0644 "infrastructure/systemd/supacloud-jit-gateway.service" "$bundle_root/systemd/supacloud-jit-gateway.service"
+            fi
             install -m 0755 scripts/cutover_rust_ops.sh "$bundle_root/scripts/cutover_rust_ops.sh"
             (cd "$bundle_root/bin" && sha256sum supacloud-* > "$bundle_root/SHA256SUMS.rust-ops")
             tar --zstd -cf "release-assets/supacloud-rust-ops-linux-${arch}.tar.zst" -C "$bundle_root" .
@@ -95,13 +115,17 @@ jobs:
 
           (cd release-assets && sha256sum * > SHA256SUMS.rust-ops)
 
-      - name: Smoke-verify extracted amd64 runtime without Rust/Cargo on PATH
+      - name: Smoke-verify extracted amd64 multicall runtime without Rust/Cargo on PATH
         run: |
           set -euo pipefail
           (cd release-assets && sha256sum -c SHA256SUMS.rust-ops)
           smoke_dir="$RUNNER_TEMP/rust-ops-smoke"
           mkdir -p "$smoke_dir/functions" "$smoke_dir/runtime"
           tar --zstd -xf release-assets/supacloud-rust-ops-linux-amd64.tar.zst -C "$smoke_dir"
+          base_inode="$(stat -c '%i' "$smoke_dir/bin/supacloud-platformd")"
+          for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor supacloud-jit-gateway; do
+            test "$(stat -c '%i' "$smoke_dir/bin/${svc}")" = "$base_inode"
+          done
           env PATH=/usr/bin:/bin "$smoke_dir/bin/supacloud-opsd" cutover preflight \
             --functions-root "$smoke_dir/functions" \
             --snapshot-dir "$smoke_dir/runtime"

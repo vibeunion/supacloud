@@ -1,0 +1,744 @@
+//! Native Rust Storage Data-Plane fast-path & `:9108` compatibility listener.
+//!
+//! Eliminates the separate Bun `supacloud --storage-data-plane` process by:
+//! 1. Streaming arbitrary-sized (`1 GiB+`) `/storage/v1/*` request and response bodies
+//!    through `supacloud-data-gateway` with O(1) (~64 KiB) constant RAM (`Body::from_stream`).
+//! 2. Serving `GET /storage/v1/status` directly in safe Rust (`rustix::fs::statvfs` for
+//!    `local`/`juicefs` with zero `libc`/`unsafe`, or S3 live health probe) even when
+//!    `management-api` (`:9090`) is offline.
+//! 3. Serving un-transformed `GET/HEAD /storage/v1/object/public/{bucket}/{*key}` directly from
+//!    a `cap-std` capability-confined bucket handle (`RESOLVE_BENEATH` + `O_NOFOLLOW`) with
+//!    typed RFC 9110 `Range`, `If-Range`, `If-None-Match`, and `If-Modified-Since` handling.
+//! 4. Exposing a drop-in compatibility router on `STORAGE_DATA_PLANE_PORT` (`:9108`) when enabled.
+
+use crate::server::{handle_storage_proxy_streaming, DataGatewayState};
+use axum::{
+    body::Body,
+    extract::{Path, RawQuery, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{any, get},
+    Json, Router,
+};
+use cap_std::fs::OpenOptions;
+use headers::{HeaderMapExt, IfModifiedSince, LastModified};
+use serde_json::{json, Value};
+use std::io::SeekFrom;
+use std::path::{Component, Path as StdPath, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+use supacloud_fs_authority::open_confined_root;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
+
+#[cfg(unix)]
+use cap_std::fs::OpenOptionsExt;
+
+#[derive(Debug, Clone)]
+pub struct StorageDataPlaneConfig {
+    pub storage_type: String,
+    pub mount_point: PathBuf,
+    pub s3_endpoint: String,
+    pub compat_bind_port: Option<u16>,
+    pub compat_bind_host: String,
+}
+
+impl StorageDataPlaneConfig {
+    pub fn from_env() -> Self {
+        let storage_type = std::env::var("STORAGE_TYPE")
+            .or_else(|_| std::env::var("S3_STORAGE_TYPE"))
+            .unwrap_or_else(|_| "local".to_owned())
+            .to_ascii_lowercase();
+        let mount_point = PathBuf::from(
+            std::env::var("STORAGE_MOUNT_POINT")
+                .unwrap_or_else(|_| "/var/supacloud/storage".to_owned()),
+        );
+        let s3_endpoint = std::env::var("S3_ENDPOINT")
+            .unwrap_or_else(|_| "http://127.0.0.1:9000".to_owned())
+            .trim_end_matches('/')
+            .to_owned();
+        let bind_enabled = std::env::var("DATA_GATEWAY_BIND_STORAGE_PORT")
+            .map(|v| v != "false" && v != "0")
+            .unwrap_or(false);
+        let compat_bind_port = if bind_enabled {
+            std::env::var("STORAGE_DATA_PLANE_PORT")
+                .ok()
+                .and_then(|s| s.parse::<u16>().ok())
+                .filter(|p| *p > 0)
+                .or(Some(9108))
+        } else {
+            None
+        };
+        let compat_bind_host =
+            std::env::var("STORAGE_DATA_PLANE_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
+
+        Self {
+            storage_type,
+            mount_point,
+            s3_endpoint,
+            compat_bind_port,
+            compat_bind_host,
+        }
+    }
+
+    pub fn is_filesystem_backend(&self) -> bool {
+        self.storage_type == "local" || self.storage_type == "juicefs"
+    }
+}
+
+fn format_human_bytes(bytes: u64) -> String {
+    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB", "PB"];
+    let mut val = bytes as f64;
+    let mut idx = 0;
+    while val >= 1024.0 && idx < UNITS.len() - 1 {
+        val /= 1024.0;
+        idx += 1;
+    }
+    if val >= 10.0 || idx == 0 {
+        format!("{val:.0} {}", UNITS[idx])
+    } else {
+        format!("{val:.1} {}", UNITS[idx])
+    }
+}
+
+#[cfg(unix)]
+fn probe_filesystem_status(backend: &str, mount_point: &StdPath) -> Value {
+    let Ok(stat) = rustix::fs::statvfs(mount_point) else {
+        return json!({
+            "status": "unmounted",
+            "backend": backend,
+            "mountPoint": mount_point.to_string_lossy(),
+            "healthy": false,
+            "reason": "storage_mount_unavailable",
+        });
+    };
+    let bsize = stat.f_frsize.max(stat.f_bsize);
+    let total = stat.f_blocks.saturating_mul(bsize);
+    let avail = stat.f_bavail.saturating_mul(bsize);
+    let used = total.saturating_sub(avail);
+    let pct = if total > 0 {
+        ((used as f64 / total as f64) * 100.0).round() as u64
+    } else {
+        0
+    };
+    json!({
+        "status": "mounted",
+        "backend": backend,
+        "mountPoint": mount_point.to_string_lossy(),
+        "healthy": true,
+        "size": format_human_bytes(total),
+        "used": format_human_bytes(used),
+        "avail": format_human_bytes(avail),
+        "use_percent": format!("{pct}%"),
+    })
+}
+
+#[cfg(not(unix))]
+fn probe_filesystem_status(backend: &str, mount_point: &StdPath) -> Value {
+    let exists = mount_point.is_dir();
+    json!({
+        "status": if exists { "mounted" } else { "unmounted" },
+        "backend": backend,
+        "mountPoint": mount_point.to_string_lossy(),
+        "healthy": exists,
+    })
+}
+
+pub async fn serve_storage_status(cfg: &StorageDataPlaneConfig, http: &reqwest::Client) -> Value {
+    if cfg.is_filesystem_backend() {
+        return probe_filesystem_status(&cfg.storage_type, &cfg.mount_point);
+    }
+    match http
+        .get(format!("{}/minio/health/live", cfg.s3_endpoint))
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => json!({
+            "status": "mounted",
+            "backend": cfg.storage_type,
+            "healthy": true,
+        }),
+        Ok(r) => json!({
+            "status": "unmounted",
+            "backend": cfg.storage_type,
+            "healthy": false,
+            "reason": "object_storage_http_error",
+            "reasonStatus": r.status().as_u16(),
+        }),
+        Err(_) => json!({
+            "status": "unmounted",
+            "backend": cfg.storage_type,
+            "healthy": false,
+            "reason": "object_storage_unreachable",
+        }),
+    }
+}
+
+fn sanitize_bucket_and_rel_key<'a>(bucket: &str, object_key: &'a str) -> Option<&'a StdPath> {
+    if bucket.is_empty()
+        || bucket.starts_with('.')
+        || !bucket
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let trimmed = object_key.trim_start_matches('/');
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return None;
+    }
+    let rel = StdPath::new(trimmed);
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) if !seg.is_empty() => {}
+            _ => return None,
+        }
+    }
+    Some(rel)
+}
+
+/// Opens a capability-confined regular file inside `{mount_point}/supacloud-{project_ref}/{bucket}/{object_key}`
+/// via `cap-std::fs::Dir` (`openat2` / `RESOLVE_BENEATH` + `O_NOFOLLOW`), eliminating intermediate-directory
+/// symlink TOCTOU escapes.
+pub fn open_confined_object_file(
+    mount_point: &StdPath,
+    project_ref: &str,
+    bucket: &str,
+    object_key: &str,
+) -> Option<(std::fs::File, u64, Option<SystemTime>)> {
+    let rel = sanitize_bucket_and_rel_key(bucket, object_key)?;
+    let root_dir = open_confined_root(mount_point).ok()?;
+    let tenant_dir_name = format!("supacloud-{}", project_ref.replace('_', "-"));
+    let bucket_rel = PathBuf::from(tenant_dir_name).join(bucket);
+    let bucket_dir = root_dir.open_dir(&bucket_rel).ok()?;
+
+    let mut cur = bucket_dir;
+    if let Some(parent) = rel.parent() {
+        for comp in parent.components() {
+            let Component::Normal(seg) = comp else {
+                return None;
+            };
+            let meta = cur.symlink_metadata(StdPath::new(seg)).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return None;
+            }
+            cur = cur.open_dir(StdPath::new(seg)).ok()?;
+        }
+    }
+    let leaf = rel.file_name()?;
+    let leaf_meta = cur.symlink_metadata(StdPath::new(leaf)).ok()?;
+    if leaf_meta.file_type().is_symlink() || !leaf_meta.is_file() {
+        return None;
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let cap_file = cur.open_with(StdPath::new(leaf), &opts).ok()?;
+    let std_file = cap_file.into_std();
+    let std_meta = std_file.metadata().ok()?;
+    if !std_meta.is_file() {
+        return None;
+    }
+    let modified = std_meta.modified().ok();
+    Some((std_file, std_meta.len(), modified))
+}
+
+pub fn resolve_confined_object_path(
+    mount_point: &StdPath,
+    project_ref: &str,
+    bucket: &str,
+    object_key: &str,
+) -> Option<PathBuf> {
+    let rel = sanitize_bucket_and_rel_key(bucket, object_key)?;
+    let _ = open_confined_object_file(mount_point, project_ref, bucket, object_key)?;
+    let base_mount = std::fs::canonicalize(mount_point).ok()?;
+    Some(
+        base_mount
+            .join(format!("supacloud-{}", project_ref.replace('_', "-")))
+            .join(bucket)
+            .join(rel),
+    )
+}
+
+pub fn parse_byte_range(range_hdr: &str, total_len: u64) -> Option<(u64, u64)> {
+    let spec = range_hdr.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || total_len == 0 {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix_len: u64 = end_s.parse().ok()?;
+        if suffix_len == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix_len);
+        Some((start, total_len - 1))
+    } else {
+        let start: u64 = start_s.parse().ok()?;
+        if start >= total_len {
+            return None;
+        }
+        let end = if end_s.is_empty() {
+            total_len - 1
+        } else {
+            end_s.parse::<u64>().ok()?.min(total_len - 1)
+        };
+        (start <= end).then_some((start, end))
+    }
+}
+
+fn etag_matches_if_none_match(inm_raw: &str, etag: &str) -> bool {
+    let clean_target = etag.trim().strip_prefix("W/").unwrap_or(etag.trim());
+    inm_raw.split(',').any(|candidate| {
+        let c = candidate.trim();
+        c == "*" || c.strip_prefix("W/").unwrap_or(c) == clean_target
+    })
+}
+
+fn range_allowed_by_if_range(
+    headers: &HeaderMap,
+    etag: &str,
+    modified: Option<SystemTime>,
+) -> bool {
+    let Some(if_range_val) = headers
+        .get(axum::http::header::IF_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return true;
+    };
+    if if_range_val.starts_with('"') || if_range_val.starts_with("W/") {
+        return !if_range_val.starts_with("W/") && if_range_val == etag;
+    }
+    if let (Some(if_range_typed), Some(mtime)) = (headers.typed_get::<headers::IfRange>(), modified)
+    {
+        return !if_range_typed.is_modified(None, Some(&LastModified::from(mtime)));
+    }
+    false
+}
+
+fn guess_mime_from_key(key: &str) -> &'static str {
+    let ext = key
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "txt" | "log" => "text/plain; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "application/javascript",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+fn has_transform_or_version_query(query: Option<&str>) -> bool {
+    let Some(q) = query.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    q.split('&').any(|pair| {
+        let key = pair.split('=').next().unwrap_or("");
+        matches!(
+            key,
+            "width"
+                | "height"
+                | "resize"
+                | "quality"
+                | "format"
+                | "versionId"
+                | "download"
+                | "smartcrop"
+                | "watermark"
+        )
+    })
+}
+
+/// Attempts direct zero-copy Rust filesystem streaming for public object GET/HEAD when safe.
+/// Returns `None` if the request needs full RLS/transform/S3/versioning handling upstream.
+pub async fn try_direct_public_object_stream(
+    state: &DataGatewayState,
+    method: &Method,
+    headers: &HeaderMap,
+    project_ref: &str,
+    rest: &str,
+    query: Option<&str>,
+) -> Option<Response> {
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        return None;
+    }
+    if !state.storage_cfg.is_filesystem_backend() || has_transform_or_version_query(query) {
+        return None;
+    }
+    let after_public = rest
+        .trim_start_matches('/')
+        .strip_prefix("object/public/")?;
+    let (bucket, object_key) = after_public.split_once('/')?;
+    if object_key.is_empty() {
+        return None;
+    }
+
+    let pool = state.pgredis.checkout_raw_tenant_pool(project_ref).await?;
+    let client = pool.get().await.ok()?;
+    let row = client
+        .query_opt(
+            "SELECT b.public,
+                    o.id::text,
+                    o.metadata->>'mimetype' AS mime,
+                    o.metadata->>'cacheControl' AS cc,
+                    COALESCE((o.metadata->>'quarantined')::boolean, false) AS quarantined
+             FROM storage.buckets b
+             JOIN storage.objects o
+               ON o.bucket_id = b.id AND o.name = $2
+             WHERE b.id = $1
+             LIMIT 1",
+            &[&bucket, &object_key],
+        )
+        .await
+        .ok()??;
+    let is_public: bool = row.try_get(0).unwrap_or(false);
+    if !is_public {
+        return None;
+    }
+    let quarantined: bool = row.try_get(4).unwrap_or(false);
+    if quarantined {
+        return Some(
+            (
+                StatusCode::LOCKED,
+                Json(json!({
+                    "statusCode": "423",
+                    "error": "Locked",
+                    "message": "Object is quarantined",
+                })),
+            )
+                .into_response(),
+        );
+    }
+    let Some(control_pool) = state.control_db.as_ref() else {
+        // Without the control-plane database we cannot evaluate postprocess
+        // quarantine policy; fall back to the full management storage route.
+        return None;
+    };
+    let Ok(control_client) = control_pool.get().await else {
+        return None;
+    };
+    let policy_row = match control_client
+        .query_opt(
+            "SELECT COALESCE((config->'storage_postprocess'->>'enabled')::boolean, false),
+                    COALESCE((config->'storage_postprocess'->>'quarantine_until_clean')::boolean, false),
+                    COALESCE(config->'storage_postprocess'->'buckets', '[]'::jsonb)
+             FROM public.projects
+             WHERE ref = $1 AND deleted_at IS NULL
+             LIMIT 1",
+            &[&project_ref],
+        )
+        .await
+    {
+        Ok(row) => row,
+        Err(_) => return None,
+    };
+    if let Some(pr) = policy_row {
+        let policy_enabled: bool = pr.try_get(0).unwrap_or(false);
+        let quarantine_until_clean: bool = pr.try_get(1).unwrap_or(false);
+        let buckets_val: Value = pr.try_get(2).unwrap_or_else(|_| json!([]));
+        let bucket_in_policy = buckets_val
+            .as_array()
+            .map(|items| {
+                items.is_empty()
+                    || items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|item| item == bucket)
+            })
+            .unwrap_or(true);
+        if policy_enabled && bucket_in_policy {
+            let job_row = match control_client
+                .query_opt(
+                    "SELECT security_status, COALESCE(last_error, '')
+                     FROM public.storage_postprocess_jobs
+                     WHERE project_ref = $1 AND bucket_id = $2 AND object_path = $3
+                     ORDER BY created_at DESC
+                     LIMIT 1",
+                    &[&project_ref, &bucket, &object_key],
+                )
+                .await
+            {
+                Ok(row) => row,
+                Err(_) => return None,
+            };
+            if let Some(job) = job_row {
+                let security_status: String = job.try_get(0).unwrap_or_default();
+                let reason: String = job.try_get(1).unwrap_or_default();
+                let blocked = matches!(security_status.as_str(), "quarantined" | "rejected")
+                    || (quarantine_until_clean && security_status == "pending");
+                if blocked {
+                    let message = if reason.is_empty() {
+                        "Object is quarantined".to_owned()
+                    } else {
+                        reason
+                    };
+                    return Some(
+                        (
+                            StatusCode::LOCKED,
+                            Json(json!({
+                                "statusCode": "423",
+                                "error": "Locked",
+                                "message": message,
+                            })),
+                        )
+                            .into_response(),
+                    );
+                }
+            }
+        }
+    }
+
+    let (std_file, total_len, modified) = open_confined_object_file(
+        &state.storage_cfg.mount_point,
+        project_ref,
+        bucket,
+        object_key,
+    )?;
+    let mut file = tokio::fs::File::from_std(std_file);
+
+    let obj_id: Option<String> = row.try_get(1).ok();
+    let mime: String = row
+        .try_get::<_, Option<String>>(2)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| guess_mime_from_key(object_key).to_owned());
+    let raw_cc: String = row
+        .try_get::<_, Option<String>>(3)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "3600".to_owned());
+    let cache_control = if raw_cc.bytes().all(|b| b.is_ascii_digit()) {
+        format!("public, max-age={raw_cc}")
+    } else {
+        raw_cc
+    };
+    let etag = obj_id
+        .map(|id| format!("\"{id}\""))
+        .unwrap_or_else(|| format!("\"{total_len}\""));
+
+    let inm_hit = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|inm| etag_matches_if_none_match(inm, &etag));
+    let ims_hit = match (inm_hit, headers.typed_get::<IfModifiedSince>(), modified) {
+        (None, Some(ims), Some(mtime)) => !ims.is_modified(mtime),
+        _ => false,
+    };
+
+    if inm_hit == Some(true) || ims_hit {
+        let mut res = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(v) = HeaderValue::from_str(&etag) {
+            res.headers_mut().insert(axum::http::header::ETAG, v);
+        }
+        if let Ok(v) = HeaderValue::from_str(&cache_control) {
+            res.headers_mut()
+                .insert(axum::http::header::CACHE_CONTROL, v);
+        }
+        if let Some(mtime) = modified {
+            res.headers_mut().typed_insert(LastModified::from(mtime));
+        }
+        return Some(res);
+    }
+
+    if let Some(range_hdr) = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|_| range_allowed_by_if_range(headers, &etag, modified))
+    {
+        if let Some((start, end)) = parse_byte_range(range_hdr, total_len) {
+            let slice_len = end - start + 1;
+            file.seek(SeekFrom::Start(start)).await.ok()?;
+            let body = if *method == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from_stream(ReaderStream::with_capacity(file.take(slice_len), 64 * 1024))
+            };
+            let mut res = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .body(body)
+                .ok()?;
+            let h = res.headers_mut();
+            if let Ok(v) = HeaderValue::from_str(&mime) {
+                h.insert(axum::http::header::CONTENT_TYPE, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&slice_len.to_string()) {
+                h.insert(axum::http::header::CONTENT_LENGTH, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total_len}")) {
+                h.insert(axum::http::header::CONTENT_RANGE, v);
+            }
+            h.insert(
+                axum::http::header::ACCEPT_RANGES,
+                HeaderValue::from_static("bytes"),
+            );
+            if let Ok(v) = HeaderValue::from_str(&etag) {
+                h.insert(axum::http::header::ETAG, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&cache_control) {
+                h.insert(axum::http::header::CACHE_CONTROL, v);
+            }
+            if let Some(mtime) = modified {
+                h.typed_insert(LastModified::from(mtime));
+            }
+            return Some(res);
+        }
+        let mut res = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes */{total_len}")) {
+            res.headers_mut()
+                .insert(axum::http::header::CONTENT_RANGE, v);
+        }
+        return Some(res);
+    }
+
+    let body = if *method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024))
+    };
+    let mut res = Response::builder().status(StatusCode::OK).body(body).ok()?;
+    let h = res.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&mime) {
+        h.insert(axum::http::header::CONTENT_TYPE, v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&total_len.to_string()) {
+        h.insert(axum::http::header::CONTENT_LENGTH, v);
+    }
+    h.insert(
+        axum::http::header::ACCEPT_RANGES,
+        HeaderValue::from_static("bytes"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&etag) {
+        h.insert(axum::http::header::ETAG, v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&cache_control) {
+        h.insert(axum::http::header::CACHE_CONTROL, v);
+    }
+    if let Some(mtime) = modified {
+        h.typed_insert(LastModified::from(mtime));
+    }
+    Some(res)
+}
+
+async fn compat_storage_health() -> impl IntoResponse {
+    Json(json!({
+        "status": "ok",
+        "role": "storage-data-plane",
+        "engine": "supacloud-data-gateway/rust",
+    }))
+}
+
+async fn compat_storage_prefixed_root(
+    State(state): State<Arc<DataGatewayState>>,
+    RawQuery(query): RawQuery,
+    req: Request,
+) -> Response {
+    handle_storage_proxy_streaming(state, String::new(), query, req).await
+}
+
+async fn compat_storage_prefixed(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(rest): Path<String>,
+    RawQuery(query): RawQuery,
+    req: Request,
+) -> Response {
+    handle_storage_proxy_streaming(state, rest, query, req).await
+}
+
+pub fn build_storage_compat_router(state: Arc<DataGatewayState>) -> Router {
+    Router::new()
+        .route("/health", get(compat_storage_health))
+        .route("/storage/v1", any(compat_storage_prefixed_root))
+        .route("/storage/v1/", any(compat_storage_prefixed_root))
+        .route("/storage/v1/{*rest}", any(compat_storage_prefixed))
+        .route("/{*rest}", any(compat_storage_prefixed))
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn byte_range_if_range_and_cap_std_confined_object_path_reject_traversal_and_symlinks() {
+        assert_eq!(parse_byte_range("bytes=0-99", 500), Some((0, 99)));
+        assert_eq!(parse_byte_range("bytes=100-", 500), Some((100, 499)));
+        assert_eq!(parse_byte_range("bytes=-50", 500), Some((450, 499)));
+        assert_eq!(parse_byte_range("bytes=600-700", 500), None);
+        assert!(etag_matches_if_none_match("W/\"abc\", \"def\"", "\"abc\""));
+
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(
+            axum::http::header::IF_RANGE,
+            HeaderValue::from_static("\"etag-1\""),
+        );
+        assert!(range_allowed_by_if_range(&hdrs, "\"etag-1\"", None));
+        assert!(!range_allowed_by_if_range(&hdrs, "\"etag-2\"", None));
+
+        let dir = tempdir().unwrap();
+        let bucket_dir = dir
+            .path()
+            .join("supacloud-vxmnblbzsxzutzrjntyu/public-assets/avatars");
+        std::fs::create_dir_all(&bucket_dir).unwrap();
+        let file = bucket_dir.join("logo.png");
+        std::fs::write(&file, b"png-bytes").unwrap();
+
+        assert!(resolve_confined_object_path(
+            dir.path(),
+            "vxmnblbzsxzutzrjntyu",
+            "public-assets",
+            "avatars/logo.png"
+        )
+        .is_some());
+        assert!(resolve_confined_object_path(
+            dir.path(),
+            "vxmnblbzsxzutzrjntyu",
+            "public-assets",
+            "../secret.txt"
+        )
+        .is_none());
+
+        #[cfg(unix)]
+        {
+            let outside = tempdir().unwrap();
+            std::fs::write(outside.path().join("leak.png"), b"secret").unwrap();
+            std::os::unix::fs::symlink(
+                outside.path(),
+                dir.path()
+                    .join("supacloud-vxmnblbzsxzutzrjntyu/public-assets/escaped"),
+            )
+            .unwrap();
+            assert!(open_confined_object_file(
+                dir.path(),
+                "vxmnblbzsxzutzrjntyu",
+                "public-assets",
+                "escaped/leak.png"
+            )
+            .is_none());
+        }
+    }
+}

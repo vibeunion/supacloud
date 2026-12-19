@@ -250,6 +250,7 @@ ensure_env TENANT_CONFIG_DIR /etc/supabase/tenants
 ensure_env PGREDIS_TENANT_CONFIG_DIR /etc/supabase/pgredis-tenants
 ensure_env PGREDIS_TENANT_CONFIG_OWNER bun:bun
 ensure_env PGREDIS_RUNTIME_INTERNAL_URL http://pgredis-runtime:9010
+ensure_env SUPACLOUD_WORKER_SUPERVISOR_ENGINE legacy-bun
 ensure_env PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token"
 ensure_env PGREDIS_RUNTIME_HOST 0.0.0.0
 ensure_env PGREDIS_RUNTIME_PORT 9010

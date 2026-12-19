@@ -114,6 +114,38 @@ export interface RealtimeSchemaClient {
  * Keep a rolling window so a tenant that is idle for a few days still accepts
  * database broadcasts and private-channel probes.
  */
+/**
+ * Shared Yrs CRDT room snapshot table (`realtime.crdt_snapshots`), matching the
+ * exact storage contract used by both `supacloud-lite` and `supacloud-realtime-gateway`.
+ */
+export function realtimeCrdtSnapshotsSql(): string {
+  return `CREATE SCHEMA IF NOT EXISTS realtime;
+CREATE TABLE IF NOT EXISTS realtime.crdt_snapshots (
+  topic text PRIMARY KEY,
+  snapshot bytea NOT NULL,
+  byte_length integer NOT NULL DEFAULT 0,
+  revision bigint NOT NULL DEFAULT 1,
+  inserted_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS crdt_snapshots_updated_at_idx
+  ON realtime.crdt_snapshots (updated_at DESC);
+ALTER TABLE realtime.crdt_snapshots ENABLE ROW LEVEL SECURITY;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON realtime.crdt_snapshots FROM PUBLIC, anon;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON realtime.crdt_snapshots FROM authenticated;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    GRANT ALL ON realtime.crdt_snapshots TO service_role;
+  END IF;
+END
+$$;`;
+}
+
 export function realtimeMessagePartitionSql(days = 7): string {
   return `DO $$
 DECLARE
@@ -172,5 +204,6 @@ export async function ensureOfficialRealtimeTenantSchema(
   // externally migrated schema still needs today's partition for
   // `realtime.send()` and the private-channel probe.
   await sql.unsafe(realtimeMessagePartitionSql());
+  await sql.unsafe(realtimeCrdtSnapshotsSql());
   return decision.mode === "install";
 }
