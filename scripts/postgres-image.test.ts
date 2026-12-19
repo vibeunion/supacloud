@@ -10,7 +10,7 @@ const verifier = read("docker/self-host/postgres/verify-extensions.sh");
 const publisher = read("scripts/publish-postgres-image.sh");
 
 function withPublisher(run: (fixture: {
-  publish: (args?: string[]) => { exitCode: number; stderr: string };
+  publish: (args?: string[]) => { exitCode: number | null; stderr: string };
   git: (...args: string[]) => string;
   root: string;
   capture: string;
