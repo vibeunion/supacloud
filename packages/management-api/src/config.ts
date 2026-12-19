@@ -195,6 +195,7 @@ export interface Config {
   edgeRuntimeInternal: string;
   edgeRuntimeBackgroundInternal: string;
   dataGatewayEngine: "rust" | "legacy-bun";
+  workerSupervisorEngine: "rust" | "legacy-bun";
   rustDataGatewayEnabled: boolean;
   rustDataGatewayPort: number;
   rustDataGatewayInternal: string;
@@ -284,6 +285,13 @@ const legacyDataGatewayRollback =
   || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "false"
   || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "0";
 const dataGatewayEngine: "rust" | "legacy-bun" = legacyDataGatewayRollback ? "legacy-bun" : "rust";
+const rawWorkerSupervisorEngine = getEnv("SUPACLOUD_WORKER_SUPERVISOR_ENGINE", "").trim().toLowerCase();
+const workerSupervisorEngine: "rust" | "legacy-bun" =
+  rawWorkerSupervisorEngine === "legacy-bun"
+  || rawWorkerSupervisorEngine === "bun"
+  || legacyDataGatewayRollback
+    ? "legacy-bun"
+    : "rust";
 const rawPgredisEngine = getEnv("SUPACLOUD_PGREDIS_ENGINE", "").trim().toLowerCase();
 const pgredisEngine: "rust" | "legacy-bun" =
   rawPgredisEngine === "legacy-bun" || legacyDataGatewayRollback ? "legacy-bun" : "rust";
@@ -525,6 +533,7 @@ export const config: Config = {
   pgredisEngine,
   dataGatewayEngine,
   rustDataGatewayEnabled: dataGatewayEngine === "rust",
+  workerSupervisorEngine,
   rustDataGatewayPort,
   rustDataGatewayInternal,
   rustOpsdPort,

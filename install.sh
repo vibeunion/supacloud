@@ -3766,6 +3766,7 @@ install_management_api() {
         SUPACLOUD_DATA_GATEWAY_ENGINE "$effective_data_gateway_engine" \
         SUPACLOUD_PGREDIS_ENGINE "$effective_pgredis_engine" \
         SUPACLOUD_PG_WAKE_PROXY_ENGINE "$effective_pg_wake_proxy_engine" \
+        SUPACLOUD_WORKER_SUPERVISOR_ENGINE "${SUPACLOUD_WORKER_SUPERVISOR_ENGINE:-$effective_data_gateway_engine}" \
         PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-$default_pgredis_internal_url}" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
         PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS "${PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS:-5000}" \
@@ -5716,6 +5717,7 @@ deploy_rust_ops_services() {
         SUPACLOUD_PLATFORM_CAPABILITY_SECRET "$master_tok" \
         DATA_GATEWAY_BIND_STORAGE_PORT "true" \
         STORAGE_DATA_PLANE_PORT "${STORAGE_DATA_PLANE_PORT:-9108}" \
+        STORAGE_TYPE "${s3_type:-juicefs}" \
         S3_STORAGE_TYPE "${s3_type:-juicefs}" \
         S3_ENDPOINT "$s3_ep" || return 1
     supacloud_write_service_env_pairs /etc/supabase/worker-supervisor.env \
