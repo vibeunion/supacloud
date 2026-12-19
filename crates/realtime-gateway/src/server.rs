@@ -170,6 +170,7 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         "shape_streams": state.shape_hub.stream_count(),
         "shape_stream_days": state.shape_hub.retention_config().shape_stream_days,
         "shape_streams_swept_total": state.shape_hub.swept_streams_total(),
+        "shape_cdc_events_total": state.shape_hub.cdc_events_total(),
     }))
 }
 
@@ -193,6 +194,9 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
          # HELP supacloud_realtime_shape_streams_swept_total Expired shape streams deleted by retention sweeper\n\
          # TYPE supacloud_realtime_shape_streams_swept_total counter\n\
          supacloud_realtime_shape_streams_swept_total {}\n\
+         # HELP supacloud_realtime_shape_cdc_events_total Postgres CDC WAL mutations automatically routed into Shape streams\n\
+         # TYPE supacloud_realtime_shape_cdc_events_total counter\n\
+         supacloud_realtime_shape_cdc_events_total {}\n\
          # HELP supacloud_realtime_lagging_drops_total Messages dropped due to slow WebSocket consumers\n\
          # TYPE supacloud_realtime_lagging_drops_total counter\n\
          supacloud_realtime_lagging_drops_total {}\n",
@@ -202,6 +206,7 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
         state.crdt_hub.swept_snapshots_total(),
         state.shape_hub.stream_count(),
         state.shape_hub.swept_streams_total(),
+        state.shape_hub.cdc_events_total(),
         state.hub.lagging_drops_total()
     )
 }

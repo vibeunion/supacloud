@@ -1,4 +1,5 @@
 use crate::server::AppState;
+use crate::shape_cdc::TenantWakeHook;
 use crate::shape_retention::ShapeRetentionConfig;
 use crate::shape_store::{
     canonical_shape_key, PersistedShapeStream, PostgresShapeStreamStore, ShapeStreamStore,
@@ -29,7 +30,7 @@ const DEFAULT_MAX_BUFFER: usize = 1024;
 const MAX_ALLOWED_BUFFER: usize = 10_000;
 const BROADCAST_CAPACITY: usize = 512;
 
-fn now_epoch_ms() -> u64 {
+pub(crate) fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -172,13 +173,14 @@ pub struct ShapePullResponse {
 }
 
 #[derive(Debug)]
-struct ShapeSlotState {
-    definition: ShapeDefinition,
-    definition_explicit: bool,
-    has_data: bool,
-    next_offset: u64,
-    persisted_offset: u64,
-    buffer: VecDeque<ShapeChangeEvent>,
+pub(crate) struct ShapeSlotState {
+    pub(crate) definition: ShapeDefinition,
+    pub(crate) definition_explicit: bool,
+    pub(crate) has_data: bool,
+    pub(crate) next_offset: u64,
+    pub(crate) persisted_offset: u64,
+    pub(crate) buffer: VecDeque<ShapeChangeEvent>,
+    pub(crate) known_keys: HashSet<String>,
 }
 
 impl ShapeSlotState {
@@ -190,6 +192,15 @@ impl ShapeSlotState {
             next_offset: 0,
             persisted_offset: 0,
             buffer: VecDeque::new(),
+            known_keys: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn apply_key_membership(known_keys: &mut HashSet<String>, op: &str, key: &str) {
+        if op.eq_ignore_ascii_case("delete") {
+            known_keys.remove(key);
+        } else if !key.is_empty() {
+            known_keys.insert(key.to_owned());
         }
     }
 
@@ -204,6 +215,9 @@ impl ShapeSlotState {
         if self.buffer.is_empty() && self.next_offset == 0 {
             self.next_offset = disk.next_offset;
             self.persisted_offset = disk.next_offset;
+            for ev in &disk.events {
+                Self::apply_key_membership(&mut self.known_keys, &ev.op, &ev.key);
+            }
             self.buffer = VecDeque::from(disk.events);
             while self.buffer.len() > self.definition.max_buffer {
                 self.buffer.pop_front();
@@ -240,6 +254,10 @@ impl ShapeSlotState {
             merged_buf.push_back(local);
         }
 
+        self.known_keys.clear();
+        for ev in &merged_buf {
+            Self::apply_key_membership(&mut self.known_keys, &ev.op, &ev.key);
+        }
         self.next_offset = cursor.max(self.next_offset);
         self.persisted_offset = disk.next_offset;
         self.buffer = merged_buf;
@@ -293,10 +311,10 @@ impl ShapeSlotState {
 }
 
 #[derive(Debug)]
-struct ShapeSlot {
-    inner: RwLock<ShapeSlotState>,
-    tx: broadcast::Sender<ShapeChangeEvent>,
-    active_subscribers: AtomicUsize,
+pub(crate) struct ShapeSlot {
+    pub(crate) inner: RwLock<ShapeSlotState>,
+    pub(crate) tx: broadcast::Sender<ShapeChangeEvent>,
+    pub(crate) active_subscribers: AtomicUsize,
     dirty_version: AtomicU64,
     persisted_version: AtomicU64,
     hydrated: AtomicBool,
@@ -348,6 +366,7 @@ pub struct ShapeSubscriberLease {
 impl Drop for ShapeSubscriberLease {
     fn drop(&mut self) {
         self.slot.touch();
+        self.hub.decrement_tenant_subscribers(&self.tenant_id);
         let prev = self.slot.active_subscribers.fetch_sub(1, Ordering::AcqRel);
         if prev <= 1 {
             self.hub
@@ -357,13 +376,18 @@ impl Drop for ShapeSubscriberLease {
 }
 
 pub struct ShapeStreamHub {
-    shapes: DashMap<(String, String), Arc<ShapeSlot>>,
+    pub(crate) shapes: DashMap<(String, String), Arc<ShapeSlot>>,
     store: Option<Arc<dyn ShapeStreamStore>>,
     config: ShapePersistenceConfig,
     retention: ShapeRetentionConfig,
     deleted_epochs: DashMap<(String, String), u64>,
     sweep_lock: Mutex<()>,
     swept_streams_total: AtomicU64,
+    pub(crate) table_index: DashMap<String, DashMap<(String, String), HashSet<String>>>,
+    pub(crate) catalog_loaded: DashMap<String, bool>,
+    pub(crate) tenant_subscribers: DashMap<String, AtomicUsize>,
+    pub(crate) tenant_wake_hook: RwLock<Option<TenantWakeHook>>,
+    pub(crate) cdc_events_total: AtomicU64,
 }
 
 impl std::fmt::Debug for ShapeStreamHub {
@@ -376,6 +400,10 @@ impl std::fmt::Debug for ShapeStreamHub {
             .field(
                 "swept_streams_total",
                 &self.swept_streams_total.load(Ordering::Relaxed),
+            )
+            .field(
+                "cdc_events_total",
+                &self.cdc_events_total.load(Ordering::Relaxed),
             )
             .finish()
     }
@@ -391,6 +419,11 @@ impl Default for ShapeStreamHub {
             deleted_epochs: DashMap::new(),
             sweep_lock: Mutex::new(()),
             swept_streams_total: AtomicU64::new(0),
+            table_index: DashMap::new(),
+            catalog_loaded: DashMap::new(),
+            tenant_subscribers: DashMap::new(),
+            tenant_wake_hook: RwLock::new(None),
+            cdc_events_total: AtomicU64::new(0),
         }
     }
 }
@@ -440,6 +473,11 @@ impl ShapeStreamHub {
             deleted_epochs: DashMap::new(),
             sweep_lock: Mutex::new(()),
             swept_streams_total: AtomicU64::new(0),
+            table_index: DashMap::new(),
+            catalog_loaded: DashMap::new(),
+            tenant_subscribers: DashMap::new(),
+            tenant_wake_hook: RwLock::new(None),
+            cdc_events_total: AtomicU64::new(0),
         })
     }
 
@@ -518,7 +556,11 @@ impl ShapeStreamHub {
         slot
     }
 
-    async fn ensure_hydrated(self: &Arc<Self>, tenant_id: &str, shape_key: &str) -> Arc<ShapeSlot> {
+    pub(crate) async fn ensure_hydrated(
+        self: &Arc<Self>,
+        tenant_id: &str,
+        shape_key: &str,
+    ) -> Arc<ShapeSlot> {
         let shape_key = canonical_shape_key(shape_key);
         let slot = self.get_or_create_slot(tenant_id, &shape_key, None);
         if self.store.is_none() || slot.hydrated.load(Ordering::Acquire) {
@@ -537,10 +579,15 @@ impl ShapeStreamHub {
                 Ok(Some(persisted)) => {
                     if !self.is_slot_fenced(tenant_id, &shape_key, &slot) {
                         let was_dirty = slot.dirty_version.load(Ordering::Acquire) > 0;
-                        {
+                        let (schema, table) = {
                             let mut state = slot.inner.write();
                             state.merge_persisted(persisted);
-                        }
+                            (
+                                state.definition.schema.clone(),
+                                state.definition.table.clone(),
+                            )
+                        };
+                        self.index_shape_table(tenant_id, &schema, &table, &shape_key);
                         slot.hydrated.store(true, Ordering::Release);
                         if was_dirty {
                             self.mark_dirty_and_schedule(tenant_id, &shape_key, &slot);
@@ -566,7 +613,7 @@ impl ShapeStreamHub {
         slot
     }
 
-    fn mark_dirty_and_schedule(
+    pub(crate) fn mark_dirty_and_schedule(
         self: &Arc<Self>,
         tenant_id: &str,
         shape_key: &str,
@@ -600,7 +647,7 @@ impl ShapeStreamHub {
         }
     }
 
-    fn schedule_idle_eviction(
+    pub(crate) fn schedule_idle_eviction(
         self: &Arc<Self>,
         tenant_id: &str,
         shape_key: &str,
@@ -670,7 +717,7 @@ impl ShapeStreamHub {
         });
     }
 
-    async fn flush_slot(
+    pub(crate) async fn flush_slot(
         &self,
         tenant_id: &str,
         shape_key: &str,
@@ -798,6 +845,7 @@ impl ShapeStreamHub {
             let _ = self.flush_slot(&tid, &skey, &slot).await;
             self.shapes.remove(&(tid, skey));
         }
+        self.clear_tenant_shape_index(tenant_id);
     }
 
     pub(crate) fn fence_and_collect_protected_shapes(
@@ -840,6 +888,7 @@ impl ShapeStreamHub {
     pub(crate) fn record_and_fence_swept_shapes(&self, tenant_id: &str, swept_shapes: &[String]) {
         for raw_key in swept_shapes {
             let skey = canonical_shape_key(raw_key);
+            self.unindex_shape_key(tenant_id, &skey);
             let key = (tenant_id.to_owned(), skey);
             if let Some(slot) = self.shapes.get(&key).map(|e| e.value().clone()) {
                 let active = slot.active_subscribers.load(Ordering::Acquire) > 0;
@@ -877,16 +926,48 @@ impl ShapeStreamHub {
         let shape_key = definition.shape_key.clone();
 
         let slot = self.ensure_hydrated(&tenant_id, &shape_key).await;
-        {
+        let prev_table = {
             let mut state = slot.inner.write();
+            let prev = state.definition_explicit.then(|| {
+                (
+                    state.definition.schema.clone(),
+                    state.definition.table.clone(),
+                )
+            });
             state.definition = definition.clone();
             state.definition_explicit = true;
             state.has_data = true;
             while state.buffer.len() > state.definition.max_buffer {
                 state.buffer.pop_front();
             }
+            prev
+        };
+        if let Some((old_schema, old_table)) = prev_table {
+            if old_schema != definition.schema || old_table != definition.table {
+                self.unindex_shape_table_entry(&tenant_id, &old_schema, &old_table, &shape_key);
+            }
         }
-        self.mark_dirty_and_schedule(&tenant_id, &shape_key, &slot);
+        self.index_shape_table(
+            &tenant_id,
+            &definition.schema,
+            &definition.table,
+            &shape_key,
+        );
+
+        slot.touch();
+        slot.dirty_version.fetch_add(1, Ordering::AcqRel);
+        if self.store.is_some() {
+            if self
+                .flush_slot(&tenant_id, &shape_key, &slot)
+                .await
+                .is_err()
+            {
+                self.mark_dirty_and_schedule(&tenant_id, &shape_key, &slot);
+            } else if slot.active_subscribers.load(Ordering::Acquire) == 0 {
+                self.schedule_idle_eviction(&tenant_id, &shape_key, &slot);
+            }
+        }
+        self.notify_tenant_wake(&tenant_id);
         definition
     }
 
@@ -930,7 +1011,7 @@ impl ShapeStreamHub {
         let slot = self.ensure_hydrated(tenant_id, &skey).await;
         let now_ms = i64::try_from(now_epoch_ms()).unwrap_or(0);
 
-        let (accepted, next_offset, total_receivers, became_dirty) = {
+        let (accepted, next_offset, total_receivers, became_dirty, schema_table) = {
             let mut state = slot.inner.write();
             let mut accepted = 0usize;
             let mut total_receivers = 0usize;
@@ -945,9 +1026,11 @@ impl ShapeStreamHub {
                 };
                 state.has_data = true;
                 state.next_offset += 1;
+                let op_norm = row.op.to_lowercase();
+                ShapeSlotState::apply_key_membership(&mut state.known_keys, &op_norm, &row.key);
                 let event = ShapeChangeEvent {
                     offset: state.next_offset,
-                    op: row.op.to_lowercase(),
+                    op: op_norm,
                     key: row.key,
                     record: projected,
                     ts_ms: row.ts_ms.unwrap_or(now_ms),
@@ -961,10 +1044,20 @@ impl ShapeStreamHub {
                 }
                 accepted += 1;
             }
-            (accepted, state.next_offset, total_receivers, accepted > 0)
+            (
+                accepted,
+                state.next_offset,
+                total_receivers,
+                accepted > 0,
+                (
+                    state.definition.schema.clone(),
+                    state.definition.table.clone(),
+                ),
+            )
         };
 
         if became_dirty {
+            self.index_shape_table(tenant_id, &schema_table.0, &schema_table.1, &skey);
             self.mark_dirty_and_schedule(tenant_id, &skey, &slot);
         } else if slot.active_subscribers.load(Ordering::Acquire) == 0 {
             self.schedule_idle_eviction(tenant_id, &skey, &slot);
@@ -1028,7 +1121,9 @@ impl ShapeStreamHub {
         let skey = canonical_shape_key(shape_key);
         let slot = self.ensure_hydrated(tenant_id, &skey).await;
         slot.active_subscribers.fetch_add(1, Ordering::AcqRel);
+        self.increment_tenant_subscribers(tenant_id);
         slot.touch();
+        self.notify_tenant_wake(tenant_id);
         let (next_offset, backlog, must_refetch, rx) = {
             let state = slot.inner.read();
             let must_refetch = match state.buffer.front() {
@@ -1065,6 +1160,7 @@ impl ShapeStreamHub {
         shape_key: &str,
     ) -> Result<bool, String> {
         let skey = canonical_shape_key(shape_key);
+        self.unindex_shape_key(tenant_id, &skey);
         let key = (tenant_id.to_owned(), skey.clone());
         {
             let mut ep = self.deleted_epochs.entry(key.clone()).or_insert(0);
@@ -1095,13 +1191,39 @@ impl ShapeStreamHub {
             &definition.shape_key,
             Some(definition.clone()),
         );
-        let mut state = slot.inner.write();
-        state.definition = definition.clone();
-        state.definition_explicit = true;
-        state.has_data = true;
-        while state.buffer.len() > state.definition.max_buffer {
-            state.buffer.pop_front();
+        let prev_table = {
+            let mut state = slot.inner.write();
+            let prev = state.definition_explicit.then(|| {
+                (
+                    state.definition.schema.clone(),
+                    state.definition.table.clone(),
+                )
+            });
+            state.definition = definition.clone();
+            state.definition_explicit = true;
+            state.has_data = true;
+            while state.buffer.len() > state.definition.max_buffer {
+                state.buffer.pop_front();
+            }
+            prev
+        };
+        if let Some((old_schema, old_table)) = prev_table {
+            if old_schema != definition.schema || old_table != definition.table {
+                self.unindex_shape_table_entry(
+                    &definition.tenant_id,
+                    &old_schema,
+                    &old_table,
+                    &definition.shape_key,
+                );
+            }
         }
+        self.index_shape_table(
+            &definition.tenant_id,
+            &definition.schema,
+            &definition.table,
+            &definition.shape_key,
+        );
+        self.notify_tenant_wake(&definition.tenant_id);
         definition
     }
 
@@ -1147,9 +1269,11 @@ impl ShapeStreamHub {
             };
             state.has_data = true;
             state.next_offset += 1;
+            let op_norm = row.op.to_lowercase();
+            ShapeSlotState::apply_key_membership(&mut state.known_keys, &op_norm, &row.key);
             let event = ShapeChangeEvent {
                 offset: state.next_offset,
-                op: row.op.to_lowercase(),
+                op: op_norm,
                 key: row.key,
                 record: projected,
                 ts_ms: row.ts_ms.unwrap_or(now_ms),
@@ -1163,7 +1287,14 @@ impl ShapeStreamHub {
             }
             accepted += 1;
         }
-        Ok((accepted, state.next_offset, total_receivers))
+        let next_off = state.next_offset;
+        let schema = state.definition.schema.clone();
+        let table = state.definition.table.clone();
+        drop(state);
+        if accepted > 0 {
+            self.index_shape_table(tenant_id, &schema, &table, &skey);
+        }
+        Ok((accepted, next_off, total_receivers))
     }
 
     pub fn pull(
@@ -1336,6 +1467,7 @@ pub async fn api_pull_shape(
     Path((tenant_id, shape_key)): Path<(String, String)>,
     Query(query): Query<PullShapeQuery>,
 ) -> impl IntoResponse {
+    state.pg_manager.sync_if_ready(&tenant_id).await;
     Json(
         state
             .shape_hub
@@ -1389,6 +1521,7 @@ async fn handle_shape_socket(
     shape_key: String,
     since_offset: u64,
 ) {
+    state.pg_manager.sync_if_ready(&tenant_id).await;
     let (next_offset, backlog, must_refetch, mut rx, _lease) = state
         .shape_hub
         .subscribe_persisted(&tenant_id, &shape_key, since_offset)

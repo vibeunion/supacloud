@@ -10,6 +10,7 @@ pub mod postgres;
 pub mod presence;
 pub mod protocol;
 pub mod server;
+pub mod shape_cdc;
 pub mod shape_retention;
 pub mod shape_store;
 pub mod shape_stream;
@@ -31,6 +32,7 @@ pub use postgres::PostgresListenerManager;
 pub use presence::{PresenceDiff, PresenceManager, PresenceMeta};
 pub use protocol::{PhoenixV2Message, ProtocolError, RawBinaryBroadcastPush};
 pub use server::{create_router, AppState};
+pub use shape_cdc::{parse_wal2json_v2_mutation, WalMutationKind, WalTableMutation};
 pub use shape_retention::{
     ShapeRetentionConfig, ShapeRetentionHandle, ShapeSweepReport, ShapeTenantSweepReport,
 };

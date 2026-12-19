@@ -1,8 +1,10 @@
 use crate::broadcast::ChannelHub;
+use crate::shape_stream::ShapeStreamHub;
 use crate::tenant::TenantConfig;
 use crate::wal::{self, ChangeFeed, PublicationFilter};
 use dashmap::DashMap;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{oneshot, Notify};
@@ -17,6 +19,10 @@ const PUBLICATION_REFRESH: Duration = Duration::from_secs(3);
 /// How long a slot may keep producing rows before the poller yields, so one
 /// busy tenant cannot starve the runtime.
 const POLL_YIELD_AFTER: usize = 8;
+
+/// Bounded wait when an HTTP `/pull` or Shape WebSocket handshake asks an
+/// active/standby listener to drain pending WAL before reading `ShapeStreamHub`.
+const SYNC_WAIT_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// A persisted slot is adopted instead of a second one being created.
 ///
@@ -38,6 +44,11 @@ SELECT p.pubinsert, p.pubupdate, p.pubdelete, \
                  FROM pg_publication_tables t WHERE t.pubname = p.pubname), '') \
 FROM pg_publication p WHERE p.pubname = $1";
 
+const HAS_APPLY_RLS_SQL: &str =
+    "SELECT to_regprocedure('realtime.apply_rls(jsonb,integer)') IS NOT NULL";
+
+const HAS_PERSISTED_SHAPES_SQL: &str = "SELECT EXISTS (SELECT 1 FROM realtime.shape_streams)";
+
 /// Official `realtime.list_changes`: one slot read, then `realtime.apply_rls`.
 /// Rows with no matching subscription are already removed. A null `wal` is the
 /// sentinel that reports how many slot records were consumed.
@@ -46,9 +57,212 @@ SELECT wal, subscription_ids::text[], errors \
 FROM realtime.list_changes($1::name, $2::name, $3::integer, $4::integer) \
 WHERE wal IS NOT NULL";
 
-/// Advances a slot whose publication does not exist yet. `list_changes` does
-/// not call `pg_logical_slot_get_changes` when the publication is missing, and
-/// a stalled slot retains WAL. Nothing from this call is delivered.
+/// Single-slot dual-consumer query used when the tenant has registered shapes in
+/// `ShapeStreamHub` (`realtime.shape_streams` or in-memory `$5::text[]`).
+///
+/// `w2j AS MATERIALIZED` invokes `pg_logical_slot_get_changes` **once** with the
+/// exact options `realtime.list_changes` uses, then fans each decoded row out to:
+/// - `row_kind = 0`: `realtime.apply_rls(...)` for `postgres_changes` subscribers
+/// - `row_kind = 1`: `ShapeStreamHub::ingest_wal_change` for local-first Shapes
+const DUAL_LIST_CHANGES_SQL: &str = "\
+WITH pub AS (
+  SELECT
+    concat_ws(
+      ',',
+      CASE WHEN bool_or(pubinsert) THEN 'insert' ELSE NULL END,
+      CASE WHEN bool_or(pubupdate) THEN 'update' ELSE NULL END,
+      CASE WHEN bool_or(pubdelete) THEN 'delete' ELSE NULL END
+    ) AS w2j_actions,
+    coalesce(
+      string_agg(
+        realtime.quote_wal2json(format('%I.%I', schemaname, tablename)::regclass),
+        ','
+      ) filter (WHERE ppt.tablename IS NOT NULL),
+      ''
+    ) AS w2j_add_tables
+  FROM pg_publication pp
+  LEFT JOIN pg_publication_tables ppt ON pp.pubname = ppt.pubname
+  WHERE pp.pubname = $1::name
+  GROUP BY pp.pubname
+  LIMIT 1
+),
+w2j AS MATERIALIZED (
+  SELECT x.seq, x.data::jsonb AS raw_wal, pub.w2j_add_tables
+  FROM pub
+  CROSS JOIN LATERAL pg_logical_slot_get_changes(
+    $2::name, null, $3::integer,
+    'include-pk', 'true',
+    'include-transaction', 'false',
+    'include-timestamp', 'true',
+    'include-type-oids', 'true',
+    'format-version', '2',
+    'actions', pub.w2j_actions,
+    'add-tables', pub.w2j_add_tables
+  ) WITH ORDINALITY AS x(lsn, xid, data, seq)
+),
+rls_rows AS (
+  SELECT
+    0::smallint AS row_kind,
+    w2j.seq,
+    xyz.wal,
+    xyz.subscription_ids::text[] AS subscription_ids,
+    xyz.errors
+  FROM w2j,
+       realtime.apply_rls(
+         wal := w2j.raw_wal,
+         max_record_bytes := $4::integer
+       ) xyz(wal, is_rls_enabled, subscription_ids, errors)
+  WHERE w2j.w2j_add_tables <> ''
+    AND xyz.subscription_ids[1] IS NOT NULL
+),
+shape_rows AS (
+  SELECT
+    1::smallint AS row_kind,
+    w2j.seq,
+    w2j.raw_wal AS wal,
+    ARRAY[]::text[] AS subscription_ids,
+    ARRAY[]::text[] AS errors
+  FROM w2j
+  WHERE w2j.w2j_add_tables <> ''
+    AND (
+      ((w2j.raw_wal ->> 'schema') || '.' || (w2j.raw_wal ->> 'table')) = ANY($5::text[])
+      OR EXISTS (
+        SELECT 1
+        FROM realtime.shape_streams ss
+        WHERE ss.schema_name = (w2j.raw_wal ->> 'schema')
+          AND ss.table_name = (w2j.raw_wal ->> 'table')
+      )
+    )
+)
+SELECT row_kind, wal, subscription_ids, errors
+FROM (
+  SELECT * FROM rls_rows
+  UNION ALL
+  SELECT * FROM shape_rows
+) combined
+ORDER BY seq ASC, row_kind ASC";
+
+const DUAL_LIST_CHANGES_MEM_SQL: &str = "\
+WITH pub AS (
+  SELECT
+    concat_ws(
+      ',',
+      CASE WHEN bool_or(pubinsert) THEN 'insert' ELSE NULL END,
+      CASE WHEN bool_or(pubupdate) THEN 'update' ELSE NULL END,
+      CASE WHEN bool_or(pubdelete) THEN 'delete' ELSE NULL END
+    ) AS w2j_actions,
+    coalesce(
+      string_agg(
+        realtime.quote_wal2json(format('%I.%I', schemaname, tablename)::regclass),
+        ','
+      ) filter (WHERE ppt.tablename IS NOT NULL),
+      ''
+    ) AS w2j_add_tables
+  FROM pg_publication pp
+  LEFT JOIN pg_publication_tables ppt ON pp.pubname = ppt.pubname
+  WHERE pp.pubname = $1::name
+  GROUP BY pp.pubname
+  LIMIT 1
+),
+w2j AS MATERIALIZED (
+  SELECT x.seq, x.data::jsonb AS raw_wal, pub.w2j_add_tables
+  FROM pub
+  CROSS JOIN LATERAL pg_logical_slot_get_changes(
+    $2::name, null, $3::integer,
+    'include-pk', 'true',
+    'include-transaction', 'false',
+    'include-timestamp', 'true',
+    'include-type-oids', 'true',
+    'format-version', '2',
+    'actions', pub.w2j_actions,
+    'add-tables', pub.w2j_add_tables
+  ) WITH ORDINALITY AS x(lsn, xid, data, seq)
+),
+rls_rows AS (
+  SELECT
+    0::smallint AS row_kind,
+    w2j.seq,
+    xyz.wal,
+    xyz.subscription_ids::text[] AS subscription_ids,
+    xyz.errors
+  FROM w2j,
+       realtime.apply_rls(
+         wal := w2j.raw_wal,
+         max_record_bytes := $4::integer
+       ) xyz(wal, is_rls_enabled, subscription_ids, errors)
+  WHERE w2j.w2j_add_tables <> ''
+    AND xyz.subscription_ids[1] IS NOT NULL
+),
+shape_rows AS (
+  SELECT
+    1::smallint AS row_kind,
+    w2j.seq,
+    w2j.raw_wal AS wal,
+    ARRAY[]::text[] AS subscription_ids,
+    ARRAY[]::text[] AS errors
+  FROM w2j
+  WHERE w2j.w2j_add_tables <> ''
+    AND ((w2j.raw_wal ->> 'schema') || '.' || (w2j.raw_wal ->> 'table')) = ANY($5::text[])
+)
+SELECT row_kind, wal, subscription_ids, errors
+FROM (
+  SELECT * FROM rls_rows
+  UNION ALL
+  SELECT * FROM shape_rows
+) combined
+ORDER BY seq ASC, row_kind ASC";
+
+/// Fallback Shape-only WAL query when a lightweight tenant database has
+/// `wal2json` + a logical publication, without the full `2.150.0` `realtime.apply_rls`
+/// PL/pgSQL functions installed.
+const SHAPE_ONLY_CHANGES_SQL: &str = "\
+WITH w2j AS MATERIALIZED (
+  SELECT x.seq, x.data::jsonb AS raw_wal
+  FROM pg_logical_slot_get_changes(
+    $1::name, null, $2::integer,
+    'include-pk', 'true',
+    'include-transaction', 'false',
+    'include-timestamp', 'true',
+    'include-type-oids', 'true',
+    'format-version', '2',
+    'actions', $3::text,
+    'add-tables', $4::text
+  ) WITH ORDINALITY AS x(lsn, xid, data, seq)
+)
+SELECT w2j.raw_wal
+FROM w2j
+WHERE $4::text <> ''
+  AND (
+    ((w2j.raw_wal ->> 'schema') || '.' || (w2j.raw_wal ->> 'table')) = ANY($5::text[])
+    OR EXISTS (
+      SELECT 1
+      FROM realtime.shape_streams ss
+      WHERE ss.schema_name = (w2j.raw_wal ->> 'schema')
+        AND ss.table_name = (w2j.raw_wal ->> 'table')
+    )
+  )
+ORDER BY w2j.seq ASC";
+
+const SHAPE_ONLY_CHANGES_MEM_SQL: &str = "\
+WITH w2j AS MATERIALIZED (
+  SELECT x.seq, x.data::jsonb AS raw_wal
+  FROM pg_logical_slot_get_changes(
+    $1::name, null, $2::integer,
+    'include-pk', 'true',
+    'include-transaction', 'false',
+    'include-timestamp', 'true',
+    'include-type-oids', 'true',
+    'format-version', '2',
+    'actions', $3::text,
+    'add-tables', $4::text
+  ) WITH ORDINALITY AS x(lsn, xid, data, seq)
+)
+SELECT w2j.raw_wal
+FROM w2j
+WHERE $4::text <> ''
+  AND ((w2j.raw_wal ->> 'schema') || '.' || (w2j.raw_wal ->> 'table')) = ANY($5::text[])
+ORDER BY w2j.seq ASC";
+
 /// `realtime.messages` is partitioned by day and the pinned schema ships no
 /// partitions. Create a small rolling window before the first insert so
 /// `realtime.send()` and the private-channel probe can write.
@@ -75,11 +289,6 @@ END
 $$";
 
 /// Broadcast rows written by `realtime.send()` / `realtime.broadcast_changes()`.
-///
-/// The official tenant schema stores them in `realtime.messages`; upstream
-/// Realtime delivers them to the topic's subscribers. The gateway polls the
-/// table with a `(inserted_at, id)` cursor so a DB broadcast reaches the same
-/// clients as a socket broadcast without a second schema object.
 const BROADCAST_CURSOR_SQL: &str = "\
 SELECT extract(epoch FROM now())::double precision, '00000000-0000-0000-0000-000000000000'::uuid";
 
@@ -102,28 +311,55 @@ $1, NULL, $2, \
 'actions', '', \
 'add-tables', '')";
 
+#[derive(Clone)]
+struct ListenerSyncState {
+    wake_notify: Arc<Notify>,
+    poll_done_notify: Arc<Notify>,
+    poll_epoch: Arc<AtomicU64>,
+    slot_ready: Arc<AtomicBool>,
+    initial_probe_done: Arc<AtomicBool>,
+}
+
 struct TenantListenerControl {
     stop_tx: oneshot::Sender<()>,
-    wake_notify: Arc<Notify>,
+    sync: ListenerSyncState,
 }
 
 pub struct PostgresListenerManager {
     hub: Arc<ChannelHub>,
+    shape_hub: Option<Arc<ShapeStreamHub>>,
     active_listeners: Arc<DashMap<String, TenantListenerControl>>,
 }
 
 impl PostgresListenerManager {
     pub fn new(hub: Arc<ChannelHub>) -> Arc<Self> {
+        Self::build(hub, None)
+    }
+
+    pub fn with_shape_hub(hub: Arc<ChannelHub>, shape_hub: Arc<ShapeStreamHub>) -> Arc<Self> {
+        Self::build(hub, Some(shape_hub))
+    }
+
+    fn build(hub: Arc<ChannelHub>, shape_hub: Option<Arc<ShapeStreamHub>>) -> Arc<Self> {
         let active_listeners: Arc<DashMap<String, TenantListenerControl>> =
             Arc::new(DashMap::new());
-        let listeners_for_hook = Arc::clone(&active_listeners);
+        let listeners_for_hub = Arc::clone(&active_listeners);
         hub.set_tenant_wake_hook(Arc::new(move |tenant_id: &str| {
-            if let Some(ctrl) = listeners_for_hook.get(tenant_id) {
-                ctrl.wake_notify.notify_one();
+            if let Some(ctrl) = listeners_for_hub.get(tenant_id) {
+                ctrl.sync.wake_notify.notify_one();
             }
         }));
+        if let Some(ref sh) = shape_hub {
+            let listeners_for_shape = Arc::clone(&active_listeners);
+            sh.set_tenant_wake_hook(Arc::new(move |tenant_id: &str| {
+                if let Some(ctrl) = listeners_for_shape.get(tenant_id) {
+                    ctrl.sync.wake_notify.notify_one();
+                }
+            }));
+        }
         Arc::new(Self {
             hub,
+            shape_hub,
             active_listeners,
         })
     }
@@ -136,25 +372,103 @@ impl PostgresListenerManager {
         }
 
         let (stop_tx, stop_rx) = oneshot::channel();
-        let wake_notify = Arc::new(Notify::new());
+        let sync = ListenerSyncState {
+            wake_notify: Arc::new(Notify::new()),
+            poll_done_notify: Arc::new(Notify::new()),
+            poll_epoch: Arc::new(AtomicU64::new(0)),
+            slot_ready: Arc::new(AtomicBool::new(false)),
+            initial_probe_done: Arc::new(AtomicBool::new(false)),
+        };
         self.active_listeners.insert(
             tenant_id,
             TenantListenerControl {
                 stop_tx,
-                wake_notify: Arc::clone(&wake_notify),
+                sync: sync.clone(),
             },
         );
 
         let hub = self.hub.clone();
+        let shape_hub = self.shape_hub.clone();
         tokio::spawn(async move {
-            run_listener_loop(hub, tenant, stop_rx, wake_notify).await;
+            run_listener_loop(hub, shape_hub, tenant, stop_rx, sync).await;
         });
     }
 
     /// Stop listener for a tenant
     pub fn stop_listener(&self, tenant_id: &str) {
         if let Some((_, prev)) = self.active_listeners.remove(tenant_id) {
+            prev.sync.slot_ready.store(false, Ordering::Release);
+            prev.sync.initial_probe_done.store(true, Ordering::Release);
+            prev.sync.poll_done_notify.notify_waiters();
             let _ = prev.stop_tx.send(());
+        }
+    }
+
+    /// Wakes the tenant's CDC listener (if its `wal2json` slot is ready/standby)
+    /// and awaits one poll drain cycle so HTTP `/pull` and Shape WebSocket
+    /// handshakes observe any WAL mutations committed while idle.
+    ///
+    /// Returns immediately (`0ns`) when no live replication slot is ready (e.g.
+    /// unit tests without a running Postgres replication slot).
+    pub async fn sync_if_ready(&self, tenant_id: &str) {
+        let Some(sync) = self.active_listeners.get(tenant_id).and_then(|ctrl| {
+            let ready = ctrl.sync.slot_ready.load(Ordering::Acquire);
+            let probed = ctrl.sync.initial_probe_done.load(Ordering::Acquire);
+            (ready || !probed).then(|| ctrl.sync.clone())
+        }) else {
+            return;
+        };
+
+        // If the listener just started and is still performing its initial slot
+        // handshake, wait briefly (up to 250ms) for `initial_probe_done` before
+        // deciding whether a live replication slot is active.
+        if !sync.slot_ready.load(Ordering::Acquire)
+            && !sync.initial_probe_done.load(Ordering::Acquire)
+        {
+            let probe_deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            while !sync.initial_probe_done.load(Ordering::Acquire) {
+                let notified = sync.poll_done_notify.notified();
+                tokio::pin!(notified);
+                if sync.initial_probe_done.load(Ordering::Acquire) {
+                    break;
+                }
+                if tokio::time::timeout_at(probe_deadline, notified)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            if !sync.slot_ready.load(Ordering::Acquire) {
+                return;
+            }
+        }
+
+        let target_epoch = sync.poll_epoch.load(Ordering::Acquire).saturating_add(1);
+        let deadline = tokio::time::Instant::now() + SYNC_WAIT_TIMEOUT;
+        loop {
+            let notified = sync.poll_done_notify.notified();
+            tokio::pin!(notified);
+            sync.wake_notify.notify_one();
+
+            if sync.poll_epoch.load(Ordering::Acquire) >= target_epoch
+                || !sync.slot_ready.load(Ordering::Acquire)
+            {
+                return;
+            }
+
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return;
+            }
+            if sync.poll_epoch.load(Ordering::Acquire) >= target_epoch
+                || !sync.slot_ready.load(Ordering::Acquire)
+            {
+                return;
+            }
         }
     }
 }
@@ -197,6 +511,17 @@ fn change_feed(tenant: &TenantConfig) -> ChangeFeed {
     )
 }
 
+fn active_consumer_count(
+    hub: &Arc<ChannelHub>,
+    shape_hub: Option<&Arc<ShapeStreamHub>>,
+    tenant_id: &str,
+) -> usize {
+    hub.tenant_connection_count(tenant_id)
+        + shape_hub
+            .map(|sh| sh.tenant_active_subscriber_count(tenant_id))
+            .unwrap_or(0)
+}
+
 enum Outcome {
     Stopped,
     IdleStandby,
@@ -208,9 +533,10 @@ const IDLE_SLOT_STANDBY_HEARTBEAT: Duration = Duration::from_secs(30);
 
 async fn run_listener_loop(
     hub: Arc<ChannelHub>,
+    shape_hub: Option<Arc<ShapeStreamHub>>,
     tenant: TenantConfig,
     mut stop_rx: oneshot::Receiver<()>,
-    wake_notify: Arc<Notify>,
+    sync: ListenerSyncState,
 ) {
     let tenant_id = tenant.id.clone();
     let feed = change_feed(&tenant);
@@ -229,6 +555,8 @@ async fn run_listener_loop(
         let config = connection_config(&tenant);
         let connection = tokio::select! {
             _ = &mut stop_rx => {
+                sync.slot_ready.store(false, Ordering::Release);
+                sync.poll_done_notify.notify_waiters();
                 info!(tenant = %tenant_id, "Stopping Postgres listener (canceled)");
                 return;
             }
@@ -245,12 +573,21 @@ async fn run_listener_loop(
                         debug!(error = %error, "Postgres change stream connection closed");
                     }
                 });
-                let outcome =
-                    poll_changes(&hub, &tenant_id, &client, &feed, &mut stop_rx, &wake_notify)
-                        .await;
+                let outcome = poll_changes(
+                    &hub,
+                    shape_hub.as_ref(),
+                    &tenant_id,
+                    &client,
+                    &feed,
+                    &mut stop_rx,
+                    &sync,
+                )
+                .await;
                 driver.abort();
                 match outcome {
                     Outcome::Stopped => {
+                        sync.slot_ready.store(false, Ordering::Release);
+                        sync.poll_done_notify.notify_waiters();
                         info!(tenant = %tenant_id, "Stopping Postgres CDC poller");
                         return;
                     }
@@ -260,21 +597,31 @@ async fn run_listener_loop(
                             "No active WebSocket subscribers; releasing Postgres socket for Scale-to-Zero standby"
                         );
                         drop(client);
-                        if hub.tenant_connection_count(&tenant_id) == 0 {
+                        if active_consumer_count(&hub, shape_hub.as_ref(), &tenant_id) == 0 {
                             tokio::select! {
-                                _ = &mut stop_rx => return,
-                                _ = wake_notify.notified() => {}
+                                _ = &mut stop_rx => {
+                                    sync.slot_ready.store(false, Ordering::Release);
+                                    sync.poll_done_notify.notify_waiters();
+                                    return;
+                                }
+                                _ = sync.wake_notify.notified() => {}
                                 _ = tokio::time::sleep(IDLE_SLOT_STANDBY_HEARTBEAT) => {}
                             }
                         }
                         continue;
                     }
                     Outcome::Retry(error) => {
+                        sync.slot_ready.store(false, Ordering::Release);
+                        sync.initial_probe_done.store(true, Ordering::Release);
+                        sync.poll_done_notify.notify_waiters();
                         warn!(tenant = %tenant_id, error = %error, "Postgres CDC poller stopped, reconnecting");
                     }
                 }
             }
             Err(error) => {
+                sync.slot_ready.store(false, Ordering::Release);
+                sync.initial_probe_done.store(true, Ordering::Release);
+                sync.poll_done_notify.notify_waiters();
                 if attempts == 1 {
                     warn!(tenant = %tenant_id, error = %error, "Failed to connect to Postgres for the change stream, retrying...");
                 } else {
@@ -284,7 +631,11 @@ async fn run_listener_loop(
         }
 
         tokio::select! {
-            _ = &mut stop_rx => return,
+            _ = &mut stop_rx => {
+                sync.slot_ready.store(false, Ordering::Release);
+                sync.poll_done_notify.notify_waiters();
+                return;
+            }
             _ = tokio::time::sleep(backoff) => {
                 backoff = (backoff * 2).min(max_backoff);
             }
@@ -292,20 +643,32 @@ async fn run_listener_loop(
     }
 }
 
-/// Streams the slot into the hub while subscribers exist, and releases the PG
-/// connection after `IDLE_DISCONNECT_GRACE` when 0 sockets are connected.
+/// Streams the slot into `ChannelHub` and `ShapeStreamHub` while subscribers
+/// exist, and releases the PG connection after `IDLE_DISCONNECT_GRACE` when 0
+/// sockets are connected (draining into `ShapeStreamHub` rather than discarding
+/// whenever the tenant has registered local-first shapes).
 async fn poll_changes(
     hub: &Arc<ChannelHub>,
+    shape_hub: Option<&Arc<ShapeStreamHub>>,
     tenant_id: &str,
     client: &tokio_postgres::Client,
     feed: &ChangeFeed,
     stop_rx: &mut oneshot::Receiver<()>,
-    wake_notify: &Arc<Notify>,
+    sync: &ListenerSyncState,
 ) -> Outcome {
     let slot = match ensure_slot(client, &feed.slot).await {
         Ok(slot) => slot,
         Err(error) => return Outcome::Retry(error),
     };
+    sync.slot_ready.store(true, Ordering::Release);
+    sync.initial_probe_done.store(true, Ordering::Release);
+    sync.poll_done_notify.notify_waiters();
+
+    let has_apply_rls = client
+        .query_one(HAS_APPLY_RLS_SQL, &[])
+        .await
+        .map(|row| row.get::<_, bool>(0))
+        .unwrap_or(true);
 
     let mut broadcast_cursor = match client.query_one(BROADCAST_CURSOR_SQL, &[]).await {
         Ok(row) => BroadcastCursor::default_from(&row),
@@ -324,41 +687,82 @@ async fn poll_changes(
     {
         debug!(tenant = %tenant_id, %error, "Could not ensure realtime.crdt_snapshots table");
     }
-    if let Err(error) = client
+    let shape_tables_ready = match client
         .batch_execute(crate::shape_store::ENSURE_SHAPE_STREAMS_SQL)
         .await
     {
-        debug!(tenant = %tenant_id, %error, "Could not ensure realtime.shape_streams tables");
-    }
+        Ok(()) => true,
+        Err(error) => {
+            debug!(tenant = %tenant_id, %error, "Could not ensure realtime.shape_streams tables");
+            false
+        }
+    };
     let mut partitions_refreshed_at = std::time::Instant::now();
 
     let mut publication: Option<PublicationFilter> = None;
     let mut publication_missing = false;
+    let mut has_persisted_shapes = false;
     let mut refresh_at = std::time::Instant::now();
     let mut warned_missing_publication = false;
     let mut idle_since: Option<std::time::Instant> = None;
+    let mut first_pass = true;
 
     loop {
-        if hub.tenant_connection_count(tenant_id) == 0 {
-            let since = *idle_since.get_or_insert_with(std::time::Instant::now);
-            if since.elapsed() >= IDLE_DISCONNECT_GRACE {
-                // Drain/advance slot once before parking into Scale-to-Zero standby
-                let _ = client
-                    .query(DISCARD_SLOT_SQL, &[&slot, &feed.max_changes])
-                    .await;
-                return Outcome::IdleStandby;
-            }
+        let mut woke_explicitly = false;
+        if first_pass {
+            first_pass = false;
         } else {
-            idle_since = None;
-        }
-
-        tokio::select! {
-            _ = &mut *stop_rx => return Outcome::Stopped,
-            _ = wake_notify.notified() => {
+            if active_consumer_count(hub, shape_hub, tenant_id) == 0 {
+                let since = *idle_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= IDLE_DISCONNECT_GRACE {
+                    if shape_hub.is_some() && shape_tables_ready {
+                        has_persisted_shapes =
+                            check_has_persisted_shapes(client, has_persisted_shapes).await;
+                    }
+                    let tenant_has_shapes = shape_hub.is_some_and(|sh| {
+                        sh.has_in_memory_tenant_shapes(tenant_id) || has_persisted_shapes
+                    });
+                    if tenant_has_shapes && !publication_missing {
+                        let pub_filter = publication.clone().unwrap_or_default();
+                        let _ = poll_slot_once(
+                            hub,
+                            shape_hub,
+                            tenant_id,
+                            client,
+                            feed,
+                            &slot,
+                            &pub_filter,
+                            has_apply_rls,
+                            shape_tables_ready,
+                            true,
+                        )
+                        .await;
+                        if let Some(sh) = shape_hub {
+                            sh.flush_tenant(tenant_id).await;
+                        }
+                    } else {
+                        let _ = client
+                            .query(DISCARD_SLOT_SQL, &[&slot, &feed.max_changes])
+                            .await;
+                    }
+                    sync.poll_epoch.fetch_add(1, Ordering::AcqRel);
+                    sync.poll_done_notify.notify_waiters();
+                    return Outcome::IdleStandby;
+                }
+            } else {
                 idle_since = None;
             }
-            _ = tokio::time::sleep(feed.interval) => {}
+
+            tokio::select! {
+                _ = &mut *stop_rx => return Outcome::Stopped,
+                _ = sync.wake_notify.notified() => {
+                    idle_since = None;
+                    woke_explicitly = true;
+                }
+                _ = tokio::time::sleep(feed.interval) => {}
+            }
         }
+
         if client.is_closed() {
             return Outcome::Retry("the change stream connection closed".to_owned());
         }
@@ -391,8 +795,14 @@ async fn poll_changes(
             }
         }
 
-        if publication.is_none() || std::time::Instant::now() >= refresh_at {
+        let needs_meta_refresh =
+            publication.is_none() || woke_explicitly || std::time::Instant::now() >= refresh_at;
+        if needs_meta_refresh {
             refresh_at = std::time::Instant::now() + PUBLICATION_REFRESH;
+            if shape_hub.is_some() && shape_tables_ready {
+                has_persisted_shapes =
+                    check_has_persisted_shapes(client, has_persisted_shapes).await;
+            }
             match load_publication(client, &feed.publication).await {
                 Ok(Some(filter)) => {
                     publication_missing = false;
@@ -429,20 +839,75 @@ async fn poll_changes(
             {
                 return Outcome::Retry(error.to_string());
             }
+            sync.poll_epoch.fetch_add(1, Ordering::AcqRel);
+            sync.poll_done_notify.notify_waiters();
             continue;
         }
 
-        let max_bytes = i32::try_from(feed.max_record_bytes).unwrap_or(i32::MAX);
-        let rows = match client
+        let tenant_has_shapes = shape_hub
+            .is_some_and(|sh| sh.has_in_memory_tenant_shapes(tenant_id) || has_persisted_shapes);
+        let pub_filter = publication.clone().unwrap_or_default();
+
+        if let Err(error) = poll_slot_once(
+            hub,
+            shape_hub,
+            tenant_id,
+            client,
+            feed,
+            &slot,
+            &pub_filter,
+            has_apply_rls,
+            shape_tables_ready,
+            tenant_has_shapes,
+        )
+        .await
+        {
+            return Outcome::Retry(error);
+        }
+
+        sync.poll_epoch.fetch_add(1, Ordering::AcqRel);
+        sync.poll_done_notify.notify_waiters();
+    }
+}
+
+async fn check_has_persisted_shapes(client: &tokio_postgres::Client, fallback: bool) -> bool {
+    client
+        .query_one(HAS_PERSISTED_SHAPES_SQL, &[])
+        .await
+        .map(|row| row.get::<_, bool>(0))
+        .unwrap_or(fallback)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn poll_slot_once(
+    hub: &Arc<ChannelHub>,
+    shape_hub: Option<&Arc<ShapeStreamHub>>,
+    tenant_id: &str,
+    client: &tokio_postgres::Client,
+    feed: &ChangeFeed,
+    slot: &str,
+    pub_filter: &PublicationFilter,
+    has_apply_rls: bool,
+    shape_tables_ready: bool,
+    tenant_has_shapes: bool,
+) -> Result<(), String> {
+    let max_bytes = i32::try_from(feed.max_record_bytes).unwrap_or(i32::MAX);
+
+    if !tenant_has_shapes {
+        if !has_apply_rls {
+            client
+                .query(DISCARD_SLOT_SQL, &[&slot, &feed.max_changes])
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        let rows = client
             .query(
                 LIST_CHANGES_SQL,
                 &[&feed.publication, &slot, &feed.max_changes, &max_bytes],
             )
             .await
-        {
-            Ok(rows) => rows,
-            Err(error) => return Outcome::Retry(error.to_string()),
-        };
+            .map_err(|e| e.to_string())?;
 
         for (index, row) in rows.iter().enumerate() {
             let wal: Value = row.get(0);
@@ -456,7 +921,112 @@ async fn poll_changes(
                 tokio::task::yield_now().await;
             }
         }
+        return Ok(());
     }
+
+    let Some(shape_hub) = shape_hub else {
+        return Ok(());
+    };
+    let in_memory_tables = shape_hub.tenant_indexed_tables(tenant_id);
+    let batch_cap = usize::try_from(feed.max_changes.max(1)).unwrap_or(100);
+
+    for _batch in 0..POLL_YIELD_AFTER {
+        if has_apply_rls {
+            let sql = if shape_tables_ready {
+                DUAL_LIST_CHANGES_SQL
+            } else {
+                DUAL_LIST_CHANGES_MEM_SQL
+            };
+            let rows = client
+                .query(
+                    sql,
+                    &[
+                        &feed.publication,
+                        &slot,
+                        &feed.max_changes,
+                        &max_bytes,
+                        &in_memory_tables,
+                    ],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+
+            let row_count = rows.len();
+            for (index, row) in rows.iter().enumerate() {
+                let row_kind: i16 = row.get(0);
+                let wal: Value = row.get(1);
+                if row_kind == 0 {
+                    let subscription_ids: Vec<String> = row.get(2);
+                    let errors: Vec<String> =
+                        row.get::<_, Option<Vec<String>>>(3).unwrap_or_default();
+                    if !subscription_ids.is_empty() {
+                        hub.dispatch_applied(tenant_id, &wal, &errors, &subscription_ids);
+                    }
+                } else if row_kind == 1 {
+                    if let Err(err) = shape_hub.ingest_wal_change(tenant_id, &wal).await {
+                        warn!(
+                            tenant = %tenant_id,
+                            error = %err,
+                            "Failed to route CDC WAL mutation into ShapeStreamHub"
+                        );
+                    }
+                }
+                if index + 1 >= POLL_YIELD_AFTER {
+                    tokio::task::yield_now().await;
+                }
+            }
+            if row_count < batch_cap {
+                break;
+            }
+        } else {
+            if pub_filter.is_empty() {
+                client
+                    .query(DISCARD_SLOT_SQL, &[&slot, &feed.max_changes])
+                    .await
+                    .map_err(|e| e.to_string())?;
+                break;
+            }
+            let sql = if shape_tables_ready {
+                SHAPE_ONLY_CHANGES_SQL
+            } else {
+                SHAPE_ONLY_CHANGES_MEM_SQL
+            };
+            let rows = client
+                .query(
+                    sql,
+                    &[
+                        &slot,
+                        &feed.max_changes,
+                        &pub_filter.actions,
+                        &pub_filter.tables,
+                        &in_memory_tables,
+                    ],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+
+            let row_count = rows.len();
+            for (index, row) in rows.iter().enumerate() {
+                let wal: Value = row.get(0);
+                if let Err(err) = shape_hub.ingest_wal_change(tenant_id, &wal).await {
+                    warn!(
+                        tenant = %tenant_id,
+                        error = %err,
+                        "Failed to route shape-only WAL mutation into ShapeStreamHub"
+                    );
+                }
+                if index + 1 >= POLL_YIELD_AFTER {
+                    tokio::task::yield_now().await;
+                }
+            }
+            if row_count < batch_cap {
+                break;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+
+    Ok(())
 }
 
 enum BroadcastPollError {

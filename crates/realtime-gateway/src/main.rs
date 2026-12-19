@@ -30,7 +30,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let hub = ChannelHub::new();
     let registry = TenantRegistry::new(global_jwt_secret);
-    let pg_manager = PostgresListenerManager::new(hub.clone());
 
     let crdt_hub = CrdtRoomHub::with_tenant_registry(registry.clone());
     let crdt_retention_worker = crdt_hub.start_retention_worker(registry.clone());
@@ -39,6 +38,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shape_hub = ShapeStreamHub::with_tenant_registry(registry.clone());
     let shape_retention_worker = shape_hub.start_retention_worker(registry.clone());
     let shape_hub_shutdown = shape_hub.clone();
+
+    let pg_manager = PostgresListenerManager::with_shape_hub(hub.clone(), shape_hub.clone());
 
     let control_token = env::var("REALTIME_CONTROL_TOKEN").unwrap_or_default();
     if control_token.is_empty() {
