@@ -3720,7 +3720,7 @@ export function formatUpgradeFailure(error: unknown, recoveryPaths: string[] = [
     return lines.join("\n");
 }
 
-function upgradeSuccessMessage(context: UpgradeExecutionContext): string {
+export function upgradeSuccessMessage(context: UpgradeExecutionContext): string {
     const { plan, state } = context;
     const webSummary = state.webConsoleEndpointLabel
         ? ` and ${WEB_CONSOLE_ASSET} (${state.webConsoleEndpointLabel})`
@@ -3728,8 +3728,9 @@ function upgradeSuccessMessage(context: UpgradeExecutionContext): string {
     const edgeSummary = plan.edgeRuntime
         ? `; Edge Runtime upgraded to ${plan.edgeRuntime.release.tag_name} at ${plan.edgeRuntime.targetPath} (${state.edgeRuntimeEndpointLabel})`
         : "; Edge Runtime was not upgraded";
+    // 安全回执已独立输出；成功摘要只保留 backup_id，避免原样 JSON 被 SSH 传输层误判为敏感字段而脱敏。
     const safetySummary = state.controlPlaneSafety
-        ? `; control-plane safety ${JSON.stringify(state.controlPlaneSafety)}`
+        ? `; control-plane safety backup ${state.controlPlaneSafety.backup_id}`
         : "";
     return `SupaCloud upgraded to ${plan.remoteVersion} via ${plan.binaryName} (${state.downloadEndpointLabel})${webSummary}${edgeSummary}${safetySummary}`;
 }
