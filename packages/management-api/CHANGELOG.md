@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.166.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.165.2...management-api-v0.166.0) (2026-12-19)
+
+
+### Features
+
+* **management-api:** add Rust Release Saga control plane, data-gateway, and CI binary delivery ([#3257](https://github.com/vibeunion/supacloud/issues/3257)) ([ef6f306](https://github.com/vibeunion/supacloud/commit/ef6f3068508da35e77187b89da7e7b8dfd16e087))
+
 ## [0.165.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.165.1...management-api-v0.165.2) (2026-12-19)
 
 
