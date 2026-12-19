@@ -73,9 +73,9 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
     scheduled_functions: { read: ["list", "get"], write: ["create", "update", "delete"] },
     mutations: { read: ["status"] },
     release: {
-        read: ["logical_backup_list", "logical_backup_status", "postrust_status"],
+        read: ["logical_backup_list", "logical_backup_status", "postrust_status", "saga_status"],
         local: ["scope_inspect", "scope_rebind", "scope_create", "contract_plan"],
-        write: ["logical_backup_create", "logical_backup_restore", "postrust_restart", "release_canary_fixture_stage_replay", "release_canary_fixture_disable_replay"],
+        write: ["logical_backup_create", "logical_backup_restore", "postrust_restart", "release_canary_fixture_stage_replay", "release_canary_fixture_disable_replay", "contract_apply", "gc"],
     },
     secrets: { read: ["list"], write: ["upsert", "put", "bulk", "delete"] },
     frontend: {
@@ -156,7 +156,7 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         write: ["apply"],
     },
     dev: { local: ["dev", "start"] },
-    "remote-dev": { read: ["status"], write: ["sync", "watch", "migrate"] },
+    "remote-dev": { read: ["status"], write: ["sync", "watch", "migrate", "session_start", "session_heartbeat", "session_stop"] },
     permissions: {
         local: ["check"],
         write: ["sync"],
