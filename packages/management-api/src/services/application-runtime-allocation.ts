@@ -1,10 +1,12 @@
 import type { SQL } from "bun";
 import { createServer } from "node:net";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import {
   ApplicationConfigurationIdSchema, parseApplicationReleaseRecord, workerResourceUsage, assertWorkerBudget,
   type WorkerResourceUsage,
 } from "@supacloud/delivery";
+
+const checkApplicationConfigurationId = createPrecompiledTypeBoxCheck(ApplicationConfigurationIdSchema);
 import { evaluateTenantReservation, parseTenantCapacityBudget } from "@supacloud/delivery/tenant-capacity";
 import { config } from "../config";
 import { sql } from "../db";
@@ -256,7 +258,7 @@ async function persistedTenantPorts(database: SQL): Promise<number[]> {
 
 function normalizedInput(input: ApplicationRuntimeAllocationInput): ApplicationRuntimeAllocationInput {
   const release = parseApplicationReleaseRecord(structuredClone(input.runtime.release));
-  if (!Value.Check(ApplicationConfigurationIdSchema, input.configurationId)) {
+  if (!checkApplicationConfigurationId(input.configurationId)) {
     throw new ApplicationRuntimeAllocationError("APPLICATION_CONFIGURATION_INVALID_ID");
   }
   const runtime = {
@@ -563,7 +565,7 @@ export class ApplicationRuntimeAllocations {
   }
 
   private async readRow(database: SQL, projectRef: string, activationId: string) {
-    if (!/^[a-z0-9-]{1,20}$/.test(projectRef) || !Value.Check(ApplicationConfigurationIdSchema, activationId)) {
+    if (!/^[a-z0-9-]{1,20}$/.test(projectRef) || !checkApplicationConfigurationId(activationId)) {
       throw new ApplicationRuntimeAllocationError("APPLICATION_PORT_ALLOCATION_IDENTITY_INVALID");
     }
     const [row] = await database`

@@ -5,7 +5,9 @@ import {
   ApplicationIdSchema, ApplicationReleaseIdSchema,
   parseApplicationDeployResult,
 } from "@supacloud/delivery";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
+
+const checkApplicationDeployRequest = createPrecompiledTypeBoxCheck(ApplicationDeployRequestSchema);
 import { requireProjectOrAdminAuth, getVerifiedRequestPrincipal } from "../middleware/auth";
 import {
   ApplicationDeploymentOrchestrationError, type ApplicationDeploymentOrchestrator,
@@ -362,7 +364,7 @@ export function createProjectDeploymentRoutes(
         }),
         ...(body.web_release === undefined ? {} : { web_release: body.web_release }),
       };
-      if (!Value.Check(ApplicationDeployRequestSchema, requestValue)) {
+      if (!checkApplicationDeployRequest(requestValue)) {
         return status(400, { code: "PROJECT_DEPLOYMENT_REQUEST_INVALID", error: "Invalid deployment request" });
       }
       try {

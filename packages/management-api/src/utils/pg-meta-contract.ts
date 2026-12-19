@@ -1,5 +1,6 @@
 import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck, getPrecompiledTypeBoxCheck } from "./compiled-check";
 
 const name = Type.String({ minLength: 1 });
 const text = Type.String();
@@ -89,10 +90,11 @@ const projectDatabaseSchema = Type.Object({
   db_name: Type.String({ minLength: 1, pattern: "^[^\\u0000]+$" }),
   deleted_at: Type.Null(),
 });
+const checkProjectDatabase = createPrecompiledTypeBoxCheck(projectDatabaseSchema);
 
 export function readPgMetaDatabase(value: unknown, projectRef: string): string | null {
   if (value === null) return null;
-  if (!Value.Check(projectDatabaseSchema, value) || value.ref !== projectRef) {
+  if (!checkProjectDatabase(value) || value.ref !== projectRef) {
     throw new InvalidPgMetaRowsError();
   }
   return value.db_name;
@@ -113,8 +115,9 @@ function containsSparseArray(value: unknown, seen = new Set<object>()): boolean 
 
 export function readPgMetaRows<S extends TSchema>(schema: S, value: unknown) {
   if (!Array.isArray(value) || containsSparseArray(value)) throw new InvalidPgMetaRowsError();
+  const checkRow = getPrecompiledTypeBoxCheck(schema);
   return Array.from(value, (row: unknown) => {
-    if (!Value.Check(schema, row)) throw new InvalidPgMetaRowsError();
+    if (!checkRow(row)) throw new InvalidPgMetaRowsError();
     return Value.Clone(row);
   });
 }

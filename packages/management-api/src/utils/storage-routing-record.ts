@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import { isRecord } from "./project-config";
 
 export class StorageRoutingUnavailableError extends Error {
@@ -27,13 +27,17 @@ const rowSchema = Type.Object({
   config: configSchema,
 });
 
+const checkStorageRoutingRef = createPrecompiledTypeBoxCheck(refSchema);
+const checkStorageRoutingConfig = createPrecompiledTypeBoxCheck(configSchema);
+const checkStorageRoutingRow = createPrecompiledTypeBoxCheck(rowSchema);
+
 export interface StorageRoutingProject {
   ref: string;
   config: Static<typeof configSchema>;
 }
 
 export function assertStorageRoutingRef(value: unknown): asserts value is string {
-  if (!Value.Check(refSchema, value)) throw new StorageRoutingUnavailableError();
+  if (!checkStorageRoutingRef(value)) throw new StorageRoutingUnavailableError();
 }
 
 function parseRoutingConfig(value: unknown): Static<typeof configSchema> {
@@ -64,7 +68,7 @@ function parseRoutingConfig(value: unknown): Static<typeof configSchema> {
       if (Object.hasOwn(value, key) && value[key] === undefined) throw new StorageRoutingUnavailableError();
     }
   }
-  if (!Value.Check(configSchema, value)) throw new StorageRoutingUnavailableError();
+  if (!checkStorageRoutingConfig(value)) throw new StorageRoutingUnavailableError();
   return value;
 }
 
@@ -79,7 +83,7 @@ export function parseStorageRoutingRows(value: unknown, expectedRef?: string): S
       deleted_at: row.deleted_at,
       config: parseRoutingConfig(row.config),
     };
-    if (!Value.Check(rowSchema, candidate)
+    if (!checkStorageRoutingRow(candidate)
       || (expectedRef !== undefined && candidate.ref !== expectedRef)
       || refs.has(candidate.ref)) throw new StorageRoutingUnavailableError();
     refs.add(candidate.ref);

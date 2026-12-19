@@ -1,8 +1,10 @@
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import {
   ApplicationIdSchema, parseApplicationReleaseRecord, type ApplicationReleaseRecord,
   type WorkerExecutionGroup, type ComputeResources,
 } from "@supacloud/delivery";
+
+const checkApplicationId = createPrecompiledTypeBoxCheck(ApplicationIdSchema);
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { installManagedSystemdUnit } from "./systemd-unit-broker";
@@ -50,7 +52,7 @@ export function applicationRuntimePlan(input: ApplicationRuntimeInput): Applicat
   const release = parseApplicationReleaseRecord(input.release);
   const bunVersion = input.bunVersion ?? "1.5.0";
   if (!/^[a-z0-9-]{1,20}$/.test(release.project_ref) || !ACTIVATION_ID.test(input.activationId)
-    || !Value.Check(ApplicationIdSchema, input.environmentId) || !/^\d+\.\d+\.\d+$/.test(bunVersion)) {
+    || !checkApplicationId(input.environmentId) || !/^\d+\.\d+\.\d+$/.test(bunVersion)) {
     throw new Error("Invalid application runtime identity");
   }
   const httpTargets = release.targets.filter(target => target.kind === "http");

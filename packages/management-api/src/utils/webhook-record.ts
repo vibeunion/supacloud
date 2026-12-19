@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import { dateSchema } from "./date-schema";
 
 const nullableText = Type.Union([Type.String(), Type.Null()]);
@@ -20,6 +20,7 @@ const webhookSchema = Type.Object({
   has_secret: Type.Optional(Type.Boolean()),
 });
 export type WebhookRecord = Static<typeof webhookSchema>;
+const checkWebhookRecord = createPrecompiledTypeBoxCheck(webhookSchema);
 
 export class InvalidWebhookRecordError extends Error {
   constructor() {
@@ -32,7 +33,7 @@ export function readWebhookRows(value: unknown, projectRef: string): WebhookReco
   if (!Array.isArray(value)) throw new InvalidWebhookRecordError();
   const ids = new Set<string>();
   return Array.from(value, (candidate: unknown) => {
-    if (!Value.Check(webhookSchema, candidate)
+    if (!checkWebhookRecord(candidate)
       || candidate.project_ref !== projectRef || ids.has(candidate.id)) {
       throw new InvalidWebhookRecordError();
     }
@@ -68,10 +69,11 @@ export function readWebhookRow(value: unknown, projectRef: string, webhookId: st
 }
 
 const countSchema = Type.Object({ count: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }) });
+const checkWebhookCount = createPrecompiledTypeBoxCheck(countSchema);
 
 export function readWebhookCount(value: unknown): number {
   if (!Array.isArray(value) || value.length !== 1) throw new InvalidWebhookRecordError();
   const row: unknown = value[0];
-  if (!Value.Check(countSchema, row)) throw new InvalidWebhookRecordError();
+  if (!checkWebhookCount(row)) throw new InvalidWebhookRecordError();
   return row.count;
 }
