@@ -1,17 +1,19 @@
 [package]
 name = "supacloud-contracts"
 version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
-description = "Shared zero-I/O release control, Saga checkpoint, SQL rollback safety, and signed data-plane snapshot contracts for SupaCloud"
+edition.workspace = true
+license.workspace = true
+description = "Shared zero-I/O release control, Saga checkpoint, AST SQL rollback safety, and signed data-plane snapshot contracts for SupaCloud"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-hmac = "0.12"
-subtle = "2"
-hex = "0.4"
-thiserror = "2"
-schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
-uuid = { version = "1", features = ["v4", "fast-rng"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+subtle.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+schemars.workspace = true
+uuid.workspace = true
+sqlparser.workspace = true
+globset.workspace = true

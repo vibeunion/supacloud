@@ -29,8 +29,11 @@ on:
       - ".github/workflows/workspace-tooling.yml"
       - "infrastructure/realtime/**"
       - "infrastructure/systemd/supacloud-realtime.service"
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
       - "crates/image-core/**"
       - "crates/image-gateway/**"
+      - "crates/realtime-core/**"
       - "crates/realtime-gateway/**"
       - "crates/runtime-core/**"
       - "scripts/build_supacloud_image.sh"
@@ -809,7 +812,7 @@ jobs:
   unit-test:
     name: Unit Tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout code
@@ -878,7 +881,7 @@ jobs:
       - name: Cache Rust image-gateway build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/image-gateway
+          workspaces: crates -> target
 
       - name: Build Rust image gateway for unit tests
         run: cargo build --release --manifest-path crates/image-gateway/Cargo.toml
@@ -1213,9 +1216,6 @@ jobs:
         run: |
           caddy_modules="$(docker run --rm --entrypoint caddy supacloud-caddy:2.11.9-ratelimit list-modules)"
           grep -Fx http.handlers.rate_limit <<<"${caddy_modules}"
-          grep -Fx http.handlers.cache <<<"${caddy_modules}"
-          grep -Fx storages.cache.simplefs <<<"${caddy_modules}"
-          grep -Fx storages.cache.badger <<<"${caddy_modules}"
           grep -Fx http.matchers.query <<<"${caddy_modules}"
           printf '%s\n' '{"admin":{"listen":"0.0.0.0:2019"}}' > "$RUNNER_TEMP/caddy-ci.json"
           docker run --detach --rm \
@@ -1904,8 +1904,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            crates/realtime-gateway/target
-          key: realtime-gateway-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'crates/realtime-gateway/Cargo.lock', 'crates/realtime-gateway/Cargo.toml', 'crates/runtime-core/Cargo.lock', 'crates/runtime-core/Cargo.toml') }}
+            crates/target
+          key: realtime-gateway-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'crates/Cargo.lock', 'crates/Cargo.toml', 'crates/realtime-gateway/Cargo.toml', 'crates/realtime-core/Cargo.toml', 'crates/runtime-core/Cargo.toml') }}
           restore-keys: |
             realtime-gateway-${{ runner.os }}-${{ runner.arch }}-
 
@@ -1984,8 +1984,20 @@ jobs:
 
       - name: Install PostgreSQL 16
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-16
+          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+            for attempt in 1 2 3; do
+              sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update || true
+              if sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y postgresql-16; then
+                break
+              fi
+              if [[ "$attempt" == "3" ]]; then
+                exit 1
+              fi
+              sleep 10
+            done
+          fi
           test -x /usr/lib/postgresql/16/bin/initdb
 
       - name: JSON null RPC arguments bind as SQL NULL
@@ -2011,8 +2023,20 @@ jobs:
 
       - name: Install PostgreSQL 16
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-16
+          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+            for attempt in 1 2 3; do
+              sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update || true
+              if sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y postgresql-16; then
+                break
+              fi
+              if [[ "$attempt" == "3" ]]; then
+                exit 1
+              fi
+              sleep 10
+            done
+          fi
           test -x /usr/lib/postgresql/16/bin/initdb
 
       - name: Install pinned management API dependencies

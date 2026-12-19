@@ -1,13 +1,137 @@
+pub mod async_scheduler;
+pub mod cron;
+pub mod crypto;
+pub mod egress_policy;
+pub mod log_pipeline;
 pub mod pool;
 pub mod server;
 
+pub async fn run_worker_supervisor_from_env() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use supacloud_runtime_core::lifecycle::DaemonLifecycle;
+    use supacloud_runtime_core::{init_tracing, resolve_socket_addr, shutdown_signal};
+
+    init_tracing("info,supacloud_worker_supervisor=debug");
+    let _ = supacloud_runtime_core::observability::global_prometheus_handle();
+    let lifecycle = DaemonLifecycle::new();
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("http client");
+
+    let pool = Arc::new(pool::WorkerPoolSupervisor::new(
+        8,
+        32,
+        256 * 1024 * 1024,
+        Duration::from_secs(5),
+        Arc::new(pool::OsSignalWorkerDriver { http: http.clone() }),
+    ));
+
+    let bun_worker_url = std::env::var("BUN_EDGE_WORKER_INTERNAL_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:9005".to_owned());
+    let internal_token = std::env::var("WORKER_SUPERVISOR_INTERNAL_TOKEN")
+        .or_else(|_| std::env::var("MASTER_TOKEN"))
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    let scheduler_metrics = Arc::new(async_scheduler::AsyncSchedulerMetrics::default());
+    let task_aborts = Arc::new(async_scheduler::ActiveTaskAbortRegistry::default());
+    let scheduler_runtime =
+        async_scheduler::AsyncSchedulerConfig::from_env(&bun_worker_url).map(|cfg| {
+            let rt = async_scheduler::AsyncSchedulerRuntime::new(
+                cfg,
+                pool.clone(),
+                scheduler_metrics.clone(),
+                task_aborts.clone(),
+            );
+            rt.spawn();
+            rt
+        });
+
+    let log_pipeline_runtime = log_pipeline::LogPipelineConfig::from_env().map(|cfg| {
+        let rt = log_pipeline::LogPipelineRuntime::new(cfg, lifecycle.clone());
+        rt.spawn();
+        rt
+    });
+
+    let addr = resolve_socket_addr(
+        "WORKER_SUPERVISOR_BIND_HOST",
+        &["WORKER_SUPERVISOR_PORT"],
+        "127.0.0.1",
+        9114,
+    )
+    .expect("invalid WORKER_SUPERVISOR bind address");
+
+    let app = server::build_supervisor_router(Arc::new(server::SupervisorHttpState {
+        pool,
+        bun_worker_url,
+        http,
+        scheduler_metrics,
+        task_aborts,
+        scheduler_runtime: scheduler_runtime.clone(),
+        log_pipeline_metrics: log_pipeline_runtime.as_ref().map(|r| r.metrics.clone()),
+        internal_token,
+    }));
+
+    #[cfg(unix)]
+    let uds_task = std::env::var("WORKER_SUPERVISOR_UDS_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| {
+            let sock = std::path::PathBuf::from(p.trim());
+            tracing::info!(
+                "supacloud-worker-supervisor UDS listener bound at {}",
+                sock.display()
+            );
+            let app_uds = app.clone();
+            let tok = lifecycle.token();
+            tokio::spawn(async move {
+                let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock, app_uds, tok).await;
+            })
+        });
+
+    tracing::info!("SupaCloud Rust Worker Pool Supervisor listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .unwrap();
+    lifecycle.cancel();
+    #[cfg(unix)]
+    if let Some(t) = uds_task {
+        let _ = t.await;
+    }
+
+    if let Some(rt) = scheduler_runtime {
+        let _ = rt.shutdown_and_drain(Duration::from_secs(5)).await;
+    }
+    let _ = lifecycle.shutdown_and_drain(Duration::from_secs(5)).await;
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::async_scheduler::{
+        compute_bg_lease_seconds, compute_bg_retry_delay_ms, extract_envelope_status_from_prefix,
+        redact_and_bound_preview, replace_dsn_database_name, ActiveTaskAbortRegistry,
+        AsyncSchedulerMetrics,
+    };
+    use crate::cron::{
+        classify_scheduled_run_error, cron_matches_at, is_webhook_target_ip_safe,
+        next_scheduled_function_run_at, parse_cron, resolve_misfire_occurrences, zoned_date_parts,
+    };
+    use crate::crypto::{
+        encrypt_envelope_v2_local, encrypt_secret_v1, sign_background_invocation,
+        sign_webhook_payload, EnvelopeContext, SecretCryptoError, SecretDecryptor,
+    };
     use crate::pool::{
         BoxFuture, SupervisorError, WorkerInstanceState, WorkerLifecycleDriver,
         WorkerPoolSupervisor,
     };
-    use crate::server::WORKER_SUPERVISOR_ROUTES;
+    use crate::server::{build_supervisor_router, SupervisorHttpState, WORKER_SUPERVISOR_ROUTES};
+    use serde_json::{json, Value};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -26,6 +150,7 @@ mod tests {
                     let normalized = raw
                         .replace("{project_ref}", ":project_ref")
                         .replace("{slug}", ":slug")
+                        .replace("{task_id}", ":task_id")
                         .replace("{*rest}", "*rest");
                     registered.push(normalized);
                 }
@@ -119,5 +244,266 @@ mod tests {
             metrics.ready_workers, 2,
             "replacement worker restored full capacity"
         );
+    }
+
+    #[tokio::test]
+    async fn enc_v1_enc_v2_hkdf_aad_crypto_and_hmac_signatures_match_bun_contracts() {
+        let v1_key = "supacloud-v1-secret-encryption-key-32b!!";
+        let kms_master = "supacloud-v2-kms-master-material-32chars!!";
+        let decryptor = SecretDecryptor::new_for_test(v1_key, "local-primary", 1, kms_master);
+
+        // Plaintext passthrough
+        assert_eq!(
+            decryptor
+                .decrypt_if_needed("Bearer plain-jwt", None)
+                .await
+                .unwrap(),
+            "Bearer plain-jwt"
+        );
+
+        // enc:v1 round-trip ([iv(12) | tag(16) | ciphertext(N)])
+        let ct_v1 = encrypt_secret_v1("whsec_live_test_secret_123", v1_key).unwrap();
+        assert!(ct_v1.starts_with("enc:v1:"));
+        assert_eq!(
+            decryptor.decrypt_if_needed(&ct_v1, None).await.unwrap(),
+            "whsec_live_test_secret_123"
+        );
+
+        // enc:v2 round-trip with canonical AAD binding
+        let ctx = EnvelopeContext {
+            project_ref: Some("vxmnblbzsxzutzrjntyu".to_owned()),
+            scope: Some("webhook".to_owned()),
+            name: Some("webhook_signing_secret_abc".to_owned()),
+            purpose: None,
+        };
+        let ct_v2 = encrypt_envelope_v2_local(
+            "whsec_v2_envelope_secret_999",
+            kms_master,
+            "local-primary",
+            1,
+            Some(&ctx),
+        )
+        .unwrap();
+        assert!(ct_v2.starts_with("enc:v2:"));
+        assert_eq!(
+            decryptor
+                .decrypt_if_needed(&ct_v2, Some(&ctx))
+                .await
+                .unwrap(),
+            "whsec_v2_envelope_secret_999"
+        );
+
+        // Wrong AAD context must fail with ContextMismatch
+        let wrong_ctx = EnvelopeContext {
+            project_ref: Some("other_project_ref_00".to_owned()),
+            scope: Some("webhook".to_owned()),
+            name: Some("webhook_signing_secret_abc".to_owned()),
+            purpose: None,
+        };
+        assert!(matches!(
+            decryptor.decrypt_if_needed(&ct_v2, Some(&wrong_ctx)).await,
+            Err(SecretCryptoError::ContextMismatch)
+        ));
+
+        // Exact cross-language Node/Bun crypto vectors (AES-256-GCM [iv|tag|ct] + HKDF-SHA256 + sorted JSON AAD)
+        let node_v1 = "enc:v1:AAECAwQFBgcICQoLKqzrmGQBx9IuhXpkJLqvaenesKVbJUcJPFi1_6FhSY81H5cgzB0";
+        assert_eq!(
+            decryptor.decrypt_if_needed(node_v1, None).await.unwrap(),
+            "node-v1-secret-payload"
+        );
+        let node_v2 = "enc:v2:eyJ2IjoyLCJhbGciOiJhZXMtMjU2LWdjbSIsImtpZCI6ImxvY2FsLXByaW1hcnkiLCJ2ZXIiOjEsInByb3ZpZGVyIjoibG9jYWwiLCJlZGVrIjoiQUFFQ0F3UUZCZ2NJQ1FvTEgtcVpNTjlkdWJhNGEzQWdUV2w3S2ZwRHp6R0JQT0lscm9PMkxGNlpkeF90N0pnV1ZOTlhNc05YTmtvQ3FxZVoiLCJhYWQiOiJ7XCJuYW1lXCI6XCJ3ZWJob29rX3NpZ25pbmdfc2VjcmV0X2FiY1wiLFwicHJvamVjdFJlZlwiOlwidnhtbmJsYnpzeHp1dHpyam50eXVcIixcInNjb3BlXCI6XCJ3ZWJob29rXCJ9In0.AAECAwQFBgcICQoL3QwOX9ywdVBClSapAC9EDnbujRUwf-tkEtyT-Y43HJ_MT9PtagcD";
+        assert_eq!(
+            decryptor
+                .decrypt_if_needed(node_v2, Some(&ctx))
+                .await
+                .unwrap(),
+            "node-v2-envelope-secret"
+        );
+
+        // Background invocation & webhook v1= HMAC-SHA256 signatures
+        let bg_sig = sign_background_invocation(
+            "master-secret",
+            "task-001",
+            "vxmnblbzsxzutzrjntyu",
+            Some("sync-orders"),
+            2,
+            "2026-12-19T08:00:00.000Z",
+        );
+        assert_eq!(bg_sig.len(), 64);
+
+        let wh_sig = sign_webhook_payload("whsec_123", "1766131200", r#"{"id":"ev_1"}"#);
+        assert!(wh_sig.starts_with("v1="));
+        assert_eq!(wh_sig.len(), 67);
+    }
+
+    #[test]
+    fn timezone_cron_misfire_error_classification_and_ssrf_guards_match_ts_contracts() {
+        // 2026-12-19T00:30:00Z == 2026-12-19 08:30 Asia/Singapore (Saturday = 6)
+        let ts_ms = 1_797_640_200_000_u64;
+        let sg_parts = zoned_date_parts(ts_ms, "Asia/Singapore");
+        assert_eq!(sg_parts.year, 2026);
+        assert_eq!(sg_parts.month, 12);
+        assert_eq!(sg_parts.day_of_month, 19);
+        assert_eq!(sg_parts.hour, 8);
+        assert_eq!(sg_parts.minute, 30);
+        assert_eq!(sg_parts.weekday, 6);
+
+        let cron_sg = parse_cron("30 8 * * 6").expect("valid cron");
+        assert!(cron_matches_at(&cron_sg, ts_ms, "Asia/Singapore"));
+        assert!(!cron_matches_at(&cron_sg, ts_ms, "UTC"));
+
+        let next = next_scheduled_function_run_at("*/15 * * * *", ts_ms, "Asia/Singapore").unwrap();
+        assert_eq!(next, ts_ms + 15 * 60_000);
+
+        // Misfire catch_up caps queued occurrences and marks older ones as skipped
+        let misfire = resolve_misfire_occurrences(
+            ts_ms,
+            ts_ms + 40 * 60_000,
+            "*/10 * * * *",
+            "UTC",
+            "catch_up",
+            60,
+            2,
+        );
+        assert_eq!(misfire.enqueue.len(), 2);
+        assert_eq!(misfire.skip.len(), 3);
+
+        // Error classification parity
+        assert_eq!(classify_scheduled_run_error(Some(401), ""), "auth_rejected");
+        assert_eq!(
+            classify_scheduled_run_error(Some(404), ""),
+            "function_not_found"
+        );
+        assert_eq!(classify_scheduled_run_error(Some(429), ""), "rate_limited");
+        assert_eq!(
+            classify_scheduled_run_error(Some(503), ""),
+            "function_error"
+        );
+        assert_eq!(
+            classify_scheduled_run_error(None, "request timed out"),
+            "target_timeout"
+        );
+        assert_eq!(
+            classify_scheduled_run_error(None, "worker_lease_expired"),
+            "lease_expired"
+        );
+
+        // SSRF IP guards (loopback, RFC1918, AWS/GCP metadata 169.254.169.254, CGNAT, IPv4-mapped IPv6)
+        assert!(!is_webhook_target_ip_safe(
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            false
+        ));
+        assert!(!is_webhook_target_ip_safe(
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            false
+        ));
+        assert!(!is_webhook_target_ip_safe(
+            IpAddr::V4(Ipv4Addr::new(100, 64, 1, 2)),
+            false
+        ));
+        assert!(!is_webhook_target_ip_safe(
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            false
+        ));
+        assert!(is_webhook_target_ip_safe(
+            IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+            false
+        ));
+
+        // Background helpers
+        assert_eq!(compute_bg_retry_delay_ms(1), 5_000);
+        assert_eq!(compute_bg_retry_delay_ms(3), 20_000);
+        assert_eq!(compute_bg_lease_seconds(Some(120)), 150);
+        assert_eq!(
+            extract_envelope_status_from_prefix(r#"{"status": 202, "bodyText": "ok"}"#),
+            Some(202)
+        );
+        assert_eq!(
+            replace_dsn_database_name(
+                "postgresql://postgres:pw@127.0.0.1:5432/supacloud?sslmode=disable",
+                "supa_vxmnblbzsxzutzrjntyu"
+            )
+            .as_deref(),
+            Some(
+                "postgresql://postgres:pw@127.0.0.1:5432/supa_vxmnblbzsxzutzrjntyu?sslmode=disable"
+            )
+        );
+        let redacted = redact_and_bound_preview(r#"{"access_token":"sec_123","ok":true}"#, 256);
+        assert!(redacted.contains("[REDACTED]"));
+        assert!(!redacted.contains("sec_123"));
+    }
+
+    #[tokio::test]
+    async fn scheduler_metrics_and_active_task_cancel_endpoints_work() {
+        let driver = Arc::new(MockDriver {
+            hang_destroy: AtomicBool::new(false),
+            kills: AtomicUsize::new(0),
+        });
+        let pool = Arc::new(WorkerPoolSupervisor::new(
+            2,
+            4,
+            128 * 1024 * 1024,
+            Duration::from_millis(50),
+            driver,
+        ));
+        let scheduler_metrics = Arc::new(AsyncSchedulerMetrics::default());
+        let task_aborts = Arc::new(ActiveTaskAbortRegistry::default());
+        let mut rx = task_aborts.register("11111111-2222-3333-4444-555555555555", 1);
+
+        let closed_bun = format!("{}://127.0.0.1:9", "http");
+        let app = build_supervisor_router(Arc::new(SupervisorHttpState {
+            pool,
+            bun_worker_url: closed_bun,
+            http: reqwest::Client::new(),
+            scheduler_metrics,
+            task_aborts,
+            scheduler_runtime: None,
+            log_pipeline_metrics: None,
+            internal_token: Some("sup-secret-token".to_owned()),
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("{}://{}", "http", addr);
+        let client = reqwest::Client::new();
+
+        let snap: Value = client
+            .get(format!("{base}/internal/scheduler-metrics"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(snap["engine"], "supacloud-worker-supervisor/rust");
+
+        let unauth = client
+            .post(format!(
+                "{base}/internal/tasks/11111111-2222-3333-4444-555555555555/cancel"
+            ))
+            .json(&json!({ "attempt": 1 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let ok_cancel: Value = client
+            .post(format!(
+                "{base}/internal/tasks/11111111-2222-3333-4444-555555555555/cancel"
+            ))
+            .header("x-supacloud-internal-auth", "Bearer sup-secret-token")
+            .json(&json!({ "attempt": 1 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ok_cancel["cancelled"], true);
+        assert_eq!(ok_cancel["aborted_in_flight"], true);
+        assert!(*rx.borrow_and_update());
     }
 }

@@ -8,7 +8,8 @@ pub use authority::{
     PROJECT_FUNCTION_RELEASE_FILE, PROJECT_FUNCTION_RELEASE_SCHEMA,
 };
 pub use safe_fs::{
-    atomic_remove_if_exists, atomic_write_durable, ensure_real_directory, read_regular_no_follow,
+    atomic_remove_confined, atomic_remove_if_exists, atomic_write_confined, atomic_write_durable,
+    ensure_real_directory, open_confined_root, read_confined_regular, read_regular_no_follow,
     sync_directory, validate_safe_segment, FsAuthorityError, MAX_AUTHORITY_FILE_BYTES,
 };
 
@@ -87,6 +88,25 @@ mod tests {
 
         let err = read_regular_no_follow(&link_file).expect_err("symlink must be rejected");
         assert!(matches!(err, FsAuthorityError::SymlinkOrSpecialRejected(_)));
+
+        // Middle-directory symlink escape must ALSO be rejected by cap-std dirfd traversal!
+        let outside_dir = tempdir().expect("outside dir");
+        std::fs::write(outside_dir.path().join(".project-release.json"), b"{}").unwrap();
+        let functions_root = root.path().join("functions");
+        std::fs::create_dir_all(&functions_root).unwrap();
+        symlink(
+            outside_dir.path(),
+            functions_root.join("vxmnblbzsxzutzrjntyu"),
+        )
+        .unwrap();
+        let store = FunctionAuthorityStore::new(&functions_root);
+        let mid_err = store
+            .read_active("vxmnblbzsxzutzrjntyu")
+            .expect_err("middle-directory symlink escape must be rejected");
+        assert!(matches!(
+            mid_err,
+            FsAuthorityError::SymlinkOrSpecialRejected(_)
+        ));
     }
 
     #[test]

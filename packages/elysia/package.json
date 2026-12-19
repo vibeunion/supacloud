@@ -17,6 +17,13 @@
       "import": "./dist/bun-native.js",
       "default": "./dist/bun-native.js"
     },
+    "./bun-native/router": {
+      "types": "./dist/bun-native-router.d.ts",
+      "supacloud-source": "./src/bun-native-router.ts",
+      "bun": "./src/bun-native-router.ts",
+      "import": "./dist/bun-native-router.js",
+      "default": "./dist/bun-native-router.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
@@ -27,13 +34,14 @@
     "NOTICE",
     "LICENSE-APACHE-2.0.txt",
     "dist",
+    "src/bun-native-router.ts",
     "README.md",
     "compatibility.json"
   ],
   "scripts": {
     "generate:example": "bun src/generate-webhook-example.ts",
     "build": "bun run clean && bun run build:js && bun run build:types",
-    "build:js": "bun build src/index.ts src/bun-aot.ts src/bun-native.ts --outdir dist --target node --external elysia --external effect --external jose --external @supacloud/app --external @supacloud/db --external @supacloud/contracts --external @supacloud/commands",
+    "build:js": "bun build src/index.ts src/bun-aot.ts src/bun-native.ts src/bun-native-router.ts --outdir dist --target node --external elysia --external effect --external jose --external @supacloud/app --external @supacloud/db --external @supacloud/contracts --external @supacloud/commands",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "prepublishOnly": "bun run build",

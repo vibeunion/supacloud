@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { SQL } from "bun";
+import { config } from "../config";
 import { sql, type Project } from "../db";
 import { projectRepository } from "../repositories/project.repository";
 import { NotFoundError, ValidationError } from "../utils/errors";
@@ -75,6 +76,52 @@ export class DistributedLockService {
     return project;
   }
 
+  private async callRustDataGateway<T>(
+    projectRef: string,
+    subpath: string,
+    payload: Record<string, unknown>,
+  ): Promise<T | null> {
+    if (
+      this.deps.db
+      || config.dataGatewayEngine !== "rust"
+      || !config.pgredisRuntimeInternalToken
+    ) {
+      return null;
+    }
+    let response: Response;
+    try {
+      response = await fetch(
+        `http://${config.rustDataGatewayInternal}/v1/projects/${encodeURIComponent(projectRef)}${subpath}`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-supacloud-internal-auth": `Bearer ${config.pgredisRuntimeInternalToken}`,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(config.pgredisRuntimeInternalTimeoutMs),
+        },
+      );
+    } catch (error) {
+      throw new Error(
+        `Rust data-gateway lock delegation failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(
+        `Rust data-gateway lock delegation failed (${response.status})${detail ? `: ${detail}` : ""}`,
+      );
+    }
+    try {
+      return (await response.json()) as T;
+    } catch (error) {
+      throw new Error(
+        `Rust data-gateway lock delegation returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   async ensureSchema(): Promise<void> {
     const existing = this.schemaReadyByDb.get(this.db);
     if (existing) {
@@ -122,10 +169,16 @@ export class DistributedLockService {
     input: { key: string; owner?: string; ttl_ms?: number },
   ): Promise<AcquireLockResult> {
     await this.getProjectOrThrow(projectRef);
-    await this.ensureSchema();
     const key = validateKey(input.key, "lock key");
     const owner = input.owner?.trim() || `owner_${randomUUID().replace(/-/g, "")}`;
     const ttlMs = clampTtl(input.ttl_ms, DEFAULT_LOCK_TTL_MS, MAX_LOCK_TTL_MS);
+    const delegated = await this.callRustDataGateway<AcquireLockResult>(
+      projectRef,
+      "/locks/acquire",
+      { key, owner, ttl_ms: ttlMs },
+    );
+    if (delegated) return delegated;
+    await this.ensureSchema();
     const now = this.nowMs();
     const expiresAt = new Date(now + ttlMs).toISOString();
 
@@ -179,10 +232,16 @@ export class DistributedLockService {
     input: { key: string; owner: string; ttl_ms?: number },
   ): Promise<AcquireLockResult> {
     await this.getProjectOrThrow(projectRef);
-    await this.ensureSchema();
     const key = validateKey(input.key, "lock key");
     const owner = validateKey(input.owner, "lock owner");
     const ttlMs = clampTtl(input.ttl_ms, DEFAULT_LOCK_TTL_MS, MAX_LOCK_TTL_MS);
+    const delegated = await this.callRustDataGateway<AcquireLockResult>(
+      projectRef,
+      "/locks/renew",
+      { key, owner, ttl_ms: ttlMs },
+    );
+    if (delegated) return delegated;
+    await this.ensureSchema();
     const now = this.nowMs();
     const expiresAt = new Date(now + ttlMs).toISOString();
 
@@ -219,9 +278,15 @@ export class DistributedLockService {
     input: { key: string; owner: string },
   ): Promise<{ released: boolean; key: string }> {
     await this.getProjectOrThrow(projectRef);
-    await this.ensureSchema();
     const key = validateKey(input.key, "lock key");
     const owner = validateKey(input.owner, "lock owner");
+    const delegated = await this.callRustDataGateway<{ released: boolean; key: string }>(
+      projectRef,
+      "/locks/release",
+      { key, owner },
+    );
+    if (delegated) return delegated;
+    await this.ensureSchema();
     const rows = await this.db`
       DELETE FROM project_distributed_locks
       WHERE project_ref = ${projectRef} AND lock_key = ${key} AND owner = ${owner}
@@ -235,10 +300,16 @@ export class DistributedLockService {
     input: { key: string; request_hash: string; ttl_ms?: number },
   ): Promise<IdempotencyBeginResult> {
     await this.getProjectOrThrow(projectRef);
-    await this.ensureSchema();
     const key = validateKey(input.key, "idempotency key");
     const requestHash = validateKey(input.request_hash, "request_hash");
     const ttlMs = clampTtl(input.ttl_ms, DEFAULT_IDEM_TTL_MS, MAX_IDEM_TTL_MS);
+    const delegated = await this.callRustDataGateway<IdempotencyBeginResult>(
+      projectRef,
+      "/idempotency/begin",
+      { key, request_hash: requestHash, ttl_ms: ttlMs },
+    );
+    if (delegated) return delegated;
+    await this.ensureSchema();
     const nowIso = new Date(this.nowMs()).toISOString();
     const expiresAt = new Date(this.nowMs() + ttlMs).toISOString();
 
@@ -300,9 +371,20 @@ export class DistributedLockService {
     input: { key: string; status_code: number; headers?: Record<string, string>; body?: unknown },
   ): Promise<{ completed: boolean; key: string }> {
     await this.getProjectOrThrow(projectRef);
-    await this.ensureSchema();
     const key = validateKey(input.key, "idempotency key");
     const statusCode = Math.max(100, Math.min(599, Math.trunc(input.status_code)));
+    const delegated = await this.callRustDataGateway<{ completed: boolean; key: string }>(
+      projectRef,
+      "/idempotency/complete",
+      {
+        key,
+        status_code: statusCode,
+        ...(input.headers !== undefined ? { headers: input.headers } : {}),
+        ...(input.body !== undefined ? { body: input.body } : {}),
+      },
+    );
+    if (delegated) return delegated;
+    await this.ensureSchema();
     const rows = await this.db`
       UPDATE project_idempotency_keys
       SET status = 'completed',
@@ -321,8 +403,14 @@ export class DistributedLockService {
     input: { key: string },
   ): Promise<{ deleted: boolean; key: string }> {
     await this.getProjectOrThrow(projectRef);
-    await this.ensureSchema();
     const key = validateKey(input.key, "idempotency key");
+    const delegated = await this.callRustDataGateway<{ deleted: boolean; key: string }>(
+      projectRef,
+      "/idempotency/fail",
+      { key },
+    );
+    if (delegated) return delegated;
+    await this.ensureSchema();
     const rows = await this.db`
       DELETE FROM project_idempotency_keys
       WHERE project_ref = ${projectRef}

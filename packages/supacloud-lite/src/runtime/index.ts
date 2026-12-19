@@ -78,7 +78,12 @@ export { MemoryStorageDriver } from './storage/driver.js'
 export { InboxMailer, type InboxEntry } from './auth/inbox.js'
 export { SmsInbox, type SmsInboxEntry } from './auth/sms-inbox.js'
 export { LogBuffer, type LogEntry, type LogLevel } from './log-buffer.js'
-export { RealtimeEngine, type RealtimeSocketLike } from './realtime/engine.js'
+export {
+  RealtimeEngine,
+  type PersistedCrdtSnapshotRecord,
+  type RealtimeCrdtPersistenceOptions,
+  type RealtimeSocketLike,
+} from './realtime/engine.js'
 export { signJwt, verifyJwt, verifyJwtWithKeys, decodeJwt } from './jwt.js'
 export {
   FunctionsHandler,
@@ -358,12 +363,21 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
   })
   cleanup.push(() => auth.stop())
 
+  const realtimeOptions =
+    config.realtimeCore || config.realtimeCrdtPersistence !== undefined
+      ? {
+          ...(config.realtimeCore ? { core: config.realtimeCore, ownsCore: true } : {}),
+          ...(config.realtimeCrdtPersistence !== undefined
+            ? { crdtPersistence: config.realtimeCrdtPersistence }
+            : {}),
+        }
+      : undefined
   const realtime = new RealtimeEngine(db, jwtSecret, config.externalIdentity ? async (token) => {
     const request = new Request(`${apiUrl}/realtime/v1`, { headers: { authorization: `Bearer ${token}` } })
     const context = await resolveContext(request, new URL(request.url))
     if (context instanceof Response) throw new Error('Realtime authentication denied')
     return context
-  } : undefined, config.realtimeCore ? { core: config.realtimeCore, ownsCore: true } : undefined)
+  } : undefined, realtimeOptions)
   const webhooks = new WebhooksService(
     db,
     config.webhookFetch,

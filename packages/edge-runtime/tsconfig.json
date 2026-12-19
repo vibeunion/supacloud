@@ -7,7 +7,12 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["bun"]
+    "types": ["bun"],
+    "paths": {
+      "@supacloud/elysia/bun-native/router": ["../elysia/src/bun-native-router.ts"],
+      "typebox": ["./node_modules/typebox"],
+      "typebox/*": ["./node_modules/typebox/build/*/index.d.mts"]
+    }
   },
   "include": ["*.ts", "scripts/**/*.ts", "shims/**/*.ts", "generated/**/*.ts"],
   "exclude": ["node_modules", "dist", "*.test.ts", "**/*.test.ts", "server-function-config-race.preload.ts", "worker-retirement-stress-fixture.ts"]

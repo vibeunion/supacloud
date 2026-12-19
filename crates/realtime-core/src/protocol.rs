@@ -222,6 +222,82 @@ fn opt_string(value: Option<&str>) -> Value {
     }
 }
 
+const USER_BROADCAST_PUSH_KIND: u8 = 3;
+const USER_BROADCAST_JSON_ENCODING: u8 = 1;
+
+fn read_counted_string(
+    bytes: &[u8],
+    offset: &mut usize,
+    length: usize,
+) -> Result<Option<String>, FrameError> {
+    let end = offset
+        .checked_add(length)
+        .ok_or(FrameError::InvalidArrayShape)?;
+    if end > bytes.len() {
+        return Err(FrameError::InvalidArrayShape);
+    }
+    let text =
+        std::str::from_utf8(&bytes[*offset..end]).map_err(|_| FrameError::InvalidArrayShape)?;
+    *offset = end;
+    Ok(if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    })
+}
+
+impl Frame {
+    /// Decode `realtime-js` v2 binary broadcast push (kind 3).
+    pub fn decode_user_broadcast_push(bytes: &[u8]) -> Result<Self, FrameError> {
+        if bytes.first() != Some(&USER_BROADCAST_PUSH_KIND) || bytes.len() < 7 {
+            return Err(FrameError::NotAnObjectOrArray);
+        }
+        let join_len = bytes[1] as usize;
+        let ref_len = bytes[2] as usize;
+        let topic_len = bytes[3] as usize;
+        let event_len = bytes[4] as usize;
+        let metadata_len = bytes[5] as usize;
+        let encoding = bytes[6];
+        if encoding != USER_BROADCAST_JSON_ENCODING {
+            return Err(FrameError::InvalidArrayShape);
+        }
+        let mut offset = 7;
+        let join_ref = read_counted_string(bytes, &mut offset, join_len)?;
+        let reference = read_counted_string(bytes, &mut offset, ref_len)?;
+        let topic =
+            read_counted_string(bytes, &mut offset, topic_len)?.ok_or(FrameError::MissingTopic)?;
+        let user_event =
+            read_counted_string(bytes, &mut offset, event_len)?.ok_or(FrameError::MissingEvent)?;
+        let metadata_end = offset
+            .checked_add(metadata_len)
+            .ok_or(FrameError::InvalidArrayShape)?;
+        if metadata_end > bytes.len() {
+            return Err(FrameError::InvalidArrayShape);
+        }
+        let metadata = &bytes[offset..metadata_end];
+        offset = metadata_end;
+        let user_payload: Value =
+            serde_json::from_slice(&bytes[offset..]).map_err(|_| FrameError::InvalidArrayShape)?;
+        let mut payload = serde_json::json!({
+            "event": user_event,
+            "payload": user_payload,
+        });
+        if !metadata.is_empty() {
+            payload["meta"] =
+                serde_json::from_slice(metadata).map_err(|_| FrameError::InvalidArrayShape)?;
+        }
+        Ok(Self {
+            join_ref,
+            reference,
+            topic,
+            event: "broadcast".to_string(),
+            payload,
+            vsn: Vsn::V2,
+            emit_join_ref: true,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

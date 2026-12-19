@@ -1016,7 +1016,7 @@ P0 不改变现有 API 契约，风险最低，但能立即提升可审查性和
 - RLS Tester：`packages/management-api/src/routes/database.ts`
 - Command 授权：`packages/elysia/src/supauth-command-authorizer.ts`、`docs/authorization-boundary.md`
 - 定时函数：`packages/management-api/src/routes/scheduled-functions.ts`、`packages/management-api/src/services/scheduled-function.service.ts`、`packages/management-api/src/workers/scheduled-function.worker.ts`、`packages/management-api/src/utils/scheduled-function-cron.ts`
-- Webhook outbox：`packages/management-api/src/services/webhook-delivery.service.ts`、`packages/management-api/src/db/platform-v2.ts`、`packages/management-api/src/workers/webhook-delivery.worker.ts`
+- Webhook outbox：`packages/management-api/src/services/webhook-delivery.service.ts`、`packages/management-api/src/db/platform-v2.ts`（投递循环由 Rust `supacloud-worker-supervisor` 接管）
 - 安全出站：`packages/management-api/src/utils/outbound-http.ts`
 - Lite 运行时：`packages/supacloud-lite/src/runtime/cron/service.ts`、`packages/supacloud-lite/src/runtime/net/service.ts`、`packages/supacloud-lite/src/runtime/webhooks/service.ts`、`packages/supacloud-lite/src/runtime/graphql.ts`
 - 异步执行边界：`docs/durable-workflows.md`、`docs/async-api-and-worker-boundaries.md`、`docs/application-platform-primitives.md`

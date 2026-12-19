@@ -18,6 +18,7 @@ export interface PgredisRuntimeBindingConfig {
 
 export interface PlatformRuntimeBindingConfig {
   managementApiUrl: string;
+  locksApiUrl?: string;
   projectRef: string;
   capabilityToken: string;
   aiEnabled?: boolean;
@@ -654,11 +655,16 @@ abstract class BaseProjectPlatformController {
 
   constructor(protected readonly fetchImpl: FetchLike = globalThis.fetch.bind(globalThis)) {}
 
+  protected resolveProjectBaseUrl(context: ActivePlatformContext): string {
+    return context.managementApiUrl;
+  }
+
   async run<T>(config: PlatformRuntimeBindingConfig | undefined, operation: () => Promise<T>): Promise<T> {
     if (!config) return operation();
     const context: ActivePlatformContext = {
       ...config,
       managementApiUrl: normalizeBaseUrl(config.managementApiUrl),
+      ...(config.locksApiUrl ? { locksApiUrl: normalizeBaseUrl(config.locksApiUrl) } : {}),
       active: true,
     };
     return this.contexts.run(context, async () => {
@@ -682,7 +688,7 @@ abstract class BaseProjectPlatformController {
       throw new PlatformBindingError(`${scope} binding is unavailable outside a request or disabled`);
     }
     const response = await this.fetchImpl(
-      `${context.managementApiUrl}/v1/projects/${context.projectRef}${subpath}`,
+      `${this.resolveProjectBaseUrl(context)}/v1/projects/${context.projectRef}${subpath}`,
       {
         method,
         headers: {
@@ -722,7 +728,7 @@ abstract class BaseProjectPlatformController {
       throw new PlatformBindingError(`${scope} binding is unavailable outside a request or disabled`);
     }
     const response = await this.fetchImpl(
-      `${context.managementApiUrl}/v1/projects/${context.projectRef}${subpath}`,
+      `${this.resolveProjectBaseUrl(context)}/v1/projects/${context.projectRef}${subpath}`,
       {
         method: "GET",
         headers: {
@@ -801,6 +807,10 @@ export class SearchBindingController extends BaseProjectPlatformController {
 
 export class LocksBindingController extends BaseProjectPlatformController {
   readonly facade: LocksBindingFacade;
+
+  protected override resolveProjectBaseUrl(context: ActivePlatformContext): string {
+    return context.locksApiUrl || context.managementApiUrl;
+  }
 
   constructor(fetchImpl: FetchLike = globalThis.fetch.bind(globalThis)) {
     super(fetchImpl);

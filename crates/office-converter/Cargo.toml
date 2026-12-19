@@ -1,10 +1,17 @@
 [package]
 name = "supacloud-office-converter"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.88"
-license = "Apache-2.0"
-description = "Optional SupaCloud legacy Office to OOXML converter"
+edition.workspace = true
+license.workspace = true
+description = "Unified SupaCloud legacy Office to OOXML converter library & CLI"
+
+[lib]
+name = "supacloud_office_converter"
+path = "src/lib.rs"
+
+[[bin]]
+name = "supacloud-office-converter"
+path = "src/main.rs"
 
 [dependencies]
-office_oxide = "0.1.17"
+office_oxide.workspace = true

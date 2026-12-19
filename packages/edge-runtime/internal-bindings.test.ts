@@ -533,4 +533,35 @@ describe("PgredisBindingController", () => {
     expect(runtimeSupaCloud?.inboundEmail).toBeDefined();
     expect(runtimeSupaCloud?.moderation).toBeDefined();
   });
+
+  test("routes SupaCloud.locks directly to Rust data-gateway when locksApiUrl is configured", async () => {
+    const urls: string[] = [];
+    const fetchMock = async (input: string) => {
+      urls.push(input);
+      return Response.json({ ok: true });
+    };
+    const locks = new LocksBindingController(fetchMock);
+    const flags = new FlagsBindingController(fetchMock);
+    const cfg = {
+      managementApiUrl: "http://127.0.0.1:9090/",
+      locksApiUrl: "http://127.0.0.1:9112/",
+      projectRef: "vxmnblbzsxzutzrjntyu",
+      capabilityToken: "cap-locks-rust",
+      locksEnabled: true,
+      flagsEnabled: true,
+      timeoutMs: 5000,
+    };
+    await locks.run(cfg, async () => {
+      await locks.facade.acquire({ key: "order:42" });
+      await locks.facade.idempotencyBegin({ key: "idem:42", request_hash: "sha256-hash" });
+    });
+    await flags.run(cfg, async () => {
+      await flags.facade.evaluate({ key: "rust_gateway" });
+    });
+    expect(urls).toEqual([
+      "http://127.0.0.1:9112/v1/projects/vxmnblbzsxzutzrjntyu/locks/acquire",
+      "http://127.0.0.1:9112/v1/projects/vxmnblbzsxzutzrjntyu/idempotency/begin",
+      "http://127.0.0.1:9090/v1/projects/vxmnblbzsxzutzrjntyu/flags/evaluate",
+    ]);
+  });
 });

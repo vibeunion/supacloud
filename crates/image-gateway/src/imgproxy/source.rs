@@ -1,19 +1,27 @@
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use aes::{Aes128, Aes192, Aes256};
+use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::http::HeaderMap;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use futures_util::{Stream, StreamExt};
-use hmac::{Hmac, Mac};
+use globset::{GlobBuilder, GlobSetBuilder};
 use md5::{Digest as Md5Digest, Md5};
+use object_store::aws::AmazonS3Builder;
+use object_store::azure::MicrosoftAzureBuilder;
+use object_store::client::{
+    HttpClient, HttpConnector, HttpError, HttpRequest, HttpResponse, HttpService,
+};
+use object_store::local::LocalFileSystem;
+use object_store::path::Path as ObjectPath;
+use object_store::{ClientOptions, Error as ObjectStoreError, ObjectStore, RetryConfig};
 use percent_encoding::percent_decode_str;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{CONTENT_TYPE, LOCATION};
@@ -21,6 +29,7 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, Response};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
+use supacloud_runtime_core::ssrf::is_egress_ip_safe;
 use url::{Host, Url};
 
 use crate::config::ImgproxyConfig;
@@ -115,58 +124,101 @@ pub fn build_http_client(config: &ImgproxyConfig) -> Result<Client, GatewayError
         .map_err(|err| GatewayError::internal(format!("Failed to initialize HTTP client: {err}")))
 }
 
-fn is_blocked_ipv4(ip: Ipv4Addr, policy: &SsrfPolicy) -> bool {
-    let octets = ip.octets();
-    let is_loopback = ip.is_loopback();
-    let is_link_local = ip.is_link_local();
-    let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
-    let is_benchmark = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
-    let is_ietf_protocol = octets[0] == 192 && octets[1] == 0 && octets[2] == 0;
-    let is_private = ip.is_private() || is_cgnat;
-
-    if is_loopback && !policy.allow_loopback {
-        return true;
-    }
-    if is_link_local && !policy.allow_link_local {
-        return true;
-    }
-    if is_private && !policy.allow_private {
-        return true;
-    }
-    ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || ip.is_documentation()
-        || is_benchmark
-        || is_ietf_protocol
+fn is_ipv4_private_or_cgnat(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    v4.is_private() || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
 }
 
-fn is_blocked_ipv6(ip: Ipv6Addr, policy: &SsrfPolicy) -> bool {
-    if let Some(mapped) = ip.to_ipv4_mapped() {
-        return is_blocked_ipv4(mapped, policy);
-    }
-    let segments = ip.segments();
-    let is_loopback = ip.is_loopback();
-    let is_link_local = (segments[0] & 0xffc0) == 0xfe80;
-    let is_unique_local = (segments[0] & 0xfe00) == 0xfc00;
-    let is_documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
-
-    if is_loopback && !policy.allow_loopback {
-        return true;
-    }
-    if is_link_local && !policy.allow_link_local {
-        return true;
-    }
-    if is_unique_local && !policy.allow_private {
-        return true;
-    }
-    ip.is_unspecified() || ip.is_multicast() || is_documentation
+fn is_ipv6_link_local(v6: Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xffc0) == 0xfe80
 }
 
+fn is_ipv6_unique_local(v6: Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xfe00) == 0xfc00
+}
+
+/// Delegates canonical CIDR blocking to `supacloud_runtime_core::ssrf::is_egress_ip_safe`
+/// while preserving imgproxy's fine-grained `allow_loopback` / `allow_link_local` / `allow_private` toggles.
 fn is_blocked_ip(ip: IpAddr, policy: &SsrfPolicy) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_blocked_ipv4(v4, policy),
-        IpAddr::V6(v6) => is_blocked_ipv6(v6, policy),
+    if is_egress_ip_safe(ip, false) {
+        return false;
+    }
+    let normalized = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        other => other,
+    };
+    match normalized {
+        IpAddr::V4(v4) => {
+            if v4.is_loopback() && policy.allow_loopback {
+                return false;
+            }
+            if v4.is_link_local() && policy.allow_link_local {
+                return false;
+            }
+            if is_ipv4_private_or_cgnat(v4) && policy.allow_private {
+                return false;
+            }
+            true
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() && policy.allow_loopback {
+                return false;
+            }
+            if is_ipv6_link_local(v6) && policy.allow_link_local {
+                return false;
+            }
+            if is_ipv6_unique_local(v6) && policy.allow_private {
+                return false;
+            }
+            true
+        }
+    }
+}
+
+/// RFC 1123 UTC timestamp via `jiff` (replaces manual civil-calendar day arithmetic).
+fn format_rfc1123_timestamp(ts: jiff::Timestamp) -> String {
+    ts.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .strftime("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string()
+}
+
+/// Bridges `object_store` (S3 / Azure) directly onto our pooled SSRF-safe `reqwest::Client`,
+/// preventing DNS-rebinding TOCTOU at connect time and normalizing missing metadata headers
+/// (`ETag` / `Last-Modified`) from lightweight object-storage proxies and emulators.
+#[derive(Debug, Clone)]
+struct SsrfObjectStoreConnector {
+    client: Client,
+}
+
+#[async_trait]
+impl HttpService for SsrfObjectStoreConnector {
+    async fn call(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let mut resp = self.client.call(req).await?;
+        if resp.status().is_success() {
+            if !resp.headers().contains_key(axum::http::header::ETAG) {
+                resp.headers_mut().insert(
+                    axum::http::header::ETAG,
+                    axum::http::HeaderValue::from_static(r#""0""#),
+                );
+            }
+            if !resp
+                .headers()
+                .contains_key(axum::http::header::LAST_MODIFIED)
+            {
+                let now_str = format_rfc1123_timestamp(jiff::Timestamp::now());
+                if let Ok(val) = axum::http::HeaderValue::from_str(&now_str) {
+                    resp.headers_mut()
+                        .insert(axum::http::header::LAST_MODIFIED, val);
+                }
+            }
+        }
+        Ok(resp)
+    }
+}
+
+impl HttpConnector for SsrfObjectStoreConnector {
+    fn connect(&self, _options: &ClientOptions) -> object_store::Result<HttpClient> {
+        Ok(HttpClient::new(self.clone()))
     }
 }
 
@@ -264,42 +316,45 @@ fn has_scheme(value: &str) -> bool {
         || value.contains("://")
 }
 
-fn glob_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let (mut star_p, mut star_t) = (None, 0usize);
-
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_p = Some(pi);
-            star_t = ti;
-            pi += 1;
-        } else if let Some(sp) = star_p {
-            pi = sp + 1;
-            star_t += 1;
-            ti = star_t;
-        } else {
-            return false;
-        }
-    }
-
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
+/// Compiled DFA glob matching via `globset` (linear-time, immune to wildcard backtracking).
 pub fn is_source_allowed(url_str: &str, allowed_sources: &[String]) -> bool {
     if allowed_sources.is_empty() {
         return true;
     }
-    allowed_sources
-        .iter()
-        .any(|pattern| glob_match(pattern, url_str))
+    let mut builder = GlobSetBuilder::new();
+    let mut any_valid = false;
+    for pattern in allowed_sources {
+        let escaped = escape_glob_brackets(pattern);
+        if let Ok(glob) = GlobBuilder::new(&escaped).literal_separator(false).build() {
+            builder.add(glob);
+            any_valid = true;
+        } else if pattern == url_str {
+            return true;
+        }
+    }
+    if !any_valid {
+        return false;
+    }
+    builder
+        .build()
+        .map(|set| set.is_match(url_str))
+        .unwrap_or(false)
+}
+
+/// Preserves imgproxy's `*` and `?` wildcard semantics while treating literal IPv6 `[` / `]`
+/// or `{` / `}` characters in URLs as literal bytes rather than glob character classes.
+fn escape_glob_brackets(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() + 8);
+    for ch in pattern.chars() {
+        match ch {
+            '[' | ']' | '{' | '}' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn effective_max_bytes(limit: usize) -> usize {
@@ -394,6 +449,72 @@ fn decode_data_url(url_str: &str, max_bytes: usize) -> Result<FetchedSource, Gat
     })
 }
 
+async fn read_bounded_object_store(
+    store: &dyn ObjectStore,
+    obj_path: &ObjectPath,
+    hint_path: &str,
+    max_bytes: usize,
+    not_found_msg: &'static str,
+) -> Result<FetchedSource, GatewayError> {
+    let get_result = store.get(obj_path).await.map_err(|err| match err {
+        ObjectStoreError::NotFound { .. } => GatewayError::not_found(not_found_msg),
+        ObjectStoreError::PermissionDenied { .. } | ObjectStoreError::Unauthenticated { .. } => {
+            GatewayError::unprocessable(format!("Object storage authentication failed: {err}"))
+        }
+        other => {
+            let text = other.to_string();
+            if text.contains("404") || text.contains("410") || text.contains("NotFound") {
+                GatewayError::not_found(not_found_msg)
+            } else if text.contains("Blocked source IP address") {
+                GatewayError::forbidden("Blocked source IP address")
+            } else if text.contains("status: 4")
+                || text.contains("status: 5")
+                || text.contains("HTTP")
+            {
+                GatewayError::unprocessable(format!("Object storage error: {text}"))
+            } else {
+                GatewayError::not_found(not_found_msg)
+            }
+        }
+    })?;
+
+    if get_result.meta.size as usize > max_bytes {
+        return Err(GatewayError::payload_too_large(
+            "Source file exceeds maximum allowed size",
+        ));
+    }
+
+    let content_type = get_result
+        .attributes
+        .get(&object_store::Attribute::ContentType)
+        .map(|v| v.to_string());
+    let extension = infer_extension_from_path(hint_path).or_else(|| {
+        content_type
+            .as_deref()
+            .and_then(extension_from_content_type)
+    });
+
+    let mut out = Vec::with_capacity((get_result.meta.size as usize).min(max_bytes).max(4096));
+    let mut stream = get_result.into_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk
+            .map_err(|err| GatewayError::unprocessable(format!("Failed reading object: {err}")))?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(GatewayError::payload_too_large(
+                "Source file exceeds maximum allowed size",
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    let size = out.len();
+    Ok(FetchedSource {
+        bytes: out,
+        content_type,
+        extension,
+        size,
+    })
+}
+
 async fn read_local_file(
     url_str: &str,
     config: &ImgproxyConfig,
@@ -417,7 +538,8 @@ async fn read_local_file(
         return Err(GatewayError::forbidden("Forbidden local source path"));
     }
 
-    let rel_path = Path::new(rel_decoded.trim_start_matches('/'));
+    let rel_trimmed = rel_decoded.trim_start_matches('/');
+    let rel_path = Path::new(rel_trimmed);
     for component in rel_path.components() {
         match component {
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
@@ -432,17 +554,15 @@ async fn read_local_file(
     let root_canon = tokio::fs::canonicalize(&config.local_filesystem_root)
         .await
         .map_err(|_| GatewayError::forbidden("Local filesystem root is not accessible"))?;
-    let joined: PathBuf = root_canon.join(rel_path);
+    let joined = root_canon.join(rel_path);
     let file_canon = tokio::fs::canonicalize(&joined)
         .await
         .map_err(|_| GatewayError::not_found("Local source file not found"))?;
-
     if !file_canon.starts_with(&root_canon) {
         return Err(GatewayError::forbidden(
             "Local source path escapes configured root",
         ));
     }
-
     let meta = tokio::fs::metadata(&file_canon)
         .await
         .map_err(|_| GatewayError::not_found("Local source file not found"))?;
@@ -455,23 +575,26 @@ async fn read_local_file(
         ));
     }
 
-    let bytes = tokio::fs::read(&file_canon)
-        .await
-        .map_err(|_| GatewayError::not_found("Failed to read local source file"))?;
-    if bytes.len() > max_bytes {
-        return Err(GatewayError::payload_too_large(
-            "Source file exceeds maximum allowed size",
-        ));
-    }
-
-    let extension = infer_extension_from_path(&file_canon.to_string_lossy());
-    let size = bytes.len();
-    Ok(FetchedSource {
-        bytes,
-        content_type: None,
-        extension,
-        size,
-    })
+    let rel_from_root = file_canon
+        .strip_prefix(&root_canon)
+        .map_err(|_| GatewayError::forbidden("Local source path escapes configured root"))?;
+    let normalized_rel = rel_from_root
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let obj_path = ObjectPath::parse(&normalized_rel)
+        .map_err(|_| GatewayError::bad_request("Invalid local:// object path"))?;
+    let store = LocalFileSystem::new_with_prefix(&root_canon)
+        .map_err(|_| GatewayError::forbidden("Local filesystem root is not accessible"))?;
+    read_bounded_object_store(
+        &store,
+        &obj_path,
+        &file_canon.to_string_lossy(),
+        max_bytes,
+        "Local source file not found",
+    )
+    .await
 }
 
 async fn validate_http_url(url_str: &str, config: &ImgproxyConfig) -> Result<Url, GatewayError> {
@@ -689,228 +812,6 @@ fn s3_uri_encode(input: &str, encode_slash: bool) -> String {
     out
 }
 
-fn parse_s3_source(url_str: &str) -> Result<(String, String), GatewayError> {
-    let rest = url_str
-        .strip_prefix("s3://")
-        .ok_or_else(|| GatewayError::bad_request("Invalid s3:// source URL"))?;
-    let (bucket, key) = rest
-        .split_once('/')
-        .filter(|(bucket, key)| !bucket.is_empty() && !key.is_empty())
-        .ok_or_else(|| GatewayError::bad_request("s3:// source requires bucket and key"))?;
-    if bucket.contains('?') || bucket.contains('#') || bucket == "." || bucket == ".." {
-        return Err(GatewayError::bad_request("Invalid S3 bucket name"));
-    }
-    let decoded_key = percent_decode_str(key)
-        .decode_utf8()
-        .map_err(|_| GatewayError::bad_request("Invalid UTF-8 in S3 key"))?;
-    if decoded_key.is_empty() {
-        return Err(GatewayError::bad_request("S3 object key is empty"));
-    }
-    if decoded_key
-        .split('/')
-        .any(|segment| segment == "." || segment == "..")
-    {
-        return Err(GatewayError::bad_request(
-            "S3 object key must not contain . or .. path segments",
-        ));
-    }
-    Ok((bucket.to_string(), decoded_key.into_owned()))
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
-    mac.update(data);
-    mac.finalize().into_bytes().to_vec()
-}
-
-fn utc_civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
-}
-
-fn amz_date_now() -> (String, String) {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let (year, month, day) = utc_civil_from_days(days);
-    let hour = rem / 3600;
-    let minute = (rem % 3600) / 60;
-    let second = rem % 60;
-    let date = format!("{year:04}{month:02}{day:02}");
-    let timestamp = format!("{date}T{hour:02}{minute:02}{second:02}Z");
-    (date, timestamp)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sign_s3_get(
-    method: &str,
-    canonical_uri: &str,
-    host: &str,
-    region: &str,
-    access_key: &str,
-    secret_key: &str,
-    session_token: &str,
-    now: Option<(String, String)>,
-) -> HeaderMap {
-    let payload_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    let (date, timestamp) = now.unwrap_or_else(amz_date_now);
-    let mut canonical_headers =
-        format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{timestamp}\n");
-    let signed_headers = if session_token.is_empty() {
-        "host;x-amz-content-sha256;x-amz-date".to_string()
-    } else {
-        canonical_headers.push_str(&format!("x-amz-security-token:{session_token}\n"));
-        "host;x-amz-content-sha256;x-amz-date;x-amz-security-token".to_string()
-    };
-    let canonical_request = format!(
-        "{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
-    );
-    let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
-    let scope = format!("{date}/{region}/s3/aws4_request");
-    let string_to_sign = format!("AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{canonical_hash}");
-    let k_date = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date.as_bytes());
-    let k_region = hmac_sha256(&k_date, region.as_bytes());
-    let k_service = hmac_sha256(&k_region, b"s3");
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
-    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
-    let authorization = format!(
-        "AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
-    );
-    let mut headers = HeaderMap::new();
-    if let Ok(value) = reqwest::header::HeaderValue::from_str(&authorization) {
-        headers.insert(reqwest::header::AUTHORIZATION, value);
-    }
-    if let Ok(value) = reqwest::header::HeaderValue::from_str(payload_hash) {
-        headers.insert("x-amz-content-sha256", value);
-    }
-    if let Ok(value) = reqwest::header::HeaderValue::from_str(&timestamp) {
-        headers.insert("x-amz-date", value);
-    }
-    if !session_token.is_empty() {
-        if let Ok(value) = reqwest::header::HeaderValue::from_str(session_token) {
-            headers.insert("x-amz-security-token", value);
-        }
-    }
-    headers
-}
-
-async fn fetch_s3_source(
-    url_str: &str,
-    config: &ImgproxyConfig,
-    client: &Client,
-    max_bytes: usize,
-) -> Result<FetchedSource, GatewayError> {
-    let (bucket, key) = parse_s3_source(url_str)?;
-    if !config.s3_allowed_buckets.is_empty()
-        && !config.s3_allowed_buckets.iter().any(|b| b == &bucket)
-    {
-        return Err(GatewayError::forbidden(
-            "S3 bucket is not in IMGPROXY_S3_ALLOWED_BUCKETS",
-        ));
-    }
-    if config.s3_endpoint.trim().is_empty() {
-        return Err(GatewayError::unprocessable(
-            "S3 source requires IMGPROXY_S3_ENDPOINT",
-        ));
-    }
-    if config.s3_access_key_id.is_empty() || config.s3_secret_access_key.is_empty() {
-        return Err(GatewayError::unprocessable(
-            "S3 source requires IMGPROXY_S3_ACCESS_KEY_ID and IMGPROXY_S3_SECRET_ACCESS_KEY",
-        ));
-    }
-
-    let endpoint = validate_http_url(config.s3_endpoint.trim(), config).await?;
-    let base_path = endpoint.path().trim_end_matches('/');
-    let encoded_key = key
-        .split('/')
-        .map(|segment| s3_uri_encode(segment, false))
-        .collect::<Vec<_>>()
-        .join("/");
-    let mut object_url = endpoint.clone();
-    let canonical_uri;
-    if config.s3_path_style {
-        let uri = format!(
-            "{base_path}/{}/{}",
-            s3_uri_encode(&bucket, false),
-            encoded_key
-        );
-        canonical_uri = uri.clone();
-        object_url.set_path(&uri);
-    } else {
-        let host = endpoint
-            .host_str()
-            .ok_or_else(|| GatewayError::bad_request("Invalid S3 endpoint host"))?;
-        let virtual_host = format!("{bucket}.{host}");
-        object_url
-            .set_host(Some(&virtual_host))
-            .map_err(|_| GatewayError::bad_request("Invalid S3 virtual host"))?;
-        let uri = format!("{base_path}/{encoded_key}");
-        canonical_uri = uri.clone();
-        object_url.set_path(&uri);
-    }
-    object_url.set_query(None);
-    let host = match object_url.port() {
-        Some(port) => format!(
-            "{}:{port}",
-            object_url
-                .host_str()
-                .ok_or_else(|| GatewayError::bad_request("Invalid S3 endpoint host"))?
-        ),
-        None => object_url
-            .host_str()
-            .ok_or_else(|| GatewayError::bad_request("Invalid S3 endpoint host"))?
-            .to_string(),
-    };
-    let signed_headers = sign_s3_get(
-        "GET",
-        &canonical_uri,
-        &host,
-        config.s3_region.trim(),
-        config.s3_access_key_id.trim(),
-        config.s3_secret_access_key.trim(),
-        config.s3_session_token.trim(),
-        None,
-    );
-    let mut request = client.get(object_url.clone());
-    for (name, value) in signed_headers.iter() {
-        request = request.header(name, value);
-    }
-    let response = request.send().await.map_err(|err| {
-        let msg = err.to_string();
-        if msg.contains("Blocked source IP address") {
-            GatewayError::forbidden("Blocked source IP address")
-        } else if err.is_timeout() {
-            GatewayError::unprocessable("Timed out fetching S3 object")
-        } else {
-            GatewayError::not_found("Failed to fetch S3 object")
-        }
-    })?;
-    if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
-        return Err(GatewayError::not_found(format!(
-            "S3 object returned HTTP {}",
-            response.status().as_u16()
-        )));
-    }
-    if !response.status().is_success() {
-        return Err(GatewayError::unprocessable(format!(
-            "S3 object returned HTTP {}",
-            response.status().as_u16()
-        )));
-    }
-    read_bounded_response(response, &object_url, max_bytes).await
-}
-
 fn parse_object_source(url_str: &str, schemes: &[&str]) -> Result<(String, String), GatewayError> {
     let rest = schemes
         .iter()
@@ -938,6 +839,80 @@ fn parse_object_source(url_str: &str, schemes: &[&str]) -> Result<(String, Strin
         ));
     }
     Ok((bucket.to_string(), decoded_key.into_owned()))
+}
+
+fn build_object_store_client_options(config: &ImgproxyConfig) -> ClientOptions {
+    ClientOptions::new()
+        .with_allow_http(true)
+        .with_timeout(Duration::from_millis(config.timeout_ms.max(100)))
+        .with_user_agent(req_user_agent())
+}
+
+fn req_user_agent() -> axum::http::HeaderValue {
+    axum::http::HeaderValue::from_static(concat!("supacloud-image/", env!("CARGO_PKG_VERSION")))
+}
+
+async fn fetch_s3_source(
+    url_str: &str,
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+) -> Result<FetchedSource, GatewayError> {
+    let (bucket, key) = parse_object_source(url_str, &["s3://"])?;
+    if !config.s3_allowed_buckets.is_empty()
+        && !config.s3_allowed_buckets.iter().any(|b| b == &bucket)
+    {
+        return Err(GatewayError::forbidden(
+            "S3 bucket is not in IMGPROXY_S3_ALLOWED_BUCKETS",
+        ));
+    }
+    if config.s3_endpoint.trim().is_empty() {
+        return Err(GatewayError::unprocessable(
+            "S3 source requires IMGPROXY_S3_ENDPOINT",
+        ));
+    }
+    if config.s3_access_key_id.is_empty() || config.s3_secret_access_key.is_empty() {
+        return Err(GatewayError::unprocessable(
+            "S3 source requires IMGPROXY_S3_ACCESS_KEY_ID and IMGPROXY_S3_SECRET_ACCESS_KEY",
+        ));
+    }
+
+    let endpoint = validate_http_url(config.s3_endpoint.trim(), config).await?;
+    let endpoint_str = endpoint.as_str().trim_end_matches('/').to_string();
+    let region = if config.s3_region.trim().is_empty() {
+        "us-east-1"
+    } else {
+        config.s3_region.trim()
+    };
+
+    let mut builder = AmazonS3Builder::new()
+        .with_bucket_name(&bucket)
+        .with_region(region)
+        .with_endpoint(endpoint_str)
+        .with_access_key_id(config.s3_access_key_id.trim())
+        .with_secret_access_key(config.s3_secret_access_key.trim())
+        .with_virtual_hosted_style_request(!config.s3_path_style)
+        .with_allow_http(true)
+        .with_retry(RetryConfig {
+            max_retries: 0,
+            ..RetryConfig::default()
+        })
+        .with_client_options(build_object_store_client_options(config))
+        .with_http_connector(SsrfObjectStoreConnector {
+            client: client.clone(),
+        });
+
+    if !config.s3_session_token.trim().is_empty() {
+        builder = builder.with_token(config.s3_session_token.trim());
+    }
+
+    let store = builder
+        .build()
+        .map_err(|err| GatewayError::bad_request(format!("Invalid S3 configuration: {err}")))?;
+    let obj_path =
+        ObjectPath::parse(&key).map_err(|_| GatewayError::bad_request("Invalid S3 object key"))?;
+
+    read_bounded_object_store(&store, &obj_path, &key, max_bytes, "S3 object returned 404").await
 }
 
 fn object_url_with_path(base: &Url, path: &str) -> Result<(Url, String), GatewayError> {
@@ -1025,6 +1000,8 @@ async fn fetch_gcs_source(
     client: &Client,
     max_bytes: usize,
 ) -> Result<FetchedSource, GatewayError> {
+    let token = config.gcs_access_token.trim();
+    let auth_header = (!token.is_empty()).then(|| format!("Bearer {token}"));
     fetch_flat_object_source(
         url_str,
         &["gs://"],
@@ -1032,10 +1009,7 @@ async fn fetch_gcs_source(
         client,
         max_bytes,
         &config.gcs_endpoint,
-        Some((
-            "authorization",
-            &format!("Bearer {}", config.gcs_access_token),
-        )),
+        auth_header.as_deref().map(|v| ("authorization", v)),
         &config.gcs_allowed_buckets,
         "GCS source requires IMGPROXY_GCS_ENDPOINT",
         "GCS source requires IMGPROXY_GCS_ACCESS_TOKEN",
@@ -1056,34 +1030,12 @@ async fn fetch_swift_source(
         client,
         max_bytes,
         &config.swift_endpoint,
-        Some(("x-auth-token", &config.swift_token)),
+        Some(("x-auth-token", config.swift_token.trim())),
         &config.swift_allowed_containers,
         "Swift source requires IMGPROXY_SWIFT_ENDPOINT",
         "Swift source requires IMGPROXY_SWIFT_TOKEN",
     )
     .await
-}
-
-fn rfc1123_now() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let (year, month, day) = utc_civil_from_days(days);
-    let weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    let months = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let weekday = weekdays[((days + 4).rem_euclid(7)) as usize];
-    let month_name = months[(month.saturating_sub(1) as usize).min(11)];
-    format!(
-        "{weekday}, {day:02} {month_name} {year:04} {:02}:{:02}:{:02} GMT",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    )
 }
 
 async fn fetch_azure_source(
@@ -1116,70 +1068,61 @@ async fn fetch_azure_source(
     } else {
         config.azure_endpoint.trim().to_string()
     };
-    let base = validate_http_url(&endpoint, config).await?;
-    let encoded_key = key
-        .split('/')
-        .map(|segment| s3_uri_encode(segment, false))
-        .collect::<Vec<_>>()
-        .join("/");
-    let container_encoded = s3_uri_encode(&container, false);
-    let (mut object_url, canonical_path) =
-        object_url_with_path(&base, &format!("/{container_encoded}/{encoded_key}"))?;
-    let mut request = client.get(object_url.clone());
+    let validated_base = validate_http_url(&endpoint, config).await?;
+    let endpoint_clean = validated_base.as_str().trim_end_matches('/').to_string();
+
+    let account = if config.azure_account.trim().is_empty() {
+        "azure"
+    } else {
+        config.azure_account.trim()
+    };
+
+    let mut builder = MicrosoftAzureBuilder::new()
+        .with_container_name(&container)
+        .with_account(account)
+        .with_endpoint(endpoint_clean)
+        .with_allow_http(true)
+        .with_retry(RetryConfig {
+            max_retries: 0,
+            ..RetryConfig::default()
+        })
+        .with_client_options(build_object_store_client_options(config))
+        .with_http_connector(SsrfObjectStoreConnector {
+            client: client.clone(),
+        });
+
     if !config.azure_sas_token.trim().is_empty() {
         let sas = config.azure_sas_token.trim().trim_start_matches('?');
-        let prefix = object_url
-            .query()
-            .map(|q| format!("{q}&"))
-            .unwrap_or_default();
-        let query = format!("{prefix}{sas}");
-        object_url.set_query(Some(&query));
-        request = client.get(object_url.clone());
+        let pairs: Vec<(String, String)> = url::form_urlencoded::parse(sas.as_bytes())
+            .into_owned()
+            .collect();
+        builder = builder.with_sas_authorization(pairs);
     } else {
         if config.azure_account.trim().is_empty() || config.azure_key.trim().is_empty() {
             return Err(GatewayError::unprocessable(
                 "Azure SharedKey auth requires IMGPROXY_AZURE_ACCOUNT and IMGPROXY_AZURE_KEY",
             ));
         }
-        let date = rfc1123_now();
-        let version = "2021-12-02";
-        let canonical_headers = format!("x-ms-date:{date}\nx-ms-version:{version}\n");
-        let canonical_resource = format!("/{}{}", config.azure_account.trim(), canonical_path);
-        let string_to_sign =
-            format!("GET\n\n\n\n\n\n\n\n\n\n\n\n{canonical_headers}{canonical_resource}");
-        let key_bytes = base64::engine::general_purpose::STANDARD
+        STANDARD
             .decode(config.azure_key.trim())
             .map_err(|_| GatewayError::unprocessable("IMGPROXY_AZURE_KEY must be valid Base64"))?;
-        let signature = base64::engine::general_purpose::STANDARD
-            .encode(hmac_sha256(&key_bytes, string_to_sign.as_bytes()));
-        request = request
-            .header("x-ms-date", date)
-            .header("x-ms-version", version)
-            .header(
-                "authorization",
-                format!("SharedKey {}:{signature}", config.azure_account.trim()),
-            );
+        builder = builder.with_access_key(config.azure_key.trim());
     }
-    let response = request.send().await.map_err(|err| {
-        let msg = err.to_string();
-        if msg.contains("Blocked source IP address") {
-            GatewayError::forbidden("Blocked source IP address")
-        } else if err.is_timeout() {
-            GatewayError::unprocessable("Timed out fetching Azure blob")
-        } else {
-            GatewayError::not_found("Failed to fetch Azure blob")
-        }
+
+    let store = builder.build().map_err(|err| {
+        GatewayError::unprocessable(format!("Invalid Azure configuration: {err}"))
     })?;
-    if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
-        return Err(GatewayError::not_found("Azure blob returned 404"));
-    }
-    if !response.status().is_success() {
-        return Err(GatewayError::unprocessable(format!(
-            "Azure blob returned HTTP {}",
-            response.status().as_u16()
-        )));
-    }
-    read_bounded_response(response, &object_url, max_bytes).await
+    let obj_path =
+        ObjectPath::parse(&key).map_err(|_| GatewayError::bad_request("Invalid Azure blob key"))?;
+
+    read_bounded_object_store(
+        &store,
+        &obj_path,
+        &key,
+        max_bytes,
+        "Azure blob returned 404",
+    )
+    .await
 }
 
 pub async fn fetch_source(
@@ -1348,4 +1291,40 @@ pub async fn fetch_fallback_image(
     max_file_size: usize,
 ) -> Result<FetchedSource, GatewayError> {
     fetch_auxiliary_image(url_str, config, client, effective_max_bytes(max_file_size)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globset_allowed_sources_matches_cross_segment_and_ipv6_urls() {
+        let allowed = vec![
+            "https://cdn.supacloud.local/*".to_string(),
+            "s3://tenant-*/images/*.png".to_string(),
+            "http://[::1]:9000/*".to_string(),
+        ];
+        assert!(is_source_allowed(
+            "https://cdn.supacloud.local/a/b/c.webp",
+            &allowed
+        ));
+        assert!(is_source_allowed(
+            "s3://tenant-alpha/images/logo.png",
+            &allowed
+        ));
+        assert!(is_source_allowed("http://[::1]:9000/test.png", &allowed));
+        assert!(!is_source_allowed(
+            "https://untrusted.invalid/a.png",
+            &allowed
+        ));
+    }
+
+    #[test]
+    fn jiff_formats_rfc1123_utc_timestamps() {
+        let ts = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+        assert_eq!(
+            format_rfc1123_timestamp(ts),
+            "Tue, 14 Nov 2023 22:13:20 GMT"
+        );
+    }
 }

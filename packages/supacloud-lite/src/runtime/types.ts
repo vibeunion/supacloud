@@ -45,6 +45,11 @@ export interface BackendConfig {
    * core; JWT, RLS, CDC triggers and binary broadcasts stay in Bun.
    */
   realtimeCore?: import('./realtime/engine.js').RealtimeProtocolCore
+  /**
+   * PostgreSQL persistence and cold-start recovery options for Yrs CRDT room
+   * snapshots (`realtime.crdt_snapshots`). Enabled by default.
+   */
+  realtimeCrdtPersistence?: boolean | import('./realtime/engine.js').RealtimeCrdtPersistenceOptions
   /** Secret used to sign/verify every JWT. Defaults to the Supabase local-dev secret. */
   jwtSecret?: string
   /**

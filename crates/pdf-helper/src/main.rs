@@ -1,17 +1,12 @@
-mod ops;
-mod pages;
-mod render;
-mod watermark;
-
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::ops::{run_extract, run_info, run_merge, run_scrub, run_split};
-use crate::render::run_thumbnail;
-use crate::watermark::{run_watermark, WatermarkOptions};
+use supacloud_pdf_helper::ops::{run_extract, run_info, run_merge, run_scrub, run_split};
+use supacloud_pdf_helper::render::run_thumbnail;
+use supacloud_pdf_helper::watermark::{run_watermark, WatermarkOptions};
 
 const USAGE: &str = "\
 usage: supacloud-pdf-helper <command> [options]

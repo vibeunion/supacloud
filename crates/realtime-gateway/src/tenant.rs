@@ -1,23 +1,19 @@
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use hmac::{Hmac, Mac};
+use dashmap::DashMap;
 use jsonwebtoken::jwk::JwkSet;
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use parking_lot::RwLock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::Sha256;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
+use supacloud_runtime_core::jwt::{UnifiedJwtVerifier, VerifiedJwtClaims};
 
-type HmacSha256 = Hmac<Sha256>;
+pub type JwtClaims = VerifiedJwtClaims;
 
 /// Loose JWKS object. `JwkSet` has no `JsonSchema` impl; this is the wire shape
 /// the Management API sends (`{ "keys": [ ... ] }`).
 #[derive(Debug, Clone, JsonSchema)]
 #[schemars(inline, deny_unknown_fields)]
 pub(crate) struct JsonWebKeySetDocument {
-    // Read by the JsonSchema derive. The gateway still stores `JwkSet`.
     #[allow(dead_code)]
     pub keys: Vec<Value>,
 }
@@ -111,8 +107,6 @@ struct WrappedTenantExtension {
 }
 
 impl TenantConfig {
-    /// Accept both the flat gateway contract and the Management API
-    /// `{ tenant: { ..., extensions: [postgres_cdc_rls] } }` payload.
     pub fn from_registration(value: Value) -> Result<Self, String> {
         if let Ok(tenant) = serde_json::from_value::<TenantConfig>(value.clone()) {
             if !tenant.id.trim().is_empty() && !tenant.jwt_secret.is_empty() {
@@ -192,173 +186,103 @@ impl TenantConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JwtClaims {
-    pub role: Option<String>,
-    pub sub: Option<String>,
-    pub exp: Option<u64>,
-    #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
-}
-
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct TenantRegistry {
-    tenants: RwLock<HashMap<String, TenantConfig>>,
-    global_jwt_secret: RwLock<Option<String>>,
+    tenants: DashMap<String, TenantConfig>,
+    verifier: UnifiedJwtVerifier,
 }
 
 impl TenantRegistry {
     pub fn new(global_jwt_secret: Option<String>) -> Arc<Self> {
         Arc::new(Self {
-            tenants: RwLock::new(HashMap::new()),
-            global_jwt_secret: RwLock::new(global_jwt_secret),
+            tenants: DashMap::new(),
+            verifier: UnifiedJwtVerifier::new(global_jwt_secret),
         })
     }
 
     pub fn set_global_jwt_secret(&self, secret: String) {
-        *self.global_jwt_secret.write() = Some(secret);
+        self.verifier.set_global_secret(secret);
     }
 
     pub fn register(&self, config: TenantConfig) {
-        let mut map = self.tenants.write();
         let key = config.id.clone();
         if let Some(ext) = &config.external_id {
-            map.insert(ext.clone(), config.clone());
+            self.tenants.insert(ext.clone(), config.clone());
         }
-        map.insert(key, config);
+        self.tenants.insert(key, config);
     }
 
     pub fn get(&self, id: &str) -> Option<TenantConfig> {
-        self.tenants.read().get(id).cloned()
+        self.tenants.get(id).map(|e| e.value().clone())
     }
 
     pub fn remove(&self, id: &str) -> Option<TenantConfig> {
-        let mut map = self.tenants.write();
-        let removed = map.remove(id);
+        let removed = self.tenants.remove(id).map(|(_, v)| v);
         if let Some(ref tenant) = removed {
             if let Some(ref ext) = tenant.external_id {
-                map.remove(ext);
+                if ext != id {
+                    self.tenants.remove(ext);
+                }
             }
         }
         removed
     }
 
     pub fn list(&self) -> Vec<TenantConfig> {
-        self.tenants.read().values().cloned().collect()
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for entry in self.tenants.iter() {
+            let cfg = entry.value();
+            if seen.insert(cfg.id.clone()) {
+                out.push(cfg.clone());
+            }
+        }
+        out
     }
 
-    /// Resolve tenant from project_ref, host, or API key
     pub fn resolve_tenant(&self, candidate: &str) -> Option<TenantConfig> {
         if candidate.is_empty() {
             return None;
         }
-
-        let map = self.tenants.read();
-        if let Some(tenant) = map.get(candidate) {
-            return Some(tenant.clone());
+        if let Some(tenant) = self.tenants.get(candidate) {
+            return Some(tenant.value().clone());
         }
-
-        // Try extracting subdomain from candidate (e.g. "default.api.localhost" -> "default")
         if let Some(subdomain) = candidate.split('.').next() {
-            if let Some(tenant) = map.get(subdomain) {
-                return Some(tenant.clone());
+            if let Some(tenant) = self.tenants.get(subdomain) {
+                return Some(tenant.value().clone());
             }
         }
-
-        // Try matching by decoding token claims if candidate is a JWT
         if let Some(claims) = self.decode_jwt_unverified(candidate) {
             if let Some(ref_val) = claims.extra.get("ref").and_then(|v| v.as_str()) {
-                if let Some(tenant) = map.get(ref_val) {
-                    return Some(tenant.clone());
+                if let Some(tenant) = self.tenants.get(ref_val) {
+                    return Some(tenant.value().clone());
                 }
             }
         }
-
         None
     }
 
-    /// Decode JWT header & payload without verifying signature
     pub fn decode_jwt_unverified(&self, token: &str) -> Option<JwtClaims> {
-        let parts: Vec<&str> = token.split('.').collect();
-        if parts.len() != 3 {
-            return None;
-        }
-
-        let payload_bytes = URL_SAFE_NO_PAD.decode(parts[1]).ok()?;
-        serde_json::from_slice::<JwtClaims>(&payload_bytes).ok()
+        UnifiedJwtVerifier::decode_unverified(token)
     }
 
-    /// Verify HS256 JWT and return the payload object `realtime.subscription.claims` stores.
     pub fn verify_jwt_payload(&self, token: &str, tenant_secret: Option<&str>) -> Option<Value> {
         self.verify_jwt(token, tenant_secret)?;
-        let payload = token.split('.').nth(1)?;
-        let payload_bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
-        serde_json::from_slice::<Value>(&payload_bytes).ok()
+        UnifiedJwtVerifier::extract_raw_payload_json(token)
     }
 
-    /// Verify HS256 JWT using tenant secret or global secret
     pub fn verify_jwt(&self, token: &str, tenant_secret: Option<&str>) -> Option<JwtClaims> {
-        let parts: Vec<&str> = token.split('.').collect();
-        if parts.len() != 3 {
-            return None;
-        }
-
-        let signing_input = format!("{}.{}", parts[0], parts[1]);
-        let signature_bytes = URL_SAFE_NO_PAD.decode(parts[2]).ok()?;
-
-        // Candidates: tenant secret, or global secret
-        let mut candidate_secrets = Vec::new();
-        if let Some(s) = tenant_secret {
-            if !s.is_empty() {
-                candidate_secrets.push(s);
-            }
-        }
-        let global = self.global_jwt_secret.read();
-        if let Some(ref g) = *global {
-            if !g.is_empty() {
-                candidate_secrets.push(g.as_str());
-            }
-        }
-
-        let mut verified = false;
-        for secret in candidate_secrets {
-            if let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) {
-                mac.update(signing_input.as_bytes());
-                if mac.verify_slice(&signature_bytes).is_ok() {
-                    verified = true;
-                    break;
-                }
-            }
-        }
-
-        if !verified {
-            return None;
-        }
-
-        let claims = self.decode_jwt_unverified(token)?;
-
-        // Verify expiry if present
-        if let Some(exp) = claims.exp {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            if exp < now {
-                return None;
-            }
-        }
-
-        Some(claims)
+        self.verifier.verify_hs256(token, tenant_secret)
     }
 
-    /// Verify a project socket token against both the legacy HS256 secret and
-    /// the project's public JWKS. Shared-auth projects sign user tokens with
-    /// ES256/RS256/EdDSA, while their anon key remains HS256.
     pub fn verify_jwt_for_tenant(&self, token: &str, tenant: &TenantConfig) -> Option<JwtClaims> {
-        if let Some(claims) = self.verify_jwt(token, Some(&tenant.jwt_secret)) {
+        if let Some(claims) = self.verifier.verify_hs256(token, Some(&tenant.jwt_secret)) {
             return Some(claims);
         }
-        self.verify_jwt_with_jwks(token, tenant.jwt_jwks.as_ref())
+        tenant
+            .jwt_jwks
+            .as_ref()
+            .and_then(|jwks| self.verifier.verify_jwk_set(token, jwks))
     }
 
     pub fn verify_jwt_payload_for_tenant(
@@ -367,56 +291,18 @@ impl TenantRegistry {
         tenant: &TenantConfig,
     ) -> Option<Value> {
         self.verify_jwt_for_tenant(token, tenant)?;
-        let payload = token.split('.').nth(1)?;
-        let payload_bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
-        serde_json::from_slice::<Value>(&payload_bytes).ok()
-    }
-
-    fn verify_jwt_with_jwks(&self, token: &str, jwks: Option<&JwkSet>) -> Option<JwtClaims> {
-        let jwks = jwks?;
-        let header = decode_header(token).ok()?;
-        if !matches!(
-            header.alg,
-            Algorithm::ES256 | Algorithm::RS256 | Algorithm::EdDSA
-        ) {
-            return None;
-        }
-
-        let candidates: Vec<&jsonwebtoken::jwk::Jwk> = match header.kid.as_deref() {
-            Some(kid) => jwks.find(kid).into_iter().collect(),
-            None => jwks.keys.iter().collect(),
-        };
-        for jwk in candidates {
-            if !jwk.is_supported() {
-                continue;
-            }
-            let Ok(key) = DecodingKey::from_jwk(jwk) else {
-                continue;
-            };
-            let mut validation = Validation::new(header.alg);
-            validation.required_spec_claims.clear();
-            validation.validate_aud = false;
-            let Ok(decoded) = decode::<Value>(token, &key, &validation) else {
-                continue;
-            };
-            let Ok(claims) = serde_json::from_value::<JwtClaims>(decoded.claims) else {
-                continue;
-            };
-            if claims
-                .exp
-                .is_some_and(|exp| exp < jsonwebtoken::get_current_timestamp())
-            {
-                continue;
-            }
-            return Some(claims);
-        }
-        None
+        UnifiedJwtVerifier::extract_raw_payload_json(token)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    type HmacSha256 = Hmac<Sha256>;
 
     fn generate_test_jwt(secret: &str, role: &str) -> String {
         let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
@@ -541,7 +427,6 @@ mod tests {
         let registry = TenantRegistry::new(None);
         registry.register(tenant.clone());
 
-        // Generated with a P-256 key whose public JWK is embedded above.
         let token = "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzMjU2LXRlc3Qta2lkIiwidHlwIjoiSldUIn0.eyJyb2xlIjoiYXV0aGVudGljYXRlZCIsInN1YiI6InVzZXItMSIsImV4cCI6NDEwMjQ0NDgwMH0.NJsYOSvcCwhJZP2z2XlU4SN215gutX6T9EG5k5j3Z5GiZpc_cQ7HqOBCsshgHn1i3ezvTmn-wJ8LyGoa4qcacQ";
         let verified = registry.verify_jwt_for_tenant(token, &tenant).unwrap();
         assert_eq!(verified.role.as_deref(), Some("authenticated"));
@@ -577,6 +462,7 @@ mod tests {
 
         assert!(registry.get("proj_123").is_some());
         assert!(registry.get("custom-domain").is_some());
+        assert_eq!(registry.list().len(), 1);
 
         let valid_token = generate_test_jwt("tenant_secret_key_12345", "authenticated");
         let verified = registry.verify_jwt(&valid_token, Some("tenant_secret_key_12345"));

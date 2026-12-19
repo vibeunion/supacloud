@@ -16,10 +16,16 @@ echo "=> Building supacloud-realtime-gateway (release)..."
 TARGET="${SUPACLOUD_REALTIME_GATEWAY_TARGET:-}"
 if [[ -n "$TARGET" ]]; then
     cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --target "$TARGET"
-    TARGET_BIN="${CRATE_DIR}/target/${TARGET}/release/supacloud-realtime-gateway"
+    TARGET_BIN="${SCRIPT_DIR}/crates/target/${TARGET}/release/supacloud-realtime-gateway"
+    if [[ ! -f "$TARGET_BIN" ]]; then
+        TARGET_BIN="${CRATE_DIR}/target/${TARGET}/release/supacloud-realtime-gateway"
+    fi
 else
     cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml"
-    TARGET_BIN="${CRATE_DIR}/target/release/supacloud-realtime-gateway"
+    TARGET_BIN="${SCRIPT_DIR}/crates/target/release/supacloud-realtime-gateway"
+    if [[ ! -f "$TARGET_BIN" ]]; then
+        TARGET_BIN="${CRATE_DIR}/target/release/supacloud-realtime-gateway"
+    fi
 fi
 
 if [[ ! -f "$TARGET_BIN" ]]; then
