@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.167.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.166.0...management-api-v0.167.0) (2026-12-19)
+
+
+### Features
+
+* **rust-ops,management-api:** unify single-track Rust data-gateway default, opsd hooks, and installer delivery ([#3258](https://github.com/vibeunion/supacloud/issues/3258)) ([73543cb](https://github.com/vibeunion/supacloud/commit/73543cbcce6671b63f168001c448d8513e34ed68))
+
 ## [0.166.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.165.2...management-api-v0.166.0) (2026-12-19)
 
 
