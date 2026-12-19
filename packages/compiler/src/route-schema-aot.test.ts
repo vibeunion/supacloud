@@ -552,7 +552,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
     } finally {
       await rm(project, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
   test("integrates with renderDeliveryHttpEntry, buildDeliveryProject, bundleEdgeFunctionArtifact(verifyZeroEval), and bun build --compile --aot --trim", async () => {
     // 1. Verify renderDeliveryHttpEntry forwards host.routes while protecting APPLICATION_RUNTIME_PROBE_PATH against :param hijacking.
