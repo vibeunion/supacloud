@@ -6,6 +6,7 @@ export {
   bundleEdgeFunctionArtifact,
   createEdgeRuntimePlugins,
   sanitizeAndVerifyEdgeBundle,
+  verifyZeroEvalEdgeBundle,
 } from "./edge-bundle";
 export type {
   EdgeBundleArtifact,
@@ -484,6 +485,7 @@ export {
   compilePrecompiledTypeBoxValidator,
   compileTypeBoxStaticValidator,
   createPrecompiledTypeBoxCheck,
+  renderInlineTypeBoxValidatorsBlock,
   renderTypeBoxValidatorsModule,
 } from "./typebox-aot";
 export type {
@@ -494,3 +496,15 @@ export type {
   TypeBoxStaticTypeImport,
   TypeBoxStaticValidatorEntry,
 } from "./typebox-aot";
+export {
+  collectCompiledRouteValidators,
+  extractCatalogRouteSchemas,
+  extractStaticSchemaFromDeclaration,
+  routeSchemaGraphKey,
+} from "./route-schema-aot";
+export type {
+  CollectedCompiledRouteValidators,
+  ExtractedStaticRouteSchema,
+  StaticRouteSchemaSkipReason,
+  StaticSchemaDeclarationResolver,
+} from "./route-schema-aot";

@@ -1,5 +1,11 @@
 {
   "version": 1,
+  "semantic": {
+    "version": 1,
+    "policyVersion": "semantic-governance-v1",
+    "hash": "1d84605c814ce0e7c94d977a97487c35f361b93320080dbcc42d54dddc65c4dc",
+    "nodeCount": 8
+  },
   "modules": [
     {
       "name": "webhook",
@@ -124,6 +130,7 @@
         {
           "className": "UpdateWebhook",
           "name": "webhook.update.v1",
+          "file": "update.command.ts",
           "permission": "webhook.update",
           "rpc": "webhookUpdate",
           "transaction": "required",
@@ -143,6 +150,12 @@
   "executionPlan": {
     "version": 1,
     "compiler": "@supacloud/compiler",
+    "semantic": {
+      "version": 1,
+      "policyVersion": "semantic-governance-v1",
+      "hash": "1d84605c814ce0e7c94d977a97487c35f361b93320080dbcc42d54dddc65c4dc",
+      "nodeCount": 8
+    },
     "host": {
       "adapter": "elysia",
       "api": "2.x",
@@ -248,6 +261,7 @@
             "stages": [
               "handler"
             ],
+            "auth": "public",
             "guards": [],
             "canMatch": [],
             "canDeactivate": [],
@@ -276,6 +290,7 @@
             "stages": [
               "handler"
             ],
+            "auth": "public",
             "guards": [],
             "canMatch": [],
             "canDeactivate": [],
@@ -305,6 +320,7 @@
             "transaction": "required",
             "idempotency": "required",
             "branches": [],
+            "branchesFallback": "reject",
             "requiredCapabilities": {
               "permission": true,
               "audit": true,
@@ -334,6 +350,7 @@
         "permission": "webhook.update",
         "rpc": "webhookUpdate",
         "branches": [],
+        "branchesFallback": "reject",
         "transaction": "required",
         "audit": "webhook.updated",
         "idempotency": "required"

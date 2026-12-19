@@ -1,0 +1,746 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { Value } from "typebox/value";
+import * as ts from "@supacloud/db/typescript";
+import { checkProject, compileProject } from "./compile";
+import { buildDeliveryProject } from "./delivery-build";
+import { renderDeliveryHttpEntry } from "./delivery-http";
+import { APPLICATION_RUNTIME_PROBE_PATH } from "./delivery-readiness";
+import { bundleEdgeFunctionArtifact, verifyZeroEvalEdgeBundle } from "./edge-bundle";
+import { FIXTURE_TSCONFIG, RUNTIME_SOURCE } from "./fixtures/runtime-source";
+import { createDependencyGraphCache } from "./incremental";
+import {
+  collectCompiledRouteValidators,
+  extractStaticSchemaFromDeclaration,
+} from "./route-schema-aot";
+import { scanGeneratedArtifacts } from "./type-safety";
+
+async function extractNamedSchemasFromSource(
+  files: Readonly<Record<string, string>>,
+  entryFile: string,
+  exportNames: readonly string[],
+) {
+  const dir = await mkdtemp(join(tmpdir(), "route-schema-ast-"));
+  try {
+    await mkdir(join(dir, "node_modules"), { recursive: true });
+    for (const pkg of ["typebox", "elysia", "@types", "bun-types"]) {
+      const candidate = pkg === "elysia"
+        ? resolve(import.meta.dir, "../../elysia/node_modules/elysia")
+        : resolve(import.meta.dir, "../node_modules", pkg);
+      if (existsSync(candidate)) {
+        await symlink(candidate, join(dir, "node_modules", pkg));
+      }
+    }
+    for (const [rel, content] of Object.entries(files)) {
+      const full = join(dir, rel);
+      await mkdir(resolve(full, ".."), { recursive: true });
+      await writeFile(full, content, "utf8");
+    }
+    const entryPath = join(dir, entryFile);
+    await using program = await ts.createProgram(
+      Object.keys(files).map((rel) => join(dir, rel)),
+      {
+        strict: true,
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        skipLibCheck: true,
+      },
+    );
+    const checker = program.getTypeChecker();
+    const sf = program.getSourceFile(entryPath);
+    if (!sf) throw new Error("Missing entry source file");
+
+    const resolveIdentifier = async (id: ts.Identifier): Promise<ts.Declaration | undefined> => {
+      let sym = await checker.getSymbolAtLocation(id);
+      if (!sym) return undefined;
+      let decls = await ts.declarationsOf(sym);
+      for (let guard = 0; guard < 4; guard += 1) {
+        const isAlias = decls.some(
+          (d) => ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d),
+        );
+        if (!isAlias || !(sym.flags & ts.SymbolFlags.Alias)) break;
+        sym = await checker.getAliasedSymbol(sym);
+        decls = await ts.declarationsOf(sym);
+      }
+      return decls[0];
+    };
+
+    const results = new Map<string, Awaited<ReturnType<typeof extractStaticSchemaFromDeclaration>>>();
+    for (const stmt of sf.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && exportNames.includes(decl.name.text)) {
+          results.set(
+            decl.name.text,
+            await extractStaticSchemaFromDeclaration(decl, resolveIdentifier),
+          );
+        }
+      }
+    }
+    return results;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipeline", () => {
+  test("extracts Type.*, Elysia t.*, plain JSON Schema literals, cross-file consts & TS enums without executing source", async () => {
+    const extracted = await extractNamedSchemasFromSource(
+      {
+        "shared.ts": [
+          'import { t } from "elysia";',
+          'throw new Error("SHARED_MODULE_MUST_NEVER_EXECUTE");',
+          "export enum TicketPriority { Low = 1, High = 2 }",
+          'export enum TicketState { Open = "open", Closed = "closed" }',
+          'export const REGION_CODES = ["ap-northeast-1", "us-east-1"] as const;',
+          'export const BaseAuditFields = t.Object({ tenantId: t.String({ format: "uuid" }) });',
+        ].join("\n"),
+        "contracts.ts": [
+          'import { Type } from "typebox";',
+          'import { t } from "elysia";',
+          'import { BaseAuditFields, REGION_CODES, TicketPriority, TicketState } from "./shared";',
+          'throw new Error("CONTRACTS_MODULE_MUST_NEVER_EXECUTE");',
+          "",
+          "const BaseTicket = Type.Object({",
+          '  code: t.RegExp(/^[A-Z]{2}-\\d{3}$/),',
+          "  priority: Type.Enum(TicketPriority),",
+          "  state: t.Enum(TicketState),",
+          "  region: t.UnionEnum(REGION_CODES),",
+          "  note: t.Nullable(t.String({ maxLength: 40 })),",
+          "  hint: t.MaybeEmpty(t.String({ minLength: 2 })),",
+          "  coords: Type.Tuple([Type.Number(), Type.Integer({ minimum: 0 })]),",
+          "  labels: Type.Record(Type.String({ minLength: 1 }), Type.Boolean()),",
+          "});",
+          "",
+          "export const CreateTicketBody = t.Composite([",
+          "  BaseAuditFields,",
+          "  Type.Pick(BaseTicket, [\"code\", \"priority\", \"state\", \"region\", \"note\", \"hint\", \"coords\", \"labels\"]),",
+          "  t.Object({",
+          "    ...Type.Partial(Type.Omit(BaseTicket, [\"coords\", \"labels\"])).properties,",
+          "    nonEmptyTag: t.Not(t.Literal(\"forbidden\")),",
+          "  }),",
+          "], { additionalProperties: false });",
+          "",
+          "export const OptionalFilterQuery = t.Optional(t.Object({ limit: t.Integer({ minimum: 1, maximum: 50 }) }));",
+          "",
+          "export const PlainJsonReceipt = {",
+          '  type: "object",',
+          "  properties: {",
+          '    ok: { const: true },',
+          '    ticketId: { type: "string", minLength: 3 },',
+          "  },",
+          '  required: ["ok", "ticketId"],',
+          "  additionalProperties: false,",
+          "} as const;",
+          "",
+          "export const SkippedOpaque = Type.Unknown();",
+          "export const SkippedNumeric = t.Object({ page: t.Numeric({ minimum: 1 }) });",
+          "export const SkippedTransform = Type.Codec(Type.String()).Decode((v) => v.trim()).Encode((v) => v);",
+        ].join("\n"),
+      },
+      "contracts.ts",
+      [
+        "CreateTicketBody",
+        "OptionalFilterQuery",
+        "PlainJsonReceipt",
+        "SkippedOpaque",
+        "SkippedNumeric",
+        "SkippedTransform",
+      ],
+    );
+
+    const createBody = extracted.get("CreateTicketBody");
+    expect(createBody?.kind).toBe("resolved");
+    if (createBody?.kind !== "resolved") throw new Error("expected resolved CreateTicketBody");
+
+    const validPayload = {
+      tenantId: "550e8400-e29b-41d4-a716-446655440000",
+      code: "SC-101",
+      priority: 2,
+      state: "open",
+      region: "ap-northeast-1",
+      note: null,
+      coords: [35.68, 4],
+      labels: { urgent: true },
+      nonEmptyTag: "allowed",
+    };
+    expect(Value.Check(createBody.schema, validPayload)).toBe(true);
+    expect(Value.Check(createBody.schema, { ...validPayload, code: "bad" })).toBe(false);
+    expect(Value.Check(createBody.schema, { ...validPayload, priority: 99 })).toBe(false);
+    expect(Value.Check(createBody.schema, { ...validPayload, region: "eu-west-1" })).toBe(false);
+    expect(Value.Check(createBody.schema, { ...validPayload, nonEmptyTag: "forbidden" })).toBe(false);
+    expect(Value.Check(createBody.schema, { ...validPayload, undeclared: 1 })).toBe(false);
+
+    const optionalQuery = extracted.get("OptionalFilterQuery");
+    expect(optionalQuery?.kind).toBe("resolved");
+    if (optionalQuery?.kind === "resolved") {
+      expect(Value.Check(optionalQuery.schema, undefined)).toBe(true);
+      expect(Value.Check(optionalQuery.schema, { limit: 10 })).toBe(true);
+      expect(Value.Check(optionalQuery.schema, { limit: 0 })).toBe(false);
+    }
+
+    const plainJson = extracted.get("PlainJsonReceipt");
+    expect(plainJson?.kind).toBe("resolved");
+    if (plainJson?.kind === "resolved") {
+      expect(Value.Check(plainJson.schema, { ok: true, ticketId: "TCK-1" })).toBe(true);
+      expect(Value.Check(plainJson.schema, { ok: false, ticketId: "TCK-1" })).toBe(false);
+    }
+
+    expect(extracted.get("SkippedOpaque")).toEqual({ kind: "skipped", reason: "opaque" });
+    expect(extracted.get("SkippedNumeric")).toEqual({ kind: "skipped", reason: "codec-or-transform" });
+    expect(extracted.get("SkippedTransform")).toEqual({ kind: "skipped", reason: "codec-or-transform" });
+
+    // Unresolved JSON Schema $ref / dependentSchemas must skip static codegen rather than miscompiling to false.
+    const refCollected = collectCompiledRouteValidators(
+      {
+        routeSchemas: {
+          "src/ref:RefSchema": {
+            type: "object",
+            properties: { node: { $ref: "#/$defs/Node" } },
+            $defs: { Node: { type: "string" } },
+          },
+        },
+      },
+      [{
+        name: "ref-mod",
+        className: "RefModule",
+        file: "src/ref.module.ts",
+        line: 1,
+        imports: [],
+        providers: [],
+        commands: [],
+        queries: [],
+        exports: [],
+        controllers: [{
+          className: "RefController",
+          path: "/ref",
+          scope: "application",
+          deps: [],
+          file: "src/ref.controller.ts",
+          importPath: "src/ref.controller",
+          schemaImports: { RefSchema: "src/ref" },
+          routes: [{ method: "POST", path: "/", handler: "check", body: "RefSchema" }],
+        }],
+      }],
+    );
+    expect(refCollected.validatorCount).toBe(0);
+  });
+
+  test("compileProject embeds inline validators, supports standalone validators.ts, incremental cache, ZModel schemas & requireStaticValidators", async () => {
+    const project = await mkdtemp(join(tmpdir(), "compiler-route-aot-e2e-"));
+    try {
+      await mkdir(join(project, "node_modules"), { recursive: true });
+      await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
+      await symlink(resolve(import.meta.dir, "../../elysia/node_modules/elysia"), join(project, "node_modules/elysia"));
+      await mkdir(join(project, "src"), { recursive: true });
+
+      await writeFile(join(project, "tsconfig.json"), FIXTURE_TSCONFIG, "utf8");
+      await writeFile(
+        join(project, "schema.zmodel"),
+        [
+          "enum OrderStatus {",
+          "  PENDING",
+          "  PAID",
+          "}",
+          "model OrderRecord {",
+          "  id String @id",
+          "  amount Int",
+          "  status OrderStatus",
+          "  memo String?",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/runtime.ts"),
+        [
+          RUNTIME_SOURCE.replaceAll("() => {}", "(..._args: unknown[]) => {}"),
+          "export const Param = (_name?: string | Record<string, unknown>) => (..._args: unknown[]) => {};",
+          "export const Cookie = (_name?: string) => (..._args: unknown[]) => {};",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/contracts.ts"),
+        [
+          'import { Type } from "typebox";',
+          'import { t } from "elysia";',
+          "",
+          "export const OrderParams = Type.Object({",
+          '  id: Type.String({ pattern: "^ord_[a-z0-9]+$" }),',
+          "}, { additionalProperties: false });",
+          "",
+          "export const OrderQuery = t.Object({",
+          '  currency: t.UnionEnum(["USD", "JPY"]),',
+          "}, { additionalProperties: false });",
+          "",
+          "export const OrderHeaders = Type.Object({",
+          '  "x-tenant-id": Type.String({ format: "uuid" }),',
+          "});",
+          "",
+          "export const OrderCookie = Type.Object({",
+          "  session: Type.String({ minLength: 4 }),",
+          "});",
+          "",
+          "export const CreateOrderBody = Type.Object({",
+          "  amount: Type.Integer({ minimum: 1, maximum: 100000 }),",
+          '  status: Type.Union([Type.Literal("PENDING"), Type.Literal("PAID")]),',
+          "  memo: Type.Union([Type.String({ maxLength: 64 }), Type.Null()]),",
+          "}, { additionalProperties: false });",
+          "",
+          "export const OrderErrorResponse = Type.Object({",
+          "  reason: Type.String({ minLength: 1 }),",
+          "}, { additionalProperties: false });",
+          "",
+          "export const AuditPassthrough = Type.Unknown();",
+        ].join("\n"),
+        "utf8",
+      );
+      // Bootstrap models.schema.ts placeholder or compile with zmodel first so TS resolves ../generated/models.schema.
+      await mkdir(join(project, "generated"), { recursive: true });
+      await writeFile(
+        join(project, "generated/models.schema.ts"),
+        [
+          'import { Type } from "typebox";',
+          'export const OrderStatusSchema = Type.Union([Type.Literal("PENDING"), Type.Literal("PAID")]);',
+          "export const OrderRecordSchema = Type.Object({",
+          "  id: Type.String(),",
+          "  amount: Type.Integer(),",
+          "  status: OrderStatusSchema,",
+          "  memo: Type.Union([Type.String(), Type.Null()]),",
+          "}, { additionalProperties: false });",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/contracts-barrel.ts"),
+        'export { CreateOrderBody } from "./contracts";\n',
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/orders.controller.ts"),
+        [
+          'import { Body, Controller, Cookie, Headers, Module, Param, Post, Query } from "./runtime";',
+          'import { CreateOrderBody } from "./contracts-barrel";',
+          "import {",
+          "  AuditPassthrough,",
+          "  OrderCookie,",
+          "  OrderErrorResponse,",
+          "  OrderHeaders,",
+          "  OrderParams,",
+          "  OrderQuery,",
+          '} from "./contracts";',
+          'import { OrderRecordSchema } from "../generated/models.schema";',
+          "",
+          '@Controller("/orders")',
+          "export class OrdersController {",
+          "  @Post(\"/:id\", {",
+          "    params: OrderParams,",
+          "    query: OrderQuery,",
+          "    headers: OrderHeaders,",
+          "    cookie: OrderCookie,",
+          "    body: CreateOrderBody,",
+          "    responses: { 200: OrderRecordSchema, 202: AuditPassthrough, \"4XX\": OrderErrorResponse },",
+          "  })",
+          "  create(",
+          '    @Param("id") id: string,',
+          '    @Query({ name: "currency" }) _currency: string,',
+          '    @Headers("x-tenant-id") _tenantId: string,',
+          '    @Cookie("session") _session: string,',
+          "    @Body() body: { amount: number; status: \"PENDING\" | \"PAID\"; memo: string | null },",
+          "    ctx: { set: { status?: number } },",
+          "  ) {",
+          "    if (body.amount === 404) {",
+          "      ctx.set.status = 404;",
+          '      return { reason: "order_missing" };',
+          "    }",
+          "    if (body.amount === 500) {",
+          "      return { invalidOutputShape: true };",
+          "    }",
+          "    if (body.amount === 202) {",
+          "      ctx.set.status = 202;",
+          "      return { queued: true, arbitrary: [1, 2, 3] };",
+          "    }",
+          "    return { id, amount: body.amount, status: body.status, memo: body.memo };",
+          "  }",
+          "}",
+          "",
+          '@Module({ name: "orders", controllers: [OrdersController] })',
+          "export class OrdersModule {}",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/ping.module.ts"),
+        [
+          'import { Controller, Get, Module } from "./runtime";',
+          'import { Type } from "typebox";',
+          "export const PingResponse = Type.Object({ pong: Type.Boolean() }, { additionalProperties: false });",
+          '@Controller("/ping")',
+          "export class PingController {",
+          '  @Get("/", { effect: false, response: PingResponse })',
+          "  ping() { return { pong: true }; }",
+          "}",
+          '@Module({ name: "ping", controllers: [PingController] })',
+          "export class PingModule {}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const cache = createDependencyGraphCache();
+      const compileOpts = {
+        rootDir: join(project, "src"),
+        outDir: join(project, "generated"),
+        zmodel: join(project, "schema.zmodel"),
+        generateValidators: true,
+        requireRouteContracts: false,
+        strict: false,
+        cache,
+      };
+      const first = await compileProject(compileOpts);
+      expect(first.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      expect(first.written).toContain(join(project, "generated/validators.ts"));
+
+      const appCode = await readFile(join(project, "generated/application.ts"), "utf8");
+      const validatorsCode = await readFile(join(project, "generated/validators.ts"), "utf8");
+      expect(appCode).toContain("__aotValidate_CreateOrderBody");
+      expect(appCode).toContain("__aotValidate_OrderRecordSchema");
+      expect(appCode).toContain("validators: { body: __aotValidate_CreateOrderBody");
+      expect(appCode).not.toContain('from "typebox');
+      expect(validatorsCode).toContain("export const ROUTE_VALIDATORS");
+      expect(validatorsCode).not.toContain('from "typebox');
+
+      const checked = await checkProject(compileOpts);
+      expect(checked.upToDate, checked.mismatches.join(", ")).toBe(true);
+
+      // Modify only ping.module.ts and verify incremental cache reuses `orders` while retaining all `orders` route validators!
+      await writeFile(
+        join(project, "src/ping.module.ts"),
+        (await readFile(join(project, "src/ping.module.ts"), "utf8")).replace("pong: true", "pong: false"),
+        "utf8",
+      );
+      const second = await compileProject({
+        ...compileOpts,
+        changedPaths: [join(project, "src/ping.module.ts")],
+      });
+      expect(second.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      expect(second.stats?.reusedModules).toContain("orders");
+      const secondAppCode = await readFile(join(project, "generated/application.ts"), "utf8");
+      expect(secondAppCode).toContain("__aotValidate_CreateOrderBody");
+      expect(secondAppCode).toContain("__aotValidate_OrderRecordSchema");
+
+      // Modify external contracts.ts (leaving orders.controller.ts untouched) and verify incremental cache invalidates `orders` and updates the emitted validator constraint!
+      await writeFile(
+        join(project, "src/contracts.ts"),
+        (await readFile(join(project, "src/contracts.ts"), "utf8")).replace("maximum: 100000", "maximum: 250000"),
+        "utf8",
+      );
+      const third = await compileProject({
+        ...compileOpts,
+        changedPaths: [join(project, "src/contracts.ts")],
+      });
+      expect(third.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      expect(third.stats?.reanalyzedModules).toContain("orders");
+      const thirdAppCode = await readFile(join(project, "generated/application.ts"), "utf8");
+      expect(thirdAppCode).toContain("250000");
+
+      // Dynamically load generated/application.ts into zero-Elysia createBunNativeApplication with requireStaticValidators: true!
+      const generatedApp = await import(`${pathToFileURL(join(project, "generated/application.ts")).href}?t=${Date.now()}`) as {
+        createCompiledModules: () => readonly unknown[];
+      };
+      const bunNativeMod = await import(pathToFileURL(resolve(import.meta.dir, "../../elysia/src/bun-native.ts")).href) as {
+        createBunNativeApplication: (opts: {
+          modules: readonly unknown[];
+          requireStaticValidators?: boolean;
+          requestContext?: (req: Request, httpCtx: unknown) => unknown;
+        }) => {
+          initialize: () => Promise<void>;
+          destroy: () => Promise<void>;
+          fetch: (request: Request) => Response | Promise<Response>;
+        };
+      };
+      const app = bunNativeMod.createBunNativeApplication({
+        modules: generatedApp.createCompiledModules(),
+        requireStaticValidators: true,
+        requestContext: (_req, httpCtx) => httpCtx,
+      });
+
+      try {
+        await app.initialize();
+        const validReq = new Request("http://localhost/orders/ord_abc123?currency=JPY", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-tenant-id": "550e8400-e29b-41d4-a716-446655440000",
+            cookie: "session=sess_9876",
+          },
+          body: JSON.stringify({ amount: 2500, status: "PAID", memo: null }),
+        });
+        const okRes = await app.fetch(validReq);
+        expect(okRes.status).toBe(200);
+        expect(await okRes.json()).toEqual({
+          id: "ord_abc123",
+          amount: 2500,
+          status: "PAID",
+          memo: null,
+        });
+
+        // Invalid path param -> 422
+        const badParamRes = await app.fetch(new Request("http://localhost/orders/BAD-ID?currency=JPY", {
+          method: "POST",
+          headers: validReq.headers,
+          body: JSON.stringify({ amount: 100, status: "PENDING", memo: null }),
+        }));
+        expect(badParamRes.status).toBe(422);
+
+        // Invalid header UUID -> 422
+        const badHeaderRes = await app.fetch(new Request("http://localhost/orders/ord_abc123?currency=JPY", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-tenant-id": "not-a-uuid",
+            cookie: "session=sess_9876",
+          },
+          body: JSON.stringify({ amount: 100, status: "PENDING", memo: null }),
+        }));
+        expect(badHeaderRes.status).toBe(422);
+
+        // 4XX status-family response contract passes valid OrderErrorResponse
+        const notFoundRes = await app.fetch(new Request("http://localhost/orders/ord_abc123?currency=USD", {
+          method: "POST",
+          headers: validReq.headers,
+          body: JSON.stringify({ amount: 404, status: "PENDING", memo: "check" }),
+        }));
+        expect(notFoundRes.status).toBe(404);
+        expect(await notFoundRes.json()).toEqual({ reason: "order_missing" });
+
+        // 202 opaque response passes arbitrary JSON while 200 enforces ZModel OrderRecordSchema
+        const acceptedRes = await app.fetch(new Request("http://localhost/orders/ord_abc123?currency=USD", {
+          method: "POST",
+          headers: validReq.headers,
+          body: JSON.stringify({ amount: 202, status: "PENDING", memo: null }),
+        }));
+        expect(acceptedRes.status).toBe(202);
+        expect(await acceptedRes.json()).toEqual({ queued: true, arbitrary: [1, 2, 3] });
+
+        const invalidOutRes = await app.fetch(new Request("http://localhost/orders/ord_abc123?currency=USD", {
+          method: "POST",
+          headers: validReq.headers,
+          body: JSON.stringify({ amount: 500, status: "PENDING", memo: null }),
+        }));
+        expect(invalidOutRes.status).toBe(500);
+        expect(await invalidOutRes.json()).toMatchObject({ code: "RESPONSE_VALIDATION_ERROR" });
+      } finally {
+        await app.destroy();
+      }
+
+      // Disabling generateRouteValidators omits inline validators block cleanly.
+      const disabled = await compileProject({
+        ...compileOpts,
+        generateRouteValidators: false,
+        generateValidators: false,
+      });
+      expect(disabled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      const disabledCode = await readFile(join(project, "generated/application.ts"), "utf8");
+      expect(disabledCode).not.toContain("__aotValidate_");
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
+  });
+
+  test("integrates with renderDeliveryHttpEntry, buildDeliveryProject, bundleEdgeFunctionArtifact(verifyZeroEval), and bun build --compile --aot --trim", async () => {
+    // 1. Verify renderDeliveryHttpEntry forwards host.routes while protecting APPLICATION_RUNTIME_PROBE_PATH against :param hijacking.
+    const httpEntry = renderDeliveryHttpEntry("/app/generated", "/app/src/host.ts", false);
+    expect(httpEntry).toContain("routes?: Readonly<Record<string,");
+    expect(httpEntry).toContain(`deliveryRoutes[${JSON.stringify(APPLICATION_RUNTIME_PROBE_PATH)}] = probeHandlers;`);
+    expect(httpEntry).toContain("...(deliveryRoutes ? { routes: deliveryRoutes } : {})");
+    const entrySafety = await scanGeneratedArtifacts({ "delivery-http-entry.ts": httpEntry }, true);
+    expect(entrySafety).toEqual([]);
+
+    // 2. Verify verifyZeroEvalEdgeBundle rejects executable eval/new Function/ElysiaAdapter (including template interpolations) without false-positiving on comments or string literals.
+    expect(() => verifyZeroEvalEdgeBundle('const f = new Function("return 1");', "bad-fn")).toThrow(/new Function/);
+    expect(() => verifyZeroEvalEdgeBundle('const x = eval("1 + 1");', "bad-eval")).toThrow(/eval/);
+    expect(() => verifyZeroEvalEdgeBundle('const msg = `bad: ${eval("1")}`;', "bad-tpl-eval")).toThrow(/eval/);
+    expect(() => verifyZeroEvalEdgeBundle("const adapter = ElysiaAdapter;", "bad-elysia")).toThrow(/ElysiaAdapter/);
+    expect(() => verifyZeroEvalEdgeBundle(
+      ['// new Function("ignored") and eval("ignored")', 'const err = "do not call eval(x) or new Function(x) or ElysiaAdapter";'].join("\n"),
+      "safe-strings",
+    )).not.toThrow();
+
+    // 3. Full compiler -> delivery build -> zero-eval Edge bundle -> Bun 1.5 AOT binary (--compile --aot --trim) & --disallow-code-generation-from-strings!
+    const project = await mkdtemp(join(tmpdir(), "compiler-zero-eval-delivery-"));
+    try {
+      await mkdir(join(project, "node_modules/@supacloud"), { recursive: true });
+      await symlink(resolve(import.meta.dir, "../../elysia"), join(project, "node_modules/@supacloud/elysia"));
+      await symlink(resolve(import.meta.dir, "../../app"), join(project, "node_modules/@supacloud/app"));
+      await symlink(resolve(import.meta.dir, "../../contracts"), join(project, "node_modules/@supacloud/contracts"));
+      await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
+      await symlink(resolve(import.meta.dir, "../node_modules/@types"), join(project, "node_modules/@types"));
+      await symlink(resolve(import.meta.dir, "../node_modules/bun-types"), join(project, "node_modules/bun-types"));
+      await mkdir(join(project, "src"), { recursive: true });
+
+      await writeFile(
+        join(project, "package.json"),
+        JSON.stringify({ name: "zero-eval-aot-app", private: true, type: "module" }),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "tsconfig.json"),
+        FIXTURE_TSCONFIG.replace('"strict": true', '"strict": true, "skipLibCheck": true, "types": ["bun"]'),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/runtime.ts"),
+        RUNTIME_SOURCE.replaceAll("() => {}", "(..._args: unknown[]) => {}"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/invoices.ts"),
+        [
+          'import { Body, Controller, Module, Post } from "./runtime";',
+          'import { Type } from "typebox";',
+          "",
+          "export const CreateInvoiceInput = Type.Object({",
+          '  invoiceNo: Type.String({ pattern: "^INV-[0-9]{4}$" }),',
+          "  cents: Type.Integer({ minimum: 100 }),",
+          "}, { additionalProperties: false });",
+          "",
+          "export const InvoiceReceipt = Type.Object({",
+          "  accepted: Type.Literal(true),",
+          "  invoiceNo: Type.String(),",
+          "  cents: Type.Integer(),",
+          "}, { additionalProperties: false });",
+          "",
+          '@Controller("/invoices")',
+          "export class InvoicesController {",
+          '  @Post("/", { body: CreateInvoiceInput, response: InvoiceReceipt })',
+          "  create(@Body() body: { invoiceNo: string; cents: number }) {",
+          "    return { accepted: true as const, invoiceNo: body.invoiceNo, cents: body.cents };",
+          "  }",
+          "}",
+          "",
+          '@Module({ name: "invoices", controllers: [InvoicesController] })',
+          "export class InvoicesModule {}",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/host.ts"),
+        [
+          'import { createBunNativeApplication, type BunNativeCompiledModule } from "@supacloud/elysia/bun-native";',
+          "export async function createDeliveryApplication(modules: BunNativeCompiledModule[]) {",
+          "  const app = createBunNativeApplication({ modules, requireStaticValidators: true });",
+          "  await app.initialize();",
+          "  return {",
+          "    fetch: app.fetch,",
+          "    routes: app.routes,",
+          "    close: () => app.destroy(),",
+          "  };",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const compileOptions = {
+        rootDir: join(project, "src"),
+        outDir: join(project, "generated"),
+        strict: false,
+        generateClient: false,
+        generateOpenApi: false,
+        generatePermissions: false,
+        generateValidators: true,
+      };
+      const compiled = await compileProject(compileOptions);
+      expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+      const builtDelivery = await buildDeliveryProject(compileOptions, {
+        version: 1,
+        build: { httpApplications: [{ target: "api", source: "host.ts" }] },
+      });
+      expect(builtDelivery.ok, JSON.stringify(builtDelivery.diagnostics)).toBe(true);
+
+      // Bundle an Edge Function entrypoint using the compiler-emitted application.ts + createBunNativeApplication with verifyZeroEval: true!
+      await writeFile(
+        join(project, "src/edge-entry.ts"),
+        [
+          'import { createBunNativeApplication } from "@supacloud/elysia/bun-native";',
+          'import { createCompiledModules } from "../generated/application";',
+          "const app = createBunNativeApplication({ modules: createCompiledModules(), requireStaticValidators: true });",
+          "await app.initialize();",
+          "export default { fetch: app.fetch };",
+        ].join("\n"),
+        "utf8",
+      );
+      const edgeBundle = await bundleEdgeFunctionArtifact({
+        entrypoint: "src/edge-entry.ts",
+        cwd: project,
+        slug: "invoices-aot-edge",
+        minify: false,
+        verifyZeroEval: true,
+      });
+      expect(edgeBundle.code).toContain("__aotValidate_CreateInvoiceInput");
+      expect(edgeBundle.code).not.toContain("ElysiaAdapter");
+      expect(edgeBundle.code).not.toContain("new Function(");
+
+      // Verify execution under `bun --disallow-code-generation-from-strings` AND compiled `bun build --compile --aot --trim` binary!
+      const standaloneEntry = join(project, "src/standalone-check.ts");
+      await writeFile(
+        standaloneEntry,
+        [
+          'import { createBunNativeApplication } from "@supacloud/elysia/bun-native";',
+          'import { createCompiledModules } from "../generated/application";',
+          "const app = createBunNativeApplication({ modules: createCompiledModules(), requireStaticValidators: true });",
+          "await app.initialize();",
+          'const ok = await app.fetch(new Request("http://localhost/invoices", {',
+          '  method: "POST",',
+          '  headers: { "content-type": "application/json" },',
+          '  body: JSON.stringify({ invoiceNo: "INV-2026", cents: 500 }),',
+          "}));",
+          'const bad = await app.fetch(new Request("http://localhost/invoices", {',
+          '  method: "POST",',
+          '  headers: { "content-type": "application/json" },',
+          '  body: JSON.stringify({ invoiceNo: "INVALID", cents: 10 }),',
+          "}));",
+          "const body = await ok.json() as { accepted: boolean; invoiceNo: string; cents: number };",
+          "await app.destroy();",
+          "if (ok.status !== 200 || bad.status !== 422 || !body.accepted) process.exit(1);",
+          "console.log(JSON.stringify({ ok: ok.status, bad: bad.status, invoiceNo: body.invoiceNo }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const noEvalRun = spawnSync(
+        process.execPath,
+        ["--disallow-code-generation-from-strings", standaloneEntry],
+        { cwd: project, encoding: "utf8" },
+      );
+      expect(noEvalRun.status, `${noEvalRun.stdout}\n${noEvalRun.stderr}`).toBe(0);
+      expect(JSON.parse(noEvalRun.stdout.trim())).toEqual({ ok: 200, bad: 422, invoiceNo: "INV-2026" });
+
+      const binaryPath = join(project, "invoices-aot-bin");
+      const aotCompile = spawnSync(
+        process.execPath,
+        ["build", standaloneEntry, "--compile", "--aot", "--trim", "--outfile", binaryPath],
+        { cwd: project, encoding: "utf8" },
+      );
+      expect(aotCompile.status, `${aotCompile.stdout}\n${aotCompile.stderr}`).toBe(0);
+
+      const isolatedDir = await mkdtemp(join(tmpdir(), "compiler-aot-bin-run-"));
+      try {
+        const binRun = spawnSync(binaryPath, [], { cwd: isolatedDir, encoding: "utf8" });
+        expect(binRun.status, binRun.stderr).toBe(0);
+        expect(JSON.parse(binRun.stdout.trim())).toEqual({ ok: 200, bad: 422, invoiceNo: "INV-2026" });
+      } finally {
+        await rm(isolatedDir, { recursive: true, force: true });
+      }
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
