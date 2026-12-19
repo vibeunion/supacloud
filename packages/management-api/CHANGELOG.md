@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.165.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.165.1...management-api-v0.165.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **upgrade:** support Node admin local transport and safe success summary ([#3251](https://github.com/vibeunion/supacloud/issues/3251)) ([f5d7e80](https://github.com/vibeunion/supacloud/commit/f5d7e804b7b79eae8f29a37800a23c2f1049e56e))
+
 ## [0.165.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.165.0...management-api-v0.165.1) (2026-12-19)
 
 

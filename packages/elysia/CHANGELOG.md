@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.52.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.51.2...elysia-v0.52.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **elysia,commands,supacloud-lite:** upgrade PGlite stack and align peer release policy ([#3252](https://github.com/vibeunion/supacloud/issues/3252))
+
+### Bug Fixes
+
+* **elysia,commands,supacloud-lite:** upgrade PGlite stack and align peer release policy ([#3252](https://github.com/vibeunion/supacloud/issues/3252)) ([c8e45b5](https://github.com/vibeunion/supacloud/commit/c8e45b5e68560b84da4d16bf6bf15327958685f3))
+
 ## [0.51.2](https://github.com/vibeunion/supacloud/compare/elysia-v0.51.1...elysia-v0.51.2) (2026-12-19)
 
 
