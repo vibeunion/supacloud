@@ -1,0 +1,89 @@
+[workspace]
+resolver = "2"
+members = [
+    "contracts",
+    "fs-authority",
+    "runtime-core",
+    "realtime-core",
+    "realtime-gateway",
+    "jit-gateway",
+    "opsd",
+    "data-gateway",
+    "worker-supervisor",
+    "platformd",
+    "image-core",
+    "image-gateway",
+]
+default-members = [
+    "contracts",
+    "fs-authority",
+    "runtime-core",
+    "realtime-core",
+    "realtime-gateway",
+    "jit-gateway",
+    "opsd",
+    "data-gateway",
+    "worker-supervisor",
+    "platformd",
+]
+exclude = [
+    "pdf-helper",
+    "office-converter",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+supacloud-contracts = { path = "contracts" }
+supacloud-fs-authority = { path = "fs-authority" }
+supacloud-runtime-core = { path = "runtime-core" }
+supacloud-realtime-core = { path = "realtime-core" }
+supacloud-image-core = { path = "image-core" }
+supacloud-opsd = { path = "opsd" }
+supacloud-data-gateway = { path = "data-gateway" }
+supacloud-worker-supervisor = { path = "worker-supervisor" }
+supacloud-jit-gateway = { path = "jit-gateway" }
+
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt", "io"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1"] }
+deadpool-postgres = { version = "0.15", features = ["rt_tokio_1", "with-serde_json-1", "with-uuid-1"] }
+moka = { version = "0.12", features = ["future", "sync"] }
+jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
+croner = { version = "5.1", default-features = false, features = ["std", "jiff"] }
+yrs = "0.28"
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
+backon = "1.7"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ring = "0.17"
+sha2 = "0.10"
+hmac = "0.12"
+subtle = "2"
+base64 = "0.23"
+hex = "0.4"
+bytes = "1"
+url = "2"
+percent-encoding = "2"
+ipnet = "2.10"
+uuid = { version = "1", features = ["v4", "fast-rng"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
+libc = "0.2"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

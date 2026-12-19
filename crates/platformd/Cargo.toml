@@ -1,0 +1,18 @@
+[package]
+name = "supacloud-platformd"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Unified multicall binary (argv[0] / subcommand dispatcher) for SupaCloud Rust control, ops, data-gateway, worker-supervisor, and jit-gateway daemons"
+
+[[bin]]
+name = "supacloud-platformd"
+path = "src/main.rs"
+
+[dependencies]
+supacloud-runtime-core.workspace = true
+supacloud-opsd.workspace = true
+supacloud-data-gateway.workspace = true
+supacloud-worker-supervisor.workspace = true
+supacloud-jit-gateway.workspace = true
+tokio.workspace = true

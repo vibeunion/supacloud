@@ -411,14 +411,12 @@ pub async fn migrate_unexpired_idempotency_keys(
     pgredis_tenants_dir: &Path,
     project_refs: &[String],
 ) -> usize {
-    let Ok((ctrl_client, ctrl_conn)) =
-        tokio_postgres::connect(control_dsn, tokio_postgres::NoTls).await
-    else {
+    let Ok(ctrl_pool) = supacloud_runtime_core::pg_pool::build_pg_pool(control_dsn, 2) else {
         return 0;
     };
-    tokio::spawn(async move {
-        let _ = ctrl_conn.await;
-    });
+    let Ok(ctrl_client) = ctrl_pool.get().await else {
+        return 0;
+    };
 
     let has_table = ctrl_client
         .query_opt(
@@ -460,14 +458,12 @@ pub async fn migrate_unexpired_idempotency_keys(
         if rows.is_empty() {
             continue;
         }
-        let Ok((ten_client, ten_conn)) =
-            tokio_postgres::connect(tenant_dsn, tokio_postgres::NoTls).await
-        else {
+        let Ok(ten_pool) = supacloud_runtime_core::pg_pool::build_pg_pool(tenant_dsn, 2) else {
             continue;
         };
-        tokio::spawn(async move {
-            let _ = ten_conn.await;
-        });
+        let Ok(ten_client) = ten_pool.get().await else {
+            continue;
+        };
         if ten_client
             .batch_execute(
                 "CREATE TABLE IF NOT EXISTS public.supacloud_idempotency_keys (

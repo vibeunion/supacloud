@@ -24,6 +24,7 @@ axum = { version = "0.8", default-features = false, features = ["tokio", "http1"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["trace"] }
 bytes = "1"
+moka.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "http2"] }
 serde = { version = "1", features = ["derive"] }
@@ -58,8 +59,3 @@ flate2 = "1"
 crc32fast = "1.5"
 moxcms = "0.8"
 jpeg-encoder = "0.7"
-
-[profile.release]
-lto = "thin"
-codegen-units = 1
-strip = true

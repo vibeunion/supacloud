@@ -1,6 +1,10 @@
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use yrs::updates::decoder::Decode;
+use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -65,7 +69,7 @@ pub struct CrdtRoomSnapshot {
     pub deltas: Vec<CrdtUpdateFrame>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct CrdtRoomState {
     pub room_id: String,
     pub mode: CrdtMode,
@@ -73,7 +77,42 @@ pub struct CrdtRoomState {
     pub snapshot_seq: u64,
     pub lww_state: BTreeMap<String, LwwEntry>,
     pub binary_chunks: Vec<String>,
+    yjs_doc: Doc,
+    has_yjs_state: bool,
     log: Vec<CrdtUpdateFrame>,
+}
+
+impl Clone for CrdtRoomState {
+    fn clone(&self) -> Self {
+        let cloned_doc = Doc::new();
+        if self.has_yjs_state {
+            let state_bytes = self
+                .yjs_doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            if let Ok(update) = Update::decode_v1(&state_bytes) {
+                let _ = cloned_doc.transact_mut().apply_update(update);
+            }
+        }
+        Self {
+            room_id: self.room_id.clone(),
+            mode: self.mode,
+            latest_seq: self.latest_seq,
+            snapshot_seq: self.snapshot_seq,
+            lww_state: self.lww_state.clone(),
+            binary_chunks: self.binary_chunks.clone(),
+            yjs_doc: cloned_doc,
+            has_yjs_state: self.has_yjs_state,
+            log: self.log.clone(),
+        }
+    }
+}
+
+fn decode_base64_flexible(input: &str) -> Option<Vec<u8>> {
+    STANDARD
+        .decode(input.trim())
+        .or_else(|_| URL_SAFE_NO_PAD.decode(input.trim()))
+        .ok()
 }
 
 impl CrdtRoomState {
@@ -85,6 +124,8 @@ impl CrdtRoomState {
             snapshot_seq: 0,
             lww_state: BTreeMap::new(),
             binary_chunks: Vec::new(),
+            yjs_doc: Doc::new(),
+            has_yjs_state: false,
             log: Vec::new(),
         }
     }
@@ -100,7 +141,6 @@ impl CrdtRoomState {
     }
 
     /// Merge incoming LWW operations into room state using deterministic `(clock_ms, client_id)` ordering.
-    /// Exact parity with TypeScript `mergeLwwState`.
     pub fn apply_lww_ops(
         &mut self,
         client_id: impl Into<String>,
@@ -143,6 +183,9 @@ impl CrdtRoomState {
         frame
     }
 
+    /// Applies a binary CRDT update. When the payload is a valid Yjs v1 update,
+    /// `yrs::Doc` merges it conflict-free into the authoritative Yjs document state
+    /// while retaining raw chunk compatibility for opaque binary streams.
     pub fn append_binary_update(
         &mut self,
         client_id: impl Into<String>,
@@ -150,6 +193,13 @@ impl CrdtRoomState {
         payload_base64: impl Into<String>,
     ) -> CrdtUpdateFrame {
         let payload_base64 = payload_base64.into();
+        if let Some(raw_bytes) = decode_base64_flexible(&payload_base64) {
+            if let Ok(update) = Update::decode_v1(&raw_bytes) {
+                if self.yjs_doc.transact_mut().apply_update(update).is_ok() {
+                    self.has_yjs_state = true;
+                }
+            }
+        }
         self.binary_chunks.push(payload_base64.clone());
         self.latest_seq += 1;
         let frame = CrdtUpdateFrame {
@@ -160,6 +210,18 @@ impl CrdtRoomState {
         };
         self.log.push(frame.clone());
         frame
+    }
+
+    /// Encodes the merged `yrs::Doc` state as a single base64 Yjs v1 update when Yjs updates were applied.
+    pub fn encode_yjs_state_base64(&self) -> Option<String> {
+        if !self.has_yjs_state {
+            return None;
+        }
+        let state_bytes = self
+            .yjs_doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        Some(STANDARD.encode(state_bytes))
     }
 
     pub fn deltas_since(&self, since_seq: u64) -> Vec<CrdtUpdateFrame> {
@@ -183,9 +245,18 @@ impl CrdtRoomState {
     pub fn snapshot(&self, since_seq: u64) -> CrdtRoomSnapshot {
         let materialized = match self.mode {
             CrdtMode::LwwJson => Value::Object(self.materialize_lww()),
-            CrdtMode::BinaryBase64 => serde_json::json!({
-                "chunks": self.binary_chunks,
-            }),
+            CrdtMode::BinaryBase64 => {
+                if let Some(yjs_state) = self.encode_yjs_state_base64() {
+                    serde_json::json!({
+                        "chunks": self.binary_chunks,
+                        "yjs_state_base64": yjs_state,
+                    })
+                } else {
+                    serde_json::json!({
+                        "chunks": self.binary_chunks,
+                    })
+                }
+            }
         };
         CrdtRoomSnapshot {
             room_id: self.room_id.clone(),
@@ -201,9 +272,23 @@ impl CrdtRoomState {
         let pruned_updates = self.log.len();
         self.snapshot_seq = self.latest_seq;
         self.log.clear();
+        if self.mode == CrdtMode::BinaryBase64 {
+            if let Some(merged_yjs) = self.encode_yjs_state_base64() {
+                self.binary_chunks = vec![merged_yjs];
+            }
+        }
         let snapshot_payload = match self.mode {
             CrdtMode::LwwJson => serde_json::json!(self.lww_state),
-            CrdtMode::BinaryBase64 => serde_json::json!({ "chunks": self.binary_chunks }),
+            CrdtMode::BinaryBase64 => {
+                if let Some(yjs_state) = self.encode_yjs_state_base64() {
+                    serde_json::json!({
+                        "chunks": self.binary_chunks,
+                        "yjs_state_base64": yjs_state,
+                    })
+                } else {
+                    serde_json::json!({ "chunks": self.binary_chunks })
+                }
+            }
         };
         CrdtCompactResult {
             room_id: self.room_id.clone(),
@@ -217,6 +302,7 @@ impl CrdtRoomState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yrs::{GetString, Text};
 
     #[test]
     fn lww_merge_is_deterministic_on_clock_and_client_id() {
@@ -304,5 +390,45 @@ mod tests {
         let frame = room.append_binary_update("c1", 500, "AQID");
         assert_eq!(frame.seq, 1);
         assert_eq!(room.binary_chunks, vec!["AQID".to_string()]);
+    }
+
+    #[test]
+    fn yrs_merges_concurrent_yjs_updates_and_compacts_state_vector() {
+        let peer_a = Doc::with_client_id(1);
+        let text_a = peer_a.get_or_insert_text("editor");
+        let update_a = {
+            let mut txn = peer_a.transact_mut();
+            text_a.insert(&mut txn, 0, "Hello ");
+            STANDARD.encode(txn.encode_update_v1())
+        };
+
+        let peer_b = Doc::with_client_id(2);
+        let text_b = peer_b.get_or_insert_text("editor");
+        let update_b = {
+            let mut txn = peer_b.transact_mut();
+            text_b.insert(&mut txn, 0, "SupaCloud");
+            STANDARD.encode(txn.encode_update_v1())
+        };
+
+        let mut room = CrdtRoomState::new("yjs-room", CrdtMode::BinaryBase64);
+        room.append_binary_update("peer-b", 101, update_b);
+        room.append_binary_update("peer-a", 100, update_a);
+        assert_eq!(room.binary_chunks.len(), 2);
+
+        let compacted = room.compact();
+        assert_eq!(compacted.pruned_updates, 2);
+        assert_eq!(room.binary_chunks.len(), 1);
+
+        let merged_b64 = room.encode_yjs_state_base64().expect("yjs state present");
+        let reader_doc = Doc::new();
+        let reader_text = reader_doc.get_or_insert_text("editor");
+        let raw = STANDARD.decode(merged_b64).unwrap();
+        reader_doc
+            .transact_mut()
+            .apply_update(Update::decode_v1(&raw).unwrap())
+            .unwrap();
+        let final_str = reader_text.get_string(&reader_doc.transact());
+        assert!(final_str.contains("Hello "));
+        assert!(final_str.contains("SupaCloud"));
     }
 }

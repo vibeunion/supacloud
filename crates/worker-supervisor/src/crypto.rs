@@ -1,245 +1,12 @@
-use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
-use base64::Engine;
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
-use ring::hkdf::{KeyType, Salt, HKDF_SHA256};
 use ring::hmac;
-use ring::rand::{SecureRandom, SystemRandom};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
-use subtle::ConstantTimeEq;
-use thiserror::Error;
-
-pub const ENC_V1_PREFIX: &str = "enc:v1:";
-pub const ENC_V2_PREFIX: &str = "enc:v2:";
-
-#[derive(Debug, Error)]
-pub enum SecretCryptoError {
-    #[error("Secret encryption key must contain at least 32 characters")]
-    KeyTooShort,
-    #[error("Secret encryption key is not configured")]
-    KeyNotConfigured,
-    #[error("Malformed encrypted secret payload: {0}")]
-    MalformedPayload(&'static str),
-    #[error("KMS key {kid} version {ver} is not available in keyring")]
-    KmsKeyNotFound { kid: String, ver: u32 },
-    #[error("KMS envelope context mismatch")]
-    ContextMismatch,
-    #[error("AES-256-GCM authentication / decryption failed")]
-    DecryptFailed,
-    #[error("External KMS unwrap failed: {0}")]
-    ExternalKmsFailed(String),
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct EnvelopeContext {
-    pub project_ref: Option<String>,
-    pub scope: Option<String>,
-    pub name: Option<String>,
-    pub purpose: Option<String>,
-}
-
-pub fn canonical_envelope_aad(ctx: Option<&EnvelopeContext>) -> Option<String> {
-    let ctx = ctx?;
-    let mut map = BTreeMap::new();
-    if let Some(v) = ctx.project_ref.as_deref().filter(|s| !s.is_empty()) {
-        map.insert("projectRef", v);
-    }
-    if let Some(v) = ctx.scope.as_deref().filter(|s| !s.is_empty()) {
-        map.insert("scope", v);
-    }
-    if let Some(v) = ctx.name.as_deref().filter(|s| !s.is_empty()) {
-        map.insert("name", v);
-    }
-    if let Some(v) = ctx.purpose.as_deref().filter(|s| !s.is_empty()) {
-        map.insert("purpose", v);
-    }
-    if map.is_empty() {
-        return None;
-    }
-    serde_json::to_string(&map).ok()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KmsEnvelopeHeader {
-    pub v: u8,
-    pub alg: String,
-    pub kid: String,
-    pub ver: u32,
-    pub provider: String,
-    pub edek: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub aad: Option<String>,
-}
-
-fn decode_b64url(input: &str) -> Result<Vec<u8>, SecretCryptoError> {
-    URL_SAFE_NO_PAD
-        .decode(input)
-        .or_else(|_| URL_SAFE.decode(input))
-        .map_err(|_| SecretCryptoError::MalformedPayload("invalid base64url"))
-}
-
-struct Aes256KeyLen;
-impl KeyType for Aes256KeyLen {
-    fn len(&self) -> usize {
-        32
-    }
-}
-
-pub fn derive_kek(
-    master_material: &str,
-    key_id: &str,
-    key_version: u32,
-) -> Result<[u8; 32], SecretCryptoError> {
-    if master_material.len() < 32 {
-        return Err(SecretCryptoError::KeyTooShort);
-    }
-    let mut salt_hasher = Sha256::new();
-    salt_hasher.update(format!("supacloud:kms:salt:{key_id}").as_bytes());
-    let salt_bytes = salt_hasher.finalize();
-
-    let salt = Salt::new(HKDF_SHA256, &salt_bytes);
-    let prk = salt.extract(master_material.as_bytes());
-    let info_str = format!("supacloud:kms:kek:v2:{key_id}:{key_version}");
-    let info_slices = [info_str.as_bytes()];
-    let okm = prk
-        .expand(&info_slices, Aes256KeyLen)
-        .map_err(|_| SecretCryptoError::DecryptFailed)?;
-    let mut out = [0u8; 32];
-    okm.fill(&mut out)
-        .map_err(|_| SecretCryptoError::DecryptFailed)?;
-    Ok(out)
-}
-
-fn sha256_key_material(encryption_key: &str) -> Result<[u8; 32], SecretCryptoError> {
-    if encryption_key.len() < 32 {
-        return Err(SecretCryptoError::KeyTooShort);
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(encryption_key.as_bytes());
-    let digest = hasher.finalize();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    Ok(out)
-}
-
-/// Decrypts Node/Bun `[iv (12B) | tag (16B) | ciphertext (N B)]` layout via `ring::aead::AES_256_GCM`.
-fn aes256_gcm_open_iv_tag_ct(
-    key_bytes: &[u8; 32],
-    raw: &[u8],
-    aad_str: Option<&str>,
-) -> Result<Vec<u8>, SecretCryptoError> {
-    if raw.len() < 28 {
-        return Err(SecretCryptoError::MalformedPayload(
-            "payload shorter than 28 bytes",
-        ));
-    }
-    let mut iv = [0u8; 12];
-    iv.copy_from_slice(&raw[..12]);
-    let tag = &raw[12..28];
-    let ciphertext = &raw[28..];
-
-    let mut combined = Vec::with_capacity(ciphertext.len() + 16);
-    combined.extend_from_slice(ciphertext);
-    combined.extend_from_slice(tag);
-
-    let unbound =
-        UnboundKey::new(&AES_256_GCM, key_bytes).map_err(|_| SecretCryptoError::DecryptFailed)?;
-    let key = LessSafeKey::new(unbound);
-    let nonce = Nonce::assume_unique_for_key(iv);
-    let aad = Aad::from(aad_str.map_or(&[][..], str::as_bytes));
-    let plain = key
-        .open_in_place(nonce, aad, &mut combined)
-        .map_err(|_| SecretCryptoError::DecryptFailed)?;
-    Ok(plain.to_vec())
-}
-
-/// Encrypts into Node/Bun `[iv (12B) | tag (16B) | ciphertext (N B)]` layout.
-fn aes256_gcm_seal_iv_tag_ct(
-    key_bytes: &[u8; 32],
-    plaintext: &[u8],
-    aad_str: Option<&str>,
-) -> Result<Vec<u8>, SecretCryptoError> {
-    let rng = SystemRandom::new();
-    let mut iv = [0u8; 12];
-    rng.fill(&mut iv)
-        .map_err(|_| SecretCryptoError::DecryptFailed)?;
-
-    let unbound =
-        UnboundKey::new(&AES_256_GCM, key_bytes).map_err(|_| SecretCryptoError::DecryptFailed)?;
-    let key = LessSafeKey::new(unbound);
-    let nonce = Nonce::assume_unique_for_key(iv);
-    let aad = Aad::from(aad_str.map_or(&[][..], str::as_bytes));
-
-    let mut in_out = plaintext.to_vec();
-    let tag = key
-        .seal_in_place_separate_tag(nonce, aad, &mut in_out)
-        .map_err(|_| SecretCryptoError::DecryptFailed)?;
-
-    let mut out = Vec::with_capacity(12 + 16 + in_out.len());
-    out.extend_from_slice(&iv);
-    out.extend_from_slice(tag.as_ref());
-    out.extend_from_slice(&in_out);
-    Ok(out)
-}
-
-pub fn is_encrypted_secret(value: &str) -> bool {
-    value.starts_with(ENC_V1_PREFIX) || value.starts_with(ENC_V2_PREFIX)
-}
-
-pub fn encrypt_secret_v1(
-    plaintext: &str,
-    encryption_key: &str,
-) -> Result<String, SecretCryptoError> {
-    let key = sha256_key_material(encryption_key)?;
-    let raw = aes256_gcm_seal_iv_tag_ct(&key, plaintext.as_bytes(), None)?;
-    Ok(format!("{ENC_V1_PREFIX}{}", URL_SAFE_NO_PAD.encode(raw)))
-}
-
-pub fn decrypt_secret_v1(
-    ciphertext: &str,
-    encryption_key: &str,
-) -> Result<String, SecretCryptoError> {
-    let Some(rest) = ciphertext.strip_prefix(ENC_V1_PREFIX) else {
-        return Ok(ciphertext.to_owned());
-    };
-    let key = sha256_key_material(encryption_key)?;
-    let raw = decode_b64url(rest)?;
-    let plain = aes256_gcm_open_iv_tag_ct(&key, &raw, None)?;
-    String::from_utf8(plain).map_err(|_| SecretCryptoError::MalformedPayload("invalid utf8"))
-}
-
-pub fn encrypt_envelope_v2_local(
-    plaintext: &str,
-    master_material: &str,
-    key_id: &str,
-    key_version: u32,
-    ctx: Option<&EnvelopeContext>,
-) -> Result<String, SecretCryptoError> {
-    let rng = SystemRandom::new();
-    let mut dek = [0u8; 32];
-    rng.fill(&mut dek)
-        .map_err(|_| SecretCryptoError::DecryptFailed)?;
-
-    let aad = canonical_envelope_aad(ctx);
-    let kek = derive_kek(master_material, key_id, key_version)?;
-    let wrapped_dek = aes256_gcm_seal_iv_tag_ct(&kek, &dek, aad.as_deref())?;
-    let payload = aes256_gcm_seal_iv_tag_ct(&dek, plaintext.as_bytes(), aad.as_deref())?;
-    let header = KmsEnvelopeHeader {
-        v: 2,
-        alg: "aes-256-gcm".to_owned(),
-        kid: key_id.to_owned(),
-        ver: key_version,
-        provider: "local".to_owned(),
-        edek: URL_SAFE_NO_PAD.encode(wrapped_dek),
-        aad,
-    };
-    let header_b64 = URL_SAFE_NO_PAD
-        .encode(serde_json::to_vec(&header).map_err(|_| SecretCryptoError::DecryptFailed)?);
-    let payload_b64 = URL_SAFE_NO_PAD.encode(payload);
-    Ok(format!("{ENC_V2_PREFIX}{header_b64}.{payload_b64}"))
-}
+use std::collections::HashMap;
+pub use supacloud_runtime_core::security::{
+    aes256_gcm_open_iv_tag_ct, aes256_gcm_seal_iv_tag_ct, canonical_envelope_aad,
+    constant_time_str_eq as constant_time_token_eq, decode_b64url_opt, decrypt_secret_v1,
+    derive_kek, encrypt_envelope_v2_local, encrypt_secret_v1, is_encrypted_secret, EnvelopeContext,
+    KmsEnvelopeHeader, SecretCryptoError, ENC_V1_PREFIX, ENC_V2_PREFIX,
+};
 
 #[derive(Clone)]
 pub struct SecretDecryptor {
@@ -279,7 +46,6 @@ impl SecretDecryptor {
         if let Some(ref mat) = kms_master {
             local_keyring.insert((active_kid, active_ver), mat.clone());
         }
-        // Optional JSON keyring: `[{"keyId":"local-primary","keyVersion":1,"material":"..."}]`
         if let Ok(raw_ring) = std::env::var("SUPACLOUD_KMS_HISTORICAL_KEYS") {
             if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw_ring) {
                 for item in items {
@@ -358,15 +124,17 @@ impl SecretDecryptor {
                 "invalid enc:v2 structure",
             ))?;
 
-        let hdr_bytes = decode_b64url(hdr_b64)?;
+        let hdr_bytes = decode_b64url_opt(hdr_b64)
+            .ok_or(SecretCryptoError::MalformedPayload("invalid base64url"))?;
         let header: KmsEnvelopeHeader = serde_json::from_slice(&hdr_bytes)
             .map_err(|_| SecretCryptoError::MalformedPayload("invalid enc:v2 header"))?;
-        if header.v != 2 || header.alg != "aes-256-gcm" {
+        if header.v != 2 || (header.alg != "aes-256-gcm" && header.alg != "A256GCM") {
             return Err(SecretCryptoError::MalformedPayload(
                 "unsupported enc:v2 alg",
             ));
         }
-        let payload_bytes = decode_b64url(payload_b64)?;
+        let payload_bytes = decode_b64url_opt(payload_b64)
+            .ok_or(SecretCryptoError::MalformedPayload("invalid base64url"))?;
         if payload_bytes.len() < 28 {
             return Err(SecretCryptoError::MalformedPayload(
                 "enc:v2 payload too short",
@@ -382,7 +150,7 @@ impl SecretDecryptor {
         let effective_aad = expected_aad.as_deref().or(header.aad.as_deref());
 
         let dek: [u8; 32] = match header.provider.as_str() {
-            "local" => {
+            "local" | "local-keyring" => {
                 let material = self
                     .local_keyring
                     .get(&(header.kid.clone(), header.ver))
@@ -392,7 +160,8 @@ impl SecretDecryptor {
                         ver: header.ver,
                     })?;
                 let kek = derive_kek(material, &header.kid, header.ver)?;
-                let edek_raw = decode_b64url(&header.edek)?;
+                let edek_raw = decode_b64url_opt(&header.edek)
+                    .ok_or(SecretCryptoError::MalformedPayload("invalid base64url"))?;
                 let unwrapped = aes256_gcm_open_iv_tag_ct(&kek, &edek_raw, effective_aad)?;
                 if unwrapped.len() != 32 {
                     return Err(SecretCryptoError::MalformedPayload(
@@ -442,7 +211,8 @@ impl SecretDecryptor {
                     .ok_or_else(|| {
                         SecretCryptoError::ExternalKmsFailed("missing plaintext_dek".to_owned())
                     })?;
-                let raw = decode_b64url(b64)?;
+                let raw = decode_b64url_opt(b64)
+                    .ok_or(SecretCryptoError::MalformedPayload("invalid base64url"))?;
                 if raw.len() != 32 {
                     return Err(SecretCryptoError::ExternalKmsFailed(
                         "invalid DEK length".to_owned(),
@@ -491,11 +261,4 @@ pub fn sign_webhook_payload(secret: &str, unix_timestamp_sec: &str, body: &str) 
         "v1={}",
         hex::encode(hmac::sign(&key, canonical.as_bytes()).as_ref())
     )
-}
-
-pub fn constant_time_token_eq(actual: &str, expected: &str) -> bool {
-    if expected.is_empty() || actual.len() != expected.len() {
-        return false;
-    }
-    actual.as_bytes().ct_eq(expected.as_bytes()).into()
 }

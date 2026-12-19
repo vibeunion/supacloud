@@ -3523,6 +3523,12 @@ install_storage_data_plane() {
     local unit_dst="/etc/systemd/system/supacloud-storage-data-plane.service"
     local binary="/usr/local/bin/supacloud"
     local port="${STORAGE_DATA_PLANE_PORT:-9108}"
+    local effective_storage_engine="${SUPACLOUD_STORAGE_DATA_PLANE_ENGINE:-${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}}"
+    if [[ "$effective_storage_engine" != "legacy-bun" ]]; then
+        systemctl disable --now supacloud-storage-data-plane >/dev/null 2>&1 || true
+        log_info "Rust supacloud-data-gateway owns storage data-plane (:9112 + :${port}); standalone Bun supacloud-storage-data-plane.service disabled"
+        return 0
+    fi
     if [[ ! -f "$unit_src" ]]; then
         log_error "Missing storage data-plane unit: $unit_src"
         return 1
@@ -3681,8 +3687,11 @@ install_management_api() {
     REALTIME_DB_ENC_KEY="${REALTIME_DB_ENC_KEY:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" REALTIME_DB_ENC_KEY "$(openssl rand -base64 18 | tr -d '\n=+/ ' | cut -c1-16)")}"
     local pgredis_token pgbackrest_config
     local effective_data_gateway_engine="${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}"
+    local effective_storage_data_plane_engine="${SUPACLOUD_STORAGE_DATA_PLANE_ENGINE:-$effective_data_gateway_engine}"
     local effective_pgredis_engine="${SUPACLOUD_PGREDIS_ENGINE:-$effective_data_gateway_engine}"
     local effective_async_scheduler_engine="${SUPACLOUD_ASYNC_SCHEDULER_ENGINE:-rust}"
+    local effective_pg_wake_proxy_engine="${SUPACLOUD_PG_WAKE_PROXY_ENGINE:-${JIT_DATABASE_GATEWAY_ENGINE:-rust}}"
+    local effective_log_pipeline_engine="${SUPACLOUD_LOG_PIPELINE_ENGINE:-$effective_async_scheduler_engine}"
     local default_pgredis_internal_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
     local default_pgredis_owner="root:root"
     local default_locks_gateway_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
@@ -3719,7 +3728,12 @@ install_management_api() {
     fi
     mkdir -p /etc/supabase
     umask 077
-    printf 'JIT_GATEWAY_CONTROL_TOKEN=%s\n' "$JIT_DATABASE_GATEWAY_CONTROL_TOKEN" > /etc/supabase/jit-gateway.env
+    supacloud_write_service_env_pairs /etc/supabase/jit-gateway.env \
+        JIT_GATEWAY_CONTROL_TOKEN "$JIT_DATABASE_GATEWAY_CONTROL_TOKEN" \
+        DATABASE_URL "postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_meta" \
+        MANAGEMENT_API_URL "http://127.0.0.1:9090" \
+        MASTER_TOKEN "$MASTER_TOKEN" \
+        PG_WAKE_PROXY_PORT "${PG_WAKE_PROXY_PORT:-0}" || true
     chmod 600 /etc/supabase/jit-gateway.env
 
     local storage_max_size_mb="${STORAGE_MAX_SIZE_MB:-1024}"
@@ -3752,8 +3766,11 @@ install_management_api() {
         EDGE_RUNTIME_GROUP supacloud-edge \
         EDGE_MAX_BODY_SIZE_MB "${EDGE_MAX_BODY_SIZE_MB:-}" \
         SUPACLOUD_DATA_GATEWAY_ENGINE "$effective_data_gateway_engine" \
+        SUPACLOUD_STORAGE_DATA_PLANE_ENGINE "$effective_storage_data_plane_engine" \
         SUPACLOUD_PGREDIS_ENGINE "$effective_pgredis_engine" \
         SUPACLOUD_ASYNC_SCHEDULER_ENGINE "$effective_async_scheduler_engine" \
+        SUPACLOUD_PG_WAKE_PROXY_ENGINE "$effective_pg_wake_proxy_engine" \
+        SUPACLOUD_LOG_PIPELINE_ENGINE "$effective_log_pipeline_engine" \
         PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-$default_pgredis_internal_url}" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
         PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS "${PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS:-5000}" \
@@ -3998,6 +4015,8 @@ install_jit_gateway_binary() {
         candidate="${SCRIPT_DIR}/dist/supacloud-jit-gateway-linux-${arch}"
     elif [[ -f "${SCRIPT_DIR}/dist/supacloud-jit-gateway" ]]; then
         candidate="${SCRIPT_DIR}/dist/supacloud-jit-gateway"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-jit-gateway" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-jit-gateway"
     elif [[ -f "${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway" ]]; then
         candidate="${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway"
     fi
@@ -4020,7 +4039,9 @@ install_jit_gateway_binary() {
     elif [[ -d "${SCRIPT_DIR}/crates/jit-gateway" ]] && command -v cargo >/dev/null 2>&1; then
         log_info "Compiling crates/jit-gateway release binary..."
         cargo build --release --locked --manifest-path "${SCRIPT_DIR}/crates/jit-gateway/Cargo.toml" || return 1
-        install -m 0755 "${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway" "$target"
+        local built_jit="${SCRIPT_DIR}/crates/target/release/supacloud-jit-gateway"
+        [[ -f "$built_jit" ]] || built_jit="${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway"
+        install -m 0755 "$built_jit" "$target"
         log_info "Installed supacloud-jit-gateway to $target"
         return 0
     fi
@@ -5314,6 +5335,8 @@ install_image_service_binary() {
         candidate="${SCRIPT_DIR}/dist/${prefix}-linux-${arch}"
     elif [[ -f "${SCRIPT_DIR}/dist/${prefix}" ]]; then
         candidate="${SCRIPT_DIR}/dist/${prefix}"
+    elif [[ "$variant" == "standard" && -f "${SCRIPT_DIR}/crates/target/release/supacloud-image" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-image"
     elif [[ "$variant" == "standard" && -f "${SCRIPT_DIR}/crates/image-gateway/target/release/supacloud-image" ]]; then
         candidate="${SCRIPT_DIR}/crates/image-gateway/target/release/supacloud-image"
     fi
@@ -5448,6 +5471,8 @@ install_realtime_gateway_binary() {
         candidate="${SCRIPT_DIR}/dist/supacloud-realtime-gateway-linux-${arch}"
     elif [[ -f "${SCRIPT_DIR}/dist/supacloud-realtime-gateway" ]]; then
         candidate="${SCRIPT_DIR}/dist/supacloud-realtime-gateway"
+    elif [[ -f "${SCRIPT_DIR}/crates/target/release/supacloud-realtime-gateway" ]]; then
+        candidate="${SCRIPT_DIR}/crates/target/release/supacloud-realtime-gateway"
     elif [[ -f "${SCRIPT_DIR}/crates/realtime-gateway/target/release/supacloud-realtime-gateway" ]]; then
         candidate="${SCRIPT_DIR}/crates/realtime-gateway/target/release/supacloud-realtime-gateway"
     fi
@@ -5630,14 +5655,20 @@ deploy_rust_ops_services() {
         fi
     done
 
-    local db_url master_tok pgredis_tok secrets_key async_engine functions_dir
+    local db_url master_tok pgredis_tok secrets_key async_engine log_engine logs_enabled vlogs_url log_state_dir s3_type s3_ep functions_dir
     db_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" DATABASE_URL)"
     master_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" MASTER_TOKEN)"
     pgredis_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN)"
     secrets_key="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SECRETS_ENCRYPTION_KEY)"
     async_engine="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_ASYNC_SCHEDULER_ENGINE)"
+    log_engine="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOG_PIPELINE_ENGINE)"
+    logs_enabled="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOGS_ENABLED)"
+    vlogs_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" VICTORIALOGS_URL)"
+    log_state_dir="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOG_COLLECTOR_STATE_DIR)"
+    s3_type="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_STORAGE_TYPE)"
+    s3_ep="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_ENDPOINT)"
     functions_dir="${EDGE_FUNCTIONS_DIR:-/opt/supacloud/functions}"
-    mkdir -p /etc/supabase "$functions_dir" /var/lib/supacloud/runtime "$PGREDIS_TENANT_CONFIG_DIR"
+    mkdir -p /etc/supabase "$functions_dir" /var/lib/supacloud/runtime "${log_state_dir:-/var/lib/supacloud/log-collector}" "$PGREDIS_TENANT_CONFIG_DIR"
     supacloud_write_service_env_pairs /etc/supabase/opsd.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
@@ -5648,12 +5679,21 @@ deploy_rust_ops_services() {
         MASTER_TOKEN "$master_tok" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_tok" \
         PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" \
-        SUPACLOUD_PLATFORM_CAPABILITY_SECRET "$master_tok" || return 1
+        SUPACLOUD_PLATFORM_CAPABILITY_SECRET "$master_tok" \
+        DATA_GATEWAY_BIND_STORAGE_PORT "true" \
+        STORAGE_DATA_PLANE_PORT "${STORAGE_DATA_PLANE_PORT:-9108}" \
+        S3_STORAGE_TYPE "${s3_type:-juicefs}" \
+        S3_ENDPOINT "$s3_ep" || return 1
     supacloud_write_service_env_pairs /etc/supabase/worker-supervisor.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
         SECRETS_ENCRYPTION_KEY "$secrets_key" \
-        SUPACLOUD_ASYNC_SCHEDULER_ENGINE "${async_engine:-rust}" || return 1
+        SUPACLOUD_ASYNC_SCHEDULER_ENGINE "${async_engine:-rust}" \
+        SUPACLOUD_LOG_PIPELINE_ENGINE "${log_engine:-rust}" \
+        SUPACLOUD_LOGS_ENABLED "${logs_enabled:-true}" \
+        VICTORIALOGS_URL "${vlogs_url:-http://127.0.0.1:9428}" \
+        SUPACLOUD_LOG_COLLECTOR_STATE_DIR "${log_state_dir:-/var/lib/supacloud/log-collector}" \
+        EDGE_FUNCTIONS_DIR "$functions_dir" || return 1
     chmod 600 /etc/supabase/opsd.env /etc/supabase/data-gateway.env /etc/supabase/worker-supervisor.env
 
     DATABASE_URL="$db_url" MASTER_TOKEN="$master_tok" /usr/local/bin/supacloud-opsd cutover migrate \

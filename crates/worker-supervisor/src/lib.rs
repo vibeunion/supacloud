@@ -1,8 +1,91 @@
 pub mod async_scheduler;
 pub mod cron;
 pub mod crypto;
+pub mod log_pipeline;
 pub mod pool;
 pub mod server;
+
+pub async fn run_worker_supervisor_from_env() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use supacloud_runtime_core::lifecycle::DaemonLifecycle;
+    use supacloud_runtime_core::{init_tracing, resolve_socket_addr, shutdown_signal};
+
+    init_tracing("info,supacloud_worker_supervisor=debug");
+    let _ = supacloud_runtime_core::observability::global_prometheus_handle();
+    let lifecycle = DaemonLifecycle::new();
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("http client");
+
+    let pool = Arc::new(pool::WorkerPoolSupervisor::new(
+        8,
+        32,
+        256 * 1024 * 1024,
+        Duration::from_secs(5),
+        Arc::new(pool::OsSignalWorkerDriver { http: http.clone() }),
+    ));
+
+    let bun_worker_url = std::env::var("BUN_EDGE_WORKER_INTERNAL_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:9005".to_owned());
+    let internal_token = std::env::var("WORKER_SUPERVISOR_INTERNAL_TOKEN")
+        .or_else(|_| std::env::var("MASTER_TOKEN"))
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    let scheduler_metrics = Arc::new(async_scheduler::AsyncSchedulerMetrics::default());
+    let task_aborts = Arc::new(async_scheduler::ActiveTaskAbortRegistry::default());
+    let scheduler_runtime =
+        async_scheduler::AsyncSchedulerConfig::from_env(&bun_worker_url).map(|cfg| {
+            let rt = async_scheduler::AsyncSchedulerRuntime::new(
+                cfg,
+                pool.clone(),
+                scheduler_metrics.clone(),
+                task_aborts.clone(),
+            );
+            rt.spawn();
+            rt
+        });
+
+    let log_pipeline_runtime = log_pipeline::LogPipelineConfig::from_env().map(|cfg| {
+        let rt = log_pipeline::LogPipelineRuntime::new(cfg, lifecycle.clone());
+        rt.spawn();
+        rt
+    });
+
+    let addr = resolve_socket_addr(
+        "WORKER_SUPERVISOR_BIND_HOST",
+        &["WORKER_SUPERVISOR_PORT"],
+        "127.0.0.1",
+        9114,
+    )
+    .expect("invalid WORKER_SUPERVISOR bind address");
+
+    let app = server::build_supervisor_router(Arc::new(server::SupervisorHttpState {
+        pool,
+        bun_worker_url,
+        http,
+        scheduler_metrics,
+        task_aborts,
+        scheduler_runtime: scheduler_runtime.clone(),
+        log_pipeline_metrics: log_pipeline_runtime.as_ref().map(|r| r.metrics.clone()),
+        internal_token,
+    }));
+
+    tracing::info!("SupaCloud Rust Worker Pool Supervisor listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .unwrap();
+
+    if let Some(rt) = scheduler_runtime {
+        let _ = rt.shutdown_and_drain(Duration::from_secs(5)).await;
+    }
+    let _ = lifecycle.shutdown_and_drain(Duration::from_secs(5)).await;
+}
 
 #[cfg(test)]
 mod tests {
@@ -352,6 +435,7 @@ mod tests {
             scheduler_metrics,
             task_aborts,
             scheduler_runtime: None,
+            log_pipeline_metrics: None,
             internal_token: Some("sup-secret-token".to_owned()),
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

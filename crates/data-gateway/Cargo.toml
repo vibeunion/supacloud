@@ -1,9 +1,9 @@
 [package]
 name = "supacloud-data-gateway"
 version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
-description = "Zero-Control-Plane-Outage Rust Data-Plane Gateway: signed snapshot auth (sb_* + JWT), integrated pgredis KV/RateLimit L1+L2, distributed fencing locks & idempotency barriers, direct PGMQ background enqueue, SSE tail stream, and SSH-free dev --remote sessions"
+edition.workspace = true
+license.workspace = true
+description = "Zero-Control-Plane-Outage Rust Data-Plane Gateway: signed snapshot auth, moka+deadpool-postgres pgredis KV/RateLimit, distributed fencing locks, streaming S3/TUS storage data-plane, PGMQ enqueue, SSE tail stream, and SSH-free dev --remote sessions"
 
 [lib]
 name = "supacloud_data_gateway"
@@ -14,33 +14,36 @@ name = "supacloud-data-gateway"
 path = "src/main.rs"
 
 [dependencies]
-supacloud-runtime-core = { path = "../runtime-core" }
-supacloud-contracts = { path = "../contracts" }
-supacloud-fs-authority = { path = "../fs-authority" }
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query"] }
-tokio = { version = "1", features = ["full"] }
-tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json"] }
-jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-base64 = "0.22"
-ring = "0.17"
-bytes = "1"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
-parking_lot = "0.12"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-subtle = "2"
-hex = "0.4"
-uuid = { version = "1", features = ["v4", "fast-rng"] }
-thiserror = "2"
-tracing = "0.1"
+supacloud-runtime-core.workspace = true
+supacloud-contracts.workspace = true
+supacloud-fs-authority.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-postgres.workspace = true
+deadpool-postgres.workspace = true
+moka.workspace = true
+metrics.workspace = true
+backon.workspace = true
+reqwest.workspace = true
+jsonwebtoken.workspace = true
+futures-util.workspace = true
+base64.workspace = true
+ring.workspace = true
+bytes.workspace = true
+url.workspace = true
+ipnet.workspace = true
+tower-http.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+hex.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
-
-[profile.release]
-lto = "thin"
-codegen-units = 1
-strip = true
+tempfile.workspace = true

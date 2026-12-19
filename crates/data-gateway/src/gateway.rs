@@ -196,14 +196,13 @@ impl BackgroundQueuePort for InMemoryBackgroundQueue {
 }
 
 pub struct PostgresPgmqQueue {
-    client: Arc<tokio::sync::Mutex<tokio_postgres::Client>>,
+    pool: deadpool_postgres::Pool,
 }
 
 impl PostgresPgmqQueue {
-    pub fn new(client: tokio_postgres::Client) -> Self {
-        Self {
-            client: Arc::new(tokio::sync::Mutex::new(client)),
-        }
+    pub fn from_dsn(dsn: &str, max_size: usize) -> Result<Self, String> {
+        let pool = supacloud_runtime_core::pg_pool::build_pg_pool(dsn, max_size)?;
+        Ok(Self { pool })
     }
 }
 
@@ -225,13 +224,16 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                 "enqueued_at_ms": item.enqueued_at_ms,
                 "payload": payload_utf8,
             });
-            let db = self.client.lock().await;
-            db.execute(
-                "SELECT pgmq.send('edge_background_tasks', $1::jsonb)",
-                &[&envelope],
-            )
-            .await
-            .map_err(|e| DataGatewayError::Upstream(format!("PGMQ enqueue failed: {e}")))?;
+            let db = self.pool.get().await.map_err(|e| {
+                DataGatewayError::Upstream(format!("PGMQ pool checkout failed: {e}"))
+            })?;
+            let stmt = db
+                .prepare_cached("SELECT pgmq.send('edge_background_tasks', $1::jsonb)")
+                .await
+                .map_err(|e| DataGatewayError::Upstream(format!("PGMQ prepare failed: {e}")))?;
+            db.execute(&stmt, &[&envelope])
+                .await
+                .map_err(|e| DataGatewayError::Upstream(format!("PGMQ enqueue failed: {e}")))?;
             Ok(task_id)
         })
     }
@@ -354,85 +356,10 @@ pub struct DevSessionRegistry {
     sessions: RwLock<BTreeMap<String, EphemeralDevSession>>,
 }
 
-const BLOCKED_DEV_SESSION_HOSTS: &[&str] = &[
-    "localhost",
-    "metadata.google.internal",
-    "metadata.azure.internal",
-    "instance-data",
-];
-
-fn is_private_or_local_ipv4(ip: std::net::Ipv4Addr) -> bool {
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1])
-}
-
-fn is_private_or_local_ipv6(ip: std::net::Ipv6Addr) -> bool {
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_unique_local()
-        || ip.is_unicast_link_local()
-        || ip.is_multicast()
-        || ip.to_ipv4_mapped().is_some_and(is_private_or_local_ipv4)
-}
-
 pub fn validate_dev_session_origin(raw: &str) -> Result<String, DataGatewayError> {
-    let trimmed = raw.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return Err(DataGatewayError::DevSessionRejected(
-            "upstream_origin must be http:// or https://".to_owned(),
-        ));
-    }
-    let rest = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
-        return Err(DataGatewayError::DevSessionRejected(
-            "upstream_origin must not contain credentials".to_owned(),
-        ));
-    }
-    let host = if let Some(stripped) = authority.strip_prefix('[') {
-        stripped
-            .split_once(']')
-            .map(|(host, _)| host)
-            .unwrap_or(authority)
-    } else {
-        authority.split(':').next().unwrap_or(authority)
-    };
-    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if host_lower.is_empty()
-        || BLOCKED_DEV_SESSION_HOSTS.contains(&host_lower.as_str())
-        || host_lower.ends_with(".localhost")
-        || host_lower.ends_with(".local")
-        || host_lower.ends_with(".internal")
-    {
-        return Err(DataGatewayError::DevSessionRejected(
-            "upstream_origin host is not permitted for dev sessions".to_owned(),
-        ));
-    }
-    if let Ok(ip) = host_lower.parse::<std::net::Ipv4Addr>() {
-        if is_private_or_local_ipv4(ip) {
-            return Err(DataGatewayError::DevSessionRejected(
-                "upstream_origin must not target loopback, private, link-local, or metadata addresses"
-                    .to_owned(),
-            ));
-        }
-    }
-    if let Ok(ip) = host_lower.parse::<std::net::Ipv6Addr>() {
-        if is_private_or_local_ipv6(ip) {
-            return Err(DataGatewayError::DevSessionRejected(
-                "upstream_origin must not target loopback, private, link-local, or metadata addresses"
-                    .to_owned(),
-            ));
-        }
-    }
-    Ok(trimmed.trim_end_matches('/').to_owned())
+    let parsed = supacloud_runtime_core::ssrf::parse_and_validate_outbound_url(raw, true, false)
+        .map_err(DataGatewayError::DevSessionRejected)?;
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 impl DevSessionRegistry {

@@ -15,6 +15,8 @@ export interface ImageGatewayHandle {
 export function findImageGatewayBinary(): string {
     const candidates = [
         join(REPO_ROOT, "dist/supacloud-image"),
+        join(REPO_ROOT, "crates/target/release/supacloud-image"),
+        join(REPO_ROOT, "crates/target/debug/supacloud-image"),
         join(REPO_ROOT, "crates/image-gateway/target/release/supacloud-image"),
         join(REPO_ROOT, "crates/image-gateway/target/debug/supacloud-image"),
     ];

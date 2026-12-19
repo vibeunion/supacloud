@@ -72,10 +72,16 @@ build_variant() {
     local target_bin
     if [[ -n "$TARGET" ]]; then
         cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --target "$TARGET" ${extra_args[@]+"${extra_args[@]}"}
-        target_bin="${CRATE_DIR}/target/${TARGET}/release/supacloud-image"
+        target_bin="${SCRIPT_DIR}/crates/target/${TARGET}/release/supacloud-image"
+        if [[ ! -f "$target_bin" ]]; then
+            target_bin="${CRATE_DIR}/target/${TARGET}/release/supacloud-image"
+        fi
     else
         cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" ${extra_args[@]+"${extra_args[@]}"}
-        target_bin="${CRATE_DIR}/target/release/supacloud-image"
+        target_bin="${SCRIPT_DIR}/crates/target/release/supacloud-image"
+        if [[ ! -f "$target_bin" ]]; then
+            target_bin="${CRATE_DIR}/target/release/supacloud-image"
+        fi
     fi
 
     if [[ ! -f "$target_bin" ]]; then

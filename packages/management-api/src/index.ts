@@ -1786,8 +1786,15 @@ async function bootstrap() {
       const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
       postgresMajorUpgradeService.startWorker();
 
-      const { startConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
-      startConfiguredPgWakeProxy();
+      if (config.pgWakeProxyEngine === "legacy-bun") {
+        const { startConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
+        startConfiguredPgWakeProxy();
+      } else {
+        logger.info(
+          "[Bootstrap] Rust supacloud-jit-gateway owns PostgreSQL scale-to-zero wake proxy (single-track default)",
+          { controlUrl: config.jitDatabaseGatewayControlUrl },
+        );
+      }
 
       await ensureEdgeFunctionLogsForExistingProjects();
 
@@ -1835,13 +1842,20 @@ async function bootstrap() {
         );
       }
 
-      const { startLogDrainForwarder } = await import("./workers/log-drain-forwarder.worker");
-      startLogDrainForwarder();
-      activeWorkerNames.push("log-drain-forwarder");
+      if (config.logPipelineEngine === "legacy-bun") {
+        const { startLogDrainForwarder } = await import("./workers/log-drain-forwarder.worker");
+        startLogDrainForwarder();
+        activeWorkerNames.push("log-drain-forwarder");
 
-      const { startLocalLogCollector } = await import("./workers/local-log-collector.worker");
-      startLocalLogCollector();
-      activeWorkerNames.push("local-log-collector");
+        const { startLocalLogCollector } = await import("./workers/local-log-collector.worker");
+        startLocalLogCollector();
+        activeWorkerNames.push("local-log-collector");
+      } else {
+        logger.info(
+          "[Bootstrap] Rust supacloud-worker-supervisor owns local-log-collector and log-drain-forwarder (single-track default)",
+          { endpoint: config.rustWorkerSupervisorInternal },
+        );
+      }
 
       if (config.asyncSchedulerEngine === "legacy-bun") {
         const { startWebhookDeliveryWorker } = await import("./workers/webhook-delivery.worker");
@@ -1944,8 +1958,10 @@ export function startManagementApi(): void {
         stopGraphqlAllowlistInvalidation();
         const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
         postgresMajorUpgradeService.stopWorker();
-        const { stopConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
-        stopConfiguredPgWakeProxy();
+        if (config.pgWakeProxyEngine === "legacy-bun") {
+          const { stopConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
+          stopConfiguredPgWakeProxy();
+        }
       }
       if (roleCaps.runHeavyWorkers) {
         const { stopPgflowTaskWorker } = await import("./workers/pgflow-task.worker");
@@ -1961,12 +1977,14 @@ export function startManagementApi(): void {
             await import("./workers/webhook-delivery.worker");
           stopWebhookDeliveryWorker();
         }
-        const { stopLogDrainForwarder } =
-          await import("./workers/log-drain-forwarder.worker");
-        stopLogDrainForwarder();
-        const { stopLocalLogCollector } =
-          await import("./workers/local-log-collector.worker");
-        stopLocalLogCollector();
+        if (config.logPipelineEngine === "legacy-bun") {
+          const { stopLogDrainForwarder } =
+            await import("./workers/log-drain-forwarder.worker");
+          stopLogDrainForwarder();
+          const { stopLocalLogCollector } =
+            await import("./workers/local-log-collector.worker");
+          stopLocalLogCollector();
+        }
         const { stopStoragePostprocessWorker } =
           await import("./workers/storage-postprocess.worker");
         stopStoragePostprocessWorker();

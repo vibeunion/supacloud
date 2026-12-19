@@ -445,40 +445,38 @@ pub struct TenantPostgresLockStore {
     pub tenant_registry: Arc<TenantCacheRegistry>,
     pub control_db_dsn: Option<String>,
     pub fallback_memory: InMemoryLockStore,
-    control_client: tokio::sync::Mutex<Option<Arc<tokio_postgres::Client>>>,
+    control_pool: Option<deadpool_postgres::Pool>,
     control_schema_ready: tokio::sync::OnceCell<()>,
 }
 
 impl TenantPostgresLockStore {
     pub fn new(tenant_registry: Arc<TenantCacheRegistry>, control_db_dsn: Option<String>) -> Self {
+        let control_pool = control_db_dsn
+            .as_deref()
+            .and_then(|dsn| supacloud_runtime_core::pg_pool::build_pg_pool(dsn, 8).ok());
         Self {
             tenant_registry,
             control_db_dsn,
             fallback_memory: InMemoryLockStore::default(),
-            control_client: tokio::sync::Mutex::new(None),
+            control_pool,
             control_schema_ready: tokio::sync::OnceCell::new(),
         }
     }
 
-    async fn get_control_client(&self) -> Result<Option<Arc<tokio_postgres::Client>>, LockError> {
-        let Some(dsn) = &self.control_db_dsn else {
+    async fn get_control_client(&self) -> Result<Option<deadpool_postgres::Object>, LockError> {
+        let Some(ref pool) = self.control_pool else {
+            if self.control_db_dsn.is_some() {
+                return Err(LockError::Unavailable(
+                    "control DB pool unavailable".to_owned(),
+                ));
+            }
             return Ok(None);
         };
-        let mut guard = self.control_client.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            if !existing.is_closed() {
-                return Ok(Some(existing.clone()));
-            }
-        }
-        let (client, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
+        let obj = pool
+            .get()
             .await
             .map_err(|e| LockError::Unavailable(e.to_string()))?;
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let arc = Arc::new(client);
-        *guard = Some(arc.clone());
-        Ok(Some(arc))
+        Ok(Some(obj))
     }
 
     async fn ensure_control_schema(

@@ -39,6 +39,7 @@ pub struct SupervisorHttpState {
     pub scheduler_metrics: Arc<AsyncSchedulerMetrics>,
     pub task_aborts: Arc<ActiveTaskAbortRegistry>,
     pub scheduler_runtime: Option<Arc<AsyncSchedulerRuntime>>,
+    pub log_pipeline_metrics: Option<Arc<crate::log_pipeline::LogPipelineMetrics>>,
     pub internal_token: Option<String>,
 }
 
@@ -96,6 +97,10 @@ async fn health(State(state): State<Arc<SupervisorHttpState>>) -> impl IntoRespo
             "asyncSchedulerEnabled".to_owned(),
             Value::Bool(state.scheduler_runtime.is_some()),
         );
+        obj.insert(
+            "logPipelineEnabled".to_owned(),
+            Value::Bool(state.log_pipeline_metrics.is_some()),
+        );
     }
     (StatusCode::OK, Json(base))
 }
@@ -110,6 +115,7 @@ async fn manifest() -> impl IntoResponse {
         "async-background-edge-function-worker".to_owned(),
         "timezone-cron-and-oneshot-scheduler".to_owned(),
         "outbound-webhook-hmac-dispatcher".to_owned(),
+        "victorialogs-and-log-drain-pipeline".to_owned(),
     ]);
     m.routes
         .extend(WORKER_SUPERVISOR_ROUTES.iter().map(|r| (*r).to_owned()));
@@ -134,7 +140,14 @@ async fn pool_metrics(State(state): State<Arc<SupervisorHttpState>>) -> impl Int
 }
 
 async fn scheduler_metrics(State(state): State<Arc<SupervisorHttpState>>) -> impl IntoResponse {
-    (StatusCode::OK, Json(state.scheduler_metrics.snapshot()))
+    {
+        let mut val =
+            serde_json::to_value(state.scheduler_metrics.snapshot()).unwrap_or_else(|_| json!({}));
+        if let (Some(obj), Some(lp)) = (val.as_object_mut(), state.log_pipeline_metrics.as_ref()) {
+            obj.insert("log_pipeline".to_owned(), lp.snapshot());
+        }
+        (StatusCode::OK, Json(val))
+    }
 }
 
 fn verify_internal_request(state: &SupervisorHttpState, headers: &HeaderMap) -> bool {

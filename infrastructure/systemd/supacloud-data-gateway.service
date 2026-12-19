@@ -11,6 +11,8 @@ Type=simple
 Environment=DATA_GATEWAY_BINARY=/usr/local/bin/supacloud-data-gateway
 Environment=DATA_GATEWAY_BIND_HOST=127.0.0.1
 Environment=DATA_GATEWAY_PORT=9112
+Environment=DATA_GATEWAY_BIND_STORAGE_PORT=true
+Environment=STORAGE_DATA_PLANE_PORT=9108
 Environment=PGREDIS_RUNTIME_TENANTS_DIR=/etc/supabase/pgredis-tenants
 Environment=SUPACLOUD_STATE_DIR=/var/lib/supacloud/runtime
 EnvironmentFile=-/etc/supabase/data-gateway.env

@@ -9,12 +9,15 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
       - "crates/runtime-core/**"
       - "crates/contracts/**"
       - "crates/fs-authority/**"
       - "crates/opsd/**"
       - "crates/data-gateway/**"
       - "crates/worker-supervisor/**"
+      - "crates/platformd/**"
       - "infrastructure/systemd/supacloud-opsd.service"
       - "infrastructure/systemd/supacloud-data-gateway.service"
       - "infrastructure/systemd/supacloud-worker-supervisor.service"

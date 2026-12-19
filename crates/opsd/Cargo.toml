@@ -1,8 +1,8 @@
 [package]
 name = "supacloud-opsd"
 version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
+edition.workspace = true
+license.workspace = true
 description = "SupaCloud Autonomous Rust Control-Plane, Release Saga Orchestrator, Postrust Schema Gate, and Planned-Downtime Cutover Daemon"
 
 [lib]
@@ -14,30 +14,27 @@ name = "supacloud-opsd"
 path = "src/main.rs"
 
 [dependencies]
-supacloud-runtime-core = { path = "../runtime-core" }
-supacloud-contracts = { path = "../contracts" }
-supacloud-fs-authority = { path = "../fs-authority" }
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query"] }
-tokio = { version = "1", features = ["full"] }
-tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
-jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
-tower-http = { version = "0.6", features = ["trace"] }
-parking_lot = "0.12"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-hex = "0.4"
-base64 = "0.22"
-uuid = { version = "1", features = ["v4", "fast-rng"] }
-thiserror = "2"
-tracing = "0.1"
-libc = "0.2"
+supacloud-runtime-core.workspace = true
+supacloud-contracts.workspace = true
+supacloud-fs-authority.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-postgres.workspace = true
+deadpool-postgres.workspace = true
+reqwest.workspace = true
+jsonwebtoken.workspace = true
+tower-http.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
-
-[profile.release]
-lto = "thin"
-codegen-units = 1
-strip = true
+tempfile.workspace = true

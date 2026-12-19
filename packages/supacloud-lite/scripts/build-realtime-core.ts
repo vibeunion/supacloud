@@ -115,7 +115,13 @@ export async function buildRealtimeCore(
   const profile = options.debug ? 'debug' : 'release'
 
   if (!options.reuseExisting) {
-    const args = ['build', '--manifest-path', join(crateDir, 'Cargo.toml')]
+    const args = [
+      'build',
+      '--manifest-path',
+      join(crateDir, 'Cargo.toml'),
+      '--target-dir',
+      join(crateDir, 'target'),
+    ]
     if (target) args.push('--target', target)
     if (!options.debug) args.push('--release')
     console.log(`[realtime-core] cargo ${args.join(' ')}`)

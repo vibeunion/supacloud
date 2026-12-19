@@ -29,8 +29,11 @@ on:
       - ".github/workflows/workspace-tooling.yml"
       - "infrastructure/realtime/**"
       - "infrastructure/systemd/supacloud-realtime.service"
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
       - "crates/image-core/**"
       - "crates/image-gateway/**"
+      - "crates/realtime-core/**"
       - "crates/realtime-gateway/**"
       - "crates/runtime-core/**"
       - "scripts/build_supacloud_image.sh"
@@ -878,7 +881,7 @@ jobs:
       - name: Cache Rust image-gateway build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/image-gateway
+          workspaces: crates -> target
 
       - name: Build Rust image gateway for unit tests
         run: cargo build --release --manifest-path crates/image-gateway/Cargo.toml
@@ -1904,8 +1907,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            crates/realtime-gateway/target
-          key: realtime-gateway-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'crates/realtime-gateway/Cargo.lock', 'crates/realtime-gateway/Cargo.toml', 'crates/runtime-core/Cargo.lock', 'crates/runtime-core/Cargo.toml') }}
+            crates/target
+          key: realtime-gateway-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'crates/Cargo.lock', 'crates/Cargo.toml', 'crates/realtime-gateway/Cargo.toml', 'crates/realtime-core/Cargo.toml', 'crates/runtime-core/Cargo.toml') }}
           restore-keys: |
             realtime-gateway-${{ runner.os }}-${{ runner.arch }}-
 

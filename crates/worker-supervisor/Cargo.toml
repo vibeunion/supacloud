@@ -1,9 +1,9 @@
 [package]
 name = "supacloud-worker-supervisor"
 version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
-description = "Rust Process Pool Supervisor, Per-Tenant Fair-Share Backpressure, Async Background Function Queue Worker, Timezone-Aware Cron Scheduler, Outbound Webhook Dispatcher, and OS Quarantine Fence"
+edition.workspace = true
+license.workspace = true
+description = "Rust Process Pool Supervisor, Per-Tenant Fair-Share Backpressure, Pooled Async Task/Cron/Webhook Scheduler (deadpool-postgres + jiff + croner), VictoriaLogs/Drain Log Pipeline, and OS Quarantine Fence"
 
 [lib]
 name = "supacloud_worker_supervisor"
@@ -14,29 +14,35 @@ name = "supacloud-worker-supervisor"
 path = "src/main.rs"
 
 [dependencies]
-supacloud-runtime-core = { path = "../runtime-core" }
-supacloud-contracts = { path = "../contracts" }
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
-tokio = { version = "1", features = ["full"] }
-tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-tower-http = { version = "0.6", features = ["trace"] }
-parking_lot = "0.12"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-base64 = "0.22"
-ring = "0.17"
-bytes = "1"
-sha2 = "0.10"
-subtle = "2"
-hex = "0.4"
-uuid = { version = "1", features = ["v4", "fast-rng"] }
-thiserror = "2"
-tracing = "0.1"
-libc = "0.2"
+supacloud-runtime-core.workspace = true
+supacloud-contracts.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-postgres.workspace = true
+deadpool-postgres.workspace = true
+jiff.workspace = true
+croner.workspace = true
+metrics.workspace = true
+backon.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+tower-http.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+ring.workspace = true
+bytes.workspace = true
+url.workspace = true
+ipnet.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+hex.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+libc.workspace = true
 
-[profile.release]
-lto = "thin"
-codegen-units = 1
-strip = true
+[dev-dependencies]
+tempfile.workspace = true

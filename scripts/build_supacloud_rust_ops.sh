@@ -29,10 +29,16 @@ for entry in "${CRATES[@]}"; do
     echo "=> Building ${out_name} (release --locked${TARGET:+, target=${TARGET}})..."
     if [[ -n "$TARGET" ]]; then
         cargo build --release --locked --manifest-path "$manifest" --target "$TARGET"
-        target_bin="${SCRIPT_DIR}/crates/${crate_dir}/target/${TARGET}/release/${bin_name}"
+        target_bin="${SCRIPT_DIR}/crates/target/${TARGET}/release/${bin_name}"
+        if [[ ! -f "$target_bin" ]]; then
+            target_bin="${SCRIPT_DIR}/crates/${crate_dir}/target/${TARGET}/release/${bin_name}"
+        fi
     else
         cargo build --release --locked --manifest-path "$manifest"
-        target_bin="${SCRIPT_DIR}/crates/${crate_dir}/target/release/${bin_name}"
+        target_bin="${SCRIPT_DIR}/crates/target/release/${bin_name}"
+        if [[ ! -f "$target_bin" ]]; then
+            target_bin="${SCRIPT_DIR}/crates/${crate_dir}/target/release/${bin_name}"
+        fi
     fi
 
     if [[ ! -f "$target_bin" ]]; then
