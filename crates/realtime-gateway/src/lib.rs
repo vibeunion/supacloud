@@ -10,6 +10,8 @@ pub mod postgres;
 pub mod presence;
 pub mod protocol;
 pub mod server;
+pub mod shape_retention;
+pub mod shape_store;
 pub mod shape_stream;
 mod subscriptions;
 pub mod tenant;
@@ -29,5 +31,15 @@ pub use postgres::PostgresListenerManager;
 pub use presence::{PresenceDiff, PresenceManager, PresenceMeta};
 pub use protocol::{PhoenixV2Message, ProtocolError, RawBinaryBroadcastPush};
 pub use server::{create_router, AppState};
-pub use shape_stream::ShapeStreamHub;
+pub use shape_retention::{
+    ShapeRetentionConfig, ShapeRetentionHandle, ShapeSweepReport, ShapeTenantSweepReport,
+};
+pub use shape_store::{
+    canonical_shape_key, MemoryShapeStreamStore, PersistedShapeStream, PersistedShapeSummary,
+    PostgresShapeStreamStore, ShapeStreamStore, ENSURE_SHAPE_STREAMS_SQL,
+};
+pub use shape_stream::{
+    ShapeChangeEvent, ShapeDefinition, ShapeIngestRow, ShapePersistenceConfig, ShapePullResponse,
+    ShapeStreamHub, ShapeSubscriberLease,
+};
 pub use tenant::{TenantConfig, TenantRegistry};

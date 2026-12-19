@@ -9,9 +9,10 @@ use crate::crdt::{
 use crate::crdt_retention::{api_prune_all_snapshots, api_prune_tenant_snapshots};
 use crate::postgres::PostgresListenerManager;
 use crate::protocol::PhoenixV2Message;
+use crate::shape_retention::{api_prune_all_shapes, api_prune_tenant_shapes};
 use crate::shape_stream::{
-    api_ingest_shape, api_list_shapes, api_pull_shape, api_register_shape, shape_ws_handler,
-    ShapeStreamHub,
+    api_delete_shape, api_ingest_shape, api_list_shapes, api_pull_shape, api_register_shape,
+    shape_ws_handler, ShapeStreamHub,
 };
 use crate::subscriptions::{self, ChangeSpec};
 use crate::tenant::{TenantConfig, TenantRegistry};
@@ -121,10 +122,19 @@ pub fn create_router(state: AppState) -> Router {
             post(api_register_shape).get(api_list_shapes),
         )
         .route(
+            "/api/tenants/{id}/shapes/prune",
+            post(api_prune_tenant_shapes),
+        )
+        .route(
+            "/api/tenants/{id}/shapes/{shape}",
+            axum::routing::delete(api_delete_shape),
+        )
+        .route(
             "/api/tenants/{id}/shapes/{shape}/ingest",
             post(api_ingest_shape),
         )
         .route("/api/tenants/{id}/shapes/{shape}/pull", get(api_pull_shape))
+        .route("/api/shapes/prune", post(api_prune_all_shapes))
         .route("/api/broadcast", post(api_broadcast))
         .route_layer(from_fn_with_state(state.clone(), require_control_token));
 
@@ -158,6 +168,8 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         "crdt_snapshot_days": state.crdt_hub.retention_config().crdt_snapshot_days,
         "crdt_snapshots_swept_total": state.crdt_hub.swept_snapshots_total(),
         "shape_streams": state.shape_hub.stream_count(),
+        "shape_stream_days": state.shape_hub.retention_config().shape_stream_days,
+        "shape_streams_swept_total": state.shape_hub.swept_streams_total(),
     }))
 }
 
@@ -178,6 +190,9 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
          # HELP supacloud_realtime_shape_streams Current active local-first shape streams\n\
          # TYPE supacloud_realtime_shape_streams gauge\n\
          supacloud_realtime_shape_streams {}\n\
+         # HELP supacloud_realtime_shape_streams_swept_total Expired shape streams deleted by retention sweeper\n\
+         # TYPE supacloud_realtime_shape_streams_swept_total counter\n\
+         supacloud_realtime_shape_streams_swept_total {}\n\
          # HELP supacloud_realtime_lagging_drops_total Messages dropped due to slow WebSocket consumers\n\
          # TYPE supacloud_realtime_lagging_drops_total counter\n\
          supacloud_realtime_lagging_drops_total {}\n",
@@ -186,6 +201,7 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
         state.crdt_hub.room_count(),
         state.crdt_hub.swept_snapshots_total(),
         state.shape_hub.stream_count(),
+        state.shape_hub.swept_streams_total(),
         state.hub.lagging_drops_total()
     )
 }
@@ -232,6 +248,7 @@ async fn delete_tenant(State(state): State<AppState>, Path(id): Path<String>) ->
     info!(id = %id, "Removing tenant from Realtime Gateway");
     state.pg_manager.stop_listener(&id);
     state.crdt_hub.evict_tenant(&id).await;
+    state.shape_hub.evict_tenant(&id).await;
     let removed = state.registry.remove(&id);
 
     if removed.is_some() {

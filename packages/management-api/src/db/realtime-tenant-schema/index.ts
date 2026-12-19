@@ -146,6 +146,56 @@ END
 $$;`;
 }
 
+/**
+ * Shared local-first shape stream tables (`realtime.shape_streams` &
+ * `realtime.shape_stream_events`), matching `supacloud-realtime-gateway`.
+ */
+export function realtimeShapeStreamsSql(): string {
+  return `CREATE SCHEMA IF NOT EXISTS realtime;
+CREATE TABLE IF NOT EXISTS realtime.shape_streams (
+  shape_key text PRIMARY KEY,
+  schema_name text NOT NULL DEFAULT 'public',
+  table_name text NOT NULL,
+  where_eq jsonb NOT NULL DEFAULT '{}'::jsonb,
+  columns jsonb NOT NULL DEFAULT '[]'::jsonb,
+  max_buffer integer NOT NULL DEFAULT 1024,
+  next_offset bigint NOT NULL DEFAULT 0,
+  revision bigint NOT NULL DEFAULT 1,
+  inserted_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS shape_streams_updated_at_idx
+  ON realtime.shape_streams (updated_at DESC);
+CREATE TABLE IF NOT EXISTS realtime.shape_stream_events (
+  shape_key text NOT NULL REFERENCES realtime.shape_streams(shape_key) ON DELETE CASCADE,
+  event_offset bigint NOT NULL,
+  op text NOT NULL,
+  row_key text NOT NULL,
+  record jsonb NOT NULL DEFAULT '{}'::jsonb,
+  ts_ms bigint NOT NULL DEFAULT 0,
+  inserted_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (shape_key, event_offset)
+);
+ALTER TABLE realtime.shape_streams ENABLE ROW LEVEL SECURITY;
+ALTER TABLE realtime.shape_stream_events ENABLE ROW LEVEL SECURITY;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON realtime.shape_streams FROM PUBLIC, anon;
+    REVOKE ALL ON realtime.shape_stream_events FROM PUBLIC, anon;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON realtime.shape_streams FROM authenticated;
+    REVOKE ALL ON realtime.shape_stream_events FROM authenticated;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    GRANT ALL ON realtime.shape_streams TO service_role;
+    GRANT ALL ON realtime.shape_stream_events TO service_role;
+  END IF;
+END
+$$;`;
+}
+
 export function realtimeMessagePartitionSql(days = 7): string {
   return `DO $$
 DECLARE
@@ -205,5 +255,6 @@ export async function ensureOfficialRealtimeTenantSchema(
   // `realtime.send()` and the private-channel probe.
   await sql.unsafe(realtimeMessagePartitionSql());
   await sql.unsafe(realtimeCrdtSnapshotsSql());
+  await sql.unsafe(realtimeShapeStreamsSql());
   return decision.mode === "install";
 }

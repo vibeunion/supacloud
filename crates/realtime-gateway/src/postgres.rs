@@ -324,6 +324,12 @@ async fn poll_changes(
     {
         debug!(tenant = %tenant_id, %error, "Could not ensure realtime.crdt_snapshots table");
     }
+    if let Err(error) = client
+        .batch_execute(crate::shape_store::ENSURE_SHAPE_STREAMS_SQL)
+        .await
+    {
+        debug!(tenant = %tenant_id, %error, "Could not ensure realtime.shape_streams tables");
+    }
     let mut partitions_refreshed_at = std::time::Instant::now();
 
     let mut publication: Option<PublicationFilter> = None;
