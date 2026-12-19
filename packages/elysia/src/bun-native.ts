@@ -11,12 +11,12 @@
  *   a deterministic in-memory segment/wildcard matcher on `.fetch(request)` for
  *   unit tests and embedded Function execution.
  * - Prioritizes build-time static TypeBox `Code()` validators (`route.validators`)
- *   and degrades gracefully to startup-precompiled `Compile(schema)` / dynamic
- *   TypeBox evaluation when only runtime `TSchema` objects are attached.
+ *   and falls back to the zero-eval TypeBox `Value.Check` interpreter when only
+ *   runtime `TSchema` objects are attached. Codec/transform schemas are rejected
+ *   explicitly because this host does not perform schema decoding.
  */
 import type { TSchema } from "typebox";
-import { Compile } from "typebox/compile";
-import { Value } from "typebox/value";
+import { HasCodec, Value } from "typebox/value";
 import type {
   CommandRuntimeGovernance,
   CommandRuntimeInvocation,
@@ -357,15 +357,18 @@ function compileValidator(
   schema: unknown,
   schemaKind: "opaque" | "declared" | undefined,
 ): CompiledValueValidator | undefined {
-  if (explicit !== undefined) return explicit;
-  if (schema === undefined || schemaKind === "opaque") return undefined;
-  if (!isTypeBoxSchema(schema)) return undefined;
-  try {
-    const compiled = Compile(schema);
-    return (value: unknown) => compiled.Check(value);
-  } catch {
-    return (value: unknown) => Value.Check(schema, value);
+  if (schema === undefined || schemaKind === "opaque") return explicit;
+  if (!isTypeBoxSchema(schema)) return explicit;
+  if (HasCodec(schema)) {
+    throw new BunNativeApplicationError(
+      "TypeBox codec/transform schemas are not supported by the Bun native host",
+      { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
+    );
   }
+  if (explicit !== undefined) return explicit;
+  // Avoid runtime TypeBox code generation; static AOT validators are supplied by
+  // route.validators, and the interpreter is the safe zero-eval fallback.
+  return (value: unknown) => Value.Check(schema, value);
 }
 
 interface ResponseSchemaEntry {
@@ -1059,6 +1062,16 @@ export function createBunNativeApplication<RequestContext = unknown>(
           throw new BunNativeApplicationError(
             `Route ${route.method} ${fullPath} cannot require idempotency`,
             { code: "ROUTE_IDEMPOTENCY_INVALID" },
+          );
+        }
+        const httpPolicies = route.data?.["httpPolicies"];
+        if (
+          httpPolicies !== undefined
+          && (!Array.isArray(httpPolicies) || httpPolicies.length > 0)
+        ) {
+          throw new BunNativeApplicationError(
+            `Route ${route.method} ${fullPath} declares httpPolicies which the Bun native host does not execute`,
+            { code: "ROUTE_HTTP_POLICIES_UNSUPPORTED" },
           );
         }
       }

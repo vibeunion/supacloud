@@ -532,6 +532,18 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateOfficeContracts?: boolean;
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
+  /**
+   * Optional registry of precompiled route validators keyed by schema export symbol
+   * (for example a module emitted by `renderTypeBoxValidatorsModule`). When set,
+   * generated routes attach matching guards to `CompiledRoute.validators`; unmatched
+   * or omitted schemas keep the host interpreter fallback.
+   */
+  staticRouteValidators?: {
+    /** Project-root-relative module path without extension. */
+    readonly importPath: string;
+    /** Named export of the Readonly<Record<string, CompiledValueValidator>> registry. */
+    readonly exportName: string;
+  };
   /** Incremental emitter state. Unchanged artifacts are not rewritten. */
   artifactHashes?: Map<string, string>;
 }
@@ -608,7 +620,7 @@ export function renderApplication(
   const factorySections: string[] = [];
   const descriptorEntries: string[] = [];
   for (const module of modules) {
-    const gen = new ModuleGenerator(graph, module, imports);
+    const gen = new ModuleGenerator(graph, module, imports, options.staticRouteValidators);
     factorySections.push(...gen.renderFactories());
     descriptorEntries.push(gen.renderDescriptor());
   }
@@ -1282,6 +1294,7 @@ class ModuleGenerator {
     private readonly graph: ApplicationGraph,
     private readonly module: ModuleNode,
     private readonly imports: ImportManager,
+    private readonly staticRouteValidators?: GenerateOptions["staticRouteValidators"],
   ) {
     this.pascal = pascalName(module.name);
     if (
@@ -1421,6 +1434,30 @@ class ModuleGenerator {
             return `${JSON.stringify(status)}: ${local}`;
           });
           fields.push(`responses: { ${responseFields.join(", ")} }`);
+        }
+        if (this.staticRouteValidators !== undefined) {
+          const registry = this.imports.add(
+            this.staticRouteValidators.exportName,
+            this.staticRouteValidators.importPath,
+          );
+          const validatorFields: string[] = [];
+          for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+            if (field === "response" && hasResponseMap) continue;
+            const symbol = route[field];
+            if (!symbol) continue;
+            const key = JSON.stringify(symbol);
+            validatorFields.push(`...(${registry}[${key}] ? { ${field}: ${registry}[${key}] } : {})`);
+          }
+          if (hasResponseMap) {
+            const responseValidators = responseEntries.map(([status, symbol]) => {
+              const key = JSON.stringify(symbol);
+              return `...(${registry}[${key}] ? { ${JSON.stringify(status)}: ${registry}[${key}] } : {})`;
+            });
+            validatorFields.push(`responses: { ${responseValidators.join(", ")} }`);
+          }
+          if (validatorFields.length > 0) {
+            fields.push(`validators: { ${validatorFields.join(", ")} }`);
+          }
         }
         if (route.effect !== undefined) {
           fields.push(`effect: ${JSON.stringify(route.effect)}`);

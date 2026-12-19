@@ -182,59 +182,90 @@ function serializeStaticLiteral(value: unknown, seen: Set<object>): string {
   );
 }
 
+/** JS typeof/comparison keywords that remain unmasked so generated guard patterns can match them. */
+const SAFE_STRING_LITERALS = new Set([
+  "\"object\"", "'object'",
+  "\"string\"", "'string'",
+  "\"number\"", "'number'",
+  "\"boolean\"", "'boolean'",
+  "\"undefined\"", "'undefined'",
+  "\"function\"", "'function'",
+  "\"bigint\"", "'bigint'",
+  "\"symbol\"", "'symbol'",
+  "\"null\"", "'null'",
+]);
+
+interface MaskedStringLiterals {
+  readonly masked: string;
+  restore(code: string): string;
+}
+
 /**
- * Rewrite dotted data-property chains on `value` / `unique_N` outside string literals
- * to bracketed property accesses (`value["foo"]`) so strict TypeScript configurations
- * with `noPropertyAccessFromIndexSignature: true` compile cleanly without suppressions.
+ * Replace string literals with opaque quoted tokens so code transformations cannot
+ * rewrite user data (e.g. literals containing comparison operators or `check_0`)
+ * while still allowing bracket accesses such as `value["foo-bar"].id` to be parsed.
  */
-function rewriteOutsideStringLiterals(source: string, transformChunk: (chunk: string) => string): string {
+function maskStringLiterals(source: string): MaskedStringLiterals {
+  const replacements = new Map<string, string>();
+  const tokensByLiteral = new Map<string, string>();
   const parts: string[] = [];
   let cursor = 0;
   let index = 0;
   while (index < source.length) {
     const ch = source[index];
-    if (ch === "\"" || ch === "'") {
-      if (index > cursor) {
-        parts.push(transformChunk(source.slice(cursor, index)));
-      }
-      const quote = ch;
-      const start = index;
+    if (ch !== "\"" && ch !== "'" && ch !== "`") {
       index += 1;
-      while (index < source.length) {
-        if (source[index] === "\\") {
-          index += 2;
-          continue;
-        }
-        if (source[index] === quote) {
-          index += 1;
-          break;
-        }
-        index += 1;
-      }
-      parts.push(source.slice(start, index));
-      cursor = index;
       continue;
     }
+    if (index > cursor) parts.push(source.slice(cursor, index));
+    const quote = ch;
+    const start = index;
     index += 1;
+    while (index < source.length) {
+      const current = source[index];
+      if (current === "\\") {
+        index += 2;
+        continue;
+      }
+      if (current === quote) {
+        index += 1;
+        break;
+      }
+      index += 1;
+    }
+    const literal = source.slice(start, index);
+    if (SAFE_STRING_LITERALS.has(literal)) {
+      parts.push(literal);
+    } else {
+      let token = tokensByLiteral.get(literal);
+      if (token === undefined) {
+        token = `"__AOT_STR_${tokensByLiteral.size}__"`;
+        tokensByLiteral.set(literal, token);
+        replacements.set(token, literal);
+      }
+      parts.push(token);
+    }
+    cursor = index;
   }
-  if (cursor < source.length) {
-    parts.push(transformChunk(source.slice(cursor)));
-  }
-  return parts.join("");
+  if (cursor < source.length) parts.push(source.slice(cursor));
+  return {
+    masked: parts.join(""),
+    restore(code: string): string {
+      return code.replace(/"__AOT_STR_\d+__"/gu, (token) => replacements.get(token) ?? token);
+    },
+  };
 }
 
 function bracketDataPropertyAccesses(source: string): string {
-  return rewriteOutsideStringLiterals(source, (chunk) => {
-    let current = chunk;
-    const pattern = /\b(value|unique_\d+)((?:\[(?:"[^"]*"|\d+)\])*)\.([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$]|\s*\()/gu;
-    let previous = "";
-    while (current !== previous) {
-      previous = current;
-      current = current.replace(pattern, (_match, root: string, middle: string, prop: string) =>
-        `${root}${middle}[${JSON.stringify(prop)}]`);
-    }
-    return current;
-  });
+  const pattern = /\b(value|unique_\d+)((?:\[(?:"(?:\\.|[^"\\])*"|\d+)\])*)\.([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$]|\s*\()/gu;
+  let current = source;
+  let previous = "";
+  while (current !== previous) {
+    previous = current;
+    current = current.replace(pattern, (_match, root: string, middle: string, prop: string) =>
+      `${root}${middle}[${JSON.stringify(prop)}]`);
+  }
+  return current;
 }
 
 function transformTypeBoxExpressionToStrictTs(
@@ -242,25 +273,25 @@ function transformTypeBoxExpressionToStrictTs(
   prefix: string,
   externalReplacements: ReadonlyMap<number, string>,
 ): string {
-  let code = rawSource;
+  const { masked, restore } = maskStringLiterals(rawSource);
+  let code = masked;
 
   // Replace External[i] references before bracketing data accesses.
-  code = rewriteOutsideStringLiterals(code, (chunk) =>
-    chunk.replace(/\bExternal\[(\d+)\]/gu, (_match, indexText: string) => {
-      const replacement = externalReplacements.get(Number(indexText));
-      if (replacement === undefined) {
-        throw new TypeBoxAotUnsupportedExternalError(`Unresolved TypeBox External[${indexText}] reference`);
-      }
-      return replacement;
-    }));
+  code = code.replace(/\bExternal\[(\d+)\]/gu, (_match, indexText: string) => {
+    const replacement = externalReplacements.get(Number(indexText));
+    if (replacement === undefined) {
+      throw new TypeBoxAotUnsupportedExternalError(`Unresolved TypeBox External[${indexText}] reference`);
+    }
+    return replacement;
+  });
 
   // Namespace internal check_N functions when bundling multiple validators into one module.
+  // Skip member accesses (`.check_0`) and masked string keys so schema data properties keep their names.
   if (prefix.length > 0) {
-    code = rewriteOutsideStringLiterals(code, (chunk) =>
-      chunk.replace(/\bcheck_(\d+)\b/gu, `${prefix}check_$1`));
+    code = code.replace(/(?<![\w$.])check_(\d+)\b/gu, `${prefix}check_$1`);
   }
 
-  // Bracket data property accesses (including .length) on `value` / `unique_N`.
+  // Bracket data property accesses (including .length) on `value` / `unique_N` after namespacing.
   code = bracketDataPropertyAccesses(code);
 
   // Upgrade TypeBox JS guards to typed TypeScript predicates.
@@ -275,11 +306,10 @@ function transformTypeBoxExpressionToStrictTs(
   );
   code = code.replace(objectNotArrayPattern, "isRecord($1)");
   code = code.replace(objectOnlyPattern, "isObjectValue($1)");
-  code = rewriteOutsideStringLiterals(code, (chunk) =>
-    chunk
-      .replace(/\bArray\.isArray\(/gu, "isUnknownArray(")
-      .replace(/\bNumber\.isFinite\(/gu, "isFiniteNumber(")
-      .replace(/\bNumber\.isInteger\(/gu, "isIntegerNumber("));
+  code = code
+    .replace(/\bArray\.isArray\(/gu, "isUnknownArray(")
+    .replace(/\bNumber\.isFinite\(/gu, "isFiniteNumber(")
+    .replace(/\bNumber\.isInteger\(/gu, "isIntegerNumber(");
 
   // Normalize numeric comparisons so `number | bigint` unions (e.g. untyped `{ minimum: 0 }`) compile under strict TS.
   const numericComparePattern = new RegExp(
@@ -313,30 +343,30 @@ function transformTypeBoxExpressionToStrictTs(
       "Object.getOwnPropertyNames($1).every(($2: string, $3: number): boolean => ",
     )
     .replace(
-      /\.every\(\(\[(unique_\d+), (unique_\d+)\], _\) => /gu,
-      ".every(([$1, $2]: [string, unknown], _index: number): boolean => ",
+      /\.(every|some)\(\(\[(unique_\d+), (unique_\d+)\], _\) => /gu,
+      ".$1(([$2, $3]: [string, unknown], _index: number): boolean => ",
     )
     .replace(
-      /\.every\(\((unique_\d+), (index|unique_\d+)\) => /gu,
-      ".every(($1: unknown, $2: number): boolean => ",
+      /\.(every|some)\(\((unique_\d+), (_|index|unique_\d+)\) => /gu,
+      ".$1(($2: unknown, $3: number): boolean => ",
     )
     .replace(
-      /\.some\(\((unique_\d+), (index|unique_\d+)\) => /gu,
-      ".some(($1: unknown, $2: number): boolean => ",
+      /\.filter\(\((unique_\d+), (_|index|unique_\d+)\) => /gu,
+      ".filter(($1: unknown, $2: number): boolean => ",
     )
     .replace(
-      /\(\(value\) => \{ let result = false; value\.forEach\(\((unique_\d+), (index|unique_\d+)\) => /gu,
+      /\(\(value\) => \{ let result = false; value\.forEach\(\((unique_\d+), (_|index|unique_\d+)\) => /gu,
       "((items: readonly unknown[]): boolean => { let result: boolean = false; items.forEach(($1: unknown, $2: number): void => ",
     )
     .replace(
-      /\.reduce\(\(result, (unique_\d+), (index|unique_\d+)\) => /gu,
+      /\.reduce\(\(result, (unique_\d+), (_|index|unique_\d+)\) => /gu,
       ".reduce<number>((result: number, $1: unknown, $2: number): number => ",
     )
     .replace(/\bconst results = \[\]/gu, "const results: CheckContext[] = []")
     .replace(/\(\(context\) => /gu, "((context: CheckContext): boolean => ");
 
   // Fix `SomeAll` internal parameter rename (`value.forEach` -> `items.forEach` handled above).
-  return code;
+  return restore(code);
 }
 
 function compileInternalEntry(
