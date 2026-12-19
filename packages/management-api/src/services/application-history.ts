@@ -1,11 +1,13 @@
 import type { SQL } from "bun";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import {
   ApplicationActivationHistoryPositionSchema, assertApplicationConfigurationScope,
   applicationHistoryCursor, applicationHistoryPositionBefore, applicationHistoryTimestampMilliseconds,
   parseApplicationActivationHistory, parseApplicationHistoryCursor,
   type ApplicationActivationHistory, type ApplicationActivationHistoryPosition, type ApplicationConfigurationScope,
 } from "@supacloud/delivery";
+
+const checkActivationHistoryPosition = createPrecompiledTypeBoxCheck(ApplicationActivationHistoryPositionSchema);
 import { sql } from "../db";
 import { ApplicationActiveStorage } from "./application-active-storage";
 import {
@@ -38,7 +40,7 @@ export async function queryApplicationActivationHistory(
     assertApplicationConfigurationScope(input.scope);
     if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 101) throw new Error();
     if (input.before !== null) {
-      if (!Value.Check(ApplicationActivationHistoryPositionSchema, input.before)) throw new Error();
+      if (!checkActivationHistoryPosition(input.before)) throw new Error();
       applicationHistoryTimestampMilliseconds(input.before.completed_at);
     }
   } catch { throw new ApplicationHistoryError("APPLICATION_HISTORY_PAGE_INVALID", 400); }
@@ -98,7 +100,7 @@ export class ApplicationActivationHistoryReader {
       const activations: ApplicationActivationHistory["activations"] = [];
       const states = new Map<string, Awaited<ReturnType<ApplicationActivationMutations["read"]>>>();
       for (const row of rows) {
-        if (!Value.Check(ApplicationActivationHistoryPositionSchema, row)
+        if (!checkActivationHistoryPosition(row)
           || seen.has(row.activation_id) || (last && !applicationHistoryPositionBefore(row, last))) {
           throw new Error("Invalid journal page");
         }

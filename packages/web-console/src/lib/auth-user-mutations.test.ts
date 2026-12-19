@@ -13,7 +13,9 @@ test("browser mutation contracts match the backend source exactly", () => {
   const route = readFileSync(new URL("management-api/src/routes/auth-users.ts", root), "utf8");
   expect(route).toContain("body: createAuthUserSchema");
   expect(route).toContain("body: inviteAuthUserSchema");
-  expect(route.match(/Value\.Check\(authUserResultSchema, result\)/g)).toHaveLength(2);
+  expect(route).toContain('import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";');
+  expect(route).toContain("const checkAuthUserResult = createPrecompiledTypeBoxCheck(authUserResultSchema);");
+  expect(route.match(/if \(!checkAuthUserResult\(result\)\)/g)).toHaveLength(2);
 });
 
 test("form input and result types are inferred and reject unsupported fields", () => {

@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../../utils/compiled-check";
 import { dateSchema } from "../../utils/date-schema";
 import { isRecord } from "../../utils/project-config";
 
@@ -51,6 +51,7 @@ export const projectTaskRowSchema = Type.Object({
   created_at: dateSchema, updated_at: dateSchema,
 });
 export type ProjectTask = Static<typeof projectTaskRowSchema>;
+const checkProjectTaskRow = createPrecompiledTypeBoxCheck(projectTaskRowSchema);
 
 const TASK_COLUMN_NAMES = [
   "id", "project_ref", "task_type", "status", "payload", "result", "error", "retries", "attempt",
@@ -149,7 +150,7 @@ export function decodeProjectTask(value: unknown): ProjectTask {
     result: value["result"] === null ? null : parseTaskJsonObject(value["result"]),
     metadata: value["metadata"] === null ? null : parseTaskJsonObject(value["metadata"]),
   };
-  if (!Value.Check(projectTaskRowSchema, record)) throw new InvalidTaskRecordError();
+  if (!checkProjectTaskRow(record)) throw new InvalidTaskRecordError();
   return structuredClone(record) as ProjectTask;
 }
 

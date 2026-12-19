@@ -108,6 +108,10 @@ export async function bundleFunction(entryPath: string, name: string): Promise<s
       entrypoints: [entryPath],
       format: 'esm',
       target: 'bun',
+      env: 'disable',
+      define: {
+        'process.env.NODE_ENV': 'process.env.NODE_ENV',
+      },
       outdir: outDir,
       naming: `${name}-[hash].[ext]`,
       plugins: [dependencyPlugin()],

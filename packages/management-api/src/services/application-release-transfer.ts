@@ -3,7 +3,10 @@ import {
   parseApplicationReleaseTransferPlan, parseApplicationReleaseTransferResult,
   type ApplicationReleaseRecord, type ApplicationReleaseTransferPlan, type ApplicationReleaseTransferResult,
 } from "@supacloud/delivery";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
+
+const checkApplicationId = createPrecompiledTypeBoxCheck(ApplicationIdSchema);
+const checkApplicationReleaseId = createPrecompiledTypeBoxCheck(ApplicationReleaseIdSchema);
 import { ApplicationReleaseError, ApplicationReleaseStorage } from "./application-release-storage";
 import { stableStringify } from "../utils/stable-json";
 
@@ -20,7 +23,7 @@ export class ApplicationReleaseTransferError extends Error {
 
 function validateInput(input: ApplicationReleaseTransferInput): void {
   if (![input.projectRef, input.sourceProjectRef].every(ref => /^[A-Za-z0-9_-]{1,20}$/.test(ref))
-    || !Value.Check(ApplicationIdSchema, input.applicationId) || !Value.Check(ApplicationReleaseIdSchema, input.sourceReleaseId)) {
+    || !checkApplicationId(input.applicationId) || !checkApplicationReleaseId(input.sourceReleaseId)) {
     throw new ApplicationReleaseTransferError("APPLICATION_RELEASE_TRANSFER_IDENTITY_INVALID", 400);
   }
 }
@@ -73,7 +76,7 @@ export class ApplicationReleaseTransfers {
   async transfer(request: ApplicationReleaseTransferInput & { expectedManifestSha256: string }): Promise<ApplicationReleaseTransferResult> {
     const input = structuredClone(request);
     validateInput(input);
-    if (!Value.Check(ApplicationReleaseIdSchema, input.expectedManifestSha256)) {
+    if (!checkApplicationReleaseId(input.expectedManifestSha256)) {
       throw new ApplicationReleaseTransferError("APPLICATION_RELEASE_TRANSFER_IDENTITY_INVALID", 400);
     }
     try {

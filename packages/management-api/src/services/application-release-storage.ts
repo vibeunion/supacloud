@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import {
   ApplicationIdSchema as identity, ApplicationReleaseIdSchema as digest,
   applicationReleaseId as releaseId, parseApplicationReleaseRecord,
   readDeliveryExecutableArchive, readDeliveryMigrationArchive,
   type ApplicationReleaseRecord, type ApplicationReleaseInventory,
 } from "@supacloud/delivery";
+
+const checkIdentity = createPrecompiledTypeBoxCheck(identity);
+const checkDigest = createPrecompiledTypeBoxCheck(digest);
 import { stableSha256, stableStringify } from "../utils/stable-json";
 
 export type { ApplicationReleaseRecord } from "@supacloud/delivery";
@@ -49,7 +52,7 @@ export class ApplicationReleaseStorage {
   constructor(private readonly baseDir = "/var/supacloud/applications") {}
 
   private async releasesDirectory(projectRef: string, applicationId: string, create = false): Promise<string> {
-    if (!/^[A-Za-z0-9_-]{1,20}$/.test(projectRef) || !Value.Check(identity, applicationId)) invalid();
+    if (!/^[A-Za-z0-9_-]{1,20}$/.test(projectRef) || !checkIdentity(applicationId)) invalid();
     if (create) await mkdir(resolve(this.baseDir), { recursive: true, mode: 0o700 });
     let directory = await realpath(this.baseDir);
     if (create) {
@@ -75,7 +78,7 @@ export class ApplicationReleaseStorage {
   }
 
   async importRelease(input: ImportApplicationRelease): Promise<ApplicationReleaseRecord> {
-    if (!/^[A-Za-z0-9_-]{1,20}$/.test(input.projectRef) || !Value.Check(identity, input.applicationId)) invalid();
+    if (!/^[A-Za-z0-9_-]{1,20}$/.test(input.projectRef) || !checkIdentity(input.applicationId)) invalid();
     // Reserve the application release directory before inspecting staged bytes so a failed
     // import never leaves a partial publication, while the empty directory stays observable.
     await this.releasesDirectory(input.projectRef, input.applicationId, true);
@@ -147,7 +150,7 @@ export class ApplicationReleaseStorage {
   }
 
   private async storedRecord(projectRef: string, applicationId: string, id: string) {
-    if (!Value.Check(digest, id)) invalid();
+    if (!checkDigest(id)) invalid();
     let directory: string;
     try {
       directory = join(await this.releasesDirectory(projectRef, applicationId), id);
@@ -172,7 +175,7 @@ export class ApplicationReleaseStorage {
   ): Promise<ApplicationReleaseInventory> {
     const limit = page.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100
-      || (page.cursor !== undefined && !Value.Check(digest, page.cursor))) invalid();
+      || (page.cursor !== undefined && !checkDigest(page.cursor))) invalid();
     let directory: string;
     try { directory = await this.releasesDirectory(projectRef, applicationId); }
     catch (error) {
@@ -180,7 +183,7 @@ export class ApplicationReleaseStorage {
       throw error;
     }
     const ids = (await readdir(directory, { withFileTypes: true }))
-      .filter(entry => entry.isDirectory() && Value.Check(digest, entry.name)
+      .filter(entry => entry.isDirectory() && checkDigest(entry.name)
         && (page.cursor === undefined || entry.name > page.cursor))
       .map(entry => entry.name).sort();
     const selected = ids.slice(0, limit);

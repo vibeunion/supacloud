@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import {
   DELIVERY_ARTIFACT_MAX_FILE_BYTES, DELIVERY_ARTIFACT_MAX_TOTAL_BYTES,
   parseDeliveryBuildManifest, readDeliveryExecutableArchive, readDeliveryMigrationArchive, type DeliveryBuildManifest,
@@ -15,6 +15,7 @@ const objectsSchema = Type.Record(
   Type.String({ pattern: "^[a-f0-9]{64}$" }),
   { additionalProperties: false },
 );
+const checkExpectedObjects = createPrecompiledTypeBoxCheck(objectsSchema);
 
 function invalid(code = "APPLICATION_RELEASE_UPLOAD_INVALID", statusCode = 400): never {
   throw new ApplicationReleaseError(code, statusCode);
@@ -77,7 +78,7 @@ export async function uploadApplicationRelease(
     manifest = parseDeliveryBuildManifest(JSON.parse(manifestField));
     expectedObjects = JSON.parse(objectsField);
   } catch { invalid(); }
-  if (!Value.Check(objectsSchema, expectedObjects)) invalid();
+  if (!checkExpectedObjects(expectedObjects)) invalid();
   if (manifest.plan.targets.some(target => target.kind === "function")) {
     invalid("APPLICATION_RELEASE_FUNCTION_TARGET_UNSUPPORTED", 409);
   }

@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 for (const [sourcePath, targetName] of [
   ["contracts/auth-url-config.ts", "auth-url-config.ts"],
   ["utils/auth-url-config.ts", "auth-url-validation.ts"],
+  ["utils/compiled-check.ts", "compiled-check.ts"],
 ]) {
   const source = new URL(`../packages/management-api/src/${sourcePath}`, import.meta.url);
   const target = new URL(`../packages/web-console/src/lib/generated/${targetName}`, import.meta.url);

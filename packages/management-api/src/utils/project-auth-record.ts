@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import { AppError } from "./errors";
 import { isRecord, normalizeOAuthServerConfig } from "./project-config";
 
@@ -23,6 +23,7 @@ const oauthSettingsSchema = Type.Object({
   jwt_jwks: Type.Optional(Type.Unknown()),
 });
 export type OAuthServerSettings = Static<typeof oauthSettingsSchema>;
+const checkOAuthServerSettings = createPrecompiledTypeBoxCheck(oauthSettingsSchema);
 
 export function parseOAuthServerSettings(value: unknown): OAuthServerSettings {
   if (value === undefined || value === null) return {};
@@ -31,7 +32,7 @@ export function parseOAuthServerSettings(value: unknown): OAuthServerSettings {
     throw new ProjectAuthContextError();
   }
   const normalized = normalizeOAuthServerConfig(value);
-  if (!Value.Check(oauthSettingsSchema, normalized)) throw new ProjectAuthContextError();
+  if (!checkOAuthServerSettings(normalized)) throw new ProjectAuthContextError();
   return normalized;
 }
 
@@ -49,6 +50,7 @@ const projectAuthSchema = Type.Object({
   config: Type.Record(Type.String(), Type.Unknown()),
 });
 export type ProjectAuthRecord = Static<typeof projectAuthSchema>;
+const checkProjectAuthRecord = createPrecompiledTypeBoxCheck(projectAuthSchema);
 
 export function parseProjectAuthRows(value: unknown, ref: string): ProjectAuthRecord | null {
   if (!Array.isArray(value)) throw new ProjectAuthContextError();
@@ -64,7 +66,7 @@ export function parseProjectAuthRows(value: unknown, ref: string): ProjectAuthRe
   // The persisted config column is nullable. Other malformed values are not defaults.
   if (config === null) config = {};
   const candidate = { ref: row.ref, organization_id: row.organization_id, jwt_secret: row.jwt_secret, config };
-  if (!Value.Check(projectAuthSchema, candidate) || candidate.ref !== ref) throw new ProjectAuthContextError();
+  if (!checkProjectAuthRecord(candidate) || candidate.ref !== ref) throw new ProjectAuthContextError();
   parseProjectAuthConfig(candidate.config.auth);
   return candidate;
 }
