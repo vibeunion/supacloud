@@ -1,11 +1,12 @@
 /**
  * Realtime engine speaking the Phoenix-channel protocol that
- * @supabase/realtime-js uses (vsn=1.0.0 JSON serialization): channel
- * join/leave, heartbeat, broadcast, presence, and postgres_changes fed by
- * the trigger-based CDC pipeline in the database layer.
+ * @supabase/realtime-js uses (vsn=1.0.0 JSON objects and vsn=2.0.0 JSON arrays,
+ * plus Phoenix v2 binary userBroadcastPush / userBroadcast frames): channel
+ * join/leave, heartbeat, broadcast, presence, Yrs CRDT binary update compaction,
+ * and postgres_changes fed by the trigger-based CDC pipeline in the database layer.
  *
  * Transport-agnostic: sockets are anything with send()/close(), so the same
- * engine works over Node WebSockets today and an in-process pair in the
+ * engine works over Node/Bun WebSockets today and an in-process pair in the
  * browser.
  */
 import type { CdcEvent, Database } from '../db/database.js'
@@ -15,13 +16,29 @@ import { verifyJwt } from '../jwt.js'
 import type { RequestContext } from '../types.js'
 import { corePayloadRef, type CoreRequest, type CoreResponse } from './core-ffi.js'
 
+const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder()
+
 /**
  * The subset of the embedded Realtime core the engine needs. Keeping this
  * structural lets tests inject a fake and keeps `bun:ffi` out of the engine's
  * runtime imports.
  */
 export interface RealtimeProtocolCore {
+  /** Whether the loaded core exposes ABI v2 binary symbols. */
+  readonly supportsBinaryV2?: boolean
   call(request: CoreRequest): CoreResponse
+  /**
+   * Optional ABI v2 binary fast path (`sc_realtime_core_handle_binary_v2`):
+   * ingests Phoenix v2 binary `userBroadcastPush` (`[0x03, ...]`, JSON `encoding === 1`)
+   * directly without JS JSON stringification.
+   */
+  callBinaryFrame?: (connectionId: string, frame: Uint8Array) => CoreResponse
+  /**
+   * Optional ABI v2 Yrs CRDT merger (`sc_realtime_core_yrs_merge_v2`):
+   * merges and compacts raw Yjs v1 binary updates in zero-JSON / zero-Base64 mode.
+   */
+  mergeYrsUpdates?: (updates: readonly Uint8Array[]) => Uint8Array
   /** Release native resources when the owning backend shuts down. */
   close?: () => void | Promise<void>
 }
@@ -29,8 +46,9 @@ export interface RealtimeProtocolCore {
 export interface RealtimeEngineOptions {
   /**
    * Opt-in Rust protocol core. When present, frame parsing, channel state,
-   * broadcast fan-out, presence and CDC matching move to the core; JWT, RLS,
-   * CDC triggers, binary broadcasts and column metadata stay in Bun.
+   * JSON + Phoenix v2 binary broadcast fan-out, Yrs CRDT compaction, presence
+   * and CDC matching move to the core; JWT, RLS, CDC triggers, raw binary
+   * payload framing (`encoding === 0`) and column metadata stay in Bun.
    */
   core?: RealtimeProtocolCore
   /** Whether this engine owns the core and should release it on stop. */
@@ -111,6 +129,8 @@ interface Channel {
   presenceKey: string
   /** whether the client opted into presence tracking */
   presenceEnabled: boolean
+  /** whether the client enabled Yrs CRDT binary update compaction on this topic */
+  crdtEnabled: boolean
   /** server-assigned ref for this connection's currently tracked meta */
   presenceRef?: string
   /** subscriber auth (from the join's access_token), used to filter by RLS */
@@ -150,6 +170,8 @@ export class RealtimeEngine {
   private phxRefCounter = 1
   /** topic → key → metas */
   private presence = new Map<string, Map<string, PresenceMetas>>()
+  /** topic → compacted Yjs v1 CRDT state update maintained via `sc_realtime_core_yrs_merge_v2` */
+  private crdtSnapshots = new Map<string, Uint8Array>()
   private stopCdc: EngineUnsubscribe | null = null
   private stopDbBroadcast: EngineUnsubscribe | null = null
   private readonly core: RealtimeProtocolCore | undefined
@@ -175,6 +197,33 @@ export class RealtimeEngine {
   ) {
     this.core = options.core
     this.ownsCore = options.ownsCore ?? false
+  }
+
+  /**
+   * Merge and compact multiple Yjs v1 CRDT binary updates into a single minimal
+   * state update via `sc_realtime_core_yrs_merge_v2` (zero JSON / Base64).
+   */
+  mergeCrdtUpdates(updates: readonly Uint8Array[]): Uint8Array {
+    if (!this.core?.mergeYrsUpdates || this.core.supportsBinaryV2 === false) {
+      throw new Error('Yrs CRDT merge requires the Rust Realtime core ABI v2 (sc_realtime_core_yrs_merge_v2)')
+    }
+    return this.core.mergeYrsUpdates(updates)
+  }
+
+  /**
+   * Apply a raw Yjs v1 binary update into a channel's compacted CRDT room state
+   * via `sc_realtime_core_yrs_merge_v2` and return the updated snapshot.
+   */
+  applyCrdtUpdate(topic: string, update: Uint8Array): Uint8Array {
+    const existing = this.crdtSnapshots.get(topic)
+    const merged = this.mergeCrdtUpdates(existing ? [existing, update] : [update])
+    this.crdtSnapshots.set(topic, merged)
+    return merged
+  }
+
+  /** Return the current compacted Yjs v1 CRDT snapshot for `topic`, if present. */
+  getCrdtSnapshot(topic: string): Uint8Array | null {
+    return this.crdtSnapshots.get(topic) ?? null
   }
 
   /** Resolve a subscriber's access token to a role/claims context. */
@@ -250,12 +299,12 @@ export class RealtimeEngine {
       if (typeof message.topic !== 'string') throw new Error('broadcast topic must be a string')
       if (typeof message.event !== 'string') throw new Error('broadcast event must be a string')
       const topic = normalizeBroadcastTopic(message.topic)
-      if (new TextEncoder().encode(topic).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_TOPIC_BYTES) {
+      if (utf8Encoder.encode(topic).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_TOPIC_BYTES) {
         throw new Error('broadcast topic is too large')
       }
       const event = message.event.trim()
       if (!event) throw new Error('broadcast event is required')
-      if (new TextEncoder().encode(event).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_EVENT_BYTES) {
+      if (utf8Encoder.encode(event).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_EVENT_BYTES) {
         throw new Error('broadcast event is too large')
       }
       let payloadText: string
@@ -264,7 +313,7 @@ export class RealtimeEngine {
       } catch {
         throw new Error('broadcast payload must be JSON serializable')
       }
-      if (new TextEncoder().encode(payloadText).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_PAYLOAD_BYTES) {
+      if (utf8Encoder.encode(payloadText).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_PAYLOAD_BYTES) {
         throw new Error('broadcast payload is too large')
       }
       if (message.private === true) {
@@ -323,6 +372,7 @@ export class RealtimeEngine {
     this.coreConnectionIds.clear()
     this.corePendingJoins.clear()
     this.corePendingAuthz.clear()
+    this.crdtSnapshots.clear()
     this.connections.clear()
     const [cdcStop, broadcastStop] = await Promise.allSettled([
       Promise.resolve().then(() => stopCdc?.()),
@@ -513,8 +563,8 @@ export class RealtimeEngine {
       await this.handleCoreJoin(conn, connectionId, msg)
       return
     }
-    // Phoenix binary broadcasts carry arbitrary bytes; the JSON core stays out
-    // of that path and the TypeScript fallback keeps framing them.
+    // Raw binary broadcast payloads (`Uint8Array`, encoding=0) are framed as
+    // Phoenix binary kind-4 `userBroadcast` frames in Bun.
     if (msg.event === 'broadcast' && (msg.payload as { payload?: unknown })?.payload instanceof Uint8Array) {
       this.handleBroadcast(conn, msg)
       return
@@ -584,6 +634,7 @@ export class RealtimeEngine {
       private?: boolean
       broadcast?: { self?: boolean; ack?: boolean }
       presence?: { key?: string; enabled?: boolean }
+      crdt?: { enabled?: boolean }
       postgres_changes?: { event?: string; schema?: string; table?: string; filter?: string }[]
     }
 
@@ -627,6 +678,7 @@ export class RealtimeEngine {
       broadcastAck: config.broadcast?.ack ?? false,
       presenceKey: config.presence?.key || crypto.randomUUID(),
       presenceEnabled: config.presence?.enabled ?? true,
+      crdtEnabled: config.crdt?.enabled === true,
       ctx,
       private: isPrivate,
       canBroadcast: !isPrivate,
@@ -714,6 +766,7 @@ export class RealtimeEngine {
     const authz = this.db.engine.minimalBootstrap
       ? { read: true, write: true }
       : await this.authorizePrivate(sub, pending.channel.ctx)
+    pending.channel.canBroadcast = authz.write
     const response = this.core.call({
       op: 'authorize_result',
       connection_id: effect.connection_id,
@@ -733,6 +786,7 @@ export class RealtimeEngine {
     if (existing?.expiryTimer) clearTimeout(existing.expiryTimer)
     conn.channels.set(channel.topic, channel)
     this.scheduleExternalExpiry(conn, channel)
+    this.replayCrdtSnapshotIfPresent(conn, channel)
 
     if (channel.bindings.length > 0) {
       this.send(conn, {
@@ -746,6 +800,17 @@ export class RealtimeEngine {
         },
         ref: null,
       })
+    }
+  }
+
+  private replayCrdtSnapshotIfPresent(conn: Connection, channel: Channel): void {
+    if (!channel.crdtEnabled) return
+    const snapshot = this.crdtSnapshots.get(channel.topic)
+    if (!snapshot || snapshot.byteLength === 0) return
+    try {
+      conn.socket.send(encodeUserBroadcast(channel.topic, 'crdt_state', snapshot))
+    } catch {
+      // transport already closed
     }
   }
 
@@ -798,6 +863,7 @@ export class RealtimeEngine {
       private?: boolean
       broadcast?: { self?: boolean; ack?: boolean }
       presence?: { key?: string; enabled?: boolean }
+      crdt?: { enabled?: boolean }
       postgres_changes?: { event?: string; schema?: string; table?: string; filter?: string }[]
     }
 
@@ -856,6 +922,7 @@ export class RealtimeEngine {
       broadcastAck: config.broadcast?.ack ?? false,
       presenceKey: config.presence?.key || crypto.randomUUID(),
       presenceEnabled: config.presence?.enabled ?? true,
+      crdtEnabled: config.crdt?.enabled === true,
       ctx,
       private: isPrivate,
       canBroadcast,
@@ -884,6 +951,8 @@ export class RealtimeEngine {
         ref: null,
       })
     }
+
+    this.replayCrdtSnapshotIfPresent(conn, channel)
 
     // postgres_changes readiness signal (realtime-js listens for this)
     if (bindings.length > 0) {
@@ -952,11 +1021,54 @@ export class RealtimeEngine {
    */
   private handleBinary(conn: Connection, bytes: Uint8Array): void {
     if (bytes.length < 7 || bytes[0] !== 3) return
-    const [, joinRefLen = 0, refLen = 0, topicLen = 0, eventLen = 0, metaLen = 0, encoding = 0] = bytes
+    const joinRefLen = bytes[1] ?? 0
+    const refLen = bytes[2] ?? 0
+    const topicLen = bytes[3] ?? 0
+    const eventLen = bytes[4] ?? 0
+    const metaLen = bytes[5] ?? 0
+    const encoding = bytes[6] ?? 0
+    const payloadOffset = 7 + joinRefLen + refLen + topicLen + eventLen + metaLen
+    if (bytes.length < payloadOffset) return
+
+    // ABI v2 fast path: route JSON-encoded binary broadcast pushes directly
+    // into `sc_realtime_core_handle_binary_v2` without JS JSON parsing/stringifying.
+    if (
+      encoding === 1 &&
+      this.core?.callBinaryFrame &&
+      this.core.supportsBinaryV2 !== false
+    ) {
+      const connectionId = this.coreConnections.get(conn)
+      if (connectionId) {
+        const payloadByteLength = bytes.byteLength - payloadOffset
+        try {
+          if (payloadByteLength >= CORE_PAYLOAD_REF_MIN_BYTES) {
+            const rawJson = utf8Decoder.decode(bytes.subarray(payloadOffset))
+            const parsed = safeJsonParse(rawJson)
+            if (parsed !== null && typeof parsed === 'object') {
+              const id = `${this.corePayloadNonce}${this.corePayloadCounter++}`
+              this.corePayloads.set(id, rawJson.trim())
+              const markerBytes = utf8Encoder.encode(JSON.stringify(corePayloadRef(id)))
+              const markerFrame = new Uint8Array(payloadOffset + markerBytes.byteLength)
+              markerFrame.set(bytes.subarray(0, payloadOffset), 0)
+              markerFrame.set(markerBytes, payloadOffset)
+              const response = this.core.callBinaryFrame(connectionId, markerFrame)
+              void this.consumeCoreOutcome(response)
+              return
+            }
+          }
+          const response = this.core.callBinaryFrame(connectionId, bytes)
+          void this.consumeCoreOutcome(response)
+          return
+        } catch {
+          // Malformed JSON or UTF-8 inside binary frame: fall back to safeJsonParse
+          // so wire behaviour matches the TypeScript engine (`payload: null`).
+        }
+      }
+    }
+
     let offset: number = 7
-    const decoder = new TextDecoder()
     const read = (len: number) => {
-      const out = decoder.decode(bytes.subarray(offset, offset + len))
+      const out = utf8Decoder.decode(bytes.subarray(offset, offset + len))
       offset += len
       return out
     }
@@ -967,18 +1079,40 @@ export class RealtimeEngine {
     read(metaLen) // metadata - not relayed
     const payloadBytes = bytes.subarray(offset)
 
+    if (encoding === 0) {
+      const sender = conn.channels.get(topic)
+      if (
+        sender &&
+        sender.crdtEnabled &&
+        (!sender.private || sender.canBroadcast) &&
+        this.core?.mergeYrsUpdates &&
+        this.core.supportsBinaryV2 !== false
+      ) {
+        try {
+          this.applyCrdtUpdate(topic, payloadBytes)
+        } catch {
+          // Non-Yjs raw binary frame on a CRDT-enabled topic: still relay raw bytes.
+        }
+      }
+    }
+
     const payload: Record<string, unknown> = {
       type: 'broadcast',
       event: userEvent,
-      payload: encoding === 1 ? safeJsonParse(decoder.decode(payloadBytes)) : payloadBytes,
+      payload: encoding === 1 ? safeJsonParse(utf8Decoder.decode(payloadBytes)) : payloadBytes,
     }
-    this.handleBroadcast(conn, {
+    const msg: PhoenixMessage = {
       topic,
       event: 'broadcast',
       payload,
       ref: ref || null,
       join_ref: joinRef || null,
-    })
+    }
+    if (encoding === 1 && this.core) {
+      void this.handleCoreMessage(conn, msg)
+      return
+    }
+    this.handleBroadcast(conn, msg)
   }
 
   private handleBroadcast(conn: Connection, msg: PhoenixMessage): void {
@@ -1306,9 +1440,8 @@ function safeJsonParse(text: string): unknown {
  * [4, topicLen, eventLen, metaLen, encoding, topic, event, meta, payloadBytes]
  */
 function encodeUserBroadcast(topic: string, event: string, payload: Uint8Array): Uint8Array {
-  const enc = new TextEncoder()
-  const topicBytes = enc.encode(topic)
-  const eventBytes = enc.encode(event)
+  const topicBytes = utf8Encoder.encode(topic)
+  const eventBytes = utf8Encoder.encode(event)
   const out = new Uint8Array(5 + topicBytes.length + eventBytes.length + payload.length)
   out[0] = 4
   out[1] = topicBytes.length

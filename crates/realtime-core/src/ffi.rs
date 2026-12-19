@@ -239,22 +239,12 @@ pub unsafe extern "C" fn sc_realtime_core_handle_binary_v2(
     let result = catch_unwind(AssertUnwindSafe(|| {
         let cid = request_str(conn_id, conn_id_len)?;
         let raw_frame = request_bytes(frame, frame_len)?;
-        let parsed = crate::protocol::Frame::decode_user_broadcast_push(raw_frame)
-            .map_err(|e| e.to_string())?;
-        let cmd = serde_json::json!({
-            "op": "frame",
-            "connection_id": cid,
-            "frame": [
-                parsed.join_ref,
-                parsed.reference,
-                parsed.topic,
-                parsed.event,
-                parsed.payload,
-            ],
-        })
-        .to_string();
         let session = &mut *session;
-        Ok::<_, String>(session.handle_json(&cmd).into_bytes())
+        Ok::<_, String>(
+            session
+                .handle_binary_broadcast_v2(cid, raw_frame)?
+                .into_bytes(),
+        )
     }));
 
     match result {
@@ -415,5 +405,90 @@ mod tests {
         }
         let final_str = txt.get_string(&verify_doc.transact());
         assert!(final_str.contains("Rust") && final_str.contains("FFI"));
+    }
+
+    #[test]
+    fn binary_v2_broadcast_preserves_sender_v1_and_subscriber_v2_serializers() {
+        let session = unsafe { sc_realtime_core_new(ptr::null(), 0) };
+        assert!(!session.is_null());
+
+        // c1 joins with V1 object serializer (self=true, ack=true)
+        let _ = handle(
+            session,
+            r#"{"op":"frame","connection_id":"c1","frame":{"join_ref":"1","ref":"1","topic":"realtime:bin","event":"phx_join","payload":{"config":{"broadcast":{"self":true,"ack":true}}}}}"#,
+        );
+        // c2 joins with V2 array serializer
+        let _ = handle(
+            session,
+            r#"{"op":"frame","connection_id":"c2","frame":["1","1","realtime:bin","phx_join",{"config":{}}]}"#,
+        );
+
+        let topic = b"realtime:bin";
+        let event = b"cursor";
+        let reference = b"9";
+        let payload = br#"{"x":42}"#;
+        let mut raw =
+            Vec::with_capacity(7 + reference.len() + topic.len() + event.len() + payload.len());
+        raw.extend_from_slice(&[
+            3,
+            0,
+            reference.len() as u8,
+            topic.len() as u8,
+            event.len() as u8,
+            0,
+            1,
+        ]);
+        raw.extend_from_slice(reference);
+        raw.extend_from_slice(topic);
+        raw.extend_from_slice(event);
+        raw.extend_from_slice(payload);
+
+        let out: serde_json::Value = unsafe {
+            let buf = sc_realtime_core_handle_binary_v2(
+                session,
+                b"c1".as_ptr(),
+                2,
+                raw.as_ptr(),
+                raw.len(),
+            );
+            assert!(!buf.is_null());
+            let slice = slice::from_raw_parts(
+                sc_realtime_core_buffer_data(buf),
+                sc_realtime_core_buffer_len(buf),
+            )
+            .to_vec();
+            sc_realtime_core_buffer_free(buf);
+            serde_json::from_slice(&slice).unwrap()
+        };
+
+        let frames = out["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 3);
+        let c1_broadcast = frames
+            .iter()
+            .find(|f| {
+                f["connection_id"] == "c1"
+                    && f["frame"].is_object()
+                    && f["frame"]["event"] == "broadcast"
+            })
+            .expect("c1 should receive V1 object broadcast");
+        assert_eq!(c1_broadcast["frame"]["payload"]["payload"]["x"], 42);
+
+        let c1_ack = frames
+            .iter()
+            .find(|f| {
+                f["connection_id"] == "c1"
+                    && f["frame"].is_object()
+                    && f["frame"]["event"] == "phx_reply"
+            })
+            .expect("c1 should receive V1 object phx_reply ack");
+        assert_eq!(c1_ack["frame"]["ref"], "9");
+
+        let c2_broadcast = frames
+            .iter()
+            .find(|f| f["connection_id"] == "c2" && f["frame"].is_array())
+            .expect("c2 should receive V2 array broadcast");
+        assert_eq!(c2_broadcast["frame"][4]["payload"]["x"], 42);
+
+        unsafe { sc_realtime_core_free(session) };
     }
 }
