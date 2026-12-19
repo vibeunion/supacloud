@@ -199,6 +199,65 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
     }
   });
 
+  test("fails closed on TypeBox codecs and declarative httpPolicies", async () => {
+    const QueryCodec = Type.Codec(Type.String()).Decode(Number).Encode(String);
+    const codecApp = () => createBunNativeApplication({
+      modules: [{
+        name: "codec-route",
+        createServices: () => ({ controller: { read() { return { ok: true }; } } }),
+        registerRoutes(register: BunNativeRouteRegistrar) {
+          register(this.controllers[0]!, this.controllers[0]!.routes[0]!, "/items");
+        },
+        controllers: [{
+          path: "",
+          serviceKey: "controller",
+          scope: "application",
+          routes: [{
+            method: "GET",
+            path: "/items",
+            handler: "read",
+            query: QueryCodec,
+            invoker: () => ({ ok: true }),
+          }],
+        }],
+      }],
+    });
+    expect(codecApp).toThrow(BunNativeApplicationError);
+    try {
+      codecApp();
+    } catch (error) {
+      expect(error).toMatchObject({ code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" });
+    }
+
+    const policyApp = () => createBunNativeApplication({
+      modules: [{
+        name: "policy-route",
+        createServices: () => ({ controller: { read() { return { ok: true }; } } }),
+        registerRoutes(register: BunNativeRouteRegistrar) {
+          register(this.controllers[0]!, this.controllers[0]!.routes[0]!, "/items");
+        },
+        controllers: [{
+          path: "",
+          serviceKey: "controller",
+          scope: "application",
+          routes: [{
+            method: "GET",
+            path: "/items",
+            handler: "read",
+            data: { httpPolicies: [{ name: "auth" }] },
+            invoker: () => ({ ok: true }),
+          }],
+        }],
+      }],
+    });
+    expect(policyApp).toThrow(BunNativeApplicationError);
+    try {
+      policyApp();
+    } catch (error) {
+      expect(error).toMatchObject({ code: "ROUTE_HTTP_POLICIES_UNSUPPORTED" });
+    }
+  });
+
   test("preserves governed pipeline: request scopes, aspects, commandGovernance, Idempotency-Key, and Effect programs", async () => {
     const trace: string[] = [];
     const route: BunNativeCompiledRoute = {

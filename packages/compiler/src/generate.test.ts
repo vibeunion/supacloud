@@ -1164,6 +1164,50 @@ describe("generate：client.ts 与 permissions.ts 端到端代码生成", () => 
     expect(rendered.applicationCode).toContain("nativeResponse: true");
   });
 
+  test("renderApplication attaches static route validator registry guards when configured", () => {
+    const rendered = renderApplication({
+      modules: [{
+        name: "validated", className: "ValidatedModule", file: "src/validated.module.ts", line: 1,
+        imports: [], providers: [], commands: [], queries: [], exports: [],
+        controllers: [{
+          className: "ValidatedController", path: "/validated", scope: "application", deps: [],
+          file: "src/validated.controller.ts", importPath: "./validated.controller",
+          schemaImports: { Body: "src/schemas", Query: "src/schemas", Result: "src/schemas" },
+          routes: [{
+            method: "POST", path: "/items", handler: "create",
+            body: "Body", query: "Query", response: "Result",
+          }],
+        }],
+      }],
+      externalTokens: [],
+    }, {
+      rootDir: "/app",
+      outDir: "/app/generated",
+      staticRouteValidators: { importPath: "src/validators.aot", exportName: "STATIC_VALIDATORS" },
+    });
+
+    expect(rendered.applicationCode).toContain(
+      'import { STATIC_VALIDATORS } from "../src/validators.aot";',
+    );
+    expect(rendered.applicationCode).toContain(
+      'validators: { ...(STATIC_VALIDATORS["Body"] ? { body: STATIC_VALIDATORS["Body"] } : {}), ...(STATIC_VALIDATORS["Query"] ? { query: STATIC_VALIDATORS["Query"] } : {}), ...(STATIC_VALIDATORS["Result"] ? { response: STATIC_VALIDATORS["Result"] } : {}) }',
+    );
+
+    const withoutRegistry = renderApplication({
+      modules: [{
+        name: "validated", className: "ValidatedModule", file: "src/validated.module.ts", line: 1,
+        imports: [], providers: [], commands: [], queries: [], exports: [],
+        controllers: [{
+          className: "ValidatedController", path: "/validated", scope: "application", deps: [],
+          file: "src/validated.controller.ts", importPath: "./validated.controller",
+          routes: [{ method: "GET", path: "/items", handler: "list" }],
+        }],
+      }],
+      externalTokens: [],
+    }, { rootDir: "/app", outDir: "/app/generated" });
+    expect(withoutRegistry.applicationCode).not.toContain("validators:");
+  });
+
   test("renderApplication and renderClient emit canDeactivate guards and tree-shakable token factory", () => {
     const rendered = renderApplication(
       {
