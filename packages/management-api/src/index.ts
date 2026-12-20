@@ -1132,51 +1132,6 @@ function readArgValue(...names: string[]) {
   return undefined;
 }
 
-/**
- * Auto-detect and stop orphan systemd services for deleted/missing projects.
- * Runs on startup to prevent resource waste from failed cleanup sagas.
- */
-async function cleanupOrphanServices() {
-  const { $ } = await import("bun");
-  const { sql: metaSql } = await import("./db");
-
-  // Get all active project refs from database
-  const activeProjects =
-    await metaSql`SELECT ref FROM projects WHERE status != 'deleted'`;
-  const activeRefs = new Set(
-    activeProjects.map((p: Record<string, unknown>) => p.ref),
-  );
-
-  // List running supacloud-gotrue and supacloud-postrust services
-  const result =
-    await $`systemctl list-units 'supacloud-gotrue@*' 'supacloud-postrust@*' --all --plain --no-pager`
-      .nothrow()
-      .quiet();
-  const output = result.text();
-
-  const serviceRegex = /supacloud-(gotrue|postrust)@([^.]+)\.service/g;
-  let match;
-  let orphanCount = 0;
-
-  while ((match = serviceRegex.exec(output)) !== null) {
-    const ref = match[2];
-    if (!activeRefs.has(ref)) {
-      const unitName = `supacloud-${match[1]}@${ref}.service`;
-      logger.info(`[OrphanCleanup] Stopping orphan service: ${unitName}`);
-      await $`systemctl stop ${unitName}`.nothrow().quiet();
-      await $`systemctl disable ${unitName}`.nothrow().quiet();
-      orphanCount++;
-    }
-  }
-
-  if (orphanCount > 0) {
-    await $`systemctl daemon-reload`.nothrow().quiet();
-    logger.info(`[OrphanCleanup] Stopped ${orphanCount} orphan service(s).`);
-  } else {
-    logger.info("[OrphanCleanup] No orphan services detected.");
-  }
-}
-
 async function recoverDatabaseReplacementsBeforeServe(): Promise<void> {
   const { branchService } = await import("./services/branch.service");
   let lastResult = { checked: 0, recovered: 0, pending: 0 };
@@ -1730,42 +1685,9 @@ async function bootstrap() {
       const { applicationDeploymentWorker } = await import("./routes");
       applicationDeploymentWorker.start();
 
-      const { startStorageReconcileWorker } =
-        await import("./workers/storage-reconcile.worker");
-      startStorageReconcileWorker();
-
-      const { startStorageLifecycleWorker } =
-        await import("./services/storage-versioning");
-      startStorageLifecycleWorker();
-
-      const { startRuntimeReconcileWorker } =
-        await import("./workers/runtime-reconcile.worker");
-      startRuntimeReconcileWorker();
-
-      const { startScaleToZeroWorker } =
-        await import("./workers/scale-to-zero.worker");
-      startScaleToZeroWorker();
-
-      const { startBranchReplacementRecoveryWorker } =
-        await import("./workers/branch-replacement-recovery.worker");
-      startBranchReplacementRecoveryWorker();
-
-      const { applicationPreviews } = await import("./routes");
-      const { startApplicationPreviewCleanupWorker } =
-        await import("./workers/application-preview-cleanup.worker");
-      startApplicationPreviewCleanupWorker(applicationPreviews);
-
-      const { startFrontendReleaseRecoveryWorker } =
-        await import("./workers/frontend-release-recovery.worker");
-      startFrontendReleaseRecoveryWorker();
-
-
-      const { startGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
-      startGraphqlAllowlistInvalidation();
-
-      const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
-      postgresMajorUpgradeService.startWorker();
-
+      logger.info(
+        "[Bootstrap] Rust supacloud-opsd owns all 10 control-plane reconcilers and orphan systemd cleanup (single-track)",
+      );
       logger.info(
         "[Bootstrap] Rust supacloud-jit-gateway owns PostgreSQL scale-to-zero wake proxy (single-track)",
         { controlUrl: config.jitDatabaseGatewayControlUrl },
@@ -1786,38 +1708,14 @@ async function bootstrap() {
       } else {
         logger.info("[EdgeRuntime] External runtime mode enabled; skipping embedded child process startup.");
       }
-
-      // Auto-detect and stop orphan services for deleted projects
-      cleanupOrphanServices().catch((err) =>
-        logger.warn(
-          "[Bootstrap] Orphan service cleanup failed (non-fatal):",
-          err,
-        ),
-      );
     }
 
     if (roleCaps.runHeavyWorkers) {
       activeWorkerNames.length = 0;
-      const { startPgflowTaskWorker } = await import("./workers/pgflow-task.worker");
-      startPgflowTaskWorker();
-      activeWorkerNames.push("pgflow-task");
-
       logger.info(
-        "[Bootstrap] Rust supacloud-worker-supervisor owns background-function, scheduled-function, webhook-delivery, local-log-collector, and log-drain-forwarder (single-track)",
+        "[Bootstrap] Rust supacloud-worker-supervisor owns pgflow-task, storage-postprocess, hybrid-search-sync, platform-jobs, background-function, scheduled-function, webhook-delivery, local-log-collector, and log-drain-forwarder (single-track)",
         { endpoint: config.rustWorkerSupervisorInternal },
       );
-
-      const { startStoragePostprocessWorker } = await import("./workers/storage-postprocess.worker");
-      startStoragePostprocessWorker();
-      activeWorkerNames.push("storage-postprocess");
-
-      const { startHybridSearchSyncWorker } = await import("./workers/hybrid-search-sync.worker");
-      startHybridSearchSyncWorker();
-      activeWorkerNames.push("hybrid-search-sync");
-
-      const { startPlatformJobsWorker } = await import("./workers/platform-jobs.worker");
-      startPlatformJobsWorker();
-      activeWorkerNames.push("platform-jobs");
     }
 
     if (roleCaps.runWorkerHealthServer) {
@@ -1877,41 +1775,6 @@ export function startManagementApi(): void {
             await import("./plugins/edge-runtime-manager");
           edgeRuntimeManager.stop();
         }
-        const { stopStorageReconcileWorker } =
-          await import("./workers/storage-reconcile.worker");
-        stopStorageReconcileWorker();
-        const { stopRuntimeReconcileWorker } =
-          await import("./workers/runtime-reconcile.worker");
-        stopRuntimeReconcileWorker();
-        const { stopScaleToZeroWorker } =
-          await import("./workers/scale-to-zero.worker");
-        stopScaleToZeroWorker();
-        const { stopBranchReplacementRecoveryWorker } =
-          await import("./workers/branch-replacement-recovery.worker");
-        stopBranchReplacementRecoveryWorker();
-        const { stopApplicationPreviewCleanupWorker } =
-          await import("./workers/application-preview-cleanup.worker");
-        await stopApplicationPreviewCleanupWorker();
-        const { stopFrontendReleaseRecoveryWorker } =
-          await import("./workers/frontend-release-recovery.worker");
-        stopFrontendReleaseRecoveryWorker();
-        const { stopGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
-        stopGraphqlAllowlistInvalidation();
-        const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
-        postgresMajorUpgradeService.stopWorker();
-      }
-      if (roleCaps.runHeavyWorkers) {
-        const { stopPgflowTaskWorker } = await import("./workers/pgflow-task.worker");
-        await stopPgflowTaskWorker();
-        const { stopStoragePostprocessWorker } =
-          await import("./workers/storage-postprocess.worker");
-        stopStoragePostprocessWorker();
-        const { stopHybridSearchSyncWorker } =
-          await import("./workers/hybrid-search-sync.worker");
-        stopHybridSearchSyncWorker();
-        const { stopPlatformJobsWorker } =
-          await import("./workers/platform-jobs.worker");
-        stopPlatformJobsWorker();
       }
       if (roleCaps.runHttpServer) {
         const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");
