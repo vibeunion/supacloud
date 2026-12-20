@@ -28,8 +28,8 @@ import {
 import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_FILENAME,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_JSONL,
-} from "../../../../management-api/src/sigstore-trusted-root";
-import * as sigstoreTrustedRoot from "../../../../management-api/src/sigstore-trusted-root";
+} from "./platformd-sigstore";
+import * as sigstoreTrustedRoot from "./platformd-sigstore";
 
 const RELEASE_TAG = "management-api-v0.50.31";
 
