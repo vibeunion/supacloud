@@ -349,7 +349,18 @@ async fn forward_to_bun_worker_tcp(
             let mut out = (code, bytes).into_response();
             for (name, value) in &resp_headers {
                 let lower = name.as_str().to_ascii_lowercase();
-                if matches!(lower.as_str(), "connection" | "keep-alive" | "proxy-authenticate" | "proxy-authorization" | "te" | "trailer" | "transfer-encoding" | "upgrade" | "content-length") {
+                if matches!(
+                    lower.as_str(),
+                    "connection"
+                        | "keep-alive"
+                        | "proxy-authenticate"
+                        | "proxy-authorization"
+                        | "te"
+                        | "trailer"
+                        | "transfer-encoding"
+                        | "upgrade"
+                        | "content-length"
+                ) {
                     continue;
                 }
                 if let (Ok(n), Ok(v)) = (
