@@ -4,19 +4,21 @@
   "type": "module",
   "scripts": {
     "benchmark": "node runner.mjs",
+    "benchmark:go-loadgen": "node runner.mjs --client go-loadgen --concurrency 64",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@supacloud/elysia": "file:../../packages/elysia",
+    "@angular/core": "22.2.4",
     "@nestjs/common": "12.3.2",
     "@nestjs/core": "12.3.2",
     "@nestjs/platform-express": "12.3.2",
     "@nestjs/platform-node": "12.3.2",
+    "@supacloud/elysia": "file:../../packages/elysia",
     "elysia": "2.0.0-rc.9",
     "express": "5.3.0",
     "fastify": "5.12.8",
+    "hono": "4.13.18",
     "reflect-metadata": "0.2.2",
-    "typebox": "1.4.9",
-    "@angular/core": "22.2.4"
+    "typebox": "1.4.9"
   }
 }
