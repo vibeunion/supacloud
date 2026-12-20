@@ -86,8 +86,8 @@ mod tests {
         .unwrap();
 
         let session_store = Arc::new(InMemoryStudioSessionStore::new());
-        let project_store =
-            Arc::new(InMemoryProjectCatalogStore::new(vec![ProjectCatalogEntry {
+        let project_store = Arc::new(InMemoryProjectCatalogStore::new(vec![
+            ProjectCatalogEntry {
                 id: "proj-uuid-1".to_owned(),
                 project_ref: "abcdefghijklmnopqrst".to_owned(),
                 name: "Alpha Tenant".to_owned(),
@@ -98,7 +98,8 @@ mod tests {
                 secret_key_hash: None,
                 created_at_iso: "2026-12-20T00:00:00.000Z".to_owned(),
                 updated_at_iso: None,
-            }]));
+            },
+        ]));
         let audit = Arc::new(MemoryAuditSink::new());
 
         let config = StudioHostConfig {
@@ -399,12 +400,7 @@ mod tests {
             .unwrap();
         assert_eq!(g_redir.status(), 302);
         assert_eq!(
-            g_redir
-                .headers()
-                .get("location")
-                .unwrap()
-                .to_str()
-                .unwrap(),
+            g_redir.headers().get("location").unwrap().to_str().unwrap(),
             "/grafana/login"
         );
     }

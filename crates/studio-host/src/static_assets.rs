@@ -209,10 +209,7 @@ fn serve_resolved_asset(
     let mut resp = Response::new(Body::from(body_bytes));
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(content_type),
-    );
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_ctrl));
     h.insert(header::ETAG, HeaderValue::from_str(&etag).ok()?);
     h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
@@ -281,8 +278,8 @@ async fn forward_to_legacy_strangler(
 
     match builder.send().await {
         Ok(upstream) => {
-            let status = StatusCode::from_u16(upstream.status().as_u16())
-                .unwrap_or(StatusCode::BAD_GATEWAY);
+            let status =
+                StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let upstream_headers = upstream.headers().clone();
             let bytes = upstream.bytes().await.unwrap_or_default();
             let mut resp = Response::new(Body::from(bytes));
