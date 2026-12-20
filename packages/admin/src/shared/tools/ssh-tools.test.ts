@@ -27,7 +27,7 @@ import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_JSONL,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SHA256,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SIZE,
-} from "../../../../management-api/src/sigstore-trusted-root";
+} from "../releases/platformd-sigstore";
 
 type ToolHandler = (args: Record<string, unknown>) => Promise<{
     content: Array<{ type: "text"; text: string }>;
