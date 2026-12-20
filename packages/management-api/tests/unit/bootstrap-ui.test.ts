@@ -6,7 +6,7 @@ import {
   computeBootstrapSizingPresets,
   createBootstrapSetupUiHandler,
 } from "../../src/bootstrap-ui";
-import type { InstallInputValues } from "../../src/install";
+import type { InstallInputValues } from "../../src/services/rust-platformd";
 
 describe("Stage-1 ephemeral bootstrap web setup wizard", () => {
   let tmpDir = "";
