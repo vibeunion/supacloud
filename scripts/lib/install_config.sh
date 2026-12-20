@@ -687,7 +687,7 @@ supacloud_preserve_pigsty_native_access() {
         || "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
         return 0
     fi
-    python3 "$(dirname "${BASH_SOURCE[0]}")/patch_pigsty_tenant_hba.py" --preserve-native-access "$@"
+    bash "$(dirname "${BASH_SOURCE[0]}")/patch_pigsty_tenant_hba.sh" --preserve-native-access "$@"
 }
 
 supacloud_patch_pigsty_secrets() (
