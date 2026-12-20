@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 use axum::Router;
+#[cfg(unix)]
+use rustix::process::geteuid;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
@@ -106,6 +108,13 @@ pub fn bind_unix_socket(socket_path: &Path) -> io::Result<UnixListener> {
     if let Ok(meta) = std::fs::symlink_metadata(socket_path) {
         use std::os::unix::fs::FileTypeExt;
         if meta.file_type().is_socket() {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != geteuid().as_raw() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing to unlink socket '{}' owned by another user", socket_path.display()),
+                ));
+            }
             let _ = std::fs::remove_file(socket_path);
         } else {
             return Err(io::Error::new(
