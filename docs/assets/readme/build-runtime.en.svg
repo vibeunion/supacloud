@@ -25,10 +25,10 @@
 <text x="856" y="298" class="body">Typed client and OpenAPI</text>
 <text x="856" y="328" class="body">Runtime uses compiled modules</text>
 <rect x="48" y="442" width="320" height="168" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
-<text x="72" y="482" class="heading">Application services</text>
-<text x="72" y="520" class="body">Business policy</text>
-<text x="72" y="550" class="body">Authorization and persistence</text>
-<text x="72" y="580" class="body">Business acceptance tests</text>
+<text x="72" y="482" class="heading">Native HTTP host</text>
+<text x="72" y="520" class="body">@supacloud/host</text>
+<text x="72" y="550" class="body">Zero-Elysia Bun.serve host</text>
+<text x="72" y="580" class="body">Input / output validation</text>
 <rect x="440" y="442" width="320" height="168" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
 <text x="464" y="482" class="heading">Compiled invocation</text>
 <text x="464" y="520" class="body">Explicit request context</text>

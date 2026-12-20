@@ -161,11 +161,11 @@ Usa la clave anónima con `@supabase/supabase-js`; nunca pongas la clave service
 
 ### De las declaraciones a la ejecución
 
-![El flujo de la aplicación pasa de declaraciones TypeScript por compilación estática hasta contratos generados y un host Elysia, mientras los servicios de negocio siguen siendo propiedad de la aplicación.](docs/assets/readme/build-runtime.es-ES.svg)
+![El flujo de la aplicación pasa de declaraciones TypeScript por compilación estática hasta contratos generados y el host nativo Bun.serve (@supacloud/host), mientras los servicios de negocio siguen siendo propiedad de la aplicación.](docs/assets/readme/build-runtime.es-ES.svg)
 
 El acceso a datos del proyecto usa `@supabase/supabase-js`. Los paquetes siguientes son la pila forzada de ingeniería de aplicaciones del `app init` predeterminado (`minimal`). El aprovisionamiento de Management API no compila ni importa esa pila.
 
-`@supacloud/app` declara el modelo de la aplicación; `@supacloud/compiler` lo analiza y emite el cableado y los contratos; `@supacloud/elysia` aloja los módulos compilados. **El host HTTP sigue instalando Elysia.** Los metadatos de la aplicación y los módulos de negocio no necesitan importar tipos nativos de Elysia, pero las dependencias de esquemas compartidos siguen requiriendo actualizaciones coordinadas. Esto no establece portabilidad a frameworks arbitrarios ni paridad completa con las funciones nativas de Elysia. El AOP estático y los contratos DI de estilo Angular existentes están congelados; no añadas pointcuts en tiempo de ejecución ni nuevas API de Angular.
+`@supacloud/app` declara el modelo de la aplicación; `@supacloud/compiler` lo analiza y emite el cableado AOT estático, decodificadores, serializadores y contratos; `@supacloud/host` aloja los módulos compilados directamente sobre `Bun.serve` nativo **sin dependencia de Elysia en tiempo de ejecución** (`@supacloud/elysia` se mantiene como adaptador opcional compatible con Elysia 2). Los metadatos de la aplicación y los módulos de negocio no importan tipos de frameworks HTTP de terceros. El AOP estático y los contratos DI de estilo Angular existentes están congelados; no añadas pointcuts en tiempo de ejecución ni nuevas API de Angular.
 
 ### De la solicitud al almacenamiento aislado
 
@@ -191,7 +191,7 @@ Baseline medido en CI cloud (2026-12-19, commit `0f92a4b93`, 4 vCPU AMD EPYC 9V7
 | Elysia 2 Native | `Bun 1.5 (elysia 2.0.0-rc.9)` | 53,280 (2.60 ms) | 64,200 | 66,882 |
 | **SupaCloud Native AOT Binary** | `Bun 1.5 (--compile --bytecode --trim, 86.28 MiB)` | 52,839 (2.48 ms) | 62,042 | 58,324 |
 | Hono 4 | `Bun 1.5 (hono 4.13.18)` | 49,667 (2.78 ms) | 59,483 | 64,536 |
-| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5 (@supacloud/elysia/bun-native)` | 49,572 (2.80 ms) | 63,722 | 59,159 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5 (@supacloud/host)` | 49,572 (2.80 ms) | 63,722 | 59,159 |
 | **SupaCloud Elysia 2 Adapter** | `Bun 1.5 (@supacloud/elysia)` | 43,642 (3.28 ms) | 56,255 | 56,477 |
 | Gin | `Go 1.27.4 binary (gin 1.11.0, 28.70 MiB)` | 43,372 (3.76 ms) | 49,670 | 52,188 |
 | Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 17,090 (4.36 ms) | 31,420 | 25,962 |

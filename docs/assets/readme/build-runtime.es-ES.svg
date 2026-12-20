@@ -25,10 +25,10 @@
 <text x="856" y="298" class="body">Cliente tipado y OpenAPI</text>
 <text x="856" y="328" class="body">El runtime usa módulos compilados</text>
 <rect x="48" y="442" width="320" height="168" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
-<text x="72" y="482" class="heading">Servicios de la aplicación</text>
-<text x="72" y="520" class="body">Política de negocio</text>
-<text x="72" y="550" class="body">Autorización y persistencia</text>
-<text x="72" y="580" class="body">Pruebas de aceptación del negocio</text>
+<text x="72" y="482" class="heading">Host HTTP nativo</text>
+<text x="72" y="520" class="body">@supacloud/host</text>
+<text x="72" y="550" class="body">Host Bun.serve sin Elysia</text>
+<text x="72" y="580" class="body">Validación de entrada y salida</text>
 <rect x="440" y="442" width="320" height="168" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
 <text x="464" y="482" class="heading">Invocación compilada</text>
 <text x="464" y="520" class="body">Contexto de solicitud explícito</text>
