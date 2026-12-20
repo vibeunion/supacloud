@@ -22,7 +22,8 @@ fn build_worker_supervisor_uds_http_client() -> Option<reqwest::Client> {
             }
             Some(v) => std::path::PathBuf::from(v),
             None => {
-                let default_sock = std::path::PathBuf::from("/run/supacloud/worker-supervisor.sock");
+                let default_sock =
+                    std::path::PathBuf::from("/run/supacloud/worker-supervisor.sock");
                 if !default_sock.exists() {
                     return None;
                 }

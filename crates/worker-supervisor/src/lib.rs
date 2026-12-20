@@ -131,7 +131,9 @@ pub async fn run_worker_supervisor_from_env() {
     }));
 
     let disable_tcp = is_worker_supervisor_tcp_disabled(
-        std::env::var("WORKER_SUPERVISOR_DISABLE_TCP").ok().as_deref(),
+        std::env::var("WORKER_SUPERVISOR_DISABLE_TCP")
+            .ok()
+            .as_deref(),
     );
 
     #[cfg(unix)]
@@ -964,7 +966,10 @@ mod tests {
             Some(std::path::PathBuf::from("/tmp/custom.sock"))
         );
         assert_eq!(crate::resolve_worker_supervisor_uds_mode(None, true), 0o666);
-        assert_eq!(crate::resolve_worker_supervisor_uds_mode(None, false), 0o660);
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_mode(None, false),
+            0o660
+        );
         assert_eq!(
             crate::resolve_worker_supervisor_uds_mode(Some("0660"), true),
             0o660

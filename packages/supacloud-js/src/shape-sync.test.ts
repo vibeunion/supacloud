@@ -665,8 +665,7 @@ describe("SupaCloudShapeStore & SupaCloudSyncClient Shape snapshot streaming", (
       exec: (sql: string) => Promise<unknown>;
     };
 
-    const pgliteModPath = "../../supacloud-lite/node_modules/@electric-sql/pglite/dist/index.js";
-    const pgliteMod = (await import(pgliteModPath)) as {
+    const pgliteMod = (await import("@electric-sql/pglite")) as {
       PGlite: new () => EmbeddedPGlite;
     };
 
@@ -1134,8 +1133,7 @@ describe("SupaCloudShapeStore & SupaCloudSyncClient Shape snapshot streaming", (
   }, 20_000);
 
   test("PostgresShapePersistenceAdapter handles multi-chunk must_refetch snapshot recovery, mid-recovery concurrent ownership-transfer delete buffering, syncShapeRealtime multi-page continuation, and full revocation to empty snapshot", async () => {
-    const pgliteModPath = "../../supacloud-lite/node_modules/@electric-sql/pglite/dist/index.js";
-    const pgliteMod = (await import(pgliteModPath)) as {
+    const pgliteMod = (await import("@electric-sql/pglite")) as {
       PGlite: new () => PostgresShapeDriver & {
         waitReady: Promise<void>;
         close: () => Promise<void>;
@@ -1488,8 +1486,7 @@ describe("SupaCloudShapeStore & SupaCloudSyncClient Shape snapshot streaming", (
   }, 20_000);
 
   test("PostgresShapePersistenceAdapter auto-heals WebSocket shape_offset_expired via multi-page HTTP snapshot while buffering concurrent live ownership-transfer delete evictions", async () => {
-    const pgliteModPath = "../../supacloud-lite/node_modules/@electric-sql/pglite/dist/index.js";
-    const pgliteMod = (await import(pgliteModPath)) as {
+    const pgliteMod = (await import("@electric-sql/pglite")) as {
       PGlite: new () => PostgresShapeDriver & {
         waitReady: Promise<void>;
         close: () => Promise<void>;

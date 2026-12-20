@@ -35,6 +35,7 @@ on:
       - "crates/realtime-core/**"
       - "crates/realtime-gateway/**"
       - "crates/runtime-core/**"
+      - "crates/opsd/**"
       - "scripts/build_supacloud_image.sh"
       - "scripts/build_supacloud_realtime_gateway.sh"
       - "rust-toolchain.toml"
@@ -729,6 +730,14 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update
           install_with_retry postgresql-18
           test -x /usr/lib/postgresql/18/bin/postgres
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust opsd build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+      - name: Build Rust opsd for activation storage tests
+        run: cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
       - name: Verify activation journal on an owned cluster
         run: |
           "$SUPACLOUD_STARTER_POSTGRES_BIN/postgres" --version
@@ -802,7 +811,7 @@ jobs:
   unit-test:
     name: Unit Tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout code
@@ -873,8 +882,10 @@ jobs:
         with:
           workspaces: crates -> target
 
-      - name: Build Rust image gateway for unit tests
-        run: cargo build --release --manifest-path crates/image-gateway/Cargo.toml
+      - name: Build Rust binaries for unit tests
+        run: |
+          cargo build --release --manifest-path crates/image-gateway/Cargo.toml
+          cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
 
       - name: Install ffmpeg for image media tests
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
