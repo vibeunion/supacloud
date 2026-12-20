@@ -246,9 +246,9 @@ const signature = createHmac("sha256", key)
 
 #### ONNX 模型契约与测试夹具
 
-- 测试夹具位于 `crates/image-core/tests/fixtures/onnx/`，由 `scripts/generate_onnx_test_fixtures.py` 使用 `onnx.helper` 确定性生成；CI 通过真实 ONNX Runtime 执行：
+- 测试夹具位于 `crates/image-core/tests/fixtures/onnx/`，由 `supacloud-platformd generate-onnx-fixtures` 原生确定性编码生成；CI 通过真实 ONNX Runtime 执行：
   - YOLOX matrix `[1,10,6]`、YOLOX raw grid `[1,21,6]`（自动 grid/exp 解码、letterbox 坐标反变换）；
-  - YOLOv8 attr-major `[1,6,10]` + `swap_rb`；
+  - YOLOv8 attr-major `[1,6,10]` + `swap_rb`;
   - NCHW/ImageNet 分类 logits、NHWC/half 分类概率、class-pairs 布局。
 - 网关端到端测试覆盖 `/info` 的 `do`/`cl`/`crop`、`g:obj`/`c_obj`/`dd`/`bd`、类别过滤、多页 GIF 选页检测以及 ONNX 显式开关返回 `422`。
 - 真实预训练权重（YOLOX/YOLOv8n/MobileNetV2）体积较大，不进入仓库与核心离线包；模型权重应独立打包并携带 source/version/sha256/license 清单。ONNX Runtime 许可说明见根目录 `ONNX-RUNTIME-NOTICE.txt`。
