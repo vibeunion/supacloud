@@ -38,8 +38,8 @@
     "build:js": "bun build src/index.ts src/authz.ts src/query.ts --splitting --outdir dist --target browser --external svelte --external svelte/store --external @supacloud/contracts --external @supacloud/contracts/client --external @supacloud/query --external @tanstack/query-core",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "build:svelte": "node scripts/build-svelte.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:test": "tsc -p tsconfig.test.json --noEmit --runExternalCode && svelte-check --tsconfig ./tsconfig.test.json",
+    "typecheck": "bun check --no-script -i -p tsconfig.json",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit --runExternalCode && svelte-check --tsgo --tsconfig ./tsconfig.test.json",
     "test": "bun test",
     "test:browser": "bun src/browser-server.ts",
     "prepublishOnly": "bun run build"

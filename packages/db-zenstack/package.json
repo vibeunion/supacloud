@@ -33,8 +33,8 @@
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "test": "bun test",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:test": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "bun check --no-script -i -p tsconfig.json",
+    "typecheck:test": "bun check --no-script -i -p tsconfig.json"
   },
   "license": "Apache-2.0",
   "repository": {

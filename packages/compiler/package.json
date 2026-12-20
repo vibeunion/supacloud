@@ -40,8 +40,8 @@
     "test": "bun test",
     "test:package": "SUPACLOUD_COMPILER_TEST_CLI=\"$PWD/dist/cli.js\" bun test src/graphql-package.test.ts",
     "benchmark": "bun run src/benchmark.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:test": "tsc -p tsconfig.test.json --noEmit"
+    "typecheck": "bun check --no-script -i -p tsconfig.json",
+    "typecheck:test": "bun check --no-script -i -p tsconfig.test.json"
   },
   "keywords": [
     "supacloud",

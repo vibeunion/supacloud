@@ -20,7 +20,7 @@
     "build:macos": "bun run build:macos-amd64 && bun run build:macos-arm64",
     "build:aot:ab": "bun run ../../scripts/elysia-aot-ab.ts edge-runtime",
     "release:manifest": "bash ../../scripts/lib/platformd_exec.sh generate-release-manifest --component edge-runtime --package-json package.json",
-    "typecheck": "bun check --no-script"
+    "typecheck": "bun check --no-script -i"
   },
   "dependencies": {
     "@supacloud/delivery": "file:../delivery",

@@ -75,7 +75,7 @@
     "test:office-conversion": "bun --no-env-file test tests/office-conversion.test.ts",
     "test:openxml-template": "bun --no-env-file test tests/openxml-template.test.ts",
     "test:pdf-helper": "bun --no-env-file test tests/pdf-helper.test.ts",
-    "check:runtime": "tsc -p tsconfig.runtime.json",
+    "check:runtime": "bun check --no-script -i -p tsconfig.runtime.json",
     "build": "tsc -p tsconfig.json",
     "test": "bun test tests/worker.test.ts src/polling.test.ts src/job-policy.test.ts src/job-policy-boundaries.test.ts src/outbox-and-sla.test.ts src/native-supervisor.test.ts",
     "prepublishOnly": "bun run build"
