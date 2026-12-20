@@ -3,8 +3,8 @@
 This benchmark compares the same small HTTP contract across SupaCloud's runtime
 hosts and native mainstream framework installations:
 
-- **SupaCloud native AOT binary** (`@supacloud/elysia/bun-native` compiled with `bun build --compile --bytecode --trim --format=esm`);
-- **SupaCloud native `Bun.serve` host** (`@supacloud/elysia/bun-native` with `requireStaticValidators: true` and compiler-emitted static TypeBox `Code()` AOT route validators);
+- **SupaCloud native AOT binary** (`@supacloud/host` compiled with `bun build --compile --bytecode --trim --format=esm`);
+- **SupaCloud native `Bun.serve` host** (`@supacloud/host` with `requireStaticValidators: true` and compiler-emitted static TypeBox `Code()` AOT route validators);
 - **SupaCloud compiled Elysia 2 adapter** (`@supacloud/elysia` on Bun);
 - **Native Elysia 2** on Bun with the same TypeBox contracts;
 - **Hono 4** on Bun with precompiled TypeBox `Compile()` checks;
@@ -32,7 +32,7 @@ Two load client drivers are supported via `--client`:
 Run locally after installing Bun 1.5+, Node 24+ and Go 1.26+:
 
 ```sh
-for package in contracts delivery commands db compiler app elysia; do
+for package in contracts delivery commands db compiler app host elysia; do
   (cd "packages/$package" && bun install --frozen-lockfile && bun run build)
 done
 cd benchmarks/framework-comparison

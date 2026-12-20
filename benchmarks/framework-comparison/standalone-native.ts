@@ -1,4 +1,4 @@
-import { createBunNativeApplication } from "@supacloud/elysia/bun-native";
+import { createBunNativeApplication } from "@supacloud/host";
 import { createCompiledModules } from "./generated/application.ts";
 
 const HOST = "127.0.0.1";

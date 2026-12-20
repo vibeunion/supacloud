@@ -8,7 +8,7 @@ import process from "node:process";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const options = parseOptions(process.argv.slice(2));
-const adapter = options.adapter ?? "supacloud-elysia-bun";
+const adapter = options.adapter ?? "supacloud-bun-native-aot";
 const scenarioId = options.scenario ?? "json-body";
 const requests = positiveInteger(options.requests, 50_000, "requests");
 const concurrency = positiveInteger(options.concurrency, 64, "concurrency");

@@ -11,6 +11,7 @@
         "@nestjs/platform-express": "12.3.2",
         "@nestjs/platform-node": "12.3.2",
         "@supacloud/elysia": "file:../../packages/elysia",
+        "@supacloud/host": "file:../../packages/host",
         "elysia": "2.0.0-rc.9",
         "express": "5.3.0",
         "fastify": "5.12.8",
@@ -53,7 +54,9 @@
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "https://registry.npmmirror.com/@standard-schema/spec/-/spec-1.1.0.tgz", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 
-    "@supacloud/elysia": ["@supacloud/elysia@file:../../packages/elysia", { "dependencies": { "@supacloud/app": "file:../app", "@supacloud/commands": "file:../commands", "@supacloud/contracts": "file:../contracts", "effect": "4.2.1", "exact-mirror": "1.2.8", "jose": "^6.2.13", "typebox": "1.4.9" }, "devDependencies": { "@supacloud/compiler": "file:../compiler", "@supacloud/db": "file:../db", "@supacloud/delivery": "file:../delivery", "@types/bun": "^1.5.0", "elysia": "2.0.0-rc.9", "typescript": "7.1.1-rc" }, "peerDependencies": { "elysia": "2.0.0-rc.9" } }],
+    "@supacloud/elysia": ["@supacloud/elysia@file:../../packages/elysia", { "dependencies": { "@supacloud/app": "file:../app", "@supacloud/commands": "file:../commands", "@supacloud/contracts": "file:../contracts", "@supacloud/host": "file:../host", "effect": "4.2.1", "exact-mirror": "1.2.8", "jose": "^6.2.13", "typebox": "1.4.9" }, "devDependencies": { "@supacloud/compiler": "file:../compiler", "@supacloud/db": "file:../db", "@supacloud/delivery": "file:../delivery", "@types/bun": "^1.5.0", "elysia": "2.0.0-rc.9", "typescript": "7.1.1-rc" }, "peerDependencies": { "elysia": "2.0.0-rc.9" } }],
+
+    "@supacloud/host": ["@supacloud/host@file:../../packages/host", { "dependencies": { "@supacloud/app": "file:../app", "@supacloud/commands": "file:../commands", "@supacloud/contracts": "file:../contracts", "effect": "4.2.1", "jose": "^6.2.13", "typebox": "1.4.9" }, "devDependencies": { "@supacloud/compiler": "file:../compiler", "@supacloud/db": "file:../db", "@supacloud/delivery": "file:../delivery", "@types/bun": "^1.5.0", "typescript": "7.1.1-rc" } }],
 
     "@tokenizer/inflate": ["@tokenizer/inflate@0.5.2", "https://registry.npmmirror.com/@tokenizer/inflate/-/inflate-0.5.2.tgz", { "dependencies": { "debug": "^4.4.3", "strtok3": "^10.6.2", "token-types": "^6.1.2" } }, "sha512-3AZIuReWQ7i916s/UWAzy4V4k2wrkAZLW2sTi448W3w7Hz5uoc+Y7h+cnwzr0cwrwf3PsC5xKsH8MOl0NRltlg=="],
 
@@ -381,6 +384,20 @@
 
     "@supacloud/elysia/@supacloud/delivery": ["@supacloud/delivery@file:../../packages/delivery", { "devDependencies": { "typescript": "7.1.1-rc" } }],
 
+    "@supacloud/elysia/@supacloud/host": ["@supacloud/host@file:../../packages/host", { "dependencies": { "@supacloud/app": "file:../app", "@supacloud/commands": "file:../commands", "@supacloud/contracts": "file:../contracts", "effect": "4.2.1", "jose": "^6.2.13", "typebox": "1.4.9" }, "devDependencies": { "@supacloud/compiler": "file:../compiler", "@supacloud/db": "file:../db", "@supacloud/delivery": "file:../delivery", "@types/bun": "^1.5.0", "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/host/@supacloud/app": ["@supacloud/app@file:../../packages/app", { "devDependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/host/@supacloud/commands": ["@supacloud/commands@file:../../packages/commands", { "devDependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/host/@supacloud/compiler": ["@supacloud/compiler@file:../../packages/compiler", { "dependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/host/@supacloud/contracts": ["@supacloud/contracts@file:../../packages/contracts", { "devDependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/host/@supacloud/db": ["@supacloud/db@file:../../packages/db", { "dependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/host/@supacloud/delivery": ["@supacloud/delivery@file:../../packages/delivery", { "devDependencies": { "typescript": "7.1.1-rc" } }],
+
     "ajv/fast-uri": ["fast-uri@3.1.9", "https://registry.npmmirror.com/fast-uri/-/fast-uri-3.1.9.tgz", {}, "sha512-hS/0Wt3Ya043oKXs0sIxrMpKQITXhMLIrVAKKXi4gozGC9v7YRWVnXIZzjNPTO02M9BdxLCWqK1yRXgNziVyJQ=="],
 
     "body-parser/qs": ["qs@6.17.1", "https://registry.npmmirror.com/qs/-/qs-6.17.1.tgz", { "dependencies": { "es-define-property": "^1.0.1", "side-channel": "^1.1.1" } }, "sha512-jd3COkaKVgGUW+ZHyEHCG9bH7RoaaiWuMgzsIBjUMVjLAaWGWpoUAVwljVvBHxRu/2qEHnadLGZrkutYUBPQJA=="],
@@ -392,6 +409,18 @@
     "multer/type-is": ["type-is@1.6.18", "https://registry.npmmirror.com/type-is/-/type-is-1.6.18.tgz", { "dependencies": { "media-typer": "0.3.0", "mime-types": "~2.1.24" } }, "sha512-TkRKr9sUTxEH8MdfuCSP7VizJyzRNMjj2J2do2Jr3Kym598JVdEksuzPQCnlFPW4ky9Q+iA+ma9BGm06XQBy8g=="],
 
     "proxy-addr/ipaddr.js": ["ipaddr.js@1.9.1", "https://registry.npmmirror.com/ipaddr.js/-/ipaddr.js-1.9.1.tgz", {}, "sha512-0KI/607xoxSToH7GjN1FfSbLoU0+btTicjsQSWQlh/hZykN8KpmMf7uYwPW3R+akZ6R/w18ZlXSHBYXiYUPO3g=="],
+
+    "@supacloud/elysia/@supacloud/host/@supacloud/app": ["@supacloud/app@file:../../packages/app", { "devDependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/elysia/@supacloud/host/@supacloud/commands": ["@supacloud/commands@file:../../packages/commands", { "devDependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/elysia/@supacloud/host/@supacloud/compiler": ["@supacloud/compiler@file:../../packages/compiler", { "dependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/elysia/@supacloud/host/@supacloud/contracts": ["@supacloud/contracts@file:../../packages/contracts", { "devDependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/elysia/@supacloud/host/@supacloud/db": ["@supacloud/db@file:../../packages/db", { "dependencies": { "typescript": "7.1.1-rc" } }],
+
+    "@supacloud/elysia/@supacloud/host/@supacloud/delivery": ["@supacloud/delivery@file:../../packages/delivery", { "devDependencies": { "typescript": "7.1.1-rc" } }],
 
     "multer/type-is/media-typer": ["media-typer@0.3.0", "https://registry.npmmirror.com/media-typer/-/media-typer-0.3.0.tgz", {}, "sha512-dq+qelQ9akHpcOl/gUVRTxVIOkAJ1wR3QAvb4RsVjS8oVoFjDGTc679wJYmUmknUF5HwMLOgb5O+a3KxfWapPQ=="],
 

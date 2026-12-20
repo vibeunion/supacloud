@@ -44,7 +44,7 @@ const allAdapters = [
   },
   {
     id: "supacloud-bun-native-aot",
-    label: "SupaCloud native host / Bun.serve (@supacloud/elysia/bun-native)",
+    label: "SupaCloud native host / Bun.serve (@supacloud/host)",
     runtime: "bun",
     validation: "Compiler static TypeBox Code() AOT",
   },
