@@ -1146,6 +1146,14 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
     shape_hub1.flush_all().await;
     pg_manager1.stop_listener(tenant_id);
     gw_task1.abort();
+    let shutdown_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while pg_state.active_connections.load(Ordering::Acquire) != 0 {
+        assert!(
+            tokio::time::Instant::now() < shutdown_deadline,
+            "gateway #1 listener should close its mock Postgres connection before restart"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     // Simulate complete gateway process restart (Gateway #2 starts cold with 0 in-memory shapes)
     let (gw_port2, shape_hub2, pg_manager2, gw_task2) =

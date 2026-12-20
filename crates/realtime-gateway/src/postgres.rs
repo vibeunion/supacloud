@@ -315,6 +315,7 @@ $1, NULL, $2, \
 struct ListenerSyncState {
     wake_notify: Arc<Notify>,
     poll_done_notify: Arc<Notify>,
+    poll_started_epoch: Arc<AtomicU64>,
     poll_epoch: Arc<AtomicU64>,
     slot_ready: Arc<AtomicBool>,
     initial_probe_done: Arc<AtomicBool>,
@@ -375,6 +376,7 @@ impl PostgresListenerManager {
         let sync = ListenerSyncState {
             wake_notify: Arc::new(Notify::new()),
             poll_done_notify: Arc::new(Notify::new()),
+            poll_started_epoch: Arc::new(AtomicU64::new(0)),
             poll_epoch: Arc::new(AtomicU64::new(0)),
             slot_ready: Arc::new(AtomicBool::new(false)),
             initial_probe_done: Arc::new(AtomicBool::new(false)),
@@ -429,6 +431,7 @@ impl PostgresListenerManager {
             while !sync.initial_probe_done.load(Ordering::Acquire) {
                 let notified = sync.poll_done_notify.notified();
                 tokio::pin!(notified);
+                notified.as_mut().enable();
                 if sync.initial_probe_done.load(Ordering::Acquire) {
                     break;
                 }
@@ -444,14 +447,18 @@ impl PostgresListenerManager {
             }
         }
 
-        let target_epoch = sync.poll_epoch.load(Ordering::Acquire).saturating_add(1);
+        // Require a poll cycle that starts after this wake request. A poll
+        // already in flight may have snapshotted the WAL slot before the caller
+        // wrote its mutation, so its completion must not satisfy this wake.
+        let baseline_started = sync.poll_started_epoch.load(Ordering::Acquire);
         let deadline = tokio::time::Instant::now() + SYNC_WAIT_TIMEOUT;
         loop {
             let notified = sync.poll_done_notify.notified();
             tokio::pin!(notified);
+            notified.as_mut().enable();
             sync.wake_notify.notify_one();
 
-            if sync.poll_epoch.load(Ordering::Acquire) >= target_epoch
+            if sync.poll_epoch.load(Ordering::Acquire) > baseline_started
                 || !sync.slot_ready.load(Ordering::Acquire)
             {
                 return;
@@ -464,7 +471,7 @@ impl PostgresListenerManager {
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
                 return;
             }
-            if sync.poll_epoch.load(Ordering::Acquire) >= target_epoch
+            if sync.poll_epoch.load(Ordering::Acquire) > baseline_started
                 || !sync.slot_ready.load(Ordering::Acquire)
             {
                 return;
@@ -554,6 +561,7 @@ async fn run_listener_loop(
     loop {
         let config = connection_config(&tenant);
         let connection = tokio::select! {
+            biased;
             _ = &mut stop_rx => {
                 sync.slot_ready.store(false, Ordering::Release);
                 sync.poll_done_notify.notify_waiters();
@@ -599,6 +607,7 @@ async fn run_listener_loop(
                         drop(client);
                         if active_consumer_count(&hub, shape_hub.as_ref(), &tenant_id) == 0 {
                             tokio::select! {
+                                biased;
                                 _ = &mut stop_rx => {
                                     sync.slot_ready.store(false, Ordering::Release);
                                     sync.poll_done_notify.notify_waiters();
@@ -631,6 +640,7 @@ async fn run_listener_loop(
         }
 
         tokio::select! {
+            biased;
             _ = &mut stop_rx => {
                 sync.slot_ready.store(false, Ordering::Release);
                 sync.poll_done_notify.notify_waiters();
@@ -719,6 +729,7 @@ async fn poll_changes(
             if active_consumer_count(hub, shape_hub, tenant_id) == 0 {
                 let since = *idle_since.get_or_insert_with(std::time::Instant::now);
                 if since.elapsed() >= IDLE_DISCONNECT_GRACE {
+                    sync.poll_started_epoch.fetch_add(1, Ordering::AcqRel);
                     if shape_hub.is_some() && shape_tables_ready {
                         has_persisted_shapes =
                             check_has_persisted_shapes(client, has_persisted_shapes).await;
@@ -758,6 +769,7 @@ async fn poll_changes(
             }
 
             tokio::select! {
+                biased;
                 _ = &mut *stop_rx => return Outcome::Stopped,
                 _ = sync.wake_notify.notified() => {
                     idle_since = None;
@@ -770,6 +782,8 @@ async fn poll_changes(
         if client.is_closed() {
             return Outcome::Retry("the change stream connection closed".to_owned());
         }
+
+        sync.poll_started_epoch.fetch_add(1, Ordering::AcqRel);
 
         if partitions_refreshed_at.elapsed() >= Duration::from_secs(6 * 60 * 60) {
             partitions_refreshed_at = std::time::Instant::now();
