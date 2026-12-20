@@ -24,7 +24,7 @@ import {
 import {
     LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY,
     RELEASE_BUNDLE_SIZE_LIMITS,
-} from "../../../../management-api/src/release-manifest";
+} from "@supacloud/delivery/release-manifest";
 import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_FILENAME,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_JSONL,
