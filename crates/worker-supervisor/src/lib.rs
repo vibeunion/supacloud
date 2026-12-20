@@ -469,6 +469,7 @@ mod tests {
         let app = build_supervisor_router(Arc::new(SupervisorHttpState {
             pool,
             bun_worker_url: closed_bun,
+            bun_worker_tcp_fallback_url: None,
             http: reqwest::Client::new(),
             scheduler_metrics,
             task_aborts,
