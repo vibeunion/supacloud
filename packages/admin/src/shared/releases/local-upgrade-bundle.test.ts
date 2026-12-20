@@ -443,6 +443,7 @@ describe("local upgrade download trust boundary", () => {
             const build = await Bun.build({
                 entrypoints: [join(import.meta.dir, "local-upgrade-bundle.ts")],
                 target: "node",
+                conditions: ["supacloud-source"],
                 format: "esm",
                 outdir: directory,
             });
