@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use supacloud_office_converter::convert_legacy_office_to_ooxml;
 use supacloud_office_converter::template::{
-    extract_placeholders, render_xml_template, MissingPlaceholderPolicy,
+    extract_placeholders, parse_flat_json_values, render_xml_template, serialize_json_string_array,
+    MissingPlaceholderPolicy,
 };
 
 fn usage() -> &'static str {
@@ -39,21 +40,7 @@ fn load_values(args: &[String]) -> Result<BTreeMap<String, String>, String> {
     } else {
         return Err(usage().to_string());
     };
-    let parsed: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("invalid values JSON: {e}"))?;
-    let obj = parsed
-        .as_object()
-        .ok_or_else(|| "values JSON must be an object".to_string())?;
-    let mut map = BTreeMap::new();
-    for (k, v) in obj {
-        let text = match v {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Null => String::new(),
-            other => other.to_string(),
-        };
-        map.insert(k.clone(), text);
-    }
-    Ok(map)
+    parse_flat_json_values(&raw)
 }
 
 fn run_extract_placeholders(args: &[String]) -> ExitCode {
@@ -72,16 +59,8 @@ fn run_extract_placeholders(args: &[String]) -> ExitCode {
         }
     };
     let tokens = extract_placeholders(&xml);
-    match serde_json::to_string(&tokens) {
-        Ok(out) => {
-            println!("{out}");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!("failed to serialize placeholders: {err}");
-            ExitCode::from(1)
-        }
-    }
+    println!("{}", serialize_json_string_array(&tokens));
+    ExitCode::SUCCESS
 }
 
 fn run_render_xml(args: &[String]) -> ExitCode {
