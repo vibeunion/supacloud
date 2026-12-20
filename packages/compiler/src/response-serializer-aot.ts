@@ -1,0 +1,600 @@
+/**
+ * Zero-eval static single-pass JSON response serializer + validator codegen
+ * for `@supacloud/compiler` and `@supacloud/elysia/bun-native`.
+ *
+ * Eliminates the dual-pass overhead of running a TypeBox response validator
+ * followed by `JSON.stringify(output)` by emitting specialized TypeScript
+ * functions (`(value: unknown) => string | undefined`) that validate types,
+ * numeric bounds, string lengths/formats/patterns, union branches, defaults,
+ * and `additionalProperties: false` while building the serialized JSON string
+ * in a single pass.
+ */
+import type { TSchema } from "typebox";
+
+export interface StaticResponseSerializerEntry {
+  readonly exportName: string;
+  readonly schema: TSchema;
+}
+
+export interface CompiledStaticResponseSerializer {
+  readonly exportName: string;
+  readonly code: string;
+}
+
+const UNSUPPORTED_SERIALIZER_KEYWORDS = new Set<string>([
+  "$ref",
+  "$dynamicRef",
+  "$recursiveRef",
+  "oneOf",
+  "allOf",
+  "not",
+  "if",
+  "then",
+  "else",
+  "patternProperties",
+  "dependencies",
+  "dependentSchemas",
+  "dependentRequired",
+  "prefixItems",
+  "contains",
+  "x-supacloud-http-coerce",
+]);
+
+const SUPPORTED_STRING_FORMATS = new Set<string>([
+  "uuid",
+  "email",
+  "uri",
+  "url",
+  "date",
+  "date-time",
+  "ipv4",
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function assertValidIdentifier(name: string, label: string): void {
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(name)) {
+    throw new TypeError(`${label} "${name}" must be a valid TypeScript identifier`);
+  }
+}
+
+function isJsonPrimitive(value: unknown): value is string | number | boolean | null {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  return false;
+}
+
+function isJsonSerializableValue(value: unknown): boolean {
+  if (isJsonPrimitive(value)) return true;
+  if (isUnknownArray(value)) return value.every((item: unknown) => isJsonSerializableValue(item));
+  if (isPlainRecord(value)) return Object.values(value).every((v: unknown) => isJsonSerializableValue(v));
+  return false;
+}
+
+function hasRuntimeCodec(schema: Record<string, unknown>): boolean {
+  if ("~codec" in schema) return true;
+  for (const sym of Object.getOwnPropertySymbols(schema)) {
+    const desc = String(sym);
+    if (desc.includes("Transform") || desc.includes("Codec")) return true;
+  }
+  return false;
+}
+
+function isOpaqueSchemaNode(schema: Record<string, unknown>): boolean {
+  const kind = schema["~kind"];
+  if (kind === "Any" || kind === "Unknown") return true;
+  return Object.keys(schema).length === 0;
+}
+
+export function canCompileStaticResponseSerializer(
+  candidate: unknown,
+  seen: ReadonlySet<object> = new Set<object>(),
+): boolean {
+  if (!isPlainRecord(candidate)) return false;
+  if (seen.has(candidate)) return false;
+  if (hasRuntimeCodec(candidate) || isOpaqueSchemaNode(candidate)) return false;
+
+  for (const key of Object.keys(candidate)) {
+    if (UNSUPPORTED_SERIALIZER_KEYWORDS.has(key)) return false;
+  }
+  if (candidate["default"] !== undefined && !isJsonSerializableValue(candidate["default"])) {
+    return false;
+  }
+  if (typeof candidate["format"] === "string" && !SUPPORTED_STRING_FORMATS.has(candidate["format"])) {
+    return false;
+  }
+
+  const nextSeen = new Set<object>(seen);
+  nextSeen.add(candidate);
+
+  if ("const" in candidate) {
+    return isJsonPrimitive(candidate["const"]);
+  }
+
+  if (isUnknownArray(candidate["enum"])) {
+    const vals = candidate["enum"];
+    return vals.length > 0 && vals.every((v: unknown) => isJsonPrimitive(v));
+  }
+
+  if (isUnknownArray(candidate["anyOf"])) {
+    const branches = candidate["anyOf"];
+    if (branches.length === 0) return false;
+    return branches.every((b: unknown) => {
+      if (!isPlainRecord(b)) return false;
+      if (b["~kind"] === "Undefined" || b["type"] === "undefined") return false;
+      return canCompileStaticResponseSerializer(b, nextSeen);
+    });
+  }
+
+  const t = candidate["type"];
+  if (t === "string" || t === "number" || t === "integer" || t === "boolean" || t === "null") {
+    return true;
+  }
+  if (t === "array") {
+    const items = candidate["items"];
+    return isPlainRecord(items) && canCompileStaticResponseSerializer(items, nextSeen);
+  }
+  if (t === "object") {
+    const addl = candidate["additionalProperties"];
+    if (addl !== undefined && typeof addl !== "boolean") return false;
+    if (typeof candidate["minProperties"] === "number" || typeof candidate["maxProperties"] === "number") {
+      return false;
+    }
+    const props = candidate["properties"];
+    if (!isPlainRecord(props)) return false;
+    for (const propSchema of Object.values(props)) {
+      if (!canCompileStaticResponseSerializer(propSchema, nextSeen)) return false;
+    }
+    return true;
+  }
+
+  return false;
+}
+
+interface SerializerHelperFlags {
+  usesJsonStr: boolean;
+  usesIsRecord: boolean;
+  usesFormatUuid: boolean;
+  usesFormatEmail: boolean;
+  usesFormatUri: boolean;
+  usesFormatDate: boolean;
+  usesFormatDateTime: boolean;
+  usesFormatIpv4: boolean;
+  regexDecls: Map<string, string>;
+}
+
+function registerSerializerRegex(flags: SerializerHelperFlags, pattern: string): string {
+  const existing = flags.regexDecls.get(pattern);
+  if (existing) return existing;
+  const name = `__scSerRe${String(flags.regexDecls.size)}`;
+  flags.regexDecls.set(pattern, name);
+  return name;
+}
+
+function renderStringValidationExpr(
+  varName: string,
+  schema: Record<string, unknown>,
+  flags: SerializerHelperFlags,
+): string {
+  const conds: string[] = [];
+  if (typeof schema["minLength"] === "number") {
+    conds.push(`${varName}.length >= ${String(schema["minLength"])}`);
+  }
+  if (typeof schema["maxLength"] === "number") {
+    conds.push(`${varName}.length <= ${String(schema["maxLength"])}`);
+  }
+  if (typeof schema["pattern"] === "string") {
+    const reName = registerSerializerRegex(flags, schema["pattern"]);
+    conds.push(`${reName}.test(${varName})`);
+  }
+  const format = schema["format"];
+  if (typeof format === "string") {
+    if (format === "uuid") {
+      flags.usesFormatUuid = true;
+      conds.push(`__scSerUuid.test(${varName})`);
+    } else if (format === "email") {
+      flags.usesFormatEmail = true;
+      conds.push(`__scSerEmail.test(${varName})`);
+    } else if (format === "uri" || format === "url") {
+      flags.usesFormatUri = true;
+      conds.push(`__scSerIsUri(${varName})`);
+    } else if (format === "date") {
+      flags.usesFormatDate = true;
+      conds.push(`__scSerDate.test(${varName})`);
+    } else if (format === "date-time") {
+      flags.usesFormatDateTime = true;
+      conds.push(`__scSerIsDateTime(${varName})`);
+    } else if (format === "ipv4") {
+      flags.usesFormatIpv4 = true;
+      conds.push(`__scSerIpv4.test(${varName})`);
+    }
+  }
+  return conds.length > 0 ? conds.join(" && ") : "true";
+}
+
+function renderNumberValidationExpr(
+  varName: string,
+  schema: Record<string, unknown>,
+  isInteger: boolean,
+): string {
+  const conds: string[] = [
+    isInteger ? `Number.isInteger(${varName})` : `Number.isFinite(${varName})`,
+  ];
+  if (typeof schema["minimum"] === "number") conds.push(`${varName} >= ${String(schema["minimum"])}`);
+  if (typeof schema["maximum"] === "number") conds.push(`${varName} <= ${String(schema["maximum"])}`);
+  if (typeof schema["exclusiveMinimum"] === "number") {
+    conds.push(`${varName} > ${String(schema["exclusiveMinimum"])}`);
+  }
+  if (typeof schema["exclusiveMaximum"] === "number") {
+    conds.push(`${varName} < ${String(schema["exclusiveMaximum"])}`);
+  }
+  if (typeof schema["multipleOf"] === "number" && schema["multipleOf"] > 0) {
+    conds.push(`(${varName} % ${String(schema["multipleOf"])}) === 0`);
+  }
+  return conds.join(" && ");
+}
+
+function renderNodeSerializerLines(
+  inputExpr: string,
+  outJsonVar: string,
+  schema: Record<string, unknown>,
+  uid: string,
+  flags: SerializerHelperFlags,
+): string[] {
+  const lines: string[] = [];
+
+  if ("const" in schema) {
+    const c = schema["const"];
+    const preSerialized = JSON.stringify(JSON.stringify(c));
+    lines.push(
+      `if (${inputExpr} === ${JSON.stringify(c)}) { ${outJsonVar} = ${preSerialized}; }`,
+    );
+    return lines;
+  }
+
+  if (isUnknownArray(schema["enum"])) {
+    const vals = schema["enum"];
+    const branches: string[] = [];
+    for (let idx: number = 0; idx < vals.length; idx += 1) {
+      const v: unknown = vals[idx];
+      branches.push(
+        `${inputExpr} === ${JSON.stringify(v)} ? ${JSON.stringify(JSON.stringify(v))}`,
+      );
+    }
+    lines.push(`const ${uid}_enum: string | undefined = ${branches.join(" : ")} : undefined;`);
+    lines.push(`if (${uid}_enum !== undefined) { ${outJsonVar} = ${uid}_enum; }`);
+    return lines;
+  }
+
+  if (isUnknownArray(schema["anyOf"])) {
+    const branches = schema["anyOf"].filter((b: unknown): b is Record<string, unknown> => isPlainRecord(b));
+    for (let idx: number = 0; idx < branches.length; idx += 1) {
+      const branch = branches[idx];
+      if (!branch) continue;
+      lines.push(`if (${outJsonVar} === undefined) {`);
+      for (const sub of renderNodeSerializerLines(
+        inputExpr,
+        outJsonVar,
+        branch,
+        `${uid}_u${String(idx)}`,
+        flags,
+      )) {
+        lines.push(`  ${sub}`);
+      }
+      lines.push(`}`);
+    }
+    return lines;
+  }
+
+  const t = schema["type"];
+  if (t === "null") {
+    lines.push(`if (${inputExpr} === null) { ${outJsonVar} = "null"; }`);
+    return lines;
+  }
+
+  if (t === "boolean") {
+    lines.push(
+      `if (typeof ${inputExpr} === "boolean") { ${outJsonVar} = ${inputExpr} ? "true" : "false"; }`,
+    );
+    return lines;
+  }
+
+  if (t === "integer" || t === "number") {
+    const nVar = `${uid}_n`;
+    const checkExpr = renderNumberValidationExpr(nVar, schema, t === "integer");
+    lines.push(`if (typeof ${inputExpr} === "number") {`);
+    lines.push(`  const ${nVar}: number = ${inputExpr};`);
+    lines.push(`  if (${checkExpr}) { ${outJsonVar} = String(${nVar}); }`);
+    lines.push(`}`);
+    return lines;
+  }
+
+  if (t === "string") {
+    flags.usesJsonStr = true;
+    const sVar = `${uid}_s`;
+    const checkExpr = renderStringValidationExpr(sVar, schema, flags);
+    lines.push(`if (typeof ${inputExpr} === "string") {`);
+    lines.push(`  const ${sVar}: string = ${inputExpr};`);
+    if (checkExpr === "true") {
+      lines.push(`  ${outJsonVar} = __scSerJsonStr(${sVar});`);
+    } else {
+      lines.push(`  if (${checkExpr}) { ${outJsonVar} = __scSerJsonStr(${sVar}); }`);
+    }
+    lines.push(`}`);
+    return lines;
+  }
+
+  if (t === "array") {
+    const itemSchema = isPlainRecord(schema["items"]) ? schema["items"] : {};
+    const arrVar = `${uid}_arr`;
+    lines.push(`if (Array.isArray(${inputExpr})) {`);
+    lines.push(`  const ${arrVar}: readonly unknown[] = ${inputExpr};`);
+    const bounds: string[] = [];
+    if (typeof schema["minItems"] === "number") bounds.push(`${arrVar}.length >= ${String(schema["minItems"])}`);
+    if (typeof schema["maxItems"] === "number") bounds.push(`${arrVar}.length <= ${String(schema["maxItems"])}`);
+    const boundCond = bounds.length > 0 ? bounds.join(" && ") : "true";
+    if (boundCond !== "true") {
+      lines.push(`  if (${boundCond}) {`);
+    }
+    const pad = boundCond !== "true" ? "    " : "  ";
+    lines.push(`${pad}let ${uid}_buf: string = "[";`);
+    lines.push(`${pad}let ${uid}_ok: boolean = true;`);
+    if (schema["uniqueItems"] === true) {
+      lines.push(`${pad}const ${uid}_seen = new Set<string>();`);
+    }
+    lines.push(`${pad}for (let ${uid}_i: number = 0; ${uid}_i < ${arrVar}.length; ${uid}_i += 1) {`);
+    lines.push(`${pad}  const ${uid}_el: unknown = ${arrVar}[${uid}_i];`);
+    lines.push(`${pad}  let ${uid}_elJson: string | undefined = undefined;`);
+    for (const sub of renderNodeSerializerLines(
+      `${uid}_el`,
+      `${uid}_elJson`,
+      itemSchema,
+      `${uid}_it`,
+      flags,
+    )) {
+      lines.push(`${pad}  ${sub}`);
+    }
+    lines.push(`${pad}  if (${uid}_elJson === undefined) { ${uid}_ok = false; break; }`);
+    if (schema["uniqueItems"] === true) {
+      lines.push(`${pad}  if (${uid}_seen.has(${uid}_elJson)) { ${uid}_ok = false; break; }`);
+      lines.push(`${pad}  ${uid}_seen.add(${uid}_elJson);`);
+    }
+    lines.push(`${pad}  if (${uid}_i > 0) { ${uid}_buf += ","; }`);
+    lines.push(`${pad}  ${uid}_buf += ${uid}_elJson;`);
+    lines.push(`${pad}}`);
+    lines.push(`${pad}if (${uid}_ok) { ${outJsonVar} = ${uid}_buf + "]"; }`);
+    if (boundCond !== "true") {
+      lines.push(`  }`);
+    }
+    lines.push(`}`);
+    return lines;
+  }
+
+  if (t === "object") {
+    flags.usesIsRecord = true;
+    const objVar = `${uid}_obj`;
+    const props = isPlainRecord(schema["properties"]) ? schema["properties"] : {};
+    const propEntries = Object.entries(props);
+    const reqArr = schema["required"];
+    const requiredSet = new Set<string>(
+      isUnknownArray(reqArr) ? reqArr.filter((k: unknown): k is string => typeof k === "string") : [],
+    );
+    const strictAdditional = schema["additionalProperties"] === false;
+
+    lines.push(`if (__scSerIsRecord(${inputExpr})) {`);
+    lines.push(`  const ${objVar}: Record<string, unknown> = ${inputExpr};`);
+    lines.push(`  let ${uid}_buf: string = "{";`);
+    lines.push(`  let ${uid}_comma: boolean = false;`);
+    lines.push(`  let ${uid}_ok: boolean = true;`);
+    if (strictAdditional) {
+      lines.push(`  let ${uid}_knownKeys: number = 0;`);
+    }
+
+    for (let idx: number = 0; idx < propEntries.length; idx += 1) {
+      const entry = propEntries[idx];
+      if (!entry) continue;
+      const [propName, rawPropSchema] = entry;
+      if (!isPlainRecord(rawPropSchema)) continue;
+      const pUid = `${uid}_p${String(idx)}`;
+      const keyLit = JSON.stringify(propName);
+      const encodedKeyColon = JSON.stringify(`${JSON.stringify(propName)}:`);
+      const encodedCommaKeyColon = JSON.stringify(`,${JSON.stringify(propName)}:`);
+      const hasDefault = rawPropSchema["default"] !== undefined;
+      const isRequired = requiredSet.has(propName) && rawPropSchema["~kind"] !== "Optional";
+
+      lines.push(`  if (${uid}_ok) {`);
+      lines.push(`    const ${pUid}_own: boolean = Object.prototype.hasOwnProperty.call(${objVar}, ${keyLit});`);
+      if (strictAdditional) {
+        lines.push(`    if (${pUid}_own) { ${uid}_knownKeys += 1; }`);
+      }
+      lines.push(`    const ${pUid}_val: unknown = ${pUid}_own ? ${objVar}[${keyLit}] : undefined;`);
+      lines.push(`    if (${pUid}_val === undefined) {`);
+      if (hasDefault) {
+        const preSerializedDefault = JSON.stringify(JSON.stringify(rawPropSchema["default"]));
+        lines.push(
+          `      ${uid}_buf += (${uid}_comma ? ${encodedCommaKeyColon} : ${encodedKeyColon}) + ${preSerializedDefault};`,
+        );
+        lines.push(`      ${uid}_comma = true;`);
+      } else if (isRequired) {
+        lines.push(`      ${uid}_ok = false;`);
+      }
+      lines.push(`    } else {`);
+      lines.push(`      let ${pUid}_json: string | undefined = undefined;`);
+      for (const sub of renderNodeSerializerLines(
+        `${pUid}_val`,
+        `${pUid}_json`,
+        rawPropSchema,
+        pUid,
+        flags,
+      )) {
+        lines.push(`      ${sub}`);
+      }
+      lines.push(`      if (${pUid}_json === undefined) { ${uid}_ok = false; } else {`);
+      lines.push(
+        `        ${uid}_buf += (${uid}_comma ? ${encodedCommaKeyColon} : ${encodedKeyColon}) + ${pUid}_json;`,
+      );
+      lines.push(`        ${uid}_comma = true;`);
+      lines.push(`      }`);
+      lines.push(`    }`);
+      lines.push(`  }`);
+    }
+
+    if (strictAdditional) {
+      lines.push(`  if (${uid}_ok && Object.keys(${objVar}).length !== ${uid}_knownKeys) { ${uid}_ok = false; }`);
+    } else if (schema["additionalProperties"] !== false) {
+      flags.usesJsonStr = true;
+      const declaredKeysExpr = `new Set<string>(${JSON.stringify(propEntries.map(([k]) => k))})`;
+      lines.push(`  if (${uid}_ok) {`);
+      lines.push(`    const ${uid}_decl = ${declaredKeysExpr};`);
+      lines.push(`    for (const ${uid}_ek of Object.keys(${objVar})) {`);
+      lines.push(`      if (!${uid}_decl.has(${uid}_ek)) {`);
+      lines.push(`        const ${uid}_ev: unknown = ${objVar}[${uid}_ek];`);
+      lines.push(`        if (${uid}_ev !== undefined) {`);
+      lines.push(`          const ${uid}_es: string | undefined = JSON.stringify(${uid}_ev);`);
+      lines.push(`          if (${uid}_es !== undefined) {`);
+      lines.push(`            ${uid}_buf += (${uid}_comma ? "," : "") + __scSerJsonStr(${uid}_ek) + ":" + ${uid}_es;`);
+      lines.push(`            ${uid}_comma = true;`);
+      lines.push(`          }`);
+      lines.push(`        }`);
+      lines.push(`      }`);
+      lines.push(`    }`);
+      lines.push(`  }`);
+    }
+
+    lines.push(`  if (${uid}_ok) { ${outJsonVar} = ${uid}_buf + "}"; }`);
+    lines.push(`}`);
+    return lines;
+  }
+
+  return lines;
+}
+
+function assembleSerializersBlock(
+  entries: readonly StaticResponseSerializerEntry[],
+  options: { readonly exportFunctions: boolean; readonly includeHeader: boolean },
+): string {
+  const flags: SerializerHelperFlags = {
+    usesJsonStr: false,
+    usesIsRecord: false,
+    usesFormatUuid: false,
+    usesFormatEmail: false,
+    usesFormatUri: false,
+    usesFormatDate: false,
+    usesFormatDateTime: false,
+    usesFormatIpv4: false,
+    regexDecls: new Map<string, string>(),
+  };
+
+  const fnKeyword = options.exportFunctions ? "export function" : "function";
+  const fnBlocks: string[] = [];
+
+  for (const entry of entries) {
+    assertValidIdentifier(entry.exportName, "Response serializer exportName");
+    if (!isPlainRecord(entry.schema) || !canCompileStaticResponseSerializer(entry.schema)) {
+      throw new Error(`Schema for "${entry.exportName}" cannot be compiled as a static single-pass response serializer`);
+    }
+
+    const bodyLines = renderNodeSerializerLines("value", "outJson", entry.schema, "r", flags);
+    fnBlocks.push(
+      [
+        `${fnKeyword} ${entry.exportName}(value: unknown): string | undefined {`,
+        `  let outJson: string | undefined = undefined;`,
+        ...bodyLines.map((l) => `  ${l}`),
+        `  return outJson;`,
+        `}`,
+      ].join("\n"),
+    );
+  }
+
+  const helpers: string[] = [];
+  if (options.includeHeader) {
+    helpers.push("// AUTO-GENERATED BY @supacloud/compiler (static single-pass response serializers) — DO NOT EDIT");
+  }
+  if (flags.usesIsRecord) {
+    helpers.push(
+      `function __scSerIsRecord(v: unknown): v is Record<string, unknown> {\n  return typeof v === "object" && v !== null && !Array.isArray(v);\n}`,
+    );
+  }
+  if (flags.usesJsonStr) {
+    helpers.push(
+      [
+        `function __scSerJsonStr(s: string): string {`,
+        `  for (let i: number = 0; i < s.length; i += 1) {`,
+        `    const c: number = s.charCodeAt(i);`,
+        `    if (c === 34 || c === 92 || c < 32) return JSON.stringify(s);`,
+        `  }`,
+        `  return '"' + s + '"';`,
+        `}`,
+      ].join("\n"),
+    );
+  }
+  if (flags.usesFormatUuid) {
+    helpers.push(
+      `const __scSerUuid: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;`,
+    );
+  }
+  if (flags.usesFormatEmail) {
+    helpers.push(`const __scSerEmail: RegExp = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/u;`);
+  }
+  if (flags.usesFormatUri) {
+    helpers.push(
+      `function __scSerIsUri(s: string): boolean {\n  try { const u = new URL(s); return u.protocol.length > 1; } catch { return false; }\n}`,
+    );
+  }
+  if (flags.usesFormatDate) {
+    helpers.push(`const __scSerDate: RegExp = /^\\d{4}-\\d{2}-\\d{2}$/u;`);
+  }
+  if (flags.usesFormatDateTime) {
+    helpers.push(
+      `function __scSerIsDateTime(s: string): boolean {\n  return !Number.isNaN(Date.parse(s)) && s.includes("T");\n}`,
+    );
+  }
+  if (flags.usesFormatIpv4) {
+    helpers.push(
+      `const __scSerIpv4: RegExp = /^(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$/u;`,
+    );
+  }
+  for (const [pattern, reName] of flags.regexDecls.entries()) {
+    helpers.push(`const ${reName}: RegExp = new RegExp(${JSON.stringify(pattern)}, "u");`);
+  }
+
+  return [...helpers, ...fnBlocks].join("\n\n") + "\n";
+}
+
+/**
+ * Compile a single TypeBox / JSON Schema contract into a standalone, zero-eval,
+ * strict-TypeScript single-pass JSON serializer module.
+ */
+export function compileStaticResponseSerializer(
+  schema: TSchema,
+  options: { readonly exportName?: string } = {},
+): CompiledStaticResponseSerializer {
+  const exportName = options.exportName ?? "SerializeResponse";
+  const code = assembleSerializersBlock([{ exportName, schema }], {
+    exportFunctions: true,
+    includeHeader: true,
+  });
+  return { exportName, code };
+}
+
+/**
+ * Render an import-free inline block of non-exported `__aotSerialize_*` functions
+ * for embedding inside compiler-generated `application.ts`.
+ */
+export function renderInlineResponseSerializersBlock(
+  entries: readonly StaticResponseSerializerEntry[],
+): string {
+  if (entries.length === 0) return "";
+  return assembleSerializersBlock(entries, {
+    exportFunctions: false,
+    includeHeader: false,
+  }).trimEnd();
+}
