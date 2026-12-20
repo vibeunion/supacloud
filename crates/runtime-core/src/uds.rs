@@ -25,7 +25,10 @@ impl ServiceEndpoint {
     pub fn parse(value: &str) -> io::Result<Self> {
         let value = value.trim();
         if value.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "service endpoint cannot be empty"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "service endpoint cannot be empty",
+            ));
         }
         if let Some(path) = value.strip_prefix("unix://") {
             return Self::unix_path(path);
@@ -38,7 +41,10 @@ impl ServiceEndpoint {
         }
 
         let url = url::Url::parse(value).map_err(|error| {
-            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid service endpoint '{value}': {error}"))
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid service endpoint '{value}': {error}"),
+            )
         })?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(io::Error::new(
@@ -47,18 +53,30 @@ impl ServiceEndpoint {
             ));
         }
         let host = url.host_str().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, format!("service endpoint '{value}' has no host"))
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("service endpoint '{value}' has no host"),
+            )
         })?;
         let port = url.port_or_known_default().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, format!("service endpoint '{value}' has no port"))
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("service endpoint '{value}' has no port"),
+            )
         })?;
-        Ok(Self::Tcp { host: host.to_owned(), port })
+        Ok(Self::Tcp {
+            host: host.to_owned(),
+            port,
+        })
     }
 
     fn unix_path(path: &str) -> io::Result<Self> {
         let path = path.trim();
         if path.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "unix service endpoint has no socket path"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unix service endpoint has no socket path",
+            ));
         }
         Ok(Self::Unix(PathBuf::from(path)))
     }
@@ -93,7 +111,10 @@ pub fn service_endpoint_from_env(
         }
     }
     let addr = crate::resolve_socket_addr(host_var, port_vars, default_host, default_port)?;
-    Ok(ServiceEndpoint::Tcp { host: addr.ip().to_string(), port: addr.port() })
+    Ok(ServiceEndpoint::Tcp {
+        host: addr.ip().to_string(),
+        port: addr.port(),
+    })
 }
 
 /// Binds a Unix Domain Socket listener after safely unlinking any stale socket file
@@ -112,14 +133,20 @@ pub fn bind_unix_socket(socket_path: &Path) -> io::Result<UnixListener> {
             if meta.uid() != geteuid().as_raw() {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    format!("refusing to unlink socket '{}' owned by another user", socket_path.display()),
+                    format!(
+                        "refusing to unlink socket '{}' owned by another user",
+                        socket_path.display()
+                    ),
                 ));
             }
             let _ = std::fs::remove_file(socket_path);
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("refusing to unlink non-socket file at '{}'", socket_path.display()),
+                format!(
+                    "refusing to unlink non-socket file at '{}'",
+                    socket_path.display()
+                ),
             ));
         }
     }
@@ -132,7 +159,11 @@ pub fn bind_unix_socket(socket_path: &Path) -> io::Result<UnixListener> {
 /// Serves an Axum `Router` over a Unix Domain Socket until `cancel` triggers,
 /// cleaning up the socket file on shutdown.
 #[cfg(unix)]
-pub async fn serve_axum_over_uds(socket_path: PathBuf, router: Router, cancel: CancellationToken) -> io::Result<()> {
+pub async fn serve_axum_over_uds(
+    socket_path: PathBuf,
+    router: Router,
+    cancel: CancellationToken,
+) -> io::Result<()> {
     let listener = bind_unix_socket(&socket_path)?;
     let res = axum::serve(listener, router)
         .with_graceful_shutdown(async move { cancel.cancelled().await })
@@ -158,18 +189,28 @@ pub async fn uds_http1_exchange(
     for (k, v) in headers { req.push_str(&format!("{k}: {v}\r\n")); }
     req.push_str("\r\n");
     stream.write_all(req.as_bytes()).await?;
-    if !body.is_empty() { stream.write_all(body).await?; }
+    if !body.is_empty() {
+        stream.write_all(body).await?;
+    }
     stream.flush().await?;
 
     let mut raw_resp = Vec::with_capacity(4096);
     stream.read_to_end(&mut raw_resp).await?;
     let Some(hdr_end) = raw_resp.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP/1.1 response over UDS"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "malformed HTTP/1.1 response over UDS",
+        ));
     };
     let head_str = String::from_utf8_lossy(&raw_resp[..hdr_end]);
-    let status = head_str.lines().next().and_then(|line| line.split_whitespace().nth(1))
+    let status = head_str
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status over UDS"))?;
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status over UDS")
+        })?;
     Ok((status, raw_resp[hdr_end + 4..].to_vec()))
 }
 
@@ -179,12 +220,21 @@ mod tests {
 
     #[test]
     fn parses_tcp_and_unix_endpoints() {
-        assert_eq!(ServiceEndpoint::parse("http://127.0.0.1:9112").unwrap(),
-            ServiceEndpoint::Tcp { host: "127.0.0.1".into(), port: 9112 });
-        assert_eq!(ServiceEndpoint::parse("unix:///run/supacloud/gateway.sock").unwrap(),
-            ServiceEndpoint::Unix("/run/supacloud/gateway.sock".into()));
-        assert_eq!(ServiceEndpoint::parse("/run/supacloud/gateway.sock").unwrap(),
-            ServiceEndpoint::Unix("/run/supacloud/gateway.sock".into()));
+        assert_eq!(
+            ServiceEndpoint::parse("http://127.0.0.1:9112").unwrap(),
+            ServiceEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 9112
+            }
+        );
+        assert_eq!(
+            ServiceEndpoint::parse("unix:///run/supacloud/gateway.sock").unwrap(),
+            ServiceEndpoint::Unix("/run/supacloud/gateway.sock".into())
+        );
+        assert_eq!(
+            ServiceEndpoint::parse("/run/supacloud/gateway.sock").unwrap(),
+            ServiceEndpoint::Unix("/run/supacloud/gateway.sock".into())
+        );
     }
 
     #[test]
