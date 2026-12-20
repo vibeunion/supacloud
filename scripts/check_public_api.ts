@@ -35,6 +35,11 @@ const TARGETS: ApiTarget[] = [
     source: resolve(ROOT, "packages/compiler/src/index.ts"),
     snapshot: resolve(ROOT, "packages/compiler/public-api.json"),
   },
+  {
+    packageName: "@supacloud/host",
+    source: resolve(ROOT, "packages/host/src/index.ts"),
+    snapshot: resolve(ROOT, "packages/host/public-api.json"),
+  },
 ];
 
 const TRANSPILE_OPTIONS: ts.TranspileOptions = {

@@ -16,11 +16,11 @@ export async function prepareStarterSourceFixture(root: string): Promise<void> {
     await writeFile(join(root, path), content);
   }
   await compileModel(join(root, "zenstack/schema.zmodel"), join(root, "zenstack/generated"));
-  await symlink(join(repo, "packages/elysia/node_modules"), join(root, "node_modules"), "dir");
+  await symlink(join(repo, "packages/host/node_modules"), join(root, "node_modules"), "dir");
   const config = record(JSON.parse(await readFile(join(root, "tsconfig.json"), "utf8")));
   const compilerOptions = record(config["compilerOptions"]);
   const paths: Record<string, string[]> = Object.fromEntries(
-    ["app", "elysia", "commands", "contracts", "db", "query"].map(name =>
+    ["app", "host", "commands", "contracts", "db", "query"].map(name =>
       [`@supacloud/${name}`, [join(repo, "packages", name, "src/index.ts")]]),
   );
   Object.assign(paths, {

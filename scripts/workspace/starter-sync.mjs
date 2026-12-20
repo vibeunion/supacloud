@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const STARTER_FILE = 'packages/cli/src/shared/tools/starter-metadata.json';
 export const STARTER_PACKAGES = Object.freeze({
   compiler: ['compiler', '@supacloud/compiler'], app: ['app', '@supacloud/app'],
-  elysia: ['elysia', '@supacloud/elysia'], commands: ['commands', '@supacloud/commands'],
+  host: ['host', '@supacloud/host'], commands: ['commands', '@supacloud/commands'],
   contracts: ['contracts', '@supacloud/contracts'], db: ['db', '@supacloud/db'],
   dbZenstack: ['db-zenstack', '@supacloud/db-zenstack'],
   modelTooling: ['model-tooling', '@supacloud/model-tooling'],

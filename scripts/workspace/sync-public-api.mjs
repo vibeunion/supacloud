@@ -6,7 +6,7 @@ import { applySyncPlan, syncPlan } from './sync.mjs';
 import { collectPublicApi, compareSnapshot } from '../check_public_api.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const targets = ['app', 'compiler'];
+const targets = ['app', 'compiler', 'host'];
 const args = process.argv.slice(2);
 const mode = args[0] ?? '--check';
 if (!['--check', '--plan', '--apply-plan'].includes(mode) ||

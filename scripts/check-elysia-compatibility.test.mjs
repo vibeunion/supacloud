@@ -8,8 +8,6 @@ import { appPackageSpecifiers, checkElysiaCompatibility, parseLockfile } from '.
 const version = '2.0.0-rc.1';
 const templates = [
   'packages/cli/src/shared/tools/advanced-tools.ts',
-  'packages/cli/src/shared/tools/app-starter.ts',
-  'packages/cli/src/shared/tools/app-starter-templates.ts',
   'packages/compiler/src/migration-policy.ts',
 ];
 function fixture(t) {

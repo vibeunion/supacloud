@@ -177,7 +177,7 @@ export async function checkSourceBoundaries(workspace, ts, rules) {
           message: ts.flattenDiagnosticMessageText(error.messageText, '\n') });
       }
       for (const site of effectRuntimeExecutionSites(ts, source)) {
-        if (file === 'packages/elysia/src/effect.ts') continue;
+        if (file === 'packages/elysia/src/effect.ts' || file === 'packages/host/src/effect.ts') continue;
         diagnostics.push({
           code: 'WS_EFFECT_RUNTIME_ESCAPE',
           file,
