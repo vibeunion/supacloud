@@ -20,8 +20,8 @@ import {
   enqueueScheduledFunctionRun,
   listScheduledFunctionRuns,
   redriveScheduledFunctionRun,
+  scheduledWorkerBridge,
 } from "../services/scheduled-function-run.service";
-import { scheduledFunctionWorker } from "../workers/scheduled-function.worker";
 import {
   isValidScheduleTimezone,
   isValidScheduledFunctionCron,
@@ -430,7 +430,7 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       });
     }
 
-    scheduledFunctionWorker.reload();
+    scheduledWorkerBridge.reload();
     return {
       created: true,
       project_ref: params.ref,
@@ -480,7 +480,7 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       return status(409, { code: "SCHEDULE_NAME_CONFLICT", error: "A schedule with that name already exists" });
     }
 
-    scheduledFunctionWorker.reload();
+    scheduledWorkerBridge.reload();
     return {
       updated: true,
       project_ref: params.ref,
@@ -508,7 +508,7 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       return status(409, { code: "SCHEDULE_REVISION_CONFLICT", error: "Scheduled function revision conflict" });
     }
 
-    scheduledFunctionWorker.reload();
+    scheduledWorkerBridge.reload();
     return {
       deleted: true,
       project_ref: params.ref,
@@ -527,7 +527,7 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
     const target = schedules.find((schedule) => schedule.id === params.scheduleId);
     if (!target) return status(404, { error: "Scheduled function not found" });
 
-    const invocation = await scheduledFunctionWorker.triggerOnceWithRun(params.ref, target);
+    const invocation = await scheduledWorkerBridge.triggerOnceWithRun(params.ref, target);
     if (!invocation.ok) return status(502, { error: invocation.error });
     return { triggered: true, project_ref: params.ref, schedule_id: params.scheduleId, status: invocation.status };
   })

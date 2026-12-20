@@ -23,7 +23,7 @@ import {
   getCachedBranchCloneCapabilities,
   probeBranchCloneCapabilities,
   type BranchCloneStrategy,
-} from "./branch-clone-backend";
+} from "./rust-platformd";
 import {
   applyPreviewSeeding,
   validatePreviewSeedSql,
