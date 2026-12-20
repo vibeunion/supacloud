@@ -82,6 +82,10 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "POST /internal/v1/storage/security/sigv4/verify",
     "POST /internal/v1/storage/security/multipart/etag",
     "POST /internal/v1/storage/security/media/inspect",
+    "POST /internal/v1/geoip/mmdb-lookup",
+    "POST /internal/v1/mime/parse-inbound",
+    "POST /internal/v1/tabular/csv-serialize",
+    "POST /internal/v1/tabular/csv-parse",
 ];
 
 pub struct DataGatewayState {
@@ -220,6 +224,22 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         .route(
             "/internal/v1/storage/security/media/inspect",
             post(crate::storage_security_routes::handle_media_inspect),
+        )
+        .route(
+            "/internal/v1/geoip/mmdb-lookup",
+            post(crate::storage_security_routes::handle_geoip_mmdb_lookup),
+        )
+        .route(
+            "/internal/v1/mime/parse-inbound",
+            post(crate::storage_security_routes::handle_mime_parse_inbound),
+        )
+        .route(
+            "/internal/v1/tabular/csv-serialize",
+            post(crate::storage_security_routes::handle_tabular_csv_serialize),
+        )
+        .route(
+            "/internal/v1/tabular/csv-parse",
+            post(crate::storage_security_routes::handle_tabular_csv_parse),
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
