@@ -1,6 +1,6 @@
 @import "tailwindcss";
-@import "@svadmin/ui/app.css";
-@import "@svadmin/ai-elements/ai.css";
+@import "@svadmin/ui/tailwind.css";
+@import "@svadmin/ai-elements/tailwind.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
