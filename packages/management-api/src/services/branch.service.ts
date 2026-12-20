@@ -479,13 +479,12 @@ class BranchService {
       db_user: branchDbUser,
       db_password: dbPassword,
       jwt_secret: jwtSecret,
-      anonKey: undefined,
       anon_key: anonKey,
       service_role_key: serviceRoleKey,
       s3_bucket: resolveBucketName(branchRef),
       region: parent.region || "local",
       config: baseConfig,
-    } as Parameters<typeof projectRepository.create>[0]);
+    });
     if (!branchProject) throw new Error("Failed to create branch project record");
 
     // 2. Hold the same control-plane lock used by migrations while taking the
@@ -913,7 +912,7 @@ class BranchService {
         },
       );
     } catch (error: unknown) {
-      if (!(error instanceof ProjectMigrationLockError) && !((error instanceof BranchReplacementJournalActiveError))) {
+      if (!(error instanceof ProjectMigrationLockError) && !(error instanceof BranchReplacementJournalActiveError)) {
         throw error;
       }
       throw new BranchPromotionError("promotion_locked", 423, error.message);
