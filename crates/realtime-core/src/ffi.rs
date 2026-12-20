@@ -591,4 +591,99 @@ mod tests {
 
         unsafe { sc_realtime_core_shape_free(engine) };
     }
+
+    #[test]
+    fn rrf_fusion_ffi_roundtrip() {
+        let req = r#"{
+            "lexical_hits": [{"doc_id": "d1", "score": 12.0}, {"doc_id": "d2", "score": 10.0}],
+            "vector_hits": [{"doc_id": "d2", "score": 0.91}, {"doc_id": "d3", "score": 0.88}],
+            "rrf_k": 60.0,
+            "lexical_weight": 1.0,
+            "vector_weight": 1.0,
+            "limit": 5
+        }"#;
+        let out = unsafe {
+            let buf = sc_realtime_core_rrf_fuse(req.as_ptr(), req.len());
+            assert!(!buf.is_null());
+            let slice = slice::from_raw_parts(
+                sc_realtime_core_buffer_data(buf),
+                sc_realtime_core_buffer_len(buf),
+            )
+            .to_vec();
+            sc_realtime_core_buffer_free(buf);
+            serde_json::from_slice::<serde_json::Value>(&slice).expect("valid JSON")
+        };
+        assert_eq!(out["hits"][0]["doc_id"], "d2");
+        assert_eq!(out["hits"][0]["lexical_rank"], 2);
+        assert_eq!(out["hits"][0]["vector_rank"], 1);
+        assert_eq!(out["hits"][1]["doc_id"], "d1");
+        assert_eq!(out["hits"][2]["doc_id"], "d3");
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RrfFuseRequest {
+    lexical_hits: Vec<crate::search_fusion::RankedHit>,
+    vector_hits: Vec<crate::search_fusion::RankedHit>,
+    #[serde(default = "default_rrf_k")]
+    rrf_k: f64,
+    #[serde(default = "default_weight")]
+    lexical_weight: f64,
+    #[serde(default = "default_weight")]
+    vector_weight: f64,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+fn default_rrf_k() -> f64 {
+    60.0
+}
+
+fn default_weight() -> f64 {
+    1.0
+}
+
+fn default_limit() -> usize {
+    20
+}
+
+/// Stateless weighted Reciprocal Rank Fusion (RRF) over the C ABI.
+///
+/// Accepts UTF-8 JSON `{ lexical_hits, vector_hits, rrf_k?, lexical_weight?, vector_weight?, limit? }`
+/// and returns UTF-8 JSON `{ ok: true, hits: [...] }` or `{ ok: false, error: "..." }`.
+///
+/// # Safety
+/// `req_ptr` must be valid for reads of `req_len` bytes when `req_len > 0`.
+/// The returned buffer must be released with [`sc_realtime_core_buffer_free`].
+#[no_mangle]
+pub unsafe extern "C" fn sc_realtime_core_rrf_fuse(
+    req_ptr: *const u8,
+    req_len: usize,
+) -> *mut ScBuffer {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if req_ptr.is_null() || req_len == 0 {
+            return serde_json::json!({ "ok": false, "error": "empty_request" });
+        }
+        let bytes = slice::from_raw_parts(req_ptr, req_len);
+        let parsed: RrfFuseRequest = match serde_json::from_slice(bytes) {
+            Ok(p) => p,
+            Err(err) => {
+                return serde_json::json!({ "ok": false, "error": format!("invalid_json: {err}") });
+            }
+        };
+        let hits = crate::search_fusion::reciprocal_rank_fusion(
+            &parsed.lexical_hits,
+            &parsed.vector_hits,
+            parsed.rrf_k,
+            parsed.lexical_weight,
+            parsed.vector_weight,
+            parsed.limit,
+        );
+        serde_json::json!({ "ok": true, "hits": hits })
+    }));
+    let payload = match result {
+        Ok(val) => serde_json::to_vec(&val).unwrap_or_else(|_| br#"{"ok":false}"#.to_vec()),
+        Err(_) => br#"{"ok":false,"error":"panic"}"#.to_vec(),
+    };
+    ScBuffer::from_vec(payload)
 }

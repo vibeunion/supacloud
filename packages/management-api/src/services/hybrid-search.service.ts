@@ -9,6 +9,7 @@ import { chunkDocumentText } from "../utils/text-chunker";
 import { generateEmbeddingsForTexts } from "./ai-embeddings";
 import { getPlatformSetting } from "./platform-settings.service";
 import { projectAiGatewayService } from "./project-ai-gateway.service";
+import { fuseHybridRrfWithRust } from "./rust-rrf-fusion";
 
 const SAFE_IDENTIFIER_RE = /^[a-z_][a-z0-9_]{0,62}$/;
 const ALLOWED_JWT_ROLES = new Set(["anon", "authenticated", "service_role"]);
@@ -1506,14 +1507,15 @@ export class HybridSearchService {
       }));
     }
 
-    const results = mergeHybridRrfResults({
+    const rrfInput = {
       vectorHits,
       lexicalHits,
       rrfK: collection.rrf_k,
       vectorWeight: collection.vector_weight,
       lexicalWeight: collection.lexical_weight,
       limit,
-    });
+    };
+    const results = (await fuseHybridRrfWithRust(rrfInput)) ?? mergeHybridRrfResults(rrfInput);
 
     return {
       collection: collection.name,

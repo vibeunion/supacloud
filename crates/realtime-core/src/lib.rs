@@ -14,6 +14,7 @@ pub mod ffi;
 pub mod filter;
 pub mod presence;
 pub mod protocol;
+pub mod search_fusion;
 pub mod session;
 pub mod shape;
 
