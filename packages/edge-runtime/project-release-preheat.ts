@@ -1,4 +1,4 @@
-import { createBunNativeRouter, type BunNativeRouter } from "@supacloud/elysia/bun-native/router";
+import { createBunNativeRouter, type BunNativeRouter } from "@supacloud/host/router";
 import { ProjectReleasePreheatBodySchema } from "./aot-schemas";
 import {
   checkProjectReleasePreheatBody,

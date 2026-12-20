@@ -131,8 +131,9 @@ describe("vibecoding full-stack generators (@supacloud/compiler)", () => {
     await mkdir(join(nodeModules, "@supacloud"), { recursive: true });
     await symlink(join(repo, "packages/app"), join(nodeModules, "@supacloud/app"));
     await symlink(join(repo, "packages/compiler/node_modules/typebox"), join(nodeModules, "typebox"));
-    await symlink(join(repo, "packages/elysia/node_modules/effect"), join(nodeModules, "effect"));
-    await symlink(join(repo, "packages/elysia/node_modules/elysia"), join(nodeModules, "elysia"));
+    await symlink(join(repo, "packages/host/node_modules/effect"), join(nodeModules, "effect"));
+  await symlink(join(repo, "packages/host"), join(nodeModules, "@supacloud/host"));
+    
 
     await writeFile(
       join(dir, "tsconfig.json"),
@@ -155,7 +156,7 @@ describe("vibecoding full-stack generators (@supacloud/compiler)", () => {
 
     await writeFile(
       join(srcDir, "app.module.ts"),
-      `import { t } from "elysia";
+      `import { t } from "@supacloud/host";
 import { Command, Controller, Get, Module, Post } from "@supacloud/app/core";
 
 export const ApproveOrderInput = t.Object({ orderId: t.String() });
@@ -366,8 +367,9 @@ model SupportArticle {
     await mkdir(join(nodeModules, "@supacloud"), { recursive: true });
     await symlink(join(repo, "packages/app"), join(nodeModules, "@supacloud/app"));
     await symlink(join(repo, "packages/compiler/node_modules/typebox"), join(nodeModules, "typebox"));
-    await symlink(join(repo, "packages/elysia/node_modules/effect"), join(nodeModules, "effect"));
-    await symlink(join(repo, "packages/elysia/node_modules/elysia"), join(nodeModules, "elysia"));
+    await symlink(join(repo, "packages/host/node_modules/effect"), join(nodeModules, "effect"));
+  await symlink(join(repo, "packages/host"), join(nodeModules, "@supacloud/host"));
+    
     await writeFile(
       join(dir, "tsconfig.json"),
       JSON.stringify({
@@ -447,8 +449,9 @@ model PurchaseReq {
     await mkdir(join(nodeModules, "@supacloud"), { recursive: true });
     await symlink(join(repo, "packages/app"), join(nodeModules, "@supacloud/app"));
     await symlink(join(repo, "packages/compiler/node_modules/typebox"), join(nodeModules, "typebox"));
-    await symlink(join(repo, "packages/elysia/node_modules/effect"), join(nodeModules, "effect"));
-    await symlink(join(repo, "packages/elysia/node_modules/elysia"), join(nodeModules, "elysia"));
+    await symlink(join(repo, "packages/host/node_modules/effect"), join(nodeModules, "effect"));
+  await symlink(join(repo, "packages/host"), join(nodeModules, "@supacloud/host"));
+    
     await writeFile(
       join(dir, "tsconfig.json"),
       JSON.stringify({
@@ -468,7 +471,7 @@ model PurchaseReq {
     await writeFile(join(dir, "zenstack", "schema.zmodel"), r3Zmodel, "utf8");
     await writeFile(
       join(srcDir, "app.module.ts"),
-      `import { t } from "elysia";
+      `import { t } from "@supacloud/host";
 import { Command, Controller, Get, Job, Module, Post, Schedule } from "@supacloud/app/core";
 
 export const SubmitReqInput = t.Object({ reqId: t.String() });
