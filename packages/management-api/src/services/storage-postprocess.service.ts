@@ -16,7 +16,7 @@ import { logger } from "../utils/logger";
 import { normalizeProjectConfig } from "../utils/project-config";
 import {
   scanWithClamd,
-  validateUploadSecurity,
+  validateUploadSecurityWithRust,
   type ClamAvScanResult,
   type ClamdTransportOptions,
 } from "./storage-security.service";
@@ -882,7 +882,7 @@ export class StoragePostprocessService {
       }
 
       const sha256 = createHash("sha256").update(bytes).digest("hex");
-      const securityCheck = validateUploadSecurity(bytes, job.declared_mime, {
+      const securityCheck = await validateUploadSecurityWithRust(bytes, job.declared_mime, {
         strictMagicBytes: policy.strict_magic_bytes,
         blockSvgScripts: policy.block_svg_scripts,
       });
