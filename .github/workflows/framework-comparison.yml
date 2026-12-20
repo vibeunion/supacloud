@@ -5,6 +5,7 @@ on:
     paths:
       - "benchmarks/framework-comparison/**"
       - ".github/workflows/framework-comparison.yml"
+      - "scripts/update-readme-benchmark.mjs"
   workflow_run:
     workflows: ["Release Please"]
     types: [completed]
@@ -29,6 +30,11 @@ on:
         description: Concurrent workers for primary go-loadgen run
         required: false
         default: "64"
+      sync_readme:
+        description: Open or update an automated PR refreshing README benchmark tables and SVGs (main only)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -41,7 +47,7 @@ jobs:
   benchmark:
     # Run automatically on:
     # 1. Manual workflow_dispatch runs;
-    # 2. PRs modifying the benchmark suite or this workflow (fast smoke mode);
+    # 2. PRs modifying the benchmark suite, README benchmark renderer, or this workflow (fast smoke mode);
     # 3. Release Please completion on main when a release commit ("chore: release main") lands;
     # 4. Published GitHub Releases for core framework/runtime components.
     if: >-
@@ -64,6 +70,8 @@ jobs:
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      ran_full_benchmark: ${{ steps.release_scope.outputs.run == 'true' && github.event_name != 'pull_request' && 'true' || 'false' }}
     env:
       BUN_VERSION: "1.5.0"
       IS_PR_SMOKE: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
@@ -177,3 +185,95 @@ jobs:
             benchmarks/framework-comparison/report*.json
             benchmarks/framework-comparison/report*.md
           if-no-files-found: error
+
+  sync-readme-benchmark:
+    needs: [benchmark]
+    if: >-
+      needs.benchmark.result == 'success' &&
+      needs.benchmark.outputs.ran_full_benchmark == 'true' &&
+      (
+        (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main') ||
+        github.event_name == 'release' ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.sync_readme == true &&
+          (inputs.ref == '' || inputs.ref == 'main' || inputs.ref == 'refs/heads/main')
+        )
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.x"
+
+      - name: Download cloud benchmark report artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: framework-comparison-${{ github.run_id }}
+          path: /tmp/framework-benchmark-artifact
+
+      - name: Refresh README benchmark tables and localized SVGs
+        run: |
+          node scripts/update-readme-benchmark.mjs \
+            --from-report /tmp/framework-benchmark-artifact/report.json \
+            --node-fetch-report /tmp/framework-benchmark-artifact/report-node-fetch.json
+          node --test scripts/readme-docs.test.mjs
+          node scripts/check-readme-docs.mjs
+          git diff --check
+
+      - name: Open or update README benchmark synchronization PR
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+        run: |
+          if git diff --quiet -- \
+            docs/benchmarks/framework-comparison-latest.json \
+            docs/assets/readme/framework-benchmark.en.svg \
+            docs/assets/readme/framework-benchmark.zh-CN.svg \
+            docs/assets/readme/framework-benchmark.es-ES.svg \
+            README.md \
+            README.zh-CN.md \
+            README.es-ES.md; then
+            echo "No README benchmark diff produced; skipping PR sync."
+            exit 0
+          fi
+
+          branch="automation/sync-framework-benchmark"
+          commit_msg="chore(docs): refresh cloud framework benchmark baseline in README"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add \
+            docs/benchmarks/framework-comparison-latest.json \
+            docs/assets/readme/framework-benchmark.en.svg \
+            docs/assets/readme/framework-benchmark.zh-CN.svg \
+            docs/assets/readme/framework-benchmark.es-ES.svg \
+            README.md \
+            README.zh-CN.md \
+            README.es-ES.md
+          git commit -m "$commit_msg"
+          git push --force-with-lease origin "HEAD:$branch"
+
+          body="Automatically refreshes \`docs/benchmarks/framework-comparison-latest.json\`, localized \`docs/assets/readme/framework-benchmark.{en,zh-CN,es-ES}.svg\` figures, and the trilingual \`README.{md,zh-CN.md,es-ES.md}\` benchmark tables from Cloud CI run \`${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\`."
+          existing_pr="$(gh pr list --base main --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [[ -z "$existing_pr" ]]; then
+            gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "$commit_msg" \
+              --body "$body"
+          else
+            gh pr edit "$existing_pr" --title "$commit_msg" --body "$body"
+            echo "Updated README benchmark synchronization PR #$existing_pr."
+          fi
