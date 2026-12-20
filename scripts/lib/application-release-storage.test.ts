@@ -172,16 +172,16 @@ test("rejects tampered or unexpected source files before publishing", async () =
   const entrypoint = join(dirname(input.manifestPath), "objects", input.expectedObjects["api"]!, "bundle/index.js");
   const original = await readFile(entrypoint);
   await writeFile(entrypoint, "throw new Error('must not execute');");
-  await expect(storage.importRelease(input)).rejects.toThrow("Artifact hash mismatch");
+  await expect(storage.importRelease(input)).rejects.toThrow("APPLICATION_RELEASE_INVALID");
   await writeFile(entrypoint, original);
   await writeFile(join(dirname(entrypoint), "unlisted.js"), "unexpected");
-  await expect(storage.importRelease(input)).rejects.toThrow("Unexpected artifact entry");
+  await expect(storage.importRelease(input)).rejects.toThrow("APPLICATION_RELEASE_INVALID");
   expect(await readdir(dirname(stored("placeholder")))).toEqual([]);
 });
 
 test("rejects factory-only builds and source symlinks", async () => {
   await expect(storage.importRelease({ ...input, manifestPath: join(factoryArchive, "delivery.manifest.json") }))
-    .rejects.toThrow("Invalid executable delivery inventory");
+    .rejects.toThrow("APPLICATION_RELEASE_INVALID");
   const entrypoint = join(dirname(input.manifestPath), "objects", input.expectedObjects["api"]!, "bundle/index.js");
   await writeFile(join(root, "external.js"), await readFile(entrypoint));
   await rm(entrypoint);

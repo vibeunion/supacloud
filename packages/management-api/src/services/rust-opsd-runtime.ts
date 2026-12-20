@@ -877,6 +877,15 @@ export class OpsdTenantRuntimeClient {
     private readonly dataPlane: OpsdDataPlaneRuntimeClient,
   ) {}
 
+  async checkStorageHealth(): Promise<string> {
+    try {
+      const { StorageService } = await import("./storage.service");
+      return (await StorageService.getStatus()).healthy ? "ACTIVE_HEALTHY" : "INACTIVE";
+    } catch {
+      return "INACTIVE";
+    }
+  }
+
   async ensureTenantRuntimeUser(ref: string): Promise<string> {
     const resp = await this.requestOpsd(
       `/v1/projects/${encodeURIComponent(ref)}/runtime/ensure-user`,
