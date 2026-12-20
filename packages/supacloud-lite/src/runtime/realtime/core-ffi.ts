@@ -133,7 +133,7 @@ export interface ShapeCoreEmittedDelta {
   latest_offset: number
   next_assign_offset: number
   min_retained_offset: number
-  known_keys: string[]
+  known_keys?: string[]
 }
 
 /** JSON commands accepted by `sc_realtime_core_shape_handle`. */
@@ -189,6 +189,7 @@ export type ShapeCoreRequest =
       ts_ms: number
       lsn?: string
       loose_scalars?: boolean
+      include_known_keys?: boolean
     }
   | {
       op: 'pull_window'
@@ -204,6 +205,7 @@ export type ShapeCoreRequest =
       pre_snapshot_offset: number
       lsn?: string
       row_keys: string[]
+      include_known_keys?: boolean
     }
   | {
       op: 'filter_rls_deltas'

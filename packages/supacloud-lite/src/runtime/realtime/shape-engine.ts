@@ -1009,7 +1009,13 @@ export class LiteShapeStreamEngine {
       for (const item of coreCdc.emitted) {
         const entry = this.shapes.get(this.mapKey(item.tenant_id, item.shape_key))
         if (!entry) continue
-        entry.knownKeys = new Set(item.known_keys)
+        if (Array.isArray(item.known_keys)) {
+          entry.knownKeys = new Set(item.known_keys)
+        } else if (item.event.op === 'delete') {
+          entry.knownKeys.delete(item.event.key)
+        } else {
+          entry.knownKeys.add(item.event.key)
+        }
         await this.commitEmittedDelta(entry, item.event)
       }
       return
@@ -1115,9 +1121,20 @@ export class LiteShapeStreamEngine {
       return [...changes]
     }
 
+    const recordByOffset = new Map<number, Record<string, unknown>>()
+    const headerOnlyEvents = changes.map((ch) => {
+      recordByOffset.set(ch.offset, ch.record)
+      return {
+        offset: ch.offset,
+        op: ch.op,
+        key: ch.key,
+        record: {},
+        ts_ms: ch.ts_ms,
+      }
+    })
     const coreFiltered = this.invokeShapeCore({
       op: 'filter_rls_deltas',
-      events: [...changes],
+      events: headerOnlyEvents,
       allowed_keys: [...visibleKeys],
       visible_keys: knownVisibleKeys ? [...knownVisibleKeys] : null,
       seeded_from_snapshot: knownVisibleKeys !== null,
@@ -1129,7 +1146,11 @@ export class LiteShapeStreamEngine {
           knownVisibleKeys.add(k)
         }
       }
-      return coreFiltered.events
+      return coreFiltered.events.map((ev) =>
+        ev.op === 'delete'
+          ? ev
+          : { ...ev, record: recordByOffset.get(ev.offset) ?? ev.record }
+      )
     }
 
     const out: LiteShapeChangeEvent[] = []

@@ -555,6 +555,8 @@ enum ShapeFfiCommand {
         lsn: Option<String>,
         #[serde(default = "default_true")]
         loose_scalars: bool,
+        #[serde(default)]
+        include_known_keys: bool,
     },
     PullWindow {
         tenant_id: String,
@@ -571,6 +573,8 @@ enum ShapeFfiCommand {
         lsn: Option<String>,
         #[serde(default)]
         row_keys: Vec<String>,
+        #[serde(default)]
+        include_known_keys: bool,
     },
     FilterRlsDeltas {
         events: Vec<ShapeChangeEvent>,
@@ -611,7 +615,8 @@ struct EmittedShapeDelta {
     latest_offset: u64,
     next_assign_offset: u64,
     min_retained_offset: u64,
-    known_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    known_keys: Option<Vec<String>>,
 }
 
 impl ShapeCoreEngine {
@@ -780,42 +785,22 @@ impl ShapeCoreEngine {
                 ts_ms,
                 lsn,
                 loose_scalars,
+                include_known_keys,
             } => {
                 let lsn_u64 = lsn.as_deref().and_then(parse_pg_lsn);
                 let target_skey = shape_key.as_deref().map(canonical_shape_key);
-                let mut matching_keys: Vec<(String, String)> = self
-                    .slots
-                    .iter()
-                    .filter(|((tid, skey), slot)| {
-                        tenant_id.as_deref().is_none_or(|t| t == tid)
-                            && target_skey.as_deref().is_none_or(|s| s == skey)
-                            && slot.definition.schema == schema
-                            && slot.definition.table == table
-                    })
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                matching_keys.sort();
 
                 let mut emitted: Vec<EmittedShapeDelta> = Vec::new();
-                for slot_key in matching_keys {
-                    let Some(slot) = self.slots.get_mut(&slot_key) else {
+                for ((tid, skey), slot) in &mut self.slots {
+                    if tenant_id.as_deref().is_some_and(|t| t != tid)
+                        || target_skey.as_deref().is_some_and(|s| s != skey)
+                        || slot.definition.schema != schema
+                        || slot.definition.table != table
+                    {
                         continue;
-                    };
-                    let mut push_delta = |op: &str, k: String, rec: Value| {
-                        let ev = slot.append_raw_delta(op, k, &rec, ts_ms, lsn_u64, None);
-                        let mut known_sorted: Vec<String> =
-                            slot.known_keys.iter().cloned().collect();
-                        known_sorted.sort();
-                        emitted.push(EmittedShapeDelta {
-                            tenant_id: slot_key.0.clone(),
-                            shape_key: slot_key.1.clone(),
-                            event: ev,
-                            latest_offset: slot.latest_offset,
-                            next_assign_offset: slot.latest_offset.saturating_add(1),
-                            min_retained_offset: slot.min_retained_offset(),
-                            known_keys: known_sorted,
-                        });
-                    };
+                    }
+                    let mut pending_deltas: Vec<(&'static str, String, Value)> =
+                        Vec::with_capacity(2);
 
                     if cdc_type.eq_ignore_ascii_case("INSERT") {
                         let Some(k) = new_key.clone().filter(|s| !s.is_empty()) else {
@@ -828,7 +813,7 @@ impl ShapeCoreEngine {
                                 loose_scalars,
                             )
                         {
-                            push_delta("insert", k, new_record.clone());
+                            pending_deltas.push(("insert", k, new_record.clone()));
                         }
                     } else if cdc_type.eq_ignore_ascii_case("UPDATE") {
                         let nk = new_key.clone().filter(|s| !s.is_empty());
@@ -855,13 +840,13 @@ impl ShapeCoreEngine {
 
                         if let (Some(old_k), Some(new_k)) = (ok.as_ref(), nk.as_ref()) {
                             if old_k != new_k && old_was_known {
-                                push_delta("delete", old_k.clone(), json!({}));
+                                pending_deltas.push(("delete", old_k.clone(), json!({})));
                             }
                         }
 
                         if new_matches {
                             if let Some(new_k) = nk {
-                                push_delta("update", new_k, new_record.clone());
+                                pending_deltas.push(("update", new_k, new_record.clone()));
                             }
                         } else if old_was_known {
                             if let Some(evict_k) = nk.or(ok) {
@@ -875,7 +860,7 @@ impl ShapeCoreEngine {
                                         &new_record,
                                     )
                                 };
-                                push_delta("delete", evict_k, del_rec);
+                                pending_deltas.push(("delete", evict_k, del_rec));
                             }
                         }
                     } else if cdc_type.eq_ignore_ascii_case("DELETE") {
@@ -913,10 +898,38 @@ impl ShapeCoreEngine {
                                     &new_record,
                                 )
                             };
-                            push_delta("delete", k, del_rec);
+                            pending_deltas.push(("delete", k, del_rec));
                         }
                     }
+
+                    for (op, k, rec) in pending_deltas {
+                        let ev = slot.append_raw_delta(op, k, &rec, ts_ms, lsn_u64, None);
+                        let known_opt = if include_known_keys {
+                            let mut known_sorted: Vec<String> =
+                                slot.known_keys.iter().cloned().collect();
+                            known_sorted.sort();
+                            Some(known_sorted)
+                        } else {
+                            None
+                        };
+                        emitted.push(EmittedShapeDelta {
+                            tenant_id: tid.clone(),
+                            shape_key: skey.clone(),
+                            event: ev,
+                            latest_offset: slot.latest_offset,
+                            next_assign_offset: slot.latest_offset.saturating_add(1),
+                            min_retained_offset: slot.min_retained_offset(),
+                            known_keys: known_opt,
+                        });
+                    }
                 }
+                emitted.sort_by(|a, b| {
+                    (&a.tenant_id, &a.shape_key, a.event.offset).cmp(&(
+                        &b.tenant_id,
+                        &b.shape_key,
+                        b.event.offset,
+                    ))
+                });
 
                 Ok(json!({
                     "ok": true,
@@ -950,6 +963,7 @@ impl ShapeCoreEngine {
                 pre_snapshot_offset,
                 lsn,
                 row_keys,
+                include_known_keys,
             } => {
                 let skey = canonical_shape_key(&shape_key);
                 let slot = self
@@ -966,13 +980,21 @@ impl ShapeCoreEngine {
                     snap_lsn,
                     row_keys.iter().map(String::as_str),
                 );
-                let mut known_sorted: Vec<String> = slot.known_keys.iter().cloned().collect();
-                known_sorted.sort();
-                Ok(json!({
-                    "ok": true,
-                    "alignment": aligned,
-                    "known_keys": known_sorted,
-                }))
+                if include_known_keys {
+                    let mut known_sorted: Vec<String> = slot.known_keys.iter().cloned().collect();
+                    known_sorted.sort();
+                    Ok(json!({
+                        "ok": true,
+                        "alignment": aligned,
+                        "known_keys": known_sorted,
+                    }))
+                } else {
+                    Ok(json!({
+                        "ok": true,
+                        "alignment": aligned,
+                        "known_count": slot.known_keys.len(),
+                    }))
+                }
             }
 
             ShapeFfiCommand::FilterRlsDeltas {
