@@ -80,6 +80,7 @@ async function scaffoldGoldenWithHybridSearch(): Promise<{
     await mkdir(join(root, "node_modules/@supacloud"), { recursive: true });
     await symlink(join(repoRoot, "packages/compiler"), join(root, "node_modules/@supacloud/compiler"), "dir");
     await symlink(join(repoRoot, "packages/app"), join(root, "node_modules/@supacloud/app"), "dir");
+    await symlink(join(repoRoot, "packages/host"), join(root, "node_modules/@supacloud/host"), "dir");
     for (const dep of ["typebox", "effect", "@types"]) {
         await symlink(join(repoRoot, "packages/cli/node_modules", dep), join(root, "node_modules", dep), "dir");
     }

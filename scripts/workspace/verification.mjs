@@ -3,7 +3,7 @@ import { preparationTargets, resolveProject } from './model.mjs';
 // Verification-only consumers not expressed by production package dependencies.
 // Do not turn these into runtime dependencies or add them to repo-build.
 const additional = {
-  '@supacloud/cli': ['query'],
+  '@supacloud/cli': ['query', 'elysia'],
   '@supacloud/compiler': ['contracts', 'query'],
   '@supacloud/db': ['commands', 'compiler'],
   '@supacloud/elysia': ['supacloud-js'],
