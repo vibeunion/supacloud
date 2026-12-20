@@ -9,6 +9,8 @@ import type { PiiFieldRule } from "./pii-codegen";
 
 export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 
+export type CompilerHostTarget = "elysia" | "bun-native";
+
 export interface SliceHygieneOptions {
   readonly enabled?: boolean;
   readonly severity?: "warn" | "error";
@@ -636,7 +638,9 @@ export interface CompiledExecutionManifest {
     hash: string;
     nodeCount: number;
   };
-  host: { adapter: "elysia"; api: "2.x"; reflection: false; proxy: false };
+  host:
+    | { adapter: "elysia"; api: "2.x"; reflection: false; proxy: false }
+    | { adapter: "bun-native"; api: "1.5"; reflection: false; proxy: false };
   di: { runtime: "angular-compatible"; generation: "static"; scopes: Scope[] };
   boundaries: ModuleBoundaryRule[];
   modules: ExecutionPlanModule[];
@@ -748,6 +752,11 @@ export interface ApplicationGraph {
    * Omitted from app.manifest.json.
    */
   routeSchemas?: Record<string, Record<string, unknown>>;
+  /**
+   * Skip classification for non-compiled route/job schema symbols keyed by `${importPath}:${symbol}`.
+   * Omitted from app.manifest.json.
+   */
+  routeSchemaSkips?: Record<string, string>;
   /** Incremental cache statistics (modules reused vs reanalyzed). */
   cacheStats?: {
     reusedModules: string[];
@@ -860,8 +869,20 @@ export interface CompileOptions {
   generateOfficeContracts?: boolean;
   /** Embed static TypeBox Code() route validators into application.ts (default: true). */
   generateRouteValidators?: boolean;
+  /** Embed static HTTP params/query coercing decoders into application.ts (default: true). */
+  generateRouteDecoders?: boolean;
+  /** Embed single-pass JSON response serializers into application.ts (default: true). */
+  generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
+  /** Target HTTP runtime host ("elysia" default, or "bun-native" zero-Elysia AOT host). */
+  hostTarget?: CompilerHostTarget;
+  /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */
+  omitRuntimeSchemas?: boolean;
+  /** Emit warn-level aot-schema-fallback diagnostics when declared schemas cannot be statically compiled. */
+  warnOnAotFallback?: boolean;
+  /** Emit error-level aot-schema-fallback diagnostics when declared schemas cannot be statically compiled. */
+  requireStaticAot?: boolean;
 }
 
 export interface EffectCompilerOptions {
@@ -1124,8 +1145,10 @@ export interface CachedModuleEntry {
   module: ModuleNode;
   /** Direct handler declarations retained for inspection on cache hits. */
   handlerFiles?: string[];
-  /** Statically extracted route schemas owned by this module's controllers. */
+  /** Statically extracted route schemas owned by this module's controllers and jobs. */
   routeSchemas?: Record<string, Record<string, unknown>>;
+  /** Skip classification for route/job schemas owned by this module. */
+  routeSchemaSkips?: Record<string, string>;
   /** Files owned by this module (normalized relative paths). */
   ownedFiles: string[];
   /** File hash mapping for owned files. */
