@@ -2,6 +2,17 @@ use crate::async_scheduler::{
     ActiveTaskAbortRegistry, AsyncSchedulerMetrics, AsyncSchedulerRuntime,
 };
 use crate::crypto::constant_time_token_eq;
+use crate::hotpath_admission::{
+    normalize_accounting_batch, AccountingRequestWire, BoundedAdmissionController,
+    BoundedAdmissionEvaluateRequest, BoundedAdmissionReleaseRequest,
+};
+use crate::outbox_relay::{
+    evaluate_approval_sla_sweep, evaluate_outbox_outcomes, plan_outbox_batch,
+    ApprovalSlaEvaluateRequest, OutboxBatchPlanRequest, OutboxEvaluateOutcomesRequest,
+};
+use crate::poller_wakeup::{
+    pgmq_wakeup_channel, AdaptivePollerCoordinator, PollEvaluateRequest, WakeupSignalRequest,
+};
 use crate::pool::{SupervisorError, WorkerPoolSupervisor};
 use axum::{
     extract::{Path, RawQuery, State},
@@ -26,6 +37,15 @@ pub const WORKER_SUPERVISOR_ROUTES: &[&str] = &[
     "POST /internal/preheat-batch",
     "POST /internal/retire-worker",
     "POST /internal/tasks/:task_id/cancel",
+    "POST /v1/accounting/normalize",
+    "POST /v1/polling/evaluate",
+    "POST /v1/wakeup/channel",
+    "POST /v1/wakeup/signal",
+    "POST /v1/admission/evaluate",
+    "POST /v1/admission/release",
+    "POST /v1/outbox/plan-batch",
+    "POST /v1/outbox/evaluate-outcomes",
+    "POST /v1/sla/evaluate",
     "POST /dispatch/:project_ref/:slug",
     "GET /dispatch/:project_ref/:slug",
     "POST /dispatch/:project_ref/:slug/*rest",
@@ -40,6 +60,8 @@ pub struct SupervisorHttpState {
     pub task_aborts: Arc<ActiveTaskAbortRegistry>,
     pub scheduler_runtime: Option<Arc<AsyncSchedulerRuntime>>,
     pub log_pipeline_metrics: Option<Arc<crate::log_pipeline::LogPipelineMetrics>>,
+    pub poller_coordinator: Arc<AdaptivePollerCoordinator>,
+    pub bounded_admission: Arc<BoundedAdmissionController>,
     pub internal_token: Option<String>,
 }
 
@@ -77,6 +99,27 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
         .route("/internal/preheat-batch", post(preheat_batch))
         .route("/internal/retire-worker", post(retire_worker))
         .route("/internal/tasks/{task_id}/cancel", post(cancel_active_task))
+        .route(
+            "/v1/accounting/normalize",
+            post(normalize_accounting_endpoint),
+        )
+        .route("/v1/polling/evaluate", post(evaluate_polling_endpoint))
+        .route("/v1/wakeup/channel", post(resolve_wakeup_channel_endpoint))
+        .route("/v1/wakeup/signal", post(signal_wakeup_endpoint))
+        .route(
+            "/v1/admission/evaluate",
+            post(evaluate_bounded_admission_endpoint),
+        )
+        .route(
+            "/v1/admission/release",
+            post(release_bounded_admission_endpoint),
+        )
+        .route("/v1/outbox/plan-batch", post(plan_outbox_batch_endpoint))
+        .route(
+            "/v1/outbox/evaluate-outcomes",
+            post(evaluate_outbox_outcomes_endpoint),
+        )
+        .route("/v1/sla/evaluate", post(evaluate_approval_sla_endpoint))
         .route("/dispatch/{project_ref}/{slug}", any(dispatch_root))
         .route(
             "/dispatch/{project_ref}/{slug}/{*rest}",
@@ -101,6 +144,7 @@ async fn health(State(state): State<Arc<SupervisorHttpState>>) -> impl IntoRespo
             "logPipelineEnabled".to_owned(),
             Value::Bool(state.log_pipeline_metrics.is_some()),
         );
+        obj.insert("workerHotPathV1Enabled".to_owned(), Value::Bool(true));
     }
     (StatusCode::OK, Json(base))
 }
@@ -116,6 +160,9 @@ async fn manifest() -> impl IntoResponse {
         "timezone-cron-and-oneshot-scheduler".to_owned(),
         "outbound-webhook-hmac-dispatcher".to_owned(),
         "victorialogs-and-log-drain-pipeline".to_owned(),
+        "adaptive-pgmq-poller-and-wakeup-coalescer-v1".to_owned(),
+        "bounded-admission-and-fnv1a-shard-router-v1".to_owned(),
+        "outbox-relay-planner-and-approval-sla-sweeper-v1".to_owned(),
     ]);
     m.routes
         .extend(WORKER_SUPERVISOR_ROUTES.iter().map(|r| (*r).to_owned()));
@@ -253,6 +300,161 @@ async fn retire_worker(
         StatusCode::OK,
         Json(json!({ "worker_id": req.worker_id, "terminal_state": outcome })),
     )
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WakeupChannelRequest {
+    queue_name: String,
+}
+
+fn map_hotpath_err(code: &'static str) -> Response {
+    let status = match code {
+        "WORKER_QUEUE_FULL" | "WORKER_PROJECT_FULL" | "WORKER_RATE_LIMITED" => {
+            StatusCode::TOO_MANY_REQUESTS
+        }
+        "WORKER_PAYLOAD_TOO_LARGE" | "ACCOUNTING_BATCH_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, Json(json!({ "error": code, "code": code }))).into_response()
+}
+
+fn unauthorized_response() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "Unauthorized", "code": "UNAUTHORIZED" })),
+    )
+        .into_response()
+}
+
+async fn normalize_accounting_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<AccountingRequestWire>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    match normalize_accounting_batch(req) {
+        Ok(out) => (StatusCode::OK, Json(out)).into_response(),
+        Err(code) => map_hotpath_err(code),
+    }
+}
+
+async fn evaluate_polling_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<PollEvaluateRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    match state.poller_coordinator.evaluate_poll(req) {
+        Ok(out) => (StatusCode::OK, Json(out)).into_response(),
+        Err(code) => map_hotpath_err(code),
+    }
+}
+
+async fn resolve_wakeup_channel_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<WakeupChannelRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    match pgmq_wakeup_channel(&req.queue_name) {
+        Ok(channel) => (
+            StatusCode::OK,
+            Json(json!({ "queueName": req.queue_name, "channel": channel })),
+        )
+            .into_response(),
+        Err(code) => map_hotpath_err(code),
+    }
+}
+
+async fn signal_wakeup_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<WakeupSignalRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    match state.poller_coordinator.signal_wakeup(req) {
+        Ok(out) => (StatusCode::OK, Json(out)).into_response(),
+        Err(code) => map_hotpath_err(code),
+    }
+}
+
+async fn evaluate_bounded_admission_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<BoundedAdmissionEvaluateRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    match state.bounded_admission.evaluate(req) {
+        Ok(out) => (StatusCode::OK, Json(out)).into_response(),
+        Err(code) => map_hotpath_err(code),
+    }
+}
+
+async fn release_bounded_admission_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<BoundedAdmissionReleaseRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    match state.bounded_admission.release(req) {
+        Ok(out) => (StatusCode::OK, Json(out)).into_response(),
+        Err(code) => map_hotpath_err(code),
+    }
+}
+
+async fn plan_outbox_batch_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<OutboxBatchPlanRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    match plan_outbox_batch(req) {
+        Ok(out) => (StatusCode::OK, Json(out)).into_response(),
+        Err(code) => map_hotpath_err(code),
+    }
+}
+
+async fn evaluate_outbox_outcomes_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<OutboxEvaluateOutcomesRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    match evaluate_outbox_outcomes(req) {
+        Ok(out) => (StatusCode::OK, Json(out)).into_response(),
+        Err(code) => map_hotpath_err(code),
+    }
+}
+
+async fn evaluate_approval_sla_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<ApprovalSlaEvaluateRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    match evaluate_approval_sla_sweep(req) {
+        Ok(out) => (StatusCode::OK, Json(out)).into_response(),
+        Err(code) => map_hotpath_err(code),
+    }
 }
 
 fn map_sup_err(err: SupervisorError) -> Response {

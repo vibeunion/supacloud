@@ -22,11 +22,12 @@ use axum::{
 use dashmap::DashMap;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+pub use supacloud_realtime_core::shape::ShapeChangeEvent;
 use tokio::sync::{broadcast, Mutex};
 use tracing::{debug, warn};
 
@@ -132,37 +133,13 @@ impl ShapeDefinition {
     }
 
     pub fn matches_and_project(&self, record: &Value) -> Option<Value> {
-        if !self.where_eq.is_empty() {
-            let obj = record.as_object()?;
-            for (k, expected) in &self.where_eq {
-                if obj.get(k) != Some(expected) {
-                    return None;
-                }
-            }
-        }
-        if self.columns.is_empty() {
-            return Some(record.clone());
-        }
-        let Some(obj) = record.as_object() else {
-            return Some(record.clone());
-        };
-        let mut projected = Map::new();
-        for col in &self.columns {
-            if let Some(val) = obj.get(col) {
-                projected.insert(col.clone(), val.clone());
-            }
-        }
-        Some(Value::Object(projected))
+        supacloud_realtime_core::shape::matches_and_project(
+            &self.where_eq,
+            &self.columns,
+            record,
+            false,
+        )
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ShapeChangeEvent {
-    pub offset: u64,
-    pub op: String,
-    pub key: String,
-    pub record: Value,
-    pub ts_ms: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -213,11 +190,7 @@ impl ShapeSlotState {
     }
 
     pub(crate) fn apply_key_membership(known_keys: &mut HashSet<String>, op: &str, key: &str) {
-        if op.eq_ignore_ascii_case("delete") {
-            known_keys.remove(key);
-        } else if !key.is_empty() {
-            known_keys.insert(key.to_owned());
-        }
+        supacloud_realtime_core::shape::apply_key_membership(known_keys, op, key);
     }
 
     fn merge_persisted(&mut self, disk: PersistedShapeStream) {
@@ -296,32 +269,20 @@ impl ShapeSlotState {
     }
 
     fn pull_window(&self, since_offset: u64, limit: usize) -> ShapePullResponse {
-        let bounded = limit.clamp(1, 2000);
-        let min_retained_offset = self
-            .buffer
-            .front()
-            .map(|e| e.offset)
-            .unwrap_or(self.next_offset);
-        let must_refetch = match self.buffer.front() {
-            Some(first) => since_offset > 0 && since_offset.saturating_add(1) < first.offset,
-            None => since_offset > 0 && since_offset < self.next_offset,
-        };
-        let changes: Vec<ShapeChangeEvent> = self
-            .buffer
-            .iter()
-            .filter(|ev| ev.offset > since_offset)
-            .take(bounded)
-            .cloned()
-            .collect();
-        let last_offset = changes.last().map(|c| c.offset).unwrap_or(since_offset);
-        let up_to_date = last_offset >= self.next_offset;
+        let win = supacloud_realtime_core::shape::pull_ring_window(
+            &self.buffer,
+            self.next_offset,
+            since_offset,
+            limit,
+            2000,
+        );
         ShapePullResponse {
             shape_key: self.definition.shape_key.clone(),
-            next_offset: self.next_offset,
-            min_retained_offset,
-            must_refetch,
-            up_to_date,
-            changes,
+            next_offset: win.next_offset,
+            min_retained_offset: win.min_retained_offset,
+            must_refetch: win.must_refetch,
+            up_to_date: win.up_to_date,
+            changes: win.changes,
             snapshot: None,
         }
     }

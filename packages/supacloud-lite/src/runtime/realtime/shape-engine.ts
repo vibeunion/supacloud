@@ -19,7 +19,13 @@
  */
 import { quoteIdent, type CdcEvent, type Database, type Querier } from '../db/database.js'
 import type { RequestContext } from '../types.js'
+import type { ShapeCoreRequest, ShapeCoreResponse } from './core-ffi.js'
 import type { RealtimeSocketLike } from './engine.js'
+
+export interface RealtimeShapeCoreLike {
+  readonly supportsShapeV2?: boolean
+  callShape?: (request: ShapeCoreRequest) => ShapeCoreResponse
+}
 
 const IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/
 const SHAPE_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
@@ -338,7 +344,42 @@ export class LiteShapeStreamEngine {
   private subscriberSeq = 1
   private persistTail: Promise<void> = Promise.resolve()
 
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly core?: RealtimeShapeCoreLike
+  ) {}
+
+  get usesNativeShapeCore(): boolean {
+    return Boolean(this.core?.callShape && this.core.supportsShapeV2 !== false)
+  }
+
+  private invokeShapeCore(request: ShapeCoreRequest): ShapeCoreResponse | null {
+    if (!this.usesNativeShapeCore || !this.core?.callShape) return null
+    return this.core.callShape(request)
+  }
+
+  private encodeSnapshotCursor(index: number, lastKey: string): string {
+    const res = this.invokeShapeCore({ op: 'encode_cursor', index, last_key: lastKey })
+    if (res?.ok && typeof res.cursor === 'string') return res.cursor
+    return encodeCursor(index, lastKey)
+  }
+
+  private decodeSnapshotCursor(raw: string): { i: number; k: string } {
+    const res = this.invokeShapeCore({ op: 'decode_cursor', cursor: raw, indexed: true })
+    if (res) {
+      if (
+        !res.ok ||
+        typeof res.index !== 'number' ||
+        !Number.isInteger(res.index) ||
+        res.index < 0 ||
+        typeof res.last_key !== 'string'
+      ) {
+        throw new LiteShapeError('Invalid snapshot pagination cursor', 400)
+      }
+      return { i: res.index, k: res.last_key }
+    }
+    return decodeCursor(raw)
+  }
 
   private mapKey(tenantId: string, shapeKey: string): string {
     return `${tenantId}\u0000${shapeKey}`
@@ -465,6 +506,20 @@ export class LiteShapeStreamEngine {
           row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
       }
       this.shapes.set(k, entry)
+      this.invokeShapeCore({
+        op: 'register_shape',
+        tenant_id: row.tenant_id,
+        shape_key: row.shape_key,
+        schema: row.schema_name,
+        table: row.table_name,
+        where_eq: whereEq,
+        columns,
+        max_buffer: maxBuffer,
+        hydrate: true,
+        initial_latest_offset: Math.max(0, nextOffset - 1),
+        initial_events: events,
+        initial_known_keys: [...entry.knownKeys],
+      })
       await this.db.ensureCdcTrigger(entry.definition.schema, entry.definition.table).catch(() => {})
     }
     this.catalogRecovered = true
@@ -629,6 +684,17 @@ export class LiteShapeStreamEngine {
       this.shapes.set(key, entry)
     }
 
+    this.invokeShapeCore({
+      op: 'register_shape',
+      tenant_id: tenantId,
+      shape_key: shapeKey,
+      schema,
+      table,
+      where_eq: whereEq,
+      columns,
+      max_buffer: maxBuffer,
+    })
+
     if (this.canPersist()) {
       const snapEntry = entry
       await this.enqueuePersist(async () => {
@@ -691,6 +757,11 @@ export class LiteShapeStreamEngine {
       existing.subscribers.clear()
       this.shapes.delete(key)
     }
+    this.invokeShapeCore({
+      op: 'delete_shape',
+      tenant_id: tenantId,
+      shape_key: shapeKey,
+    })
     for (const [leaseId, lease] of this.snapshotLeases.entries()) {
       if (lease.tenantId === tenantId && lease.shapeKey === shapeKey) {
         this.snapshotLeases.delete(leaseId)
@@ -804,35 +875,16 @@ export class LiteShapeStreamEngine {
     return this.appendEntryDelta(entry, input.op, input.key, input.record ?? {})
   }
 
-  private async appendEntryDelta(
+  private async commitEmittedDelta(
     entry: ShapeEntry,
-    op: LiteShapeChangeEvent['op'],
-    key: string,
-    rawRecord: Record<string, unknown>
+    change: LiteShapeChangeEvent
   ): Promise<LiteShapeChangeEvent> {
-    const offset = entry.nextOffset
-    entry.nextOffset += 1
-    entry.updatedAt = new Date().toISOString()
-
-    const projected =
-      op === 'delete' ? { ...rawRecord } : projectColumns(rawRecord, entry.definition.columns)
-    if (op === 'delete') {
-      entry.knownKeys.delete(key)
-    } else {
-      entry.knownKeys.add(key)
-    }
-
-    const change: LiteShapeChangeEvent = {
-      offset,
-      op,
-      key,
-      record: projected,
-      ts_ms: Date.now(),
-    }
     entry.events.push(change)
     if (entry.events.length > entry.definition.max_buffer) {
       entry.events.splice(0, entry.events.length - entry.definition.max_buffer)
     }
+    entry.nextOffset = Math.max(entry.nextOffset, change.offset + 1)
+    entry.updatedAt = new Date().toISOString()
 
     const minRetained = this.minRetainedOffset(entry)
     const nextOff = entry.nextOffset
@@ -876,6 +928,48 @@ export class LiteShapeStreamEngine {
     return change
   }
 
+  private async appendEntryDelta(
+    entry: ShapeEntry,
+    op: LiteShapeChangeEvent['op'],
+    key: string,
+    rawRecord: Record<string, unknown>
+  ): Promise<LiteShapeChangeEvent> {
+    const tsMs = Date.now()
+    const offset = entry.nextOffset
+    const coreRes = this.invokeShapeCore({
+      op: 'ingest_delta',
+      tenant_id: entry.tenantId,
+      shape_key: entry.definition.shape_key,
+      delta_op: op,
+      key,
+      record: rawRecord,
+      ts_ms: tsMs,
+      explicit_offset: offset,
+    })
+    if (coreRes?.ok && coreRes.event) {
+      entry.knownKeys = new Set(coreRes.known_keys ?? [])
+      return this.commitEmittedDelta(entry, coreRes.event)
+    }
+
+    entry.nextOffset += 1
+    const projected =
+      op === 'delete' ? { ...rawRecord } : projectColumns(rawRecord, entry.definition.columns)
+    if (op === 'delete') {
+      entry.knownKeys.delete(key)
+    } else {
+      entry.knownKeys.add(key)
+    }
+
+    const change: LiteShapeChangeEvent = {
+      offset,
+      op,
+      key,
+      record: projected,
+      ts_ms: tsMs,
+    }
+    return this.commitEmittedDelta(entry, change)
+  }
+
   /**
    * Automatically bridges a `Database` CDC trigger event (`INSERT` / `UPDATE` /
    * `DELETE`) into every matching registered Shape across tenants.
@@ -896,17 +990,38 @@ export class LiteShapeStreamEngine {
     if (matching.length === 0) return
 
     const pkColumns = await this.resolvePrimaryKeyColumns(event.schema, event.table)
+    const newKey = this.extractRowKey(event.record, pkColumns)
+    const oldKey = this.extractRowKey(event.old_record, pkColumns)
+
+    const coreCdc = this.invokeShapeCore({
+      op: 'ingest_cdc',
+      schema: event.schema,
+      table: event.table,
+      cdc_type: event.type,
+      new_key: newKey,
+      old_key: oldKey,
+      new_record: event.record ?? null,
+      old_record: event.old_record ?? null,
+      ts_ms: Date.now(),
+      loose_scalars: true,
+    })
+    if (coreCdc?.ok && Array.isArray(coreCdc.emitted)) {
+      for (const item of coreCdc.emitted) {
+        const entry = this.shapes.get(this.mapKey(item.tenant_id, item.shape_key))
+        if (!entry) continue
+        entry.knownKeys = new Set(item.known_keys)
+        await this.commitEmittedDelta(entry, item.event)
+      }
+      return
+    }
 
     for (const entry of matching) {
       const whereEq = entry.definition.where_eq
       if (event.type === 'INSERT') {
         if (!event.record || !matchesWhereEq(whereEq, event.record)) continue
-        const key = this.extractRowKey(event.record, pkColumns)
-        if (!key) continue
-        await this.appendEntryDelta(entry, 'insert', key, event.record)
+        if (!newKey) continue
+        await this.appendEntryDelta(entry, 'insert', newKey, event.record)
       } else if (event.type === 'UPDATE') {
-        const newKey = this.extractRowKey(event.record, pkColumns)
-        const oldKey = this.extractRowKey(event.old_record, pkColumns)
         const newMatches = Boolean(event.record && matchesWhereEq(whereEq, event.record))
         const oldWasKnown =
           (oldKey !== null && entry.knownKeys.has(oldKey)) ||
@@ -926,9 +1041,7 @@ export class LiteShapeStreamEngine {
           }
         }
       } else if (event.type === 'DELETE') {
-        const key =
-          this.extractRowKey(event.old_record, pkColumns) ??
-          this.extractRowKey(event.record, pkColumns)
+        const key = oldKey ?? newKey
         if (!key) continue
         const wasRelevant =
           entry.knownKeys.has(key) ||
@@ -1002,6 +1115,23 @@ export class LiteShapeStreamEngine {
       return [...changes]
     }
 
+    const coreFiltered = this.invokeShapeCore({
+      op: 'filter_rls_deltas',
+      events: [...changes],
+      allowed_keys: [...visibleKeys],
+      visible_keys: knownVisibleKeys ? [...knownVisibleKeys] : null,
+      seeded_from_snapshot: knownVisibleKeys !== null,
+    })
+    if (coreFiltered?.ok && Array.isArray(coreFiltered.events)) {
+      if (knownVisibleKeys !== null && Array.isArray(coreFiltered.visible_keys)) {
+        knownVisibleKeys.clear()
+        for (const k of coreFiltered.visible_keys) {
+          knownVisibleKeys.add(k)
+        }
+      }
+      return coreFiltered.events
+    }
+
     const out: LiteShapeChangeEvent[] = []
     for (const ch of changes) {
       if (ch.op === 'delete') {
@@ -1016,8 +1146,6 @@ export class LiteShapeStreamEngine {
             })
           }
         } else {
-          // Stateless HTTP `/pull`: emit sanitized key-only tombstone so stale local cache evicts cleanly
-          // without leaking any `old_record` attributes from another user's row.
           out.push({
             offset: ch.offset,
             op: 'delete',
@@ -1033,9 +1161,6 @@ export class LiteShapeStreamEngine {
         (knownVisibleKeys !== null && knownVisibleKeys.delete(ch.key)) ||
         (knownVisibleKeys === null && ch.op !== 'insert')
       ) {
-        // Row was previously visible (or may be cached offline when `knownVisibleKeys === null`
-        // on stateless HTTP `/pull` or resumed `offset > 0` backlog replay) and an UPDATE
-        // moved it outside RLS visibility!
         out.push({
           offset: ch.offset,
           op: 'delete',
@@ -1242,6 +1367,14 @@ export class LiteShapeStreamEngine {
     for (const r of rows) {
       entry.knownKeys.add(r.key)
     }
+    if (rows.length > 0) {
+      this.invokeShapeCore({
+        op: 'seed_known_keys',
+        tenant_id: entry.tenantId,
+        shape_key: entry.definition.shape_key,
+        keys: rows.map((r) => r.key),
+      })
+    }
 
     return {
       cutoverOffset,
@@ -1301,7 +1434,7 @@ export class LiteShapeStreamEngine {
         )
       }
 
-      const decoded = decodeCursor(input.cursor)
+      const decoded = this.decodeSnapshotCursor(input.cursor)
       const startIndex = decoded.i
       const pageRows = lease.rows.slice(startIndex, startIndex + pageLimit)
       const nextIndex = startIndex + pageRows.length
@@ -1324,7 +1457,7 @@ export class LiteShapeStreamEngine {
         has_more: hasMore,
         ...(hasMore && lastRow
           ? {
-              next_cursor: encodeCursor(nextIndex, lastRow.key),
+              next_cursor: this.encodeSnapshotCursor(nextIndex, lastRow.key),
               snapshot_id: lease.snapshotId,
             }
           : {}),
@@ -1357,7 +1490,7 @@ export class LiteShapeStreamEngine {
     if (hasMore) {
       snapshotId = `lite-snap-${crypto.randomUUID()}`
       const lastRow = pageRows[pageRows.length - 1]!
-      nextCursor = encodeCursor(pageRows.length, lastRow.key)
+      nextCursor = this.encodeSnapshotCursor(pageRows.length, lastRow.key)
       this.storeSnapshotLease({
         snapshotId,
         tenantId: entry.tenantId,

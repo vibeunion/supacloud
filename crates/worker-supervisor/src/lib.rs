@@ -1,7 +1,10 @@
 pub mod async_scheduler;
 pub mod cron;
 pub mod crypto;
+pub mod hotpath_admission;
 pub mod log_pipeline;
+pub mod outbox_relay;
+pub mod poller_wakeup;
 pub mod pool;
 pub mod server;
 
@@ -71,6 +74,8 @@ pub async fn run_worker_supervisor_from_env() {
         task_aborts,
         scheduler_runtime: scheduler_runtime.clone(),
         log_pipeline_metrics: log_pipeline_runtime.as_ref().map(|r| r.metrics.clone()),
+        poller_coordinator: Arc::new(poller_wakeup::AdaptivePollerCoordinator::new()),
+        bounded_admission: Arc::new(hotpath_admission::BoundedAdmissionController::default()),
         internal_token,
     }));
 
@@ -458,6 +463,10 @@ mod tests {
             task_aborts,
             scheduler_runtime: None,
             log_pipeline_metrics: None,
+            poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(
+                crate::hotpath_admission::BoundedAdmissionController::default(),
+            ),
             internal_token: Some("sup-secret-token".to_owned()),
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -504,5 +513,267 @@ mod tests {
         assert_eq!(ok_cancel["cancelled"], true);
         assert_eq!(ok_cancel["aborted_in_flight"], true);
         assert!(*rx.borrow_and_update());
+    }
+
+    #[tokio::test]
+    async fn worker_hotpath_v1_endpoints_enforce_auth_and_state_transitions() {
+        let driver = Arc::new(MockDriver {
+            hang_destroy: AtomicBool::new(false),
+            kills: AtomicUsize::new(0),
+        });
+        let pool = Arc::new(WorkerPoolSupervisor::new(
+            2,
+            4,
+            128 * 1024 * 1024,
+            Duration::from_millis(50),
+            driver,
+        ));
+        let token = "x".repeat(32);
+        let closed_bun = format!("{}://127.0.0.1:9", "http");
+        let app = build_supervisor_router(Arc::new(SupervisorHttpState {
+            pool,
+            bun_worker_url: closed_bun,
+            http: reqwest::Client::new(),
+            scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
+            task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
+            scheduler_runtime: None,
+            log_pipeline_metrics: None,
+            poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(crate::hotpath_admission::BoundedAdmissionController::new(
+                8, 1,
+            )),
+            internal_token: Some(token.clone()),
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("{}://{}", "http", addr);
+        let client = reqwest::Client::new();
+        let bearer = format!("Bearer {token}");
+
+        let unauth = client
+            .post(format!("{base}/v1/wakeup/channel"))
+            .json(&json!({ "queueName": "scw_reports" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let acct: Value = client
+            .post(format!("{base}/v1/accounting/normalize"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "schemaVersion": 1,
+                "projectRef": "tenant-a",
+                "operationId": "op:acct:1",
+                "records": [{
+                    "sessionId": "sess-1",
+                    "sequence": "1",
+                    "kind": "interim",
+                    "inputOctets": "18446744073709551615",
+                    "outputOctets": "9007199254740993",
+                    "recordedAt": "2026-10-04T08:00:00+08:00"
+                }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(acct["records"][0]["inputOctets"], "18446744073709551615");
+        assert_eq!(acct["records"][0]["recordedAt"], "2026-10-04T00:00:00Z");
+
+        let ch: Value = client
+            .post(format!("{base}/v1/wakeup/channel"))
+            .header("authorization", &bearer)
+            .json(&json!({ "queueName": "scw_reports" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ch["channel"].as_str().unwrap().len(), 63);
+
+        let sig: Value = client
+            .post(format!("{base}/v1/wakeup/signal"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "queueName": "scw_reports",
+                "jobKey": "job:42"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sig["pendingWakeups"], 1);
+
+        let poll: Value = client
+            .post(format!("{base}/v1/polling/evaluate"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "queueName": "scw_reports",
+                "policy": { "minIntervalMs": 25, "maxIntervalMs": 500, "idleBackoffFactor": 2.0 },
+                "messageCount": 0
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(poll["immediateRewake"], true);
+        assert_eq!(poll["recommendedSleepMs"], 0);
+        assert_eq!(poll["coalescedWakeupsDrained"], 1);
+        assert_eq!(poll["lastWakeupJobKey"], "job:42");
+
+        let admit1: Value = client
+            .post(format!("{base}/v1/admission/evaluate"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "group": "reports",
+                "queueName": "scw_reports",
+                "shardCount": 4,
+                "orderingKey": "org-1",
+                "operationId": "op-1",
+                "fingerprint": "a".repeat(64),
+                "payloadBytes": 256,
+                "maxGroupInflight": 1
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(admit1["admitted"], true);
+        assert_eq!(admit1["replay"], false);
+
+        let admit_full = client
+            .post(format!("{base}/v1/admission/evaluate"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "group": "reports",
+                "queueName": "scw_reports",
+                "shardCount": 4,
+                "orderingKey": "org-2",
+                "operationId": "op-2",
+                "fingerprint": "b".repeat(64),
+                "payloadBytes": 256,
+                "maxGroupInflight": 1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(admit_full.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        let full_json: Value = admit_full.json().await.unwrap();
+        assert_eq!(full_json["code"], "WORKER_QUEUE_FULL");
+
+        let rel: Value = client
+            .post(format!("{base}/v1/admission/release"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "group": "reports",
+                "operationId": "op-1",
+                "terminalState": "succeeded"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rel["released"], true);
+        assert_eq!(rel["groupOutstanding"], 0);
+
+        let planned: Value = client
+            .post(format!("{base}/v1/outbox/plan-batch"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "nowIso": "2026-12-19T00:00:00Z",
+                "maxAttempts": 3,
+                "registeredHandlers": ["order.created"],
+                "hasDefaultHandler": false,
+                "items": [
+                    { "eventId": "10", "queueName": "orders", "eventType": "order.created", "attempts": 0 },
+                    { "eventId": "11", "queueName": "orders", "eventType": "order.unknown", "attempts": 0 }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(planned["items"][0]["routeKind"], "event_type");
+        assert_eq!(planned["items"][1]["routeKind"], "unroutable");
+
+        let eval_out: Value = client
+            .post(format!("{base}/v1/outbox/evaluate-outcomes"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "nowIso": "2026-12-19T00:00:00Z",
+                "maxAttempts": 3,
+                "policy": planned["policy"],
+                "outcomes": [
+                    { "eventId": "10", "attempt": 1, "delivered": false, "unroutable": false, "errorMessage": "timeout" },
+                    { "eventId": "11", "attempt": 1, "delivered": false, "unroutable": true, "errorMessage": "No handler" }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(eval_out["retried"], 1);
+        assert_eq!(eval_out["deadLettered"], 1);
+
+        let sla: Value = client
+            .post(format!("{base}/v1/sla/evaluate"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "nowIso": "2026-12-19T05:00:00Z",
+                "workflow": {
+                    "key": "expense_approval",
+                    "terminal": ["approved", "rejected"],
+                    "transitions": [{ "from": "pending_manager", "event": "escalate", "to": "pending_vp" }]
+                },
+                "slaPolicies": [{
+                    "state": "pending_manager",
+                    "slaHours": 4.0,
+                    "escalationEvent": "escalate",
+                    "escalationRole": "vp_finance"
+                }],
+                "alreadyEscalatedKeys": [],
+                "instances": [{
+                    "definitionKey": "expense_approval",
+                    "tenantId": "t-1",
+                    "entityId": "exp-99",
+                    "state": "pending_manager",
+                    "rowVersion": 2,
+                    "enteredStateAtIso": "2026-12-19T00:00:00Z"
+                }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sla["overdue"], 1);
+        assert_eq!(sla["actions"][0]["targetState"], "pending_vp");
+        assert_eq!(sla["actions"][0]["overdueMs"], 3_600_000);
     }
 }

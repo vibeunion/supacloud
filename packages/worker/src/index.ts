@@ -15,7 +15,15 @@ export { createExecutionGroupWorker } from "./group-worker.js";
 export type { ExecutionGroupDomain, WorkerHealth } from "./group-worker.js";
 export { admitWorkerOperation, releaseWorkerOperation, requireDrainedWorkerGroup } from "./admission.js";
 export { createQueueJobMetrics, type QueueJobMetrics } from "./telemetry.js";
-export { adaptivePollInterval, type AdaptivePollingOptions, type AdaptivePollInterval } from "./polling.js";
+export {
+  adaptivePollInterval,
+  createNativeAdaptivePoller,
+  type AdaptivePollingOptions,
+  type AdaptivePollInterval,
+  type NativeAdaptivePoller,
+  type NativeAdaptivePollerBinding,
+  type NativeAdaptivePollerOptions,
+} from "./polling.js";
 export type { WorkerAdmission, WorkerTransaction } from "./admission.js";
 export { measureWorkerApiLoad, acceptWorkerMixedLoad } from "./acceptance.js";
 export type { WorkerLoadSpec, WorkerLoadMeasurement, WorkerAcceptancePorts } from "./acceptance.js";
@@ -33,7 +41,45 @@ export {
   type JobRetryPolicy,
 } from "./job-policy.js";
 export { runTaskListOnce, type TaskListMessage, type TaskListOnceResult } from "./task-list-once.js";
-export { createPgmqWakeup, pgmqWakeupChannel, type PgmqWakeupTransport } from "./wakeup.js";
+export {
+  createNativePgmqWakeup,
+  createPgmqWakeup,
+  pgmqWakeupChannel,
+  type NativePgmqWakeupOptions,
+  type PgmqWakeupTransport,
+} from "./wakeup.js";
+export {
+  NativeSupervisorHttpError,
+  evaluateNativeApprovalSlaSweep,
+  evaluateNativeBoundedAdmission,
+  evaluateNativeOutboxOutcomes,
+  evaluateNativePollInterval,
+  normalizeAccounting,
+  planNativeOutboxBatch,
+  releaseNativeBoundedAdmission,
+  resolveNativeWakeupChannel,
+  signalNativeWakeup,
+  type AccountingRecord,
+  type AccountingRequest,
+  type NativeFetchFn,
+  type NativePollEvaluateRequest,
+  type NativePollEvaluateResponse,
+  type NativeSupervisorClientConfig,
+  type NativeWakeupChannelResponse,
+  type NativeWakeupSignalRequest,
+  type NativeWakeupSignalResponse,
+} from "./native.js";
+export {
+  AdmissionError,
+  TaskSubmissionError,
+  boundedQueueName,
+  submitBoundedTask,
+  submitBoundedTaskWithSupervisor,
+  type AdmissionDecision,
+  type SupervisorBoundedTaskBinding,
+  type SupervisorBoundedTaskOperation,
+  type SupervisorBoundedTaskResult,
+} from "./bounded-admission.js";
 export {
   backfillOccurrences,
   scheduledJobKey,

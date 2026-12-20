@@ -1,4 +1,10 @@
 import { normalizeJobPolicy, retryDelaySeconds, type JobPolicyInput, type JobRetryPolicy } from "./job-policy.js";
+import {
+  evaluateNativeOutboxOutcomes,
+  planNativeOutboxBatch,
+  type NativeOutboxDispatchOutcomeInput,
+  type NativeSupervisorClientConfig,
+} from "./native.js";
 
 export interface OutboxCloudEventEnvelope {
   readonly specversion: string;
@@ -337,6 +343,8 @@ export interface CreateOutboxRelayEngineOptions {
   readonly maxAttempts?: number;
   readonly retryPolicy?: JobPolicyInput;
   readonly clock?: () => Date;
+  /** Optional Rust `supacloud-worker-supervisor` offload for batch routing & backoff/DLQ transitions. */
+  readonly nativeSupervisor?: NativeSupervisorClientConfig;
 }
 
 export interface OutboxRelayEngine {
@@ -384,6 +392,104 @@ export function createOutboxRelayEngine(
         nowIso,
         limit: batchSize,
       });
+
+      if (options.nativeSupervisor) {
+        if (batch.length === 0) {
+          return { claimed: 0, delivered: 0, retried: 0, deadLettered: 0 };
+        }
+        const plan = await planNativeOutboxBatch(options.nativeSupervisor, {
+          nowIso,
+          maxAttempts,
+          retryPolicy: policy,
+          registeredHandlers: Object.keys(options.handlers),
+          hasDefaultHandler: Boolean(options.defaultHandler),
+          items: batch.map((item) => ({
+            eventId: String(item.event.id),
+            queueName: item.event.queue_name,
+            eventType: item.event.event_type,
+            attempts: item.delivery.attempts,
+          })),
+        });
+
+        const outcomes: NativeOutboxDispatchOutcomeInput[] = [];
+        for (let idx = 0; idx < batch.length; idx += 1) {
+          const item = batch[idx]!;
+          const planned = plan.items[idx]!;
+          const dispatcher =
+            planned.routeKind === "unroutable"
+              ? undefined
+              : (planned.handlerKey !== null
+                  ? options.handlers[planned.handlerKey]
+                  : undefined) ?? resolveDispatcher(item.event);
+
+          if (!dispatcher) {
+            outcomes.push({
+              eventId: planned.eventId,
+              attempt: planned.attempt,
+              delivered: false,
+              unroutable: true,
+              errorMessage:
+                planned.immediateDlqError ??
+                `No outbox handler registered for event_type=${item.event.event_type}`,
+            });
+            continue;
+          }
+
+          try {
+            await dispatcher(item.event, {
+              attempt: planned.attempt,
+              idempotencyKey: planned.idempotencyKey,
+            });
+            outcomes.push({
+              eventId: planned.eventId,
+              attempt: planned.attempt,
+              delivered: true,
+              unroutable: false,
+            });
+          } catch (err) {
+            outcomes.push({
+              eventId: planned.eventId,
+              attempt: planned.attempt,
+              delivered: false,
+              unroutable: false,
+              errorMessage: sanitizeOutboxError(err),
+            });
+          }
+        }
+
+        const evaluated = await evaluateNativeOutboxOutcomes(options.nativeSupervisor, {
+          nowIso,
+          maxAttempts: plan.maxAttempts,
+          policy: plan.policy,
+          outcomes,
+        });
+
+        for (const tr of evaluated.transitions) {
+          if (tr.nextStatus === "delivered") {
+            await options.store.markDelivered({
+              eventId: tr.eventId,
+              nowIso,
+              attempts: tr.attempt,
+            });
+          } else {
+            await options.store.markFailedAttempt({
+              eventId: tr.eventId,
+              nowIso,
+              attempts: tr.attempt,
+              nextStatus: tr.nextStatus,
+              nextAttemptAtIso: tr.nextAttemptAtIso,
+              errorMessage: tr.errorMessage ?? "OUTBOX_DISPATCH_FAILED",
+            });
+          }
+        }
+
+        return {
+          claimed: evaluated.claimed,
+          delivered: evaluated.delivered,
+          retried: evaluated.retried,
+          deadLettered: evaluated.deadLettered,
+        };
+      }
 
       let delivered = 0;
       let retried = 0;

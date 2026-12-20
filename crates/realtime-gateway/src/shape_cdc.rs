@@ -340,56 +340,23 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
 }
 
 fn record_contains_all_filter_columns(def: &ShapeDefinition, record: &Value) -> bool {
-    if def.where_eq.is_empty() {
-        return true;
-    }
-    let Some(obj) = record.as_object() else {
-        return false;
-    };
-    def.where_eq.keys().all(|k| obj.contains_key(k))
+    supacloud_realtime_core::shape::record_contains_all_filter_columns(&def.where_eq, record)
 }
 
 fn record_matches_where_eq(def: &ShapeDefinition, record: &Value) -> bool {
-    if def.where_eq.is_empty() {
-        return true;
-    }
-    let Some(obj) = record.as_object() else {
-        return false;
-    };
-    def.where_eq
-        .iter()
-        .all(|(k, expected)| obj.get(k) == Some(expected))
+    supacloud_realtime_core::shape::matches_where_eq(&def.where_eq, record)
 }
 
 /// Projects `old_record` for `op = "delete"` events so unprojected sensitive
 /// columns are never leaked under `REPLICA IDENTITY FULL`, while primary-key
 /// columns remain intact for client cache eviction.
 fn project_delete_record(def: &ShapeDefinition, mutation: &WalTableMutation) -> Value {
-    let Some(old_obj) = mutation.old_record.as_object() else {
-        return Value::Object(Map::new());
-    };
-    if def.columns.is_empty() {
-        return mutation.old_record.clone();
-    }
-    let mut projected = Map::new();
-    for col in &def.columns {
-        if let Some(val) = old_obj.get(col) {
-            projected.insert(col.clone(), val.clone());
-        }
-    }
-    for pk in &mutation.pk_columns {
-        if !projected.contains_key(pk) {
-            if let Some(val) = old_obj.get(pk).or_else(|| {
-                mutation
-                    .new_record
-                    .as_object()
-                    .and_then(|new_obj| new_obj.get(pk))
-            }) {
-                projected.insert(pk.clone(), val.clone());
-            }
-        }
-    }
-    Value::Object(projected)
+    supacloud_realtime_core::shape::project_delete_record(
+        &def.columns,
+        &mutation.pk_columns,
+        &mutation.old_record,
+        &mutation.new_record,
+    )
 }
 
 impl ShapeStreamHub {

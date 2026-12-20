@@ -8,9 +8,7 @@ use crate::shape_snapshot::{
     SnapshotPreference, SnapshotRlsContext,
 };
 use crate::shape_store::canonical_shape_key;
-use crate::shape_stream::{
-    ShapeChangeEvent, ShapePullResponse, ShapeSlot, ShapeSlotState, ShapeStreamHub,
-};
+use crate::shape_stream::{ShapeChangeEvent, ShapePullResponse, ShapeSlot, ShapeStreamHub};
 use axum::{
     extract::{
         ws::{Message, WebSocket},
@@ -23,7 +21,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tracing::debug;
@@ -37,44 +35,22 @@ pub(crate) fn align_raw_snapshot_with_slot(
     mode: &str,
     chunk_index: usize,
 ) -> (ShapeSnapshotPayload, Vec<ShapeChangeEvent>, u64, u64) {
-    let mut state = slot.inner.write();
-    let is_post = |ev: &ShapeChangeEvent, lsns: &BTreeMap<u64, u64>| -> bool {
-        match (raw.lsn_u64, lsns.get(&ev.offset).copied()) {
-            (Some(snap_lsn), Some(ev_lsn)) => ev_lsn > snap_lsn,
-            _ => ev.offset > pre_snapshot_offset,
-        }
+    let aligned = {
+        let state = &mut *slot.inner.write();
+        supacloud_realtime_core::shape::align_snapshot_with_ring(
+            &state.buffer,
+            &state.offset_lsns,
+            &mut state.known_keys,
+            state.next_offset,
+            pre_snapshot_offset,
+            raw.lsn_u64,
+            raw.rows.iter().map(|r| r.key.as_str()),
+        )
     };
-
-    let post_events: Vec<ShapeChangeEvent> = state
-        .buffer
-        .iter()
-        .filter(|ev| is_post(ev, &state.offset_lsns))
-        .cloned()
-        .collect();
-
-    for snap_row in &raw.rows {
-        if !snap_row.key.is_empty() {
-            state.known_keys.insert(snap_row.key.clone());
-        }
-    }
-    for ev in &post_events {
-        ShapeSlotState::apply_key_membership(&mut state.known_keys, &ev.op, &ev.key);
-    }
-
-    let snapshot_offset = match post_events.first() {
-        Some(first_post) => first_post.offset.saturating_sub(1),
-        None => state.next_offset,
-    };
-    let min_retained_offset = state
-        .buffer
-        .front()
-        .map(|e| e.offset)
-        .unwrap_or(state.next_offset);
-    let next_offset = state.next_offset;
 
     let payload = ShapeSnapshotPayload {
         mode: mode.to_owned(),
-        offset: snapshot_offset,
+        offset: aligned.snapshot_offset,
         lsn: raw.lsn,
         row_count: raw.rows.len(),
         truncated: raw.truncated,
@@ -85,26 +61,24 @@ pub(crate) fn align_raw_snapshot_with_slot(
         rls_role: raw.rls_role,
         rows: raw.rows,
     };
-    (payload, post_events, next_offset, min_retained_offset)
+    (
+        payload,
+        aligned.post_events,
+        aligned.next_offset,
+        aligned.min_retained_offset,
+    )
 }
 
 /// Filters a batch of incremental `ShapeChangeEvent`s against a subscriber's
-/// `SnapshotRlsContext` using `ShapeSnapshotProvider::filter_visible_keys`:
-/// - `Ok(None)` (RLS disabled on table or `rls.bypasses_rls()`): zero-overhead pass-through.
-/// - `Ok(Some(allowed_keys))`:
-///   - Upserts (`insert` / `update` / `upsert`): delivered if `key` is in `allowed_keys`
-///     (recording `key` in `visible_keys`); if `key` is NOT in `allowed_keys` AND was
-///     previously in `visible_keys`, emits a synthetic `op = "delete"` eviction (`record: {}`)
-///     so ownership/ACL revocation purges the subscriber's stale local cache immediately!
-///   - Deletes (`delete`): when `seeded_from_snapshot` is true, delivered (with `record: {}`)
-///     strictly if `visible_keys` contained `key`; otherwise delivered stripped to `record: {}`.
+/// `SnapshotRlsContext` using `ShapeSnapshotProvider::filter_visible_keys` and
+/// delegates the state transition to `supacloud_realtime_core::shape::filter_rls_deltas`.
 async fn filter_deltas_for_subscriber_rls(
     provider: Option<&Arc<dyn ShapeSnapshotProvider>>,
     tenant_id: &str,
     definition: &crate::shape_stream::ShapeDefinition,
     events: Vec<ShapeChangeEvent>,
     rls: Option<&SnapshotRlsContext>,
-    mut visible_keys: Option<&mut HashSet<String>>,
+    visible_keys: Option<&mut HashSet<String>>,
     seeded_from_snapshot: bool,
 ) -> Result<Vec<ShapeChangeEvent>, String> {
     if events.is_empty() {
@@ -136,49 +110,12 @@ async fn filter_deltas_for_subscriber_rls(
         return Ok(events);
     };
 
-    let mut filtered = Vec::with_capacity(events.len());
-    for mut ev in events {
-        if ev.op.eq_ignore_ascii_case("delete") {
-            let should_emit = match visible_keys.as_deref_mut() {
-                Some(vset) if seeded_from_snapshot => vset.remove(&ev.key),
-                Some(vset) => {
-                    vset.remove(&ev.key);
-                    true
-                }
-                None => true,
-            };
-            if should_emit {
-                // Strip non-PK columns on RLS-enabled DELETEs so `REPLICA IDENTITY FULL`
-                // payloads never leak confidential columns across subscribers.
-                ev.record = json!({});
-                filtered.push(ev);
-            }
-        } else if allowed_keys.contains(&ev.key) {
-            if let Some(vset) = visible_keys.as_deref_mut() {
-                vset.insert(ev.key.clone());
-            }
-            filtered.push(ev);
-        } else {
-            let was_tracked = visible_keys
-                .as_deref_mut()
-                .is_some_and(|vset| vset.remove(&ev.key));
-            let may_be_cached_offline =
-                !seeded_from_snapshot && !ev.op.eq_ignore_ascii_case("insert");
-            if was_tracked || may_be_cached_offline {
-                // Row previously belonged to this subscriber (or may reside in a resumed
-                // persistent client cache) and an UPDATE moved it outside their RLS policy
-                // -> emit synthetic delete eviction!
-                filtered.push(ShapeChangeEvent {
-                    offset: ev.offset,
-                    op: "delete".to_owned(),
-                    key: ev.key,
-                    record: json!({}),
-                    ts_ms: ev.ts_ms,
-                });
-            }
-        }
-    }
-    Ok(filtered)
+    Ok(supacloud_realtime_core::shape::filter_rls_deltas(
+        events,
+        &allowed_keys,
+        visible_keys,
+        seeded_from_snapshot,
+    ))
 }
 
 fn seed_slot_known_keys(slot: &Arc<ShapeSlot>, raw: &RawTableSnapshot) {

@@ -17,6 +17,7 @@
 //! Every function validates pointers and never unwinds across the boundary.
 
 use crate::session::Session;
+use crate::shape::ShapeCoreEngine;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
@@ -320,6 +321,66 @@ pub unsafe extern "C" fn sc_realtime_core_yrs_merge_v2(
     }
 }
 
+/// Create an isolated synchronous Shape state-machine engine for `bun:ffi` hosts.
+#[no_mangle]
+pub extern "C" fn sc_realtime_core_shape_new() -> *mut ShapeCoreEngine {
+    match catch_unwind(|| Box::into_raw(Box::new(ShapeCoreEngine::new()))) {
+        Ok(engine) => engine,
+        Err(_) => {
+            set_last_error("panic while creating realtime core shape engine");
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Release a Shape engine created by [`sc_realtime_core_shape_new`].
+///
+/// # Safety
+/// `engine` must be null or a pointer returned by `sc_realtime_core_shape_new`
+/// that has not already been freed.
+#[no_mangle]
+pub unsafe extern "C" fn sc_realtime_core_shape_free(engine: *mut ShapeCoreEngine) {
+    if engine.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(Box::from_raw(engine))));
+}
+
+/// Execute one UTF-8 JSON Shape command against [`ShapeCoreEngine`] and return an
+/// owned UTF-8 JSON [`ScBuffer`].
+///
+/// # Safety
+/// `engine` must be valid for the duration of the call; `request` must point to
+/// `request_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sc_realtime_core_shape_handle(
+    engine: *mut ShapeCoreEngine,
+    request: *const u8,
+    request_len: usize,
+) -> *mut ScBuffer {
+    if engine.is_null() {
+        set_last_error("shape engine pointer is null");
+        return ptr::null_mut();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let raw = request_str(request, request_len)?;
+        let engine = &mut *engine;
+        Ok::<_, String>(engine.handle_json(raw).into_bytes())
+    }));
+
+    match result {
+        Ok(Ok(bytes)) => ScBuffer::from_vec(bytes),
+        Ok(Err(message)) => {
+            set_last_error(message);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            set_last_error("panic while handling realtime core shape command");
+            ptr::null_mut()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +551,44 @@ mod tests {
         assert_eq!(c2_broadcast["frame"][4]["payload"]["x"], 42);
 
         unsafe { sc_realtime_core_free(session) };
+    }
+
+    #[test]
+    fn shape_ffi_roundtrip_handles_cdc_and_rls_eviction() {
+        let engine = sc_realtime_core_shape_new();
+        assert!(!engine.is_null());
+
+        let call_shape = |req: &str| -> serde_json::Value {
+            unsafe {
+                let buf = sc_realtime_core_shape_handle(engine, req.as_ptr(), req.len());
+                assert!(!buf.is_null());
+                let slice = slice::from_raw_parts(
+                    sc_realtime_core_buffer_data(buf),
+                    sc_realtime_core_buffer_len(buf),
+                )
+                .to_vec();
+                sc_realtime_core_buffer_free(buf);
+                serde_json::from_slice(&slice).unwrap()
+            }
+        };
+
+        let reg = call_shape(
+            r#"{"op":"register_shape","tenant_id":"t1","shape_key":"tasks","schema":"public","table":"tasks","where_eq":{"org_id":"org-1"},"columns":["id","title","org_id"],"max_buffer":32}"#,
+        );
+        assert_eq!(reg["ok"], true);
+
+        let cdc = call_shape(
+            r#"{"op":"ingest_cdc","tenant_id":"t1","schema":"public","table":"tasks","cdc_type":"INSERT","new_key":"k1","new_record":{"id":"k1","title":"One","org_id":"org-1","secret":"hide"},"ts_ms":500}"#,
+        );
+        assert_eq!(cdc["emitted"][0]["event"]["offset"], 1);
+        assert!(cdc["emitted"][0]["event"]["record"].get("secret").is_none());
+
+        let rls = call_shape(
+            r#"{"op":"filter_rls_deltas","events":[{"offset":2,"op":"update","key":"k1","record":{"id":"k1","title":"Moved"},"ts_ms":600}],"allowed_keys":[],"visible_keys":["k1"],"seeded_from_snapshot":true}"#,
+        );
+        assert_eq!(rls["events"][0]["op"], "delete");
+        assert_eq!(rls["events"][0]["record"], serde_json::json!({}));
+
+        unsafe { sc_realtime_core_shape_free(engine) };
     }
 }

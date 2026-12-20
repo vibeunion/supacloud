@@ -15,7 +15,13 @@ import { quoteIdent } from '../db/database.js'
 import type { EngineUnsubscribe } from '../db/engine.js'
 import { verifyJwt } from '../jwt.js'
 import type { RequestContext } from '../types.js'
-import { corePayloadRef, type CoreRequest, type CoreResponse } from './core-ffi.js'
+import {
+  corePayloadRef,
+  type CoreRequest,
+  type CoreResponse,
+  type ShapeCoreRequest,
+  type ShapeCoreResponse,
+} from './core-ffi.js'
 import {
   LiteShapeError,
   LiteShapeStreamEngine,
@@ -47,7 +53,14 @@ create table if not exists realtime.crdt_snapshots (
 export interface RealtimeProtocolCore {
   /** Whether the loaded core exposes ABI v2 binary symbols. */
   readonly supportsBinaryV2?: boolean
+  /** Whether the loaded core exposes Shape state-machine FFI symbols (`sc_realtime_core_shape_*`). */
+  readonly supportsShapeV2?: boolean
   call(request: CoreRequest): CoreResponse
+  /**
+   * Optional Shape state-machine FFI bridge (`sc_realtime_core_shape_handle`):
+   * delegates Shape ring-buffer, CDC matching/eviction, cursor codec, and RLS delta filtering to Rust.
+   */
+  callShape?: (request: ShapeCoreRequest) => ShapeCoreResponse
   /**
    * Optional ABI v2 binary fast path (`sc_realtime_core_handle_binary_v2`):
    * ingests Phoenix v2 binary `userBroadcastPush` (`[0x03, ...]`, JSON `encoding === 1`)
@@ -265,7 +278,7 @@ export class RealtimeEngine {
     private resolveExternalToken?: (token: string) => Promise<RequestContext>,
     options: RealtimeEngineOptions = {}
   ) {
-    this.shapes = new LiteShapeStreamEngine(db)
+    this.shapes = new LiteShapeStreamEngine(db, options.core)
     this.core = options.core
     this.ownsCore = options.ownsCore ?? false
     const persistOpt = options.crdtPersistence

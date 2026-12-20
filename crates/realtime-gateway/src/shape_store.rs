@@ -142,9 +142,7 @@ WHERE updated_at < $1
   AND NOT (shape_key = ANY($2))
 RETURNING shape_key";
 
-pub fn canonical_shape_key(raw: &str) -> String {
-    raw.trim().to_owned()
-}
+pub use supacloud_realtime_core::shape::canonical_shape_key;
 
 #[derive(Debug, Clone)]
 pub struct PersistedShapeStream {

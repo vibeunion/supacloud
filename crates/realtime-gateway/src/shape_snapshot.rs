@@ -11,7 +11,6 @@ use crate::postgres::connection_config;
 use crate::shape_store::BoxFuture;
 use crate::shape_stream::ShapeDefinition;
 use crate::tenant::{TenantConfig, TenantRegistry};
-use base64::Engine as _;
 use dashmap::DashMap;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -20,6 +19,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+pub use supacloud_realtime_core::shape::{
+    decode_snapshot_cursor, encode_snapshot_cursor, format_pg_lsn, parse_pg_lsn,
+};
 use tokio_postgres::{error::SqlState, NoTls};
 use tracing::debug;
 
@@ -85,19 +87,6 @@ pub(crate) fn clamp_max_snapshot_rows(raw: usize) -> usize {
     } else {
         raw.min(MAX_ALLOWED_SNAPSHOT_ROWS)
     }
-}
-
-pub fn parse_pg_lsn(raw: &str) -> Option<u64> {
-    let (hi_str, lo_str) = raw.trim().split_once('/')?;
-    let hi = u32::from_str_radix(hi_str.trim(), 16).ok()?;
-    let lo = u32::from_str_radix(lo_str.trim(), 16).ok()?;
-    Some((u64::from(hi) << 32) | u64::from(lo))
-}
-
-pub fn format_pg_lsn(lsn: u64) -> String {
-    let hi = (lsn >> 32) as u32;
-    let lo = (lsn & 0xFFFF_FFFF) as u32;
-    format!("{hi:X}/{lo:X}")
 }
 
 pub fn quote_pg_ident(ident: &str) -> String {
@@ -209,35 +198,6 @@ pub(crate) fn lease_security_fingerprint(
             format!("{:x}", hasher.finalize())
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct WireSnapshotCursor {
-    v: u8,
-    k: Vec<String>,
-}
-
-/// Encodes a primary-key tuple (`["org-1", "42"]`) into an opaque URL-safe cursor.
-pub fn encode_snapshot_cursor(key_tuple: &[String]) -> String {
-    let payload = serde_json::to_vec(&WireSnapshotCursor {
-        v: 1,
-        k: key_tuple.to_vec(),
-    })
-    .unwrap_or_default();
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
-}
-
-/// Decodes and validates a keyset continuation cursor into its primary-key tuple.
-pub fn decode_snapshot_cursor(raw: &str) -> Result<Vec<String>, String> {
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(raw.trim())
-        .map_err(|_| "invalid snapshot cursor encoding".to_owned())?;
-    let parsed: WireSnapshotCursor =
-        serde_json::from_slice(&bytes).map_err(|_| "invalid snapshot cursor payload".to_owned())?;
-    if parsed.v != 1 || parsed.k.is_empty() {
-        return Err("unsupported or empty snapshot cursor".to_owned());
-    }
-    Ok(parsed.k)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

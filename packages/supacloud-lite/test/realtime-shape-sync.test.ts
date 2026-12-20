@@ -11,6 +11,13 @@ import {
 } from '../../supacloud-js/src/sync.js'
 import { createLiteBackend, serveBun, signJwt } from '../src/index.js'
 import type { RealtimeSocketLike } from '../src/runtime/index.js'
+import type {
+  ShapeCoreChangeEvent,
+  ShapeCoreEmittedDelta,
+  ShapeCoreRequest,
+  ShapeCoreResponse,
+} from '../src/runtime/realtime/core-ffi.js'
+import { LiteShapeStreamEngine } from '../src/runtime/realtime/shape-engine.js'
 
 interface TaskRecord extends Record<string, unknown> {
   id: string
@@ -466,6 +473,258 @@ describe('SupaCloud Lite Shape Stream & RLS Snapshot Engine + @supacloud/js PGli
       }
     } finally {
       await rm(dataDir, { recursive: true, force: true })
+    }
+  }, 20_000)
+
+  test('delegates CDC projection, cursor codec, and live/offline RLS ownership-transfer delete eviction through ShapeCore FFI contract when supportsShapeV2 is active', async () => {
+    const backend = await createLiteBackend({
+      memory: true,
+      jwtSecret: JWT_SECRET,
+      migrations: [
+        {
+          name: '2026121903_ffi_rls_docs',
+          sql: `
+            create table public.ffi_docs (
+              id text primary key,
+              owner_id uuid not null,
+              org_id text not null,
+              title text not null,
+              classified text not null default 'secret'
+            );
+            grant select, insert, update, delete on public.ffi_docs to authenticated;
+            alter table public.ffi_docs enable row level security;
+            create policy ffi_docs_owner_isolation on public.ffi_docs
+              for all
+              to authenticated
+              using (owner_id::text = current_setting('request.jwt.claim.sub', true))
+              with check (owner_id::text = current_setting('request.jwt.claim.sub', true));
+          `,
+        },
+      ],
+    })
+
+    try {
+      const observedOps: string[] = []
+      const coreSlots = new Map<
+        string,
+        {
+          schema: string
+          table: string
+          where_eq: Record<string, unknown>
+          columns: string[]
+          max_buffer: number
+          latest_offset: number
+          known_keys: Set<string>
+        }
+      >()
+
+      const shapeCoreAdapter = {
+        supportsShapeV2: true as const,
+        callShape(req: ShapeCoreRequest): ShapeCoreResponse {
+          observedOps.push(req.op)
+          if (req.op === 'register_shape') {
+            const k = `${req.tenant_id}\u0000${req.shape_key}`
+            const known = new Set<string>(req.initial_known_keys ?? [])
+            coreSlots.set(k, {
+              schema: req.schema,
+              table: req.table,
+              where_eq: req.where_eq,
+              columns: req.columns,
+              max_buffer: req.max_buffer,
+              latest_offset: req.initial_latest_offset ?? 0,
+              known_keys: known,
+            })
+            return {
+              ok: true,
+              shape_key: req.shape_key,
+              latest_offset: req.initial_latest_offset ?? 0,
+              next_assign_offset: (req.initial_latest_offset ?? 0) + 1,
+              known_keys: [...known],
+            }
+          }
+          if (req.op === 'seed_known_keys') {
+            const slot = coreSlots.get(`${req.tenant_id}\u0000${req.shape_key}`)
+            if (!slot) return { ok: false, error: 'not found' }
+            for (const key of req.keys) slot.known_keys.add(key)
+            return { ok: true, known_count: slot.known_keys.size }
+          }
+          if (req.op === 'encode_cursor') {
+            const cursor = Buffer.from(
+              JSON.stringify({ i: req.index ?? 0, k: req.last_key ?? '' }),
+              'utf8'
+            ).toString('base64url')
+            return { ok: true, cursor }
+          }
+          if (req.op === 'decode_cursor') {
+            try {
+              const parsed = JSON.parse(
+                Buffer.from(req.cursor, 'base64url').toString('utf8')
+              ) as { i: number; k: string }
+              return { ok: true, index: parsed.i, last_key: parsed.k }
+            } catch {
+              return { ok: false, error: 'bad cursor' }
+            }
+          }
+          if (req.op === 'ingest_cdc') {
+            const emitted: ShapeCoreEmittedDelta[] = []
+            for (const [k, slot] of coreSlots.entries()) {
+              if (slot.schema !== req.schema || slot.table !== req.table) continue
+              const [tenantId, shapeKey] = k.split('\u0000') as [string, string]
+              const matches = (row: Record<string, unknown> | null | undefined): boolean => {
+                if (!row) return false
+                return Object.entries(slot.where_eq).every(
+                  ([col, val]) => String(row[col] ?? '') === String(val)
+                )
+              }
+              const project = (row: Record<string, unknown>): Record<string, unknown> => {
+                if (slot.columns.length === 0) return { ...row }
+                return Object.fromEntries(
+                  slot.columns.filter((c) => c in row).map((c) => [c, row[c]])
+                )
+              }
+              const emit = (op: ShapeCoreChangeEvent['op'], key: string, rec: Record<string, unknown>) => {
+                slot.latest_offset += 1
+                if (op === 'delete') slot.known_keys.delete(key)
+                else slot.known_keys.add(key)
+                emitted.push({
+                  tenant_id: tenantId,
+                  shape_key: shapeKey,
+                  event: {
+                    offset: slot.latest_offset,
+                    op,
+                    key,
+                    record: op === 'delete' ? rec : project(rec),
+                    ts_ms: req.ts_ms,
+                  },
+                  latest_offset: slot.latest_offset,
+                  next_assign_offset: slot.latest_offset + 1,
+                  min_retained_offset: 1,
+                  known_keys: [...slot.known_keys],
+                })
+              }
+              if (req.cdc_type === 'INSERT' && req.new_key && req.new_record && matches(req.new_record)) {
+                emit('insert', req.new_key, req.new_record)
+              } else if (req.cdc_type === 'UPDATE') {
+                const newMatch = Boolean(req.new_record && matches(req.new_record))
+                const wasKnown =
+                  Boolean(req.old_key && slot.known_keys.has(req.old_key)) ||
+                  Boolean(req.new_key && slot.known_keys.has(req.new_key))
+                if (newMatch && req.new_key && req.new_record) {
+                  emit('update', req.new_key, req.new_record)
+                } else if (!newMatch && wasKnown && (req.new_key ?? req.old_key)) {
+                  emit('delete', (req.new_key ?? req.old_key)!, {})
+                }
+              } else if (req.cdc_type === 'DELETE') {
+                const dk = req.old_key ?? req.new_key
+                if (dk && slot.known_keys.has(dk)) emit('delete', dk, {})
+              }
+            }
+            return { ok: true, emitted }
+          }
+          if (req.op === 'filter_rls_deltas') {
+            const allowed = new Set(req.allowed_keys)
+            const vset = req.visible_keys ? new Set(req.visible_keys) : null
+            const events: ShapeCoreChangeEvent[] = []
+            for (const ev of req.events) {
+              if (ev.op === 'delete') {
+                if (vset && req.seeded_from_snapshot) {
+                  if (vset.delete(ev.key)) events.push({ ...ev, op: 'delete', record: {} })
+                } else {
+                  vset?.delete(ev.key)
+                  events.push({ ...ev, op: 'delete', record: {} })
+                }
+              } else if (allowed.has(ev.key)) {
+                vset?.add(ev.key)
+                events.push(ev)
+              } else if (
+                (vset && vset.delete(ev.key)) ||
+                (!req.seeded_from_snapshot && ev.op !== 'insert')
+              ) {
+                events.push({ ...ev, op: 'delete', record: {} })
+              }
+            }
+            return {
+              ok: true,
+              events,
+              visible_keys: vset ? [...vset] : null,
+            }
+          }
+          return { ok: true }
+        },
+      }
+
+      const ffiShapes = new LiteShapeStreamEngine(backend.db, shapeCoreAdapter)
+      expect(ffiShapes.usesNativeShapeCore).toBe(true)
+
+      await backend.db.query(
+        `insert into public.ffi_docs (id, owner_id, org_id, title, classified)
+         values ('d-1', $1, 'org-1', 'Doc 1', 'top-secret'),
+                ('d-2', $1, 'org-1', 'Doc 2', 'top-secret'),
+                ('d-3', $1, 'org-1', 'Doc 3', 'top-secret')`,
+        [ALICE_ID]
+      )
+
+      await ffiShapes.registerShape('local', {
+        shape_key: 'ffi-docs',
+        schema: 'public',
+        table: 'ffi_docs',
+        where_eq: { org_id: 'org-1' },
+        columns: ['id', 'owner_id', 'org_id', 'title'],
+        max_buffer: 32,
+      })
+
+      const aliceCtx = {
+        role: 'authenticated',
+        claims: { role: 'authenticated', sub: ALICE_ID },
+      }
+
+      const page1 = await ffiShapes.pullShape('local', 'ffi-docs', aliceCtx, {
+        offset: 0,
+        snapshot_limit: 2,
+      })
+      expect(page1.snapshot?.has_more).toBe(true)
+      expect(page1.snapshot?.rows[0]?.record['classified']).toBeUndefined()
+
+      const page2 = await ffiShapes.pullShape('local', 'ffi-docs', aliceCtx, {
+        snapshot_id: page1.snapshot?.snapshot_id ?? null,
+        snapshot_cursor: page1.snapshot?.next_cursor ?? null,
+        snapshot_limit: 2,
+      })
+      expect(page2.snapshot?.has_more).toBe(false)
+      expect(page2.snapshot?.rows.map((r) => r.key)).toEqual(['d-3'])
+
+      await backend.db.query(
+        `update public.ffi_docs set owner_id = $1, title = 'Bob Owns Now' where id = 'd-2'`,
+        [BOB_ID]
+      )
+      await ffiShapes.handleCdcEvent({
+        schema: 'public',
+        table: 'ffi_docs',
+        type: 'UPDATE',
+        commit_timestamp: new Date().toISOString(),
+        record: { id: 'd-2', owner_id: BOB_ID, org_id: 'org-1', title: 'Bob Owns Now', classified: 'secret' },
+        old_record: { id: 'd-2' },
+      })
+
+      const deltaPull = await ffiShapes.pullShape('local', 'ffi-docs', aliceCtx, {
+        offset: page2.next_offset,
+        snapshot: 'never',
+      })
+      expect(deltaPull.changes).toHaveLength(1)
+      expect(deltaPull.changes[0]?.op).toBe('delete')
+      expect(deltaPull.changes[0]?.key).toBe('d-2')
+      expect(deltaPull.changes[0]?.record).toEqual({})
+
+      expect(observedOps).toContain('register_shape')
+      expect(observedOps).toContain('seed_known_keys')
+      expect(observedOps).toContain('encode_cursor')
+      expect(observedOps).toContain('decode_cursor')
+      expect(observedOps).toContain('ingest_cdc')
+      expect(observedOps).toContain('filter_rls_deltas')
+
+      await ffiShapes.stop()
+    } finally {
+      await backend.close()
     }
   }, 20_000)
 })
