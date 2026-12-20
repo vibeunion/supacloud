@@ -1,14 +1,18 @@
 /**
- * Hermetic compile-time route contract schema extraction and static TypeBox `Code()`
- * AOT validator generation for `@supacloud/compiler`.
+ * Hermetic compile-time route & job contract schema extraction, non-recursive `$ref`
+ * expansion, static TypeBox `Code()` validator codegen, static HTTP `params`/`query`
+ * coercing decoder codegen, single-pass response JSON serializer codegen, and AOT
+ * coverage diagnostics for `@supacloud/compiler`.
  *
  * Security & Determinism Invariant:
  * - Never dynamically `import()`s or executes user application files during compilation.
- * - Reconstructs statically analyzable TypeBox (`Type.*`), Elysia (`t.*`), plain
- *   JSON Schema literals, cross-file `const` references, TypeScript `enum`s, and
+ * - Reconstructs statically analyzable TypeBox (`Type.*`), Elysia (`t.*`, including
+ *   `t.Numeric`, `t.IntegerString`, `t.BooleanString`, `t.ArrayString`, `t.ObjectString`,
+ *   and `t.NumericEnum`), plain JSON Schema literals, non-recursive `$ref` / `$defs` /
+ *   `definitions` / `Type.Ref`, cross-file `const` references, TypeScript `enum`s, and
  *   ZenStack ZModel `DataCatalogDocument` schemas directly from TypeScript AST.
- * - Skips opaque (`Any` / `Unknown`) and runtime-codec (`Transform`, `Codec`,
- *   `Numeric`, `BooleanString`, `File`, `Refine`, etc.) schemas cleanly so hosts
+ * - Skips opaque (`Any` / `Unknown`), cyclic recursive `$ref`, and arbitrary runtime
+ *   callback codecs (`Transform`, `Codec`, `Refine`, `File`, etc.) cleanly so hosts
  *   preserve exact runtime semantics or fail closed when configured.
  */
 import * as ts from "@supacloud/db/typescript";
@@ -16,17 +20,30 @@ import { Type, type TProperties, type TSchema } from "typebox";
 import { Code } from "typebox/compile";
 import type { DataCatalogDocument } from "./data-catalog";
 import {
+  HTTP_COERCE_META_KEY,
+  canCompileStaticHttpDecoder,
+  hasHttpStringCoerceHint,
+  renderInlineHttpDecodersBlock,
+  type StaticHttpDecoderEntry,
+} from "./http-decoder-aot";
+import {
+  canCompileStaticResponseSerializer,
+  renderInlineResponseSerializersBlock,
+  type StaticResponseSerializerEntry,
+} from "./response-serializer-aot";
+import {
   renderInlineTypeBoxValidatorsBlock,
   renderTypeBoxValidatorsModule,
   type TypeBoxStaticValidatorEntry,
 } from "./typebox-aot";
-import type { ApplicationGraph, ControllerNode, RouteNode } from "./types";
+import type { ApplicationGraph, ControllerNode, JobNode, ModuleNode, RouteNode } from "./types";
 
 export type StaticRouteSchemaSkipReason =
   | "opaque"
   | "codec-or-transform"
   | "dynamic-expression"
-  | "unresolved-reference";
+  | "unresolved-reference"
+  | "unsupported-json-schema";
 
 export type ExtractedStaticRouteSchema =
   | {
@@ -42,15 +59,98 @@ export type StaticSchemaDeclarationResolver = (
   identifier: ts.Identifier,
 ) => Promise<ts.Declaration | undefined>;
 
+export type RouteContractBoundary = "body" | "params" | "query" | "headers" | "cookie" | "response";
+export type JobContractBoundary = "input" | "output";
+
 export interface CollectedCompiledRouteValidators {
   /** Self-contained, zero-import TypeScript block for embedding inside `application.ts`. */
   readonly inlineValidatorsBlock: string;
   /** Standalone `generated/validators.ts` source when `generateValidators` is enabled. */
   readonly validatorsModuleCode?: string;
-  /** Number of unique statically compiled route schemas in this graph. */
+  /** Number of unique statically compiled TypeBox `Code()` validators in this graph. */
   readonly validatorCount: number;
+  /** Number of unique statically compiled HTTP `params`/`query` decoders in this graph. */
+  readonly decoderCount: number;
+  /** Number of unique statically compiled single-pass response JSON serializers in this graph. */
+  readonly serializerCount: number;
   /** Render the `validators: { ... }` property snippet for a `CompiledRoute` literal, if any. */
   renderRouteValidatorsProperty(controller: ControllerNode, route: RouteNode): string | undefined;
+  /** Render the `decoders: { ... }` property snippet for a `CompiledRoute` literal, if any. */
+  renderRouteDecodersProperty(controller: ControllerNode, route: RouteNode): string | undefined;
+  /** Render the `serializers: { ... }` property snippet for a `CompiledRoute` literal, if any. */
+  renderRouteSerializersProperty(controller: ControllerNode, route: RouteNode): string | undefined;
+  /** Render the `validators: { ... }` property snippet for a `CompiledJob` literal, if any. */
+  renderJobValidatorsProperty(job: JobNode): string | undefined;
+  /** Check whether a route boundary is 100% covered by static validators/decoders/serializers. */
+  isRouteBoundaryStaticallyCovered(
+    controller: ControllerNode,
+    route: RouteNode,
+    field: RouteContractBoundary,
+  ): boolean;
+  /** Classify coverage of an individual status selector inside `route.responses`. */
+  classifyRouteResponseSelectorCoverage(
+    controller: ControllerNode,
+    route: RouteNode,
+    selector: string,
+    symbol: string,
+  ): "static" | "opaque" | "runtime";
+  /** Check whether a job boundary is 100% covered by static validators. */
+  isJobBoundaryStaticallyCovered(job: JobNode, field: JobContractBoundary): boolean;
+}
+
+export type AotPipelineReason =
+  | "request-scoped-controller"
+  | "request-scoped-module"
+  | "command-bound"
+  | "effect-program"
+  | "module-aspects"
+  | "route-aspects"
+  | "route-guards"
+  | "route-resolvers";
+
+export interface AotFallbackEntry {
+  readonly boundary: string;
+  readonly symbol: string;
+  readonly reason: StaticRouteSchemaSkipReason;
+}
+
+export interface AotRouteCoverageEntry {
+  readonly module: string;
+  readonly controller: string;
+  readonly method: RouteNode["method"];
+  readonly path: string;
+  readonly handler: string;
+  readonly executionMode: "direct" | "pipeline";
+  readonly pipelineReasons: readonly AotPipelineReason[];
+  readonly staticValidators: readonly string[];
+  readonly staticDecoders: readonly ("params" | "query")[];
+  readonly staticSerializers: readonly string[];
+  readonly fallbacks: readonly AotFallbackEntry[];
+}
+
+export interface AotJobCoverageEntry {
+  readonly module: string;
+  readonly job: string;
+  readonly className: string;
+  readonly staticValidators: readonly JobContractBoundary[];
+  readonly fallbacks: readonly AotFallbackEntry[];
+}
+
+export interface AotCoverageSummary {
+  readonly totalRoutes: number;
+  readonly directFastRoutes: number;
+  readonly pipelineRoutes: number;
+  readonly fullyStaticRoutes: number;
+  readonly fallbackRoutes: number;
+  readonly totalJobs: number;
+  readonly fullyStaticJobs: number;
+  readonly fallbackJobs: number;
+}
+
+export interface AotCoverageReport {
+  readonly routes: readonly AotRouteCoverageEntry[];
+  readonly jobs: readonly AotJobCoverageEntry[];
+  readonly summary: AotCoverageSummary;
 }
 
 const CODEC_OR_TRANSFORM_METHODS = new Set<string>([
@@ -61,12 +161,6 @@ const CODEC_OR_TRANSFORM_METHODS = new Set<string>([
   "DecodeBuilder",
   "EncodeBuilder",
   "Refine",
-  "Numeric",
-  "BooleanString",
-  "IntegerString",
-  "ObjectString",
-  "ArrayString",
-  "NumericEnum",
   "File",
   "Files",
   "FormData",
@@ -87,6 +181,11 @@ const CODEC_OR_TRANSFORM_METHODS = new Set<string>([
 const OPAQUE_SCHEMA_METHODS = new Set<string>(["Any", "Unknown"]);
 
 const JSON_SCHEMA_KEYWORDS = new Set<string>([
+  "$id",
+  "$ref",
+  "$defs",
+  "definitions",
+  "default",
   "type",
   "properties",
   "patternProperties",
@@ -126,12 +225,68 @@ const JSON_SCHEMA_KEYWORDS = new Set<string>([
   "nullable",
 ]);
 
+const REF_PREFIXES: readonly string[] = [
+  "#/$defs/",
+  "#/definitions/",
+  "#/components/schemas/",
+];
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isTSchemaRecord(value: unknown): value is TSchema & Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function copySchemaSymbols(source: object, target: Record<string, unknown>): void {
+  for (const sym of Object.getOwnPropertySymbols(source)) {
+    const desc = Object.getOwnPropertyDescriptor(source, sym);
+    if (desc) {
+      Object.defineProperty(target, sym, desc);
+    }
+  }
+}
+
+function cloneSchemaWithOptions(
+  schema: TSchema,
+  options: Readonly<Record<string, unknown>>,
+): TSchema {
+  if (Object.keys(options).length === 0) return schema;
+  const clone: TSchema & Record<string, unknown> = {};
+  if (isTSchemaRecord(schema)) {
+    Object.assign(clone, schema);
+    copySchemaSymbols(schema, clone);
+  }
+  Object.assign(clone, options);
+  if (Type.IsOptional(schema)) return Type.Optional(clone);
+  return clone;
+}
+
+function stripHttpCoerceHints(candidate: unknown, seen: ReadonlySet<object> = new Set<object>()): unknown {
+  if (isUnknownArray(candidate)) {
+    return candidate.map((entry: unknown) => stripHttpCoerceHints(entry, seen));
+  }
+  if (!isPlainRecord(candidate) || seen.has(candidate)) {
+    return candidate;
+  }
+  const nextSeen = new Set<object>(seen);
+  nextSeen.add(candidate);
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(candidate)) {
+    if (key === HTTP_COERCE_META_KEY) continue;
+    out[key] = stripHttpCoerceHints(val, nextSeen);
+  }
+  copySchemaSymbols(candidate, out);
+  return out;
+}
+
 function unwrapExpression(expr: ts.Expression): ts.Expression {
-  let current = expr;
+  let current: ts.Expression = expr;
   while (
     ts.isAsExpression(current)
     || ts.isSatisfiesExpression(current)
@@ -258,6 +413,10 @@ type StaticJsonValue =
   | readonly StaticJsonValue[]
   | { readonly [key: string]: StaticJsonValue };
 
+function isStaticJsonArray(value: StaticJsonValue): value is readonly StaticJsonValue[] {
+  return Array.isArray(value);
+}
+
 async function evaluateStaticJsonValue(
   rawExpr: ts.Expression,
   resolveIdentifier: StaticSchemaDeclarationResolver,
@@ -328,8 +487,8 @@ async function evaluateStaticJsonValue(
     for (const element of expr.elements) {
       if (ts.isSpreadElement(element)) {
         const spreadVal = await evaluateStaticJsonValue(element.expression, resolveIdentifier, seen);
-        if (!spreadVal.ok || !Array.isArray(spreadVal.value)) return { ok: false };
-        items.push(...(spreadVal.value as readonly StaticJsonValue[]));
+        if (!spreadVal.ok || !isStaticJsonArray(spreadVal.value)) return { ok: false };
+        items.push(...spreadVal.value);
         continue;
       }
       const evaluated = await evaluateStaticJsonValue(element, resolveIdentifier, seen);
@@ -370,25 +529,121 @@ async function evaluateStaticJsonValue(
   return { ok: false };
 }
 
+async function parseSchemaDefsMap(
+  rawExpr: ts.Expression,
+  resolveIdentifier: StaticSchemaDeclarationResolver,
+  seen: Set<string>,
+): Promise<{ readonly ok: true; readonly defs: Record<string, TSchema> } | { readonly ok: false }> {
+  const expr = unwrapExpression(rawExpr);
+  if (ts.isIdentifier(expr)) {
+    const decl = await resolveIdentifier(expr);
+    if (!decl || !ts.isVariableDeclaration(decl) || !isConstVariableDeclaration(decl) || !decl.initializer) {
+      return { ok: false };
+    }
+    const key = nodeVisitKey(decl);
+    if (seen.has(key)) return { ok: false };
+    const nextSeen = new Set(seen);
+    nextSeen.add(key);
+    return parseSchemaDefsMap(decl.initializer, resolveIdentifier, nextSeen);
+  }
+  if (!ts.isObjectLiteralExpression(expr)) return { ok: false };
+
+  const defs: Record<string, TSchema> = {};
+  for (const prop of expr.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      const spreadDefs = await parseSchemaDefsMap(prop.expression, resolveIdentifier, seen);
+      if (!spreadDefs.ok) return { ok: false };
+      Object.assign(defs, spreadDefs.defs);
+      continue;
+    }
+    if (ts.isPropertyAssignment(prop)) {
+      const name = propertyNameOf(prop.name);
+      if (!name) return { ok: false };
+      const evaluated = await evaluateSchemaExpression(prop.initializer, resolveIdentifier, seen);
+      if (evaluated.kind !== "resolved") return { ok: false };
+      defs[name] = evaluated.schema;
+      continue;
+    }
+    if (ts.isShorthandPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
+      const evaluated = await evaluateSchemaExpression(prop.name, resolveIdentifier, seen);
+      if (evaluated.kind !== "resolved") return { ok: false };
+      defs[prop.name.text] = evaluated.schema;
+      continue;
+    }
+    return { ok: false };
+  }
+  return { ok: true, defs };
+}
+
 async function parseSchemaOptionsArg(
   rawExpr: ts.Expression | undefined,
   resolveIdentifier: StaticSchemaDeclarationResolver,
   seen: Set<string>,
 ): Promise<{ readonly ok: true; readonly options: Record<string, unknown> } | { readonly ok: false }> {
   if (rawExpr === undefined) return { ok: true, options: {} };
-  const evaluated = await evaluateStaticJsonValue(rawExpr, resolveIdentifier, seen);
+  const expr = unwrapExpression(rawExpr);
+
+  if (ts.isObjectLiteralExpression(expr)) {
+    const options: Record<string, unknown> = {};
+    for (const prop of expr.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        const spreadOpts = await parseSchemaOptionsArg(prop.expression, resolveIdentifier, seen);
+        if (!spreadOpts.ok) return { ok: false };
+        Object.assign(options, spreadOpts.options);
+        continue;
+      }
+      if (ts.isPropertyAssignment(prop)) {
+        const name = propertyNameOf(prop.name);
+        if (!name) return { ok: false };
+        if (name === "$defs" || name === "definitions") {
+          const defsParsed = await parseSchemaDefsMap(prop.initializer, resolveIdentifier, seen);
+          if (!defsParsed.ok) return { ok: false };
+          options[name] = defsParsed.defs;
+          continue;
+        }
+        if (name === "additionalProperties" || name === "unevaluatedProperties") {
+          const jsonVal = await evaluateStaticJsonValue(prop.initializer, resolveIdentifier, seen);
+          if (jsonVal.ok) {
+            options[name] = jsonVal.value;
+            continue;
+          }
+          const schemaVal = await evaluateSchemaExpression(prop.initializer, resolveIdentifier, seen);
+          if (schemaVal.kind !== "resolved") return { ok: false };
+          options[name] = schemaVal.schema;
+          continue;
+        }
+        if (name === "not" || name === "contains") {
+          const schemaVal = await evaluateSchemaExpression(prop.initializer, resolveIdentifier, seen);
+          if (schemaVal.kind !== "resolved") return { ok: false };
+          options[name] = schemaVal.schema;
+          continue;
+        }
+        const val = await evaluateStaticJsonValue(prop.initializer, resolveIdentifier, seen);
+        if (!val.ok) return { ok: false };
+        options[name] = val.value;
+        continue;
+      }
+      if (ts.isShorthandPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
+        const name = prop.name.text;
+        if (name === "$defs" || name === "definitions") {
+          const defsParsed = await parseSchemaDefsMap(prop.name, resolveIdentifier, seen);
+          if (!defsParsed.ok) return { ok: false };
+          options[name] = defsParsed.defs;
+          continue;
+        }
+        const val = await evaluateStaticJsonValue(prop.name, resolveIdentifier, seen);
+        if (!val.ok) return { ok: false };
+        options[name] = val.value;
+        continue;
+      }
+      return { ok: false };
+    }
+    return { ok: true, options };
+  }
+
+  const evaluated = await evaluateStaticJsonValue(expr, resolveIdentifier, seen);
   if (!evaluated.ok || !isPlainRecord(evaluated.value)) return { ok: false };
   return { ok: true, options: { ...evaluated.value } };
-}
-
-function mergeSchemaOptions<Schema extends TSchema>(
-  schema: Schema,
-  options: Readonly<Record<string, unknown>>,
-): Schema {
-  if (Object.keys(options).length === 0) return schema;
-  const clone = Object.assign({}, schema, options) as Schema;
-  if (Type.IsOptional(schema)) return Type.Optional(clone) as unknown as Schema;
-  return clone;
 }
 
 function parseRegexSourceAndFlags(
@@ -414,7 +669,9 @@ function parseRegexSourceAndFlags(
     && expr.arguments
     && expr.arguments.length >= 1
   ) {
-    const first = unwrapExpression(expr.arguments[0]!);
+    const firstArg = expr.arguments[0];
+    if (!firstArg) return undefined;
+    const first = unwrapExpression(firstArg);
     const second = expr.arguments[1] ? unwrapExpression(expr.arguments[1]) : undefined;
     if (!ts.isStringLiteral(first) && !ts.isNoSubstitutionTemplateLiteral(first)) return undefined;
     if (second && !ts.isStringLiteral(second) && !ts.isNoSubstitutionTemplateLiteral(second)) {
@@ -458,21 +715,19 @@ async function resolveStaticObjectProperties(
     && expr.name.text === "properties"
   ) {
     const baseSchema = await evaluateSchemaExpression(expr.expression, resolveIdentifier, seen);
-    if (baseSchema.kind !== "resolved") return baseSchema;
-    const rawProps = (baseSchema.schema as Record<string, unknown>)["properties"];
-    const requiredList = Array.isArray((baseSchema.schema as Record<string, unknown>)["required"])
-      ? new Set(
-          ((baseSchema.schema as Record<string, unknown>)["required"] as readonly unknown[]).filter(
-            (k): k is string => typeof k === "string",
-          ),
-        )
+    if (baseSchema.kind !== "resolved" || !isTSchemaRecord(baseSchema.schema)) {
+      return baseSchema.kind === "resolved" ? { kind: "skipped", reason: "dynamic-expression" } : baseSchema;
+    }
+    const rawProps = baseSchema.schema["properties"];
+    const rawRequired = baseSchema.schema["required"];
+    const requiredList = isUnknownArray(rawRequired)
+      ? new Set(rawRequired.filter((k): k is string => typeof k === "string"))
       : new Set<string>();
     if (!isPlainRecord(rawProps)) return { kind: "skipped", reason: "dynamic-expression" };
     const extracted: TProperties = {};
     for (const [k, propVal] of Object.entries(rawProps)) {
-      if (!isPlainRecord(propVal)) return { kind: "skipped", reason: "dynamic-expression" };
-      const propSchema = propVal as TSchema;
-      extracted[k] = requiredList.has(k) ? propSchema : Type.Optional(propSchema);
+      if (!isTSchemaRecord(propVal)) return { kind: "skipped", reason: "dynamic-expression" };
+      extracted[k] = requiredList.has(k) ? propVal : Type.Optional(propVal);
     }
     return { kind: "resolved", properties: extracted };
   }
@@ -556,12 +811,13 @@ async function resolveStringKeyList(
   const expr = unwrapExpression(rawExpr);
   if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression)) {
     const method = expr.expression.name.text;
-    if (method === "Literal" && expr.arguments.length >= 1) {
-      const val = await evaluateStaticJsonValue(expr.arguments[0]!, resolveIdentifier, seen);
+    const firstArg = expr.arguments[0];
+    if (method === "Literal" && firstArg) {
+      const val = await evaluateStaticJsonValue(firstArg, resolveIdentifier, seen);
       return val.ok && typeof val.value === "string" ? [val.value] : undefined;
     }
-    if (method === "Union" && expr.arguments.length >= 1) {
-      const listExpr = unwrapExpression(expr.arguments[0]!);
+    if (method === "Union" && firstArg) {
+      const listExpr = unwrapExpression(firstArg);
       if (!ts.isArrayLiteralExpression(listExpr)) return undefined;
       const keys: string[] = [];
       for (const el of listExpr.elements) {
@@ -577,7 +833,7 @@ async function resolveStringKeyList(
   if (!evaluated.ok) return undefined;
   if (typeof evaluated.value === "string") return [evaluated.value];
   if (
-    Array.isArray(evaluated.value)
+    isStaticJsonArray(evaluated.value)
     && evaluated.value.every((item): item is string => typeof item === "string")
   ) {
     return [...evaluated.value];
@@ -589,27 +845,63 @@ function compositeObjectSchemas(
   members: readonly TSchema[],
   options: Readonly<Record<string, unknown>>,
 ): TSchema {
-  const allObjects = members.every((member) => {
-    const rec = member as Record<string, unknown>;
-    return rec["type"] === "object" && isPlainRecord(rec["properties"]);
-  });
+  const allObjects = members.every((member) =>
+    isTSchemaRecord(member) && member["type"] === "object" && isPlainRecord(member["properties"]),
+  );
   if (!allObjects) {
-    return mergeSchemaOptions(Type.Intersect([...members]), options);
+    return cloneSchemaWithOptions(Type.Intersect([...members]), options);
   }
   const mergedProps: TProperties = {};
   for (const member of members) {
-    const rec = member as Record<string, unknown>;
-    const props = rec["properties"] as Record<string, TSchema>;
+    if (!isTSchemaRecord(member)) continue;
+    const props = member["properties"];
+    if (!isPlainRecord(props)) continue;
+    const rawReq = member["required"];
     const req = new Set<string>(
-      Array.isArray(rec["required"])
-        ? (rec["required"] as readonly unknown[]).filter((k): k is string => typeof k === "string")
+      isUnknownArray(rawReq)
+        ? rawReq.filter((k): k is string => typeof k === "string")
         : [],
     );
     for (const [key, propSchema] of Object.entries(props)) {
+      if (!isTSchemaRecord(propSchema)) continue;
       mergedProps[key] = req.has(key) ? propSchema : Type.Optional(propSchema);
     }
   }
   return Type.Object(mergedProps, options);
+}
+
+async function resolveEnumOrConstLiterals(
+  first: ts.Expression,
+  resolveIdentifier: StaticSchemaDeclarationResolver,
+  seen: Set<string>,
+): Promise<
+  | { readonly kind: "resolved"; readonly members: ReadonlyArray<string | number> }
+  | { readonly kind: "skipped"; readonly reason: StaticRouteSchemaSkipReason }
+> {
+  const target = unwrapExpression(first);
+  if (ts.isIdentifier(target)) {
+    const decl = await resolveIdentifier(target);
+    if (!decl) return { kind: "skipped", reason: "unresolved-reference" };
+    if (ts.isEnumDeclaration(decl)) {
+      const members = extractEnumMemberLiterals(decl);
+      if (!members) return { kind: "skipped", reason: "dynamic-expression" };
+      return { kind: "resolved", members };
+    }
+  }
+  const constObj = await evaluateStaticJsonValue(target, resolveIdentifier, seen);
+  if (!constObj.ok || !isPlainRecord(constObj.value)) {
+    return { kind: "skipped", reason: "dynamic-expression" };
+  }
+  const enumVals: Array<string | number> = [];
+  for (const val of Object.values(constObj.value)) {
+    if (typeof val === "string" || typeof val === "number") {
+      enumVals.push(val);
+    } else {
+      return { kind: "skipped", reason: "dynamic-expression" };
+    }
+  }
+  if (enumVals.length === 0) return { kind: "skipped", reason: "dynamic-expression" };
+  return { kind: "resolved", members: enumVals };
 }
 
 async function evaluateBuilderCall(
@@ -636,15 +928,39 @@ async function evaluateBuilderCall(
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
       return { kind: "resolved", schema: Type.Number(opts.options) };
     }
+    case "Numeric": {
+      const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
+      if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      return {
+        kind: "resolved",
+        schema: Type.Number({ ...opts.options, [HTTP_COERCE_META_KEY]: "numeric" }),
+      };
+    }
     case "Integer": {
       const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
       return { kind: "resolved", schema: Type.Integer(opts.options) };
     }
+    case "IntegerString": {
+      const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
+      if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      return {
+        kind: "resolved",
+        schema: Type.Integer({ ...opts.options, [HTTP_COERCE_META_KEY]: "integer" }),
+      };
+    }
     case "Boolean": {
       const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
       return { kind: "resolved", schema: Type.Boolean(opts.options) };
+    }
+    case "BooleanString": {
+      const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
+      if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      return {
+        kind: "resolved",
+        schema: Type.Boolean({ ...opts.options, [HTTP_COERCE_META_KEY]: "boolean" }),
+      };
     }
     case "Null": {
       const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
@@ -680,15 +996,26 @@ async function evaluateBuilderCall(
       }
       const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
-      return { kind: "resolved", schema: mergeSchemaOptions(Type.Literal(literalVal.value), opts.options) };
+      return { kind: "resolved", schema: cloneSchemaWithOptions(Type.Literal(literalVal.value), opts.options) };
+    }
+    case "Ref": {
+      const first = args[0];
+      if (!first) return { kind: "skipped", reason: "dynamic-expression" };
+      const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
+      if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      const refJson = await evaluateStaticJsonValue(first, resolveIdentifier, seen);
+      if (refJson.ok && typeof refJson.value === "string" && refJson.value.length > 0) {
+        return { kind: "resolved", schema: Type.Ref(refJson.value, opts.options) };
+      }
+      const refSchema = await evaluateSchemaExpression(first, resolveIdentifier, seen);
+      if (refSchema.kind !== "resolved") return refSchema;
+      return { kind: "resolved", schema: cloneSchemaWithOptions(refSchema.schema, opts.options) };
     }
     case "RegExp": {
       const first = args[0];
       if (!first) return { kind: "skipped", reason: "dynamic-expression" };
       const regex = parseRegexSourceAndFlags(first);
       if (!regex || (regex.flags.length > 0 && regex.flags !== "u")) {
-        // Non-standard regex flags (e.g. case-insensitive /i) cannot be losslessly represented in JSON Schema `pattern` without changing semantics; skip safely if flags other than empty/u are present unless handled as pattern.
-        if (!regex) return { kind: "skipped", reason: "dynamic-expression" };
         return { kind: "skipped", reason: "dynamic-expression" };
       }
       const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
@@ -707,6 +1034,21 @@ async function evaluateBuilderCall(
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
       return { kind: "resolved", schema: Type.Object(props.properties, opts.options) };
     }
+    case "ObjectString": {
+      const first = args[0];
+      if (!first) return { kind: "skipped", reason: "dynamic-expression" };
+      const props = await resolveStaticObjectProperties(first, resolveIdentifier, seen);
+      if (props.kind !== "resolved") return props;
+      const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
+      if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      return {
+        kind: "resolved",
+        schema: Type.Object(props.properties, {
+          ...opts.options,
+          [HTTP_COERCE_META_KEY]: "json-object",
+        }),
+      };
+    }
     case "Array": {
       const first = args[0];
       if (!first) return { kind: "skipped", reason: "dynamic-expression" };
@@ -716,6 +1058,23 @@ async function evaluateBuilderCall(
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
       return { kind: "resolved", schema: Type.Array(item.schema, opts.options) };
     }
+    case "ArrayString": {
+      const first = args[0];
+      if (!first) {
+        return {
+          kind: "resolved",
+          schema: Type.Array(Type.String(), { [HTTP_COERCE_META_KEY]: "array" }),
+        };
+      }
+      const item = await evaluateSchemaExpression(first, resolveIdentifier, seen);
+      if (item.kind !== "resolved") return item;
+      const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
+      if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      return {
+        kind: "resolved",
+        schema: Type.Array(item.schema, { ...opts.options, [HTTP_COERCE_META_KEY]: "array" }),
+      };
+    }
     case "Tuple": {
       const first = args[0];
       if (!first) return { kind: "skipped", reason: "dynamic-expression" };
@@ -723,7 +1082,7 @@ async function evaluateBuilderCall(
       if (items.kind !== "resolved") return items;
       const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
-      return { kind: "resolved", schema: mergeSchemaOptions(Type.Tuple(items.items), opts.options) };
+      return { kind: "resolved", schema: cloneSchemaWithOptions(Type.Tuple(items.items), opts.options) };
     }
     case "Record": {
       const keyArg = args[0];
@@ -753,7 +1112,7 @@ async function evaluateBuilderCall(
       const first = args[0];
       if (!first) return { kind: "skipped", reason: "dynamic-expression" };
       const values = await evaluateStaticJsonValue(first, resolveIdentifier, seen);
-      if (!values.ok || !Array.isArray(values.value) || values.value.length === 0) {
+      if (!values.ok || !isStaticJsonArray(values.value) || values.value.length === 0) {
         return { kind: "skipped", reason: "dynamic-expression" };
       }
       const literals: TSchema[] = [];
@@ -795,9 +1154,13 @@ async function evaluateBuilderCall(
       if (inner.kind !== "resolved") return inner;
       const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      const notSchema: TSchema & Record<string, unknown> = {
+        ...opts.options,
+        not: inner.schema,
+      };
       return {
         kind: "resolved",
-        schema: { ...opts.options, not: inner.schema } as unknown as TSchema,
+        schema: notSchema,
       };
     }
     case "Optional": {
@@ -853,7 +1216,7 @@ async function evaluateBuilderCall(
       if (inner.kind !== "resolved") return inner;
       const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
-      return { kind: "resolved", schema: mergeSchemaOptions(Type.Partial(inner.schema), opts.options) };
+      return { kind: "resolved", schema: cloneSchemaWithOptions(Type.Partial(inner.schema), opts.options) };
     }
     case "Required": {
       const first = args[0];
@@ -862,7 +1225,7 @@ async function evaluateBuilderCall(
       if (inner.kind !== "resolved") return inner;
       const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
-      return { kind: "resolved", schema: mergeSchemaOptions(Type.Required(inner.schema), opts.options) };
+      return { kind: "resolved", schema: cloneSchemaWithOptions(Type.Required(inner.schema), opts.options) };
     }
     case "Pick": {
       const first = args[0];
@@ -874,7 +1237,7 @@ async function evaluateBuilderCall(
       if (!keys) return { kind: "skipped", reason: "dynamic-expression" };
       const opts = await parseSchemaOptionsArg(args[2], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
-      return { kind: "resolved", schema: mergeSchemaOptions(Type.Pick(inner.schema, keys), opts.options) };
+      return { kind: "resolved", schema: cloneSchemaWithOptions(Type.Pick(inner.schema, keys), opts.options) };
     }
     case "Omit": {
       const first = args[0];
@@ -886,42 +1249,33 @@ async function evaluateBuilderCall(
       if (!keys) return { kind: "skipped", reason: "dynamic-expression" };
       const opts = await parseSchemaOptionsArg(args[2], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
-      return { kind: "resolved", schema: mergeSchemaOptions(Type.Omit(inner.schema, keys), opts.options) };
+      return { kind: "resolved", schema: cloneSchemaWithOptions(Type.Omit(inner.schema, keys), opts.options) };
     }
     case "Enum": {
       const first = args[0];
       if (!first) return { kind: "skipped", reason: "dynamic-expression" };
-      const target = unwrapExpression(first);
       const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
-      if (ts.isIdentifier(target)) {
-        const decl = await resolveIdentifier(target);
-        if (!decl) return { kind: "skipped", reason: "unresolved-reference" };
-        if (ts.isEnumDeclaration(decl)) {
-          const members = extractEnumMemberLiterals(decl);
-          if (!members) return { kind: "skipped", reason: "dynamic-expression" };
-          return {
-            kind: "resolved",
-            schema: Type.Union(members.map((m) => Type.Literal(m)), opts.options),
-          };
-        }
-      }
-      const constObj = await evaluateStaticJsonValue(target, resolveIdentifier, seen);
-      if (!constObj.ok || !isPlainRecord(constObj.value)) {
-        return { kind: "skipped", reason: "dynamic-expression" };
-      }
-      const enumVals: Array<string | number> = [];
-      for (const val of Object.values(constObj.value)) {
-        if (typeof val === "string" || typeof val === "number") {
-          enumVals.push(val);
-        } else {
-          return { kind: "skipped", reason: "dynamic-expression" };
-        }
-      }
-      if (enumVals.length === 0) return { kind: "skipped", reason: "dynamic-expression" };
+      const resolved = await resolveEnumOrConstLiterals(first, resolveIdentifier, seen);
+      if (resolved.kind !== "resolved") return resolved;
       return {
         kind: "resolved",
-        schema: Type.Union(enumVals.map((m) => Type.Literal(m)), opts.options),
+        schema: Type.Union(resolved.members.map((m) => Type.Literal(m)), opts.options),
+      };
+    }
+    case "NumericEnum": {
+      const first = args[0];
+      if (!first) return { kind: "skipped", reason: "dynamic-expression" };
+      const opts = await parseSchemaOptionsArg(args[1], resolveIdentifier, seen);
+      if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      const resolved = await resolveEnumOrConstLiterals(first, resolveIdentifier, seen);
+      if (resolved.kind !== "resolved") return resolved;
+      return {
+        kind: "resolved",
+        schema: Type.Union(resolved.members.map((m) => Type.Literal(m)), {
+          ...opts.options,
+          [HTTP_COERCE_META_KEY]: "numeric",
+        }),
       };
     }
     case "Strict": {
@@ -993,7 +1347,7 @@ async function evaluateSchemaExpression(
 
   if (ts.isObjectLiteralExpression(expr)) {
     const jsonVal = await evaluateStaticJsonValue(expr, resolveIdentifier, seen);
-    if (!jsonVal.ok || !isPlainRecord(jsonVal.value)) {
+    if (!jsonVal.ok || !isTSchemaRecord(jsonVal.value)) {
       return { kind: "skipped", reason: "dynamic-expression" };
     }
     const keys = Object.keys(jsonVal.value);
@@ -1003,7 +1357,7 @@ async function evaluateSchemaExpression(
     if (!keys.some((key) => JSON_SCHEMA_KEYWORDS.has(key))) {
       return { kind: "skipped", reason: "dynamic-expression" };
     }
-    return { kind: "resolved", schema: jsonVal.value as unknown as TSchema };
+    return { kind: "resolved", schema: jsonVal.value };
   }
 
   return { kind: "skipped", reason: "dynamic-expression" };
@@ -1045,6 +1399,159 @@ export async function extractStaticSchemaFromDeclaration(
   };
 }
 
+function registerDefsFromContainer(
+  container: unknown,
+  defs: Map<string, TSchema & Record<string, unknown>>,
+): void {
+  if (!isPlainRecord(container)) return;
+  for (const [name, entry] of Object.entries(container)) {
+    if (!isTSchemaRecord(entry)) continue;
+    defs.set(name, entry);
+    defs.set(`#/$defs/${name}`, entry);
+    defs.set(`#/definitions/${name}`, entry);
+    defs.set(`#/components/schemas/${name}`, entry);
+    const entryId = entry["$id"];
+    if (typeof entryId === "string" && entryId.length > 0) {
+      defs.set(entryId, entry);
+    }
+  }
+}
+
+function lookupRefDefinition(
+  refName: string,
+  defs: ReadonlyMap<string, TSchema & Record<string, unknown>>,
+): (TSchema & Record<string, unknown>) | undefined {
+  const direct = defs.get(refName);
+  if (direct) return direct;
+  for (const prefix of REF_PREFIXES) {
+    if (refName.startsWith(prefix)) {
+      const shortName = refName.slice(prefix.length);
+      const found = defs.get(shortName);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Inline non-recursive `$ref` pointers against `$defs`, `definitions`, and
+ * optional external `$id`/symbol schemas. Returns `undefined` if any `$ref`
+ * is unresolved or participates in a recursive cycle.
+ */
+export function expandNonRecursiveJsonRefs(
+  rootSchema: TSchema,
+  externalSchemas?: ReadonlyMap<string, TSchema>,
+): TSchema | undefined {
+  if (!isTSchemaRecord(rootSchema)) return undefined;
+
+  const defs = new Map<string, TSchema & Record<string, unknown>>();
+  if (externalSchemas) {
+    for (const [key, ext] of externalSchemas.entries()) {
+      if (!isTSchemaRecord(ext)) continue;
+      defs.set(key, ext);
+      const extId = ext["$id"];
+      if (typeof extId === "string" && extId.length > 0) {
+        defs.set(extId, ext);
+      }
+    }
+  }
+  registerDefsFromContainer(rootSchema["$defs"], defs);
+  registerDefsFromContainer(rootSchema["definitions"], defs);
+
+  const initialRefs = new Set<string>(["#"]);
+  const rootId = rootSchema["$id"];
+  if (typeof rootId === "string" && rootId.length > 0) {
+    initialRefs.add(rootId);
+  }
+  const initialObjects = new Set<object>([rootSchema]);
+
+  const expandValue = (
+    node: unknown,
+    activeRefs: ReadonlySet<string>,
+    activeObjects: ReadonlySet<object>,
+    isRoot: boolean,
+  ): { readonly ok: true; readonly value: unknown } | { readonly ok: false } => {
+    if (isUnknownArray(node)) {
+      const arr: unknown[] = [];
+      for (const item of node) {
+        const expandedItem = expandValue(item, activeRefs, activeObjects, false);
+        if (!expandedItem.ok) return { ok: false };
+        arr.push(expandedItem.value);
+      }
+      return { ok: true, value: arr };
+    }
+    if (!isPlainRecord(node)) {
+      return { ok: true, value: node };
+    }
+
+    const refRaw = node["$ref"];
+    if (typeof refRaw === "string") {
+      if (refRaw === "#" || activeRefs.has(refRaw)) {
+        return { ok: false };
+      }
+      const target = lookupRefDefinition(refRaw, defs);
+      if (!target) {
+        return { ok: false };
+      }
+      const targetId = typeof target["$id"] === "string" && target["$id"].length > 0
+        ? target["$id"]
+        : refRaw;
+      if (activeRefs.has(targetId) || activeObjects.has(target)) {
+        return { ok: false };
+      }
+      const nextRefs = new Set<string>(activeRefs);
+      nextRefs.add(refRaw);
+      nextRefs.add(targetId);
+      const nextObjects = new Set<object>(activeObjects);
+      nextObjects.add(target);
+
+      const localDefsAdded = target["$defs"] !== undefined || target["definitions"] !== undefined;
+      if (localDefsAdded) {
+        registerDefsFromContainer(target["$defs"], defs);
+        registerDefsFromContainer(target["definitions"], defs);
+      }
+
+      const expandedTarget = expandValue(target, nextRefs, nextObjects, false);
+      if (!expandedTarget.ok || !isPlainRecord(expandedTarget.value)) {
+        return { ok: false };
+      }
+
+      const merged: Record<string, unknown> = { ...expandedTarget.value };
+      copySchemaSymbols(expandedTarget.value, merged);
+      delete merged["$id"];
+      delete merged["$defs"];
+      delete merged["definitions"];
+      for (const [k, v] of Object.entries(node)) {
+        if (k === "$ref" || k === "$defs" || k === "definitions" || k === "~kind") continue;
+        merged[k] = v;
+      }
+      copySchemaSymbols(node, merged);
+      if (Type.IsOptional(node) && isTSchemaRecord(merged)) {
+        return { ok: true, value: Type.Optional(merged) };
+      }
+      return { ok: true, value: merged };
+    }
+
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(node)) {
+      if ((isRoot || key === "$defs" || key === "definitions") && (key === "$defs" || key === "definitions")) {
+        continue;
+      }
+      const expandedChild = expandValue(val, activeRefs, activeObjects, false);
+      if (!expandedChild.ok) return { ok: false };
+      out[key] = expandedChild.value;
+    }
+    copySchemaSymbols(node, out);
+    return { ok: true, value: out };
+  };
+
+  const expanded = expandValue(rootSchema, initialRefs, initialObjects, true);
+  if (!expanded.ok || !isTSchemaRecord(expanded.value)) {
+    return undefined;
+  }
+  return expanded.value;
+}
+
 /**
  * Synthesize TypeBox `TSchema` definitions directly from a compiled ZenStack
  * `DataCatalogDocument`, matching `generateModelSchemasFromCatalog` (`<Enum>Schema`
@@ -1065,7 +1572,7 @@ export function extractCatalogRouteSchemas(
 
   for (const model of catalog.models.filter((m) => !m.ignored).sort((a, b) => a.name.localeCompare(b.name))) {
     const props: TProperties = {};
-    let hasOpaqueColumn = false;
+    let hasOpaqueColumn: boolean = false;
     for (const field of model.fields) {
       if (field.ignored || field.kind === "relation") continue;
       let base: TSchema | undefined;
@@ -1131,10 +1638,10 @@ const UNSUPPORTED_STATIC_JSON_SCHEMA_KEYS = new Set<string>([
 
 function hasUnsupportedJsonSchemaKeywords(candidate: unknown, seen = new Set<object>()): boolean {
   if (!isPlainRecord(candidate)) {
-    if (Array.isArray(candidate)) {
+    if (isUnknownArray(candidate)) {
       if (seen.has(candidate)) return false;
       seen.add(candidate);
-      return candidate.some((item) => hasUnsupportedJsonSchemaKeywords(item, seen));
+      return candidate.some((item: unknown) => hasUnsupportedJsonSchemaKeywords(item, seen));
     }
     return false;
   }
@@ -1148,9 +1655,12 @@ function hasUnsupportedJsonSchemaKeywords(candidate: unknown, seen = new Set<obj
 }
 
 function canCompileStaticTypeBoxSchema(schema: TSchema): boolean {
+  if (hasHttpStringCoerceHint(schema)) return false;
   if (hasUnsupportedJsonSchemaKeywords(schema)) return false;
+  const cleaned = stripHttpCoerceHints(schema);
+  if (!isTSchemaRecord(cleaned)) return false;
   try {
-    const emitted = Code({}, schema);
+    const emitted = Code({}, cleaned);
     for (const ext of emitted.External.variables) {
       if (ext instanceof RegExp) continue;
       if (typeof ext === "function") continue;
@@ -1158,7 +1668,7 @@ function canCompileStaticTypeBoxSchema(schema: TSchema): boolean {
       if (typeof ext === "string" || typeof ext === "number" || typeof ext === "boolean" || typeof ext === "bigint") {
         continue;
       }
-      if (Array.isArray(ext) || isPlainRecord(ext)) continue;
+      if (isUnknownArray(ext) || isPlainRecord(ext)) continue;
       return false;
     }
     return true;
@@ -1184,43 +1694,132 @@ function normalizedResponsePairs(
   return result;
 }
 
+function buildExternalRefSchemaIndex(
+  routeSchemas: Readonly<Record<string, Record<string, unknown>>>,
+  catalogSchemas: ReadonlyMap<string, TSchema> | undefined,
+): Map<string, TSchema> {
+  const index = new Map<string, TSchema>();
+  if (catalogSchemas) {
+    for (const [symbol, schema] of catalogSchemas.entries()) {
+      index.set(symbol, schema);
+    }
+  }
+  for (const [graphKey, raw] of Object.entries(routeSchemas)) {
+    if (!isTSchemaRecord(raw)) continue;
+    const colon = graphKey.lastIndexOf(":");
+    const symbol = colon >= 0 ? graphKey.slice(colon + 1) : graphKey;
+    if (symbol.length > 0 && !index.has(symbol)) {
+      index.set(symbol, raw);
+    }
+    const schemaId = raw["$id"];
+    if (typeof schemaId === "string" && schemaId.length > 0) {
+      index.set(schemaId, raw);
+    }
+  }
+  return index;
+}
+
 /**
- * Collect and compile all statically resolvable route contract schemas across
- * `modules`, producing both inline `application.ts` validator helpers and optional
- * standalone `generated/validators.ts` source.
+ * Determine which pipeline requirements (if any) prevent a route from running
+ * on `bun-native`'s flat `directInvokerFast` fast path.
+ */
+export function classifyNativeRoutePipelineReasons(
+  module: ModuleNode,
+  controller: ControllerNode,
+  route: RouteNode,
+): AotPipelineReason[] {
+  const reasons: AotPipelineReason[] = [];
+  if (controller.scope !== "application") {
+    reasons.push("request-scoped-controller");
+  }
+  if (
+    module.providers.some((p) => p.scope === "request")
+    || module.controllers.some((c) => c.scope === "request")
+  ) {
+    reasons.push("request-scoped-module");
+  }
+  if (route.command !== undefined) {
+    reasons.push("command-bound");
+  }
+  if (route.effect !== undefined) {
+    reasons.push("effect-program");
+  }
+  if ((module.aspects?.length ?? 0) > 0) {
+    reasons.push("module-aspects");
+  }
+  if ((route.aspects?.length ?? 0) > 0) {
+    reasons.push("route-aspects");
+  }
+  if (
+    (route.guards?.length ?? 0) > 0
+    || (route.canMatch?.length ?? 0) > 0
+    || (route.canDeactivate?.length ?? 0) > 0
+  ) {
+    reasons.push("route-guards");
+  }
+  if (route.resolvers !== undefined && Object.keys(route.resolvers).length > 0) {
+    reasons.push("route-resolvers");
+  }
+  return reasons;
+}
+
+/**
+ * Collect and compile all statically resolvable route & job contract schemas
+ * across `modules`, producing inline `application.ts` TypeBox `Code()` validators,
+ * coercing HTTP `params`/`query` decoders, single-pass response JSON serializers,
+ * and optional standalone `generated/validators.ts` source.
  */
 export function collectCompiledRouteValidators(
-  graph: Pick<ApplicationGraph, "routeSchemas">,
+  graph: Pick<ApplicationGraph, "routeSchemas" | "routeSchemaSkips">,
   modules: ApplicationGraph["modules"],
   options: {
     readonly generateRouteValidators?: boolean;
+    readonly generateRouteDecoders?: boolean;
+    readonly generateResponseSerializers?: boolean;
     readonly generateValidators?: boolean;
     readonly catalog?: DataCatalogDocument;
   } = {},
 ): CollectedCompiledRouteValidators {
-  const enableInline = options.generateRouteValidators !== false;
+  const enableInlineValidators = options.generateRouteValidators !== false;
+  const enableInlineDecoders = enableInlineValidators && options.generateRouteDecoders !== false;
+  const enableInlineSerializers = enableInlineValidators && options.generateResponseSerializers !== false;
   const enableModule = options.generateValidators === true;
 
-  if (!enableInline && !enableModule) {
+  if (!enableInlineValidators && !enableModule) {
     return {
       inlineValidatorsBlock: "",
       validatorCount: 0,
+      decoderCount: 0,
+      serializerCount: 0,
       renderRouteValidatorsProperty: () => undefined,
+      renderRouteDecodersProperty: () => undefined,
+      renderRouteSerializersProperty: () => undefined,
+      renderJobValidatorsProperty: () => undefined,
+      isRouteBoundaryStaticallyCovered: () => false,
+      classifyRouteResponseSelectorCoverage: () => "runtime",
+      isJobBoundaryStaticallyCovered: () => false,
     };
   }
 
   const catalogSchemas = options.catalog ? extractCatalogRouteSchemas(options.catalog) : undefined;
   const routeSchemas = graph.routeSchemas ?? {};
+  const routeSchemaSkips = graph.routeSchemaSkips ?? {};
+  const externalRefIndex = buildExternalRefSchemaIndex(routeSchemas, catalogSchemas);
 
   const inlineNameBySchemaKey = new Map<string, string>();
+  const decoderNameBySchemaKey = new Map<string, string>();
+  const serializerNameBySchemaKey = new Map<string, string>();
+
   const inlineEntries: TypeBoxStaticValidatorEntry[] = [];
   const moduleEntries: TypeBoxStaticValidatorEntry[] = [];
+  const decoderEntries: StaticHttpDecoderEntry[] = [];
+  const serializerEntries: StaticResponseSerializerEntry[] = [];
   const usedInlineNames = new Set<string>();
   const usedModuleNames = new Set<string>();
 
   const uniqueName = (base: string, used: Set<string>): string => {
-    let candidate = base;
-    let suffix = 2;
+    let candidate: string = base;
+    let suffix: number = 2;
     while (used.has(candidate)) {
       candidate = `${base}${suffix}`;
       suffix += 1;
@@ -1229,33 +1828,42 @@ export function collectCompiledRouteValidators(
     return candidate;
   };
 
-  const resolveSchemaForSymbol = (
+  const expandedCache = new Map<string, TSchema | null>();
+  const resolveExpandedSchema = (
     importPath: string | undefined,
     symbol: string,
   ): TSchema | undefined => {
     const exactKey = routeSchemaGraphKey(importPath, symbol);
+    const cached = expandedCache.get(exactKey);
+    if (cached !== undefined) return cached ?? undefined;
+
     const fromGraph = routeSchemas[exactKey] ?? routeSchemas[routeSchemaGraphKey(undefined, symbol)];
-    if (isPlainRecord(fromGraph)) {
-      return fromGraph as TSchema;
+    let raw: TSchema | undefined;
+    if (isTSchemaRecord(fromGraph)) {
+      raw = fromGraph;
+    } else if (catalogSchemas?.has(symbol)) {
+      raw = catalogSchemas.get(symbol);
     }
-    if (catalogSchemas?.has(symbol)) {
-      return catalogSchemas.get(symbol);
+    if (!raw) {
+      expandedCache.set(exactKey, null);
+      return undefined;
     }
-    return undefined;
+    const expanded = expandNonRecursiveJsonRefs(raw, externalRefIndex);
+    expandedCache.set(exactKey, expanded ?? null);
+    return expanded;
   };
 
   const registerSchemaValidator = (
-    controller: ControllerNode,
+    importPath: string | undefined,
     symbol: string,
   ): string | undefined => {
-    const importPath = controller.schemaImports?.[symbol];
     const key = routeSchemaGraphKey(importPath, symbol);
     const existing = inlineNameBySchemaKey.get(key);
     if (existing !== undefined) {
       return existing.length > 0 ? existing : undefined;
     }
 
-    const schema = resolveSchemaForSymbol(importPath, symbol);
+    const schema = resolveExpandedSchema(importPath, symbol);
     if (!schema || !canCompileStaticTypeBoxSchema(schema)) {
       inlineNameBySchemaKey.set(key, "");
       return undefined;
@@ -1266,7 +1874,7 @@ export function collectCompiledRouteValidators(
     const moduleFnName = uniqueName(`validate${pascal}`, usedModuleNames);
 
     inlineNameBySchemaKey.set(key, inlineFnName);
-    if (enableInline) {
+    if (enableInlineValidators) {
       inlineEntries.push({ exportName: inlineFnName, schema });
     }
     if (enableModule) {
@@ -1275,7 +1883,59 @@ export function collectCompiledRouteValidators(
     return inlineFnName;
   };
 
-  const routeFieldMaps = new WeakMap<RouteNode, string>();
+  const registerHttpDecoder = (
+    importPath: string | undefined,
+    symbol: string,
+    kind: "params" | "query",
+  ): string | undefined => {
+    if (!enableInlineDecoders) return undefined;
+    const key = `${kind}:${routeSchemaGraphKey(importPath, symbol)}`;
+    const existing = decoderNameBySchemaKey.get(key);
+    if (existing !== undefined) {
+      return existing.length > 0 ? existing : undefined;
+    }
+    const schema = resolveExpandedSchema(importPath, symbol);
+    if (!schema || !canCompileStaticHttpDecoder(schema)) {
+      decoderNameBySchemaKey.set(key, "");
+      return undefined;
+    }
+    const pascal = sanitizeIdentifierPart(symbol);
+    const prefix = kind === "params" ? "__aotDecodeParams_" : "__aotDecodeQuery_";
+    const fnName = uniqueName(`${prefix}${pascal}`, usedInlineNames);
+    decoderNameBySchemaKey.set(key, fnName);
+    decoderEntries.push({ exportName: fnName, kind, schema });
+    return fnName;
+  };
+
+  const registerResponseSerializer = (
+    importPath: string | undefined,
+    symbol: string,
+  ): string | undefined => {
+    if (!enableInlineSerializers) return undefined;
+    const key = routeSchemaGraphKey(importPath, symbol);
+    const existing = serializerNameBySchemaKey.get(key);
+    if (existing !== undefined) {
+      return existing.length > 0 ? existing : undefined;
+    }
+    const schema = resolveExpandedSchema(importPath, symbol);
+    if (!schema || !canCompileStaticResponseSerializer(schema)) {
+      serializerNameBySchemaKey.set(key, "");
+      return undefined;
+    }
+    const pascal = sanitizeIdentifierPart(symbol);
+    const fnName = uniqueName(`__aotSerialize_${pascal}`, usedInlineNames);
+    serializerNameBySchemaKey.set(key, fnName);
+    serializerEntries.push({ exportName: fnName, schema });
+    return fnName;
+  };
+
+  const routeValidatorsMap = new WeakMap<RouteNode, string>();
+  const routeDecodersMap = new WeakMap<RouteNode, string>();
+  const routeSerializersMap = new WeakMap<RouteNode, string>();
+  const routeCoveredMap = new WeakMap<RouteNode, Set<RouteContractBoundary>>();
+  const routeResponseSelectorCoverageMap = new WeakMap<RouteNode, Map<string, "static" | "opaque" | "runtime">>();
+  const jobValidatorsMap = new WeakMap<JobNode, string>();
+  const jobCoveredMap = new WeakMap<JobNode, Set<JobContractBoundary>>();
 
   for (const mod of modules) {
     for (const controller of mod.controllers) {
@@ -1283,43 +1943,139 @@ export function collectCompiledRouteValidators(
         const responseEntries = normalizedResponsePairs(route.responses);
         const hasResponseMap = responseEntries.length > 0;
         const validatorProps: string[] = [];
+        const decoderProps: string[] = [];
+        const serializerProps: string[] = [];
+        const covered = new Set<RouteContractBoundary>();
 
         for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
           if (field === "response" && hasResponseMap) continue;
-          if (field === "body" && route.parse === "none") continue;
-          if (route.schemaKinds?.[field] === "opaque") continue;
+          if (field === "body" && route.parse === "none") {
+            covered.add("body");
+            continue;
+          }
+          if (route.schemaKinds?.[field] === "opaque") {
+            covered.add(field);
+            continue;
+          }
           const symbol = route[field];
           if (!symbol) continue;
-          const fnName = registerSchemaValidator(controller, symbol);
-          if (fnName && enableInline) {
-            validatorProps.push(`${field}: ${fnName}`);
+          const importPath = controller.schemaImports?.[symbol];
+
+          let fieldCovered: boolean = false;
+          if (field === "params" || field === "query") {
+            const decName = registerHttpDecoder(importPath, symbol, field);
+            if (decName) {
+              decoderProps.push(`${field}: ${decName}`);
+              fieldCovered = true;
+            }
+          }
+          if (field === "response" && route.nativeResponse !== true) {
+            const serName = registerResponseSerializer(importPath, symbol);
+            if (serName) {
+              serializerProps.push(`response: ${serName}`);
+              fieldCovered = true;
+            }
+          }
+          const valName = registerSchemaValidator(importPath, symbol);
+          if (valName && enableInlineValidators) {
+            validatorProps.push(`${field}: ${valName}`);
+            fieldCovered = true;
+          }
+          if (fieldCovered) {
+            covered.add(field);
           }
         }
 
         if (hasResponseMap) {
           const responseValProps: string[] = [];
+          const responseSerProps: string[] = [];
+          const selectorCoverage = new Map<string, "static" | "opaque" | "runtime">();
+          let allResponsesCovered: boolean = true;
           for (const [selector, symbol] of responseEntries) {
-            const fnName = registerSchemaValidator(controller, symbol);
-            if (fnName && enableInline) {
-              responseValProps.push(`${JSON.stringify(selector)}: ${fnName}`);
+            const importPath = controller.schemaImports?.[symbol];
+            const skipKey = routeSchemaGraphKey(importPath, symbol);
+            const skipReason = parseSkipReason(routeSchemaSkips[skipKey] ?? routeSchemaSkips[routeSchemaGraphKey(undefined, symbol)]);
+            if (skipReason === "opaque") {
+              selectorCoverage.set(selector, "opaque");
+              continue;
+            }
+            const valName = registerSchemaValidator(importPath, symbol);
+            if (valName && enableInlineValidators) {
+              responseValProps.push(`${JSON.stringify(selector)}: ${valName}`);
+            }
+            const serName = route.nativeResponse === true
+              ? undefined
+              : registerResponseSerializer(importPath, symbol);
+            if (serName) {
+              responseSerProps.push(`${JSON.stringify(selector)}: ${serName}`);
+            }
+            if ((valName !== undefined && enableInlineValidators) || serName !== undefined) {
+              selectorCoverage.set(selector, "static");
+            } else {
+              selectorCoverage.set(selector, "runtime");
+              allResponsesCovered = false;
             }
           }
+          routeResponseSelectorCoverageMap.set(route, selectorCoverage);
           if (responseValProps.length > 0) {
             validatorProps.push(`responses: { ${responseValProps.join(", ")} }`);
           }
+          if (responseSerProps.length > 0) {
+            serializerProps.push(`responses: { ${responseSerProps.join(", ")} }`);
+          }
+          if (allResponsesCovered) {
+            covered.add("response");
+          }
         }
 
-        if (validatorProps.length > 0 && enableInline) {
-          routeFieldMaps.set(route, `validators: { ${validatorProps.join(", ")} }`);
+        if (validatorProps.length > 0 && enableInlineValidators) {
+          routeValidatorsMap.set(route, `validators: { ${validatorProps.join(", ")} }`);
+        }
+        if (decoderProps.length > 0) {
+          routeDecodersMap.set(route, `decoders: { ${decoderProps.join(", ")} }`);
+        }
+        if (serializerProps.length > 0) {
+          routeSerializersMap.set(route, `serializers: { ${serializerProps.join(", ")} }`);
+        }
+        routeCoveredMap.set(route, covered);
+      }
+    }
+
+    for (const job of mod.jobs ?? []) {
+      const jobValProps: string[] = [];
+      const covered = new Set<JobContractBoundary>();
+      for (const boundary of ["input", "output"] as const) {
+        if (job.schemaKinds?.[boundary] === "opaque") {
+          covered.add(boundary);
+          continue;
+        }
+        const symbol = job[boundary];
+        if (!symbol) continue;
+        const importPath = job.schemaImports?.[symbol];
+        const fnName = registerSchemaValidator(importPath, symbol);
+        if (fnName && enableInlineValidators) {
+          jobValProps.push(`${boundary}: ${fnName}`);
+          covered.add(boundary);
         }
       }
+      if (jobValProps.length > 0 && enableInlineValidators) {
+        jobValidatorsMap.set(job, `validators: { ${jobValProps.join(", ")} }`);
+      }
+      jobCoveredMap.set(job, covered);
     }
   }
 
-  let inlineValidatorsBlock = "";
-  if (enableInline && inlineEntries.length > 0) {
-    inlineValidatorsBlock = renderInlineTypeBoxValidatorsBlock(inlineEntries);
+  const inlineBlocks: string[] = [];
+  if (enableInlineValidators && inlineEntries.length > 0) {
+    inlineBlocks.push(renderInlineTypeBoxValidatorsBlock(inlineEntries));
   }
+  if (enableInlineDecoders && decoderEntries.length > 0) {
+    inlineBlocks.push(renderInlineHttpDecodersBlock(decoderEntries));
+  }
+  if (enableInlineSerializers && serializerEntries.length > 0) {
+    inlineBlocks.push(renderInlineResponseSerializersBlock(serializerEntries));
+  }
+  const inlineValidatorsBlock = inlineBlocks.join("\n\n");
 
   let validatorsModuleCode: string | undefined;
   if (enableModule) {
@@ -1333,6 +2089,245 @@ export function collectCompiledRouteValidators(
     inlineValidatorsBlock,
     ...(validatorsModuleCode === undefined ? {} : { validatorsModuleCode }),
     validatorCount: inlineEntries.length > 0 ? inlineEntries.length : moduleEntries.length,
-    renderRouteValidatorsProperty: (_controller, route) => routeFieldMaps.get(route),
+    decoderCount: decoderEntries.length,
+    serializerCount: serializerEntries.length,
+    renderRouteValidatorsProperty: (_controller, route) => routeValidatorsMap.get(route),
+    renderRouteDecodersProperty: (_controller, route) => routeDecodersMap.get(route),
+    renderRouteSerializersProperty: (_controller, route) => routeSerializersMap.get(route),
+    renderJobValidatorsProperty: (job) => jobValidatorsMap.get(job),
+    isRouteBoundaryStaticallyCovered: (_controller, route, field) =>
+      routeCoveredMap.get(route)?.has(field) === true,
+    classifyRouteResponseSelectorCoverage: (_controller, route, selector, _symbol) =>
+      routeResponseSelectorCoverageMap.get(route)?.get(selector) ?? "runtime",
+    isJobBoundaryStaticallyCovered: (job, field) =>
+      jobCoveredMap.get(job)?.has(field) === true,
+  };
+}
+
+function parseSkipReason(raw: string | undefined): StaticRouteSchemaSkipReason | undefined {
+  if (
+    raw === "opaque"
+    || raw === "codec-or-transform"
+    || raw === "dynamic-expression"
+    || raw === "unresolved-reference"
+    || raw === "unsupported-json-schema"
+  ) {
+    return raw;
+  }
+  return undefined;
+}
+
+function joinInspectionRoutePath(prefix: string, sub: string): string {
+  const left = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
+  const right = sub === "/" ? "" : (sub.startsWith("/") ? sub : `/${sub}`);
+  const joined = `${left}${right}`;
+  return joined.length > 0 ? joined : "/";
+}
+
+/**
+ * Compute per-route and per-job static AOT coverage, `directInvokerFast` vs
+ * `pipeline` reasons, and schema fallback reasons across an `ApplicationGraph`.
+ */
+export function inspectAotCoverage(
+  graph: Pick<ApplicationGraph, "modules" | "routeSchemas" | "routeSchemaSkips">,
+  options: { readonly catalog?: DataCatalogDocument } = {},
+): AotCoverageReport {
+  const catalogSchemas = options.catalog ? extractCatalogRouteSchemas(options.catalog) : undefined;
+  const routeSchemas = graph.routeSchemas ?? {};
+  const routeSchemaSkips = graph.routeSchemaSkips ?? {};
+  const externalRefIndex = buildExternalRefSchemaIndex(routeSchemas, catalogSchemas);
+
+  const classifySymbol = (
+    importPath: string | undefined,
+    symbol: string,
+    mode: "validator" | "params-decoder" | "query-decoder" | "response-serializer",
+  ): { readonly ok: true } | { readonly ok: false; readonly reason: StaticRouteSchemaSkipReason } => {
+    const exactKey = routeSchemaGraphKey(importPath, symbol);
+    const skip = parseSkipReason(routeSchemaSkips[exactKey] ?? routeSchemaSkips[routeSchemaGraphKey(undefined, symbol)]);
+    const fromGraph = routeSchemas[exactKey] ?? routeSchemas[routeSchemaGraphKey(undefined, symbol)];
+    let raw: TSchema | undefined;
+    if (isTSchemaRecord(fromGraph)) {
+      raw = fromGraph;
+    } else if (catalogSchemas?.has(symbol)) {
+      raw = catalogSchemas.get(symbol);
+    }
+    if (!raw) {
+      return { ok: false, reason: skip ?? "unresolved-reference" };
+    }
+    const expanded = expandNonRecursiveJsonRefs(raw, externalRefIndex);
+    if (!expanded) {
+      return { ok: false, reason: "unsupported-json-schema" };
+    }
+    if (mode === "params-decoder" || mode === "query-decoder") {
+      if (canCompileStaticHttpDecoder(expanded)) return { ok: true };
+      if (canCompileStaticTypeBoxSchema(expanded)) return { ok: true };
+      return {
+        ok: false,
+        reason: hasHttpStringCoerceHint(expanded) ? "codec-or-transform" : "unsupported-json-schema",
+      };
+    }
+    if (mode === "response-serializer") {
+      return canCompileStaticResponseSerializer(expanded)
+        ? { ok: true }
+        : { ok: false, reason: "unsupported-json-schema" };
+    }
+    if (canCompileStaticTypeBoxSchema(expanded)) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      reason: hasHttpStringCoerceHint(expanded) ? "codec-or-transform" : "unsupported-json-schema",
+    };
+  };
+
+  const routes: AotRouteCoverageEntry[] = [];
+  const jobs: AotJobCoverageEntry[] = [];
+
+  for (const mod of graph.modules) {
+    for (const controller of mod.controllers) {
+      for (const route of controller.routes) {
+        const pipelineReasons = classifyNativeRoutePipelineReasons(mod, controller, route);
+        const responseEntries = normalizedResponsePairs(route.responses);
+        const hasResponseMap = responseEntries.length > 0;
+
+        const staticValidators: string[] = [];
+        const staticDecoders: Array<"params" | "query"> = [];
+        const staticSerializers: string[] = [];
+        const fallbacks: AotFallbackEntry[] = [];
+
+        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+          if (field === "response" && hasResponseMap) continue;
+          if (field === "body" && route.parse === "none") continue;
+          if (route.schemaKinds?.[field] === "opaque") continue;
+          const symbol = route[field];
+          if (!symbol) continue;
+          const importPath = controller.schemaImports?.[symbol];
+
+          if (field === "params" || field === "query") {
+            const decCheck = classifySymbol(
+              importPath,
+              symbol,
+              field === "params" ? "params-decoder" : "query-decoder",
+            );
+            const raw = routeSchemas[routeSchemaGraphKey(importPath, symbol)] ?? catalogSchemas?.get(symbol);
+            const expanded = isTSchemaRecord(raw) ? expandNonRecursiveJsonRefs(raw, externalRefIndex) : undefined;
+            if (expanded && canCompileStaticHttpDecoder(expanded)) {
+              staticDecoders.push(field);
+            }
+            const valCheck = classifySymbol(importPath, symbol, "validator");
+            if (valCheck.ok) {
+              staticValidators.push(field);
+            }
+            if (!decCheck.ok && !valCheck.ok) {
+              fallbacks.push({ boundary: field, symbol, reason: decCheck.reason });
+            }
+            continue;
+          }
+
+          if (field === "response") {
+            const valCheck = classifySymbol(importPath, symbol, "validator");
+            if (valCheck.ok) staticValidators.push("response");
+            const serCheck = route.nativeResponse === true
+              ? { ok: false as const, reason: "unsupported-json-schema" as const }
+              : classifySymbol(importPath, symbol, "response-serializer");
+            if (serCheck.ok) staticSerializers.push("response");
+            if (!valCheck.ok && !serCheck.ok) {
+              fallbacks.push({ boundary: "response", symbol, reason: valCheck.reason });
+            }
+            continue;
+          }
+
+          const valCheck = classifySymbol(importPath, symbol, "validator");
+          if (valCheck.ok) {
+            staticValidators.push(field);
+          } else {
+            fallbacks.push({ boundary: field, symbol, reason: valCheck.reason });
+          }
+        }
+
+        if (hasResponseMap) {
+          for (const [selector, symbol] of responseEntries) {
+            const importPath = controller.schemaImports?.[symbol];
+            const exactKey = routeSchemaGraphKey(importPath, symbol);
+            const skipReason = parseSkipReason(routeSchemaSkips[exactKey]);
+            if (skipReason === "opaque") continue;
+            const valCheck = classifySymbol(importPath, symbol, "validator");
+            if (valCheck.ok) staticValidators.push(`responses.${selector}`);
+            const serCheck = route.nativeResponse === true
+              ? { ok: false as const, reason: "unsupported-json-schema" as const }
+              : classifySymbol(importPath, symbol, "response-serializer");
+            if (serCheck.ok) staticSerializers.push(`responses.${selector}`);
+            if (!valCheck.ok && !serCheck.ok) {
+              // If the symbol was not recorded in routeSchemas and has no skipReason (because analyze skipped isOpaqueSchema), treat as opaque
+              const hasRecorded = routeSchemas[exactKey] !== undefined || skipReason !== undefined || catalogSchemas?.has(symbol) === true;
+              if (hasRecorded) {
+                fallbacks.push({
+                  boundary: `responses.${selector}`,
+                  symbol,
+                  reason: valCheck.reason,
+                });
+              }
+            }
+          }
+        }
+
+        routes.push({
+          module: mod.name,
+          controller: controller.className,
+          method: route.method,
+          path: joinInspectionRoutePath(controller.path, route.path),
+          handler: route.handler,
+          executionMode: pipelineReasons.length === 0 ? "direct" : "pipeline",
+          pipelineReasons,
+          staticValidators,
+          staticDecoders,
+          staticSerializers,
+          fallbacks,
+        });
+      }
+    }
+
+    for (const job of mod.jobs ?? []) {
+      const staticValidators: JobContractBoundary[] = [];
+      const fallbacks: AotFallbackEntry[] = [];
+      for (const boundary of ["input", "output"] as const) {
+        if (job.schemaKinds?.[boundary] === "opaque") continue;
+        const symbol = job[boundary];
+        if (!symbol) continue;
+        const importPath = job.schemaImports?.[symbol];
+        const check = classifySymbol(importPath, symbol, "validator");
+        if (check.ok) {
+          staticValidators.push(boundary);
+        } else {
+          fallbacks.push({ boundary, symbol, reason: check.reason });
+        }
+      }
+      jobs.push({
+        module: mod.name,
+        job: job.name,
+        className: job.className,
+        staticValidators,
+        fallbacks,
+      });
+    }
+  }
+
+  const directFastRoutes = routes.filter((r) => r.executionMode === "direct").length;
+  const fallbackRoutes = routes.filter((r) => r.fallbacks.length > 0).length;
+  const fallbackJobs = jobs.filter((j) => j.fallbacks.length > 0).length;
+
+  return {
+    routes,
+    jobs,
+    summary: {
+      totalRoutes: routes.length,
+      directFastRoutes,
+      pipelineRoutes: routes.length - directFastRoutes,
+      fullyStaticRoutes: routes.length - fallbackRoutes,
+      fallbackRoutes,
+      totalJobs: jobs.length,
+      fullyStaticJobs: jobs.length - fallbackJobs,
+      fallbackJobs,
+    },
   };
 }

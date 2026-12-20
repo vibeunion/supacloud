@@ -13,7 +13,35 @@ import { PendingWorkRegistry, PendingWorkTimeoutError, PendingWorkCapacityError 
 import { commandFailureMetadata, decodeCommandPreview, type CommandPreview, type ErrorMetadata } from "@supacloud/contracts";
 import { commandErrorCode, commandErrorStatus } from "./command-errors";
 import { compileHttpPolicies, type HttpPolicyRegistry } from "./http-policy";
-import { httpRequestId } from "./http-telemetry";
+import {
+  ApplicationError,
+  createSupaCloudRequestContext,
+  EXECUTION_ID_HEADER,
+  httpRequestId,
+  IDEMPOTENCY_KEY_HEADER,
+  isPublicApplicationError,
+  requireTrustedIdentity,
+  VERIFIED_JWT_SUBJECT_HEADER,
+  type ApplicationErrorOptions,
+  type PublicApplicationError,
+  type SupaCloudRequestContext,
+  type TrustedRequestIdentity,
+} from "./runtime-core";
+export {
+  ApplicationError,
+  createSupaCloudRequestContext,
+  EXECUTION_ID_HEADER,
+  httpRequestId,
+  IDEMPOTENCY_KEY_HEADER,
+  requireTrustedIdentity,
+  VERIFIED_JWT_SUBJECT_HEADER,
+};
+export type {
+  ApplicationErrorOptions,
+  PublicApplicationError,
+  SupaCloudRequestContext,
+  TrustedRequestIdentity,
+};
 export { HttpPolicyConfigurationError } from "./http-policy";
 export type { HttpPolicy, HttpPolicyContext, HttpPolicyResponseContext, HttpPolicyDeclaration, HttpPolicyRegistry } from "./http-policy";
 export { createBodyLimitPolicy, createHttpPolicySuite } from "./http-policy-suite";
@@ -159,6 +187,24 @@ export type { SupaCloudFrameworkOptions } from "./framework";
 // ---------------------------------------------------------------------------
 
 export type CompiledValueValidator = (value: unknown) => boolean;
+export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;
+export type CompiledQueryDecoder = (url: string) => Record<string, unknown> | undefined;
+export type CompiledResponseSerializer = (value: unknown) => string | undefined;
+
+export interface CompiledRouteDecoders {
+  readonly params?: CompiledParamsDecoder;
+  readonly query?: CompiledQueryDecoder;
+}
+
+export interface CompiledRouteSerializers {
+  readonly response?: CompiledResponseSerializer;
+  readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
+}
+
+export interface CompiledJobValidators {
+  readonly input?: CompiledValueValidator;
+  readonly output?: CompiledValueValidator;
+}
 
 export interface CompiledRouteValidators {
   readonly body?: CompiledValueValidator;
@@ -189,6 +235,8 @@ export interface CompiledRoute {
   cookie?: unknown;
   /** Optional build-time static TypeBox Code() guards for zero-eval AOT hosts. */
   validators?: CompiledRouteValidators;
+  decoders?: CompiledRouteDecoders;
+  serializers?: CompiledRouteSerializers;
   /** Compiler-selected request fields passed to positional route invokers. */
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   /** @deprecated Use `responses` with an explicit HTTP status map. */
@@ -282,6 +330,8 @@ export interface CompiledJob {
   input?: unknown;
   /** TypeBox output schema emitted by the compiler. */
   output?: unknown;
+  schemaKinds?: Partial<Record<"input" | "output", "opaque" | "declared">>;
+  validators?: CompiledJobValidators;
   mode?: "task" | "workflow";
   timeoutSec?: number;
   maxAttempts?: number;
@@ -345,25 +395,7 @@ export type RequestContextFactory = (
 export { createSupAuthRequestContext } from "./identity";
 export type { SupAuthIdentity, SupAuthAccess, SupAuthRequestContext, SupAuthContextOptions } from "./identity";
 
-export const VERIFIED_JWT_SUBJECT_HEADER = "x-supacloud-jwt-sub";
-export const EXECUTION_ID_HEADER = "x-sb-execution-id";
-export const IDEMPOTENCY_KEY_HEADER = "idempotency-key";
 const idempotencyKeyPattern = /^[A-Za-z0-9._:-]{1,512}$/;
-
-export interface TrustedRequestIdentity {
-  authenticated: boolean;
-  /** Subject verified and forwarded by the SupaCloud Edge Runtime. */
-  subject?: string;
-  /** Bearer token associated with the verified subject. Never log this value. */
-  accessToken?: string;
-}
-
-export interface SupaCloudRequestContext {
-  requestId: string;
-  request: Request;
-  identity: TrustedRequestIdentity;
-  idempotencyKey?: string;
-}
 
 export type CommandInvocation = CommandRuntimeInvocation<CompiledCommand>;
 
@@ -552,37 +584,7 @@ export function composeCommandExecutors(
   };
 }
 
-export interface ApplicationErrorOptions {
-  status?: number;
-  code?: string;
-  details?: unknown;
-  metadata?: ErrorMetadata;
-}
 
-export interface PublicApplicationError extends Error {
-  readonly expose: true;
-  readonly status: number;
-  readonly code: string;
-  readonly details?: unknown;
-  readonly metadata?: ErrorMetadata;
-}
-
-export class ApplicationError extends Error implements PublicApplicationError {
-  readonly expose = true as const;
-  readonly status: number;
-  readonly code: string;
-  readonly details?: unknown;
-  readonly metadata?: ErrorMetadata;
-
-  constructor(message: string, options: ApplicationErrorOptions = {}) {
-    super(message);
-    this.name = "ApplicationError";
-    this.status = options.status ?? 500;
-    this.code = options.code ?? "INTERNAL_ERROR";
-    this.details = options.details;
-    this.metadata = options.metadata;
-  }
-}
 
 export type JsonResponseValidator<T> = (value: unknown) => value is T;
 
@@ -758,13 +760,13 @@ type JobContractBoundary = "input" | "output";
 
 function decodeJobContract(
   schema: unknown,
+  explicitValidator: CompiledValueValidator | undefined,
+  schemaKind: "opaque" | "declared" | undefined,
   value: unknown,
   boundary: JobContractBoundary,
 ): unknown {
-  if (schema === undefined) return value;
-  try {
-    return createSchemaDecoder(schema as TSchema)(value);
-  } catch {
+  if (schemaKind === "opaque") return value;
+  const failJobBoundary = (): never => {
     const input = boundary === "input";
     throw new ApplicationError(
       input ? "Job input contract validation failed" : "Job output contract validation failed",
@@ -773,6 +775,19 @@ function decodeJobContract(
         code: input ? "JOB_INPUT_VALIDATION_ERROR" : "JOB_OUTPUT_VALIDATION_ERROR",
       },
     );
+  };
+  if (schema === undefined) {
+    if (typeof explicitValidator === "function") {
+      if (!explicitValidator(value)) failJobBoundary();
+      return value;
+    }
+    if (schemaKind === "declared") failJobBoundary();
+    return value;
+  }
+  try {
+    return createSchemaDecoder(schema as TSchema)(value);
+  } catch {
+    return failJobBoundary();
   }
 }
 
@@ -819,49 +834,6 @@ function bearerToken(request: Request): string | undefined {
   const match = authorization?.match(/^Bearer\s+(.+)$/i);
   return match?.[1] ? safeHeaderValue(match[1], 16_384) : undefined;
 }
-
-/**
- * Build the standard request context for applications behind SupaCloud Edge
- * Runtime. The runtime strips incoming x-supacloud-jwt-sub values and writes
- * the header only after JWT verification.
- */
-export const createSupaCloudRequestContext = (
-  request: Request,
-): SupaCloudRequestContext => {
-  const subject = safeHeaderValue(
-    request.headers.get(VERIFIED_JWT_SUBJECT_HEADER),
-    1_024,
-  );
-  const accessToken = subject ? bearerToken(request) : undefined;
-  const requestId = httpRequestId(request) ?? safeHeaderValue(
-    request.headers.get(EXECUTION_ID_HEADER),
-    256,
-  ) ?? safeHeaderValue(request.headers.get("x-request-id"), 256)
-    ?? crypto.randomUUID();
-  const idempotencyKey = safeHeaderValue(
-    request.headers.get(IDEMPOTENCY_KEY_HEADER),
-    512,
-  );
-
-  const identity: TrustedRequestIdentity = {
-    authenticated: subject !== undefined,
-    ...(subject === undefined ? {} : { subject }),
-  };
-  if (accessToken !== undefined) {
-    Object.defineProperty(identity, "accessToken", {
-      value: accessToken,
-      enumerable: false,
-      configurable: false,
-    });
-  }
-
-  return {
-    requestId,
-    request,
-    identity,
-    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-  };
-};
 
 const defaultRequestContext: RequestContextFactory = createSupaCloudRequestContext;
 
@@ -1108,20 +1080,7 @@ function once(next: () => unknown | Promise<unknown>): () => unknown | Promise<u
   };
 }
 
-export function requireTrustedIdentity(
-  requestContext: unknown,
-): Required<Pick<TrustedRequestIdentity, "subject" | "accessToken">>
-  & TrustedRequestIdentity {
-  const context = isRecord(requestContext) ? requestContext : {};
-  const identity = isTrustedIdentity(context.identity) ? context.identity : undefined;
-  if (!isAuthenticatedTrustedIdentity(identity)) {
-    throw new ApplicationError("Authenticated user context is required", {
-      status: 401,
-      code: "AUTHENTICATION_REQUIRED",
-    });
-  }
-  return identity;
-}
+
 
 export function requireIdempotencyKey(invocation: CommandInvocation): string {
   const context = isRecord(invocation.requestContext) ? invocation.requestContext : {};
@@ -1339,7 +1298,7 @@ export function createModulePlugin<
   // Reject options we cannot preserve instead of silently dropping native hooks.
   const supportedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
   const supportedFields = new Set([
-    "method", "path", "handler", "body", "params", "query", "headers", "cookie", "validators",
+    "method", "path", "handler", "body", "params", "query", "headers", "cookie", "validators", "decoders", "serializers",
     "response", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode",
     "effect",
@@ -1823,7 +1782,7 @@ export async function executeJob(
       });
     }
   }
-  const decodedInput = decodeJobContract(job.input, input, "input");
+  const decodedInput = decodeJobContract(job.input, job.validators?.input, job.schemaKinds?.input, input, "input");
   const jobScope = job.scope === "job" && compiled.createJobScope
     ? await compiled.createJobScope(services, requestContext, imported)
     : undefined;
@@ -1869,7 +1828,7 @@ export async function executeJob(
         ...executionTrace(requestContext),
       }, executor ? () => executor(invocation, invoke) : invoke)),
     );
-    return decodeJobContract(job.output, result, "output");
+    return decodeJobContract(job.output, job.validators?.output, job.schemaKinds?.output, result, "output");
   } finally {
     if (jobScope && compiled.destroyJobScope) {
       await compiled.destroyJobScope(jobScope);
@@ -1930,16 +1889,7 @@ export function defaultErrorResponse(
   }, { status: 500 });
 }
 
-function isPublicApplicationError(error: unknown): error is PublicApplicationError {
-  if (!(error instanceof Error) || !isRecord(error)) return false;
-  return error.expose === true
-    && typeof error.status === "number"
-    && Number.isInteger(error.status)
-    && error.status >= 400
-    && error.status <= 599
-    && typeof error.code === "string"
-    && error.code.length > 0;
-}
+
 
 /**
  * Create the root Elysia application from compiled modules.

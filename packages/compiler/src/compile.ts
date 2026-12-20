@@ -16,6 +16,47 @@ import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
 import { resolveDefaultAspects } from "./default-aspects";
 import { runDeepGovernanceChecks } from "./deep-governance";
+import { inspectAotCoverage } from "./route-schema-aot";
+import type { ApplicationGraph } from "./types";
+
+function collectAotFallbackDiagnostics(
+  graph: ApplicationGraph,
+  options: CompileOptions,
+  catalog: DataCatalogDocument | undefined,
+): Diagnostic[] {
+  if (options.warnOnAotFallback !== true && options.requireStaticAot !== true) {
+    return [];
+  }
+  const severity: "error" | "warn" = options.requireStaticAot === true ? "error" : "warn";
+  const coverage = inspectAotCoverage(graph, catalog ? { catalog } : {});
+  const out: Diagnostic[] = [];
+  for (const routeEntry of coverage.routes) {
+    if (routeEntry.fallbacks.length === 0) continue;
+    const mod = graph.modules.find((m) => m.name === routeEntry.module);
+    const ctrl = mod?.controllers.find((c) => c.className === routeEntry.controller);
+    for (const fb of routeEntry.fallbacks) {
+      out.push({
+        severity,
+        code: "aot-schema-fallback",
+        message: `Route ${routeEntry.method} ${routeEntry.path} (${routeEntry.controller}.${routeEntry.handler}) schema "${fb.symbol}" on "${fb.boundary}" fell back from static AOT (${fb.reason}).`,
+        ...(ctrl?.file ? { file: ctrl.file } : mod?.file ? { file: mod.file } : {}),
+      });
+    }
+  }
+  for (const jobEntry of coverage.jobs) {
+    if (jobEntry.fallbacks.length === 0) continue;
+    const mod = graph.modules.find((m) => m.name === jobEntry.module);
+    for (const fb of jobEntry.fallbacks) {
+      out.push({
+        severity,
+        code: "aot-schema-fallback",
+        message: `Job ${jobEntry.job} (${jobEntry.className}) schema "${fb.symbol}" on "${fb.boundary}" fell back from static AOT (${fb.reason}).`,
+        ...(mod?.file ? { file: mod.file } : {}),
+      });
+    }
+  }
+  return out;
+}
 
 function withDefaultGovernance(options: CompileOptions): CompileOptions {
   return {
@@ -143,6 +184,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
     }
   }
   diagnostics.push(...deepDiagnostics);
+  diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelLoaded.catalog));
   const rendered = renderApplication(graph, {
     ...options,
     ...(zmodelLoaded.catalog === undefined ? {} : { catalog: zmodelLoaded.catalog }),
@@ -296,6 +338,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
     }
   }
   diagnostics.push(...deepDiagnostics);
+  diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelCheckLoaded.catalog));
   const rendered = renderApplication(graph, {
     ...options,
     ...(zmodelCheckLoaded.catalog === undefined ? {} : { catalog: zmodelCheckLoaded.catalog }),
