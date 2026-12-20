@@ -34,7 +34,7 @@ The template also refreshes its demo JWT material and adds `API_GW_HTTP_PORT: 80
 As of 2026-12-07, PostgreSQL 19.0 (`19.0-2.pgdg12+1`) is published in PGDG (including `postgresql-19-pgaudit` 19.0 GA, `pg_cron`, `http`, `pgvector`, `postgis-3`, `hypopg`, `pg_stat_kcache`, `pgtap`, `plpgsql_check`, and `wal2json`), and the Pigsty APT repository now publishes `postgresql-19-*` packages for `pgmq`, `pg_net`, `pg_jsonschema`, `pgsodium`, `supautils`, `supabase_vault`, `wrappers`, `index_advisor`, `pg_plan_filter`, `documentdb` (1.2), and `pg_durable` (0.2.9).
 
 - `pg_graphql` is retired (Postrust owns `/graphql/v1`).
-- `timescaledb` is unused by SupaCloud and is stripped from `pg_libs` by `patch_pigsty_tenant_hba.py` and `packages/management-api/src/infra/pigsty.ts`.
+- `timescaledb` is unused by SupaCloud and is stripped from `pg_libs` by `patch_pigsty_tenant_hba.sh` and `packages/management-api/src/infra/pigsty.ts`.
 - Docker/Podman self-host, dev, approval, and restore-drill images (`postgres:19-bookworm`) as well as SupaCloud Lite native (`19.0.0`) and PGlite (`0.6.1`) have moved to PostgreSQL 19.
 - **Native Pigsty blocker:** Pigsty `v4.6.0` itself still lacks `pg19-*` package aliases in `roles/node_id/vars/*` (those aliases are staged on Pigsty `main` for upcoming `v4.7.0`). Keep `PG_VERSION=18` and `PIGSTY_VERSION=v4.6.0` for native Pigsty hosts until Pigsty `v4.7.0` tags.
 
@@ -49,7 +49,7 @@ The backup command and the backup acceptance contract are separate gates. Before
 changing the host, run `backup_manager.sh verify` and then:
 
 ```bash
-bun scripts/verify-pigsty-backup-acceptance.ts --max-age-seconds 86400
+bash scripts/lib/platformd_exec.sh verify-pigsty-backup-acceptance --max-age-seconds 86400
 ```
 
 An `incomplete` result blocks the upgrade. A JSON fixture passed with `--input`

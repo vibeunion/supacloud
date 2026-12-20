@@ -41,7 +41,7 @@ if [[ -f "$ROOT/scripts/upgrade_pigsty_4_4_compat.sh" ]]; then
   sudo bash "$ROOT/scripts/upgrade_pigsty_4_4_compat.sh" --check
 fi
 
-bun "$ROOT/scripts/verify-pigsty-backup-acceptance.ts" --max-age-seconds "$MAX_BACKUP_AGE_SECONDS"
+"$ROOT/scripts/lib/platformd_exec.sh" verify-pigsty-backup-acceptance --max-age-seconds "$MAX_BACKUP_AGE_SECONDS"
 
 failed_units="$(systemctl --failed --no-legend --plain 2>/dev/null || true)"
 [[ -z "$failed_units" ]] || fail "systemd has failed units:\n${failed_units}"

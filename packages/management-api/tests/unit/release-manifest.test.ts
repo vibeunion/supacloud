@@ -58,7 +58,7 @@ function sourceCommit(): string {
 function generateManifest(component: ReleaseComponent): ReleaseManifest {
   const fixture = releaseFixture(component);
   const command = Bun.spawnSync([
-    "bun", "run", "scripts/generate_release_manifest.ts",
+    "bash", "scripts/lib/platformd_exec.sh", "generate-release-manifest",
     "--component", component,
     "--package-json", fixture.packageJson,
     "--assets-dir", fixture.assetsDir,

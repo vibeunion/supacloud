@@ -246,7 +246,7 @@ const signature = createHmac("sha256", key)
 
 #### ONNX 模型契约与测试夹具
 
-- 测试夹具位于 `crates/image-core/tests/fixtures/onnx/`，由 `scripts/generate_onnx_test_fixtures.py` 使用 `onnx.helper` 确定性生成；CI 通过真实 ONNX Runtime 执行：
+- 测试夹具位于 `crates/image-core/tests/fixtures/onnx/`，由 `supacloud-platformd generate-onnx-fixtures` 原生确定性编码生成；CI 通过真实 ONNX Runtime 执行：
   - YOLOX matrix `[1,10,6]`、YOLOX raw grid `[1,21,6]`（自动 grid/exp 解码、letterbox 坐标反变换）；
   - YOLOv8 attr-major `[1,6,10]` + `swap_rb`；
   - NCHW/ImageNet 分类 logits、NHWC/half 分类概率、class-pairs 布局。

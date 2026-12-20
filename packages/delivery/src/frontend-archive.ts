@@ -108,8 +108,15 @@ export function computeFrontendTreeSha256(entries: readonly FrontendManifestFile
   return hash.digest("hex");
 }
 
+type BunZstdRuntime = {
+  zstdCompress?: (data: Uint8Array, options?: { level?: number }) => Promise<Uint8Array>;
+};
+
 export async function createFrontendTarZstd(files: ReadonlyMap<string, Uint8Array>): Promise<Buffer> {
-  if (typeof Bun === "undefined" || typeof Bun.zstdCompress !== "function") {
+  // 通过 globalThis 取 Bun，避免在 Node 侧的类型检查中触发 TS2868。
+  const bunRuntime = (globalThis as { Bun?: BunZstdRuntime }).Bun;
+  const zstdCompress = bunRuntime?.zstdCompress;
+  if (typeof zstdCompress !== "function") {
     throw new Error("Frontend archive creation requires Bun with zstd support");
   }
   if (files.size < 1 || files.size > FRONTEND_ARCHIVE_MAX_FILES) throw new Error("Frontend archive file count exceeds release limits");
@@ -148,7 +155,7 @@ export async function createFrontendTarZstd(files: ReadonlyMap<string, Uint8Arra
       }, Buffer.from(content.buffer, content.byteOffset, content.byteLength), error => error ? reject(error) : resolve()));
     }
     archive.finalize();
-    const compressed = await Bun.zstdCompress(await collected, { level: 3 });
+    const compressed = Buffer.from(await zstdCompress(await collected, { level: 3 }));
     if (compressed.byteLength > FRONTEND_ARCHIVE_MAX_BYTES) throw new Error("Frontend compressed archive exceeds release limits");
     return compressed;
   } catch (error: unknown) {

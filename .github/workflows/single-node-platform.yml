@@ -16,7 +16,7 @@ on:
       - "infrastructure/monitoring/**"
       - "infrastructure/restore-drill/**"
       - "infrastructure/systemd/**"
-      - "scripts/ci-single-node-acceptance.ts"
+      - "scripts/lib/platformd_exec.sh"
       - "crates/platformd/**"
       - "crates/opsd/**"
       - "scripts/lib/systemd_unit_broker.sh"
@@ -285,4 +285,4 @@ jobs:
           SUPACLOUD_ACCEPTANCE_PROJECT_REF: ${{ secrets.SUPACLOUD_TEST_PROJECT_REF }}
           SUPACLOUD_ACCEPTANCE_APPLICATION_ID: ${{ secrets.SUPACLOUD_TEST_APPLICATION_ID }}
           SUPACLOUD_ACCEPTANCE_ENVIRONMENT_ID: ${{ secrets.SUPACLOUD_TEST_ENVIRONMENT_ID }}
-        run: bun scripts/ci-single-node-acceptance.ts --refresh-evidence
+        run: bash scripts/lib/platformd_exec.sh single-node-acceptance --refresh-evidence
