@@ -88,7 +88,7 @@ const TARGET_PREREQUISITES: Readonly<Record<string, TargetPrerequisites>> = {
   },
 };
 
-function ensureTargetPrepared(target: ApiTarget): void {
+export function ensureTargetPrepared(target: ApiTarget): void {
   const prerequisites = TARGET_PREREQUISITES[target.packageName];
   if (!prerequisites) return;
   const packageDir = dirname(target.snapshot);

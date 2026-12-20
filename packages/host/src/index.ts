@@ -111,13 +111,15 @@ export type {
 
 export {
   BunNativeApplicationError,
-  createBunNativeApplication,
-  createBunNativeApplication as createApplication,
-  createBunNativeApplication as createTestApp,
   defaultBunNativeErrorResponse,
   executeBunNativeJob,
   executeBunNativeJob as executeJob,
 } from "./bun-native";
+export {
+  createBunNativeApplication,
+  createBunNativeApplication as createApplication,
+  createBunNativeApplication as createTestApp,
+} from "./command-governance-startup";
 export type {
   BunNativeApplication,
   BunNativeApplicationOptions,

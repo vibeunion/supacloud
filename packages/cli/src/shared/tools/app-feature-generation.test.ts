@@ -152,7 +152,7 @@ async function generatedFixture(options: { bindAdapters?: boolean } = { bindAdap
     await writeFile(join(root, "tsconfig.json"), JSON.stringify({
         compilerOptions: {
             experimentalDecorators: true, strict: true, skipLibCheck: true,
-            module: "ESNext", moduleResolution: "bundler", target: "ES2022", noEmit: true,
+            module: "ESNext", moduleResolution: "bundler", target: "ES2022", noEmit: true, types: ["bun"],
             paths: {
                 "@supacloud/app/core": [join(import.meta.dir, "../../../../app/src/core.ts")],
                 "@supacloud/app": [join(import.meta.dir, "../../../../app/src/core.ts")],

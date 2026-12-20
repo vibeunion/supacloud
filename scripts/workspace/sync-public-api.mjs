@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applySyncPlan, syncPlan } from './sync.mjs';
-import { collectPublicApi, compareSnapshot } from '../check_public_api.ts';
+import { collectPublicApi, compareSnapshot, ensureTargetPrepared } from '../check_public_api.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const targets = ['app', 'compiler', 'host'];
@@ -15,6 +15,7 @@ if (!['--check', '--plan', '--apply-plan'].includes(mode) ||
 }
 // Do not snapshot unresolved imports as a new API. These are read-only type checks.
 for (const name of targets) {
+  ensureTargetPrepared({ packageName: `@supacloud/${name}`, source: resolve(root, `packages/${name}/src/index.ts`), snapshot: resolve(root, `packages/${name}/public-api.json`) });
   const child = spawnSync('bun', ['run', 'typecheck'], { cwd: resolve(root, 'packages', name), stdio: ['ignore', 'pipe', 'pipe'] });
   if (child.error || child.status !== 0) throw new Error(`Prepare ${name}'s locked dependencies and resolve type errors before syncing.\n${child.error?.message ?? `${child.stdout?.toString() ?? ''}\n${child.stderr?.toString() ?? ''}`}`);
 }
