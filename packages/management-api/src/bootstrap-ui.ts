@@ -12,7 +12,7 @@ import {
   type NormalizedExternalPostgresConfig,
   type OfflineDatabaseMode,
 } from "@supacloud/delivery/offline-bundle";
-import { writeInstallInputAtomic, type InstallInputValues } from "./install";
+import { writeInstallInputAtomic, type InstallInputValues } from "./services/rust-platformd";
 import { probeLiveHostCompatibility } from "./services/offline-package-center.service";
 
 export interface BootstrapWizardSizingPreset {

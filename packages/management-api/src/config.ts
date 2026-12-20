@@ -198,7 +198,7 @@ export interface Config {
   edgeRuntimeInternal: string;
   edgeRuntimeBackgroundInternal: string;
   dataGatewayEngine: "rust" | "legacy-bun";
-  workerSupervisorEngine: "rust" | "legacy-bun";
+  workerSupervisorEngine: "rust";
   rustDataGatewayEnabled: boolean;
   rustDataGatewayPort: number;
   rustDataGatewayInternal: string;
@@ -207,7 +207,7 @@ export interface Config {
   rustWorkerSupervisorInternal: string;
   rustWorkerSupervisorUdsPath: string | null;
   rustWorkerSupervisorDisableTcp: boolean;
-  pgWakeProxyEngine: "rust" | "legacy-bun";
+  pgWakeProxyEngine: "rust";
   storageDataPlanePort: number;
   storageDataPlaneInternal: string;
   edgeRuntimeMasterKey: string;
@@ -298,19 +298,11 @@ const legacyDataGatewayRollback =
   || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "false"
   || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "0";
 const dataGatewayEngine: "rust" | "legacy-bun" = legacyDataGatewayRollback ? "legacy-bun" : "rust";
-const rawWorkerSupervisorEngine = getEnv("SUPACLOUD_WORKER_SUPERVISOR_ENGINE", "").trim().toLowerCase();
-const workerSupervisorEngine: "rust" | "legacy-bun" =
-  rawWorkerSupervisorEngine === "legacy-bun"
-  || rawWorkerSupervisorEngine === "bun"
-  || legacyDataGatewayRollback
-    ? "legacy-bun"
-    : "rust";
+const workerSupervisorEngine = "rust" as const;
 const pgredisEngine = "rust" as const;
 const jitDatabaseGatewayEngine: "rust" | "internal" =
   getEnv("JIT_DATABASE_GATEWAY_ENGINE", "rust") === "internal" ? "internal" : "rust";
-const rawPgWakeProxyEngine = getEnv("SUPACLOUD_PG_WAKE_PROXY_ENGINE", "").trim().toLowerCase();
-const pgWakeProxyEngine: "rust" | "legacy-bun" =
-  rawPgWakeProxyEngine === "legacy-bun" || jitDatabaseGatewayEngine === "internal" ? "legacy-bun" : "rust";
+const pgWakeProxyEngine = "rust" as const;
 const defaultPgredisRuntimeInternalUrl = `http://${rustDataGatewayInternal}`;
 const dockerHostIp = getEnv("DOCKER_HOST_IP").trim()
   || getEnv("INTERNAL_IP").trim()
