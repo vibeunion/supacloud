@@ -74,6 +74,21 @@ export async function starterSvadminBundle() {
   };
   return {
     plugin,
-    async css() { return await readFile(Bun.resolveSync("@svadmin/ui/app.css", web), "utf8") + "\n" + styles.join("\n"); },
+    async css() {
+      const { default: postcss }: {
+        default(plugins: readonly unknown[]): {
+          process(css: string, options: { from: string }): Promise<{ css: string }>;
+        };
+      } = await import(Bun.resolveSync("postcss", web));
+      const { default: tailwindcss }: {
+        default(options: { base: string; optimize: boolean }): unknown;
+      } = await import(Bun.resolveSync("@tailwindcss/postcss", web));
+      const compiled = await postcss([
+        tailwindcss({ base: web, optimize: false }),
+      ]).process('@import "tailwindcss";\n@import "@svadmin/ui/tailwind.css";\n', {
+        from: join(web, "src/starter-svadmin.css"),
+      });
+      return compiled.css + "\n" + styles.join("\n");
+    },
   };
 }

@@ -7,12 +7,12 @@ import postcss from "postcss";
 const appPath = fileURLToPath(new URL("./app.css", import.meta.url));
 const appSource = readFileSync(appPath, "utf8");
 const appCss = postcss.parse(appSource);
-const uiThemeSource = readFileSync(
-  fileURLToPath(import.meta.resolve("@svadmin/ui/app.css")),
+const uiTailwindSource = readFileSync(
+  fileURLToPath(import.meta.resolve("@svadmin/ui/tailwind.css")),
   "utf8",
 );
-const aiThemeSource = readFileSync(
-  fileURLToPath(import.meta.resolve("@svadmin/ai-elements/ai.css")),
+const aiTailwindSource = readFileSync(
+  fileURLToPath(import.meta.resolve("@svadmin/ai-elements/tailwind.css")),
   "utf8",
 );
 
@@ -26,7 +26,7 @@ describe("SVAdmin stylesheet migration", () => {
     }
   });
 
-  test("imports the precompiled SVAdmin entries without source scanning", () => {
+  test("imports the Tailwind v4 CSS-first SVAdmin entries without manual host source scanning", () => {
     const imports: string[] = [];
     const sources: string[] = [];
     appCss.walkAtRules("import", (rule) => { imports.push(rule.params); });
@@ -34,11 +34,13 @@ describe("SVAdmin stylesheet migration", () => {
 
     expect(imports).toEqual([
       '"tailwindcss"',
-      '"@svadmin/ui/app.css"',
-      '"@svadmin/ai-elements/ai.css"',
+      '"@svadmin/ui/tailwind.css"',
+      '"@svadmin/ai-elements/tailwind.css"',
     ]);
     expect(sources).toEqual([]);
-    expect(aiThemeSource).toContain(".svadmin-ai");
+    expect(uiTailwindSource).toContain('@source "./components"');
+    expect(uiTailwindSource).not.toMatch(/\.svadmin-u-[a-f0-9]+\b/);
+    expect(aiTailwindSource).toContain('@source "./components"');
     expect(appSource).toContain("@theme inline");
     expect(appSource).toContain("--color-border: var(--border)");
   });
@@ -65,7 +67,7 @@ describe("SVAdmin stylesheet migration", () => {
     expect(appSource).toContain("@custom-variant dark (&:where(.dark, .dark *))");
   });
 
-  test("compiles published component and table aliases without host UI scanning", async () => {
+  test("compiles published SVAdmin UI and AI Elements styles through Tailwind v4 single-entry @source", async () => {
     const result = await postcss([
       tailwindcss({ base: fileURLToPath(new URL("../", import.meta.url)), optimize: false }),
     ]).process(appSource, { from: appPath });
@@ -74,18 +76,12 @@ describe("SVAdmin stylesheet migration", () => {
       fileURLToPath(import.meta.resolve("@svadmin/ui/components/AutoTable.svelte")),
       "utf8",
     );
-    // @svadmin/ui 0.108 writes AutoTable with Tailwind utilities and
-    // svadmin-auto-table hooks. Hashed svadmin-u-* aliases stay in the
-    // precompiled theme, which the host must keep without scanning @svadmin/ui.
     expect(tableSource).not.toMatch(/\bsvadmin-u-[a-f0-9]+\b/);
     expect(tableSource).toContain("svadmin-auto-table__desktop");
-    const aliases = new Set(uiThemeSource.match(/\.svadmin-u-[a-f0-9]+\b/g));
-    expect(aliases.size).toBeGreaterThan(0);
-    for (const alias of aliases) {
-      expect(css).toContain(alias);
-    }
+    expect(css).not.toMatch(/\.svadmin-u-[a-f0-9]+\b/);
     expect(css).toContain(".svadmin-button");
     expect(css).toContain(".svadmin-table");
+    expect(css).toContain(".svadmin-ai");
     expect(css).toContain(".h-7");
     expect(css).toContain(".space-y-3");
     expect(css).toContain("--color-background: var(--background)");

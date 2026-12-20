@@ -31,19 +31,20 @@ The production build outputs to `build/` directory. In production, the Managemen
 
 ## SVAdmin Styles
 
-The console uses `@svadmin/ui@0.148.0`, `@svadmin/core@0.88.1`,
-`@svadmin/ai-elements@0.17.1`, `@svadmin/sveltekit@0.14.2`, and
-`@svadmin/elysia@0.14.49`. List and settings pages that repeat a hand-rolled
+The console uses `@svadmin/ui@0.150.0`, `@svadmin/core@0.92.0`,
+`@svadmin/ai-elements@0.18.0`, `@svadmin/sveltekit@0.15.2`, and
+`@svadmin/elysia@0.14.53`. List and settings pages that repeat a hand-rolled
 loading, empty, and error shell use `PagePattern` and `FilterToolbar` from
 `@svadmin/ui`.
 
 Use versions published on npm when upgrading these packages. A GitHub release
 alone does not make a package version installable.
 
-Tailwind v4 configuration lives in `src/app.css`. Import the precompiled
-`@svadmin/ui/app.css` and `@svadmin/ai-elements/ai.css` entries once after
-Tailwind. The host no longer scans SVAdmin sources with `@source`; the shipped
-styles include component utilities and compatibility aliases. The host keeps
+Tailwind v4 configuration lives in `src/app.css`. Import the CSS-first
+`@svadmin/ui/tailwind.css` and `@svadmin/ai-elements/tailwind.css` entries once
+immediately after `@import "tailwindcss";`. Each SVAdmin stylesheet encapsulates
+its own package-relative `@source` directives and layered semantic rules, so the
+host does not declare manual `@source` paths in `src/app.css`. The host keeps
 its `@theme inline` bridge so SVAdmin semantic tokens remain usable as
 utilities (`bg-background`, `border-border`, …).
 
