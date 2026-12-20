@@ -9,7 +9,7 @@ import { lookupGeoIp } from "../../src/services/edge-routing-primitives.service"
 import { LocalSyncService } from "../../src/services/local-sync.service";
 import { RealtimeCrdtService } from "../../src/services/realtime-crdt.service";
 import { RtcBrokerService } from "../../src/services/rtc-broker.service";
-import { buildSyntheticMmdbForTest, MmdbReader } from "../../src/utils/mmdb-reader";
+import { buildSyntheticMmdbViaPlatformd, PlatformdMmdbReader } from "../../src/services/rust-platformd";
 import { createPlatformCapability } from "../../src/utils/platform-capability";
 
 function makeProject(ref = "proj-c", config: Record<string, unknown> = {}): Project {
@@ -229,7 +229,7 @@ describe("CRDT rooms, Local-First Sync, MMDB GeoIP & WebRTC/TURN Broker", () => 
   });
 
   test("MmdbReader parses synthetic MMDB binary format and lookupGeoIp resolves MMDB entries with CIDR fallback", () => {
-    const mmdbBuf = buildSyntheticMmdbForTest([
+    const mmdbBuf = buildSyntheticMmdbViaPlatformd([
       {
         cidr: "198.41.0.0/24",
         data: {
@@ -240,7 +240,7 @@ describe("CRDT rooms, Local-First Sync, MMDB GeoIP & WebRTC/TURN Broker", () => 
         },
       },
     ]);
-    const reader = new MmdbReader(mmdbBuf);
+    const reader = new PlatformdMmdbReader(mmdbBuf);
     const hit = lookupGeoIp("198.41.0.42", [], { mmdbReader: reader });
     expect(hit.country_code).toBe("KR");
     expect(hit.city).toBe("Seoul");
@@ -249,6 +249,7 @@ describe("CRDT rooms, Local-First Sync, MMDB GeoIP & WebRTC/TURN Broker", () => 
     // Falls back to built-in CIDRs when MMDB doesn't contain IP
     const fallback = lookupGeoIp("18.138.10.1", [], { mmdbReader: reader });
     expect(fallback.country_code).toBe("SG");
+    reader.close();
   });
 
   test("RtcBrokerService issues coturn HMAC-SHA1 ICE credentials, LiveKit HS256 JWTs, and triggers STT ingest", async () => {
