@@ -36,6 +36,7 @@ export const PUBLISHED_PACKAGES = [
   'delivery',
   'elysia',
   'function-adapter',
+  'host',
   'model-tooling',
   'query',
   'supacloud',

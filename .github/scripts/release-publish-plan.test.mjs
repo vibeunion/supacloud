@@ -115,18 +115,18 @@ test('the plan keeps the consumer order: contracts, compiler, elysia, then cli, 
   const position = (name) => plan.steps.findIndex((step) => step.name === name);
   const delivery = position('Publish delivery contracts to NPM');
   const compiler = position('Publish app compiler to NPM');
-  const elysia = position('Publish elysia adapter to NPM');
+  const host = position('Publish native host to NPM');
   const cli = position('Publish cli to NPM');
   const admin = position('Publish admin to NPM');
   const umbrella = position('Publish supacloud (umbrella) to NPM');
 
   assert.ok(delivery < compiler && compiler < cli, 'delivery and compiler publish before the CLI');
-  assert.ok(elysia < cli, 'the CLI consumes the published Elysia adapter');
+  assert.ok(host < cli, 'the CLI consumes the published native host');
   assert.ok(cli < admin, 'the admin CLI consumes the published CLI');
   assert.ok(admin < umbrella, 'the umbrella package consumes the published CLI and admin packages');
 
   const cliStep = plan.steps[cli];
-  assert.deepEqual(cliStep.requires, ['publish_delivery', 'publish_compiler', 'publish_elysia']);
+  assert.deepEqual(cliStep.requires, ['publish_delivery', 'publish_compiler', 'publish_host']);
   const umbrellaStep = plan.steps[umbrella];
   assert.deepEqual(umbrellaStep.requires, ['publish_delivery', 'publish_compiler', 'publish_cli', 'publish_admin']);
 });
@@ -172,8 +172,8 @@ test('an undeclared dependency and an unknown gate are reported', () => {
 test('a plan that contradicts the workflow order is reported', () => {
   const candidate = structuredClone(plan);
   const cli = candidate.steps.findIndex((step) => step.name === 'Publish cli to NPM');
-  const elysia = candidate.steps.findIndex((step) => step.name === 'Publish elysia adapter to NPM');
-  [candidate.steps[cli], candidate.steps[elysia]] = [candidate.steps[elysia], candidate.steps[cli]];
+  const host = candidate.steps.findIndex((step) => step.name === 'Publish native host to NPM');
+  [candidate.steps[cli], candidate.steps[host]] = [candidate.steps[host], candidate.steps[cli]];
   const problems = check(workflow, candidate);
   assert.ok(problems.some((problem) => /expected at position \d+, found/.test(problem)), problems.join('\n'));
 });
