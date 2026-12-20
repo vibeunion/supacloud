@@ -465,6 +465,20 @@ jobs:
         working-directory: ${{ matrix.working-directory }}
         run: ${{ matrix.build_script }}
 
+      - name: Install the pinned Rust toolchain
+        if: ${{ matrix.name == 'App Compiler' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust opsd build
+        if: ${{ matrix.name == 'App Compiler' }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+
+      - name: Build Rust opsd for release storage tests
+        if: ${{ matrix.name == 'App Compiler' }}
+        run: cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
+
       - name: Verify installed package consumers
         if: ${{ matrix.acceptance_script != '' }}
         working-directory: ${{ matrix.working-directory }}
@@ -882,13 +896,13 @@ jobs:
         with:
           workspaces: crates -> target
 
+      - name: Install Rust build and image media dependencies
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg pkg-config protobuf-compiler cmake clang
+
       - name: Build Rust binaries for unit tests
         run: |
           cargo build --release --manifest-path crates/image-gateway/Cargo.toml
-          cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
-
-      - name: Install ffmpeg for image media tests
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+          cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd -p supacloud-platformd
 
       - name: Run unit tests
         working-directory: packages/management-api

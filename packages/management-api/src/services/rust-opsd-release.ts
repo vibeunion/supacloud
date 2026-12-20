@@ -3,7 +3,6 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, open, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { Value } from "typebox/value";
 import {
   APPLICATION_RUNTIME_PROBE_PATH,
   ApplicationConfigurationIdSchema,
@@ -40,6 +39,7 @@ import {
   type FrontendManifestFileEntry,
 } from "@supacloud/delivery/frontend-archive";
 import { getVerifiedRequestPrincipal } from "../middleware/auth";
+import { getPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import { stableStringify } from "../utils/stable-json";
 import {
   isProjectMutationId,
@@ -890,7 +890,7 @@ export function applicationRuntimePlan(input: ApplicationRuntimeInput): Applicat
   if (
     !/^[a-z0-9-]{1,20}$/.test(release.project_ref)
     || !MUTATION_ID_PATTERN.test(input.activationId)
-    || !Value.Check(ApplicationIdSchema, input.environmentId)
+    || !getPrecompiledTypeBoxCheck(ApplicationIdSchema)(input.environmentId)
     || !/^\d+\.\d+\.\d+$/.test(bunVersion)
   ) {
     throw new Error("Invalid application runtime identity");
@@ -1611,7 +1611,7 @@ function validateClientActiveRecord(
   }
   if (
     candidate["configurationId"] !== undefined
-    && !Value.Check(ApplicationConfigurationIdSchema, candidate["configurationId"])
+    && !getPrecompiledTypeBoxCheck(ApplicationConfigurationIdSchema)(candidate["configurationId"])
   ) {
     throw new Error("APPLICATION_ACTIVE_INVALID");
   }

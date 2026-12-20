@@ -771,8 +771,7 @@ impl ApplicationReleaseStorage {
         expected_objects: &BTreeMap<String, String>,
     ) -> Result<ApplicationReleaseRecord, ApplicationReleaseError> {
         let _ = self.releases_directory(project_ref, application_id, true)?;
-        let archive = read_delivery_executable_archive(manifest_path)
-            .map_err(|_| ApplicationReleaseError::new("Invalid delivery build manifest.", 500))?;
+        let archive = read_delivery_executable_archive(manifest_path)?;
         let actual_objects: BTreeMap<String, String> = archive
             .objects
             .iter()

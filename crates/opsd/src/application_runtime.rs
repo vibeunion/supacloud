@@ -580,6 +580,50 @@ pub fn prepare_application_runtime_files(
     if canonical_json(&existing.manifest) != manifest_canon {
         return Err("APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned());
     }
+    let mut traversed = BTreeSet::new();
+    for object in &existing.objects {
+        for rel_path in object.files.keys() {
+            let path = destination
+                .join("objects")
+                .join(&object.object_id)
+                .join(rel_path);
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|_| "APPLICATION_RUNTIME_UNREADABLE".to_owned())?;
+            if meta.file_type().is_symlink() || (meta.permissions().mode() & 0o044) != 0o044 {
+                return Err("APPLICATION_RUNTIME_UNREADABLE".to_owned());
+            }
+            let mut parent = path.parent().map(Path::to_path_buf);
+            while let Some(current) = parent {
+                if current == project_dir {
+                    break;
+                }
+                if traversed.insert(current.clone()) {
+                    let parent_meta = fs::symlink_metadata(&current)
+                        .map_err(|_| "APPLICATION_RUNTIME_UNREADABLE".to_owned())?;
+                    if parent_meta.file_type().is_symlink()
+                        || (parent_meta.permissions().mode() & 0o011) != 0o011
+                    {
+                        return Err("APPLICATION_RUNTIME_UNREADABLE".to_owned());
+                    }
+                }
+                parent = current.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+    for (name, text) in &rendered_envs {
+        let path = destination.join(format!("{name}.env"));
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|_| "APPLICATION_RUNTIME_ENVIRONMENT_MISMATCH".to_owned())?;
+        if meta.file_type().is_symlink()
+            || !meta.is_file()
+            || (meta.permissions().mode() & 0o777) != 0o600
+            || fs::read_to_string(&path)
+                .map_err(|_| "APPLICATION_RUNTIME_ENVIRONMENT_MISMATCH".to_owned())?
+                != *text
+        {
+            return Err("APPLICATION_RUNTIME_ENVIRONMENT_MISMATCH".to_owned());
+        }
+    }
     Ok(destination.to_string_lossy().into_owned())
 }
 
