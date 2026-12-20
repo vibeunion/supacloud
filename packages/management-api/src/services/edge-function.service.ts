@@ -1019,6 +1019,42 @@ export function isCanonicalEdgeFunctionSha256(candidate: string): boolean {
 
 // Build and final artifact policy failures must escape before a version can be written or preheated.
 async function buildFunctionCode(request: BundleFunctionRequest): Promise<string> {
+  const edgeRuntimeBin = process.env.SUPACLOUD_EDGE_RUNTIME_BIN?.trim();
+  if (edgeRuntimeBin) {
+    const cliArgs = [
+      "bundle-function",
+      "--entrypoint",
+      request.entrypoint,
+      "--outdir",
+      request.outdir,
+      ...(request.minify ? ["--minify"] : []),
+    ];
+    for (const extPkg of resolveExternalPackages()) {
+      cliArgs.push("--external", extPkg);
+    }
+    const proc = Bun.spawn([edgeRuntimeBin, ...cliArgs], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdoutText, stderrText, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    if (exitCode !== 0) {
+      const detail = stderrText.trim() || stdoutText.trim();
+      throw new Error(
+        detail
+          ? `supacloud-edge-runtime bundle-function failed: ${detail}`
+          : "supacloud-edge-runtime bundle-function failed"
+      );
+    }
+    const bundledFile = Bun.file(`${request.outdir}/index.js`);
+    if (!(await bundledFile.exists())) {
+      throw new Error("supacloud-edge-runtime bundle-function produced no index.js artifact");
+    }
+    return bundledFile.text();
+  }
   const buildOptions: Parameters<typeof Bun.build>[0] & { macros: false } = {
     // Tenant macros run with management-process privileges during bundling, before
     // runtime capability checks. Disable them for the entire dependency graph.
