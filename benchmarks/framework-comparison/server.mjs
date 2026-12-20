@@ -14,9 +14,16 @@ if (!adapter || !Number.isInteger(port) || port < 1 || port > 65_535) {
 }
 
 const STATIC_RESPONSE = Object.freeze({ ok: true, value: 42 });
+const supacloudCoreVersion = async () =>
+  process.env.SUPACLOUD_CORE_VERSION
+  ?? JSON.parse(await readFile(new URL("../../packages/elysia/package.json", import.meta.url), "utf8")).version;
+
 const packageVersions = {
   ...(adapter === "elysia-native-contract-bun" || adapter === "supacloud-elysia-bun" ? { elysia: "2.0.0-rc.9" } : {}),
-  ...(adapter === "supacloud-elysia-bun" ? { supacloudCore: process.env.SUPACLOUD_CORE_VERSION ?? JSON.parse(await readFile(new URL("../../packages/elysia/package.json", import.meta.url), "utf8")).version } : {}),
+  ...(adapter === "supacloud-elysia-bun" || adapter === "supacloud-bun-native-aot"
+    ? { supacloudCore: await supacloudCoreVersion() }
+    : {}),
+  ...(adapter === "hono-bun" ? { hono: "4.13.18" } : {}),
   ...(adapter === "express" || adapter === "nestjs-express" ? { express: "5.3.0" } : {}),
   ...(adapter === "fastify" ? { fastify: "5.12.8" } : {}),
   ...(adapter.startsWith("nestjs-")
@@ -131,6 +138,43 @@ async function startNest(platform) {
   };
 }
 
+async function startHonoBun() {
+  if (typeof Bun === "undefined") {
+    throw new Error("hono-bun must be started by Bun");
+  }
+  const [{ Hono }, { Type }, { Compile }] = await Promise.all([
+    import("hono"),
+    import("typebox"),
+    import("typebox/compile"),
+  ]);
+  const contracts = makeContracts(Type);
+  const checkParams = Compile(contracts.params);
+  const checkBody = Compile(contracts.body);
+  const app = new Hono();
+  app.get("/json", (context) => context.json(STATIC_RESPONSE));
+  app.get("/params/:id", (context) => {
+    const params = { id: context.req.param("id") };
+    if (!checkParams.Check(params)) {
+      return context.json({ error: "Validation failed" }, 422);
+    }
+    return context.json({ ok: true, id: params.id });
+  });
+  app.post("/echo", async (context) => {
+    let body;
+    try {
+      body = await context.req.json();
+    } catch {
+      return context.json({ error: "Invalid JSON" }, 400);
+    }
+    if (!checkBody.Check(body)) {
+      return context.json({ error: "Validation failed" }, 422);
+    }
+    return context.json({ ...body, ok: true });
+  });
+  const server = Bun.serve({ hostname: HOST, port, fetch: app.fetch });
+  return { runtime: `bun ${Bun.version}`, close: () => server.stop(true) };
+}
+
 async function startElysiaContract() {
   if (typeof Bun === "undefined") {
     throw new Error("elysia-native-contract-bun must be started by Bun");
@@ -156,13 +200,31 @@ async function startSupaCloudElysia() {
   return { runtime: `bun ${Bun.version}`, close: () => server.stop(true) };
 }
 
+async function startSupaCloudBunNativeAot() {
+  if (typeof Bun === "undefined") {
+    throw new Error("supacloud-bun-native-aot must be started by Bun");
+  }
+  const [{ createBunNativeApplication }, { createCompiledModules }] = await Promise.all([
+    import("@supacloud/elysia/bun-native"),
+    import("./generated/application.ts"),
+  ]);
+  const app = createBunNativeApplication({
+    modules: createCompiledModules(),
+    requireStaticValidators: true,
+  });
+  const server = app.start({ hostname: HOST, port });
+  return { runtime: `bun ${Bun.version}`, close: () => server.stop(true) };
+}
+
 const starters = {
   express: startExpress,
   fastify: startFastify,
   "nestjs-express": () => startNest("express"),
   "nestjs-node": () => startNest("node"),
+  "hono-bun": startHonoBun,
   "elysia-native-contract-bun": startElysiaContract,
   "supacloud-elysia-bun": startSupaCloudElysia,
+  "supacloud-bun-native-aot": startSupaCloudBunNativeAot,
 };
 const start = starters[adapter];
 if (!start) throw new Error(`Unknown adapter: ${adapter}`);
@@ -180,4 +242,4 @@ async function shutdown() {
 }
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
-  console.log(JSON.stringify({ event: "ready", adapter, runtime: server.runtime, packageVersions }));
+console.log(JSON.stringify({ event: "ready", adapter, runtime: server.runtime, packageVersions }));

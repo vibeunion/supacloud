@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-19T23:58:48.894Z",
+  "git": {
+    "sha": "0f92a4b9326d58da19022eff9e489e77e98fac17",
+    "ref": "feat/framework-benchmark-bun-native-aot",
+    "releaseTag": null
+  },
+  "host": {
+    "platform": "linux",
+    "arch": "x64",
+    "cpuModel": "AMD EPYC 9V74 80-Core Processor",
+    "cpuCount": 4
+  },
+  "configuration": {
+    "requests": 10000,
+    "rounds": 5,
+    "concurrency": 64,
+    "warmup": 1000,
+    "requestIdMode": "provided",
+    "clientDriver": "go-loadgen"
+  },
+  "client": {
+    "runtime": "go version go1.27.4 linux/amd64",
+    "implementation": "go net/http keep-alive loadgen"
+  },
+  "runtimes": {
+    "bun": "1.5.0",
+    "node": "24.22.3",
+    "go": "1.27.4"
+  },
+  "dependencies": {
+    "elysia": "2.0.0-rc.9",
+    "hono": "4.13.18",
+    "gin": "1.11.0",
+    "fastify": "5.12.8",
+    "nestjs": "12.3.2",
+    "express": "5.3.0",
+    "typebox": "1.4.9"
+  },
+  "compiledArtifacts": {
+    "supacloud-bun-native-compiled": {
+      "mib": 86.28,
+      "flags": [
+        "--compile",
+        "--bytecode",
+        "--trim",
+        "--format=esm",
+        "--minify-whitespace",
+        "--minify-syntax"
+      ]
+    },
+    "gin-go": {
+      "mib": 28.7
+    }
+  },
+  "nodeFetchBaseline": {
+    "runtime": "node 24.22.3",
+    "concurrency": 32,
+    "staticJsonMaxRps": 14345.371,
+    "pathParamsMaxRps": 14089.515,
+    "jsonBodyMaxRps": 8652.014
+  },
+  "adapters": [
+    {
+      "id": "supacloud-bun-native-compiled",
+      "shortLabel": "SupaCloud Native AOT Binary",
+      "runtimeLabel": "Bun 1.5 (--compile --bytecode --trim, 86.28 MiB)",
+      "validation": "Compiler static TypeBox Code() AOT",
+      "isSupaCloud": true
+    },
+    {
+      "id": "supacloud-bun-native-aot",
+      "shortLabel": "SupaCloud Native Host (Bun.serve)",
+      "runtimeLabel": "Bun 1.5 (@supacloud/elysia/bun-native)",
+      "validation": "Compiler static TypeBox Code() AOT",
+      "isSupaCloud": true
+    },
+    {
+      "id": "supacloud-elysia-bun",
+      "shortLabel": "SupaCloud Elysia 2 Adapter",
+      "runtimeLabel": "Bun 1.5 (@supacloud/elysia)",
+      "validation": "TypeBox native route schema + static AOT",
+      "isSupaCloud": true
+    },
+    {
+      "id": "elysia-native-contract-bun",
+      "shortLabel": "Elysia 2 Native",
+      "runtimeLabel": "Bun 1.5 (elysia 2.0.0-rc.9)",
+      "validation": "TypeBox native route schema",
+      "isSupaCloud": false
+    },
+    {
+      "id": "hono-bun",
+      "shortLabel": "Hono 4",
+      "runtimeLabel": "Bun 1.5 (hono 4.13.18)",
+      "validation": "TypeBox Compile() middleware",
+      "isSupaCloud": false
+    },
+    {
+      "id": "gin-go",
+      "shortLabel": "Gin",
+      "runtimeLabel": "Go 1.27.4 binary (gin 1.11.0, 28.70 MiB)",
+      "validation": "go-playground/validator tags",
+      "isSupaCloud": false
+    },
+    {
+      "id": "fastify",
+      "shortLabel": "Fastify 5",
+      "runtimeLabel": "Node 24.22.3 (fastify 5.12.8)",
+      "validation": "TypeBox JSON Schema / Ajv",
+      "isSupaCloud": false
+    },
+    {
+      "id": "nestjs-node",
+      "shortLabel": "NestJS 12 (Platform Node)",
+      "runtimeLabel": "Node 24.22.3 (@nestjs/platform-node 12.3.2)",
+      "validation": "TypeBox pipe",
+      "isSupaCloud": false
+    },
+    {
+      "id": "express",
+      "shortLabel": "Express 5",
+      "runtimeLabel": "Node 24.22.3 (express 5.3.0)",
+      "validation": "TypeBox Value.Check middleware",
+      "isSupaCloud": false
+    },
+    {
+      "id": "nestjs-express",
+      "shortLabel": "NestJS 12 (Express)",
+      "runtimeLabel": "Node 24.22.3 (@nestjs/platform-express 12.3.2)",
+      "validation": "TypeBox pipe",
+      "isSupaCloud": false
+    }
+  ],
+  "scenarios": {
+    "static-json": {
+      "elysia-native-contract-bun": { "rps": 66881.775, "p50Ms": 0.759, "p95Ms": 2.358, "p99Ms": 3.389, "errors": 0 },
+      "hono-bun": { "rps": 64536.179, "p50Ms": 0.826, "p95Ms": 2.452, "p99Ms": 4.11, "errors": 0 },
+      "supacloud-bun-native-aot": { "rps": 59159.2, "p50Ms": 0.96, "p95Ms": 2.475, "p99Ms": 3.53, "errors": 0 },
+      "supacloud-bun-native-compiled": { "rps": 58324.475, "p50Ms": 0.951, "p95Ms": 2.589, "p99Ms": 3.921, "errors": 0 },
+      "supacloud-elysia-bun": { "rps": 56476.924, "p50Ms": 1.007, "p95Ms": 2.552, "p99Ms": 3.626, "errors": 0 },
+      "gin-go": { "rps": 52187.888, "p50Ms": 0.979, "p95Ms": 3.193, "p99Ms": 4.553, "errors": 0 },
+      "nestjs-node": { "rps": 31624.627, "p50Ms": 2.039, "p95Ms": 2.915, "p99Ms": 4.165, "errors": 0 },
+      "fastify": { "rps": 25962.216, "p50Ms": 2.339, "p95Ms": 4.281, "p99Ms": 5.729, "errors": 0 },
+      "nestjs-express": { "rps": 12620.985, "p50Ms": 5.106, "p95Ms": 6.418, "p99Ms": 10.016, "errors": 0 },
+      "express": { "rps": 12194.835, "p50Ms": 5.215, "p95Ms": 7.319, "p99Ms": 11.178, "errors": 0 }
+    },
+    "path-params": {
+      "elysia-native-contract-bun": { "rps": 64199.934, "p50Ms": 0.806, "p95Ms": 2.449, "p99Ms": 3.731, "errors": 0 },
+      "supacloud-bun-native-aot": { "rps": 63722.311, "p50Ms": 0.824, "p95Ms": 2.496, "p99Ms": 3.768, "errors": 0 },
+      "supacloud-bun-native-compiled": { "rps": 62042.481, "p50Ms": 0.831, "p95Ms": 2.546, "p99Ms": 3.754, "errors": 0 },
+      "hono-bun": { "rps": 59482.762, "p50Ms": 0.925, "p95Ms": 2.468, "p99Ms": 3.68, "errors": 0 },
+      "supacloud-elysia-bun": { "rps": 56255.17, "p50Ms": 1.043, "p95Ms": 2.611, "p99Ms": 3.784, "errors": 0 },
+      "gin-go": { "rps": 49670.092, "p50Ms": 0.989, "p95Ms": 3.451, "p99Ms": 5.138, "errors": 0 },
+      "fastify": { "rps": 31420.446, "p50Ms": 2.01, "p95Ms": 2.988, "p99Ms": 4.444, "errors": 0 },
+      "nestjs-node": { "rps": 18026.012, "p50Ms": 3.475, "p95Ms": 5.718, "p99Ms": 8.529, "errors": 0 },
+      "express": { "rps": 11468.545, "p50Ms": 5.635, "p95Ms": 7.089, "p99Ms": 10.791, "errors": 0 },
+      "nestjs-express": { "rps": 11412.021, "p50Ms": 5.629, "p95Ms": 6.608, "p99Ms": 10.842, "errors": 0 }
+    },
+    "json-body": {
+      "elysia-native-contract-bun": { "rps": 53279.823, "p50Ms": 1.074, "p95Ms": 2.599, "p99Ms": 3.699, "errors": 0 },
+      "supacloud-bun-native-compiled": { "rps": 52838.778, "p50Ms": 1.136, "p95Ms": 2.482, "p99Ms": 3.392, "errors": 0 },
+      "hono-bun": { "rps": 49667.48, "p50Ms": 1.159, "p95Ms": 2.784, "p99Ms": 3.836, "errors": 0 },
+      "supacloud-bun-native-aot": { "rps": 49572.294, "p50Ms": 1.163, "p95Ms": 2.8, "p99Ms": 4.087, "errors": 0 },
+      "supacloud-elysia-bun": { "rps": 43642.065, "p50Ms": 1.321, "p95Ms": 3.28, "p99Ms": 4.709, "errors": 0 },
+      "gin-go": { "rps": 43372.237, "p50Ms": 1.17, "p95Ms": 3.76, "p99Ms": 5.307, "errors": 0 },
+      "fastify": { "rps": 17089.97, "p50Ms": 3.698, "p95Ms": 4.362, "p99Ms": 7.553, "errors": 0 },
+      "nestjs-node": { "rps": 12209.8, "p50Ms": 5.181, "p95Ms": 6.231, "p99Ms": 10.309, "errors": 0 },
+      "express": { "rps": 9164.083, "p50Ms": 6.819, "p95Ms": 7.722, "p99Ms": 13.654, "errors": 0 },
+      "nestjs-express": { "rps": 7192.084, "p50Ms": 8.591, "p95Ms": 10.353, "p99Ms": 16.892, "errors": 0 }
+    }
+  }
+}

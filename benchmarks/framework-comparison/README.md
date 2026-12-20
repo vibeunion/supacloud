@@ -1,36 +1,35 @@
 # Framework comparison benchmark
 
-This benchmark compares the same small HTTP contract across SupaCloud and
-native mainstream framework installations:
+This benchmark compares the same small HTTP contract across SupaCloud's runtime
+hosts and native mainstream framework installations:
 
-- SupaCloud's compiled application adapter on Elysia 2/Bun;
-- Express on Node;
-- Fastify on Node;
-- NestJS on Express;
-- NestJS on the native Node adapter (`@nestjs/platform-node`);
-- Gin on Go 1.27.
+- **SupaCloud native AOT binary** (`@supacloud/elysia/bun-native` compiled with `bun build --compile --bytecode --trim --format=esm`);
+- **SupaCloud native `Bun.serve` host** (`@supacloud/elysia/bun-native` with `requireStaticValidators: true` and compiler-emitted static TypeBox `Code()` AOT route validators);
+- **SupaCloud compiled Elysia 2 adapter** (`@supacloud/elysia` on Bun);
+- **Native Elysia 2** on Bun with the same TypeBox contracts;
+- **Hono 4** on Bun with precompiled TypeBox `Compile()` checks;
+- **Gin** on Go 1.27 (`go-playground/validator` tags);
+- **Fastify 5** on Node 24 (TypeBox JSON Schema + Ajv `coerceTypes: false`);
+- **NestJS 12** on `@nestjs/platform-node` and `@nestjs/platform-express`;
+- **Express 5** on Node 24 (TypeBox `Value.Check` middleware).
 
-It also records native Elysia 2/Bun with the same TypeBox contracts. Every adapter in the comparison validates the
-same request contract; an unvalidated bare transport baseline is excluded.
+Every adapter validates the same request contract; an unvalidated bare transport
+baseline is excluded. Before each run, `generate.mjs` parses `controller.ts` AST
+with `@supacloud/compiler` to emit static TypeBox `Code()` route validators
+(`__aotValidate_Params`, `__aotValidate_Body`) and positional direct invokers,
+and verifies zero `eval` / `new Function` in the generated module.
 
-The server contract is deliberately small so the result isolates routing,
-JSON serialization, path parameter matching and JSON body parsing. Every
-adapter starts in a fresh child process each round; framework order rotates between
-rounds to reduce time-order bias. A single Node `fetch` client drives all
-adapters over loopback with the same warmup, concurrency, request count and
-rotated scenario order. SupaCloud uses the release-tagged local
-`@supacloud/elysia` package. Before each run, `generate.mjs` uses that checkout's
-compiler to emit real route invokers from the benchmark controller graph. The contract baseline validates params and
-body with equivalent schemas: Elysia/SupaCloud use native route schemas,
-Fastify uses JSON Schema/Ajv, Express/Nest use TypeBox middleware/pipes, and
-Gin uses Go binding validator tags.
-Before timing, every adapter must accept zero and empty strings and reject missing,
-null, malformed and incorrectly typed body fields. Fastify coercion is disabled
-to match the other validators. Gin uses pointer fields to distinguish zero from
-missing values. All measured scenarios validate response values in the client;
-server-side response schemas are not part of this baseline.
+Every adapter starts in a fresh child process each round, rotating adapter and
+scenario order across rounds. Before timing, every adapter must accept zero and
+empty strings (`{"value":0,"label":""}`) and reject missing, null, malformed and
+incorrectly typed body fields with HTTP 4xx.
 
-Run locally after installing Bun, Node 24 and Go 1.27:
+Two load client drivers are supported via `--client`:
+
+- `--client go-loadgen`: compiled Go `net/http` keep-alive load generator (`loadgen/`), avoiding single-thread Node `fetch` client saturation on multi-core hosts while enforcing exact JSON payload equality;
+- `--client node-fetch` (default): single-process Node `fetch` client preserved for historical comparability.
+
+Run locally after installing Bun 1.5+, Node 24+ and Go 1.26+:
 
 ```sh
 for package in contracts delivery commands db compiler app elysia; do
@@ -38,31 +37,11 @@ for package in contracts delivery commands db compiler app elysia; do
 done
 cd benchmarks/framework-comparison
 bun install --frozen-lockfile
-node runner.mjs --requests 10000 --rounds 5 --concurrency 32 --output report.json
+node --test test/*.test.mjs
+node runner.mjs --client go-loadgen --requests 10000 --rounds 5 --concurrency 64 --output report.json
+node runner.mjs --client node-fetch --requests 10000 --rounds 5 --concurrency 32 --output report-node-fetch.json
 ```
 
-The runner builds Gin once before starting measurements and removes the temporary
-binary after the run. Runtime versions come from the running processes. SupaCloud
-and native Elysia both use `Bun.serve({ fetch: app.fetch })`.
-
-The benchmark uses compiler-generated route execution plans: direct routes call
-the Elysia-decoded context without a SupaCloud input envelope, while complex
-routes use the positional SupaCloud invoker. It provides an `x-request-id`
-header, matching the Edge Runtime request boundary.
-
-Use `--request-id-mode generated` to omit the supplied request ID. These direct
-routes need no SupaCloud request context, so this does not itself exercise UUID
-generation; use a context-dependent business fixture for that measurement.
-Use `--only supacloud-elysia-bun,elysia-native-contract-bun` for a focused
-ablation or profiler run.
-
-The command writes `report.json` and `report.md`. The defaults are intended for
-CI. Use a smaller request count for a quick smoke test; do not compare smoke
-test numbers with the normal CI report.
-
-The report is a relative framework-overhead signal, not a production capacity
-claim. It excludes database, TLS, network, authentication, logging and real
-application work. Keep the runtime versions, runner image and benchmark
-configuration fixed when comparing releases. Treat a change as meaningful only
-after repeated runs on the same runner show a stable direction; the workflow
-does not fail on a single noisy regression.
+Use `--only supacloud-bun-native-compiled,supacloud-bun-native-aot,supacloud-elysia-bun,hono-bun,gin-go`
+for a focused ablation run. The report is a relative framework-overhead signal,
+excluding database, TLS, network, authentication, logging and domain workloads.
