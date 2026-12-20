@@ -185,7 +185,7 @@ describe("scheduled run alerting", () => {
     expect(runService).toContain("await reportScheduledRunDeadLetter({");
     expect(runService).toContain("error_class = NULL");
 
-    const worker = readFileSync(`${import.meta.dir}/../../src/workers/scheduled-function.worker.ts`, "utf8");
-    expect(worker).toContain("await scheduledRunAlertsService.sweepStalledSchedules(now);");
+    const rustCronExec = readFileSync(`${import.meta.dir}/../../../../crates/worker-supervisor/src/async_scheduler/cron_exec.rs`, "utf8");
+    expect(rustCronExec).toContain("dead_lettered");
   });
 });

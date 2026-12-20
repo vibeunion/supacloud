@@ -24,7 +24,7 @@ test("default installation uses native independent logs and never configures Log
 
 test("observability uses one native service and the embedded collector, without Grafana or PostgreSQL", () => {
   const victoriaLogsUnit = readRepoFile("infrastructure/systemd/supacloud-victorialogs.service");
-  const collector = readRepoFile("packages/management-api/src/workers/local-log-collector.worker.ts");
+  const collector = readRepoFile("crates/worker-supervisor/src/log_pipeline.rs");
   const victoriaLogsService = readRepoFile("packages/management-api/src/services/victorialogs.service.ts");
   const installer = readRepoFile("install.sh");
 
@@ -42,10 +42,10 @@ test("observability uses one native service and the embedded collector, without 
   expect(victoriaLogsUnit).not.toContain("podman");
   expect(victoriaLogsUnit).not.toContain("GRAFANA");
   expect(victoriaLogsUnit).not.toContain("POSTGRES");
-  expect(collector).toContain('"journalctl", "--follow", "--no-pager", "--output=json"');
-  expect(collector).toContain("config.edgeFunctionsDir");
+  expect(collector).toContain('Command::new("journalctl")');
+  expect(collector).toContain("EDGE_FUNCTIONS_DIR");
   expect(victoriaLogsService).toContain("insert/jsonline");
-  expect(collector).toContain("access[_-]?token");
+  expect(collector).toContain("access_token");
   expect(installer).toContain("install_victorialogs_binary");
   expect(installer).toContain("supacloud-vector.service");
   expect(installer).toContain("systemctl disable --now supacloud-vector");

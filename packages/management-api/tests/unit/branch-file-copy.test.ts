@@ -7,7 +7,7 @@ import {
   setBranchCloneExecutorForTests,
   setPgVersionProbeForTests,
   snapshotTemplateDbName,
-} from "../../src/services/branch-clone-backend";
+} from "../../src/services/rust-platformd";
 
 afterEach(() => {
   setBranchCloneExecutorForTests(null);
@@ -38,7 +38,7 @@ describe("PG18 FILE_COPY branch cloning acceleration", () => {
 
   test("attemptPg18FileCopyClone executes CREATE DATABASE ... STRATEGY = FILE_COPY when source DB is idle", async () => {
     const statements: string[] = [];
-    let fallbackCalled = false;
+    let fallbackCalled: boolean = false;
 
     const outcome = await attemptPg18FileCopyClone({
       sourceDb: "supa_parent",
@@ -61,7 +61,7 @@ describe("PG18 FILE_COPY branch cloning acceleration", () => {
   });
 
   test("attemptPg18FileCopyClone safely falls back to pg_dump when active sessions exist or PG raises 55006", async () => {
-    let fallbackCount = 0;
+    let fallbackCount: number = 0;
 
     const busySessions = await attemptPg18FileCopyClone({
       sourceDb: "supa_parent",
@@ -109,7 +109,7 @@ describe("PG18 FILE_COPY branch cloning acceleration", () => {
     expect(snapshotTemplateDbName("supa_demo")).toBe("supa_demo__tpl");
 
     const statements: string[] = [];
-    let fallbackCalled = false;
+    let fallbackCalled: boolean = false;
     const outcome = await attemptPg18FileCopyClone({
       sourceDb: "supa_demo",
       targetDb: "supa_branch_fast",
@@ -130,7 +130,7 @@ describe("PG18 FILE_COPY branch cloning acceleration", () => {
       'CREATE DATABASE "supa_branch_fast" TEMPLATE "supa_demo__tpl" OWNER "supa_branch_owner" STRATEGY = FILE_COPY',
     );
 
-    let errFallback = false;
+    let errFallback: boolean = false;
     const failedTpl = await attemptPg18FileCopyClone({
       sourceDb: "supa_demo",
       targetDb: "supa_branch_fallback",
