@@ -1146,11 +1146,21 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
     shape_hub1.flush_all().await;
     pg_manager1.stop_listener(tenant_id);
     gw_task1.abort();
+    let shutdown_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while pg_state.active_connections.load(Ordering::Acquire) != 0 {
+        assert!(
+            tokio::time::Instant::now() < shutdown_deadline,
+            "gateway #1 listener should close its mock Postgres connection before restart"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     // Simulate complete gateway process restart (Gateway #2 starts cold with 0 in-memory shapes)
     let (gw_port2, shape_hub2, pg_manager2, gw_task2) =
         spawn_gateway_with_cdc_and_shapes(store.clone(), fast_cfg).await;
     assert_eq!(shape_hub2.stream_count(), 0);
+    let poll_baseline = pg_state.dual_poll_calls.load(Ordering::Acquire)
+        + pg_state.single_poll_calls.load(Ordering::Acquire);
 
     http.post(format!("http://127.0.0.1:{gw_port2}/api/tenants"))
         .bearer_auth(CONTROL_TOKEN)
@@ -1169,10 +1179,19 @@ async fn pgv3_wire_scale_to_zero_never_discards_shape_wal_wakes_on_pull_and_reco
         .await
         .unwrap();
 
-    // Wait for cold-start gateway #2 to connect & adopt slot
+    // Wait for cold-start gateway #2 to connect, adopt the slot, and finish its
+    // initial poll cycle so the delete pull below exercises the live wake path.
     let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while pg_state.active_connections.load(Ordering::Acquire) == 0 {
-        assert!(tokio::time::Instant::now() < ready_deadline);
+    loop {
+        let poll_calls = pg_state.dual_poll_calls.load(Ordering::Acquire)
+            + pg_state.single_poll_calls.load(Ordering::Acquire);
+        if pg_state.active_connections.load(Ordering::Acquire) > 0 && poll_calls > poll_baseline {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < ready_deadline,
+            "gateway #2 listener should connect and complete its first poll cycle"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 

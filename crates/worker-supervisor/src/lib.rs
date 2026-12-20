@@ -84,6 +84,20 @@ pub async fn run_worker_supervisor_from_env() {
 
     let bun_worker_url = std::env::var("BUN_EDGE_WORKER_INTERNAL_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:9005".to_owned());
+    let bun_worker_tcp_fallback_url = if std::env::var("BUN_EDGE_WORKER_TCP_FALLBACK")
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        }) {
+        std::env::var("BUN_EDGE_WORKER_TCP_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    } else {
+        None
+    };
     let internal_token = std::env::var("WORKER_SUPERVISOR_INTERNAL_TOKEN")
         .or_else(|_| std::env::var("MASTER_TOKEN"))
         .ok()
@@ -121,6 +135,7 @@ pub async fn run_worker_supervisor_from_env() {
     let app = server::build_supervisor_router(Arc::new(server::SupervisorHttpState {
         pool,
         bun_worker_url,
+        bun_worker_tcp_fallback_url,
         http,
         scheduler_metrics,
         task_aborts,
@@ -546,6 +561,7 @@ mod tests {
         let app = build_supervisor_router(Arc::new(SupervisorHttpState {
             pool,
             bun_worker_url: closed_bun,
+            bun_worker_tcp_fallback_url: None,
             http: reqwest::Client::new(),
             scheduler_metrics,
             task_aborts,
@@ -621,6 +637,7 @@ mod tests {
         let app = build_supervisor_router(Arc::new(SupervisorHttpState {
             pool,
             bun_worker_url: closed_bun,
+            bun_worker_tcp_fallback_url: None,
             http: reqwest::Client::new(),
             scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
             task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
@@ -884,6 +901,7 @@ mod tests {
         let app = build_supervisor_router(Arc::new(SupervisorHttpState {
             pool,
             bun_worker_url: closed_bun,
+            bun_worker_tcp_fallback_url: None,
             http: reqwest::Client::new(),
             scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
             task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
@@ -1008,6 +1026,7 @@ mod tests {
         let app = build_supervisor_router(Arc::new(SupervisorHttpState {
             pool,
             bun_worker_url: closed_bun,
+            bun_worker_tcp_fallback_url: None,
             http: reqwest::Client::new(),
             scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
             task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),

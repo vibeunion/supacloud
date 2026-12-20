@@ -749,6 +749,11 @@ impl MutationStorePort for InMemoryMutationStore {
     }
 }
 
+fn uuid_param(value: &str, field: &str) -> Result<Uuid, MutationStoreError> {
+    Uuid::parse_str(value)
+        .map_err(|_| MutationStoreError::InvalidInput(format!("{field} must be a UUID")))
+}
+
 /// Production PostgreSQL `project_mutations` store sharing the exact table
 /// schema and `FOR UPDATE` fencing semantics with Management API.
 pub struct PostgresMutationStore {
@@ -772,8 +777,14 @@ impl MutationStorePort for PostgresMutationStore {
         input: BeginSagaInput,
     ) -> BoxFuture<'_, Result<BeginSagaOutcome, MutationStoreError>> {
         Box::pin(async move {
+            if !is_operational_project_ref(&input.project_ref) || !is_uuid_v4(&input.mutation_id) {
+                return Err(MutationStoreError::InvalidInput(
+                    "project_ref or mutation_id is invalid".to_owned(),
+                ));
+            }
             assert_public_mutation_payload(&input.initial_checkpoint)
                 .map_err(|e| MutationStoreError::InvalidInput(e.to_string()))?;
+            let mutation_id = uuid_param(&input.mutation_id, "mutation_id")?;
             let mut db = self
                 .pool
                 .get()
@@ -791,7 +802,7 @@ impl MutationStorePort for PostgresMutationStore {
                             COALESCE(lease_expires_at > clock_timestamp(), false) AS lease_active \
                      FROM project_mutations \
                      WHERE project_ref = $1 AND mutation_id = $2 FOR UPDATE",
-                    &[&input.project_ref, &input.mutation_id],
+                    &[&input.project_ref, &mutation_id],
                 )
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
@@ -860,7 +871,7 @@ impl MutationStorePort for PostgresMutationStore {
                 if let Some(b) = blocker {
                     return Err(MutationStoreError::ResourceBusy {
                         project_ref: input.project_ref,
-                        blocking_id: b.get("mutation_id"),
+                        blocking_id: b.get::<_, Uuid>("mutation_id").to_string(),
                         operation: b.get("operation"),
                     });
                 }
@@ -871,7 +882,7 @@ impl MutationStorePort for PostgresMutationStore {
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                     &[
                         &input.project_ref,
-                        &input.mutation_id,
+                        &mutation_id,
                         &RELEASE_SAGA_OPERATION,
                         &res_key,
                         &input.request_fingerprint,
@@ -884,7 +895,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             }
 
-            let lease_token = Uuid::new_v4().to_string();
+            let lease_token_uuid = Uuid::new_v4();
+            let lease_token = lease_token_uuid.to_string();
             let lease_secs = f64::from(input.lease_seconds);
             let claimed_row = tx
                 .query_one(
@@ -897,9 +909,9 @@ impl MutationStorePort for PostgresMutationStore {
                      RETURNING resource_key, checkpoint, fencing_epoch",
                     &[
                         &input.project_ref,
-                        &input.mutation_id,
+                        &mutation_id,
                         &input.lease_owner,
-                        &lease_token,
+                        &lease_token_uuid,
                         &lease_secs,
                     ],
                 )
@@ -949,6 +961,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .get()
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let mutation_id = uuid_param(&lease.mutation_id, "mutation_id")?;
+            let lease_token = uuid_param(&lease.lease_token, "lease_token")?;
             let secs = f64::from(lease_seconds);
             let rows = db
                 .execute(
@@ -961,8 +975,8 @@ impl MutationStorePort for PostgresMutationStore {
                        AND lease_expires_at > clock_timestamp()",
                     &[
                         &lease.project_ref,
-                        &lease.mutation_id,
-                        &lease.lease_token,
+                        &mutation_id,
+                        &lease_token,
                         &lease.fencing_epoch,
                         &checkpoint,
                         &secs,
@@ -988,6 +1002,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .get()
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let mutation_id = uuid_param(&lease.mutation_id, "mutation_id")?;
+            let lease_token = uuid_param(&lease.lease_token, "lease_token")?;
             let secs = f64::from(lease_seconds);
             let rows = db
                 .execute(
@@ -999,8 +1015,8 @@ impl MutationStorePort for PostgresMutationStore {
                        AND lease_expires_at > clock_timestamp()",
                     &[
                         &lease.project_ref,
-                        &lease.mutation_id,
-                        &lease.lease_token,
+                        &mutation_id,
+                        &lease_token,
                         &lease.fencing_epoch,
                         &secs,
                     ],
@@ -1028,6 +1044,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .get()
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let mutation_id = uuid_param(&lease.mutation_id, "mutation_id")?;
+            let lease_token = uuid_param(&lease.lease_token, "lease_token")?;
             let rows = db
                 .execute(
                     "UPDATE project_mutations \
@@ -1039,8 +1057,8 @@ impl MutationStorePort for PostgresMutationStore {
                        AND lease_expires_at > clock_timestamp()",
                     &[
                         &lease.project_ref,
-                        &lease.mutation_id,
-                        &lease.lease_token,
+                        &mutation_id,
+                        &lease_token,
                         &lease.fencing_epoch,
                         &receipt,
                         &http_status,
@@ -1072,6 +1090,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let status_str = status.as_str();
+            let mutation_id = uuid_param(&lease.mutation_id, "mutation_id")?;
+            let lease_token = uuid_param(&lease.lease_token, "lease_token")?;
             let rows = db
                 .execute(
                     "UPDATE project_mutations \
@@ -1083,8 +1103,8 @@ impl MutationStorePort for PostgresMutationStore {
                        AND lease_expires_at > clock_timestamp()",
                     &[
                         &lease.project_ref,
-                        &lease.mutation_id,
-                        &lease.lease_token,
+                        &mutation_id,
+                        &lease_token,
                         &lease.fencing_epoch,
                         &status_str,
                         &failure_code,
@@ -1112,12 +1132,13 @@ impl MutationStorePort for PostgresMutationStore {
                 .get()
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let mutation_uuid = uuid_param(&mutation_id, "mutation_id")?;
             let row = db
                 .query_opt(
                     "SELECT operation, resource_key, request_fingerprint, principal_type, principal_id, \
                             status, checkpoint, receipt, response_status, failure_code, fencing_epoch \
                      FROM project_mutations WHERE project_ref = $1 AND mutation_id = $2",
-                    &[&project_ref, &mutation_id],
+                    &[&project_ref, &mutation_uuid],
                 )
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
@@ -1169,7 +1190,7 @@ impl MutationStorePort for PostgresMutationStore {
                        ORDER BY updated_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED \
                      ) \
                      UPDATE project_mutations AS m \
-                     SET status = 'running', lease_owner = $2, lease_token = gen_random_uuid()::text, \
+                     SET status = 'running', lease_owner = $2, lease_token = gen_random_uuid(), \
                          lease_expires_at = clock_timestamp() + ($3 * INTERVAL '1 second'), \
                          fencing_epoch = m.fencing_epoch + 1, updated_at = clock_timestamp() \
                      FROM candidates c \
@@ -1188,9 +1209,9 @@ impl MutationStorePort for PostgresMutationStore {
             let mut out = Vec::with_capacity(rows.len());
             for r in rows {
                 let p_ref: String = r.get("project_ref");
-                let m_id: String = r.get("mutation_id");
+                let m_id = r.get::<_, Uuid>("mutation_id").to_string();
                 let epoch: i64 = r.get("fencing_epoch");
-                let token: String = r.get("lease_token");
+                let token = r.get::<_, Uuid>("lease_token").to_string();
                 let record = MutationRecord {
                     project_ref: p_ref.clone(),
                     mutation_id: m_id.clone(),
@@ -1288,6 +1309,7 @@ impl MutationStorePort for PostgresMutationStore {
             }
             assert_public_mutation_payload(&input.initial_checkpoint)
                 .map_err(|e| MutationStoreError::InvalidInput(e.to_string()))?;
+            let mutation_id = uuid_param(&input.mutation_id, "mutation_id")?;
             let mut db = self
                 .pool
                 .get()
@@ -1311,7 +1333,7 @@ impl MutationStorePort for PostgresMutationStore {
                             status, checkpoint, receipt, response_status, failure_code, fencing_epoch, \
                             COALESCE(lease_expires_at > clock_timestamp(), false) AS lease_active \
                      FROM project_mutations WHERE project_ref = $1 AND mutation_id = $2 FOR UPDATE",
-                    &[&input.project_ref, &input.mutation_id],
+                    &[&input.project_ref, &mutation_id],
                 )
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
@@ -1382,7 +1404,7 @@ impl MutationStorePort for PostgresMutationStore {
                 if let Some(b) = blocker {
                     return Err(MutationStoreError::ResourceBusy {
                         project_ref: input.project_ref,
-                        blocking_id: b.get("mutation_id"),
+                        blocking_id: b.get::<_, Uuid>("mutation_id").to_string(),
                         operation: b.get("operation"),
                     });
                 }
@@ -1392,7 +1414,7 @@ impl MutationStorePort for PostgresMutationStore {
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                     &[
                         &input.project_ref,
-                        &input.mutation_id,
+                        &mutation_id,
                         &input.operation,
                         &input.resource_key,
                         &input.request_fingerprint,
@@ -1405,7 +1427,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             }
 
-            let lease_token = Uuid::new_v4().to_string();
+            let lease_token_uuid = Uuid::new_v4();
+            let lease_token = lease_token_uuid.to_string();
             let lease_secs = f64::from(input.lease_seconds);
             let claimed_row = tx
                 .query_one(
@@ -1418,9 +1441,9 @@ impl MutationStorePort for PostgresMutationStore {
                      RETURNING resource_key, checkpoint, fencing_epoch",
                     &[
                         &input.project_ref,
-                        &input.mutation_id,
+                        &mutation_id,
                         &input.lease_owner,
-                        &lease_token,
+                        &lease_token_uuid,
                         &lease_secs,
                     ],
                 )
@@ -1530,7 +1553,7 @@ impl MutationStorePort for PostgresMutationStore {
                        ORDER BY updated_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED \
                      ) \
                      UPDATE project_mutations AS m \
-                     SET status = 'running', lease_owner = $2, lease_token = gen_random_uuid()::text, \
+                     SET status = 'running', lease_owner = $2, lease_token = gen_random_uuid(), \
                          lease_expires_at = clock_timestamp() + ($3 * INTERVAL '1 second'), \
                          fencing_epoch = m.fencing_epoch + 1, updated_at = clock_timestamp() \
                      FROM candidates c \
@@ -1548,9 +1571,9 @@ impl MutationStorePort for PostgresMutationStore {
             let mut out = Vec::with_capacity(rows.len());
             for r in rows {
                 let p_ref: String = r.get("project_ref");
-                let m_id: String = r.get("mutation_id");
+                let m_id = r.get::<_, Uuid>("mutation_id").to_string();
                 let epoch: i64 = r.get("fencing_epoch");
-                let token: String = r.get("lease_token");
+                let token = r.get::<_, Uuid>("lease_token").to_string();
                 let record = MutationRecord {
                     project_ref: p_ref.clone(),
                     mutation_id: m_id.clone(),

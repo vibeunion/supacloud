@@ -315,6 +315,7 @@ $1, NULL, $2, \
 struct ListenerSyncState {
     wake_notify: Arc<Notify>,
     poll_done_notify: Arc<Notify>,
+    poll_active: Arc<AtomicBool>,
     poll_epoch: Arc<AtomicU64>,
     slot_ready: Arc<AtomicBool>,
     initial_probe_done: Arc<AtomicBool>,
@@ -375,6 +376,7 @@ impl PostgresListenerManager {
         let sync = ListenerSyncState {
             wake_notify: Arc::new(Notify::new()),
             poll_done_notify: Arc::new(Notify::new()),
+            poll_active: Arc::new(AtomicBool::new(false)),
             poll_epoch: Arc::new(AtomicU64::new(0)),
             slot_ready: Arc::new(AtomicBool::new(false)),
             initial_probe_done: Arc::new(AtomicBool::new(false)),
@@ -420,15 +422,17 @@ impl PostgresListenerManager {
         };
 
         // If the listener just started and is still performing its initial slot
-        // handshake, wait briefly (up to 250ms) for `initial_probe_done` before
-        // deciding whether a live replication slot is active.
+        // handshake, wait for `initial_probe_done` before deciding whether a live
+        // replication slot is active. Use the full sync budget so a cold start on
+        // a loaded host is not mistaken for a tenant without a replication slot.
         if !sync.slot_ready.load(Ordering::Acquire)
             && !sync.initial_probe_done.load(Ordering::Acquire)
         {
-            let probe_deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            let probe_deadline = tokio::time::Instant::now() + SYNC_WAIT_TIMEOUT;
             while !sync.initial_probe_done.load(Ordering::Acquire) {
                 let notified = sync.poll_done_notify.notified();
                 tokio::pin!(notified);
+                notified.as_mut().enable();
                 if sync.initial_probe_done.load(Ordering::Acquire) {
                     break;
                 }
@@ -444,11 +448,20 @@ impl PostgresListenerManager {
             }
         }
 
-        let target_epoch = sync.poll_epoch.load(Ordering::Acquire).saturating_add(1);
+        // Require a poll that completes after this wake request. If a poll is
+        // already in flight it may have queried the WAL slot before the caller
+        // wrote its mutation; skip its completion and wait for the next one.
+        let in_flight = sync.poll_active.load(Ordering::Acquire);
+        let target_epoch = sync
+            .poll_epoch
+            .load(Ordering::Acquire)
+            .saturating_add(1)
+            .saturating_add(u64::from(in_flight));
         let deadline = tokio::time::Instant::now() + SYNC_WAIT_TIMEOUT;
         loop {
             let notified = sync.poll_done_notify.notified();
             tokio::pin!(notified);
+            notified.as_mut().enable();
             sync.wake_notify.notify_one();
 
             if sync.poll_epoch.load(Ordering::Acquire) >= target_epoch
@@ -554,6 +567,7 @@ async fn run_listener_loop(
     loop {
         let config = connection_config(&tenant);
         let connection = tokio::select! {
+            biased;
             _ = &mut stop_rx => {
                 sync.slot_ready.store(false, Ordering::Release);
                 sync.poll_done_notify.notify_waiters();
@@ -599,6 +613,7 @@ async fn run_listener_loop(
                         drop(client);
                         if active_consumer_count(&hub, shape_hub.as_ref(), &tenant_id) == 0 {
                             tokio::select! {
+                                biased;
                                 _ = &mut stop_rx => {
                                     sync.slot_ready.store(false, Ordering::Release);
                                     sync.poll_done_notify.notify_waiters();
@@ -631,6 +646,7 @@ async fn run_listener_loop(
         }
 
         tokio::select! {
+            biased;
             _ = &mut stop_rx => {
                 sync.slot_ready.store(false, Ordering::Release);
                 sync.poll_done_notify.notify_waiters();
@@ -656,20 +672,16 @@ async fn poll_changes(
     stop_rx: &mut oneshot::Receiver<()>,
     sync: &ListenerSyncState,
 ) -> Outcome {
-    let slot = match ensure_slot(client, &feed.slot).await {
-        Ok(slot) => slot,
-        Err(error) => return Outcome::Retry(error),
-    };
-    sync.slot_ready.store(true, Ordering::Release);
-    sync.initial_probe_done.store(true, Ordering::Release);
-    sync.poll_done_notify.notify_waiters();
-
     let has_apply_rls = client
         .query_one(HAS_APPLY_RLS_SQL, &[])
         .await
         .map(|row| row.get::<_, bool>(0))
         .unwrap_or(true);
 
+    // Capture the broadcast baseline and ensure the destination tables before
+    // announcing the slot as ready. A client that observes the slot and then
+    // calls `realtime.send()` must not race ahead of the baseline query, or its
+    // row would carry an `inserted_at` older than the cursor and be skipped.
     let mut broadcast_cursor = match client.query_one(BROADCAST_CURSOR_SQL, &[]).await {
         Ok(row) => BroadcastCursor::default_from(&row),
         Err(_) => BroadcastCursor {
@@ -699,6 +711,14 @@ async fn poll_changes(
     };
     let mut partitions_refreshed_at = std::time::Instant::now();
 
+    let slot = match ensure_slot(client, &feed.slot).await {
+        Ok(slot) => slot,
+        Err(error) => return Outcome::Retry(error),
+    };
+    sync.slot_ready.store(true, Ordering::Release);
+    sync.initial_probe_done.store(true, Ordering::Release);
+    sync.poll_done_notify.notify_waiters();
+
     let mut publication: Option<PublicationFilter> = None;
     let mut publication_missing = false;
     let mut has_persisted_shapes = false;
@@ -715,6 +735,7 @@ async fn poll_changes(
             if active_consumer_count(hub, shape_hub, tenant_id) == 0 {
                 let since = *idle_since.get_or_insert_with(std::time::Instant::now);
                 if since.elapsed() >= IDLE_DISCONNECT_GRACE {
+                    sync.poll_active.store(true, Ordering::Release);
                     if shape_hub.is_some() && shape_tables_ready {
                         has_persisted_shapes =
                             check_has_persisted_shapes(client, has_persisted_shapes).await;
@@ -746,6 +767,7 @@ async fn poll_changes(
                             .await;
                     }
                     sync.poll_epoch.fetch_add(1, Ordering::AcqRel);
+                    sync.poll_active.store(false, Ordering::Release);
                     sync.poll_done_notify.notify_waiters();
                     return Outcome::IdleStandby;
                 }
@@ -754,6 +776,7 @@ async fn poll_changes(
             }
 
             tokio::select! {
+                biased;
                 _ = &mut *stop_rx => return Outcome::Stopped,
                 _ = sync.wake_notify.notified() => {
                     idle_since = None;
@@ -766,6 +789,8 @@ async fn poll_changes(
         if client.is_closed() {
             return Outcome::Retry("the change stream connection closed".to_owned());
         }
+
+        sync.poll_active.store(true, Ordering::Release);
 
         if partitions_refreshed_at.elapsed() >= Duration::from_secs(6 * 60 * 60) {
             partitions_refreshed_at = std::time::Instant::now();
@@ -828,7 +853,10 @@ async fn poll_changes(
                     }
                     publication = Some(PublicationFilter::default());
                 }
-                Err(error) => return Outcome::Retry(error),
+                Err(error) => {
+                    sync.poll_active.store(false, Ordering::Release);
+                    return Outcome::Retry(error);
+                }
             }
         }
 
@@ -837,9 +865,11 @@ async fn poll_changes(
                 .query(DISCARD_SLOT_SQL, &[&slot, &feed.max_changes])
                 .await
             {
+                sync.poll_active.store(false, Ordering::Release);
                 return Outcome::Retry(error.to_string());
             }
             sync.poll_epoch.fetch_add(1, Ordering::AcqRel);
+            sync.poll_active.store(false, Ordering::Release);
             sync.poll_done_notify.notify_waiters();
             continue;
         }
@@ -862,10 +892,12 @@ async fn poll_changes(
         )
         .await
         {
+            sync.poll_active.store(false, Ordering::Release);
             return Outcome::Retry(error);
         }
 
         sync.poll_epoch.fetch_add(1, Ordering::AcqRel);
+        sync.poll_active.store(false, Ordering::Release);
         sync.poll_done_notify.notify_waiters();
     }
 }
