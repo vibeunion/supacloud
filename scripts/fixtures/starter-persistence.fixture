@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { generateKeyPair, SignJWT } from "jose";
 import { COMMAND_PERSISTENCE_SQL, type CommandDatabase, type CommandTransaction } from "@supacloud/db";
-import { ApplicationError, createApplication, type ExecutionEvent } from "@supacloud/elysia";
+import { ApplicationError, createApplication, type ExecutionEvent } from "@supacloud/host";
 import { createApp, readCreatedApplication } from "../src/application";
 import { createReviewPostgresAdapters } from "../src/host/review-postgres";
 import { createCompiledModules } from "../generated/application";

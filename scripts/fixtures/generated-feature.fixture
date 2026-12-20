@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { ApplicationError, type CommandGovernance } from "@supacloud/elysia";
+import { ApplicationError, type CommandGovernance } from "@supacloud/host";
 import { createApp } from "../src/application";
 import type { CaseApprovalReadPort, CaseApprovalWritePort } from "../src/features/case-approval/case-approval.model";
 

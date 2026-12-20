@@ -24,13 +24,13 @@ try {
       renderStarterTaskRecoverySchema(`${rolePrefix}_http`, `${rolePrefix}_worker`));
   }
   const dependencies = new Map<string, string>();
-  for (const name of ["app", "elysia", "contracts", "commands", "db", "compiler", "delivery", "js"]) {
+  for (const name of ["app", "host", "elysia", "contracts", "commands", "db", "compiler", "delivery", "js"]) {
     const directory = join(repo, "packages", name === "js" ? "supacloud-js" : name);
     assert.ok(await Bun.file(join(directory, "dist/" + (name === "contracts" || name === "js" ? "index.mjs" : "index.js"))).exists(), `${name} must be built first`);
     dependencies.set(`@supacloud/${name}`, directory);
   }
-  for (const name of ["elysia", "jose", "typebox", "bun-types", "@types/bun", "typescript"]) {
-    dependencies.set(name, join(repo, "packages/elysia/node_modules", name));
+  for (const name of ["effect", "jose", "typebox", "@types/bun", "typescript"]) {
+    dependencies.set(name, join(repo, "packages/host/node_modules", name));
   }
   dependencies.set("@supabase/supabase-js", join(repo, "packages/management-api/node_modules/@supabase/supabase-js"));
   for (const [name, path] of dependencies) {

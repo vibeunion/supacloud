@@ -121,7 +121,7 @@ try {
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   // Test the release artifacts together before they exist on the public registry.
   manifest.overrides = { ...manifest.overrides };
-  for (const name of ["contracts", "commands", "db", "db-zenstack", "model-tooling", "app", "delivery", "compiler", "elysia", "query", "js"]) {
+  for (const name of ["contracts", "commands", "db", "db-zenstack", "model-tooling", "app", "delivery", "compiler", "host", "elysia", "query", "js"]) {
     const directory = join(repo, "packages", name === "js" ? "supacloud-js" : name);
     await run(starterInstallArgs("workspace"), directory);
     await run(["run", "build"], directory);
@@ -155,7 +155,7 @@ try {
   await copyFile(join(repo, "scripts/fixtures/starter-delivery-compatibility.fixture"), join(project, "tests/delivery-compatibility.ts"));
   await writeFile(manifestPath, JSON.stringify(manifest, null, 2));
   await installStarterConsumer(project, run);
-  await run(["-e", `import { bindCompiledCommand } from "@supacloud/elysia";
+  await run(["-e", `import { bindCompiledCommand } from "@supacloud/host";
 import { createDiagnosticRepairPlan } from "@supacloud/compiler";
 if (typeof bindCompiledCommand !== "function" || typeof createDiagnosticRepairPlan !== "function") {
   throw new Error("Packed development-loop exports are missing");
@@ -378,7 +378,7 @@ if (typeof bindCompiledCommand !== "function" || typeof createDiagnosticRepairPl
     templateManifest.overrides = { ...templateManifest.overrides };
     for (const [name, tarballPath] of tarballs) {
       if (name === "compiler") templateManifest.devDependencies[`@supacloud/${name}`] = tarballPath;
-      else if (name === "app" || name === "elysia") templateManifest.dependencies[`@supacloud/${name}`] = tarballPath;
+      else if (Object.hasOwn(templateManifest.dependencies, `@supacloud/${name}`)) templateManifest.dependencies[`@supacloud/${name}`] = tarballPath;
       templateManifest.overrides[`@supacloud/${name}`] = tarballPath;
     }
     await writeFile(templateManifestPath, JSON.stringify(templateManifest, null, 2));
