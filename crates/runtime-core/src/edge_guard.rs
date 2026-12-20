@@ -285,9 +285,13 @@ mod tests {
             !evaluate_egress_url(&mk_url("http", "169.254.169.254/latest/meta-data"), &policy)
                 .allowed
         );
-        assert!(!evaluate_egress_url(&mk_url("http", "[::ffff:127.0.0.1]/secret"), &policy).allowed);
+        assert!(
+            !evaluate_egress_url(&mk_url("http", "[::ffff:127.0.0.1]/secret"), &policy).allowed
+        );
         assert!(!evaluate_egress_url(&mk_url("file", "/etc/passwd"), &policy).allowed);
-        assert!(!evaluate_egress_url(&mk_url("http", "metadata.google.internal/"), &policy).allowed);
+        assert!(
+            !evaluate_egress_url(&mk_url("http", "metadata.google.internal/"), &policy).allowed
+        );
 
         let mut allow_internal = policy.clone();
         allow_internal.allowed_hosts.push("127.0.0.1".to_owned());

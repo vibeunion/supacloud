@@ -5,12 +5,15 @@
 //! `realtime-core` crate (`rlib` + `cdylib`).
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RankedHit {
     pub doc_id: String,
     pub score: f64,
+    /// Explicit 1-indexed rank from the retrieval leg. Defaults to list order.
+    #[serde(default)]
+    pub rank: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,8 +37,8 @@ pub fn reciprocal_rank_fusion(
     if limit == 0 {
         return Vec::new();
     }
-    let k = if rrf_k.is_finite() && rrf_k > 0.0 {
-        rrf_k
+    let k = if rrf_k.is_finite() {
+        rrf_k.max(1.0)
     } else {
         60.0
     };
@@ -50,44 +53,49 @@ pub fn reciprocal_rank_fusion(
         1.0
     };
 
-    let mut acc: BTreeMap<String, FusedHit> = BTreeMap::new();
-
-    for (idx, hit) in lexical_hits.iter().enumerate() {
-        let rank = idx + 1;
-        let contrib = w_lex / (k + rank as f64);
-        let entry = acc.entry(hit.doc_id.clone()).or_insert_with(|| FusedHit {
-            doc_id: hit.doc_id.clone(),
-            rrf_score: 0.0,
-            lexical_rank: None,
-            vector_rank: None,
-        });
-        if entry.lexical_rank.is_none() {
-            entry.lexical_rank = Some(rank);
-            entry.rrf_score += contrib;
-        }
-    }
+    let mut ordered: Vec<FusedHit> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
 
     for (idx, hit) in vector_hits.iter().enumerate() {
-        let rank = idx + 1;
+        let rank = hit.rank.unwrap_or(idx + 1).max(1);
         let contrib = w_vec / (k + rank as f64);
-        let entry = acc.entry(hit.doc_id.clone()).or_insert_with(|| FusedHit {
-            doc_id: hit.doc_id.clone(),
-            rrf_score: 0.0,
-            lexical_rank: None,
-            vector_rank: None,
+        let pos = *index.entry(hit.doc_id.clone()).or_insert_with(|| {
+            ordered.push(FusedHit {
+                doc_id: hit.doc_id.clone(),
+                rrf_score: 0.0,
+                lexical_rank: None,
+                vector_rank: None,
+            });
+            ordered.len() - 1
         });
+        let entry = &mut ordered[pos];
         if entry.vector_rank.is_none() {
             entry.vector_rank = Some(rank);
             entry.rrf_score += contrib;
         }
     }
 
-    let mut fused: Vec<FusedHit> = acc.into_values().collect();
-    fused.sort_by(|a, b| {
-        b.rrf_score
-            .total_cmp(&a.rrf_score)
-            .then_with(|| a.doc_id.cmp(&b.doc_id))
-    });
+    for (idx, hit) in lexical_hits.iter().enumerate() {
+        let rank = hit.rank.unwrap_or(idx + 1).max(1);
+        let contrib = w_lex / (k + rank as f64);
+        let pos = *index.entry(hit.doc_id.clone()).or_insert_with(|| {
+            ordered.push(FusedHit {
+                doc_id: hit.doc_id.clone(),
+                rrf_score: 0.0,
+                lexical_rank: None,
+                vector_rank: None,
+            });
+            ordered.len() - 1
+        });
+        let entry = &mut ordered[pos];
+        if entry.lexical_rank.is_none() {
+            entry.lexical_rank = Some(rank);
+            entry.rrf_score += contrib;
+        }
+    }
+
+    let mut fused = ordered;
+    fused.sort_by(|a, b| b.rrf_score.total_cmp(&a.rrf_score));
     fused.truncate(limit);
     fused
 }
@@ -102,20 +110,24 @@ mod tests {
             RankedHit {
                 doc_id: "d1".to_owned(),
                 score: 12.0,
+                rank: None,
             },
             RankedHit {
                 doc_id: "d2".to_owned(),
                 score: 10.0,
+                rank: None,
             },
         ];
         let vec = vec![
             RankedHit {
                 doc_id: "d2".to_owned(),
                 score: 0.91,
+                rank: None,
             },
             RankedHit {
                 doc_id: "d3".to_owned(),
                 score: 0.88,
+                rank: None,
             },
         ];
         let out = reciprocal_rank_fusion(&lex, &vec, 60.0, 1.0, 1.0, 10);

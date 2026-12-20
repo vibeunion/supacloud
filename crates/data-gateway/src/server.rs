@@ -78,6 +78,10 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "GET /frontend/v1/projects/:ref/deployments/:deployment_id",
     "GET /frontend/v1/projects/:ref/deployments/:deployment_id/",
     "GET /frontend/v1/projects/:ref/deployments/:deployment_id/*asset_path",
+    "POST /internal/v1/storage/security/validate-key",
+    "POST /internal/v1/storage/security/sigv4/verify",
+    "POST /internal/v1/storage/security/multipart/etag",
+    "POST /internal/v1/storage/security/media/inspect",
 ];
 
 pub struct DataGatewayState {
@@ -200,6 +204,22 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         .route(
             "/frontend/v1/projects/{ref}/deployments/{deployment_id}/{*asset_path}",
             get(handle_frontend_asset).head(handle_frontend_asset),
+        )
+        .route(
+            "/internal/v1/storage/security/validate-key",
+            post(crate::storage_security_routes::handle_validate_storage_key),
+        )
+        .route(
+            "/internal/v1/storage/security/sigv4/verify",
+            post(crate::storage_security_routes::handle_verify_sigv4),
+        )
+        .route(
+            "/internal/v1/storage/security/multipart/etag",
+            post(crate::storage_security_routes::handle_multipart_etag),
+        )
+        .route(
+            "/internal/v1/storage/security/media/inspect",
+            post(crate::storage_security_routes::handle_media_inspect),
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)

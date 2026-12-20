@@ -61,10 +61,9 @@ pub fn validate_bucket_name(bucket: &str) -> Result<(), StorageSecurityError> {
             "bucket name must end with a lowercase ASCII letter or digit",
         ));
     }
-    if !bytes
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'.' || *b == b'_')
-    {
+    if !bytes.iter().all(|b| {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'.' || *b == b'_'
+    }) {
         return Err(StorageSecurityError::new(
             "invalid_bucket_chars",
             "bucket name contains disallowed characters",
@@ -292,7 +291,10 @@ pub fn validate_multipart_parts(
         if part.part_number == 0 || part.part_number > MAX_MULTIPART_PARTS as u32 {
             return Err(StorageSecurityError::new(
                 "invalid_part_number",
-                format!("part number {} out of range 1..={MAX_MULTIPART_PARTS}", part.part_number),
+                format!(
+                    "part number {} out of range 1..={MAX_MULTIPART_PARTS}",
+                    part.part_number
+                ),
             ));
         }
         if part.part_number <= prev {
@@ -314,7 +316,9 @@ pub fn validate_multipart_parts(
 }
 
 /// Computes a deterministic SHA-256 composite ETag for a validated multipart upload.
-pub fn compute_multipart_composite_etag(parts: &[MultipartPartDescriptor]) -> Result<String, StorageSecurityError> {
+pub fn compute_multipart_composite_etag(
+    parts: &[MultipartPartDescriptor],
+) -> Result<String, StorageSecurityError> {
     validate_multipart_parts(parts)?;
     let mut hasher = Sha256::new();
     for part in parts {
@@ -371,9 +375,7 @@ pub fn sniff_media_mime(header: &[u8]) -> Option<&'static str> {
     if header.len() >= 2 && header.starts_with(b"BM") {
         return Some("image/bmp");
     }
-    if header.len() >= 4
-        && (header.starts_with(b"II*\x00") || header.starts_with(b"MM\x00*"))
-    {
+    if header.len() >= 4 && (header.starts_with(b"II*\x00") || header.starts_with(b"MM\x00*")) {
         return Some("image/tiff");
     }
     if header.len() >= 5 && header.starts_with(b"%PDF-") {
@@ -384,6 +386,9 @@ pub fn sniff_media_mime(header: &[u8]) -> Option<&'static str> {
     }
     if header.len() >= 4 && header.starts_with(&[0x7F, b'E', b'L', b'F']) {
         return Some("application/x-elf");
+    }
+    if header.len() >= 4 && header.starts_with(&[0x00, b'a', b's', b'm']) {
+        return Some("application/wasm");
     }
     if header.len() >= 4
         && (header.starts_with(&[0xFE, 0xED, 0xFA, 0xCF])
@@ -421,6 +426,7 @@ pub fn inspect_upload_security(declared_mime: &str, sample: &[u8]) -> MediaInspe
             "application/x-elf"
                 | "application/x-mach-binary"
                 | "application/x-dosexec"
+                | "application/wasm"
                 | "text/x-shellscript"
         ) {
             risk = MediaRiskLevel::Blocked;
@@ -533,6 +539,11 @@ mod tests {
         let blocked = inspect_upload_security("image/png", &elf);
         assert_eq!(blocked.risk, MediaRiskLevel::Blocked);
         assert!(blocked.reasons.contains(&"executable_binary_blocked"));
+
+        let wasm = [0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        let wasm_blocked = inspect_upload_security("image/png", &wasm);
+        assert_eq!(wasm_blocked.risk, MediaRiskLevel::Blocked);
+        assert!(wasm_blocked.reasons.contains(&"executable_binary_blocked"));
 
         let svg_xss = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>";
         let svg_report = inspect_upload_security("image/svg+xml", svg_xss);

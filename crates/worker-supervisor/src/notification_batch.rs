@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NotificationCandidate {
     pub id: String,
     pub channel: String,
@@ -13,6 +14,7 @@ pub struct NotificationCandidate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NotificationBatch {
     pub channel: String,
     pub ids: Vec<String>,
@@ -25,13 +27,16 @@ pub fn plan_notification_batches(
     max_batch_size: usize,
 ) -> (Vec<NotificationBatch>, Vec<String>) {
     let chunk_size = max_batch_size.max(1);
-    let mut seen_keys = HashSet::new();
+    let mut seen_keys: HashSet<(&str, &str)> = HashSet::new();
     let mut duplicates = Vec::new();
     let mut by_channel: BTreeMap<String, Vec<&NotificationCandidate>> = BTreeMap::new();
 
     for candidate in candidates {
         if !candidate.idempotency_key.is_empty()
-            && !seen_keys.insert(candidate.idempotency_key.as_str())
+            && !seen_keys.insert((
+                candidate.channel.as_str(),
+                candidate.idempotency_key.as_str(),
+            ))
         {
             duplicates.push(candidate.id.clone());
             continue;
@@ -64,6 +69,7 @@ pub enum DeliveryDisposition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeliveryOutcomeDecision {
     pub disposition: DeliveryDisposition,
     pub next_retry_delay_ms: Option<u64>,
@@ -155,6 +161,35 @@ mod tests {
         assert_eq!(batches.len(), 2);
         assert_eq!(batches[0].ids, vec!["n4".to_owned(), "n3".to_owned()]);
         assert_eq!(batches[1].ids, vec!["n1".to_owned()]);
+    }
+
+    #[test]
+    fn dedup_scopes_idempotency_keys_per_channel() {
+        let items = vec![
+            NotificationCandidate {
+                id: "email-1".to_owned(),
+                channel: "email".to_owned(),
+                idempotency_key: "shared".to_owned(),
+                priority: 1,
+            },
+            NotificationCandidate {
+                id: "sms-1".to_owned(),
+                channel: "sms".to_owned(),
+                idempotency_key: "shared".to_owned(),
+                priority: 1,
+            },
+            NotificationCandidate {
+                id: "sms-2".to_owned(),
+                channel: "sms".to_owned(),
+                idempotency_key: "shared".to_owned(),
+                priority: 2,
+            },
+        ];
+        let (batches, dups) = plan_notification_batches(&items, 10);
+        assert_eq!(dups, vec!["sms-2".to_owned()]);
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].channel, "email");
+        assert_eq!(batches[1].ids, vec!["sms-1".to_owned()]);
     }
 
     #[test]

@@ -981,4 +981,130 @@ mod tests {
         assert!(!crate::is_worker_supervisor_tcp_disabled(Some("0")));
         assert!(!crate::is_worker_supervisor_tcp_disabled(None));
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn notification_batch_endpoints_work_over_uds() {
+        use crate::async_scheduler::{ActiveTaskAbortRegistry, AsyncSchedulerMetrics};
+        use crate::pool::WorkerPoolSupervisor;
+        use crate::server::{build_supervisor_router, SupervisorHttpState};
+        use serde_json::{json, Value};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let driver = Arc::new(MockDriver {
+            hang_destroy: AtomicBool::new(false),
+            kills: AtomicUsize::new(0),
+        });
+        let pool = Arc::new(WorkerPoolSupervisor::new(
+            2,
+            4,
+            128 * 1024 * 1024,
+            Duration::from_millis(50),
+            driver,
+        ));
+        let token = "n".repeat(32);
+        let closed_bun = format!("{}://127.0.0.1:9", "http");
+        let app = build_supervisor_router(Arc::new(SupervisorHttpState {
+            pool,
+            bun_worker_url: closed_bun,
+            http: reqwest::Client::new(),
+            scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
+            task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
+            scheduler_runtime: None,
+            log_pipeline_metrics: None,
+            poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(crate::hotpath_admission::BoundedAdmissionController::new(
+                8, 2,
+            )),
+            internal_token: Some(token.clone()),
+        }));
+
+        let tmp = tempfile::Builder::new()
+            .prefix("scw-notif-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock_path = tmp.path().join("sup.sock");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let sock_bg = sock_path.clone();
+        let cancel_bg = cancel.clone();
+        tokio::spawn(async move {
+            let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock_bg, app, cancel_bg).await;
+        });
+        for _ in 0..50 {
+            if sock_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(sock_path.exists());
+
+        let bearer = format!("Bearer {token}");
+        let headers = [
+            ("content-type", "application/json"),
+            ("authorization", bearer.as_str()),
+        ];
+
+        // 1. Unauthorized check
+        let plan_body = serde_json::to_vec(&json!({
+            "maxBatchSize": 2,
+            "candidates": [
+                { "id": "n1", "channel": "email", "idempotencyKey": "k1", "priority": 1 },
+                { "id": "n2", "channel": "email", "idempotencyKey": "k1", "priority": 9 },
+                { "id": "n3", "channel": "email", "idempotencyKey": "k2", "priority": 5 },
+                { "id": "n4", "channel": "email", "idempotencyKey": "k3", "priority": 8 }
+            ]
+        }))
+        .unwrap();
+        let (code, _) = supacloud_runtime_core::uds::uds_http1_exchange(
+            &sock_path,
+            "POST",
+            "/v1/notifications/plan-batches",
+            &[("content-type", "application/json")],
+            &plan_body,
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 401);
+
+        // 2. Plan batches over UDS
+        let (code, resp) = supacloud_runtime_core::uds::uds_http1_exchange(
+            &sock_path,
+            "POST",
+            "/v1/notifications/plan-batches",
+            &headers,
+            &plan_body,
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 200);
+        let plan_json: Value = serde_json::from_slice(&resp).unwrap();
+        assert_eq!(plan_json["duplicates"], json!(["n2"]));
+        assert_eq!(plan_json["batches"][0]["ids"], json!(["n4", "n3"]));
+
+        // 3. Evaluate outcome over UDS
+        let outcome_body = serde_json::to_vec(&json!({
+            "statusCode": 429,
+            "attempt": 3,
+            "maxAttempts": 5,
+            "baseDelayMs": 1000,
+            "maxDelayMs": 30000
+        }))
+        .unwrap();
+        let (code, resp) = supacloud_runtime_core::uds::uds_http1_exchange(
+            &sock_path,
+            "POST",
+            "/v1/notifications/evaluate-outcome",
+            &headers,
+            &outcome_body,
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 200);
+        let outcome_json: Value = serde_json::from_slice(&resp).unwrap();
+        assert_eq!(outcome_json["disposition"], "retry");
+        assert_eq!(outcome_json["nextRetryDelayMs"], 4000);
+
+        cancel.cancel();
+    }
 }

@@ -7817,6 +7817,7 @@ name = "supacloud-office-converter"
 version = "0.1.0"
 dependencies = [
  "office_oxide",
+ "serde_json",
 ]
 
 [[package]]
