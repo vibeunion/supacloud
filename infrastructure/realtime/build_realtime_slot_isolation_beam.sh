@@ -21,7 +21,33 @@ REALTIME_SLOT_ISOLATION_OUTPUT_DIR="${1:-${REALTIME_SLOT_ISOLATION_OUTPUT_DIR:-/
 REALTIME_SLOT_ISOLATION_APPLY_SCRIPT="${REALTIME_SLOT_ISOLATION_APPLY_SCRIPT:-}"
 REALTIME_SLOT_ISOLATION_MODULE="Elixir.Realtime.Tenants.ReplicationConnection.beam"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PINNED_VERIFY_SCRIPT="$SCRIPT_DIR/verify_slot_isolation_artifact.py"
+PINNED_VERIFY_SCRIPT="$SCRIPT_DIR/verify_slot_isolation_artifact.sh"
+run_platformd_realtime() {
+    local repo_candidate
+    repo_candidate="$(cd -P "$SCRIPT_DIR/../.." 2>/dev/null && pwd || true)"
+    local candidate
+    for candidate in \
+        "${SUPACLOUD_PLATFORMD_BIN:-}" \
+        "${repo_candidate:+$repo_candidate/crates/target/debug/supacloud-platformd}" \
+        "${repo_candidate:+$repo_candidate/crates/target/release/supacloud-platformd}" \
+        "/usr/local/bin/supacloud-platformd" \
+        "/opt/supacloud/current/core/bin/supacloud-platformd"; do
+        if [[ -n "$candidate" && -x "$candidate" && ! -d "$candidate" ]]; then
+            "$candidate" realtime-slot-isolation "$@"
+            return $?
+        fi
+    done
+    if command -v supacloud-platformd >/dev/null 2>&1; then
+        supacloud-platformd realtime-slot-isolation "$@"
+        return $?
+    fi
+    if [[ -n "$repo_candidate" && -f "$repo_candidate/crates/Cargo.toml" ]] && command -v cargo >/dev/null 2>&1; then
+        cargo run --quiet --manifest-path "$repo_candidate/crates/Cargo.toml" -p supacloud-platformd --locked -- realtime-slot-isolation "$@"
+        return $?
+    fi
+    printf 'supacloud-platformd is required to build the Realtime slot-isolation artifact\n' >&2
+    return 1
+}
 if [[ -n "${REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT:-}" && "$REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT" != "$PINNED_VERIFY_SCRIPT" ]]; then
     printf 'Realtime slot-isolation verifier override is not allowed\n' >&2
     exit 1
@@ -81,10 +107,10 @@ else
 fi
 
 if [[ -z "$REALTIME_SLOT_ISOLATION_APPLY_SCRIPT" ]]; then
-    REALTIME_SLOT_ISOLATION_APPLY_SCRIPT="$SCRIPT_DIR/apply-slot-isolation.py"
+    REALTIME_SLOT_ISOLATION_APPLY_SCRIPT="$SCRIPT_DIR/apply-slot-isolation.sh"
 fi
 
-for command_name in git python3 install uname; do
+for command_name in git install uname; do
     command -v "$command_name" >/dev/null 2>&1 || {
         printf '%s is required to build the Realtime slot-isolation artifact\n' "$command_name" >&2
         exit 1
@@ -129,7 +155,7 @@ manifest_path="$REALTIME_SLOT_ISOLATION_OUTPUT_DIR/manifest.json"
 beam_path="$REALTIME_SLOT_ISOLATION_OUTPUT_DIR/$REALTIME_SLOT_ISOLATION_MODULE"
 
 if [[ "${REALTIME_SLOT_ISOLATION_FORCE_REBUILD:-false}" != "true" && -f "$manifest_path" && -f "$beam_path" ]]; then
-    if python3 "$REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT" \
+    if "$REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT" \
         --artifact-dir "$REALTIME_SLOT_ISOLATION_OUTPUT_DIR" \
         --manifest "$manifest_path" \
         --beam "$beam_path" \
@@ -180,7 +206,7 @@ actual_source_sha="$(sha256_file "$source_path")"
     printf 'Realtime source checksum mismatch: expected %s, got %s\n' "$REALTIME_SOURCE_FILE_SHA256" "$actual_source_sha" >&2
     exit 1
 }
-python3 "$REALTIME_SLOT_ISOLATION_APPLY_SCRIPT" "$source_path"
+"$REALTIME_SLOT_ISOLATION_APPLY_SCRIPT" "$source_path"
 actual_patched_sha="$(sha256_file "$source_path")"
 [[ "$actual_patched_sha" == "$REALTIME_PATCHED_SOURCE_FILE_SHA256" ]] || {
     printf 'Realtime patched source checksum mismatch: expected %s, got %s\n' "$REALTIME_PATCHED_SOURCE_FILE_SHA256" "$actual_patched_sha" >&2
@@ -193,7 +219,7 @@ fi
 if ! "$CONTAINER_RUNTIME_BIN" image inspect "$REALTIME_BUILDER_IMAGE" >/dev/null 2>&1; then
     "$CONTAINER_RUNTIME_BIN" pull "$REALTIME_BUILDER_IMAGE"
 fi
-python3 - \
+run_platformd_realtime verify-images \
     "$CONTAINER_RUNTIME_BIN" \
     "$REALTIME_ARCHITECTURE" \
     "$REALTIME_RESOLVED_IMAGE" \
@@ -202,62 +228,7 @@ python3 - \
     "$REALTIME_CONFIG_DIGEST" \
     "$REALTIME_BUILDER_IMAGE" \
     "$REALTIME_BUILDER_IMAGE_INDEX_DIGEST" \
-    "$BUILDER_PLATFORM_MANIFEST_DIGEST" <<'PY'
-import json, subprocess, sys
-(
-    runtime,
-    arch,
-    runtime_image,
-    runtime_index_digest,
-    runtime_platform_digest,
-    runtime_config_digest,
-    builder_image,
-    builder_index_digest,
-    builder_platform_digest,
-) = sys.argv[1:]
-
-def verify(image, role, index_digest, platform_digest, config_digest=None):
-    data = json.loads(subprocess.check_output([runtime, "image", "inspect", image], text=True))[0]
-    actual_arch = data.get("Architecture") or data.get("architecture")
-    if actual_arch == "x86_64":
-        actual_arch = "amd64"
-    elif actual_arch == "aarch64":
-        actual_arch = "arm64"
-    if actual_arch != arch:
-        raise SystemExit(f"{role} image architecture is outside the trust root")
-
-    actual_id = str(data.get("Id") or data.get("ID") or "")
-    if actual_id and not actual_id.startswith("sha256:"):
-        actual_id = "sha256:" + actual_id
-    if config_digest and actual_id != config_digest:
-        # Docker's containerd store exposes the OCI index as Id. Accept only
-        # that exact alias with a matching typed descriptor, never an arbitrary Id.
-        descriptor = data.get("Descriptor") or {}
-        if not (
-            actual_id == index_digest
-            and isinstance(descriptor, dict)
-            and descriptor.get("digest") == index_digest
-            and descriptor.get("mediaType") in {
-                "application/vnd.oci.image.index.v1+json",
-                "application/vnd.docker.distribution.manifest.list.v2+json",
-            }
-        ):
-            raise SystemExit(f"{role} image config digest is outside the trust root")
-
-    observed_digests = {str(data.get("Digest") or "")}
-    observed_digests.update(str(value).rsplit("@", 1)[-1] for value in (data.get("RepoDigests") or []))
-    if not observed_digests.intersection({index_digest, platform_digest}):
-        raise SystemExit(f"{role} image digest is outside the trust root")
-
-verify(
-    runtime_image,
-    "runtime",
-    runtime_index_digest,
-    runtime_platform_digest,
-    runtime_config_digest,
-)
-verify(builder_image, "builder", builder_index_digest, builder_platform_digest)
-PY
+    "$BUILDER_PLATFORM_MANIFEST_DIGEST"
 container_id="$("$CONTAINER_RUNTIME_BIN" create "$REALTIME_RESOLVED_IMAGE" /bin/true)"
 "$CONTAINER_RUNTIME_BIN" cp "$container_id:/app/lib" "$runtime_dir/"
 "$CONTAINER_RUNTIME_BIN" rm -f "$container_id" >/dev/null
@@ -317,20 +288,10 @@ ELIXIR
 
 beam_sha="$(sha256_file "$compiled_dir/$REALTIME_SLOT_ISOLATION_MODULE")"
 manifest_tmp="$workdir/manifest.json"
-python3 - "$manifest_tmp" "$REALTIME_ARCHITECTURE" "$beam_sha" "$REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT" <<'PY'
-import json
-import importlib.util
-import pathlib
-import sys
-
-output, architecture, beam_sha, verifier_path = sys.argv[1:]
-spec = importlib.util.spec_from_file_location("slot_verifier", verifier_path)
-module = importlib.util.module_from_spec(spec)
-assert spec and spec.loader
-spec.loader.exec_module(module)
-payload = module.expected_manifest(architecture, beam_sha)
-pathlib.Path(output).write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n")
-PY
+run_platformd_realtime write-manifest \
+    --output "$manifest_tmp" \
+    --architecture "$REALTIME_ARCHITECTURE" \
+    --beam-sha256 "$beam_sha"
 
 install -d -m 0755 "$REALTIME_SLOT_ISOLATION_OUTPUT_DIR"
 install -m 0444 "$compiled_dir/$REALTIME_SLOT_ISOLATION_MODULE" "$REALTIME_SLOT_ISOLATION_OUTPUT_DIR/.$REALTIME_SLOT_ISOLATION_MODULE.new"
@@ -339,7 +300,7 @@ mv -f "$REALTIME_SLOT_ISOLATION_OUTPUT_DIR/.$REALTIME_SLOT_ISOLATION_MODULE.new"
 mv -f "$REALTIME_SLOT_ISOLATION_OUTPUT_DIR/.manifest.json.new" "$manifest_path"
 chmod 0755 "$REALTIME_SLOT_ISOLATION_OUTPUT_DIR"
 chmod 0444 "$beam_path" "$manifest_path"
-python3 "$REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT" \
+"$REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT" \
     --artifact-dir "$REALTIME_SLOT_ISOLATION_OUTPUT_DIR" \
     --manifest "$manifest_path" \
     --beam "$beam_path" \

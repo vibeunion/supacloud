@@ -40,7 +40,7 @@ Environment=REALTIME_SLOT_ISOLATION_ARTIFACT_DIR=/opt/supacloud/realtime-slot-is
 Environment=REALTIME_SLOT_ISOLATION_MANIFEST=/opt/supacloud/realtime-slot-isolation/manifest.json
 Environment=REALTIME_SLOT_ISOLATION_BEAM=/opt/supacloud/realtime-slot-isolation/Elixir.Realtime.Tenants.ReplicationConnection.beam
 Environment=REALTIME_SLOT_ISOLATION_LAUNCHER=/usr/local/libexec/supacloud/realtime-launcher
-Environment=REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT=/usr/local/libexec/supacloud/verify_slot_isolation_artifact.py
+Environment=REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT=/usr/local/libexec/supacloud/verify_slot_isolation_artifact.sh
 Environment=CONTAINER_RUNTIME=/usr/bin/podman
 EnvironmentFile=/etc/supabase/realtime-service.env
 

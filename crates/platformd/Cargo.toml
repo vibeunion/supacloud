@@ -17,16 +17,22 @@ supacloud-data-gateway.workspace = true
 supacloud-worker-supervisor.workspace = true
 supacloud-jit-gateway.workspace = true
 supacloud-pingap-edge.workspace = true
+supacloud-fs-authority.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+hmac.workspace = true
 hex.workspace = true
 base64.workspace = true
 ring.workspace = true
 jiff.workspace = true
 uuid.workspace = true
 reqwest.workspace = true
-
-[dev-dependencies]
+regex.workspace = true
+ipnet.workspace = true
+url.workspace = true
+percent-encoding.workspace = true
+libc.workspace = true
+rustix.workspace = true
 tempfile.workspace = true
