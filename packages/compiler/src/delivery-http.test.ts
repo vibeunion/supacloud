@@ -9,7 +9,7 @@ import { requireValue, writeFixtureProject } from "./fixtures/helpers";
 import { FIXTURE_TSCONFIG, RUNTIME_SOURCE } from "./fixtures/runtime-source";
 import { createDeliveryExecutionContextPack } from "./delivery-context";
 
-const runtime = "@supacloud/elysia";
+const runtime = "@supacloud/host";
 const hostSource = `import { createApplication, type CompiledModule } from ${JSON.stringify(runtime)};
 export function createDeliveryApplication(modules: CompiledModule[]) {
   const app = createApplication({ modules });
@@ -24,8 +24,7 @@ export function createDeliveryApplication(modules: CompiledModule[]) {
 async function fixture() {
   const project = await mkdtemp(join(tmpdir(), "delivery-http-"));
   await mkdir(join(project, "node_modules/@supacloud"), { recursive: true });
-  await symlink(resolve(import.meta.dir, "../../elysia"), join(project, "node_modules/@supacloud/elysia"));
-  await symlink(resolve(import.meta.dir, "../../elysia/node_modules/elysia"), join(project, "node_modules/elysia"));
+  await symlink(resolve(import.meta.dir, "../../host"), join(project, "node_modules/@supacloud/host"));
   await symlink(resolve(import.meta.dir, "../node_modules/@types"), join(project, "node_modules/@types"));
   await symlink(resolve(import.meta.dir, "../node_modules/bun-types"), join(project, "node_modules/bun-types"));
   await writeFixtureProject(project, {
@@ -82,7 +81,7 @@ test("detached execution feedback uses its verified build snapshot without curre
           @Get("/", {response: {type: "string"}}) status(): string {throw new Error("private-business-value");}
         }
         @Module({name: "health", controllers: [HealthController]}) export class HealthModule {}`,
-      "src/host.ts": `import { createApplication, type CompiledModule, type ExecutionEvent } from "@supacloud/elysia";
+      "src/host.ts": `import { createApplication, type CompiledModule, type ExecutionEvent } from "@supacloud/host";
         export function createDeliveryApplication(modules: CompiledModule[]) {
           const events: ExecutionEvent[] = [];
           const app = createApplication({ modules, requestContext: () => ({ requestId: "delivered-feedback" }),
