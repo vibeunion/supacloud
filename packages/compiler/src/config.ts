@@ -11,6 +11,7 @@ import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaC
 import type {
   CommandExecutionCapabilities,
   CompileOptions,
+  CompilerHostTarget,
   DefaultAspectsConfig,
   GovernanceProfileName,
   GraphqlOptions,
@@ -58,7 +59,11 @@ export interface SupaCloudConfig {
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  hostTarget?: CompilerHostTarget;
+  omitRuntimeSchemas?: boolean;
   generateRouteValidators?: boolean;
+  generateRouteDecoders?: boolean;
+  generateResponseSerializers?: boolean;
   generateValidators?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb?: boolean;
@@ -83,7 +88,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
   | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts"
-  | "generateRouteValidators" | "generateValidators"
+  | "hostTarget" | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "governance" | "hygiene" | "defaultAspects" | "permissions"
 >> & {
   include: string[];
@@ -263,7 +268,11 @@ function validateGovernanceConfig(config: {
   generateApiSmoke?: unknown;
   generateI18n?: unknown;
   generateOfficeContracts?: unknown;
+  hostTarget?: unknown;
+  omitRuntimeSchemas?: unknown;
   generateRouteValidators?: unknown;
+  generateRouteDecoders?: unknown;
+  generateResponseSerializers?: unknown;
   generateValidators?: unknown;
 }): void {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -322,8 +331,11 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "generateRouteValidators", "generateValidators"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
+  }
+  if (config.hostTarget !== undefined && config.hostTarget !== "elysia" && config.hostTarget !== "bun-native") {
+    throw new Error("hostTarget must be \"elysia\" or \"bun-native\".");
   }
   if (config.permissions !== undefined) {
     if (!isRecord(config.permissions)
@@ -495,7 +507,11 @@ export function resolveSupacloudConfig(
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  hostTarget?: CompilerHostTarget;
+  omitRuntimeSchemas?: boolean;
   generateRouteValidators?: boolean;
+  generateRouteDecoders?: boolean;
+  generateResponseSerializers?: boolean;
   generateValidators?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb: boolean;
@@ -550,7 +566,11 @@ export function resolveSupacloudConfig(
     ...(resolved.generateApiSmoke === undefined ? {} : { generateApiSmoke: resolved.generateApiSmoke }),
     ...(resolved.generateI18n === undefined ? {} : { generateI18n: resolved.generateI18n }),
     ...(resolved.generateOfficeContracts === undefined ? {} : { generateOfficeContracts: resolved.generateOfficeContracts }),
+    ...(resolved.hostTarget === undefined ? {} : { hostTarget: resolved.hostTarget }),
+    ...(resolved.omitRuntimeSchemas === undefined ? {} : { omitRuntimeSchemas: resolved.omitRuntimeSchemas }),
     ...(resolved.generateRouteValidators === undefined ? {} : { generateRouteValidators: resolved.generateRouteValidators }),
+    ...(resolved.generateRouteDecoders === undefined ? {} : { generateRouteDecoders: resolved.generateRouteDecoders }),
+    ...(resolved.generateResponseSerializers === undefined ? {} : { generateResponseSerializers: resolved.generateResponseSerializers }),
     ...(resolved.generateValidators === undefined ? {} : { generateValidators: resolved.generateValidators }),
     ...(resolved.allowRouteCommandBindings === undefined ? {} : { allowRouteCommandBindings: resolved.allowRouteCommandBindings }),
     disallowControllerDirectDb: resolved.disallowControllerDirectDb ?? DEFAULT_SUPACLOUD_CONFIG.disallowControllerDirectDb,
