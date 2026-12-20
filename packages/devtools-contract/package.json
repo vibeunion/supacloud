@@ -12,10 +12,15 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist", "README.md", "NOTICE", "LICENSE-APACHE-2.0.txt"],
+  "files": [
+    "dist",
+    "README.md",
+    "NOTICE",
+    "LICENSE-APACHE-2.0.txt"
+  ],
   "scripts": {
     "build": "bun build src/index.ts --outdir dist --target node && tsc -p tsconfig.json --emitDeclarationOnly",
-    "typecheck": "bun check --no-script -p tsconfig.json",
+    "typecheck": "bun check --no-script -i -p tsconfig.json",
     "test": "bun test"
   },
   "dependencies": {

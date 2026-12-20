@@ -17,7 +17,7 @@
     "check:platform-source": "bun run scripts/check_platform_source.ts",
     "check:jsonb-bindings": "bun run scripts/check_jsonb_bindings.ts",
     "test:type-safety": "bun run scripts/check_type_safety.ts --test",
-    "typecheck:tools": "bun check --no-script -p tsconfig.tools.json",
+    "typecheck:tools": "bun check --no-script -i -p tsconfig.tools.json",
     "check:public-api": "bun scripts/check_public_api.ts",
     "update:public-api": "bun scripts/check_public_api.ts --update",
     "check:diagnostic-docs": "bun scripts/check_diagnostic_docs.ts",
@@ -34,6 +34,9 @@
     "check:workspace-sync": "node scripts/workspace/starter-sync.mjs --check",
     "workspace:sync": "bun scripts/workspace/sync-public-api.mjs",
     "workspace:verify-prepare": "node scripts/workspace/prepare.mjs",
-    "workspace:context": "bun scripts/workspace/context.mjs"
+    "workspace:context": "bun scripts/workspace/context.mjs",
+    "fmt": "bun fmt --no-script scripts packages",
+    "fmt:check": "bun fmt --no-script --check scripts packages",
+    "fmt:changed": "bun fmt --no-script --changed"
   }
 }
