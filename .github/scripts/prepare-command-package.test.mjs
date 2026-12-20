@@ -537,10 +537,8 @@ test('worker publication rewrites the local delivery dependency before build', (
 test('later npm publish steps keep running after an earlier package fails', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
   for (const stepName of [
-    'Publish SupaCloud Lite to NPM',
     'Publish function adapter to NPM',
     'Publish app framework metadata to NPM',
-    'Publish elysia adapter to NPM',
   ]) {
     const start = workflow.indexOf(`- name: ${stepName}`);
     const end = workflow.indexOf('\n      - name:', start + 1);
@@ -689,4 +687,19 @@ test('Realtime core download for Lite npm publication uses !cancelled() so earli
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
   const download = workflow.split('- name: Download Realtime cores for the npm package\n')[1]?.split('\n      - name:')[0] ?? '';
   assert.match(download, /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*needs\.stage-supacloud-lite-realtime-cores\.result == 'success'/);
+});
+
+
+test('native host is published before all npm consumers', () => {
+  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
+  const host = workflow.indexOf('- name: Publish native host to NPM');
+  assert.ok(host > workflow.indexOf('- name: Publish app framework metadata to NPM'));
+  const hostStep = workflow.slice(host).split('\n      - name:')[0];
+  assert.match(hostStep, /outputs\.host_released[\s\S]*inputs\.recover_npm/);
+  assert.match(hostStep, /bun run build[\s\S]*prepare-command-package\.mjs[\s\S]*publish-npm-package\.mjs/);
+  for (const name of ['SupaCloud Lite', 'elysia adapter', 'cli']) {
+    const start = workflow.indexOf(`- name: Publish ${name} to NPM`);
+    assert.ok(start > host);
+    assert.match(workflow.slice(start).split('\n      - name:')[0], /steps\.publish_host\.outcome != 'failure'/);
+  }
 });
