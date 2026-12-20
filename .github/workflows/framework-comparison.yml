@@ -133,7 +133,7 @@ jobs:
       - name: Build the SupaCloud compiler and runtime adapters
         if: steps.release_scope.outputs.run == 'true'
         run: |
-          for package in contracts delivery commands db compiler host app elysia; do
+          for package in contracts delivery commands db compiler app host elysia; do
             (cd "packages/$package" && bun install --frozen-lockfile && bun run build)
           done
           SUPACLOUD_CORE_VERSION=$(node -p "require('./packages/elysia/package.json').version")
