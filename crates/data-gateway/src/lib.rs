@@ -1,5 +1,6 @@
 pub mod ai_gateway;
 pub mod capability;
+pub mod data_kernels;
 pub mod frontend_plane;
 pub mod gateway;
 pub mod locks;
