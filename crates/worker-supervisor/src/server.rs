@@ -46,6 +46,8 @@ pub const WORKER_SUPERVISOR_ROUTES: &[&str] = &[
     "POST /v1/outbox/plan-batch",
     "POST /v1/outbox/evaluate-outcomes",
     "POST /v1/sla/evaluate",
+    "POST /v1/notifications/plan-batches",
+    "POST /v1/notifications/evaluate-outcome",
     "POST /dispatch/:project_ref/:slug",
     "GET /dispatch/:project_ref/:slug",
     "POST /dispatch/:project_ref/:slug/*rest",
@@ -55,6 +57,7 @@ pub const WORKER_SUPERVISOR_ROUTES: &[&str] = &[
 pub struct SupervisorHttpState {
     pub pool: Arc<WorkerPoolSupervisor>,
     pub bun_worker_url: String,
+    pub bun_worker_tcp_fallback_url: Option<String>,
     pub http: reqwest::Client,
     pub scheduler_metrics: Arc<AsyncSchedulerMetrics>,
     pub task_aborts: Arc<ActiveTaskAbortRegistry>,
@@ -120,6 +123,14 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
             post(evaluate_outbox_outcomes_endpoint),
         )
         .route("/v1/sla/evaluate", post(evaluate_approval_sla_endpoint))
+        .route(
+            "/v1/notifications/plan-batches",
+            post(plan_notification_batches_endpoint),
+        )
+        .route(
+            "/v1/notifications/evaluate-outcome",
+            post(evaluate_notification_outcome_endpoint),
+        )
         .route("/dispatch/{project_ref}/{slug}", any(dispatch_root))
         .route(
             "/dispatch/{project_ref}/{slug}/{*rest}",
@@ -508,6 +519,81 @@ async fn dispatch_subpath(
     .await
 }
 
+fn req_method_for(method: &Method) -> reqwest::Method {
+    reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST)
+}
+
+async fn forward_to_bun_worker_tcp(
+    state: &SupervisorHttpState,
+    headers: &HeaderMap,
+    project_ref: &str,
+    target: &str,
+    req_method: reqwest::Method,
+    body: axum::body::Bytes,
+    warning: Option<String>,
+) -> Response {
+    let mut outbound = state.http.request(req_method, target);
+    for (name, value) in headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host" | "content-length" | "connection" | "x-project-ref" | "x-supacloud-project-ref"
+        ) {
+            continue;
+        }
+        if let (Ok(n), Ok(v)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()),
+            reqwest::header::HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            outbound = outbound.header(n, v);
+        }
+    }
+    outbound = outbound
+        .header("x-project-ref", project_ref)
+        .header("x-supacloud-project-ref", project_ref)
+        .body(body.to_vec());
+    match outbound.send().await {
+        Ok(resp) => {
+            let code =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let resp_headers = resp.headers().clone();
+            let bytes = resp.bytes().await.unwrap_or_default();
+            let mut out = (code, bytes).into_response();
+            for (name, value) in &resp_headers {
+                let lower = name.as_str().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "connection"
+                        | "keep-alive"
+                        | "proxy-authenticate"
+                        | "proxy-authorization"
+                        | "te"
+                        | "trailer"
+                        | "transfer-encoding"
+                        | "upgrade"
+                        | "content-length"
+                ) {
+                    continue;
+                }
+                if let (Ok(n), Ok(v)) = (
+                    axum::http::HeaderName::from_bytes(name.as_str().as_bytes()),
+                    axum::http::HeaderValue::from_bytes(value.as_bytes()),
+                ) {
+                    out.headers_mut().insert(n, v);
+                }
+            }
+            if let Some(w) = warning {
+                if let Ok(hv) = axum::http::HeaderValue::from_str(&w) {
+                    out.headers_mut()
+                        .insert("x-supacloud-compat-deprecation", hv);
+                }
+            }
+            out
+        }
+        Err(err) => map_sup_err(SupervisorError::ExecutionFailed(err.to_string())),
+    }
+}
+
 fn append_query(path: String, query: Option<String>) -> String {
     match query.as_deref().filter(|q| !q.is_empty()) {
         Some(q) => format!("{path}?{q}"),
@@ -542,6 +628,67 @@ async fn forward_to_bun_worker(
         slug,
         subpath
     );
+    #[cfg(unix)]
+    if let Ok(endpoint) = supacloud_runtime_core::uds::ServiceEndpoint::parse(&state.bun_worker_url)
+    {
+        if let Some(socket_path) = endpoint.unix_path_ref() {
+            let mut forwarded = Vec::new();
+            for (name, value) in &headers {
+                let lower = name.as_str().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "host"
+                        | "content-length"
+                        | "connection"
+                        | "x-project-ref"
+                        | "x-supacloud-project-ref"
+                ) {
+                    continue;
+                }
+                if let Ok(value) = value.to_str() {
+                    forwarded.push((name.as_str(), value));
+                }
+            }
+            forwarded.push(("x-project-ref", &project_ref));
+            forwarded.push(("x-supacloud-project-ref", &project_ref));
+            let path = format!("/{slug}{subpath}");
+            return match supacloud_runtime_core::uds::uds_http1_exchange(
+                socket_path,
+                method.as_str(),
+                &path,
+                &forwarded,
+                &body,
+            )
+            .await
+            {
+                Ok((status, bytes)) => (
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+                    bytes,
+                )
+                    .into_response(),
+                Err(err) => {
+                    if let Some(fallback_url) = state.bun_worker_tcp_fallback_url.as_deref() {
+                        tracing::warn!(error = %err, fallback_url, "UDS edge runtime failed; using explicitly enabled TCP fallback");
+                        let target =
+                            format!("{}/{slug}{}", fallback_url.trim_end_matches('/'), subpath);
+                        return forward_to_bun_worker_tcp(
+                            &state,
+                            &headers,
+                            &project_ref,
+                            &target,
+                            req_method_for(&method),
+                            body,
+                            warning.clone(),
+                        )
+                        .await;
+                    }
+                    tracing::error!(error = %err, "UDS edge runtime failed and TCP fallback is disabled");
+                    map_sup_err(SupervisorError::ExecutionFailed(err.to_string()))
+                }
+            };
+        }
+    }
+
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
     let mut outbound = state.http.request(req_method, &target);
@@ -615,4 +762,61 @@ async fn forward_to_bun_worker(
         }
         Err(err) => map_sup_err(SupervisorError::ExecutionFailed(err.to_string())),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanNotificationBatchesRequest {
+    pub candidates: Vec<crate::notification_batch::NotificationCandidate>,
+    #[serde(default = "default_notification_batch_size")]
+    pub max_batch_size: usize,
+}
+
+fn default_notification_batch_size() -> usize {
+    50
+}
+
+async fn plan_notification_batches_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<PlanNotificationBatchesRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    let (batches, duplicates) =
+        crate::notification_batch::plan_notification_batches(&req.candidates, req.max_batch_size);
+    (
+        StatusCode::OK,
+        Json(json!({ "batches": batches, "duplicates": duplicates })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvaluateNotificationOutcomeRequest {
+    pub status_code: u16,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub base_delay_ms: u64,
+    pub max_delay_ms: u64,
+}
+
+async fn evaluate_notification_outcome_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<EvaluateNotificationOutcomeRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    let decision = crate::notification_batch::evaluate_delivery_outcome(
+        req.status_code,
+        req.attempt,
+        req.max_attempts,
+        req.base_delay_ms,
+        req.max_delay_ms,
+    );
+    (StatusCode::OK, Json(decision)).into_response()
 }

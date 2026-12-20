@@ -255,6 +255,44 @@ export interface NativeApprovalSlaEvaluateResponse {
   readonly actions: readonly NativeApprovalSlaActionWire[];
 }
 
+export interface NativeNotificationCandidate {
+  readonly id: string;
+  readonly channel: string;
+  readonly idempotencyKey: string;
+  readonly priority: number;
+}
+
+export interface NativeNotificationBatchPlanRequest {
+  readonly candidates: readonly NativeNotificationCandidate[];
+  readonly maxBatchSize?: number;
+}
+
+export interface NativeNotificationBatch {
+  readonly channel: string;
+  readonly ids: readonly string[];
+}
+
+export interface NativeNotificationBatchPlanResponse {
+  readonly batches: readonly NativeNotificationBatch[];
+  readonly duplicates: readonly string[];
+}
+
+export interface NativeNotificationOutcomeRequest {
+  readonly statusCode: number;
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly baseDelayMs: number;
+  readonly maxDelayMs: number;
+}
+
+export type NativeNotificationDisposition = "delivered" | "retry" | "dead_letter";
+
+export interface NativeNotificationOutcomeResponse {
+  readonly disposition: NativeNotificationDisposition;
+  readonly nextRetryDelayMs: number | null;
+  readonly reason: string;
+}
+
 const MAX_NATIVE_WIRE_BYTES = 1024 * 1024;
 /** `sockaddr_un.sun_path` max length is 104 bytes on macOS/BSD (including trailing NUL) and 108 on Linux. */
 /** Canonical host UNIX Domain Socket path shared with `supacloud-worker-supervisor.service`. */
@@ -904,5 +942,66 @@ export async function evaluateNativeApprovalSlaSweep(
     skippedTerminal: value["skippedTerminal"],
     skippedAlreadyEscalated: value["skippedAlreadyEscalated"],
     actions,
+  };
+}
+
+export async function planNativeNotificationBatches(
+  config: NativeSupervisorClientConfig,
+  input: NativeNotificationBatchPlanRequest,
+): Promise<NativeNotificationBatchPlanResponse> {
+  const value = await postSupervisorJson(config, "/v1/notifications/plan-batches", input);
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value["batches"]) ||
+    !Array.isArray(value["duplicates"]) ||
+    value["duplicates"].some((id: unknown) => typeof id !== "string")
+  ) {
+    throw new Error("NATIVE_EXECUTION_FAILED");
+  }
+  const batches = value["batches"].map((raw: unknown): NativeNotificationBatch => {
+    if (
+      !isRecord(raw) ||
+      typeof raw["channel"] !== "string" ||
+      !Array.isArray(raw["ids"]) ||
+      raw["ids"].some((id: unknown) => typeof id !== "string")
+    ) {
+      throw new Error("NATIVE_EXECUTION_FAILED");
+    }
+    return {
+      channel: raw["channel"],
+      ids: raw["ids"].slice(),
+    };
+  });
+  return {
+    batches,
+    duplicates: value["duplicates"].slice(),
+  };
+}
+
+function isNotificationDisposition(value: unknown): value is NativeNotificationDisposition {
+  return value === "delivered" || value === "retry" || value === "dead_letter";
+}
+
+export async function evaluateNativeNotificationOutcome(
+  config: NativeSupervisorClientConfig,
+  input: NativeNotificationOutcomeRequest,
+): Promise<NativeNotificationOutcomeResponse> {
+  const value = await postSupervisorJson(config, "/v1/notifications/evaluate-outcome", input);
+  if (
+    !isRecord(value) ||
+    !isNotificationDisposition(value["disposition"]) ||
+    !(
+      value["nextRetryDelayMs"] === null ||
+      isNonNegativeInt(value["nextRetryDelayMs"])
+    ) ||
+    typeof value["reason"] !== "string" ||
+    value["reason"].length === 0
+  ) {
+    throw new Error("NATIVE_EXECUTION_FAILED");
+  }
+  return {
+    disposition: value["disposition"],
+    nextRetryDelayMs: value["nextRetryDelayMs"],
+    reason: value["reason"],
   };
 }
