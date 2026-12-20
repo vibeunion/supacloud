@@ -1,0 +1,29 @@
+[package]
+name = "supacloud-meta-db"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Control-plane PostgreSQL 18 metadata bootstrap (init-db), AES-256-GCM secret crypto, Studio/CLI session store, CSRF origin guards, and audit chain helpers"
+
+[dependencies]
+supacloud-contracts.workspace = true
+supacloud-runtime-core.workspace = true
+deadpool-postgres.workspace = true
+tokio-postgres.workspace = true
+tokio.workspace = true
+http.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ring.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+base64.workspace = true
+hex.workspace = true
+url.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+jiff.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
