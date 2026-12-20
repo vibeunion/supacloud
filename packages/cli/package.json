@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/cli",
-  "version": "0.152.2",
+  "version": "0.153.0",
   "description": "Project-scoped CLI for SupaCloud users",
   "type": "module",
   "main": "./dist/index.js",
@@ -38,7 +38,7 @@
     "check:release-bundle": "bun scripts/check-release-bundle.mjs",
     "pretypecheck": "bun install --cwd ../delivery --frozen-lockfile && bun install --cwd ../compiler --frozen-lockfile && bun run --cwd ../compiler build && bun run prepare:db",
     "prepublishOnly": "bun run build && bun run check:release-bundle",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script -i"
   },
   "keywords": [
     "supacloud",
@@ -69,10 +69,9 @@
   },
   "devDependencies": {
     "@supabase/supabase-js": "2.118.0",
-    "@supacloud/elysia": "file:../elysia",
     "@types/bun": "^1.5.0",
     "effect": "4.2.1",
-    "elysia": "2.0.0-rc.9",
-    "typescript": "7.1.1-rc"
+    "typescript": "7.1.1-rc",
+    "@supacloud/host": "file:../host"
   }
 }

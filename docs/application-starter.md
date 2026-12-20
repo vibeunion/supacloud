@@ -7,7 +7,7 @@ enforcement limits are recorded in the [static AOP decision](architecture/static
 ## Goal and Boundaries
 
 The default `supacloud app init` writes the forced compiler/Effect stack:
-`@supacloud/app`, `@supacloud/compiler`, `@supacloud/elysia`, and Effect, with
+`@supacloud/app`, `@supacloud/compiler`, `@supacloud/host`, and Effect, with
 `@supabase/supabase-js` as the data-plane client. Management API provision does
 not compile that project, interpret Effect, or import `@supacloud/app`.
 

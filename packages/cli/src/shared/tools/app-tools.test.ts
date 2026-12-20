@@ -37,7 +37,7 @@ const FIXTURE_TSCONFIG = `{
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "paths": { "@supacloud/app": ["./src/runtime.ts"], "elysia": ["./src/elysia.ts"] },
+    "paths": { "@supacloud/app": ["./src/runtime.ts"], "@supacloud/host": ["./src/elysia.ts"], "elysia": ["./src/elysia.ts"] },
     "experimentalDecorators": true,
     "strict": true
   }
@@ -286,7 +286,7 @@ describe("app tools", () => {
         const contractSource = readFileSync(join(root, "src/features/billing/contracts/issue-invoice.contract.ts"), "utf8");
         expect(contractSource).toContain("IssueInvoiceBody");
         expect(contractSource).toContain("IssueInvoiceResponse");
-        expect(contractSource).toContain('from "elysia"');
+        expect(contractSource).toContain('from "@supacloud/host"');
         expect(contractResult.content[0].text).toContain("import { IssueInvoiceBody, IssueInvoiceResponse }");
         expect(contractResult.content[0].text).toContain("responses: { 200: IssueInvoiceResponse }");
     });
@@ -1325,11 +1325,11 @@ export const NOTES_HELPER = true;
             const nm = join(upgRoot, "node_modules");
             mkdirSync(join(nm, "@supacloud"), { recursive: true });
             const { symlinkSync } = await import("node:fs");
-            for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "query"]) {
+            for (const pkg of ["app", "commands", "compiler", "contracts", "db", "host", "query"]) {
                 symlinkSync(join(repoRoot, "packages", pkg), join(nm, "@supacloud", pkg));
             }
             symlinkSync(join(repoRoot, "packages/sdk"), join(nm, "@supacloud/js"));
-            for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
+            for (const pkg of ["typebox", "effect", "@types"]) {
                 symlinkSync(join(cliNm, pkg), join(nm, pkg));
             }
 

@@ -1,7 +1,5 @@
 export const STARTER_REVIEW_JOB = `import { DB_CLIENT, Inject, Injectable, Job } from "@supacloud/app";
-import { ApplicationError } from "@supacloud/elysia";
-import { t } from "elysia";
-import type { Static } from "elysia/type";
+import { ApplicationError, t, type Static } from "@supacloud/host";
 import { REVIEW_VERSION_MAX } from "./limits";
 
 export const AttachmentInput = t.Object({

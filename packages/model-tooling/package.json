@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/model-tooling",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "SupaCloud model adoption and migration tooling.",
   "type": "module",
   "main": "./dist/index.js",
@@ -27,8 +27,8 @@
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "prepublishOnly": "bun run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:test": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "bun check --no-script -i -p tsconfig.json",
+    "typecheck:test": "bun check --no-script -i -p tsconfig.json",
     "test": "bun test"
   },
   "license": "Apache-2.0",

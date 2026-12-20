@@ -28,7 +28,7 @@ import { STARTER_REVIEW_RECEIPTS } from "./app-starter-receipts";
 import { STARTER_REVIEW_QUERY } from "./app-starter-query";
 import { STARTER_TASK_CONTRACTS, STARTER_TASK_FEATURE, STARTER_TASK_HOST, STARTER_TASK_SCHEMA } from "./app-starter-tasks";
 
-const { compiler: compilerMetadata, app: appMetadata, elysia: elysiaMetadata, commands: commandsMetadata, contracts: contractsMetadata, db: dbMetadata, dbZenstack: dbZenstackMetadata, modelTooling: modelToolingMetadata, sdk: sdkMetadata } = starterMetadata.packages;
+const { compiler: compilerMetadata, app: appMetadata, host: hostMetadata, commands: commandsMetadata, contracts: contractsMetadata, db: dbMetadata, dbZenstack: dbZenstackMetadata, modelTooling: modelToolingMetadata, sdk: sdkMetadata } = starterMetadata.packages;
 
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -69,7 +69,7 @@ export function appStarterFiles(name: string): Record<string, string> {
             },
             dependencies: {
                 "@supacloud/app": `^${appMetadata.version}`,
-                "@supacloud/elysia": `^${elysiaMetadata.version}`,
+                "@supacloud/host": `^${hostMetadata.version}`,
                 "@supacloud/commands": `^${commandsMetadata.version}`,
                 "@supacloud/contracts": `^${contractsMetadata.version}`,
                 "@supacloud/db": `^${dbMetadata.version}`,
@@ -79,7 +79,7 @@ export function appStarterFiles(name: string): Record<string, string> {
                 "@supacloud/js": `^${sdkMetadata.version}`,
                 "@supabase/supabase-js": sdkMetadata.peerDependencies["@supabase/supabase-js"],
                 effect: "4.2.1",
-                elysia: "2.0.0-rc.9",
+                typebox: "1.4.9",
                 rxjs: appMetadata.dependencies.rxjs,
             },
             devDependencies: {
@@ -112,6 +112,7 @@ export function appStarterFiles(name: string): Record<string, string> {
         "supacloud.config.ts": `import { defineSupacloudConfig } from "@supacloud/compiler";
 
 export default defineSupacloudConfig({
+  hostTarget: "bun-native",
   databaseGovernance: { mode: "check", ownership: "assist" },
   delivery: {
     version: 1,
@@ -238,7 +239,7 @@ const server = Bun.serve({
 });
 console.log("Local demo: " + server.url);
 `,
-        "scripts/sandbox.ts": `import { createMemorySandbox } from "@supacloud/elysia";
+        "scripts/sandbox.ts": `import { createMemorySandbox } from "@supacloud/host";
 import { createCompiledModules } from "../generated/application";
 
 export function createDemo() {
@@ -255,13 +256,13 @@ export function createDemo() {
   return sandbox;
 }
 `,
-        "src/application.ts": `import { createApplication } from "@supacloud/elysia";
+        "src/application.ts": `import { createApplication } from "@supacloud/host";
 import {
   createSupAuthRequestContext,
   type SupAuthContextOptions,
   type CommandGovernance,
   type ExecutionObserver,
-} from "@supacloud/elysia";
+} from "@supacloud/host";
 import { createCompiledModules } from "../generated/application";
 
 /** Trusted-host adapters. Keep these explicit so indexed ApplicationOptions access cannot widen to any. */
@@ -351,7 +352,7 @@ import {
   Body, Command, Controller, DB_CLIENT, Get, Inject, Injectable, Param, Post,
   defineFeatureSlice, defineFeatureSpec, type Aspect,
 } from "@supacloud/app";
-import { ApplicationError, assertFeatureTransition, createSchemaDecoder } from "@supacloud/elysia";
+import { ApplicationError, assertFeatureTransition, createSchemaDecoder } from "@supacloud/host";
 import { ApproveBody, HealthResult, Params, ReviewResult, type ApprovalBody, type Review } from "./contracts";
 import { REVIEW_VERSION_MAX } from "./limits";
 import { VerifyReviewAttachment } from "./attachment";
@@ -481,7 +482,7 @@ export const ReviewFeature = defineFeatureSlice({
         "src/review/limits.ts": `// Matches the existing PostgreSQL integer version columns; widening requires a migration.
 export const REVIEW_VERSION_MAX = 2147483647;
 `,
-        "src/review/contracts.ts": `import { t, type UnwrapSchema } from "elysia";
+        "src/review/contracts.ts": `import { t, type UnwrapSchema } from "@supacloud/host";
 import { REVIEW_VERSION_MAX } from "./limits";
 export const Params = t.Object({ id: t.String({ minLength: 1 }) });
 export const ReviewVersion = t.Integer({ minimum: 1, maximum: REVIEW_VERSION_MAX });

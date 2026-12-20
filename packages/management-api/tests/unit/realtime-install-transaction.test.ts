@@ -90,8 +90,8 @@ function createFixture(
   const transactionParent = live;
   const launcher = join(live, "realtime-launcher");
   const builder = join(live, "build-realtime-slot-isolation");
-  const apply = join(live, "apply-slot-isolation.py");
-  const verify = join(live, "verify_slot_isolation_artifact.py");
+  const apply = join(live, "apply-slot-isolation.sh");
+  const verify = join(live, "verify_slot_isolation_artifact.sh");
   const containerEnv = join(live, "realtime-container.env");
   const serviceEnv = join(live, "realtime-service.env");
   const managementEnv = join(live, "management-api.env");
@@ -178,12 +178,12 @@ function createFixture(
     "",
   ].join("\n"));
   writeExecutable(
-    join(sourceAssets, "apply-slot-isolation.py"),
-    "#!/usr/bin/env python3\n# candidate-apply\n",
+    join(sourceAssets, "apply-slot-isolation.sh"),
+    "#!/usr/bin/env bash\n# candidate-apply\n",
   );
   writeExecutable(
-    join(sourceAssets, "verify_slot_isolation_artifact.py"),
-    "#!/usr/bin/env python3\n# candidate-verifier\n",
+    join(sourceAssets, "verify_slot_isolation_artifact.sh"),
+    "#!/usr/bin/env bash\n# candidate-verifier\n",
   );
 
   writeExecutable(join(bin, "systemctl"), `#!/usr/bin/env bash
@@ -388,8 +388,8 @@ function runTransaction(
     '  mkdir -p "$(dirname "$2")"',
     '  cp "$source_dir/realtime-launcher.sh" "$2" && chmod 0755 "$2"',
     '  cp "$source_dir/build_realtime_slot_isolation_beam.sh" "$3" && chmod 0755 "$3"',
-    '  cp "$source_dir/apply-slot-isolation.py" "$4" && chmod 0755 "$4"',
-    '  cp "$source_dir/verify_slot_isolation_artifact.py" "$5" && chmod 0755 "$5"',
+    '  cp "$source_dir/apply-slot-isolation.sh" "$4" && chmod 0755 "$4"',
+    '  cp "$source_dir/verify_slot_isolation_artifact.sh" "$5" && chmod 0755 "$5"',
     "}",
     'type deploy_realtime_service_transaction >/dev/null 2>&1 || { printf "missing deploy_realtime_service_transaction\\n" >&2; exit 127; }',
     'deploy_realtime_service_transaction "$CONTAINER_RUNTIME" "$FAKE_IMAGE_REFERENCE" "$REALTIME_UNIT_SOURCE"',

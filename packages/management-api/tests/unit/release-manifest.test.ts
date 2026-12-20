@@ -58,7 +58,7 @@ function sourceCommit(): string {
 function generateManifest(component: ReleaseComponent): ReleaseManifest {
   const fixture = releaseFixture(component);
   const command = Bun.spawnSync([
-    "bun", "run", "scripts/generate_release_manifest.ts",
+    "bash", "scripts/lib/platformd_exec.sh", "generate-release-manifest",
     "--component", component,
     "--package-json", fixture.packageJson,
     "--assets-dir", fixture.assetsDir,
@@ -184,14 +184,14 @@ describe("signed release manifest", () => {
 
   test("Management CLI exposes the exact offline component contract without probing Edge version", () => {
     const index = readFileSync(join(repoRoot, "packages/management-api/src/index.ts"), "utf8");
-    const upgrade = readFileSync(join(repoRoot, "packages/management-api/src/upgrade.ts"), "utf8");
+    const upgrade = readFileSync(join(repoRoot, "crates/platformd/src/host_install_upgrade.rs"), "utf8");
     expect(index).toContain('readArgValue("--edge-runtime-version")');
     expect(index).toContain('readArgValue("--asset-bundle-dir")');
-    const edgeStage = upgrade.slice(
-      upgrade.indexOf("async function stageEdgeRuntimeUpgrade"),
-      upgrade.indexOf("async function stageWebConsoleUpgrade"),
+    const elfCheck = upgrade.slice(
+      upgrade.indexOf("pub fn validate_elf_binary_artifact"),
+      upgrade.indexOf("pub fn verify_backup_privilege_drop_preflight"),
     );
-    expect(edgeStage).toContain("validateElfBinaryArtifact");
-    expect(edgeStage).not.toContain('"--version"');
+    expect(elfCheck).toContain("ELF");
+    expect(elfCheck).not.toContain('"--version"');
   });
 });

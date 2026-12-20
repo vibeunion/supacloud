@@ -181,3 +181,144 @@ pub async fn handle_media_inspect(
     let report = inspect_upload_security(&req.declared_mime, &sample);
     (StatusCode::OK, Json(report)).into_response()
 }
+
+#[derive(Debug, Deserialize)]
+pub struct GeoIpMmdbLookupRequest {
+    pub ip: String,
+    pub mmdb_path: Option<String>,
+    pub mmdb_base64: Option<String>,
+}
+
+pub async fn handle_geoip_mmdb_lookup(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Json(req): Json<GeoIpMmdbLookupRequest>,
+) -> Response {
+    if !require_internal_auth(&state, &headers) {
+        return unauthorized();
+    }
+    let bytes = if let Some(b64) = req.mmdb_base64.as_deref() {
+        match BASE64_STANDARD.decode(b64.trim()) {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_base64", "message": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    } else if let Some(path) = req.mmdb_path.as_deref() {
+        match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "mmdb_read_failed", "message": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({ "error": "missing_mmdb", "message": "mmdb_path or mmdb_base64 required" }),
+            ),
+        )
+            .into_response();
+    };
+    let reader = match crate::data_kernels::MmdbBinaryReader::from_bytes(bytes) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_mmdb", "message": e })),
+            )
+                .into_response();
+        }
+    };
+    match reader.lookup(&req.ip) {
+        Ok(hit) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "metadata": reader.metadata, "record": hit })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "lookup_failed", "message": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MimeParseRequest {
+    pub raw_mime: String,
+}
+
+pub async fn handle_mime_parse_inbound(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Json(req): Json<MimeParseRequest>,
+) -> Response {
+    if !require_internal_auth(&state, &headers) {
+        return unauthorized();
+    }
+    match crate::data_kernels::parse_rfc5322_inbound_email(&req.raw_mime) {
+        Ok(parsed) => {
+            (StatusCode::OK, Json(json!({ "ok": true, "email": parsed }))).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CsvSerializeRequest {
+    pub headers: Vec<String>,
+    pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default = "default_true")]
+    pub sanitize_formulas: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub async fn handle_tabular_csv_serialize(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Json(req): Json<CsvSerializeRequest>,
+) -> Response {
+    if !require_internal_auth(&state, &headers) {
+        return unauthorized();
+    }
+    let csv =
+        crate::data_kernels::serialize_csv_safe(&req.headers, &req.rows, req.sanitize_formulas);
+    (StatusCode::OK, Json(json!({ "ok": true, "csv": csv }))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CsvParseRequest {
+    pub csv: String,
+}
+
+pub async fn handle_tabular_csv_parse(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Json(req): Json<CsvParseRequest>,
+) -> Response {
+    if !require_internal_auth(&state, &headers) {
+        return unauthorized();
+    }
+    let records = crate::data_kernels::parse_csv_records(&req.csv);
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "records": records })),
+    )
+        .into_response()
+}

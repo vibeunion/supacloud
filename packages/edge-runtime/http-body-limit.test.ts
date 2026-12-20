@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
-import { createBunNativeRouter } from "@supacloud/elysia/bun-native/router";
+import { createBunNativeRouter } from "@supacloud/host/router";
 import { resolveMaxBodySizeBytes, resolveMaxHttpBodySizeBytes } from "./worker-pool";
 
 const mebibyte = 1024 * 1024;

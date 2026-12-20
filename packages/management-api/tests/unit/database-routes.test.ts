@@ -475,7 +475,7 @@ describe("database route helpers", () => {
     const root = join(import.meta.dirname, "../..");
     const files = [
       "src/db/schemas/supabase.sql",
-      "scripts/reconcile-realtime-schema-privileges.ts",
+      "../../crates/platformd/src/host_maintenance_cli.rs",
     ];
 
     for (const file of files) {

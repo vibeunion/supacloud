@@ -92,7 +92,7 @@ sudo /usr/local/libexec/supacloud/backup_manager.sh verify
 在发布或升级门禁中，再执行 SupaCloud 的确定性验收器：
 
 ```bash
-bun scripts/verify-pigsty-backup-acceptance.ts \
+bash scripts/lib/platformd_exec.sh verify-pigsty-backup-acceptance \
   --max-age-seconds 86400
 ```
 

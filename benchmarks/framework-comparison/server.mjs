@@ -16,7 +16,12 @@ if (!adapter || !Number.isInteger(port) || port < 1 || port > 65_535) {
 const STATIC_RESPONSE = Object.freeze({ ok: true, value: 42 });
 const supacloudCoreVersion = async () =>
   process.env.SUPACLOUD_CORE_VERSION
-  ?? JSON.parse(await readFile(new URL("../../packages/elysia/package.json", import.meta.url), "utf8")).version;
+  ?? JSON.parse(await readFile(new URL(
+    adapter === "supacloud-bun-native-aot"
+      ? "../../packages/host/package.json"
+      : "../../packages/elysia/package.json",
+    import.meta.url,
+  ), "utf8")).version;
 
 const packageVersions = {
   ...(adapter === "elysia-native-contract-bun" || adapter === "supacloud-elysia-bun" ? { elysia: "2.0.0-rc.9" } : {}),
@@ -205,7 +210,7 @@ async function startSupaCloudBunNativeAot() {
     throw new Error("supacloud-bun-native-aot must be started by Bun");
   }
   const [{ createBunNativeApplication }, { createCompiledModules }] = await Promise.all([
-    import("@supacloud/elysia/bun-native"),
+    import("@supacloud/host"),
     import("./generated/application.ts"),
   ]);
   const app = createBunNativeApplication({

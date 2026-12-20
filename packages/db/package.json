@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/db",
-  "version": "0.38.0",
+  "version": "0.38.1",
   "description": "Database governance layer for SupaCloud: RLS policies, RPC functions and grants as first-class resources, with manifest/catalog reconciliation",
   "type": "module",
   "main": "./dist/index.js",
@@ -72,8 +72,8 @@
     "clean": "rm -rf dist",
     "prepublishOnly": "bun run build",
     "test": "bun test",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:test": "tsc -p tsconfig.test.json --noEmit"
+    "typecheck": "bun check --no-script -i -p tsconfig.json",
+    "typecheck:test": "bun check --no-script -i -p tsconfig.test.json"
   },
   "keywords": [
     "supacloud",

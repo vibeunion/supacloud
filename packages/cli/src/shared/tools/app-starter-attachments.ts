@@ -20,7 +20,7 @@ CREATE POLICY "starter_attachment_results_select" ON "public"."starter_attachmen
 export const STARTER_ATTACHMENT_POSTGRES = `import { SupaCloudArtifactsClient } from "@supacloud/js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CommandDatabase, CommandTransaction } from "@supacloud/db";
-import { createSchemaDecoder } from "@supacloud/elysia";
+import { createSchemaDecoder } from "@supacloud/host";
 import { AttachmentResult, type ReviewAttachmentInput, type ReviewAttachmentResult, type ReviewAttachmentStore } from "../review/attachment";
 
 export interface ReviewAttachmentOptions {

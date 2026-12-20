@@ -16,7 +16,7 @@
 <text x="48" y="392" class="lane">PRODUCT PATHS / DIFFERENT OPERATIONAL BOUNDARIES</text>
 <rect x="48" y="420" width="536" height="224" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
 <text x="72" y="460" class="heading">Application engineering</text>
-<text x="72" y="498" class="body">@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia</text>
+<text x="72" y="498" class="body">@supacloud/app  +  @supacloud/compiler  +  @supacloud/host</text>
 <text x="72" y="528" class="body">Business modules, static wiring, schemas and generated clients</text>
 <text x="72" y="558" class="body">Optional development layer</text>
 <text x="72" y="588" class="body">Not required for platform use</text>

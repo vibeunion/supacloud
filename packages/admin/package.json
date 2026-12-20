@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/admin",
-  "version": "0.41.1",
+  "version": "0.42.0",
   "description": "Platform administration CLI for SupaCloud operators",
   "type": "module",
   "main": "./dist/index.js",
@@ -20,7 +20,7 @@
     "build": "bun build src/index.ts --outdir dist --target node --conditions=supacloud-source --external cpu-features",
     "prepublishOnly": "bun run build",
     "pretypecheck": "bun run prepare:tool-runtime",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script -i"
   },
   "keywords": [
     "supacloud",

@@ -202,12 +202,12 @@ describe("Vibecoding 4-class diagnostics & fresh-repo verify", () => {
         const repo = resolve(import.meta.dir, "../../../../..");
         const nm = join(root, "node_modules");
         await mkdir(join(nm, "@supacloud"), { recursive: true });
-        for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia"]) {
+        for (const pkg of ["app", "commands", "compiler", "contracts", "db", "host"]) {
             await symlink(join(repo, "packages", pkg), join(nm, "@supacloud", pkg));
         }
         await symlink(join(repo, "packages/sdk"), join(nm, "@supacloud/js"));
         await symlink(join(repo, "node_modules/@supabase"), join(nm, "@supabase"));
-        for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
+        for (const pkg of ["typebox", "effect", "@types"]) {
             await symlink(join(repo, "packages/cli/node_modules", pkg), join(nm, pkg));
         }
         await runAppTool({ action: "compile", root, format: "json" });

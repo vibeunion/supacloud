@@ -155,12 +155,12 @@ function assertOk(condition: unknown, message: string): asserts condition {
 async function linkAppDeps(root: string): Promise<void> {
   const nm = join(root, "node_modules");
   await mkdir(join(nm, "@supacloud"), { recursive: true });
-  for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "query"]) {
+  for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "host", "query"]) {
     await symlink(join(REPO_ROOT, "packages", pkg), join(nm, "@supacloud", pkg));
   }
   await symlink(join(REPO_ROOT, "packages/cli/node_modules/@supabase"), join(nm, "@supabase"));
   await symlink(join(REPO_ROOT, "packages/supacloud-js"), join(nm, "@supacloud/js"));
-  for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
+  for (const pkg of ["typebox", "effect", "@types"]) {
     await symlink(join(REPO_ROOT, "packages/cli/node_modules", pkg), join(nm, pkg));
   }
 }
@@ -206,7 +206,7 @@ async function runIsolatedHostCheck(params: {
   const inlineCode = `
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { createLiteDevHost } from ${JSON.stringify(join(REPO_ROOT, "packages/elysia/src/index.ts"))};
+import { createLiteDevHost } from ${JSON.stringify(join(REPO_ROOT, "packages/host/src/index.ts"))};
 
 const root = process.env["EVAL_ROOT"]!;
 const liteUrl = process.env["EVAL_LITE_URL"]!;

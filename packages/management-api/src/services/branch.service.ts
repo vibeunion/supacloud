@@ -67,7 +67,7 @@ import {
   type BranchCloneStrategy,
   type CowCloneArtifact,
   type EffectiveBranchCloneStrategy,
-} from "./branch-clone-backend";
+} from "./rust-platformd";
 
 type ProjectSql = ReturnType<typeof getProjectDb>;
 type ReservedProjectSql = Awaited<ReturnType<ProjectSql["reserve"]>>;

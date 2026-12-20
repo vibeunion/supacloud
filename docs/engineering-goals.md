@@ -37,7 +37,7 @@ boundaries and static AOP.
 | Layer | Owns | Does not own |
 | --- | --- | --- |
 | SupAuth, external unified user center | Product-facing unified login and user-center integration, backed by GoTrue authentication, sessions and token issuance | Application object relationships or business workflow decisions |
-| Application framework | Metadata/contracts in `@supacloud/app`, static analysis and generation in `@supacloud/compiler`, execution/adapters in `@supacloud/elysia` | A second identity provider, arbitrary dynamic interception, universal business models |
+| Application framework | Metadata/contracts in `@supacloud/app`, static analysis and generation in `@supacloud/compiler`, zero-Elysia native execution in `@supacloud/host` (with optional compatibility adapter `@supacloud/elysia`) | A second identity provider, arbitrary dynamic interception, universal business models |
 | SupaCloud platform | Project isolation, control-plane RBAC, database/runtime lifecycle, delivery and operational primitives | Copies of each application's membership or workflow database |
 | Business application | Domain contracts, authoritative relationships, object permissions, state transitions and transactional persistence | Password verification, token issuance or a duplicated unified user center |
 

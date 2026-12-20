@@ -19,6 +19,14 @@ updates:
       - dependency-name: "typescript"
 
   - package-ecosystem: "bun"
+    directory: "/packages/host"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "typescript"
+
+  - package-ecosystem: "bun"
     directory: "/packages/edge-runtime"
     schedule:
       interval: "weekly"

@@ -17,7 +17,7 @@ const ADAPTER_METADATA = [
   {
     id: "supacloud-bun-native-aot",
     shortLabel: "SupaCloud Native Host (Bun.serve)",
-    runtimeTemplate: (meta) => `Bun ${meta.bun} (@supacloud/elysia/bun-native)`,
+    runtimeTemplate: (meta) => `Bun ${meta.bun} (@supacloud/host)`,
     validation: "Compiler static TypeBox Code() AOT",
     isSupaCloud: true,
   },

@@ -97,12 +97,12 @@ const REPO_ROOT = resolve(import.meta.dir, "../../../../..");
 async function linkWorkspaceDeps(root: string): Promise<void> {
     const nm = join(root, "node_modules");
     await mkdir(join(nm, "@supacloud"), { recursive: true });
-    for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "query"]) {
+    for (const pkg of ["app", "commands", "compiler", "contracts", "db", "host", "query"]) {
         await symlink(join(REPO_ROOT, "packages", pkg), join(nm, "@supacloud", pkg));
     }
     await symlink(join(REPO_ROOT, "node_modules/@supabase"), join(nm, "@supabase"));
     await symlink(join(REPO_ROOT, "packages/sdk"), join(nm, "@supacloud/js"));
-    for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
+    for (const pkg of ["typebox", "effect", "@types"]) {
         await symlink(join(REPO_ROOT, "packages/cli/node_modules", pkg), join(nm, pkg));
     }
 }
@@ -404,7 +404,7 @@ test("day-0 app init -> generate --kind slice compiles strictly, typechecks, and
     expect(doctorPayload.errors).toBe(0);
 
     const httpE2eProc = Bun.spawnSync([process.execPath, "-e", `
-      import { createModelHost, createModelSlicePort, type ModelHostPrincipal } from "@supacloud/elysia";
+      import { createModelHost, createModelSlicePort, type ModelHostPrincipal } from "@supacloud/host";
       import { createQueryAdapter } from "@supacloud/query";
       import type { CommandStore, OperationReference, StoredCommand } from "@supacloud/contracts";
       import { createCompiledModules } from "./generated/application";

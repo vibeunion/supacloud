@@ -1,4 +1,4 @@
-export const STARTER_EXECUTION_OBSERVABILITY = `import type { ExecutionObserver } from "@supacloud/elysia";
+export const STARTER_EXECUTION_OBSERVABILITY = `import type { ExecutionObserver } from "@supacloud/host";
 
 function correlationId(value: string | undefined): string | undefined {
   return typeof value === "string" && /^[A-Za-z0-9._:-]{1,256}$/.test(value) ? value : undefined;

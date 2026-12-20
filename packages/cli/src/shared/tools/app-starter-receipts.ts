@@ -1,6 +1,6 @@
 export const STARTER_REVIEW_RECEIPTS = `import { Effect } from "effect";
 import { Controller, DB_CLIENT, Get, Inject, Injectable, Param, Query, REQUEST_CONTEXT } from "@supacloud/app";
-import { ApplicationError, createSchemaDecoder } from "@supacloud/elysia";
+import { ApplicationError, createSchemaDecoder } from "@supacloud/host";
 import { ReceiptOperation, ReceiptParams, ReceiptQuery, ReceiptResult,
   type ReviewOperation, type ReviewReceipt } from "./contracts";
 export type { ReviewOperation, ReviewReceipt } from "./contracts";

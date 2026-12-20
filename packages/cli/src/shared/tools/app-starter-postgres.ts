@@ -33,7 +33,7 @@ import {
   ApplicationError, createSchemaDecoder, createSupAuthRequestContext, requireTrustedIdentity,
   createTransactionalCommandGovernance,
   type SupAuthContextOptions,
-} from "@supacloud/elysia";
+} from "@supacloud/host";
 import type { AppAdapters } from "../application";
 import type { ReviewStore } from "../review/review";
 import type { ReviewUploadPort } from "../review/uploads";
@@ -232,7 +232,7 @@ test("PostgreSQL host never falls back to demo identity or unbound business stor
 export const STARTER_REVIEW_DELIVERY_HOST = `
 import { createClient } from "@supabase/supabase-js";
 import { createBunCommandDatabase, createBunSqlHost } from "@supacloud/db/bun";
-import { createApplication, type CompiledModule } from "@supacloud/elysia";
+import { createApplication, type CompiledModule } from "@supacloud/host";
 import { createReviewPostgresAdapters } from "./host/review-postgres";
 import { createReviewAttachmentAdapters } from "./host/review-attachments";
 import { createReviewUploadAdapters } from "./host/review-uploads";

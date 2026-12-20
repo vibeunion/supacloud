@@ -19,7 +19,7 @@ export function featureScaffold(
         ?? `../../../${database.source.replace(/\.(?:[cm]?tsx?|mts|cts)$/, "")}`;
     const rowTypeRoot = database.rowType.split(".")[0]!;
     return {
-        [`${name}.contracts.ts`]: `import { t } from "elysia";
+        [`${name}.contracts.ts`]: `import { t } from "@supacloud/host";
 import type { ${rowTypeRoot} } from "${databaseImportPath}";
 
 export const ${className}Params = t.Object({

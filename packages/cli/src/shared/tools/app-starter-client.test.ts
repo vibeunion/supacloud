@@ -18,7 +18,7 @@ test("the CLI release gate resolves the emitted framework dependencies without l
   });
   expect(Object.keys(versions).sort()).toEqual([
     "@supacloud/app", "@supacloud/commands", "@supacloud/compiler", "@supacloud/contracts",
-    "@supacloud/db", "@supacloud/db-zenstack", "@supacloud/elysia", "@supacloud/js", "@supacloud/model-tooling",
+    "@supacloud/db", "@supacloud/db-zenstack", "@supacloud/host", "@supacloud/js", "@supacloud/model-tooling",
   ]);
   expect(requests).toHaveLength(9);
   for (const args of requests) {
@@ -72,9 +72,11 @@ test("the emitted client reference executes its behavior tests without a UI fram
         allowJs: true, checkJs: true,
         types: ["bun"], typeRoots: [join(cli, "node_modules/@types")],
         paths: {
-          "elysia": [join(cli, "node_modules/elysia")],
           "@supabase/supabase-js": [join(cli, "node_modules/@supabase/supabase-js")],
           "@supacloud/js/contracts": [join(cli, "../contracts/src/authenticated_fetch.ts")],
+          "@supacloud/host": [join(cli, "node_modules/@supacloud/host")],
+          "typebox": [join(cli, "node_modules/typebox")],
+          "typebox/*": [join(cli, "node_modules/typebox/*")],
         },
       }, include: ["src/client/*.ts", "tests/review-client.test.ts", "tests/sdk-types.ts", "tests/starter-browser-client.ts",
         join(cli, "scripts/check-starter-dependencies.mjs")],

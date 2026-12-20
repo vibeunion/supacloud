@@ -2,7 +2,7 @@
   "name": "web-console",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.71.1",
+  "version": "0.72.0",
   "type": "module",
   "scripts": {
     "dev": "bun --bun vite dev",
@@ -15,14 +15,14 @@
   "devDependencies": {
     "@sveltejs/adapter-static": "^4.0.1",
     "@sveltejs/kit": "^3.5.3",
-    "@sveltejs/ts-content-mapper": "0.2.0",
+    "@sveltejs/ts-content-mapper": "0.2.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
     "@tailwindcss/forms": "^0.5.11",
     "@tailwindcss/postcss": "^4.3.5",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.11",
-    "@types/papaparse": "^5.5.2",
+    "@types/papaparse": "^5.5.3",
     "@typescript/native": "npm:typescript@7.1.1-rc",
     "@vue/compiler-sfc": "^3.5.47",
     "autoprefixer": "^10.6.2",
@@ -33,7 +33,7 @@
     "next-themes": "^0.4.6",
     "paneforge": "^1.0.2",
     "postcss": "^8.5.34",
-    "svelte": "^5.60.2",
+    "svelte": "^5.61.1",
     "svelte-check": "4.8.0",
     "svelte-sonner": "^1.2.3",
     "sveltekit-superforms": "^3.1.0",
@@ -43,7 +43,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "~6.0.3",
     "vaul-svelte": "^0.3.2",
-    "vite": "8.4.3",
+    "vite": "8.4.4",
     "vue": "^3.5.47"
   },
   "dependencies": {
@@ -62,7 +62,7 @@
     "monaco-editor": "^0.58.0",
     "qrcode": "^1.5.4",
     "svelte-i18n": "^4.0.1",
-    "typebox": "1.4.9",
+    "typebox": "1.4.10",
     "vidstack": "^1.15.7"
   },
   "overrides": {

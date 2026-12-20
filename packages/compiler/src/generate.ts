@@ -58,9 +58,11 @@ import { resolveModuleBoundaries } from "./profiles";
 import { createExecutionPlans } from "./inspect";
 import { dependencyFlags, moduleDependencies, resolveDependency } from "./di-resolution";
 import {
+  classifyNativeRoutePipelineReasons,
   collectCompiledRouteValidators,
   type CollectedCompiledRouteValidators,
 } from "./route-schema-aot";
+import type { CompilerHostTarget } from "./types";
 
 function usesDirectInvoker(controller: ControllerNode, route: RouteNode): boolean {
   return factoryOfScope(controller.scope) === "services"
@@ -124,6 +126,9 @@ function normalizedResponseEntries(
 }
 
 const INTERFACES = `export type CompiledValueValidator = (value: unknown) => boolean;
+export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;
+export type CompiledQueryDecoder = (url: string) => Record<string, unknown> | undefined;
+export type CompiledResponseSerializer = (value: unknown) => string | undefined;
 
 export interface CompiledRouteValidators {
   readonly body?: CompiledValueValidator;
@@ -133,6 +138,21 @@ export interface CompiledRouteValidators {
   readonly cookie?: CompiledValueValidator;
   readonly response?: CompiledValueValidator;
   readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
+}
+
+export interface CompiledRouteDecoders {
+  readonly params?: CompiledParamsDecoder;
+  readonly query?: CompiledQueryDecoder;
+}
+
+export interface CompiledRouteSerializers {
+  readonly response?: CompiledResponseSerializer;
+  readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
+}
+
+export interface CompiledJobValidators {
+  readonly input?: CompiledValueValidator;
+  readonly output?: CompiledValueValidator;
 }
 
 export interface CompiledRoute {
@@ -151,6 +171,10 @@ export interface CompiledRoute {
   responses?: Record<string | number, unknown>;
   /** Optional build-time static TypeBox Code() guards for zero-eval AOT hosts. */
   validators?: CompiledRouteValidators;
+  /** Optional build-time static HTTP string-coercing params/query decoders. */
+  decoders?: CompiledRouteDecoders;
+  /** Optional build-time single-pass JSON response serializers + validators. */
+  serializers?: CompiledRouteSerializers;
   effect?: {
     required: true;
     errors?: Array<{
@@ -250,6 +274,8 @@ export interface CompiledJob {
   scope: "application" | "request" | "job";
   input?: unknown;
   output?: unknown;
+  schemaKinds?: Partial<Record<"input" | "output", "opaque" | "declared">>;
+  validators?: CompiledJobValidators;
   mode?: "task" | "workflow";
   timeoutSec?: number;
   maxAttempts?: number;
@@ -536,8 +562,16 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateOfficeContracts?: boolean;
   /** Embed static TypeBox Code() route validators into application.ts (default: true). */
   generateRouteValidators?: boolean;
+  /** Embed static HTTP params/query coercing decoders into application.ts (default: true). */
+  generateRouteDecoders?: boolean;
+  /** Embed single-pass JSON response serializers into application.ts (default: true). */
+  generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
+  /** Target HTTP host runtime ("elysia" default, or "bun-native" zero-Elysia AOT host). */
+  hostTarget?: CompilerHostTarget;
+  /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */
+  omitRuntimeSchemas?: boolean;
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /**
@@ -624,12 +658,16 @@ export function renderApplication(
       providers: mod.providers.filter((p) => p.providedIn !== "root" || p.multi || referencedTokens.has(p.token) || p.exported),
     }));
   }
+  const hostTarget: CompilerHostTarget = options.hostTarget ?? "elysia";
+  const omitRuntimeSchemas: boolean = options.omitRuntimeSchemas ?? (hostTarget === "bun-native");
   const effectiveGenerateRouteValidators =
     options.staticRouteValidators !== undefined
       ? (options.generateRouteValidators === true)
       : (options.generateRouteValidators !== false);
   const routeValidators = collectCompiledRouteValidators(graph, modules, {
     generateRouteValidators: effectiveGenerateRouteValidators,
+    ...(options.generateRouteDecoders === undefined ? {} : { generateRouteDecoders: options.generateRouteDecoders }),
+    ...(options.generateResponseSerializers === undefined ? {} : { generateResponseSerializers: options.generateResponseSerializers }),
     ...(options.generateValidators === undefined ? {} : { generateValidators: options.generateValidators }),
     ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
   });
@@ -638,7 +676,15 @@ export function renderApplication(
   const factorySections: string[] = [];
   const descriptorEntries: string[] = [];
   for (const module of modules) {
-    const gen = new ModuleGenerator(graph, module, imports, routeValidators, options.staticRouteValidators);
+    const gen = new ModuleGenerator(
+      graph,
+      module,
+      imports,
+      routeValidators,
+      options.staticRouteValidators,
+      hostTarget,
+      omitRuntimeSchemas,
+    );
     factorySections.push(...gen.renderFactories());
     descriptorEntries.push(gen.renderDescriptor());
   }
@@ -726,7 +772,9 @@ export function renderApplication(
       hash: semantic.semanticHash,
       nodeCount: semantic.nodes.length,
     },
-    host: { adapter: "elysia", api: "2.x", reflection: false, proxy: false },
+    host: hostTarget === "bun-native"
+      ? { adapter: "bun-native", api: "1.5", reflection: false, proxy: false }
+      : { adapter: "elysia", api: "2.x", reflection: false, proxy: false },
     di: { runtime: "angular-compatible", generation: "static", scopes: ["application", "request", "job"] },
     boundaries: resolveModuleBoundaries({ ...(options.moduleBoundaryPreset ? { preset: options.moduleBoundaryPreset } : {}), ...(options.moduleBoundaries ? { rules: options.moduleBoundaries } : {}) }) ?? [],
     modules: modules.map((module) => {
@@ -755,9 +803,13 @@ export function renderApplication(
         ...orderProviders(module.providers.filter((provider) => provider.scope === scope)).map((provider) => provider.token),
         ...module.controllers.filter((controller) => controller.scope === scope).map((controller) => controller.className),
       ];
+      const isRoutePipeline = (controller: ControllerNode, route: RouteNode): boolean =>
+        hostTarget === "bun-native"
+          ? classifyNativeRoutePipelineReasons(module, controller, route).length > 0
+          : !usesDirectInvoker(controller, route);
       const needsRequestState = module.providers.some((provider) => provider.scope === "request")
         || module.controllers.some((controller) => controller.scope === "request"
-          || controller.routes.some((route) => !usesDirectInvoker(controller, route)))
+          || controller.routes.some((route) => isRoutePipeline(controller, route)))
         || (module.aspects?.length ?? 0) > 0;
       const hooks = ["onError", "derive", ...(needsRequestState ? ["onAfterResponse"] : [])];
       const routes = module.controllers.flatMap((controller) => controller.routes.map((route) => {
@@ -766,7 +818,7 @@ export function renderApplication(
         const command = module.commands.find((candidate) => candidate.className === commandRef || candidate.name === commandRef);
         const permission = route.permission ?? command?.permission ?? featureTransition?.permission;
         const auth = route.auth ?? (permission === undefined ? "public" : "permission");
-        const isPipeline = !usesDirectInvoker(controller, route);
+        const isPipeline = isRoutePipeline(controller, route);
         return {
           method: route.method,
           path: joinRoutePaths(controller.path, route.path),
@@ -1319,6 +1371,8 @@ class ModuleGenerator {
     private readonly imports: ImportManager,
     private readonly routeValidators?: CollectedCompiledRouteValidators,
     private readonly staticRouteValidators?: GenerateOptions["staticRouteValidators"],
+    private readonly hostTarget: CompilerHostTarget = "elysia",
+    private readonly omitRuntimeSchemas: boolean = false,
   ) {
     this.pascal = pascalName(module.name);
     if (
@@ -1437,8 +1491,12 @@ class ModuleGenerator {
         const responseEntries = normalizedResponseEntries(route.responses);
         const hasResponseMap = responseEntries.length > 0;
         const handlerParams = route.handlerParams ?? [];
-        const direct = usesDirectInvoker(controller, route)
+        const elysiaDirect = usesDirectInvoker(controller, route)
           && (this.module.aspects?.length ?? 0) === 0;
+        const nativeDirect = classifyNativeRoutePipelineReasons(this.module, controller, route).length === 0;
+        const emitDirectInvokers = elysiaDirect || nativeDirect;
+        const executionModeDirect = this.hostTarget === "bun-native" ? nativeDirect : elysiaDirect;
+        const canOmitSchemas = this.omitRuntimeSchemas && this.staticRouteValidators === undefined;
         const fields: string[] = [
           `method: ${JSON.stringify(route.method)}`,
           `path: ${JSON.stringify(route.path)}`,
@@ -1448,12 +1506,20 @@ class ModuleGenerator {
           if (field === "response" && hasResponseMap) continue;
           const symbol = route[field];
           if (symbol) {
+            if (canOmitSchemas && this.routeValidators?.isRouteBoundaryStaticallyCovered(controller, route, field)) {
+              continue;
+            }
             const local = this.imports.add(symbol, controller.schemaImports?.[symbol]);
-          fields.push(`${field}: ${local}`);
+            fields.push(`${field}: ${local}`);
           }
         }
         if (hasResponseMap) {
           const responseFields = responseEntries.map(([status, symbol]) => {
+            if (canOmitSchemas) {
+              const coverage = this.routeValidators?.classifyRouteResponseSelectorCoverage(controller, route, status, symbol);
+              if (coverage === "static") return `${JSON.stringify(status)}: true`;
+              if (coverage === "opaque") return `${JSON.stringify(status)}: {}`;
+            }
             const local = this.imports.add(symbol, controller.schemaImports?.[symbol]);
             return `${JSON.stringify(status)}: ${local}`;
           });
@@ -1589,7 +1655,7 @@ class ModuleGenerator {
           `if (!isFunction(handler)) throw new TypeError("Route handler ${route.handler} is not callable"); ` +
           `return handler.call(ctrl, ${callArgs}); }`,
         );
-        if (direct) {
+        if (emitDirectInvokers) {
           const directArgs = invokerArgs.map((argument) => argument.replaceAll("req.", "context.").replaceAll("req)", "context)"));
           const directCallArgs = directArgs.length > 0 ? directArgs.join(", ") : "";
           const directContext = directArgs.length > 0
@@ -1606,10 +1672,8 @@ class ModuleGenerator {
             `directInvokerFast: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, ctx: unknown) => { ` +
             `${directContext}return handler.call(ctrl, ${directCallArgs}); }`,
           );
-          fields.push('executionMode: "direct"');
-        } else {
-          fields.push('executionMode: "pipeline"');
         }
+        fields.push(executionModeDirect ? 'executionMode: "direct"' : 'executionMode: "pipeline"');
         if (route.contract !== undefined) {
           fields.push(`contract: ${JSON.stringify(route.contract)}`);
         }
@@ -1625,6 +1689,14 @@ class ModuleGenerator {
           const validatorsProperty = this.routeValidators?.renderRouteValidatorsProperty(controller, route);
           if (validatorsProperty) {
             fields.push(validatorsProperty);
+          }
+          const decodersProperty = this.routeValidators?.renderRouteDecodersProperty(controller, route);
+          if (decodersProperty) {
+            fields.push(decodersProperty);
+          }
+          const serializersProperty = this.routeValidators?.renderRouteSerializersProperty(controller, route);
+          if (serializersProperty) {
+            fields.push(serializersProperty);
           }
         }
         return `{ ${fields.join(", ")} }`;
@@ -1676,11 +1748,24 @@ class ModuleGenerator {
         `serviceKey: ${JSON.stringify(job.serviceKey)}`,
         `scope: ${JSON.stringify(job.scope)}`,
       ];
+      const canOmitJobSchemas = this.omitRuntimeSchemas && this.staticRouteValidators === undefined;
       for (const field of ["input", "output"] as const) {
         const symbol = job[field];
         if (symbol) {
+          if (canOmitJobSchemas && this.routeValidators?.isJobBoundaryStaticallyCovered(job, field)) {
+            continue;
+          }
           const local = this.imports.add(symbol, job.schemaImports?.[symbol]);
           fields.push(`${field}: ${local}`);
+        }
+      }
+      if (job.schemaKinds !== undefined && Object.keys(job.schemaKinds).length > 0) {
+        fields.push(`schemaKinds: ${JSON.stringify(job.schemaKinds)}`);
+      }
+      if (this.staticRouteValidators === undefined) {
+        const jobValidatorsProp = this.routeValidators?.renderJobValidatorsProperty(job);
+        if (jobValidatorsProp) {
+          fields.push(jobValidatorsProp);
         }
       }
       if (job.mode !== undefined) fields.push(`mode: ${JSON.stringify(job.mode)}`);

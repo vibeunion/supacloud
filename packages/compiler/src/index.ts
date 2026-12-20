@@ -210,6 +210,7 @@ export type {
   CommandExecutionCapabilities,
   CommandNode,
   CompileOptions,
+  CompilerHostTarget,
   DatabaseGovernanceOptions,
   DefaultAspectsConfig,
   CompileResult,
@@ -497,14 +498,53 @@ export type {
   TypeBoxStaticValidatorEntry,
 } from "./typebox-aot";
 export {
+  HTTP_COERCE_META_KEY,
+  canCompileStaticHttpDecoder,
+  compileStaticHttpParamsDecoder,
+  compileStaticHttpQueryDecoder,
+  hasHttpStringCoerceHint,
+  renderInlineHttpDecodersBlock,
+} from "./http-decoder-aot";
+export type {
+  CompiledStaticHttpDecoder,
+  HttpCoerceKind,
+  StaticHttpDecoderEntry,
+} from "./http-decoder-aot";
+export {
+  canCompileStaticResponseSerializer,
+  compileStaticResponseSerializer,
+  renderInlineResponseSerializersBlock,
+} from "./response-serializer-aot";
+export type {
+  CompiledStaticResponseSerializer,
+  StaticResponseSerializerEntry,
+} from "./response-serializer-aot";
+export { compileStandaloneBunBinary } from "./standalone-binary";
+export type {
+  StandaloneBunBinaryArtifact,
+  StandaloneBunBinaryOptions,
+  StandaloneBunCompileMode,
+} from "./standalone-binary";
+export {
+  classifyNativeRoutePipelineReasons,
   collectCompiledRouteValidators,
+  expandNonRecursiveJsonRefs,
   extractCatalogRouteSchemas,
   extractStaticSchemaFromDeclaration,
+  inspectAotCoverage,
   routeSchemaGraphKey,
 } from "./route-schema-aot";
 export type {
+  AotCoverageReport,
+  AotCoverageSummary,
+  AotFallbackEntry,
+  AotJobCoverageEntry,
+  AotPipelineReason,
+  AotRouteCoverageEntry,
   CollectedCompiledRouteValidators,
   ExtractedStaticRouteSchema,
+  JobContractBoundary,
+  RouteContractBoundary,
   StaticRouteSchemaSkipReason,
   StaticSchemaDeclarationResolver,
 } from "./route-schema-aot";

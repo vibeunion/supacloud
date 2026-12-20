@@ -143,6 +143,8 @@ interface AnalysisContext {
   infraResourceClasses: Map<string, ClassDeclaration>;
   /** Statically extracted JSON Schema / TypeBox route contracts (`${importPath}:${symbol}`). */
   routeSchemas: Map<string, Record<string, unknown>>;
+  /** Skip classification for non-compiled route/job schema symbols (`${importPath}:${symbol}`). */
+  routeSchemaSkips: Map<string, string>;
   /** Deduplicates AST schema extraction across routes sharing a symbol. */
   routeSchemaAttempted: Set<string>;
   diagnostics: Diagnostic[];
@@ -280,6 +282,7 @@ async function analyzeProjectNow(
     infraResources: new Map(),
     infraResourceClasses: new Map(),
     routeSchemas: new Map(),
+    routeSchemaSkips: new Map(),
     routeSchemaAttempted: new Set(),
     diagnostics: [],
     effectOptions: {
@@ -288,7 +291,9 @@ async function analyzeProjectNow(
       requireExactDependencyTypes: effectOptions.requireExactDependencyTypes ?? DEFAULT_EFFECT_ANALYSIS_OPTIONS.requireExactDependencyTypes,
       requireTimeoutForDependencies: effectOptions.requireTimeoutForDependencies ?? DEFAULT_EFFECT_ANALYSIS_OPTIONS.requireTimeoutForDependencies,
       forbidDirectRuntimeExecution: effectOptions.forbidDirectRuntimeExecution ?? DEFAULT_EFFECT_ANALYSIS_OPTIONS.forbidDirectRuntimeExecution,
-      forbidDirectThrows: effectOptions.forbidDirectThrows ?? DEFAULT_EFFECT_ANALYSIS_OPTIONS.forbidDirectThrows,
+      forbidDirectThrows: effectOptions.forbidDirectThrows ?? DEFAULT_EFFECT_ANALYSIS_OPTIONS.requireRetryPolicy !== undefined
+        ? (effectOptions.forbidDirectThrows ?? DEFAULT_EFFECT_ANALYSIS_OPTIONS.forbidDirectThrows)
+        : (effectOptions.forbidDirectThrows ?? DEFAULT_EFFECT_ANALYSIS_OPTIONS.forbidDirectThrows),
       requireRetryPolicy: effectOptions.requireRetryPolicy ?? DEFAULT_EFFECT_ANALYSIS_OPTIONS.requireRetryPolicy,
     },
   };
@@ -405,6 +410,9 @@ async function analyzeProjectNow(
         for (const [schemaKey, schemaValue] of Object.entries(entry.routeSchemas)) {
           ctx.routeSchemas.set(schemaKey, schemaValue);
         }
+        for (const [skipKey, skipReason] of Object.entries(entry.routeSchemaSkips ?? {})) {
+          ctx.routeSchemaSkips.set(skipKey, skipReason);
+        }
         if (entry.diagnostics) finalDiagnostics.push(...entry.diagnostics);
       }
     }
@@ -429,6 +437,7 @@ async function analyzeProjectNow(
         module: parsed,
         handlerFiles: ctx.moduleHandlerFiles.get(parsed.name) ?? [],
         routeSchemas: collectModuleRouteSchemas(parsed, ctx.routeSchemas),
+        routeSchemaSkips: collectModuleRouteSchemaSkips(parsed, ctx.routeSchemaSkips),
         ownedFiles: [...ownedFiles],
         fileHashes,
         diagnostics: moduleDiagnostics,
@@ -706,6 +715,7 @@ async function analyzeProjectNow(
     diagnostics: ctx.diagnostics.map(withDiagnosticMetadata),
     tokenNames,
     ...(ctx.routeSchemas.size > 0 ? { routeSchemas: Object.fromEntries(ctx.routeSchemas) } : {}),
+    ...(ctx.routeSchemaSkips.size > 0 ? { routeSchemaSkips: Object.fromEntries(ctx.routeSchemaSkips) } : {}),
     moduleHandlerFiles: Object.fromEntries(ctx.moduleHandlerFiles),
     ...(cache ? { cacheStats: { reusedModules, reanalyzedModules } } : {}),
   };
@@ -2857,7 +2867,9 @@ async function parseController(
             const declaration = (await resolveDeclaration(schemaExpr, ctx))[0];
             const opaque = (await isOpaqueSchema(schemaExpr, declaration, ctx));
             (route.schemaKinds ??= {})[field] = opaque ? "opaque" : "declared";
-            if (!opaque) {
+            if (opaque) {
+              ctx.routeSchemaSkips.set(routeSchemaGraphKey(importPath, schemaExpr.text), "opaque");
+            } else {
               await recordStaticRouteSchema(importPath, schemaExpr.text, declaration, ctx);
             }
           }
@@ -2914,7 +2926,9 @@ async function parseController(
             const opaque = (await isOpaqueSchema(schemaExpr, declaration, ctx));
             const previousKind = route.schemaKinds?.response;
             (route.schemaKinds ??= {}).response = opaque || previousKind === "opaque" ? "opaque" : "declared";
-            if (!opaque) {
+            if (opaque) {
+              ctx.routeSchemaSkips.set(routeSchemaGraphKey(importPath, schemaExpr.text), "opaque");
+            } else {
               await recordStaticRouteSchema(importPath, schemaExpr.text, declaration, ctx);
             }
           }
@@ -3102,7 +3116,13 @@ async function parseJobOptions(
     }
     result[field] = expression.text;
     schemaImports[expression.text] = importPath;
-    schemaKinds[field] = (await jobSchemaKind(expression, declaration, ctx));
+    const kind = (await jobSchemaKind(expression, declaration, ctx));
+    schemaKinds[field] = kind;
+    if (kind === "opaque") {
+      ctx.routeSchemaSkips.set(routeSchemaGraphKey(importPath, expression.text), "opaque");
+    } else {
+      await recordStaticRouteSchema(importPath, expression.text, declaration, ctx);
+    }
   }
   if (Object.keys(schemaImports).length > 0) result.schemaImports = schemaImports;
   if (Object.keys(schemaKinds).length > 0) result.schemaKinds = schemaKinds;
@@ -3193,17 +3213,46 @@ async function recordStaticRouteSchema(
   declaration: ts.Declaration | undefined,
   ctx: AnalysisContext,
 ): Promise<void> {
-  if (!declaration) return;
   const key = routeSchemaGraphKey(importPath, symbol);
   if (ctx.routeSchemaAttempted.has(key)) return;
   ctx.routeSchemaAttempted.add(key);
+  if (!declaration) {
+    ctx.routeSchemaSkips.set(key, "unresolved-reference");
+    return;
+  }
   const extracted = await extractStaticSchemaFromDeclaration(
     declaration,
     async (identifier) => (await resolveDeclaration(identifier, ctx))[0],
   );
   if (extracted.kind === "resolved") {
     ctx.routeSchemas.set(key, extracted.schema as Record<string, unknown>);
+  } else {
+    ctx.routeSchemaSkips.set(key, extracted.reason);
   }
+}
+
+function collectModuleSchemaKeys(module: ModuleNode): string[] {
+  const keys: string[] = [];
+  for (const controller of module.controllers) {
+    for (const route of controller.routes) {
+      for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+        const symbol = route[field];
+        if (!symbol) continue;
+        keys.push(routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol));
+      }
+      for (const symbol of Object.values(route.responses ?? {})) {
+        keys.push(routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol));
+      }
+    }
+  }
+  for (const job of module.jobs ?? []) {
+    for (const field of ["input", "output"] as const) {
+      const symbol = job[field];
+      if (!symbol) continue;
+      keys.push(routeSchemaGraphKey(job.schemaImports?.[symbol], symbol));
+    }
+  }
+  return keys;
 }
 
 function collectModuleRouteSchemas(
@@ -3211,21 +3260,21 @@ function collectModuleRouteSchemas(
   allRouteSchemas: ReadonlyMap<string, Record<string, unknown>>,
 ): Record<string, Record<string, unknown>> {
   const owned: Record<string, Record<string, unknown>> = {};
-  for (const controller of module.controllers) {
-    for (const route of controller.routes) {
-      for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-        const symbol = route[field];
-        if (!symbol) continue;
-        const key = routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol);
-        const schema = allRouteSchemas.get(key);
-        if (schema) owned[key] = schema;
-      }
-      for (const symbol of Object.values(route.responses ?? {})) {
-        const key = routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol);
-        const schema = allRouteSchemas.get(key);
-        if (schema) owned[key] = schema;
-      }
-    }
+  for (const key of collectModuleSchemaKeys(module)) {
+    const schema = allRouteSchemas.get(key);
+    if (schema) owned[key] = schema;
+  }
+  return owned;
+}
+
+function collectModuleRouteSchemaSkips(
+  module: ModuleNode,
+  allSkips: ReadonlyMap<string, string>,
+): Record<string, string> {
+  const owned: Record<string, string> = {};
+  for (const key of collectModuleSchemaKeys(module)) {
+    const skip = allSkips.get(key);
+    if (skip) owned[key] = skip;
   }
   return owned;
 }
@@ -3601,7 +3650,9 @@ async function tokenNameOf(expr: Expression, ctx: AnalysisContext): Promise<{ na
 
 /** Resolves identifier to its declarations (following import and barrel re-export aliases). */
 async function resolveDeclaration(id: Identifier, ctx: AnalysisContext): Promise<ts.Declaration[]> {
-  let symbol = (await ctx.checker.getSymbolAtLocation(id));
+  let symbol = id.parent && ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id
+    ? (await ctx.checker.getShorthandAssignmentValueSymbol(id.parent))
+    : (await ctx.checker.getSymbolAtLocation(id));
   if (!symbol) return [];
   let declarations = (await ts.declarationsOf(symbol));
   for (let guard: number = 0; guard < 8; guard += 1) {

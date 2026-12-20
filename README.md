@@ -169,11 +169,11 @@ both local CLIs behind one command with `npm install -g supacloud` (exposes
 
 ### From declarations to execution
 
-![The application path moves from TypeScript declarations through static compilation to generated contracts and an Elysia host, while business services remain application-owned.](docs/assets/readme/build-runtime.en.svg)
+![The application path moves from TypeScript declarations through static compilation to generated contracts and the native Bun.serve host (@supacloud/host), while business services remain application-owned.](docs/assets/readme/build-runtime.en.svg)
 
 Project data access uses `@supabase/supabase-js`. The packages below are the forced application-engineering stack from default `app init` (`minimal`). Management API provision does not compile that stack or import it.
 
-`@supacloud/app` declares the application model; `@supacloud/compiler` analyzes it and emits wiring and contracts; `@supacloud/elysia` hosts compiled modules. **The HTTP host still installs Elysia.** Application metadata and business modules need not import native Elysia types, but shared schema dependencies still require coordinated upgrades. This does not establish portability to arbitrary frameworks or complete native Elysia feature parity. Static AOP and the existing Angular-style DI contracts are frozen; do not add runtime pointcuts or new Angular APIs.
+`@supacloud/app` declares the application model; `@supacloud/compiler` analyzes it and emits static AOT wiring, decoders, serializers, and contracts; `@supacloud/host` hosts compiled modules directly on native `Bun.serve` with **zero Elysia runtime dependency** (`@supacloud/elysia` remains available as an optional Elysia 2 compatibility adapter). Application metadata and business modules never import third-party HTTP framework types. Static AOP and the existing Angular-style DI contracts are frozen; do not add runtime pointcuts or new Angular APIs.
 
 ### From request to isolated project storage
 
@@ -198,7 +198,7 @@ Cloud CI baseline (2026-12-19, commit `0f92a4b93`, 4-vCPU AMD EPYC 9V74 80-Core 
 | Elysia 2 Native | `Bun 1.5 (elysia 2.0.0-rc.9)` | 53,280 (2.60 ms) | 64,200 | 66,882 |
 | **SupaCloud Native AOT Binary** | `Bun 1.5 (--compile --bytecode --trim, 86.28 MiB)` | 52,839 (2.48 ms) | 62,042 | 58,324 |
 | Hono 4 | `Bun 1.5 (hono 4.13.18)` | 49,667 (2.78 ms) | 59,483 | 64,536 |
-| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5 (@supacloud/elysia/bun-native)` | 49,572 (2.80 ms) | 63,722 | 59,159 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5 (@supacloud/host)` | 49,572 (2.80 ms) | 63,722 | 59,159 |
 | **SupaCloud Elysia 2 Adapter** | `Bun 1.5 (@supacloud/elysia)` | 43,642 (3.28 ms) | 56,255 | 56,477 |
 | Gin | `Go 1.27.4 binary (gin 1.11.0, 28.70 MiB)` | 43,372 (3.76 ms) | 49,670 | 52,188 |
 | Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 17,090 (4.36 ms) | 31,420 | 25,962 |

@@ -8,7 +8,7 @@ export { deployService } from "./deploy.service";
 export { extensionService } from "./extension.service";
 export { edgeFunctionService } from "./edge-function.service";
 export { backgroundTaskService } from "./background-task.service";
-export { backgroundFunctionWorker } from "./background-function-worker";
+export { backgroundFunctionWorker } from "./rust-platformd";
 export {
   createUnavailableAwsPrivateLinkProvider,
   unavailableAwsPrivateLink,

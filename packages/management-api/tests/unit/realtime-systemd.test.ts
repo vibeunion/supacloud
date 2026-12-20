@@ -83,7 +83,7 @@ describe("Realtime systemd deployment", () => {
     expect(unit).toContain("Environment=REALTIME_SLOT_ISOLATION_MANIFEST=/opt/supacloud/realtime-slot-isolation/manifest.json");
     expect(unit).toContain("Environment=REALTIME_SLOT_ISOLATION_BEAM=/opt/supacloud/realtime-slot-isolation/Elixir.Realtime.Tenants.ReplicationConnection.beam");
     expect(unit).toContain("Environment=REALTIME_SLOT_ISOLATION_LAUNCHER=/usr/local/libexec/supacloud/realtime-launcher");
-    expect(unit).toContain("Environment=REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT=/usr/local/libexec/supacloud/verify_slot_isolation_artifact.py");
+    expect(unit).toContain("Environment=REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT=/usr/local/libexec/supacloud/verify_slot_isolation_artifact.sh");
     expect(unit).toContain("EnvironmentFile=-/etc/supabase/management-api.env");
     expect(unit).toContain("EnvironmentFile=/etc/supabase/realtime-service.env");
     expect(unit).toContain("$${#REALTIME_DB_ENC_KEY}");
@@ -258,7 +258,7 @@ describe("Realtime systemd deployment", () => {
       "/usr/local/libexec/supacloud/realtime-launcher",
     );
     expect(effectiveEnvironment.get("REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT")).toBe(
-      "/usr/local/libexec/supacloud/verify_slot_isolation_artifact.py",
+      "/usr/local/libexec/supacloud/verify_slot_isolation_artifact.sh",
     );
 
     const customImage = "registry.example.test/supabase/realtime:v2.150.0-custom";

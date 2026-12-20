@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/vibeunion/supacloud/compare/worker-v0.3.0...worker-v0.4.0) (2026-12-20)
+
+
+### Features
+
+* **rust-ops,diagnostics:** complete opsd host orchestration, zero-TCP worker-supervisor UDS & repair audit ([#3280](https://github.com/vibeunion/supacloud/issues/3280)) ([3ae6fd5](https://github.com/vibeunion/supacloud/commit/3ae6fd5db1c24bea650b9f33f5e1a29f5c3b2a6a))
+* **rust-wave5:** storage security, notification batch, RRF fusion and OpenXML template kernels ([#3287](https://github.com/vibeunion/supacloud/issues/3287)) ([813d114](https://github.com/vibeunion/supacloud/commit/813d1145704825a5c4c83da5c499ba098879d828))
+
+
+### Miscellaneous Chores
+
+* adopt incremental bun check -i, svelte-check --tsgo, and bun fmt gates ([#3290](https://github.com/vibeunion/supacloud/issues/3290)) ([f0b93f4](https://github.com/vibeunion/supacloud/commit/f0b93f49485e1f919fb57cc92616b7c81c217bd5))
+
 ## [0.3.0](https://github.com/vibeunion/supacloud/compare/worker-v0.2.0...worker-v0.3.0) (2026-12-19)
 
 

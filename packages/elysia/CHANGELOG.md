@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.55.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.54.0...elysia-v0.55.0) (2026-12-20)
+
+
+### Features
+
+* **compiler,elysia:** zero-Elysia bun-native host parity and 6-part Full AOT pipeline ([#3288](https://github.com/vibeunion/supacloud/issues/3288)) ([6107bb2](https://github.com/vibeunion/supacloud/commit/6107bb22ad77b97933b36066527c67e291a226d2))
+* **host,edge-runtime,lite,cli:** extract standalone zero-Elysia @supacloud/host and purge elysia/exact-mirror deps ([#3292](https://github.com/vibeunion/supacloud/issues/3292)) ([be1a69d](https://github.com/vibeunion/supacloud/commit/be1a69d658644e05fc1f8ca00cd168f127016a94))
+
+
+### Miscellaneous Chores
+
+* adopt incremental bun check -i, svelte-check --tsgo, and bun fmt gates ([#3290](https://github.com/vibeunion/supacloud/issues/3290)) ([f0b93f4](https://github.com/vibeunion/supacloud/commit/f0b93f49485e1f919fb57cc92616b7c81c217bd5))
+
 ## [0.54.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.53.1...elysia-v0.54.0) (2026-12-19)
 
 

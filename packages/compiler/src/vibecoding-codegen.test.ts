@@ -176,8 +176,9 @@ test("compileProject resolves STANDARD_GOVERNANCE_ERRORS/withStandardErrors and 
   await mkdir(join(nodeModules, "@supacloud"), { recursive: true });
   await symlink(join(repo, "packages/app"), join(nodeModules, "@supacloud/app"));
   await symlink(join(repo, "packages/compiler/node_modules/typebox"), join(nodeModules, "typebox"));
-  await symlink(join(repo, "packages/elysia/node_modules/effect"), join(nodeModules, "effect"));
-  await symlink(join(repo, "packages/elysia/node_modules/elysia"), join(nodeModules, "elysia"));
+  await symlink(join(repo, "packages/host/node_modules/effect"), join(nodeModules, "effect"));
+  await symlink(join(repo, "packages/host"), join(nodeModules, "@supacloud/host"));
+  
 
   await writeFile(join(zmodelDir, "schema.zmodel"), SAMPLE_ZMODEL);
   await writeFile(join(root, "tsconfig.json"), JSON.stringify({
@@ -193,7 +194,7 @@ test("compileProject resolves STANDARD_GOVERNANCE_ERRORS/withStandardErrors and 
     include: ["src/**/*.ts", "generated/**/*.ts"],
   }));
 
-  await writeFile(join(srcDir, "orders.contracts.ts"), `import { t } from "elysia";
+  await writeFile(join(srcDir, "orders.contracts.ts"), `import { t } from "@supacloud/host";
 
 export const IdParams = t.Object({ id: t.String() });
 export const OrderOut = t.Object({ id: t.String() });

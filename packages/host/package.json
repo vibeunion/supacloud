@@ -1,0 +1,83 @@
+{
+  "name": "@supacloud/host",
+  "version": "0.2.0",
+  "description": "Zero-framework Bun.serve runtime host for SupaCloud compiled modules: static DI scopes, Full AOT route dispatch, HTTP policies, telemetry, and durable commands",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    "./router": {
+      "types": "./dist/router.d.ts",
+      "supacloud-source": "./src/router.ts",
+      "bun": "./src/router.ts",
+      "import": "./dist/router.js",
+      "default": "./dist/router.js"
+    },
+    "./schema": {
+      "types": "./dist/schema.d.ts",
+      "import": "./dist/schema.js",
+      "default": "./dist/schema.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "LICENSE",
+    "NOTICE",
+    "LICENSE-APACHE-2.0.txt",
+    "dist",
+    "src/router.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bun run clean && bun run build:js && bun run build:types",
+    "build:js": "bun build src/index.ts src/router.ts src/schema.ts --outdir dist --target node --external effect --external jose --external typebox --external @supacloud/app --external @supacloud/db --external @supacloud/contracts --external @supacloud/commands",
+    "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
+    "clean": "rm -rf dist",
+    "prepublishOnly": "bun run build",
+    "test": "bun test",
+    "typecheck": "bun check --no-script -i -p tsconfig.json",
+    "typecheck:test": "bun check --no-script -i -p tsconfig.test.json"
+  },
+  "keywords": [
+    "supacloud",
+    "bun",
+    "host",
+    "aot",
+    "dependency-injection",
+    "module"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vibeunion/supacloud.git",
+    "directory": "packages/host"
+  },
+  "dependencies": {
+    "@supacloud/app": "file:../app",
+    "@supacloud/commands": "file:../commands",
+    "@supacloud/contracts": "file:../contracts",
+    "effect": "4.2.1",
+    "jose": "^6.2.13",
+    "typebox": "1.4.9"
+  },
+  "overrides": {
+    "@supacloud/delivery": "file:../delivery",
+    "@supacloud/contracts": "file:../contracts",
+    "@supacloud/commands": "file:../commands",
+    "@graphql-tools/utils": "^12.0.4",
+    "deepmerge-ts": "8.0.2",
+    "prisma": "6.19.3"
+  },
+  "devDependencies": {
+    "@supacloud/compiler": "file:../compiler",
+    "@supacloud/delivery": "file:../delivery",
+    "@supacloud/db": "file:../db",
+    "@types/bun": "^1.5.0",
+    "typescript": "7.1.1-rc"
+  }
+}

@@ -9,15 +9,13 @@ function readRepoFile(relativePath: string): string {
 
 describe("platform infrastructure health checks", () => {
   test("PostgreSQL health uses configured database connectivity instead of localhost sudo probes", () => {
-    const source = readRepoFile("src/infra/health.ts");
-    const start = source.indexOf("private static async checkPostgresHealth");
-    const end = source.indexOf("private static async checkPigstyStatus", start);
+    const source = readRepoFile("../../crates/platformd/src/doctor_health.rs");
+    const start = source.indexOf("async fn check_postgres_health");
 
     expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
 
-    const body = source.slice(start, end);
-    expect(body).toContain('await import("../db")');
+    const body = source.slice(start);
+    expect(body).toContain("tokio_postgres::connect(&dsn, NoTls)");
     expect(body).toContain("SHOW server_version");
     expect(body).not.toContain("pg_isready -h localhost");
     expect(body).not.toContain("sudo -u postgres");
@@ -25,15 +23,17 @@ describe("platform infrastructure health checks", () => {
   });
 
   test("Pigsty absence is reported as a healthy generic PostgreSQL profile instead of a hard failure", () => {
-    const source = readRepoFile("src/infra/health.ts");
-    const start = source.indexOf("private static async checkPigstyStatus");
+    const source = readRepoFile("../../crates/platformd/src/doctor_health.rs");
+    const start = source.indexOf("fn check_pigsty_status");
+    const end = source.indexOf("async fn check_postgres_health", start);
 
     expect(start).toBeGreaterThanOrEqual(0);
-    const body = source.slice(start);
-    expect(body).toContain("command -v pig");
+    expect(end).toBeGreaterThan(start);
+    const body = source.slice(start, end);
+    expect(body).toContain('Command::new("pig")');
     expect(body).toContain("Database Infrastructure");
     expect(body).toContain("Generic PostgreSQL profile active; Pigsty not configured");
-    expect(body).toContain("status: \"OK\"");
+    expect(body).toContain('status: "OK".to_owned()');
   });
 
   test("diagnostics treat Patroni as optional database infrastructure", () => {

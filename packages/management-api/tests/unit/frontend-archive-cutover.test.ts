@@ -1,22 +1,114 @@
-// @supacloud-test-isolate - exercises real archive files and a CLI subprocess.
+// @supacloud-test-isolate - exercises real archive files and the Rust supacloud-opsd CLI subprocess.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { deflateRawSync } from "node:zlib";
 import { readFrontendTarZstd } from "@supacloud/delivery/frontend-archive-reader";
-import {
-  decodeLegacyFrontendZip, planFrontendArchiveCutover, prepareFrontendArchiveCutover,
-} from "../../scripts/lib/frontend-archive-cutover";
+import type { FrontendActiveReleaseRecord, FrontendReleaseRecord } from "../../src/services/rust-opsd.service";
 import { stableSha256 } from "../../src/utils/stable-json";
+
+interface CutoverInput {
+  projectRef: string;
+  deploymentId: string;
+  sourceDirectory: string;
+}
+
+interface CutoverMapping {
+  old_release_id: string;
+  release_id: string;
+  tree_sha256: string;
+  file_count: number;
+  size_bytes: number;
+  archive_format: "tar.zst";
+  release_metadata: FrontendReleaseRecord;
+  archive_path: string;
+}
+
+interface FrontendCutoverPlan {
+  schema: "supacloud.frontend-cutover-plan.v1";
+  project_ref: string;
+  deployment_id: string;
+  source_digest: string;
+  plan_digest: string;
+  current: FrontendActiveReleaseRecord;
+  previous: FrontendActiveReleaseRecord | null;
+  mappings: CutoverMapping[];
+  activation_order: string[];
+  cutover_completed: false;
+  live_routing_verified: false;
+  old_platform_recovery_verified: false;
+}
 
 const scope = { projectRef: "demo", deploymentId: "web" };
 const oldId = "11234567-89ab-4def-8123-456789abcdef";
 const currentId = "21234567-89ab-4def-8123-456789abcdef";
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const timestamp = "2026-10-10T00:00:00.000Z";
-const script = new URL("../../scripts/frontend-archive-cutover.ts", import.meta.url).pathname;
+const repoRoot = resolve(import.meta.dir, "../../../..");
+
+function resolveOpsdCutoverCmd(): string[] {
+  const envBin = process.env["SUPACLOUD_OPSD_BIN"]?.trim();
+  if (envBin && existsSync(envBin)) return [envBin, "frontend-archive-cutover"];
+  const debugBin = join(repoRoot, "crates/target/debug/supacloud-opsd");
+  if (existsSync(debugBin)) return [debugBin, "frontend-archive-cutover"];
+  const releaseBin = join(repoRoot, "crates/target/release/supacloud-opsd");
+  if (existsSync(releaseBin)) return [releaseBin, "frontend-archive-cutover"];
+  return ["bash", join(repoRoot, "scripts/lib/platformd_exec.sh"), "opsd", "frontend-archive-cutover"];
+}
+
+async function invokeCutoverCli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const child = Bun.spawn([...resolveOpsdCutoverCmd(), ...args], {
+    cwd: repoRoot,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, stdout, stderr };
+}
+
+async function planFrontendArchiveCutover(input: CutoverInput): Promise<FrontendCutoverPlan> {
+  const res = await invokeCutoverCli([
+    "--source",
+    input.sourceDirectory,
+    "--project-ref",
+    input.projectRef,
+    "--deployment-id",
+    input.deploymentId,
+  ]);
+  if (res.code !== 0) {
+    throw new Error(res.stderr.trim() || `cutover plan exited ${res.code}`);
+  }
+  return JSON.parse(res.stdout) as FrontendCutoverPlan;
+}
+
+async function prepareFrontendArchiveCutover(
+  input: CutoverInput & { approvedDigest: string; outputDirectory: string },
+): Promise<FrontendCutoverPlan> {
+  const res = await invokeCutoverCli([
+    "--source",
+    input.sourceDirectory,
+    "--project-ref",
+    input.projectRef,
+    "--deployment-id",
+    input.deploymentId,
+    "--prepare",
+    "--plan-digest",
+    input.approvedDigest,
+    "--output",
+    input.outputDirectory,
+  ]);
+  if (res.code !== 0) {
+    throw new Error(res.stderr.trim() || `cutover prepare exited ${res.code}`);
+  }
+  return JSON.parse(res.stdout) as FrontendCutoverPlan;
+}
 
 function zip(
   entries: Array<[string, string]>,
@@ -125,6 +217,32 @@ async function fixture() {
   return { root, sourceDirectory, input: { ...scope, sourceDirectory }, old, current, previous, active, mutations, writeJournal };
 }
 
+async function injectCorruptZipIntoFixture(badBytes: Uint8Array): Promise<void> {
+  const f = await fixture();
+  try {
+    const id = sha256(badBytes);
+    const path = join(f.sourceDirectory, "releases", id);
+    await mkdir(join(path, "build"), { recursive: true });
+    await Bun.write(join(path, "archive.zip"), badBytes);
+    await Bun.write(join(path, "release.json"), JSON.stringify({
+      schema: "supacloud.frontend-release.v1",
+      project_ref: scope.projectRef,
+      deployment_id: scope.deploymentId,
+      release_id: id,
+      sha256: id,
+      tree_sha256: "a".repeat(64),
+      size_bytes: badBytes.byteLength,
+      file_count: 1,
+      created_at: timestamp,
+      kind: "prebuilt_static",
+    }));
+    await Bun.write(join(path, "build", "index.html"), "ok");
+    await planFrontendArchiveCutover(f.input);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+}
+
 async function snapshot(root: string) {
   const files = await readdir(root, { recursive: true, withFileTypes: true });
   return Promise.all(files.filter(file => file.isFile()).map(async file => {
@@ -206,16 +324,16 @@ test("equivalent legacy ZIPs share one deterministic candidate record without lo
 });
 
 test.each(["crc", "encrypted", "symlink", "oversized"] as const)("offline ZIP reader rejects %s entries", async fault => {
-  await expect(decodeLegacyFrontendZip(zip([["index.html", "ok"]], fault))).rejects.toThrow();
+  await expect(injectCorruptZipIntoFixture(zip([["index.html", "ok"]], fault))).rejects.toThrow();
 });
 
 test.each(["../index.html", "/index.html", "C:/index.html", "a\\index.html"])("offline ZIP reader rejects unsafe path %s", async path => {
-  await expect(decodeLegacyFrontendZip(zip([[path, "bad"]]))).rejects.toThrow();
+  await expect(injectCorruptZipIntoFixture(zip([[path, "bad"]]))).rejects.toThrow();
 });
 
 test("offline ZIP reader rejects duplicate paths and non-ZIP input", async () => {
-  await expect(decodeLegacyFrontendZip(zip([["index.html", "old"], ["index.html", "new"]]))).rejects.toThrow();
-  await expect(decodeLegacyFrontendZip(Buffer.alloc(100))).rejects.toThrow();
+  await expect(injectCorruptZipIntoFixture(zip([["index.html", "old"], ["index.html", "new"]]))).rejects.toThrow();
+  await expect(injectCorruptZipIntoFixture(Buffer.alloc(100))).rejects.toThrow();
 });
 
 test.each(["scope", "fingerprint", "receipt", "unresolved", "previous-failed"] as const)(
@@ -298,13 +416,7 @@ test("refuses output within source and snapshot symlinks", async () => {
 test("actual CLI plans without optional write flags and rejects ambiguous arguments", async () => {
   const f = await fixture();
   const args = ["--source", f.sourceDirectory, "--project-ref", scope.projectRef, "--deployment-id", scope.deploymentId];
-  const run = async (extra: string[]) => {
-    const child = Bun.spawn([process.execPath, script, ...args, ...extra], { stdout: "pipe", stderr: "pipe" });
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
-    ]);
-    return { code, stdout, stderr };
-  };
+  const run = (extra: string[]) => invokeCutoverCli([...args, ...extra]);
   try {
     const result = await run([]);
     expect(result.code, result.stderr).toBe(0);
@@ -315,7 +427,7 @@ test("actual CLI plans without optional write flags and rejects ambiguous argume
     expect(await readdir(f.root)).toEqual(["snapshot"]);
     const output = join(f.root, "prepared");
     const prepared = await run(["--prepare", "--plan-digest", JSON.parse(result.stdout).plan_digest, "--output", output]);
-    expect(prepared.code, prepared.stderr).toBe(0);
+    expect(prepared.code, result.stderr).toBe(0);
     expect(await Bun.file(join(output, "cutover-plan.json")).json()).toEqual(JSON.parse(prepared.stdout));
     expect(JSON.parse(prepared.stdout).live_routing_verified).toBe(false);
   } finally { await rm(f.root, { recursive: true, force: true }); }

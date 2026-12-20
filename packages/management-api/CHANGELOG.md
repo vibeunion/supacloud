@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.170.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.169.1...management-api-v0.170.0) (2026-12-20)
+
+
+### Features
+
+* **rust-ops,diagnostics:** complete opsd host orchestration, zero-TCP worker-supervisor UDS & repair audit ([#3280](https://github.com/vibeunion/supacloud/issues/3280)) ([3ae6fd5](https://github.com/vibeunion/supacloud/commit/3ae6fd5db1c24bea650b9f33f5e1a29f5c3b2a6a))
+* **rust-wave5:** storage security, notification batch, RRF fusion and OpenXML template kernels ([#3287](https://github.com/vibeunion/supacloud/issues/3287)) ([813d114](https://github.com/vibeunion/supacloud/commit/813d1145704825a5c4c83da5c499ba098879d828))
+* **rust-wave6:** retire 100% Python and remaining host/delivery TS into platformd & opsd ([#3286](https://github.com/vibeunion/supacloud/issues/3286)) ([1c655f4](https://github.com/vibeunion/supacloud/commit/1c655f44c39210e815f655dc7dddb8ccda84e6c3))
+* **rust-waves7-11:** complete host/attestation/upgrade/data-plane Rust migrations and retire 55 TS files ([#3291](https://github.com/vibeunion/supacloud/issues/3291)) ([6f28e62](https://github.com/vibeunion/supacloud/commit/6f28e62d5d4e9e20ec55d832cb68ae5ed46a5d91))
+
+
+### Miscellaneous Chores
+
+* adopt incremental bun check -i, svelte-check --tsgo, and bun fmt gates ([#3290](https://github.com/vibeunion/supacloud/issues/3290)) ([f0b93f4](https://github.com/vibeunion/supacloud/commit/f0b93f49485e1f919fb57cc92616b7c81c217bd5))
+
 ## [0.169.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.169.0...management-api-v0.169.1) (2026-12-19)
 
 

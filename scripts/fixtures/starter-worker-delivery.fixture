@@ -15,7 +15,7 @@ const interrupt = () => { interruption.abort(); child?.kill("SIGTERM"); };
 process.once("SIGINT", interrupt);
 process.once("SIGTERM", interrupt);
 try {
-  await writeFile(hostPath, `import {createWorker, type CompiledModule} from "@supacloud/elysia";
+  await writeFile(hostPath, `import {createWorker, type CompiledModule} from "@supacloud/host";
 export function createDeliveryWorker(modules: CompiledModule[]) {
   let claimed: boolean = false;
   const worker = createWorker({

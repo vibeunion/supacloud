@@ -14,7 +14,7 @@ const interrupt = () => child?.kill("SIGTERM");
 process.once("SIGINT", interrupt);
 process.once("SIGTERM", interrupt);
 try {
-  await writeFile(hostPath, `import {createApplication, type CompiledModule} from "@supacloud/elysia";
+  await writeFile(hostPath, `import {createApplication, type CompiledModule} from "@supacloud/host";
 export function createDeliveryApplication(modules: CompiledModule[]) {
   const app = createApplication({modules});
   return {fetch: (request: Request) => app.handle(request), close() {}};

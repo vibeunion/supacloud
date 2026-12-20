@@ -1,4 +1,4 @@
-export const STARTER_ATTACHMENT_WORKER = `import { createWorker, type CompiledModule, type ExecutionObserver } from "@supacloud/elysia";
+export const STARTER_ATTACHMENT_WORKER = `import { createWorker, type CompiledModule, type ExecutionObserver } from "@supacloud/host";
 import {
   createSupaCloudWorkflowTransport,
   type SupaCloudWorkflowClaim,
@@ -108,7 +108,7 @@ export const STARTER_ATTACHMENT_DELIVERY_WORKER = `
 import { createClient } from "@supabase/supabase-js";
 import { SupaCloudWorkflowsClient } from "@supacloud/js";
 import { createBunCommandDatabase, createBunSqlHost } from "@supacloud/db/bun";
-import type { CompiledModule } from "@supacloud/elysia";
+import type { CompiledModule } from "@supacloud/host";
 import { createReviewAttachmentWorker } from "./host/review-attachment-worker";
 import { createReviewWorkerObserver } from "./host/review-worker-observability";
 

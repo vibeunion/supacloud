@@ -311,6 +311,184 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
             .unwrap_or_else(|_| base_dir.display().to_string()),
     );
     let raw_args: Vec<String> = raw_args_slice.to_vec();
+    if raw_args.len() == 1 && raw_args[0] == "--systemd-unit-helper-sha256" {
+        println!(
+            "SupaCloud systemd-unit helper SHA-256: {}",
+            crate::privileged_helpers::embedded_systemd_unit_broker_sha256()
+        );
+        return;
+    }
+    if raw_args.len() == 1 && raw_args[0] == "--postrust-launcher-sha256" {
+        println!(
+            "SupaCloud Postrust launcher SHA-256: {}",
+            crate::privileged_helpers::embedded_postrust_launcher_sha256()
+        );
+        return;
+    }
+    if raw_args.len() == 4
+        && raw_args[0] == crate::process_identity::POSTRUST_PROCESS_IDENTITY_PROBE_FLAG
+    {
+        let code = crate::process_identity::run_postrust_process_identity_probe_cli(&raw_args[1..]);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return;
+    }
+    if raw_args.len() == 5
+        && raw_args[0] == crate::process_identity::POSTRUST_PROCESS_IDENTITY_TERMINATE_FLAG
+    {
+        let code =
+            crate::process_identity::run_postrust_process_identity_terminate_cli(&raw_args[1..]);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return;
+    }
+    if raw_args.first().map(String::as_str) == Some("privileged-helper") {
+        match raw_args.get(1).map(String::as_str).unwrap_or("") {
+            "ensure-systemd-broker" => {
+                let target = raw_args.get(2).map(String::as_str);
+                match crate::privileged_helpers::ensure_systemd_unit_broker_for_startup(
+                    target,
+                    crate::privileged_helpers::PrivilegedHelperOwner::default(),
+                    None,
+                ) {
+                    Ok(res) => {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_owned())
+                        );
+                        return;
+                    }
+                    Err(err) => {
+                        eprintln!("{err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            "cleanup-failed-units" => {
+                match crate::privileged_helpers::cleanup_failed_systemd_unit_broker_jobs().await {
+                    Ok(units) => {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({ "units": units })).unwrap()
+                        );
+                        return;
+                    }
+                    Err(err) => {
+                        eprintln!("{err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            other => {
+                eprintln!("unknown privileged-helper subcommand '{other}'");
+                std::process::exit(2);
+            }
+        }
+    }
+    if raw_args.first().map(String::as_str) == Some("postrust-generation") {
+        match raw_args.get(1).map(String::as_str).unwrap_or("") {
+            "activate" => {
+                let (Some(tenant_dir), Some(project_ref), Some(content_file)) =
+                    (raw_args.get(2), raw_args.get(3), raw_args.get(4))
+                else {
+                    eprintln!("usage: supacloud-opsd postrust-generation activate <tenant_dir> <project_ref> <content_file> [uid] [gid]");
+                    std::process::exit(2);
+                };
+                let uid: u32 = raw_args
+                    .get(5)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| rustix::process::getuid().as_raw());
+                let gid: u32 = raw_args
+                    .get(6)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| rustix::process::getgid().as_raw());
+                let content = std::fs::read_to_string(content_file).unwrap_or_else(|e| {
+                    eprintln!("failed to read {content_file}: {e}");
+                    std::process::exit(1);
+                });
+                let key = crate::postrust_attestation::resolve_secrets_encryption_key_from_env();
+                match crate::postrust_attestation::activate_postrust_generation(
+                    &key,
+                    tenant_dir,
+                    project_ref,
+                    &content,
+                    None,
+                    crate::postrust_attestation::PostrustControlOwnership {
+                        control_owner_uid: uid,
+                        runtime_group_gid: gid,
+                    },
+                ) {
+                    Ok(act) => {
+                        println!("{}", serde_json::to_string(&act).unwrap());
+                        return;
+                    }
+                    Err(err) => {
+                        eprintln!("{err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            "binary-sha256" => {
+                let Some(bin_path) = raw_args.get(2) else {
+                    eprintln!(
+                        "usage: supacloud-opsd postrust-generation binary-sha256 <binary_path>"
+                    );
+                    std::process::exit(2);
+                };
+                match crate::postrust_attestation::compute_postrust_binary_sha256(bin_path) {
+                    Ok(sha) => {
+                        println!("{sha}");
+                        return;
+                    }
+                    Err(err) => {
+                        eprintln!("{err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            "attest" => {
+                let Some(json_file) = raw_args.get(2) else {
+                    eprintln!(
+                        "usage: supacloud-opsd postrust-generation attest <request_json_file>"
+                    );
+                    std::process::exit(2);
+                };
+                let raw = std::fs::read_to_string(json_file).unwrap_or_else(|e| {
+                    eprintln!("failed to read {json_file}: {e}");
+                    std::process::exit(1);
+                });
+                let req: crate::postrust_attestation::PostrustAttestationRequest =
+                    serde_json::from_str(&raw).unwrap_or_else(|e| {
+                        eprintln!("invalid attest request JSON: {e}");
+                        std::process::exit(2);
+                    });
+                let key = crate::postrust_attestation::resolve_secrets_encryption_key_from_env();
+                let att = crate::postrust_attestation::attest_postrust_runtime(
+                    &key,
+                    &req,
+                    &crate::postrust_attestation::LiveHostPostrustAttestationOps,
+                )
+                .await;
+                println!("{}", serde_json::to_string(&att).unwrap());
+                return;
+            }
+            other => {
+                eprintln!("unknown postrust-generation subcommand '{other}'");
+                std::process::exit(2);
+            }
+        }
+    }
+    if raw_args.first().map(String::as_str) == Some("frontend-archive-cutover") {
+        if let Err(err) =
+            crate::frontend_archive_cutover::run_frontend_archive_cutover_cli(&raw_args[1..])
+        {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if raw_args.first().map(String::as_str) == Some("systemd") {
         match raw_args.get(1).map(String::as_str).unwrap_or("") {
             "validate-unit" => {

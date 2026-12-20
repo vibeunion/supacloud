@@ -4,7 +4,7 @@ import { liteBridgeFiles, type StarterSdkDependencies } from "./app-starter-temp
 const {
     compiler: compilerMetadata,
     app: appMetadata,
-    elysia: elysiaMetadata,
+    host: hostMetadata,
     commands: commandsMetadata,
     contracts: contractsMetadata,
     db: dbMetadata,
@@ -66,7 +66,7 @@ model ExpenseClaim {
 }
 `;
 
-export const ENTERPRISE_VIBECODING_CONTRACTS = `import { t } from "elysia";
+export const ENTERPRISE_VIBECODING_CONTRACTS = `import { t } from "@supacloud/host";
 
 export const ExpenseListResponse = t.Array(
   t.Object({
@@ -306,13 +306,13 @@ export default defineSupacloudConfig({
             dependencies: {
                 "@supacloud/app": `^${appMetadata.version}`,
                 "@supacloud/app-svelte": "^0.10.2",
-                "@supacloud/elysia": `^${elysiaMetadata.version}`,
+                "@supacloud/host": `^${hostMetadata.version}`,
                 "@supacloud/commands": `^${commandsMetadata.version}`,
                 "@supacloud/contracts": `^${contractsMetadata.version}`,
                 "@supacloud/db": `^${dbMetadata.version}`,
                 "@supacloud/db-zenstack": `^${dbZenstackMetadata.version}`,
                 effect: "4.2.1",
-                elysia: "2.0.0-rc.9",
+                typebox: "1.4.9",
                 ...sdkDependencies,
             },
             devDependencies: {

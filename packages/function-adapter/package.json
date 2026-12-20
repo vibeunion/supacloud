@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/function-adapter",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Fetch-based adapters for SupaCloud Edge Functions",
   "type": "module",
   "main": "./dist/index.js",
@@ -28,7 +28,7 @@
   "scripts": {
     "prebuild": "bun -e 'import { $ } from \"bun\"; await $`rm -rf dist`'",
     "build": "bun build src/index.ts --outfile dist/index.js --target bun --format esm && bun build src/sveltekit.ts --outfile dist/sveltekit.js --target bun --format esm && bun build src/sveltekit-adapter.ts --outfile dist/sveltekit-adapter.js --target bun --format esm && bun x tsc -p tsconfig.json --emitDeclarationOnly --declaration --outDir dist",
-    "typecheck": "bun check --no-script -p tsconfig.json",
+    "typecheck": "bun check --no-script -i -p tsconfig.json",
     "test": "bun test"
   },
   "license": "Apache-2.0",

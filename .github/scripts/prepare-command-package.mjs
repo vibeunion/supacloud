@@ -12,7 +12,7 @@ export { isNpmNotFoundError } from './npm-registry-visibility.mjs';
 
 const root = fileURLToPath(new URL('../../packages/', import.meta.url));
 const run = promisify(execFile);
-const directories = ['cli', 'admin', 'contracts', 'commands', 'db', 'db-zenstack', 'model-tooling', 'app', 'app-svelte', 'delivery', 'approval', 'worker', 'compiler', 'elysia', 'query', 'supacloud-js', 'supacloud-lite'];
+const directories = ['cli', 'admin', 'contracts', 'commands', 'db', 'db-zenstack', 'model-tooling', 'app', 'app-svelte', 'delivery', 'approval', 'worker', 'compiler', 'host', 'elysia', 'query', 'supacloud-js', 'supacloud-lite'];
 /** @param {string} directory */
 const packageName = (directory) => directory === 'supacloud-js' ? '@supacloud/js' : directory === 'supacloud-lite' ? '@supacloud/lite' : `@supacloud/${directory}`;
 
@@ -188,7 +188,7 @@ async function prepare(directory = process.cwd()) {
     await waitForRegistryTarball(`${compiler}@${version}`, (arguments_) => run('npm', arguments_));
   }
   await assertPublishedDependencies(result.required);
-  if (candidate['name'] === '@supacloud/elysia') await assertElysiaAppPublication(directory, result.package);
+  if (candidate['name'] === '@supacloud/elysia' || candidate['name'] === '@supacloud/host') await assertElysiaAppPublication(directory, result.package);
   await writeFile(path, `${JSON.stringify(result.package, null, 2)}\n`);
 }
 

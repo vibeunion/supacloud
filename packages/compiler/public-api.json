@@ -34,6 +34,36 @@
       "signature": "export declare function antiSpaghettiRulesForGovernance(profile: GovernanceProfileName): ArchitectureRule[];"
     },
     {
+      "name": "AotCoverageReport",
+      "kind": "type",
+      "signature": "export interface AotCoverageReport {\n    readonly routes: readonly AotRouteCoverageEntry[];\n    readonly jobs: readonly AotJobCoverageEntry[];\n    readonly summary: AotCoverageSummary;\n}"
+    },
+    {
+      "name": "AotCoverageSummary",
+      "kind": "type",
+      "signature": "export interface AotCoverageSummary {\n    readonly totalRoutes: number;\n    readonly directFastRoutes: number;\n    readonly pipelineRoutes: number;\n    readonly fullyStaticRoutes: number;\n    readonly fallbackRoutes: number;\n    readonly totalJobs: number;\n    readonly fullyStaticJobs: number;\n    readonly fallbackJobs: number;\n}"
+    },
+    {
+      "name": "AotFallbackEntry",
+      "kind": "type",
+      "signature": "export interface AotFallbackEntry {\n    readonly boundary: string;\n    readonly symbol: string;\n    readonly reason: StaticRouteSchemaSkipReason;\n}"
+    },
+    {
+      "name": "AotJobCoverageEntry",
+      "kind": "type",
+      "signature": "export interface AotJobCoverageEntry {\n    readonly module: string;\n    readonly job: string;\n    readonly className: string;\n    readonly staticValidators: readonly JobContractBoundary[];\n    readonly fallbacks: readonly AotFallbackEntry[];\n}"
+    },
+    {
+      "name": "AotPipelineReason",
+      "kind": "type",
+      "signature": "export type AotPipelineReason = \"request-scoped-controller\" | \"request-scoped-module\" | \"command-bound\" | \"effect-program\" | \"module-aspects\" | \"route-aspects\" | \"route-guards\" | \"route-resolvers\";"
+    },
+    {
+      "name": "AotRouteCoverageEntry",
+      "kind": "type",
+      "signature": "export interface AotRouteCoverageEntry {\n    readonly module: string;\n    readonly controller: string;\n    readonly method: RouteNode[\"method\"];\n    readonly path: string;\n    readonly handler: string;\n    readonly executionMode: \"direct\" | \"pipeline\";\n    readonly pipelineReasons: readonly AotPipelineReason[];\n    readonly staticValidators: readonly string[];\n    readonly staticDecoders: readonly (\"params\" | \"query\")[];\n    readonly staticSerializers: readonly string[];\n    readonly fallbacks: readonly AotFallbackEntry[];\n}"
+    },
+    {
       "name": "APPLICATION_DEVELOPMENT_ARCHIVE_MAX_BYTES",
       "kind": "value",
       "signature": "export declare const APPLICATION_DEVELOPMENT_ARCHIVE_MAX_BYTES = 524288;"
@@ -106,7 +136,7 @@
     {
       "name": "ApplicationGraph",
       "kind": "type",
-      "signature": "export interface ApplicationGraph {\n    moduleHandlerFiles?: Record<string, string[]>;\n    resources?: InfraResourceNode[];\n    resourceUses?: ResourceUseNode[];\n    graphql?: GraphqlContractSummary;\n    modules: ModuleNode[];\n    externalTokens: string[];\n    diagnostics?: Diagnostic[];\n    tokenNames?: Record<string, string>;\n    routeSchemas?: Record<string, Record<string, unknown>>;\n    cacheStats?: {\n        reusedModules: string[];\n        reanalyzedModules: string[];\n    };\n}"
+      "signature": "export interface ApplicationGraph {\n    moduleHandlerFiles?: Record<string, string[]>;\n    resources?: InfraResourceNode[];\n    resourceUses?: ResourceUseNode[];\n    graphql?: GraphqlContractSummary;\n    modules: ModuleNode[];\n    externalTokens: string[];\n    diagnostics?: Diagnostic[];\n    tokenNames?: Record<string, string>;\n    routeSchemas?: Record<string, Record<string, unknown>>;\n    routeSchemaSkips?: Record<string, string>;\n    cacheStats?: {\n        reusedModules: string[];\n        reanalyzedModules: string[];\n    };\n}"
     },
     {
       "name": "AppliedDiagnosticFix",
@@ -221,12 +251,22 @@
     {
       "name": "CachedModuleEntry",
       "kind": "type",
-      "signature": "export interface CachedModuleEntry {\n    module: ModuleNode;\n    handlerFiles?: string[];\n    routeSchemas?: Record<string, Record<string, unknown>>;\n    ownedFiles: string[];\n    fileHashes: Record<string, string>;\n    diagnostics?: Diagnostic[];\n}"
+      "signature": "export interface CachedModuleEntry {\n    module: ModuleNode;\n    handlerFiles?: string[];\n    routeSchemas?: Record<string, Record<string, unknown>>;\n    routeSchemaSkips?: Record<string, string>;\n    ownedFiles: string[];\n    fileHashes: Record<string, string>;\n    diagnostics?: Diagnostic[];\n}"
     },
     {
       "name": "camelName",
       "kind": "value",
       "signature": "export declare function camelName(token: string): string;"
+    },
+    {
+      "name": "canCompileStaticHttpDecoder",
+      "kind": "value",
+      "signature": "export declare function canCompileStaticHttpDecoder(candidate: unknown): boolean;"
+    },
+    {
+      "name": "canCompileStaticResponseSerializer",
+      "kind": "value",
+      "signature": "export declare function canCompileStaticResponseSerializer(candidate: unknown, seen?: ReadonlySet<object>): boolean;"
     },
     {
       "name": "checkGovernanceRatchet",
@@ -259,6 +299,11 @@
       "signature": "export declare function classifyAgentOperationSemantics(input: ClassifyAgentOperationInput): AgentOperationSemantics;"
     },
     {
+      "name": "classifyNativeRoutePipelineReasons",
+      "kind": "value",
+      "signature": "export declare function classifyNativeRoutePipelineReasons(module: ModuleNode, controller: ControllerNode, route: RouteNode): AotPipelineReason[];"
+    },
+    {
       "name": "CLEAN_ARCHITECTURE_RULES",
       "kind": "value",
       "signature": "export declare const CLEAN_ARCHITECTURE_RULES: ModuleBoundaryRule[];"
@@ -276,12 +321,12 @@
     {
       "name": "collectCompiledRouteValidators",
       "kind": "value",
-      "signature": "export declare function collectCompiledRouteValidators(graph: Pick<ApplicationGraph, \"routeSchemas\">, modules: ApplicationGraph[\"modules\"], options?: {\n    readonly generateRouteValidators?: boolean;\n    readonly generateValidators?: boolean;\n    readonly catalog?: DataCatalogDocument;\n}): CollectedCompiledRouteValidators;"
+      "signature": "export declare function collectCompiledRouteValidators(graph: Pick<ApplicationGraph, \"routeSchemas\" | \"routeSchemaSkips\">, modules: ApplicationGraph[\"modules\"], options?: {\n    readonly generateRouteValidators?: boolean;\n    readonly generateRouteDecoders?: boolean;\n    readonly generateResponseSerializers?: boolean;\n    readonly generateValidators?: boolean;\n    readonly catalog?: DataCatalogDocument;\n}): CollectedCompiledRouteValidators;"
     },
     {
       "name": "CollectedCompiledRouteValidators",
       "kind": "type",
-      "signature": "export interface CollectedCompiledRouteValidators {\n    readonly inlineValidatorsBlock: string;\n    readonly validatorsModuleCode?: string;\n    readonly validatorCount: number;\n    renderRouteValidatorsProperty(controller: ControllerNode, route: RouteNode): string | undefined;\n}"
+      "signature": "export interface CollectedCompiledRouteValidators {\n    readonly inlineValidatorsBlock: string;\n    readonly validatorsModuleCode?: string;\n    readonly validatorCount: number;\n    readonly decoderCount: number;\n    readonly serializerCount: number;\n    renderRouteValidatorsProperty(controller: ControllerNode, route: RouteNode): string | undefined;\n    renderRouteDecodersProperty(controller: ControllerNode, route: RouteNode): string | undefined;\n    renderRouteSerializersProperty(controller: ControllerNode, route: RouteNode): string | undefined;\n    renderJobValidatorsProperty(job: JobNode): string | undefined;\n    isRouteBoundaryStaticallyCovered(controller: ControllerNode, route: RouteNode, field: RouteContractBoundary): boolean;\n    classifyRouteResponseSelectorCoverage(controller: ControllerNode, route: RouteNode, selector: string, symbol: string): \"static\" | \"opaque\" | \"runtime\";\n    isJobBoundaryStaticallyCovered(job: JobNode, field: JobContractBoundary): boolean;\n}"
     },
     {
       "name": "CommandExecutionCapabilities",
@@ -306,12 +351,22 @@
     {
       "name": "CompiledExecutionManifest",
       "kind": "type",
-      "signature": "export interface CompiledExecutionManifest {\n    version: 1;\n    compiler: \"@supacloud/compiler\";\n    semantic?: {\n        version: 1;\n        policyVersion: \"semantic-governance-v1\";\n        hash: string;\n        nodeCount: number;\n    };\n    host: {\n        adapter: \"elysia\";\n        api: \"2.x\";\n        reflection: false;\n        proxy: false;\n    };\n    di: {\n        runtime: \"angular-compatible\";\n        generation: \"static\";\n        scopes: Scope[];\n    };\n    boundaries: ModuleBoundaryRule[];\n    modules: ExecutionPlanModule[];\n}"
+      "signature": "export interface CompiledExecutionManifest {\n    version: 1;\n    compiler: \"@supacloud/compiler\";\n    semantic?: {\n        version: 1;\n        policyVersion: \"semantic-governance-v1\";\n        hash: string;\n        nodeCount: number;\n    };\n    host: {\n        adapter: \"elysia\";\n        api: \"2.x\";\n        reflection: false;\n        proxy: false;\n    } | {\n        adapter: \"bun-native\";\n        api: \"1.5\";\n        reflection: false;\n        proxy: false;\n    };\n    di: {\n        runtime: \"angular-compatible\";\n        generation: \"static\";\n        scopes: Scope[];\n    };\n    boundaries: ModuleBoundaryRule[];\n    modules: ExecutionPlanModule[];\n}"
     },
     {
       "name": "CompiledPiiRedactorArtifact",
       "kind": "type",
       "signature": "export interface CompiledPiiRedactorArtifact {\n    readonly name: string;\n    readonly exportName: string;\n    readonly code: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly diagnostics: Diagnostic[];\n}"
+    },
+    {
+      "name": "CompiledStaticHttpDecoder",
+      "kind": "type",
+      "signature": "export interface CompiledStaticHttpDecoder {\n    readonly exportName: string;\n    readonly kind: \"params\" | \"query\";\n    readonly code: string;\n}"
+    },
+    {
+      "name": "CompiledStaticResponseSerializer",
+      "kind": "type",
+      "signature": "export interface CompiledStaticResponseSerializer {\n    readonly exportName: string;\n    readonly code: string;\n}"
     },
     {
       "name": "CompiledTypeBoxStaticValidator",
@@ -321,7 +376,7 @@
     {
       "name": "CompileOptions",
       "kind": "type",
-      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: PermissionGovernanceOptions;\n    rootDir: string;\n    include?: readonly string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: readonly ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateValidators?: boolean;\n}"
+      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: PermissionGovernanceOptions;\n    rootDir: string;\n    include?: readonly string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: readonly ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n}"
     },
     {
       "name": "compileOptionsFromConfig",
@@ -352,6 +407,31 @@
       "name": "CompileResult",
       "kind": "type",
       "signature": "export interface CompileResult {\n    diagnostics: Diagnostic[];\n    graph: ApplicationGraph;\n    written: string[];\n    stats?: CompileStats;\n}"
+    },
+    {
+      "name": "CompilerHostTarget",
+      "kind": "type",
+      "signature": "export type CompilerHostTarget = \"elysia\" | \"bun-native\";"
+    },
+    {
+      "name": "compileStandaloneBunBinary",
+      "kind": "value",
+      "signature": "export declare function compileStandaloneBunBinary(options: StandaloneBunBinaryOptions): Promise<StandaloneBunBinaryArtifact>;"
+    },
+    {
+      "name": "compileStaticHttpParamsDecoder",
+      "kind": "value",
+      "signature": "export declare function compileStaticHttpParamsDecoder(schema: TSchema, options?: {\n    readonly exportName?: string;\n}): CompiledStaticHttpDecoder;"
+    },
+    {
+      "name": "compileStaticHttpQueryDecoder",
+      "kind": "value",
+      "signature": "export declare function compileStaticHttpQueryDecoder(schema: TSchema, options?: {\n    readonly exportName?: string;\n}): CompiledStaticHttpDecoder;"
+    },
+    {
+      "name": "compileStaticResponseSerializer",
+      "kind": "value",
+      "signature": "export declare function compileStaticResponseSerializer(schema: TSchema, options?: {\n    readonly exportName?: string;\n}): CompiledStaticResponseSerializer;"
     },
     {
       "name": "CompileStats",
@@ -561,7 +641,7 @@
     {
       "name": "DEFAULT_SUPACLOUD_CONFIG",
       "kind": "value",
-      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\" | \"architectureRules\" | \"envSchema\" | \"zmodel\" | \"generateFeatureManifest\" | \"generateCommandContracts\" | \"generateFactories\" | \"generateUiCatalog\" | \"generateRlsMatrixTests\" | \"generateAiDigest\" | \"generateFsm\" | \"generateHybridSearch\" | \"generateDevPersonas\" | \"generateContractSnapshot\" | \"generateCacheTags\" | \"generateQueryBridge\" | \"generateOutboxEvents\" | \"generateApprovals\" | \"generateApiSmoke\" | \"generateI18n\" | \"generateOfficeContracts\" | \"generateRouteValidators\" | \"generateValidators\" | \"governance\" | \"hygiene\" | \"defaultAspects\" | \"permissions\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
+      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\" | \"architectureRules\" | \"envSchema\" | \"zmodel\" | \"generateFeatureManifest\" | \"generateCommandContracts\" | \"generateFactories\" | \"generateUiCatalog\" | \"generateRlsMatrixTests\" | \"generateAiDigest\" | \"generateFsm\" | \"generateHybridSearch\" | \"generateDevPersonas\" | \"generateContractSnapshot\" | \"generateCacheTags\" | \"generateQueryBridge\" | \"generateOutboxEvents\" | \"generateApprovals\" | \"generateApiSmoke\" | \"generateI18n\" | \"generateOfficeContracts\" | \"hostTarget\" | \"omitRuntimeSchemas\" | \"generateRouteValidators\" | \"generateRouteDecoders\" | \"generateResponseSerializers\" | \"generateValidators\" | \"governance\" | \"hygiene\" | \"defaultAspects\" | \"permissions\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
     },
     {
       "name": "DefaultAspectsConfig",
@@ -969,6 +1049,11 @@
       "signature": "export interface ExecutionTimelineStage {\n    stage: string;\n    phase: \"started\" | \"succeeded\" | \"failed\";\n    durationMs?: number;\n    index: number;\n}"
     },
     {
+      "name": "expandNonRecursiveJsonRefs",
+      "kind": "value",
+      "signature": "export declare function expandNonRecursiveJsonRefs(rootSchema: TSchema, externalSchemas?: ReadonlyMap<string, TSchema>): TSchema | undefined;"
+    },
+    {
       "name": "explainGraph",
       "kind": "value",
       "signature": "export declare function explainGraph(graph: ApplicationGraph, subject: string): string;"
@@ -1226,7 +1311,7 @@
     {
       "name": "GenerateOptions",
       "kind": "type",
-      "signature": "export interface GenerateOptions extends Pick<ValidateOptions, \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"commandCapabilities\"> {\n    rootDir: string;\n    outDir: string;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    catalog?: DataCatalogDocument;\n    zmodelSource?: string;\n    envSchema?: EnvSchemaConfig;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateValidators?: boolean;\n    treeShakeUnusedProviders?: boolean;\n    staticRouteValidators?: {\n        readonly importPath: string;\n        readonly exportName: string;\n    };\n    artifactHashes?: Map<string, string>;\n}"
+      "signature": "export interface GenerateOptions extends Pick<ValidateOptions, \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"commandCapabilities\"> {\n    rootDir: string;\n    outDir: string;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    catalog?: DataCatalogDocument;\n    zmodelSource?: string;\n    envSchema?: EnvSchemaConfig;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    treeShakeUnusedProviders?: boolean;\n    staticRouteValidators?: {\n        readonly importPath: string;\n        readonly exportName: string;\n    };\n    artifactHashes?: Map<string, string>;\n}"
     },
     {
       "name": "generateOutboxEventSchemasFromCatalog",
@@ -1374,6 +1459,11 @@
       "signature": "export declare function hashSqlQuery(sql: string): string;"
     },
     {
+      "name": "hasHttpStringCoerceHint",
+      "kind": "value",
+      "signature": "export declare function hasHttpStringCoerceHint(candidate: unknown, seen?: ReadonlySet<object>): boolean;"
+    },
+    {
       "name": "HealthCheckGraph",
       "kind": "type",
       "signature": "export interface HealthCheckGraph {\n    readonly version: 1;\n    readonly livePath: string;\n    readonly readyPath: string;\n    readonly indicators: readonly HealthIndicatorSpec[];\n}"
@@ -1387,6 +1477,16 @@
       "name": "HealthIndicatorSpec",
       "kind": "type",
       "signature": "export interface HealthIndicatorSpec {\n    readonly id: string;\n    readonly kind: HealthIndicatorKind;\n    readonly resourceName: string;\n    readonly critical: boolean;\n    readonly timeoutMs: number;\n    readonly operations: readonly string[];\n}"
+    },
+    {
+      "name": "HTTP_COERCE_META_KEY",
+      "kind": "value",
+      "signature": "export declare const HTTP_COERCE_META_KEY: \"x-supacloud-http-coerce\";"
+    },
+    {
+      "name": "HttpCoerceKind",
+      "kind": "type",
+      "signature": "export type HttpCoerceKind = \"numeric\" | \"integer\" | \"boolean\" | \"array\" | \"json-object\";"
     },
     {
       "name": "IncrementalProgramSession",
@@ -1414,6 +1514,11 @@
       "signature": "export type InferenceReadiness = \"safe\" | \"confirm\" | \"never\";"
     },
     {
+      "name": "inspectAotCoverage",
+      "kind": "value",
+      "signature": "export declare function inspectAotCoverage(graph: Pick<ApplicationGraph, \"modules\" | \"routeSchemas\" | \"routeSchemaSkips\">, options?: {\n    readonly catalog?: DataCatalogDocument;\n}): AotCoverageReport;"
+    },
+    {
       "name": "inspectApplicationAspects",
       "kind": "value",
       "signature": "export declare function inspectApplicationAspects(graph: ApplicationGraph, governanceOptions?: ContextPackGovernanceOptions, filterTarget?: string): AspectInspectionReport;"
@@ -1427,6 +1532,11 @@
       "name": "introspectionQuery",
       "kind": "value",
       "signature": "export declare function introspectionQuery(): string;"
+    },
+    {
+      "name": "JobContractBoundary",
+      "kind": "type",
+      "signature": "export type JobContractBoundary = \"input\" | \"output\";"
     },
     {
       "name": "JobNode",
@@ -1964,6 +2074,16 @@
       "signature": "export declare function renderHealthGraphModule(healthGraph: HealthCheckGraph): string;"
     },
     {
+      "name": "renderInlineHttpDecodersBlock",
+      "kind": "value",
+      "signature": "export declare function renderInlineHttpDecodersBlock(entries: readonly StaticHttpDecoderEntry[]): string;"
+    },
+    {
+      "name": "renderInlineResponseSerializersBlock",
+      "kind": "value",
+      "signature": "export declare function renderInlineResponseSerializersBlock(entries: readonly StaticResponseSerializerEntry[]): string;"
+    },
+    {
       "name": "renderInlineTypeBoxValidatorsBlock",
       "kind": "value",
       "signature": "export declare function renderInlineTypeBoxValidatorsBlock(entries: readonly TypeBoxStaticValidatorEntry[]): string;"
@@ -2021,7 +2141,7 @@
     {
       "name": "resolveSupacloudConfig",
       "kind": "value",
-      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    requireRoutePermissions: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient: boolean;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateValidators?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n};"
+      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    requireRoutePermissions: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient: boolean;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n};"
     },
     {
       "name": "REST_EXECUTION_SURFACES",
@@ -2052,6 +2172,11 @@
       "name": "RlsPolicySnapshot",
       "kind": "type",
       "signature": "export interface RlsPolicySnapshot {\n    readonly table: string;\n    readonly name: string;\n    readonly command?: string;\n    readonly roles: readonly string[];\n    readonly usingExpr?: string | null;\n    readonly withCheckExpr?: string | null;\n    readonly rlsEnabled?: boolean;\n}"
+    },
+    {
+      "name": "RouteContractBoundary",
+      "kind": "type",
+      "signature": "export type RouteContractBoundary = \"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\";"
     },
     {
       "name": "RouteNode",
@@ -2269,6 +2394,21 @@
       "signature": "export interface SqlSourceFileInput {\n    readonly file: string;\n    readonly content: string;\n}"
     },
     {
+      "name": "StandaloneBunBinaryArtifact",
+      "kind": "type",
+      "signature": "export interface StandaloneBunBinaryArtifact {\n    readonly outfile: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly mode: StandaloneBunCompileMode;\n    readonly args: readonly string[];\n    readonly stdout: string;\n    readonly stderr: string;\n}"
+    },
+    {
+      "name": "StandaloneBunBinaryOptions",
+      "kind": "type",
+      "signature": "export interface StandaloneBunBinaryOptions {\n    readonly entrypoint: string;\n    readonly outfile: string;\n    readonly cwd?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly target?: string;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly bunExecutable?: string;\n}"
+    },
+    {
+      "name": "StandaloneBunCompileMode",
+      "kind": "type",
+      "signature": "export type StandaloneBunCompileMode = \"aot\" | \"bytecode\";"
+    },
+    {
       "name": "startStdioLanguageServer",
       "kind": "value",
       "signature": "export declare function startStdioLanguageServer(options?: SupaCloudLanguageServerOptions): void;"
@@ -2279,9 +2419,19 @@
       "signature": "export interface StaticAspectRefSpec {\n    readonly name: string;\n    readonly from: string;\n}"
     },
     {
+      "name": "StaticHttpDecoderEntry",
+      "kind": "type",
+      "signature": "export interface StaticHttpDecoderEntry {\n    readonly exportName: string;\n    readonly kind: \"params\" | \"query\";\n    readonly schema: TSchema;\n}"
+    },
+    {
+      "name": "StaticResponseSerializerEntry",
+      "kind": "type",
+      "signature": "export interface StaticResponseSerializerEntry {\n    readonly exportName: string;\n    readonly schema: TSchema;\n}"
+    },
+    {
       "name": "StaticRouteSchemaSkipReason",
       "kind": "type",
-      "signature": "export type StaticRouteSchemaSkipReason = \"opaque\" | \"codec-or-transform\" | \"dynamic-expression\" | \"unresolved-reference\";"
+      "signature": "export type StaticRouteSchemaSkipReason = \"opaque\" | \"codec-or-transform\" | \"dynamic-expression\" | \"unresolved-reference\" | \"unsupported-json-schema\";"
     },
     {
       "name": "StaticSchemaDeclarationResolver",
@@ -2296,7 +2446,7 @@
     {
       "name": "SupaCloudConfig",
       "kind": "type",
-      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: readonly string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateValidators?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n}"
+      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: readonly string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n}"
     },
     {
       "name": "SupaCloudLanguageServer",

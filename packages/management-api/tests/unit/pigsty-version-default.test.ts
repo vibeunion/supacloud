@@ -31,14 +31,10 @@ describe("Pigsty version defaults", () => {
     expect(upgradeScript).toContain('-c "${PIGSTY_CONFIG_TEMPLATE}" -v "${RESOLVED_PG_VERSION}"');
     expect(upgradeScript).toContain("ansible-playbook -i pigsty.yml deploy.yml");
 
-    const managementInstall = readRepoFile("packages/management-api/src/install.ts");
-    expect(managementInstall).toContain('configured.PIGSTY_VERSION || "v4.7.0"');
-    expect(managementInstall).toContain('configured.PG_VERSION || "19"');
-
-    const pigstyInfra = readRepoFile("packages/management-api/src/infra/pigsty.ts");
-    expect(pigstyInfra).toContain('process.env.PIGSTY_VERSION || "v4.7.0"');
-    expect(pigstyInfra).toContain('process.env.PG_VERSION || "19"');
-    expect(pigstyInfra).toContain("-c ${template} -v ${pgVersion}");
+    const pigstyInfra = readRepoFile("crates/platformd/src/infra_cli.rs");
+    expect(pigstyInfra).toContain('DEFAULT_PIGSTY_VERSION: &str = "v4.7.0"');
+    expect(pigstyInfra).toContain('DEFAULT_PG_VERSION: &str = "19"');
+    expect(pigstyInfra).toContain("./configure -c {resolved_template} -v {resolved_pg} -n");
 
     for (const path of ["README.md", "README.zh-CN.md", "README.es-ES.md"]) {
       expect(readRepoFile(path)).toContain("`v4.7.0`");

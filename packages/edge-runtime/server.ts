@@ -12,7 +12,7 @@ import { createEdgeOtlpSpanExporter } from "./otlp-exporter";
 import { traceSampleRate } from "./tracing";
 import { projectReleaseMembers } from "./project-release";
 import { createProjectReleasePreheatRoutes, PROJECT_PREHEAT_SCHEMA } from "./project-release-preheat";
-import { createBunNativeRouter } from "@supacloud/elysia/bun-native/router";
+import { createBunNativeRouter } from "@supacloud/host/router";
 import {
   checkEdgeFunctionNameParam,
   checkEdgeProjectFunctionParams,

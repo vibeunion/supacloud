@@ -39,8 +39,8 @@ REALTIME_PINNED_IMAGE="public.ecr.aws/supabase/realtime@sha256:2843107437cb746ed
 REALTIME_SLOT_ISOLATION_ARTIFACT_DIR="${SUPACLOUD_REALTIME_SLOT_ISOLATION_ARTIFACT_DIR:-/opt/supacloud/realtime-slot-isolation}"
 REALTIME_SLOT_ISOLATION_LAUNCHER_FILE="${SUPACLOUD_REALTIME_SLOT_ISOLATION_LAUNCHER_FILE:-/usr/local/libexec/supacloud/realtime-launcher}"
 REALTIME_SLOT_ISOLATION_BUILD_FILE="${SUPACLOUD_REALTIME_SLOT_ISOLATION_BUILD_FILE:-/usr/local/libexec/supacloud/build-realtime-slot-isolation}"
-REALTIME_SLOT_ISOLATION_APPLY_FILE="${SUPACLOUD_REALTIME_SLOT_ISOLATION_APPLY_FILE:-/usr/local/libexec/supacloud/apply-slot-isolation.py}"
-REALTIME_SLOT_ISOLATION_VERIFY_FILE="${SUPACLOUD_REALTIME_SLOT_ISOLATION_VERIFY_FILE:-/usr/local/libexec/supacloud/verify_slot_isolation_artifact.py}"
+REALTIME_SLOT_ISOLATION_APPLY_FILE="${SUPACLOUD_REALTIME_SLOT_ISOLATION_APPLY_FILE:-/usr/local/libexec/supacloud/apply-slot-isolation.sh}"
+REALTIME_SLOT_ISOLATION_VERIFY_FILE="${SUPACLOUD_REALTIME_SLOT_ISOLATION_VERIFY_FILE:-/usr/local/libexec/supacloud/verify_slot_isolation_artifact.sh}"
 REALTIME_SLOT_ISOLATION_MANIFEST="${SUPACLOUD_REALTIME_SLOT_ISOLATION_MANIFEST:-${REALTIME_SLOT_ISOLATION_ARTIFACT_DIR}/manifest.json}"
 REALTIME_SLOT_ISOLATION_BEAM="${SUPACLOUD_REALTIME_SLOT_ISOLATION_BEAM:-${REALTIME_SLOT_ISOLATION_ARTIFACT_DIR}/Elixir.Realtime.Tenants.ReplicationConnection.beam}"
 REALTIME_CONTAINER_ENV_FILE="${SUPACLOUD_REALTIME_CONTAINER_ENV_FILE:-/etc/supabase/realtime-container.env}"
@@ -286,7 +286,7 @@ ensure_pigsty_tenant_hba_rule() {
     local pigsty_path="${PIGSTY_PATH:-${HOME}/pigsty}"
     local pigsty_config="${PIGSTY_CONFIG:-${pigsty_path}/pigsty.yml}"
     local pgsql_playbook="${pigsty_path}/pgsql.yml"
-    local patcher="${SCRIPT_DIR}/scripts/lib/patch_pigsty_tenant_hba.py"
+    local patcher="${SCRIPT_DIR}/scripts/lib/patch_pigsty_tenant_hba.sh"
 
     [[ -f "$pigsty_config" ]] || { log_warn "Pigsty inventory not found at ${pigsty_config}"; return 1; }
     [[ -f "$pgsql_playbook" ]] || { log_warn "Pigsty pgsql playbook not found at ${pgsql_playbook}"; return 1; }
@@ -2841,8 +2841,8 @@ install_realtime_slot_isolation_tools() {
     local verify_target="${5:-$REALTIME_SLOT_ISOLATION_VERIFY_FILE}"
     local launcher_src="${source_dir}/realtime-launcher.sh"
     local build_src="${source_dir}/build_realtime_slot_isolation_beam.sh"
-    local apply_src="${source_dir}/apply-slot-isolation.py"
-    local verify_src="${source_dir}/verify_slot_isolation_artifact.py"
+    local apply_src="${source_dir}/apply-slot-isolation.sh"
+    local verify_src="${source_dir}/verify_slot_isolation_artifact.sh"
 
     if [[ ! -f "$launcher_src" || ! -f "$build_src" || ! -f "$apply_src" || ! -f "$verify_src" ]]; then
         log_error "Realtime slot-isolation assets are missing"
@@ -4515,7 +4515,7 @@ for line in lines:
     elif line.startswith("Environment=REALTIME_SLOT_ISOLATION_LAUNCHER="):
         result.append(f"Environment=REALTIME_SLOT_ISOLATION_LAUNCHER={launcher_file}")
     elif line.startswith("Environment=REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT="):
-        result.append(f"Environment=REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT={Path(launcher_file).parent / 'verify_slot_isolation_artifact.py'}")
+        result.append(f"Environment=REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT={Path(launcher_file).parent / 'verify_slot_isolation_artifact.sh'}")
     elif line.startswith("Environment=CONTAINER_RUNTIME="):
         result.append(f"Environment=CONTAINER_RUNTIME={runtime_bin}")
     elif line.startswith("ExecStartPre=") and "realtime-launcher --validate-only" in line:
@@ -4709,7 +4709,7 @@ validate_realtime_install_targets() {
         return 1
     }
     [[ "$REALTIME_SLOT_ISOLATION_VERIFY_FILE" == \
-        "$(dirname "$REALTIME_SLOT_ISOLATION_LAUNCHER_FILE")/verify_slot_isolation_artifact.py" ]] || {
+        "$(dirname "$REALTIME_SLOT_ISOLATION_LAUNCHER_FILE")/verify_slot_isolation_artifact.sh" ]] || {
         log_error "Realtime verifier must be installed next to the launcher"
         return 1
     }
@@ -4752,8 +4752,8 @@ prepare_realtime_install_candidate() {
     local candidate_unit="${transaction_dir}/candidate-realtime.service"
     local candidate_launcher="${candidate_tools}/realtime-launcher"
     local candidate_builder="${candidate_tools}/build-realtime-slot-isolation"
-    local candidate_apply="${candidate_tools}/apply-slot-isolation.py"
-    local candidate_verify="${candidate_tools}/verify_slot_isolation_artifact.py"
+    local candidate_apply="${candidate_tools}/apply-slot-isolation.sh"
+    local candidate_verify="${candidate_tools}/verify_slot_isolation_artifact.sh"
 
     validate_realtime_install_transaction "$transaction_dir" || return 1
     [[ -f "$unit_source" && ! -L "$unit_source" ]] || {
@@ -4858,9 +4858,9 @@ install_realtime_candidate_files() {
         "$REALTIME_SLOT_ISOLATION_LAUNCHER_FILE" 0755 || return 1
     install_realtime_file "${transaction_dir}/candidate-tools/build-realtime-slot-isolation" \
         "$REALTIME_SLOT_ISOLATION_BUILD_FILE" 0755 || return 1
-    install_realtime_file "${transaction_dir}/candidate-tools/apply-slot-isolation.py" \
+    install_realtime_file "${transaction_dir}/candidate-tools/apply-slot-isolation.sh" \
         "$REALTIME_SLOT_ISOLATION_APPLY_FILE" 0755 || return 1
-    install_realtime_file "${transaction_dir}/candidate-tools/verify_slot_isolation_artifact.py" \
+    install_realtime_file "${transaction_dir}/candidate-tools/verify_slot_isolation_artifact.sh" \
         "$REALTIME_SLOT_ISOLATION_VERIFY_FILE" 0755 || return 1
     install_realtime_file "${transaction_dir}/candidate-container.env" \
         "$REALTIME_CONTAINER_ENV_FILE" 0600 || return 1

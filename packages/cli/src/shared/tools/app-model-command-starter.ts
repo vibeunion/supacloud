@@ -229,7 +229,7 @@ export class OrdersModule {}
 `;
 
 const HOST = `import type { SQL } from "bun";
-import { createModelHost, type CompiledModule, type ModelHostDatabaseFacade } from "@supacloud/elysia";
+import { createModelHost, type CompiledModule, type ModelHostDatabaseFacade } from "@supacloud/host";
 import { createPostgresModelDatabase } from "@supacloud/db-zenstack";
 import { CommandError, type CommandStore } from "@supacloud/contracts";
 import { schema } from "../../zenstack/generated/schema";
@@ -368,7 +368,7 @@ GRANT SELECT, INSERT ON supacloud_commands.execution_audit TO model_orders_app;
 
 /** Complete model-backed business recipe; the complex native-SQL command recipe stays separate. */
 export function modelCommandTemplateFiles(name: string, sdk: StarterSdkDependencies): Record<string, string> {
-  const { app, compiler, elysia, commands, contracts, db, dbZenstack, modelTooling } = metadata.packages;
+  const { app, compiler, host, commands, contracts, db, dbZenstack, modelTooling } = metadata.packages;
   const files = baseTemplateFiles(name, sdk);
   delete files["scripts/dev.ts"];
   delete files["scripts/serve.ts"];
@@ -395,10 +395,10 @@ export function modelCommandTemplateFiles(name: string, sdk: StarterSdkDependenc
         "build:function": "bun run db:check && bun run compile && supacloud-compiler build-delivery --delivery delivery.function.json --out output/function",
         dev: "bun --no-env-file scripts/environment.ts development bun scripts/serve-model.ts",
       },
-      dependencies: { "@supacloud/app": "^" + app.version, "@supacloud/elysia": "^" + elysia.version,
+      dependencies: { "@supacloud/app": "^" + app.version, "@supacloud/host": "^" + host.version,
         "@supacloud/commands": "^" + commands.version, "@supacloud/contracts": "^" + contracts.version,
         "@supacloud/db": "^" + db.version, "@supacloud/db-zenstack": "^" + dbZenstack.version,
-        ...db.dependencies, ...dbZenstack.dependencies, typebox: "1.4.9", effect: "4.2.1", elysia: "2.0.0-rc.9", ...sdk },
+        ...db.dependencies, ...dbZenstack.dependencies, typebox: "1.4.9", effect: "4.2.1", ...sdk },
       devDependencies: { "@supacloud/compiler": "^" + compiler.version, "@supacloud/model-tooling": "^" + modelTooling.version, "@types/bun": "^1.5.0", typescript: "7.1.1-rc" },
     }),
     "supacloud.config.ts": `import { defineSupacloudConfig } from "@supacloud/compiler";
@@ -469,7 +469,7 @@ export function createIdentityAuthority(): IdentityAuthority | Promise<IdentityA
 `,
     "src/application.ts": 'export { createModelOrderHost } from "./host/model-orders";\nexport type { IdentityAuthority, ActorBinding, VerifiedClaim } from "./host/model-orders";\n',
     "src/delivery-host.ts": `import type { SQL } from "bun";
-import type { CompiledModule } from "@supacloud/elysia";
+import type { CompiledModule } from "@supacloud/host";
 import { createModelOrderHost } from "./application";
 import { createIdentityAuthority } from "./host/identity";
 

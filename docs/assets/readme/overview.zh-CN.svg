@@ -16,7 +16,7 @@
 <text x="48" y="392" class="lane">产品路径 / 各自具有不同的运维边界</text>
 <rect x="48" y="420" width="536" height="224" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
 <text x="72" y="460" class="heading">应用工程层</text>
-<text x="72" y="498" class="body">@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia</text>
+<text x="72" y="498" class="body">@supacloud/app  +  @supacloud/compiler  +  @supacloud/host</text>
 <text x="72" y="528" class="body">业务模块、静态装配、Schema 与生成的客户端</text>
 <text x="72" y="558" class="body">可选开发层</text>
 <text x="72" y="588" class="body">平台使用不要求采用</text>

@@ -1,7 +1,25 @@
 #![forbid(unsafe_code)]
 
+mod backup_acceptance;
+mod branch_clone;
+mod control_plane_safety;
+mod doctor_health;
+mod fault_drill;
+mod host_install_upgrade;
+mod host_maintenance_cli;
+mod infra_cli;
 mod linux_acceptance;
 mod offline_bundle;
+mod offline_bundle_verify;
+mod onnx_fixtures;
+mod pigsty_hba;
+mod realtime_slot_isolation;
+mod release_manifest;
+mod self_host_env;
+mod sigstore_bundle;
+mod single_node_acceptance;
+mod upgrade_lock;
+mod worker_acceptance;
 
 use std::path::Path;
 
@@ -13,18 +31,77 @@ enum DaemonPersonality {
     JitGateway,
     EdgeGateway,
     BuildOfflineBundle,
+    VerifyOfflineBundle,
     LinuxDeliveryAcceptance,
+    InitEnv,
+    RenderPodmanEnv,
+    PodmanHelper,
+    PatchPigstyHba,
+    RealtimeSlotIsolation,
+    GenerateOnnxFixtures,
+    GenerateReleaseManifest,
+    SingleNodeAcceptance,
+    VerifyPigstyBackupAcceptance,
+    WorkerHorizontalAcceptance,
+    RustOpsFaultDrill,
+    Infra,
+    UpgradeLock,
+    Sigstore,
+    ControlPlaneSafety,
+    Health,
+    Doctor,
+    BranchClone,
+    Install,
+    Upgrade,
+    TaskOutputRetention,
+    MigrateTaskOutputJournal,
+    ReconcileRealtimeSchemaPrivileges,
+    ReconcileRealtimeTenants,
+    GeoIp,
+}
+
+fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
+    match sub {
+        "build-offline-bundle" => Some(DaemonPersonality::BuildOfflineBundle),
+        "verify-offline-bundle" => Some(DaemonPersonality::VerifyOfflineBundle),
+        "linux-delivery-acceptance" => Some(DaemonPersonality::LinuxDeliveryAcceptance),
+        "init-env" => Some(DaemonPersonality::InitEnv),
+        "render-podman-env" => Some(DaemonPersonality::RenderPodmanEnv),
+        "podman-helper" => Some(DaemonPersonality::PodmanHelper),
+        "patch-pigsty-hba" => Some(DaemonPersonality::PatchPigstyHba),
+        "realtime-slot-isolation" => Some(DaemonPersonality::RealtimeSlotIsolation),
+        "generate-onnx-fixtures" => Some(DaemonPersonality::GenerateOnnxFixtures),
+        "generate-release-manifest" => Some(DaemonPersonality::GenerateReleaseManifest),
+        "single-node-acceptance" => Some(DaemonPersonality::SingleNodeAcceptance),
+        "verify-pigsty-backup-acceptance" => Some(DaemonPersonality::VerifyPigstyBackupAcceptance),
+        "worker-horizontal-acceptance" => Some(DaemonPersonality::WorkerHorizontalAcceptance),
+        "rust-ops-fault-drill" => Some(DaemonPersonality::RustOpsFaultDrill),
+        "infra" => Some(DaemonPersonality::Infra),
+        "upgrade-lock" => Some(DaemonPersonality::UpgradeLock),
+        "sigstore" => Some(DaemonPersonality::Sigstore),
+        "control-plane-safety" => Some(DaemonPersonality::ControlPlaneSafety),
+        "health" => Some(DaemonPersonality::Health),
+        "doctor" => Some(DaemonPersonality::Doctor),
+        "branch-clone" => Some(DaemonPersonality::BranchClone),
+        "install" => Some(DaemonPersonality::Install),
+        "upgrade" => Some(DaemonPersonality::Upgrade),
+        "task-output-retention" => Some(DaemonPersonality::TaskOutputRetention),
+        "migrate-task-output-journal" => Some(DaemonPersonality::MigrateTaskOutputJournal),
+        "reconcile-realtime-schema-privileges" => {
+            Some(DaemonPersonality::ReconcileRealtimeSchemaPrivileges)
+        }
+        "reconcile-realtime-tenants" => Some(DaemonPersonality::ReconcileRealtimeTenants),
+        "geoip" => Some(DaemonPersonality::GeoIp),
+        _ => None,
+    }
 }
 
 fn detect_personality(
     argv0: &str,
     first_arg: Option<&str>,
 ) -> Result<(DaemonPersonality, bool), String> {
-    if matches!(first_arg, Some("build-offline-bundle")) {
-        return Ok((DaemonPersonality::BuildOfflineBundle, true));
-    }
-    if matches!(first_arg, Some("linux-delivery-acceptance")) {
-        return Ok((DaemonPersonality::LinuxDeliveryAcceptance, true));
+    if let Some(sub) = first_arg.and_then(match_cli_subcommand) {
+        return Ok((sub, true));
     }
 
     let bin_name = Path::new(argv0)
@@ -55,6 +132,10 @@ fn detect_personality(
         _ => {}
     }
 
+    if let Some(sub) = match_cli_subcommand(bin_name) {
+        return Ok((sub, false));
+    }
+
     match first_arg.unwrap_or("") {
         "opsd" | "supacloud-opsd" => Ok((DaemonPersonality::Opsd, true)),
         "data-gateway" | "supacloud-data-gateway" => Ok((DaemonPersonality::DataGateway, true)),
@@ -66,7 +147,7 @@ fn detect_personality(
             Ok((DaemonPersonality::EdgeGateway, true))
         }
         other => Err(format!(
-            "Usage: supacloud-platformd <opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|build-offline-bundle|linux-delivery-acceptance> [args...] (got '{other}')"
+            "Usage: supacloud-platformd <opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|build-offline-bundle|verify-offline-bundle|linux-delivery-acceptance|init-env|render-podman-env|podman-helper|patch-pigsty-hba|realtime-slot-isolation|generate-onnx-fixtures|generate-release-manifest|single-node-acceptance|verify-pigsty-backup-acceptance|worker-horizontal-acceptance|rust-ops-fault-drill> [args...] (got '{other}')"
         )),
     }
 }
@@ -84,6 +165,64 @@ fn ensure_default_ssl_cert_file() {
             std::env::set_var("SSL_CERT_FILE", candidate);
             break;
         }
+    }
+}
+
+fn exit_on_err(res: Result<(), String>) {
+    if let Err(err) = res {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
+fn exit_on_coded_err(res: Result<(), (i32, String)>) {
+    if let Err((code, err)) = res {
+        eprintln!("{err}");
+        std::process::exit(code);
+    }
+}
+
+fn run_geoip_cli(args: &[String]) -> Result<(), String> {
+    use base64::Engine;
+    match args.first().map(String::as_str).unwrap_or("") {
+        "lookup" => {
+            let (Some(mmdb_file), Some(ip)) = (args.get(1), args.get(2)) else {
+                return Err("usage: supacloud-platformd geoip lookup <mmdb_file> <ip>".to_owned());
+            };
+            let bytes = std::fs::read(mmdb_file).map_err(|e| e.to_string())?;
+            let reader = supacloud_data_gateway::data_kernels::MmdbBinaryReader::from_bytes(bytes)?;
+            let record = reader.lookup(ip)?;
+            let out = serde_json::json!({
+                "metadata": reader.metadata,
+                "record": record,
+            });
+            println!("{}", serde_json::to_string(&out).unwrap());
+            Ok(())
+        }
+        "build-synthetic" => {
+            let (Some(spec_json), Some(out_mmdb)) = (args.get(1), args.get(2)) else {
+                return Err(
+                    "usage: supacloud-platformd geoip build-synthetic <entries.json> <out.mmdb>"
+                        .to_owned(),
+                );
+            };
+            let raw = std::fs::read_to_string(spec_json).map_err(|e| e.to_string())?;
+            let entries: Vec<supacloud_data_gateway::data_kernels::SyntheticMmdbEntry> =
+                serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let bytes = supacloud_data_gateway::data_kernels::build_synthetic_mmdb(&entries)?;
+            if out_mmdb == "-" {
+                println!(
+                    "{}",
+                    base64::engine::general_purpose::STANDARD.encode(&bytes)
+                );
+            } else {
+                std::fs::write(out_mmdb, bytes).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "usage: supacloud-platformd geoip <lookup|build-synthetic> (got '{other}')"
+        )),
     }
 }
 
@@ -122,12 +261,79 @@ fn main() {
         args.into_iter().skip(1).collect()
     };
 
-    if personality == DaemonPersonality::BuildOfflineBundle {
-        if let Err(err) = offline_bundle::run_build_offline_bundle_cli(&forwarded_args) {
-            eprintln!("{err}");
-            std::process::exit(1);
+    match personality {
+        DaemonPersonality::BuildOfflineBundle => {
+            exit_on_err(offline_bundle::run_build_offline_bundle_cli(
+                &forwarded_args,
+            ));
+            return;
         }
-        return;
+        DaemonPersonality::VerifyOfflineBundle => {
+            exit_on_err(offline_bundle_verify::run_verify_offline_bundle_cli(
+                &forwarded_args,
+            ));
+            return;
+        }
+        DaemonPersonality::InitEnv => {
+            exit_on_coded_err(self_host_env::run_init_env_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::RenderPodmanEnv => {
+            exit_on_err(self_host_env::run_render_podman_env_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::PodmanHelper => {
+            exit_on_err(self_host_env::run_podman_helper_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::PatchPigstyHba => {
+            exit_on_coded_err(pigsty_hba::run_patch_pigsty_hba_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::RealtimeSlotIsolation => {
+            exit_on_coded_err(realtime_slot_isolation::run_realtime_slot_isolation_cli(
+                &forwarded_args,
+            ));
+            return;
+        }
+        DaemonPersonality::GenerateOnnxFixtures => {
+            exit_on_err(onnx_fixtures::run_generate_onnx_fixtures_cli(
+                &forwarded_args,
+            ));
+            return;
+        }
+        DaemonPersonality::GenerateReleaseManifest => {
+            exit_on_err(release_manifest::run_generate_release_manifest_cli(
+                &forwarded_args,
+            ));
+            return;
+        }
+        DaemonPersonality::VerifyPigstyBackupAcceptance => {
+            exit_on_err(backup_acceptance::run_verify_pigsty_backup_acceptance_cli(
+                &forwarded_args,
+            ));
+            return;
+        }
+        DaemonPersonality::Infra => {
+            std::process::exit(infra_cli::run_cli(&forwarded_args));
+        }
+        DaemonPersonality::UpgradeLock => {
+            exit_on_coded_err(upgrade_lock::run_upgrade_lock_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::Sigstore => {
+            exit_on_err(sigstore_bundle::run_sigstore_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::Install => {
+            exit_on_err(host_install_upgrade::run_install_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::GeoIp => {
+            exit_on_err(run_geoip_cli(&forwarded_args));
+            return;
+        }
+        _ => {}
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -151,16 +357,68 @@ fn main() {
                 supacloud_jit_gateway::run_jit_gateway_from_env().await;
             }
             DaemonPersonality::LinuxDeliveryAcceptance => {
-                if let Err(err) =
-                    linux_acceptance::run_linux_delivery_acceptance_cli(&forwarded_args).await
-                {
-                    eprintln!("{err}");
-                    std::process::exit(1);
+                exit_on_err(
+                    linux_acceptance::run_linux_delivery_acceptance_cli(&forwarded_args).await,
+                );
+            }
+            DaemonPersonality::SingleNodeAcceptance => {
+                exit_on_err(
+                    single_node_acceptance::run_single_node_acceptance_cli(&forwarded_args).await,
+                );
+            }
+            DaemonPersonality::WorkerHorizontalAcceptance => {
+                exit_on_err(
+                    worker_acceptance::run_worker_horizontal_acceptance_cli(&forwarded_args).await,
+                );
+            }
+            DaemonPersonality::RustOpsFaultDrill => {
+                exit_on_err(fault_drill::run_rust_ops_fault_drill_cli(&forwarded_args).await);
+            }
+            DaemonPersonality::ControlPlaneSafety => {
+                exit_on_err(
+                    control_plane_safety::run_control_plane_safety_cli(&forwarded_args).await,
+                );
+            }
+            DaemonPersonality::Health => {
+                exit_on_err(
+                    doctor_health::run_health_or_doctor_cli("health", &forwarded_args).await,
+                );
+            }
+            DaemonPersonality::Doctor => {
+                exit_on_err(
+                    doctor_health::run_health_or_doctor_cli("doctor", &forwarded_args).await,
+                );
+            }
+            DaemonPersonality::BranchClone => {
+                exit_on_err(branch_clone::run_branch_clone_cli(&forwarded_args).await);
+            }
+            DaemonPersonality::Upgrade => {
+                exit_on_err(host_install_upgrade::run_upgrade_cli(&forwarded_args).await);
+            }
+            DaemonPersonality::TaskOutputRetention => {
+                let code =
+                    host_maintenance_cli::run_task_output_retention_cli(&forwarded_args).await;
+                if code != 0 {
+                    std::process::exit(code);
                 }
             }
-            DaemonPersonality::EdgeGateway | DaemonPersonality::BuildOfflineBundle => {
-                unreachable!()
+            DaemonPersonality::MigrateTaskOutputJournal => {
+                let code =
+                    host_maintenance_cli::run_migrate_task_output_journal_cli(&forwarded_args)
+                        .await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
             }
+            DaemonPersonality::ReconcileRealtimeSchemaPrivileges => {
+                exit_on_err(
+                    host_maintenance_cli::run_reconcile_realtime_schema_privileges_cli().await,
+                );
+            }
+            DaemonPersonality::ReconcileRealtimeTenants => {
+                exit_on_err(host_maintenance_cli::run_reconcile_realtime_tenants_cli().await);
+            }
+            _ => unreachable!(),
         }
     });
 }
@@ -190,6 +448,30 @@ mod tests {
         assert_eq!(
             detect_personality("supacloud-platformd", Some("build-offline-bundle")).unwrap(),
             (DaemonPersonality::BuildOfflineBundle, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("verify-offline-bundle")).unwrap(),
+            (DaemonPersonality::VerifyOfflineBundle, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("init-env")).unwrap(),
+            (DaemonPersonality::InitEnv, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("patch-pigsty-hba")).unwrap(),
+            (DaemonPersonality::PatchPigstyHba, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("realtime-slot-isolation")).unwrap(),
+            (DaemonPersonality::RealtimeSlotIsolation, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("generate-release-manifest")).unwrap(),
+            (DaemonPersonality::GenerateReleaseManifest, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("rust-ops-fault-drill")).unwrap(),
+            (DaemonPersonality::RustOpsFaultDrill, true)
         );
         assert_eq!(
             detect_personality("/tmp/acceptance/linux-delivery-acceptance", None).unwrap(),

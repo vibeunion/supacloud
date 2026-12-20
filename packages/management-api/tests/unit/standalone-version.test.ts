@@ -12,11 +12,10 @@ import {
   isSystemdUnitBrokerDigestCommand,
 } from "../../src/standalone";
 import {
+  getPrivilegedHelperDigestsViaOpsd,
   POSTRUST_PROCESS_IDENTITY_PROBE_FLAG,
   POSTRUST_PROCESS_IDENTITY_TERMINATE_FLAG,
-} from "../../src/services/postrust-process-identity";
-import { EMBEDDED_POSTRUST_LAUNCHER_SHA256 } from "../../src/embedded-postrust-launcher";
-import { EMBEDDED_SYSTEMD_UNIT_BROKER_SHA256 } from "../../src/embedded-systemd-unit-broker";
+} from "../../src/services/rust-platformd";
 
 const packageRoot = join(import.meta.dir, "../..");
 const buildDirectory = mkdtempSync(join(tmpdir(), "supacloud-version-command-"));
@@ -31,7 +30,7 @@ async function captureProcess(command: string[], timeoutMs: number) {
     stdout: "pipe",
     stderr: "pipe",
   });
-  let timedOut = false;
+  let timedOut: boolean = false;
   const timeout = setTimeout(() => {
     timedOut = true;
     child.kill();
@@ -78,7 +77,8 @@ describe("standalone version command", () => {
     ])).toBe(false);
   });
 
-  test("compiled binary prints its version without loading runtime configuration", async () => {
+  test("compiled binary prints its version and delegates helper digests & identity probes to opsd", async () => {
+    const digests = getPrivilegedHelperDigestsViaOpsd();
     const build = await captureProcess([
       "bun",
       "build",
@@ -99,7 +99,7 @@ describe("standalone version command", () => {
     expect(helperDigest.timedOut).toBe(false);
     expect(helperDigest.exitCode).toBe(0);
     expect(helperDigest.stdout).toBe(
-      `SupaCloud systemd-unit helper SHA-256: ${EMBEDDED_SYSTEMD_UNIT_BROKER_SHA256}\n`,
+      `SupaCloud systemd-unit helper SHA-256: ${digests.systemdUnitBrokerSha256}\n`,
     );
     expect(helperDigest.stderr).toBe("");
 
@@ -107,7 +107,7 @@ describe("standalone version command", () => {
     expect(launcherDigest.timedOut).toBe(false);
     expect(launcherDigest.exitCode).toBe(0);
     expect(launcherDigest.stdout).toBe(
-      `SupaCloud Postrust launcher SHA-256: ${EMBEDDED_POSTRUST_LAUNCHER_SHA256}\n`,
+      `SupaCloud Postrust launcher SHA-256: ${digests.postrustLauncherSha256}\n`,
     );
     expect(launcherDigest.stderr).toBe("");
 

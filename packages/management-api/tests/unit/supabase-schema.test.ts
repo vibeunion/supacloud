@@ -467,7 +467,7 @@ describe("supabase bootstrap schema", () => {
       "../../docker/dev/docker-compose.yml",
       "../../docker/self-host/docker-compose.yml",
       "../../docker/self-host/.env.example",
-      "../../docker/self-host/init-env.py",
+      "../../crates/platformd/src/self_host_env.rs",
     ]) {
       const source = readRepoFile(filePath);
       expect(source).toContain("public,storage");

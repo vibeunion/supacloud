@@ -1634,7 +1634,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     });
 
     const testLines: string[] = [
-        `// Swap createInMemoryModelCommandStore() for createLiteDevHost() from @supacloud/elysia to run against live Lite PostgreSQL.`,
+        `// Swap createInMemoryModelCommandStore() for createLiteDevHost() from @supacloud/host to run against live Lite PostgreSQL.`,
         `import { describe, expect, test } from "bun:test";`,
         `import { mapGovernanceError, type ModelCommandPrincipal } from "@supacloud/app/core";`,
     ];

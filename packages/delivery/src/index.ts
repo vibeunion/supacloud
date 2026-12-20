@@ -299,3 +299,4 @@ export type {
   ExternalPostgresPreflightProbeInput,
   ExternalPostgresPreflightReport,
 } from "./offline-bundle";
+export * from "./frontend-archive";

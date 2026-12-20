@@ -29,7 +29,6 @@ import {
   readAuthSessionPolicy,
 } from "../../src/services/auth-session-policy";
 import { authConfigChangesPostrustVerifier } from "../../src/services/auth-runtime-impact";
-import { activatePostrustGeneration } from "../../src/services/postrust-generation";
 import { isGoTruePasskeyVersionSupported, resolveTenantAuthUrlSettings, tenantRuntimeService } from "../../src/services/rust-opsd.service";
 
 describe("TenantRuntimeService safe config serialization", () => {
