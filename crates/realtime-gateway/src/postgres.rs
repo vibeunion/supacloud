@@ -422,12 +422,13 @@ impl PostgresListenerManager {
         };
 
         // If the listener just started and is still performing its initial slot
-        // handshake, wait briefly (up to 250ms) for `initial_probe_done` before
-        // deciding whether a live replication slot is active.
+        // handshake, wait for `initial_probe_done` before deciding whether a live
+        // replication slot is active. Use the full sync budget so a cold start on
+        // a loaded host is not mistaken for a tenant without a replication slot.
         if !sync.slot_ready.load(Ordering::Acquire)
             && !sync.initial_probe_done.load(Ordering::Acquire)
         {
-            let probe_deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            let probe_deadline = tokio::time::Instant::now() + SYNC_WAIT_TIMEOUT;
             while !sync.initial_probe_done.load(Ordering::Acquire) {
                 let notified = sync.poll_done_notify.notified();
                 tokio::pin!(notified);
