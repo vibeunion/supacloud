@@ -1001,20 +1001,10 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           "await app.initialize();",
           'const res = await app.fetch(new Request("http://localhost/orgs/9/items?page=2&active=true"));',
           'const jobOut = await app.executeJob("search.reindex", { orgId: 5 });',
-          "const payload = res.status === 200 ? await res.json() : null;",
-          "await app.destroy();",
-          "console.log(JSON.stringify({ status: res.status, payload, jobOut }));",
-        ].replace ? [
-          'import { createBunNativeApplication } from "@supacloud/host";',
-          'import { createCompiledModules } from "../generated/application";',
-          "const app = createBunNativeApplication({ modules: createCompiledModules(), requireStaticValidators: true });",
-          "await app.initialize();",
-          'const res = await app.fetch(new Request("http://localhost/orgs/9/items?page=2&active=true"));',
-          'const jobOut = await app.executeJob("search.reindex", { orgId: 5 });',
           "const payload = await res.json();",
           "await app.destroy();",
           "console.log(JSON.stringify({ status: res.status, payload, jobOut }));",
-        ].join("\n") : "",
+        ].join("\n"),
         "utf8",
       );
       const artifact = await compileStandaloneBunBinary({

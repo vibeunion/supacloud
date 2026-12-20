@@ -26,9 +26,7 @@
       "gate": "worker_released",
       "auth": "bootstrap-token",
       "provenance": true,
-      "requires": [
-        "publish_delivery"
-      ]
+      "requires": ["publish_delivery"]
     },
     {
       "name": "Publish command contracts to NPM",
@@ -124,17 +122,7 @@
       "gate": "compiler_released",
       "auth": "oidc",
       "provenance": true,
-      "requires": [
-        "publish_delivery"
-      ]
-    },
-    {
-      "name": "Publish native host to NPM",
-      "packageDir": "packages/host",
-      "gate": "host_released",
-      "auth": "bootstrap-token",
-      "provenance": true,
-      "requires": []
+      "requires": ["publish_delivery"]
     },
     {
       "name": "Publish elysia adapter to NPM",
@@ -150,11 +138,7 @@
       "gate": "cli_released",
       "auth": "oidc",
       "provenance": true,
-      "requires": [
-        "publish_delivery",
-        "publish_compiler",
-        "publish_host"
-      ]
+      "requires": ["publish_delivery", "publish_compiler", "publish_elysia"]
     },
     {
       "name": "Publish admin to NPM",
@@ -162,11 +146,7 @@
       "gate": "admin_released",
       "auth": "oidc",
       "provenance": true,
-      "requires": [
-        "publish_delivery",
-        "publish_compiler",
-        "publish_cli"
-      ]
+      "requires": ["publish_delivery", "publish_compiler", "publish_cli"]
     },
     {
       "name": "Publish supacloud (umbrella) to NPM",
@@ -174,12 +154,7 @@
       "gate": "supacloud_released",
       "auth": "oidc",
       "provenance": true,
-      "requires": [
-        "publish_delivery",
-        "publish_compiler",
-        "publish_cli",
-        "publish_admin"
-      ]
+      "requires": ["publish_delivery", "publish_compiler", "publish_cli", "publish_admin"]
     },
     {
       "name": "Publish testing utilities to NPM",
