@@ -656,20 +656,16 @@ async fn poll_changes(
     stop_rx: &mut oneshot::Receiver<()>,
     sync: &ListenerSyncState,
 ) -> Outcome {
-    let slot = match ensure_slot(client, &feed.slot).await {
-        Ok(slot) => slot,
-        Err(error) => return Outcome::Retry(error),
-    };
-    sync.slot_ready.store(true, Ordering::Release);
-    sync.initial_probe_done.store(true, Ordering::Release);
-    sync.poll_done_notify.notify_waiters();
-
     let has_apply_rls = client
         .query_one(HAS_APPLY_RLS_SQL, &[])
         .await
         .map(|row| row.get::<_, bool>(0))
         .unwrap_or(true);
 
+    // Capture the broadcast baseline and ensure the destination tables before
+    // announcing the slot as ready. A client that observes the slot and then
+    // calls `realtime.send()` must not race ahead of the baseline query, or its
+    // row would carry an `inserted_at` older than the cursor and be skipped.
     let mut broadcast_cursor = match client.query_one(BROADCAST_CURSOR_SQL, &[]).await {
         Ok(row) => BroadcastCursor::default_from(&row),
         Err(_) => BroadcastCursor {
@@ -698,6 +694,14 @@ async fn poll_changes(
         }
     };
     let mut partitions_refreshed_at = std::time::Instant::now();
+
+    let slot = match ensure_slot(client, &feed.slot).await {
+        Ok(slot) => slot,
+        Err(error) => return Outcome::Retry(error),
+    };
+    sync.slot_ready.store(true, Ordering::Release);
+    sync.initial_probe_done.store(true, Ordering::Release);
+    sync.poll_done_notify.notify_waiters();
 
     let mut publication: Option<PublicationFilter> = None;
     let mut publication_missing = false;
