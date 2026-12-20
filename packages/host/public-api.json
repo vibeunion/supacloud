@@ -1,0 +1,1562 @@
+{
+  "format": 2,
+  "package": "@supacloud/host",
+  "entrypoint": ".",
+  "exports": [
+    {
+      "name": "ApplicationAspect",
+      "kind": "type",
+      "signature": "export type ApplicationAspect = (context: ApplicationAspectContext, next: () => unknown | Promise<unknown>) => unknown | Promise<unknown>;"
+    },
+    {
+      "name": "ApplicationAspectContext",
+      "kind": "type",
+      "signature": "export interface ApplicationAspectContext {\n    kind: \"route\" | \"command\" | \"job\";\n    name: string;\n    input: unknown;\n    request?: Request;\n    requestContext?: unknown;\n    scope?: Record<string, unknown>;\n    services?: Record<string, unknown>;\n    metadata?: unknown;\n}"
+    },
+    {
+      "name": "ApplicationAspectPipeline",
+      "kind": "type",
+      "signature": "export type ApplicationAspectPipeline = (context: ApplicationAspectContext, next: () => unknown | Promise<unknown>, observe?: (stage: string, run: () => unknown | Promise<unknown>) => unknown | Promise<unknown>) => unknown | Promise<unknown>;"
+    },
+    {
+      "name": "ApplicationDocumentationOptions",
+      "kind": "type",
+      "signature": "export interface ApplicationDocumentationOptions {\n    openApi?: OpenApiDocumentationOptions;\n    graphql?: GraphqlDocumentationOptions;\n}"
+    },
+    {
+      "name": "ApplicationError",
+      "kind": "both",
+      "signature": "export declare class ApplicationError extends Error implements PublicApplicationError {\n    readonly expose: true;\n    readonly status: number;\n    readonly code: string;\n    readonly details?: unknown;\n    readonly metadata?: ErrorMetadata;\n    constructor(message: string, options?: ApplicationErrorOptions);\n}"
+    },
+    {
+      "name": "ApplicationErrorClass",
+      "kind": "type",
+      "signature": "export type ApplicationErrorClass = ApplicationErrorDictionary[keyof ApplicationErrorDictionary];"
+    },
+    {
+      "name": "applicationErrorDictionary",
+      "kind": "value",
+      "signature": "export declare const applicationErrorDictionary: {\n    readonly ApplicationError: any;\n    readonly SchemaContractError: any;\n};"
+    },
+    {
+      "name": "ApplicationErrorDictionary",
+      "kind": "type",
+      "signature": "export type ApplicationErrorDictionary = typeof applicationErrorDictionary;"
+    },
+    {
+      "name": "ApplicationErrorOptions",
+      "kind": "type",
+      "signature": "export interface ApplicationErrorOptions {\n    status?: number;\n    code?: string;\n    details?: unknown;\n    metadata?: ErrorMetadata;\n}"
+    },
+    {
+      "name": "ApplicationHttpContext",
+      "kind": "type",
+      "signature": "export interface BunNativeHttpContext {\n    readonly request: Request;\n    readonly params: Record<string, unknown>;\n    readonly query: Record<string, unknown>;\n    readonly body: unknown;\n    readonly headers: Record<string, string>;\n    readonly cookie: Record<string, string>;\n    readonly context?: unknown;\n    readonly set: {\n        status?: number;\n        headers: Record<string, string | number | string[]>;\n        cookie?: Record<string, unknown>;\n    };\n}"
+    },
+    {
+      "name": "ApplicationLifecycle",
+      "kind": "type",
+      "signature": "export interface ApplicationLifecycle {\n    readonly initialized: boolean;\n    readonly destroyed: boolean;\n    initialize(): Promise<void>;\n    destroy(): Promise<void>;\n    readonly pendingWork: PendingWorkRegistry;\n    waitForIdle(options?: {\n        timeoutMs?: number;\n        includeBackground?: boolean;\n    }): Promise<void>;\n}"
+    },
+    {
+      "name": "ApplicationOptions",
+      "kind": "type",
+      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly requireStaticValidators?: boolean;\n}"
+    },
+    {
+      "name": "assertApplicationHost",
+      "kind": "value",
+      "signature": "export declare function assertApplicationHost(value: unknown): CreatedApplicationHost;"
+    },
+    {
+      "name": "assertFeatureTransition",
+      "kind": "value",
+      "signature": "export declare function assertFeatureTransition<Spec extends FeatureTransitionSpec>(spec: Spec, state: string, event: string): Spec[\"states\"][number];"
+    },
+    {
+      "name": "assertResponseStatusDeclared",
+      "kind": "value",
+      "signature": "export declare function assertResponseStatusDeclared(responses: Readonly<Record<string | number, unknown>>, statusCode: number): void;"
+    },
+    {
+      "name": "beginHttpRequestTelemetry",
+      "kind": "value",
+      "signature": "export declare function beginHttpRequestTelemetry(request: Request): {\n    readonly startedAt: number;\n    readonly requestId: string;\n    readonly trace: HttpTraceContext;\n};"
+    },
+    {
+      "name": "bindCompiledCommand",
+      "kind": "value",
+      "signature": "export declare function bindCompiledCommand<Input, Result>(options: CompiledCommandBindingOptions<Input, Result> & {\n    preview: NonNullable<CompiledCommandBindingOptions<Input, Result>[\"preview\"]>;\n}): CompiledCommandBinding<Input, Result> & {\n    preview(input: Input, context: CompiledCommandCallContext): Promise<CommandPreview>;\n};\nexport declare function bindCompiledCommand<Input, Result>(options: CompiledCommandBindingOptions<Input, Result>): CompiledCommandBinding<Input, Result>;"
+    },
+    {
+      "name": "BodyLimitPolicyOptions",
+      "kind": "type",
+      "signature": "export interface BodyLimitPolicyOptions {\n    maxBytes: number;\n    code?: string;\n}"
+    },
+    {
+      "name": "buildBunNativeDocumentationRoutes",
+      "kind": "value",
+      "signature": "export declare function buildBunNativeDocumentationRoutes(options?: ApplicationDocumentationOptions): readonly BunNativeAuxiliaryGetRoute[];"
+    },
+    {
+      "name": "buildBunNativeHealthProbeRoutes",
+      "kind": "value",
+      "signature": "export declare function buildBunNativeHealthProbeRoutes(options: HealthProbePluginOptions, isHostStopping?: () => boolean): readonly BunNativeAuxiliaryGetRoute[];"
+    },
+    {
+      "name": "BuiltinHttpPolicyDeclaration",
+      "kind": "type",
+      "signature": "export type BuiltinHttpPolicyDeclaration = {\n    name: \"authenticated\";\n    options?: never;\n} | {\n    name: \"tenant\";\n    options: {\n        param: string;\n    };\n} | {\n    name: \"permission\";\n    options: {\n        allOf: readonly string[];\n    };\n} | {\n    name: \"rateLimit\";\n    options: {\n        limit: number;\n        windowMs: number;\n    };\n} | {\n    name: \"cache\";\n    options: {\n        ttlMs: number;\n        maxBodyBytes?: number;\n    };\n} | {\n    name: \"bodyLimit\";\n    options: BodyLimitPolicyOptions;\n};"
+    },
+    {
+      "name": "BUN_NATIVE_HTTP_METHODS",
+      "kind": "value",
+      "signature": "export declare const BUN_NATIVE_HTTP_METHODS: readonly BunNativeHttpMethod[];"
+    },
+    {
+      "name": "BunNativeApplication",
+      "kind": "type",
+      "signature": "export interface BunNativeApplication {\n    readonly __supacloud: {\n        readonly routeAware: true;\n    };\n    readonly initialized: boolean;\n    readonly destroyed: boolean;\n    readonly pendingWork: PendingWorkRegistry;\n    readonly routes: Readonly<Record<string, Readonly<Record<string, (request: Request) => Response | Promise<Response>>>>>;\n    readonly fetch: (request: Request) => Response | Promise<Response>;\n    handle(request: Request): Promise<Response>;\n    get(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;\n    post(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;\n    put(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;\n    patch(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;\n    delete(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;\n    listen(portOrOptions: number | BunNativeServeOptions): BunNativeServer;\n    readonly executeJob: (name: string, input: unknown, requestContext?: unknown) => Promise<unknown>;\n    readonly start: (options: BunNativeServeOptions) => BunNativeServer;\n    readonly initialize: () => Promise<void>;\n    readonly destroy: () => Promise<void>;\n    readonly waitForIdle: (options?: {\n        timeoutMs?: number;\n        includeBackground?: boolean;\n    }) => Promise<void>;\n}"
+    },
+    {
+      "name": "BunNativeApplicationError",
+      "kind": "both",
+      "signature": "export declare class BunNativeApplicationError extends ApplicationError {\n    constructor(message: string, options?: {\n        status?: number;\n        code?: string;\n        details?: unknown;\n        metadata?: ErrorMetadata;\n    });\n}"
+    },
+    {
+      "name": "BunNativeApplicationOptions",
+      "kind": "type",
+      "signature": "export interface BunNativeApplicationOptions<RequestContext = unknown> {\n    readonly name?: string;\n    readonly modules?: readonly BunNativeCompiledModule[];\n    readonly deps?: Record<string, unknown>;\n    readonly httpPolicies?: HttpPolicyRegistryFor<BunNativeHttpContext>;\n    readonly requestContext?: BunNativeRequestContextFactory<RequestContext>;\n    readonly authorizeRoute?: BunNativeRouteAuthorizer;\n    readonly commandGovernance?: BunNativeCommandGovernance;\n    readonly commandExecutor?: BunNativeCommandExecutor;\n    readonly jobExecutor?: BunNativeJobExecutor;\n    readonly errorMapper?: BunNativeErrorMapper;\n    readonly effectRuntime?: SupaCloudEffectRuntime;\n    readonly onExecution?: ExecutionObserver;\n    readonly documentation?: ApplicationDocumentationOptions;\n    readonly healthProbes?: HealthProbePluginOptions;\n    readonly telemetry?: HttpTelemetryObserver;\n    readonly pendingWork?: {\n        capacity?: number;\n        shutdownTimeoutMs?: number;\n    };\n    readonly requireStaticValidators?: boolean;\n}"
+    },
+    {
+      "name": "BunNativeAspect",
+      "kind": "type",
+      "signature": "export type BunNativeAspect = (context: BunNativeAspectContext, next: () => unknown | Promise<unknown>) => unknown | Promise<unknown>;"
+    },
+    {
+      "name": "BunNativeAspectContext",
+      "kind": "type",
+      "signature": "export interface BunNativeAspectContext {\n    kind: \"route\" | \"command\" | \"job\";\n    name: string;\n    input: unknown;\n    request?: Request;\n    requestContext?: unknown;\n    scope?: Record<string, unknown>;\n    services?: Record<string, unknown>;\n    metadata?: unknown;\n}"
+    },
+    {
+      "name": "BunNativeAspectPipeline",
+      "kind": "type",
+      "signature": "export type BunNativeAspectPipeline = (context: BunNativeAspectContext, next: () => unknown | Promise<unknown>, observe?: (stage: string, run: () => unknown | Promise<unknown>) => unknown | Promise<unknown>) => unknown | Promise<unknown>;"
+    },
+    {
+      "name": "BunNativeAuxiliaryGetRoute",
+      "kind": "type",
+      "signature": "export interface BunNativeAuxiliaryGetRoute {\n    readonly path: string;\n    readonly handle: (request: Request) => Response | Promise<Response>;\n}"
+    },
+    {
+      "name": "BunNativeCommandExecutor",
+      "kind": "type",
+      "signature": "export type BunNativeCommandExecutor = CommandRuntimeMiddleware<BunNativeCommandInvocation>;"
+    },
+    {
+      "name": "BunNativeCommandGovernance",
+      "kind": "type",
+      "signature": "export type BunNativeCommandGovernance = CommandRuntimeGovernance<BunNativeCommandInvocation>;"
+    },
+    {
+      "name": "BunNativeCommandInvocation",
+      "kind": "type",
+      "signature": "export type BunNativeCommandInvocation = CommandRuntimeInvocation<BunNativeCompiledCommand>;"
+    },
+    {
+      "name": "BunNativeCompiledCommand",
+      "kind": "type",
+      "signature": "export interface BunNativeCompiledCommand {\n    rpc?: string;\n    branches?: readonly BunNativeCompiledCommandBranch[];\n    branchesFallback?: \"reject\" | \"command\";\n    className: string;\n    name: string;\n    permission?: string;\n    transaction?: \"required\" | \"none\" | string;\n    audit?: string;\n    idempotency?: \"required\" | \"none\" | string;\n    tenantScope?: \"required\" | \"none\" | string;\n    aspects?: BunNativeAspect[];\n    aspectPipeline?: BunNativeAspectPipeline;\n}"
+    },
+    {
+      "name": "BunNativeCompiledCommandBranch",
+      "kind": "type",
+      "signature": "export interface BunNativeCompiledCommandBranch {\n    when: string;\n    rpc: string;\n    transaction?: \"required\" | \"none\" | string;\n    audit?: string;\n    idempotency?: \"required\" | \"none\" | string;\n    boundary?: \"database\" | \"external\";\n}"
+    },
+    {
+      "name": "BunNativeCompiledController",
+      "kind": "type",
+      "signature": "export interface BunNativeCompiledController {\n    path: string;\n    serviceKey: string;\n    scope: \"application\" | \"request\" | \"job\";\n    routes: BunNativeCompiledRoute[];\n}"
+    },
+    {
+      "name": "BunNativeCompiledJob",
+      "kind": "type",
+      "signature": "export interface BunNativeCompiledJob {\n    className: string;\n    name: string;\n    serviceKey: string;\n    scope: \"application\" | \"request\" | \"job\";\n    input?: unknown;\n    output?: unknown;\n    schemaKinds?: Partial<Record<\"input\" | \"output\", \"opaque\" | \"declared\">>;\n    validators?: CompiledJobValidators;\n    mode?: \"task\" | \"workflow\";\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\" | string;\n    aspects?: BunNativeAspect[];\n    aspectPipeline?: BunNativeAspectPipeline;\n}"
+    },
+    {
+      "name": "BunNativeCompiledModule",
+      "kind": "type",
+      "signature": "export interface BunNativeCompiledModule {\n    name: string;\n    createServices(deps: Record<string, unknown>, imported: Record<string, Record<string, unknown>>): Record<string, unknown>;\n    initializeServices?(services: Record<string, unknown>): Promise<void>;\n    destroyServices?(services: Record<string, unknown>): Promise<void>;\n    createRequestScope?(services: Record<string, unknown>, ctx: unknown, imported?: Record<string, Record<string, unknown>>): Record<string, unknown> | Promise<Record<string, unknown>>;\n    destroyRequestScope?(scope: Record<string, unknown>): Promise<void>;\n    createJobScope?(services: Record<string, unknown>, ctx: unknown, imported?: Record<string, Record<string, unknown>>): Record<string, unknown> | Promise<Record<string, unknown>>;\n    destroyJobScope?(scope: Record<string, unknown>): Promise<void>;\n    controllers: BunNativeCompiledController[];\n    registerRoutes?(register: BunNativeRouteRegistrar): void;\n    commands?: BunNativeCompiledCommand[];\n    jobs?: BunNativeCompiledJob[];\n    aspects?: BunNativeAspect[];\n    aspectPipeline?: BunNativeAspectPipeline;\n}"
+    },
+    {
+      "name": "BunNativeCompiledPatternSegment",
+      "kind": "type",
+      "signature": "export interface BunNativeCompiledPatternSegment {\n    readonly kind: \"static\" | \"param\" | \"wildcard\";\n    readonly value: string;\n}"
+    },
+    {
+      "name": "BunNativeCompiledRoute",
+      "kind": "type",
+      "signature": "export interface BunNativeCompiledRoute {\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    title?: string;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    data?: Record<string, unknown>;\n    body?: unknown;\n    params?: unknown;\n    query?: unknown;\n    headers?: unknown;\n    cookie?: unknown;\n    validators?: CompiledRouteValidators;\n    decoders?: CompiledRouteDecoders;\n    serializers?: CompiledRouteSerializers;\n    inputFields?: readonly (\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"context\")[];\n    response?: unknown;\n    responses?: Record<string | number, unknown>;\n    effect?: CompiledEffectDescriptor;\n    effectMode?: \"simple\";\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    paramTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    paramDefaults?: Record<string, unknown>;\n    queryTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    queryDefaults?: Record<string, unknown>;\n    invoker?: <Controller extends BunNativeControllerInvokerTarget>(controller: Controller, request: {\n        params?: Record<string, unknown>;\n        query?: Record<string, unknown>;\n        body?: unknown;\n        headers?: Record<string, unknown>;\n        cookie?: Record<string, unknown>;\n        context?: unknown;\n    }) => Promise<unknown> | unknown;\n    directInvoker?: <Controller extends BunNativeControllerInvokerTarget>(controller: Controller, context: unknown) => Promise<unknown> | unknown;\n    directInvokerFast?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, context: unknown) => unknown | Promise<unknown>;\n    executionMode?: \"direct\" | \"pipeline\";\n    command?: string;\n    permission?: string;\n    auth?: \"public\" | \"authenticated\" | \"permission\";\n    idempotency?: \"required\" | \"none\";\n    aspects?: BunNativeAspect[];\n    aspectPipeline?: BunNativeAspectPipeline;\n}"
+    },
+    {
+      "name": "BunNativeControllerInvokerTarget",
+      "kind": "type",
+      "signature": "export type BunNativeControllerInvokerTarget = Record<string, (...args: unknown[]) => unknown> & object;"
+    },
+    {
+      "name": "BunNativeErrorContext",
+      "kind": "type",
+      "signature": "export interface BunNativeErrorContext {\n    readonly request: Request;\n    readonly requestContext: unknown;\n    readonly frameworkCode: string | number | undefined;\n}"
+    },
+    {
+      "name": "BunNativeErrorMapper",
+      "kind": "type",
+      "signature": "export type BunNativeErrorMapper = (error: unknown, context: BunNativeErrorContext) => Response | undefined | Promise<Response | undefined>;"
+    },
+    {
+      "name": "BunNativeHttpContext",
+      "kind": "type",
+      "signature": "export interface BunNativeHttpContext {\n    readonly request: Request;\n    readonly params: Record<string, unknown>;\n    readonly query: Record<string, unknown>;\n    readonly body: unknown;\n    readonly headers: Record<string, string>;\n    readonly cookie: Record<string, string>;\n    readonly context?: unknown;\n    readonly set: {\n        status?: number;\n        headers: Record<string, string | number | string[]>;\n        cookie?: Record<string, unknown>;\n    };\n}"
+    },
+    {
+      "name": "BunNativeHttpMethod",
+      "kind": "type",
+      "signature": "export type BunNativeHttpMethod = \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";"
+    },
+    {
+      "name": "BunNativeJobExecutor",
+      "kind": "type",
+      "signature": "export type BunNativeJobExecutor = (invocation: BunNativeJobInvocation, next: () => unknown | Promise<unknown>) => unknown | Promise<unknown>;"
+    },
+    {
+      "name": "BunNativeJobInvocation",
+      "kind": "type",
+      "signature": "export interface BunNativeJobInvocation {\n    readonly job: BunNativeCompiledJob;\n    readonly input: unknown;\n    readonly requestContext: unknown;\n    readonly scope?: Record<string, unknown>;\n    readonly services: Record<string, unknown>;\n}"
+    },
+    {
+      "name": "BunNativeRequestContextFactory",
+      "kind": "type",
+      "signature": "export type BunNativeRequestContextFactory<Value = unknown> = (request: Request, context: BunNativeHttpContext, signal?: AbortSignal) => Value | Promise<Value>;"
+    },
+    {
+      "name": "BunNativeRouteAuthContext",
+      "kind": "type",
+      "signature": "export interface BunNativeRouteAuthContext {\n    readonly method: BunNativeCompiledRoute[\"method\"];\n    readonly path: string;\n    readonly auth: \"authenticated\" | \"permission\";\n    readonly permission?: string;\n    readonly request: Request;\n    readonly requestContext: unknown;\n}"
+    },
+    {
+      "name": "BunNativeRouteAuthorizer",
+      "kind": "type",
+      "signature": "export type BunNativeRouteAuthorizer = (context: BunNativeRouteAuthContext) => void | Promise<void>;"
+    },
+    {
+      "name": "BunNativeRouteHandler",
+      "kind": "type",
+      "signature": "export type BunNativeRouteHandler<Params = Record<string, string>, Body = unknown, Query = Record<string, string>> = (context: BunNativeRouterContext<Params, Body, Query>) => unknown | Promise<unknown>;"
+    },
+    {
+      "name": "BunNativeRouter",
+      "kind": "type",
+      "signature": "export interface BunNativeRouter {\n    readonly name: string | undefined;\n    readonly server: BunNativeServer | undefined;\n    readonly routes: Readonly<Record<string, Readonly<Record<string, (request: Request) => Response | Promise<Response>>>>>;\n    use(plugin: BunNativeRouter): this;\n    get<Path extends string, Body = undefined, Query = Record<string, string>>(path: Path, handler: BunNativeRouteHandler<ExtractBunNativeRouteParams<Path>, Body, Query>, options?: BunNativeRouterRouteOptions<ExtractBunNativeRouteParams<Path>, Body, Query>): this;\n    post<Path extends string, Body = unknown, Query = Record<string, string>>(path: Path, handler: BunNativeRouteHandler<ExtractBunNativeRouteParams<Path>, Body, Query>, options?: BunNativeRouterRouteOptions<ExtractBunNativeRouteParams<Path>, Body, Query>): this;\n    put<Path extends string, Body = unknown, Query = Record<string, string>>(path: Path, handler: BunNativeRouteHandler<ExtractBunNativeRouteParams<Path>, Body, Query>, options?: BunNativeRouterRouteOptions<ExtractBunNativeRouteParams<Path>, Body, Query>): this;\n    patch<Path extends string, Body = unknown, Query = Record<string, string>>(path: Path, handler: BunNativeRouteHandler<ExtractBunNativeRouteParams<Path>, Body, Query>, options?: BunNativeRouterRouteOptions<ExtractBunNativeRouteParams<Path>, Body, Query>): this;\n    delete<Path extends string, Body = unknown, Query = Record<string, string>>(path: Path, handler: BunNativeRouteHandler<ExtractBunNativeRouteParams<Path>, Body, Query>, options?: BunNativeRouterRouteOptions<ExtractBunNativeRouteParams<Path>, Body, Query>): this;\n    head<Path extends string, Query = Record<string, string>>(path: Path, handler: BunNativeRouteHandler<ExtractBunNativeRouteParams<Path>, undefined, Query>, options?: BunNativeRouterRouteOptions<ExtractBunNativeRouteParams<Path>, undefined, Query>): this;\n    options<Path extends string, Query = Record<string, string>>(path: Path, handler: BunNativeRouteHandler<ExtractBunNativeRouteParams<Path>, undefined, Query>, options?: BunNativeRouterRouteOptions<ExtractBunNativeRouteParams<Path>, undefined, Query>): this;\n    all<Path extends string, Body = unknown, Query = Record<string, string>>(path: Path, handler: BunNativeRouteHandler<ExtractBunNativeRouteParams<Path>, Body, Query>, options?: BunNativeRouterRouteOptions<ExtractBunNativeRouteParams<Path>, Body, Query>): this;\n    postTyped<Path extends string, BodySchema extends TSchema, Params = ExtractBunNativeRouteParams<Path>>(path: Path, options: Omit<BunNativeRouterRouteOptions<Params, Static<BodySchema>>, \"body\"> & {\n        readonly body?: BodySchema;\n        readonly validators: CompiledRouteValidators<Params, Static<BodySchema>> & {\n            readonly body: TypedValueValidator<Static<BodySchema>> | CompiledValueValidator;\n        };\n    }, handler: BunNativeRouteHandler<Params, Static<BodySchema>>): this;\n    readonly __supacloud: {\n        readonly routeAware: true;\n    };\n    readonly fetch: (request: Request) => Response | Promise<Response>;\n    readonly handle: (request: Request) => Promise<Response>;\n    readonly start: (options: BunNativeServeOptions) => BunNativeServer;\n    readonly listen: (options: BunNativeServeOptions) => this;\n    readonly stop: (closeActiveConnections?: boolean) => Promise<void>;\n}"
+    },
+    {
+      "name": "BunNativeRouterContext",
+      "kind": "type",
+      "signature": "export interface BunNativeRouterContext<Params = Record<string, string>, Body = unknown, Query = Record<string, string>> {\n    readonly request: Request;\n    readonly params: Params;\n    readonly query: Query;\n    readonly body: Body;\n    readonly headers: Record<string, string | undefined>;\n    readonly cookie: Record<string, string>;\n    readonly set: {\n        status?: number;\n        headers: Record<string, string>;\n    };\n}"
+    },
+    {
+      "name": "BunNativeRouteRegistrar",
+      "kind": "type",
+      "signature": "export type BunNativeRouteRegistrar = (controller: BunNativeCompiledController, route: BunNativeCompiledRoute, path: string) => void;"
+    },
+    {
+      "name": "BunNativeRouterOptions",
+      "kind": "type",
+      "signature": "export interface BunNativeRouterOptions {\n    readonly name?: string;\n    readonly maxRequestBodySize?: number;\n}"
+    },
+    {
+      "name": "BunNativeRouterRouteOptions",
+      "kind": "type",
+      "signature": "export interface BunNativeRouterRouteOptions<Params = Record<string, string>, Body = unknown, Query = Record<string, string>> {\n    readonly parse?: \"none\" | \"json\";\n    readonly beforeHandle?: (context: BunNativeRouterContext<Params, undefined, Query>) => Response | undefined | Promise<Response | undefined>;\n    readonly params?: TSchema;\n    readonly body?: TSchema;\n    readonly query?: TSchema;\n    readonly headers?: TSchema;\n    readonly cookie?: TSchema;\n    readonly response?: TSchema;\n    readonly validators?: CompiledRouteValidators<Params, Body, Query>;\n}"
+    },
+    {
+      "name": "BunNativeServeOptions",
+      "kind": "type",
+      "signature": "export interface BunNativeServeOptions {\n    readonly hostname?: string;\n    readonly port: number;\n}"
+    },
+    {
+      "name": "BunNativeServer",
+      "kind": "type",
+      "signature": "export interface BunNativeServer {\n    readonly url: string;\n    readonly port: number;\n    stop(closeActiveConnections?: boolean): Promise<void>;\n}"
+    },
+    {
+      "name": "CommandAudit",
+      "kind": "type",
+      "signature": "export type CommandAudit = CommandRuntimeAudit<CommandInvocation>;"
+    },
+    {
+      "name": "CommandAuthorizationAdapterOptions",
+      "kind": "type",
+      "signature": "export interface CommandAuthorizationAdapterOptions {\n    readonly applicationId: string;\n    readonly issuer: string;\n    readonly domain: (invocation: CommandInvocation) => {\n        readonly type: string;\n        readonly id: string;\n    };\n    readonly resolve: (request: CommandAuthorizationRequest) => Promise<CommandAuthorizationContext>;\n    readonly catalog?: CommandAuthorizationCatalog;\n}"
+    },
+    {
+      "name": "CommandAuthorizationCatalog",
+      "kind": "type",
+      "signature": "export interface CommandAuthorizationCatalog {\n    readonly version: string;\n    readonly digest?: string;\n}"
+    },
+    {
+      "name": "CommandAuthorizationContext",
+      "kind": "type",
+      "signature": "export interface CommandAuthorizationContext {\n    readonly applicationId: string;\n    readonly permissions: readonly string[];\n    readonly permissionCatalogVersion?: string;\n    readonly permissionCatalogDigest?: string;\n}"
+    },
+    {
+      "name": "CommandAuthorizationRequest",
+      "kind": "type",
+      "signature": "export interface CommandAuthorizationRequest {\n    readonly principal: {\n        readonly kind: \"user\" | \"service\";\n        readonly issuer: string;\n        readonly subject: string;\n    };\n    readonly applicationId: string;\n    readonly domain: {\n        readonly type: string;\n        readonly id: string;\n    };\n}"
+    },
+    {
+      "name": "CommandAuthorizer",
+      "kind": "type",
+      "signature": "export type CommandAuthorizer = CommandRuntimeAuthorizer<CommandInvocation>;"
+    },
+    {
+      "name": "CommandExecutor",
+      "kind": "type",
+      "signature": "export type CommandExecutor = CommandRuntimeMiddleware<CommandInvocation>;"
+    },
+    {
+      "name": "CommandGovernance",
+      "kind": "type",
+      "signature": "export type CommandGovernance = CommandRuntimeGovernance<CommandInvocation>;"
+    },
+    {
+      "name": "CommandInvocation",
+      "kind": "type",
+      "signature": "export type CommandInvocation = CommandRuntimeInvocation<CompiledCommand>;"
+    },
+    {
+      "name": "CommandMiddleware",
+      "kind": "type",
+      "signature": "export type CommandMiddleware = CommandRuntimeMiddleware<CommandInvocation>;"
+    },
+    {
+      "name": "comparePatternRouteSpecificity",
+      "kind": "value",
+      "signature": "export declare function comparePatternRouteSpecificity(left: {\n    readonly segments: readonly BunNativeCompiledPatternSegment[];\n    readonly order: number;\n}, right: {\n    readonly segments: readonly BunNativeCompiledPatternSegment[];\n    readonly order: number;\n}): number;"
+    },
+    {
+      "name": "CompiledCommand",
+      "kind": "type",
+      "signature": "export interface CompiledCommand {\n    rpc?: string;\n    branches?: readonly CompiledCommandBranch[];\n    branchesFallback?: \"reject\" | \"command\";\n    className: string;\n    name: string;\n    permission?: string;\n    transaction?: \"required\" | \"none\" | string;\n    audit?: string;\n    idempotency?: \"required\" | \"none\" | string;\n    tenantScope?: \"required\" | \"none\" | string;\n    aspects?: ApplicationAspect[];\n    aspectPipeline?: ApplicationAspectPipeline;\n}"
+    },
+    {
+      "name": "CompiledCommandBinding",
+      "kind": "type",
+      "signature": "export interface CompiledCommandBinding<Input, Result> {\n    execute(input: Input, context: CompiledCommandCallContext): Promise<Result>;\n    preview?(input: Input, context: CompiledCommandCallContext): Promise<CommandPreview>;\n}"
+    },
+    {
+      "name": "CompiledCommandBindingOptions",
+      "kind": "type",
+      "signature": "export interface CompiledCommandBindingOptions<Input, Result> {\n    module: Pick<CompiledModule, \"name\" | \"commands\" | \"aspects\" | \"aspectPipeline\">;\n    command: string;\n    governance: CommandGovernance;\n    observer?: ExecutionObserver;\n    handler(input: Input, context: CompiledCommandCallContext): Result | Promise<Result>;\n    decode(value: unknown): Result;\n    preview?(input: Input, context: CompiledCommandCallContext): unknown;\n}"
+    },
+    {
+      "name": "CompiledCommandBranch",
+      "kind": "type",
+      "signature": "export interface CompiledCommandBranch {\n    when: string;\n    rpc: string;\n    transaction?: \"required\" | \"none\" | string;\n    audit?: string;\n    idempotency?: \"required\" | \"none\" | string;\n    boundary?: \"database\" | \"external\";\n}"
+    },
+    {
+      "name": "CompiledCommandCallContext",
+      "kind": "type",
+      "signature": "export interface CompiledCommandCallContext {\n    request: Request;\n    requestContext: unknown;\n    services?: Record<string, unknown>;\n    scope?: Record<string, unknown>;\n}"
+    },
+    {
+      "name": "CompiledController",
+      "kind": "type",
+      "signature": "export interface CompiledController {\n    path: string;\n    serviceKey: string;\n    scope: \"application\" | \"request\" | \"job\";\n    routes: CompiledRoute[];\n}"
+    },
+    {
+      "name": "CompiledControllerInvokerTarget",
+      "kind": "type",
+      "signature": "export type CompiledControllerInvokerTarget = Record<string, (...args: unknown[]) => unknown> & object;"
+    },
+    {
+      "name": "CompiledEffectDescriptor",
+      "kind": "type",
+      "signature": "export interface CompiledEffectDescriptor {\n    readonly required: true;\n    readonly errors?: readonly CompiledEffectError[];\n    readonly dependencies?: readonly string[];\n    readonly retry?: \"none\" | \"explicit\";\n    readonly maxAttempts?: number;\n    readonly timeoutMs?: number;\n}"
+    },
+    {
+      "name": "CompiledEffectError",
+      "kind": "type",
+      "signature": "export interface CompiledEffectError {\n    readonly tag: string;\n    readonly status: number;\n    readonly code: string;\n    readonly message?: string;\n    readonly codeFromError?: boolean;\n    readonly messageFromError?: boolean;\n    readonly statusFromError?: boolean;\n    readonly retryable?: boolean;\n    readonly outcomeUnknown?: boolean;\n}"
+    },
+    {
+      "name": "CompiledJob",
+      "kind": "type",
+      "signature": "export interface CompiledJob {\n    className: string;\n    name: string;\n    serviceKey: string;\n    scope: \"application\" | \"request\" | \"job\";\n    input?: unknown;\n    output?: unknown;\n    schemaKinds?: Partial<Record<\"input\" | \"output\", \"opaque\" | \"declared\">>;\n    validators?: CompiledJobValidators;\n    mode?: \"task\" | \"workflow\";\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\" | string;\n    aspects?: ApplicationAspect[];\n    aspectPipeline?: ApplicationAspectPipeline;\n}"
+    },
+    {
+      "name": "CompiledJobValidators",
+      "kind": "type",
+      "signature": "export interface CompiledJobValidators {\n    readonly input?: CompiledValueValidator;\n    readonly output?: CompiledValueValidator;\n}"
+    },
+    {
+      "name": "CompiledModule",
+      "kind": "type",
+      "signature": "export interface CompiledModule {\n    name: string;\n    createServices(deps: Record<string, unknown>, imported: Record<string, Record<string, unknown>>): Record<string, unknown>;\n    initializeServices?(services: Record<string, unknown>): Promise<void>;\n    destroyServices?(services: Record<string, unknown>): Promise<void>;\n    createRequestScope?(services: Record<string, unknown>, ctx: unknown, imported?: Record<string, Record<string, unknown>>): Record<string, unknown> | Promise<Record<string, unknown>>;\n    destroyRequestScope?(scope: Record<string, unknown>): Promise<void>;\n    createJobScope?(services: Record<string, unknown>, ctx: unknown, imported?: Record<string, Record<string, unknown>>): Record<string, unknown> | Promise<Record<string, unknown>>;\n    destroyJobScope?(scope: Record<string, unknown>): Promise<void>;\n    controllers: CompiledController[];\n    registerRoutes?(register: CompiledRouteRegistrar): void;\n    commands?: CompiledCommand[];\n    jobs?: CompiledJob[];\n    aspects?: ApplicationAspect[];\n    aspectPipeline?: ApplicationAspectPipeline;\n}"
+    },
+    {
+      "name": "CompiledParamsDecoder",
+      "kind": "type",
+      "signature": "export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;"
+    },
+    {
+      "name": "CompiledQueryDecoder",
+      "kind": "type",
+      "signature": "export type CompiledQueryDecoder = (url: string) => Record<string, unknown> | undefined;"
+    },
+    {
+      "name": "CompiledResponseSerializer",
+      "kind": "type",
+      "signature": "export type CompiledResponseSerializer = (value: unknown) => string | undefined;"
+    },
+    {
+      "name": "CompiledRoute",
+      "kind": "type",
+      "signature": "export interface CompiledRoute {\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    title?: string;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    data?: Record<string, unknown>;\n    body?: unknown;\n    params?: unknown;\n    query?: unknown;\n    headers?: unknown;\n    cookie?: unknown;\n    validators?: CompiledRouteValidators;\n    decoders?: CompiledRouteDecoders;\n    serializers?: CompiledRouteSerializers;\n    inputFields?: readonly (\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"context\")[];\n    response?: unknown;\n    responses?: Record<string | number, unknown>;\n    effect?: CompiledEffectDescriptor;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    invoker?: <Controller extends CompiledControllerInvokerTarget>(controller: Controller, request: {\n        params?: Record<string, unknown>;\n        query?: Record<string, unknown>;\n        body?: unknown;\n        headers?: Record<string, unknown>;\n        cookie?: Record<string, unknown>;\n        context?: unknown;\n    }) => Promise<unknown> | unknown;\n    directInvoker?: <Controller extends CompiledControllerInvokerTarget>(controller: Controller, context: unknown) => Promise<unknown> | unknown;\n    directInvokerFast?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, context: unknown) => unknown | Promise<unknown>;\n    executionMode?: \"direct\" | \"pipeline\";\n    command?: string;\n    permission?: string;\n    auth?: \"public\" | \"authenticated\" | \"permission\";\n    idempotency?: \"required\" | \"none\";\n    aspects?: ApplicationAspect[];\n    aspectPipeline?: ApplicationAspectPipeline;\n}"
+    },
+    {
+      "name": "CompiledRouteDecoders",
+      "kind": "type",
+      "signature": "export interface CompiledRouteDecoders {\n    readonly params?: CompiledParamsDecoder;\n    readonly query?: CompiledQueryDecoder;\n}"
+    },
+    {
+      "name": "CompiledRouteRegistrar",
+      "kind": "type",
+      "signature": "export type CompiledRouteRegistrar = (controller: CompiledController, route: CompiledRoute, path: string) => void;"
+    },
+    {
+      "name": "CompiledRouteSerializers",
+      "kind": "type",
+      "signature": "export interface CompiledRouteSerializers {\n    readonly response?: CompiledResponseSerializer;\n    readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;\n}"
+    },
+    {
+      "name": "CompiledRouteValidators",
+      "kind": "type",
+      "signature": "export interface CompiledRouteValidators {\n    readonly body?: CompiledValueValidator;\n    readonly params?: CompiledValueValidator;\n    readonly query?: CompiledValueValidator;\n    readonly headers?: CompiledValueValidator;\n    readonly cookie?: CompiledValueValidator;\n    readonly response?: CompiledValueValidator;\n    readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;\n}"
+    },
+    {
+      "name": "CompiledValueValidator",
+      "kind": "type",
+      "signature": "export type CompiledValueValidator = (value: unknown) => boolean;"
+    },
+    {
+      "name": "compileHttpPolicies",
+      "kind": "value",
+      "signature": "export declare function compileHttpPolicies<HttpCtx = HttpPolicyMinimalHttpContext>(route: HttpPolicyRouteRef, path: string, registry?: HttpPolicyRegistryFor<HttpCtx>): HttpPolicyFor<HttpCtx>[];"
+    },
+    {
+      "name": "compileHttpPoliciesFor",
+      "kind": "value",
+      "signature": "export declare function compileHttpPoliciesFor<HttpCtx>(route: HttpPolicyRouteRef, path: string, registry?: HttpPolicyRegistryFor<HttpCtx>): HttpPolicyFor<HttpCtx>[];"
+    },
+    {
+      "name": "composeAspects",
+      "kind": "value",
+      "signature": "export declare function composeAspects(...aspects: (ApplicationAspect | undefined | null)[]): ApplicationAspect;"
+    },
+    {
+      "name": "composeCommandExecutors",
+      "kind": "value",
+      "signature": "export declare function composeCommandExecutors(...executors: (CommandExecutor | undefined | null)[]): CommandExecutor;"
+    },
+    {
+      "name": "computeJobBackoffMs",
+      "kind": "value",
+      "signature": "export declare function computeJobBackoffMs(attempts: number, baseDelayMs?: number, maxDelayMs?: number): number;"
+    },
+    {
+      "name": "createApplication",
+      "kind": "value",
+      "signature": "export declare function createBunNativeApplication<RequestContext = unknown>(options?: BunNativeApplicationOptions<RequestContext>): BunNativeApplication;"
+    },
+    {
+      "name": "createBodyLimitPolicy",
+      "kind": "value",
+      "signature": "export declare function createBodyLimitPolicy<HttpCtx extends HttpPolicyMinimalHttpContext = HttpPolicyMinimalHttpContext>(value: BodyLimitPolicyOptions | unknown): HttpPolicyFor<HttpCtx>;"
+    },
+    {
+      "name": "createBunNativeApplication",
+      "kind": "value",
+      "signature": "export declare function createBunNativeApplication<RequestContext = unknown>(options?: BunNativeApplicationOptions<RequestContext>): BunNativeApplication;"
+    },
+    {
+      "name": "createBunNativeRouter",
+      "kind": "value",
+      "signature": "export declare function createBunNativeRouter(options?: BunNativeRouterOptions): BunNativeRouter;"
+    },
+    {
+      "name": "createCommandAuthorizationAdapter",
+      "kind": "value",
+      "signature": "export declare function createCommandAuthorizationAdapter(options: CommandAuthorizationAdapterOptions): CommandAuthorizer;"
+    },
+    {
+      "name": "createCommandExecutor",
+      "kind": "value",
+      "signature": "export declare function createCommandExecutor(governance: CommandGovernance, observer?: ExecutionObserver): CommandExecutor;"
+    },
+    {
+      "name": "CreatedApplicationHost",
+      "kind": "type",
+      "signature": "export interface CreatedApplicationHost {\n    readonly handle: (request: Request) => Promise<Response>;\n    readonly initialize: () => Promise<void>;\n    readonly destroy: () => Promise<void>;\n    readonly waitForIdle: (options?: {\n        timeoutMs?: number;\n    }) => Promise<void>;\n    readonly initialized: boolean;\n    readonly destroyed: boolean;\n}"
+    },
+    {
+      "name": "createDefaultEffectRuntime",
+      "kind": "value",
+      "signature": "export declare function createDefaultEffectRuntime(): SupaCloudEffectRuntime;"
+    },
+    {
+      "name": "createEffectRuntimeFromLayer",
+      "kind": "value",
+      "signature": "export declare function createEffectRuntimeFromLayer<Services>(layer: Layer.Layer<Services, never, never>): SupaCloudEffectRuntime;"
+    },
+    {
+      "name": "createGovernedQueueWorker",
+      "kind": "value",
+      "signature": "export declare function createGovernedQueueWorker<TMessage extends WorkerQueueMessage, TClaim, TReceipt>(options: GovernedQueueWorkerOptions<TMessage, TClaim, TReceipt>): Promise<GovernedQueueWorker<TClaim, TReceipt>>;"
+    },
+    {
+      "name": "createHttpPolicySuite",
+      "kind": "value",
+      "signature": "export declare function createHttpPolicySuite(options: HttpPolicySuiteOptions): {\n    requestContext: (request: Request) => Promise<SupaCloudRequestContext | SupAuthRequestContext>;\n    httpPolicies: HttpPolicyRegistryFor<HttpPolicyMinimalHttpContext>;\n};"
+    },
+    {
+      "name": "createJobSlicePort",
+      "kind": "value",
+      "signature": "export declare function createJobSlicePort<TEnqueueInput = unknown, TAdvanceInput = unknown, TCancelInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TReplayInput = {\n    readonly id: string;\n}>(options: JobSlicePortOptions<TEnqueueInput, TAdvanceInput, TCancelInput, TDecision, TPrincipal, TReplayInput>): JobSlicePort<TEnqueueInput, TAdvanceInput, TCancelInput, TDecision, TReplayInput>;"
+    },
+    {
+      "name": "createLiteDevHost",
+      "kind": "value",
+      "signature": "export declare function createLiteDevHost(options: LiteDevHostOptions): any;"
+    },
+    {
+      "name": "createLiteModelBridge",
+      "kind": "value",
+      "signature": "export declare function createLiteModelBridge(options: LiteModelBridgeOptions): ModelHostDatabaseFacade<ModelHostPrincipal>;"
+    },
+    {
+      "name": "createMembersSlicePort",
+      "kind": "value",
+      "signature": "export declare function createMembersSlicePort<TInviteInput = unknown, TUpdateRoleInput = unknown, TRevokeInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal>(options: MembersSlicePortOptions<TInviteInput, TUpdateRoleInput, TRevokeInput, TDecision, TPrincipal>): MembersSlicePort<TInviteInput, TUpdateRoleInput, TRevokeInput, TDecision>;"
+    },
+    {
+      "name": "createMemoryHttpCacheStore",
+      "kind": "value",
+      "signature": "export declare function createMemoryHttpCacheStore(options?: {\n    maxEntries?: number;\n    maxBytes?: number;\n    now?: () => number;\n}): HttpCacheStore;"
+    },
+    {
+      "name": "createMemoryHttpRateLimitStore",
+      "kind": "value",
+      "signature": "export declare function createMemoryHttpRateLimitStore(options?: {\n    maxEntries?: number;\n    now?: () => number;\n}): HttpRateLimitStore;"
+    },
+    {
+      "name": "createMemoryPolicy",
+      "kind": "value",
+      "signature": "export declare function createMemoryPolicy(): MemoryPolicy;"
+    },
+    {
+      "name": "createMemorySandbox",
+      "kind": "value",
+      "signature": "export declare function createMemorySandbox(options?: MemorySandboxOptions<unknown>): MemorySandbox;"
+    },
+    {
+      "name": "createModelHost",
+      "kind": "value",
+      "signature": "export declare function createModelHost<TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TPorts = Record<string, unknown>, TWorkerInput = unknown, TWorkerResult = unknown>(options: ModelHostOptions<TPrincipal, TPorts, TWorkerInput, TWorkerResult>): unknown;"
+    },
+    {
+      "name": "createModelSlicePort",
+      "kind": "value",
+      "signature": "export declare function createModelSlicePort<TRow = unknown, TCreateInput = unknown, TApproveInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TUpdateInput = unknown, TDeleteInput = unknown>(options: ModelSlicePortOptions<TRow, TCreateInput, TApproveInput, TDecision, TPrincipal, TUpdateInput, TDeleteInput>): ModelSlicePort<TRow, TCreateInput, TApproveInput, TDecision, TUpdateInput, TDeleteInput>;"
+    },
+    {
+      "name": "createOtlpHttpTelemetryObserver",
+      "kind": "value",
+      "signature": "export declare function createOtlpHttpTelemetryObserver(exporter: OtlpSpanExporter, options?: {\n    readonly spanPrefix?: string;\n}): HttpTelemetryObserver;"
+    },
+    {
+      "name": "createPersistentCommandAdapter",
+      "kind": "value",
+      "signature": "export declare function createPersistentCommandAdapter<Result>(command: PersistentCommandHandler<Result>, options: {\n    identity(invocation: CommandInvocation): CommandIdentity | Promise<CommandIdentity>;\n    input(invocation: CommandInvocation): unknown;\n}): {\n    capabilities: {\n        audit: boolean;\n        idempotency: boolean;\n        transaction: boolean;\n        boundary: \"database\" | \"external\";\n    };\n    execute(invocation: CommandInvocation): Promise<DurableCommandReceipt<Result>>;\n};"
+    },
+    {
+      "name": "createPostgresHttpPolicyStores",
+      "kind": "value",
+      "signature": "export declare function createPostgresHttpPolicyStores(database: HttpPolicyDatabase): {\n    rateLimitStore: HttpRateLimitStore;\n    cacheStore: HttpCacheStore;\n    prune(): Promise<void>;\n};"
+    },
+    {
+      "name": "createQueueWorkerGovernance",
+      "kind": "value",
+      "signature": "export declare function createQueueWorkerGovernance(settings: QueueWorkerSettingsLike): QueueWorkerGovernance;"
+    },
+    {
+      "name": "createQueueWorkerTransport",
+      "kind": "value",
+      "signature": "export declare function createQueueWorkerTransport<TMessage extends WorkerQueueMessage, TClaim, TReceipt>(options: QueueWorkerTransportOptions<TMessage, TClaim, TReceipt>): WorkerTransport<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>;"
+    },
+    {
+      "name": "createRabbitMqQueuePort",
+      "kind": "value",
+      "signature": "export declare function createRabbitMqQueuePort(options: RabbitMqQueuePortOptions): WorkerQueuePort & {\n    close(): Promise<void>;\n};"
+    },
+    {
+      "name": "createSchemaDecoder",
+      "kind": "value",
+      "signature": "export declare function createSchemaDecoder<const Schema extends TSchema>(schema: Schema, options?: SchemaDecoderOptions): (value: unknown) => StaticDecode<Schema>;"
+    },
+    {
+      "name": "createSupaCloudRequestContext",
+      "kind": "value",
+      "signature": "export declare const createSupaCloudRequestContext: (request: Request) => SupaCloudRequestContext;"
+    },
+    {
+      "name": "createSupAuthRequestContext",
+      "kind": "value",
+      "signature": "export declare function createSupAuthRequestContext(options: SupAuthContextOptions): (request: Request) => Promise<SupAuthRequestContext>;"
+    },
+    {
+      "name": "createTestApp",
+      "kind": "value",
+      "signature": "export declare function createBunNativeApplication<RequestContext = unknown>(options?: BunNativeApplicationOptions<RequestContext>): BunNativeApplication;"
+    },
+    {
+      "name": "createTransactionalCommandGovernance",
+      "kind": "value",
+      "signature": "export declare function createTransactionalCommandGovernance<Input, Result, Transaction>(options: TransactionalCommandGovernanceOptions<Input, Result, Transaction>): {\n    governance: CommandGovernance;\n    transaction(): Transaction;\n    lookup(invocation: CommandInvocation): Promise<DurableCommandReceipt<Result> | null>;\n};"
+    },
+    {
+      "name": "createTxCommandPort",
+      "kind": "value",
+      "signature": "export declare function createTxCommandPort<TInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal>(options: TxCommandSlicePortOptions<TInput, TDecision, TPrincipal>): TxCommandSlicePort<TInput, TDecision>;"
+    },
+    {
+      "name": "createWorker",
+      "kind": "value",
+      "signature": "export declare function createWorker<TClaim = WorkerClaim, TReceipt = unknown, TFailure = TReceipt>(options: WorkerOptions<TClaim, TReceipt, TFailure>): SupaCloudWorker<TClaim, TReceipt, TFailure>;"
+    },
+    {
+      "name": "defaultBunNativeErrorResponse",
+      "kind": "value",
+      "signature": "export declare function defaultBunNativeErrorResponse(error: unknown, frameworkCode?: string | number): Response;"
+    },
+    {
+      "name": "defaultErrorResponse",
+      "kind": "value",
+      "signature": "export declare function defaultErrorResponse(error: unknown, frameworkCode?: string | number): Response;"
+    },
+    {
+      "name": "defineJsonContract",
+      "kind": "value",
+      "signature": "export declare function defineJsonContract<const Input extends TSchema, const Result extends TSchema>(schemas: {\n    readonly body: Input;\n    readonly response: Result;\n}, request: (input: NoInfer<StaticDecode<Input>>) => {\n    readonly method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\";\n    readonly url: string;\n    readonly body?: unknown;\n}, options?: SchemaDecoderOptions): Readonly<{\n    readonly body: Input;\n    readonly response: Result;\n    readonly input: (value: unknown) => StaticDecode<Input>;\n    readonly result: (value: unknown) => StaticDecode<Result>;\n    readonly request: typeof request;\n}>;"
+    },
+    {
+      "name": "defineRouteContract",
+      "kind": "value",
+      "signature": "export declare function defineRouteContract<const Schemas extends RouteContractSchemas>(schemas: Schemas): Readonly<Schemas>;"
+    },
+    {
+      "name": "DocumentationSource",
+      "kind": "type",
+      "signature": "export type DocumentationSource<T> = T | (() => T | Promise<T>);"
+    },
+    {
+      "name": "EffectApplicationError",
+      "kind": "both",
+      "signature": "export declare class EffectApplicationError extends Error {\n    readonly status: number;\n    readonly code: string;\n    readonly details?: unknown;\n    readonly expose: true;\n    constructor(message: string, status: number, code: string, details?: unknown);\n}"
+    },
+    {
+      "name": "ErrorContext",
+      "kind": "type",
+      "signature": "export interface ErrorContext {\n    request: Request;\n    requestContext: unknown;\n    frameworkCode: string | number | undefined;\n}"
+    },
+    {
+      "name": "ErrorMapper",
+      "kind": "type",
+      "signature": "export type ErrorMapper = (error: unknown, context: ErrorContext) => Response | undefined | Promise<Response | undefined>;"
+    },
+    {
+      "name": "executeBunNativeJob",
+      "kind": "value",
+      "signature": "export declare function executeBunNativeJob(compiled: BunNativeCompiledModule, services: Record<string, unknown>, job: BunNativeCompiledJob, input: unknown, requestContext: unknown, imported?: Record<string, Record<string, unknown>>, executor?: BunNativeJobExecutor, observer?: ExecutionObserver): Promise<unknown>;"
+    },
+    {
+      "name": "executeCompiledCommand",
+      "kind": "value",
+      "signature": "export declare function executeCompiledCommand<Input, Result>(options: {\n    module: Pick<CompiledModule, \"name\" | \"commands\" | \"aspects\" | \"aspectPipeline\">;\n    command: string;\n    input: Input;\n    request: Request;\n    requestContext: unknown;\n    services?: Record<string, unknown>;\n    scope?: Record<string, unknown>;\n    governance: CommandGovernance;\n    observer?: ExecutionObserver;\n    handler: (input: Input) => Result | Promise<Result>;\n    decode: (value: unknown) => Result;\n}): Promise<Result>;"
+    },
+    {
+      "name": "executeJob",
+      "kind": "value",
+      "signature": "export declare function executeBunNativeJob(compiled: BunNativeCompiledModule, services: Record<string, unknown>, job: BunNativeCompiledJob, input: unknown, requestContext: unknown, imported?: Record<string, Record<string, unknown>>, executor?: BunNativeJobExecutor, observer?: ExecutionObserver): Promise<unknown>;"
+    },
+    {
+      "name": "EXECUTION_ID_HEADER",
+      "kind": "value",
+      "signature": "export declare const EXECUTION_ID_HEADER = \"x-sb-execution-id\";"
+    },
+    {
+      "name": "ExecutionEvent",
+      "kind": "type",
+      "signature": "export interface ExecutionEvent {\n    kind: \"route\" | \"command\" | \"job\";\n    operation: string;\n    stage: string;\n    phase: \"started\" | \"succeeded\" | \"failed\";\n    requestId?: string;\n    durationMs?: number;\n}"
+    },
+    {
+      "name": "ExecutionObserver",
+      "kind": "type",
+      "signature": "export type ExecutionObserver = (event: Readonly<ExecutionEvent>) => void | Promise<void>;"
+    },
+    {
+      "name": "ExtractBunNativeRouteParams",
+      "kind": "type",
+      "signature": "export type ExtractBunNativeRouteParams<Path extends string> = {\n    [K in keyof RawRouteParams<Path>]: string;\n} & Record<string, string>;"
+    },
+    {
+      "name": "extractRequestPathname",
+      "kind": "value",
+      "signature": "export declare function extractRequestPathname(url: string): string;"
+    },
+    {
+      "name": "FeatureTransitionSpec",
+      "kind": "type",
+      "signature": "export interface FeatureTransitionSpec {\n    name: string;\n    states: readonly string[];\n    transitions: Readonly<Record<string, {\n        from: string;\n        to: string;\n    }>>;\n}"
+    },
+    {
+      "name": "frameworkErrorCode",
+      "kind": "value",
+      "signature": "export declare function frameworkErrorCode(error: unknown): string;"
+    },
+    {
+      "name": "GovernedQueueWorker",
+      "kind": "type",
+      "signature": "export interface GovernedQueueWorker<TClaim, TReceipt> {\n    readonly worker: SupaCloudWorker<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>;\n    readonly transport: WorkerTransport<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>;\n    readonly governance: QueueWorkerGovernance;\n}"
+    },
+    {
+      "name": "GovernedQueueWorkerOptions",
+      "kind": "type",
+      "signature": "export interface GovernedQueueWorkerOptions<TMessage extends WorkerQueueMessage, TClaim, TReceipt> extends Omit<WorkerOptions<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>, \"transport\" | \"concurrency\"> {\n    queue: GovernedWorkerQueuePort<TMessage, TReceipt>;\n    decodeClaim: (message: TMessage) => TClaim;\n    messageId: (claim: TClaim) => string | number;\n    receive?: WorkerQueueReceiveOptions;\n    retry?: QueueWorkerRetryPolicy;\n    concurrency?: number;\n}"
+    },
+    {
+      "name": "GovernedQueueWorkerRetryPolicy",
+      "kind": "type",
+      "signature": "export interface GovernedQueueWorkerRetryPolicy extends QueueWorkerRetryPolicy {\n    readonly maxAttempts: number;\n}"
+    },
+    {
+      "name": "GovernedWorkerQueuePort",
+      "kind": "type",
+      "signature": "export interface GovernedWorkerQueuePort<TMessage extends WorkerQueueMessage = WorkerQueueMessage, TReceipt = unknown> extends WorkerQueuePort<TMessage, TReceipt> {\n    release(messageId: string | number, options?: WorkerQueueReleaseOptions): unknown;\n    getSettings(): Promise<QueueWorkerSettingsLike> | QueueWorkerSettingsLike;\n}"
+    },
+    {
+      "name": "GraphqlDocumentationOptions",
+      "kind": "type",
+      "signature": "export interface GraphqlDocumentationOptions {\n    schema: DocumentationSource<string>;\n    schemaPath?: string;\n    uiPath?: string;\n    title?: string;\n}"
+    },
+    {
+      "name": "HealthCheckGraphLike",
+      "kind": "type",
+      "signature": "export interface HealthCheckGraphLike {\n    readonly livePath?: string;\n    readonly readyPath?: string;\n    readonly indicators: readonly HealthIndicatorLike[];\n}"
+    },
+    {
+      "name": "HealthIndicatorCheckResult",
+      "kind": "type",
+      "signature": "export interface HealthIndicatorCheckResult {\n    readonly id: string;\n    readonly kind: string;\n    readonly resourceName: string;\n    readonly critical: boolean;\n    readonly status: HealthIndicatorCheckStatus;\n    readonly durationMs: number;\n    readonly detail?: string;\n}"
+    },
+    {
+      "name": "HealthIndicatorCheckStatus",
+      "kind": "type",
+      "signature": "export type HealthIndicatorCheckStatus = \"up\" | \"down\" | \"timeout\" | \"unbound\";"
+    },
+    {
+      "name": "HealthIndicatorLike",
+      "kind": "type",
+      "signature": "export interface HealthIndicatorLike {\n    readonly id: string;\n    readonly kind: string;\n    readonly resourceName: string;\n    readonly critical: boolean;\n    readonly timeoutMs: number;\n}"
+    },
+    {
+      "name": "HealthProbeFn",
+      "kind": "type",
+      "signature": "export type HealthProbeFn = () => boolean | string | undefined | void | Promise<boolean | string | undefined | void>;"
+    },
+    {
+      "name": "HealthProbePluginOptions",
+      "kind": "type",
+      "signature": "export interface HealthProbePluginOptions {\n    readonly graph: HealthCheckGraphLike;\n    readonly probes: Readonly<Record<string, HealthProbeFn>>;\n    readonly livePath?: string;\n    readonly readyPath?: string;\n    readonly startedAtMs?: number;\n    readonly isDraining?: () => boolean;\n}"
+    },
+    {
+      "name": "HOST_STATUS_BRAND",
+      "kind": "value",
+      "signature": "export declare const HOST_STATUS_BRAND: unique symbol;"
+    },
+    {
+      "name": "HostArraySchemaOptions",
+      "kind": "type",
+      "signature": "export interface HostArraySchemaOptions extends TSchemaOptions {\n    readonly minItems?: number;\n    readonly maxItems?: number;\n    readonly uniqueItems?: boolean;\n}"
+    },
+    {
+      "name": "HostNumberSchemaOptions",
+      "kind": "type",
+      "signature": "export interface HostNumberSchemaOptions extends TSchemaOptions {\n    readonly minimum?: number;\n    readonly maximum?: number;\n    readonly exclusiveMinimum?: number;\n    readonly exclusiveMaximum?: number;\n    readonly multipleOf?: number;\n}"
+    },
+    {
+      "name": "HostObjectSchemaOptions",
+      "kind": "type",
+      "signature": "export interface HostObjectSchemaOptions extends TSchemaOptions {\n    readonly additionalProperties?: boolean | TSchema;\n    readonly minProperties?: number;\n    readonly maxProperties?: number;\n}"
+    },
+    {
+      "name": "HostStatus",
+      "kind": "both",
+      "signature": "export declare class HostStatus<const Code extends number = number, const Value = unknown> {\n    readonly [x: number]: true;\n    readonly status: Code;\n    readonly code: Code;\n    readonly response: Value;\n    constructor(code: Code, response: Value);\n}"
+    },
+    {
+      "name": "HostStringSchemaOptions",
+      "kind": "type",
+      "signature": "export interface HostStringSchemaOptions extends TSchemaOptions {\n    readonly minLength?: number;\n    readonly maxLength?: number;\n    readonly pattern?: string;\n    readonly format?: string;\n}"
+    },
+    {
+      "name": "HTTP_COERCE_META_KEY",
+      "kind": "value",
+      "signature": "export declare const HTTP_COERCE_META_KEY: \"x-supacloud-http-coerce\";"
+    },
+    {
+      "name": "HTTP_POLICY_STORE_SQL",
+      "kind": "value",
+      "signature": "export declare const HTTP_POLICY_STORE_SQL = \"\\nCREATE SCHEMA IF NOT EXISTS supacloud_http;\\nREVOKE ALL ON SCHEMA supacloud_http FROM PUBLIC;\\nCREATE TABLE IF NOT EXISTS supacloud_http.rate_limits (\\n  key text PRIMARY KEY CHECK (key ~ '^[a-f0-9]{64}$'),\\n  used bigint NOT NULL CHECK (used > 0),\\n  reset_at timestamptz NOT NULL\\n);\\nCREATE INDEX IF NOT EXISTS http_rate_limit_expiry ON supacloud_http.rate_limits(reset_at);\\nCREATE TABLE IF NOT EXISTS supacloud_http.response_cache (\\n  key text PRIMARY KEY CHECK (key ~ '^[a-f0-9]{64}$'),\\n  body text NOT NULL CHECK (octet_length(body) <= 16777216),\\n  expires_at timestamptz NOT NULL,\\n  generation uuid NOT NULL\\n);\\nALTER TABLE supacloud_http.response_cache ADD COLUMN IF NOT EXISTS generation uuid\\n  NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';\\nCREATE TABLE IF NOT EXISTS supacloud_http.cache_generation (\\n  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),\\n  generation uuid NOT NULL DEFAULT gen_random_uuid()\\n);\\nINSERT INTO supacloud_http.cache_generation(singleton) VALUES (true) ON CONFLICT DO NOTHING;\\nCREATE INDEX IF NOT EXISTS http_response_cache_expiry ON supacloud_http.response_cache(expires_at);\\nREVOKE ALL ON ALL TABLES IN SCHEMA supacloud_http FROM PUBLIC;\\nCREATE OR REPLACE FUNCTION supacloud_http.consume_rate_limit(p_key text, p_limit bigint, p_window_ms integer)\\nRETURNS TABLE(allowed boolean, remaining bigint, reset_at_ms numeric)\\nLANGUAGE plpgsql SET search_path = pg_catalog, supacloud_http AS $rate$\\nDECLARE\\n  entry supacloud_http.rate_limits%ROWTYPE;\\n  observed_at timestamptz;\\nBEGIN\\n  IF p_limit < 1 OR p_limit > 1000000000 OR p_window_ms < 1 OR p_window_ms > 86400000 THEN\\n    RAISE EXCEPTION 'Invalid rate limit window';\\n  END IF;\\n  LOOP\\n    INSERT INTO supacloud_http.rate_limits(key, used, reset_at)\\n      VALUES (p_key, 1, '-infinity') ON CONFLICT DO NOTHING;\\n    SELECT key, used, reset_at INTO entry FROM supacloud_http.rate_limits WHERE key=p_key FOR UPDATE;\\n    EXIT WHEN FOUND;\\n    -- Expiry pruning may remove a conflicting row before we acquire its lock.\\n  END LOOP;\\n  observed_at := clock_timestamp();\\n  IF entry.reset_at <= observed_at THEN\\n    entry.used := 1;\\n    entry.reset_at := observed_at + p_window_ms * interval '1 millisecond';\\n  ELSE\\n    entry.used := least(entry.used + 1, p_limit + 1);\\n  END IF;\\n  UPDATE supacloud_http.rate_limits SET used=entry.used, reset_at=entry.reset_at WHERE key=p_key;\\n  RETURN QUERY SELECT entry.used <= p_limit, greatest(p_limit-entry.used,0),\\n    extract(epoch FROM entry.reset_at)*1000;\\nEND\\n$rate$;\\nREVOKE ALL ON FUNCTION supacloud_http.consume_rate_limit(text,bigint,integer) FROM PUBLIC;\\n\";"
+    },
+    {
+      "name": "HttpCacheEntry",
+      "kind": "type",
+      "signature": "export interface HttpCacheEntry {\n    body: string;\n    contentType: string;\n    expiresAt: number;\n}"
+    },
+    {
+      "name": "HttpCacheStore",
+      "kind": "type",
+      "signature": "export interface HttpCacheStore {\n    generation(): string | Promise<string>;\n    get(key: string, generation: string): HttpCacheEntry | undefined | Promise<HttpCacheEntry | undefined>;\n    set(key: string, value: HttpCacheEntry, generation: string): void | Promise<void>;\n    clear(): void | Promise<void>;\n}"
+    },
+    {
+      "name": "HttpCoerceKind",
+      "kind": "type",
+      "signature": "export type HttpCoerceKind = \"numeric\" | \"integer\" | \"boolean\" | \"array\" | \"json-object\";"
+    },
+    {
+      "name": "HttpPolicy",
+      "kind": "type",
+      "signature": "export type HttpPolicy<HttpCtx = HttpPolicyMinimalHttpContext> = HttpPolicyFor<HttpCtx>;"
+    },
+    {
+      "name": "HttpPolicyConfigurationError",
+      "kind": "both",
+      "signature": "export declare class HttpPolicyConfigurationError extends Error {\n    readonly code = \"HTTP_POLICY_CONFIGURATION_INVALID\";\n}"
+    },
+    {
+      "name": "HttpPolicyContext",
+      "kind": "type",
+      "signature": "export type HttpPolicyContext<HttpCtx = HttpPolicyMinimalHttpContext> = HttpPolicyContextFor<HttpCtx>;"
+    },
+    {
+      "name": "HttpPolicyContextFor",
+      "kind": "type",
+      "signature": "export interface HttpPolicyContextFor<HttpCtx = HttpPolicyMinimalHttpContext> {\n    http: HttpCtx;\n    requestContext: unknown;\n}"
+    },
+    {
+      "name": "HttpPolicyDatabase",
+      "kind": "type",
+      "signature": "export interface HttpPolicyDatabase {\n    query(text: string, parameters: readonly unknown[]): Promise<readonly Record<string, unknown>[]>;\n}"
+    },
+    {
+      "name": "HttpPolicyDeclaration",
+      "kind": "type",
+      "signature": "export interface HttpPolicyDeclaration {\n    name: string;\n    options?: unknown;\n}"
+    },
+    {
+      "name": "HttpPolicyFor",
+      "kind": "type",
+      "signature": "export type HttpPolicyFor<HttpCtx = HttpPolicyMinimalHttpContext> = ((context: HttpPolicyContextFor<HttpCtx>) => void | Response | Promise<void | Response>) & {\n    terminal?: boolean;\n    mapResponse?: (context: HttpPolicyResponseContextFor<HttpCtx>) => void | Response | Promise<void | Response>;\n    afterResponse?: (context: HttpPolicyResponseContextFor<HttpCtx>) => void | Promise<void>;\n};"
+    },
+    {
+      "name": "HttpPolicyMinimalHttpContext",
+      "kind": "type",
+      "signature": "export interface HttpPolicyMinimalHttpContext {\n    readonly request: Request;\n    readonly params: Record<string, unknown>;\n    readonly query: Record<string, unknown>;\n    readonly body: unknown;\n    readonly headers?: Record<string, unknown>;\n    readonly cookie?: Record<string, unknown>;\n    readonly set: {\n        status?: number | string;\n        headers: Record<string, string | number | string[]>;\n        cookie?: Record<string, unknown>;\n    };\n}"
+    },
+    {
+      "name": "HttpPolicyRegistry",
+      "kind": "type",
+      "signature": "export type HttpPolicyRegistry<HttpCtx = HttpPolicyMinimalHttpContext> = HttpPolicyRegistryFor<HttpCtx>;"
+    },
+    {
+      "name": "HttpPolicyRegistryFor",
+      "kind": "type",
+      "signature": "export type HttpPolicyRegistryFor<HttpCtx = HttpPolicyMinimalHttpContext> = Readonly<Record<string, (options: unknown, route: Readonly<Pick<HttpPolicyRouteRef, \"method\" | \"path\" | \"command\">>) => HttpPolicyFor<HttpCtx>>>;"
+    },
+    {
+      "name": "HttpPolicyResponseContext",
+      "kind": "type",
+      "signature": "export type HttpPolicyResponseContext<HttpCtx = HttpPolicyMinimalHttpContext> = HttpPolicyResponseContextFor<HttpCtx>;"
+    },
+    {
+      "name": "HttpPolicyResponseContextFor",
+      "kind": "type",
+      "signature": "export interface HttpPolicyResponseContextFor<HttpCtx = HttpPolicyMinimalHttpContext> extends HttpPolicyContextFor<HttpCtx> {\n    response: unknown;\n    encodeResponse?: (value: unknown) => unknown | Promise<unknown>;\n}"
+    },
+    {
+      "name": "HttpPolicyRouteRef",
+      "kind": "type",
+      "signature": "export interface HttpPolicyRouteRef {\n    readonly method: CompiledRoute[\"method\"];\n    readonly path: string;\n    readonly command?: string;\n    readonly data?: Record<string, unknown>;\n}"
+    },
+    {
+      "name": "HttpPolicySuiteOptions",
+      "kind": "type",
+      "signature": "export interface HttpPolicySuiteOptions {\n    auth: SupAuthContextOptions;\n    rateLimitStore?: HttpRateLimitStore;\n    cacheStore?: HttpCacheStore;\n    cacheNamespace?: string;\n    onCacheWriteError?: () => void;\n}"
+    },
+    {
+      "name": "HttpRateLimitResult",
+      "kind": "type",
+      "signature": "export interface HttpRateLimitResult {\n    allowed: boolean;\n    remaining: number;\n    resetAt: number;\n}"
+    },
+    {
+      "name": "HttpRateLimitStore",
+      "kind": "type",
+      "signature": "export interface HttpRateLimitStore {\n    consume(key: string, limit: number, windowMs: number): HttpRateLimitResult | Promise<HttpRateLimitResult>;\n}"
+    },
+    {
+      "name": "HttpRequestContextFactory",
+      "kind": "type",
+      "signature": "export type BunNativeRequestContextFactory<Value = unknown> = (request: Request, context: BunNativeHttpContext, signal?: AbortSignal) => Value | Promise<Value>;"
+    },
+    {
+      "name": "httpRequestId",
+      "kind": "value",
+      "signature": "export declare function httpRequestId(request: Request): string | undefined;"
+    },
+    {
+      "name": "HttpTelemetryEvent",
+      "kind": "type",
+      "signature": "export interface HttpTelemetryEvent {\n    requestId: string;\n    traceId: string;\n    spanId: string;\n    parentSpanId?: string;\n    traceparent: string;\n    method: string;\n    route: string;\n    status: number;\n    durationMs: number;\n}"
+    },
+    {
+      "name": "HttpTelemetryObserver",
+      "kind": "type",
+      "signature": "export type HttpTelemetryObserver = (event: Readonly<HttpTelemetryEvent>) => void | Promise<void>;"
+    },
+    {
+      "name": "httpTraceContext",
+      "kind": "value",
+      "signature": "export declare function httpTraceContext(request: Request): HttpTraceContext | undefined;"
+    },
+    {
+      "name": "HttpTraceContext",
+      "kind": "type",
+      "signature": "export interface HttpTraceContext {\n    traceId: string;\n    spanId: string;\n    parentSpanId?: string;\n    traceFlags: string;\n    traceparent: string;\n}"
+    },
+    {
+      "name": "IDEMPOTENCY_KEY_HEADER",
+      "kind": "value",
+      "signature": "export declare const IDEMPOTENCY_KEY_HEADER = \"idempotency-key\";"
+    },
+    {
+      "name": "isApplicationHost",
+      "kind": "value",
+      "signature": "export declare function isApplicationHost(value: unknown): value is CreatedApplicationHost;"
+    },
+    {
+      "name": "isPublicApplicationError",
+      "kind": "value",
+      "signature": "export declare function isPublicApplicationError(error: unknown): error is PublicApplicationError;"
+    },
+    {
+      "name": "isQueueWorkerRetrySettlement",
+      "kind": "value",
+      "signature": "export declare function isQueueWorkerRetrySettlement(value: unknown): value is QueueWorkerRetrySettlement;"
+    },
+    {
+      "name": "isTypeBoxSchemaObject",
+      "kind": "value",
+      "signature": "export declare function isTypeBoxSchemaObject(candidate: unknown): candidate is TSchema;"
+    },
+    {
+      "name": "JobExecutor",
+      "kind": "type",
+      "signature": "export type JobExecutor = (invocation: JobInvocation, next: () => unknown | Promise<unknown>) => unknown | Promise<unknown>;"
+    },
+    {
+      "name": "JobInvocation",
+      "kind": "type",
+      "signature": "export interface JobInvocation {\n    job: CompiledJob;\n    input: unknown;\n    requestContext: unknown;\n    scope?: Record<string, unknown>;\n    services: Record<string, unknown>;\n}"
+    },
+    {
+      "name": "JobSliceCommandConstructor",
+      "kind": "type",
+      "signature": "export type JobSliceCommandConstructor<TInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal> = ModelSliceCommandConstructor<TInput, TDecision, TPrincipal>;"
+    },
+    {
+      "name": "JobSlicePort",
+      "kind": "type",
+      "signature": "export interface JobSlicePort<TEnqueueInput = unknown, TAdvanceInput = unknown, TCancelInput = unknown, TDecision = unknown, TReplayInput = {\n    readonly id: string;\n}> {\n    listRuns(context: unknown, jobName?: string): Promise<JobSliceRunRow[]>;\n    enqueue(context: unknown, idempotencyKey: string, input: TEnqueueInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n    advance(context: unknown, idempotencyKey: string, input: TAdvanceInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n    cancel(context: unknown, idempotencyKey: string, input: TCancelInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n    replay(context: unknown, idempotencyKey: string, input: TReplayInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n    processDueRuns(context: unknown, executor: (run: JobSliceRunRow) => Promise<Record<string, unknown>>, options?: {\n        readonly now?: Date;\n        readonly limit?: number;\n        readonly baseBackoffMs?: number;\n    }): Promise<JobSliceProcessDueResult>;\n}"
+    },
+    {
+      "name": "JobSlicePortOptions",
+      "kind": "type",
+      "signature": "export interface JobSlicePortOptions<TEnqueueInput = unknown, TAdvanceInput = unknown, TCancelInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TReplayInput = {\n    readonly id: string;\n}> {\n    readonly bind: (context: unknown) => Promise<ModelHostContextBinding<TPrincipal>>;\n    readonly model?: string;\n    readonly jobName?: string;\n    readonly queueName?: string;\n    readonly onEnqueuePgmq?: (input: {\n        readonly queueName: string;\n        readonly payload: Record<string, unknown>;\n        readonly idempotencyKey: string;\n    }) => Promise<string | null>;\n    readonly commands?: {\n        readonly enqueue?: JobSliceCommandConstructor<TEnqueueInput, TDecision, TPrincipal>;\n        readonly advance?: JobSliceCommandConstructor<TAdvanceInput, TDecision, TPrincipal>;\n        readonly cancel?: JobSliceCommandConstructor<TCancelInput, TDecision, TPrincipal>;\n        readonly replay?: JobSliceCommandConstructor<TReplayInput, TDecision, TPrincipal>;\n    };\n    readonly delegateOverride?: ModelSliceReadDelegate<unknown>;\n}"
+    },
+    {
+      "name": "JobSliceProcessDueResult",
+      "kind": "type",
+      "signature": "export interface JobSliceProcessDueResult {\n    readonly processed: number;\n    readonly completed: number;\n    readonly retrying: number;\n    readonly deadLettered: number;\n}"
+    },
+    {
+      "name": "JobSliceRunRow",
+      "kind": "type",
+      "signature": "export interface JobSliceRunRow {\n    readonly id: string;\n    readonly tenantId: string;\n    readonly jobName: string;\n    readonly status: JobSliceStatus;\n    readonly progress: number;\n    readonly payload: Record<string, unknown>;\n    readonly result: Record<string, unknown> | null;\n    readonly errorMessage: string | null;\n    readonly attempts: number;\n    readonly maxAttempts: number;\n    readonly nextRunAt: string | null;\n    readonly pgmqMsgId: string | null;\n    readonly logs: readonly string[];\n    readonly createdAt: string;\n    readonly updatedAt: string;\n}"
+    },
+    {
+      "name": "JobSliceStatus",
+      "kind": "type",
+      "signature": "export type JobSliceStatus = \"queued\" | \"running\" | \"retrying\" | \"completed\" | \"failed\" | \"dead_letter\" | \"cancelled\";"
+    },
+    {
+      "name": "JobSliceStoreTx",
+      "kind": "type",
+      "signature": "export interface JobSliceStoreTx {\n    enqueueRun(tenantId: string, actorId: string, input: {\n        readonly jobName: string;\n        readonly payload: Record<string, unknown>;\n        readonly maxAttempts?: number;\n        readonly pgmqMsgId?: string | null;\n    }): Promise<JobSliceRunRow>;\n    advanceRun(tenantId: string, actorId: string, input: {\n        readonly id: string;\n        readonly status: JobSliceStatus;\n        readonly progress: number;\n        readonly result?: Record<string, unknown> | null;\n        readonly errorMessage?: string | null;\n        readonly logEntry?: string;\n        readonly retryable?: boolean;\n        readonly baseBackoffMs?: number;\n    }): Promise<JobSliceRunRow | null>;\n    cancelRun(tenantId: string, actorId: string, input: {\n        readonly id: string;\n    }): Promise<JobSliceRunRow | null>;\n    replayRun?(tenantId: string, actorId: string, input: {\n        readonly id: string;\n    }): Promise<JobSliceRunRow | null>;\n}"
+    },
+    {
+      "name": "JobWorkerLoopHandle",
+      "kind": "type",
+      "signature": "export interface JobWorkerLoopHandle {\n    stop(): void;\n    tick(): Promise<number>;\n}"
+    },
+    {
+      "name": "JsonResponseValidator",
+      "kind": "type",
+      "signature": "export type JsonResponseValidator<T> = (value: unknown) => value is T;"
+    },
+    {
+      "name": "LiteDevHostOptions",
+      "kind": "type",
+      "signature": "export interface LiteDevHostOptions {\n    readonly name: string;\n    readonly modules: CompiledModule[];\n    readonly liteUrl: string;\n    readonly anonKey: string;\n    readonly deps?: Record<string, unknown>;\n    readonly bridgeToken?: string;\n    readonly otlpEndpoint?: string;\n    readonly createSliceDeps?: (bind: (context: unknown) => Promise<ModelHostContextBinding<ModelHostPrincipal>>) => Record<string, unknown>;\n    readonly commandGovernance?: CommandGovernance;\n    readonly onExecution?: ExecutionObserver;\n    readonly verifyUser?: (request: Request) => Promise<ModelHostPrincipal | null>;\n    readonly declaredPermissions?: readonly string[];\n    readonly publicPaths?: readonly string[];\n    readonly fetchImpl?: typeof fetch;\n}"
+    },
+    {
+      "name": "LiteModelBridgeOptions",
+      "kind": "type",
+      "signature": "export interface LiteModelBridgeOptions {\n    readonly liteUrl: string;\n    readonly bridgeToken: string;\n    readonly fetchImpl?: typeof fetch;\n}"
+    },
+    {
+      "name": "matchNativeRouteSegments",
+      "kind": "value",
+      "signature": "export declare function matchNativeRouteSegments(segments: readonly BunNativeCompiledPatternSegment[], pathParts: readonly string[]): Record<string, string> | undefined;"
+    },
+    {
+      "name": "MembersSliceCommandConstructor",
+      "kind": "type",
+      "signature": "export type MembersSliceCommandConstructor<TInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal> = ModelSliceCommandConstructor<TInput, TDecision, TPrincipal>;"
+    },
+    {
+      "name": "MembersSlicePort",
+      "kind": "type",
+      "signature": "export interface MembersSlicePort<TInviteInput = unknown, TUpdateRoleInput = unknown, TRevokeInput = unknown, TDecision = unknown> {\n    list(context: unknown): Promise<MembersSliceRow[]>;\n    invite(context: unknown, idempotencyKey: string, input: TInviteInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n    updateRole(context: unknown, idempotencyKey: string, input: TUpdateRoleInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n    revoke(context: unknown, idempotencyKey: string, input: TRevokeInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n}"
+    },
+    {
+      "name": "MembersSlicePortOptions",
+      "kind": "type",
+      "signature": "export interface MembersSlicePortOptions<TInviteInput = unknown, TUpdateRoleInput = unknown, TRevokeInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal> {\n    readonly bind: (context: unknown) => Promise<ModelHostContextBinding<TPrincipal>>;\n    readonly model?: string;\n    readonly commands?: {\n        readonly invite?: MembersSliceCommandConstructor<TInviteInput, TDecision, TPrincipal>;\n        readonly updateRole?: MembersSliceCommandConstructor<TUpdateRoleInput, TDecision, TPrincipal>;\n        readonly revoke?: MembersSliceCommandConstructor<TRevokeInput, TDecision, TPrincipal>;\n    };\n    readonly delegateOverride?: ModelSliceReadDelegate<unknown>;\n}"
+    },
+    {
+      "name": "MembersSliceRole",
+      "kind": "type",
+      "signature": "export type MembersSliceRole = \"member\" | \"admin\" | \"owner\";"
+    },
+    {
+      "name": "MembersSliceRow",
+      "kind": "type",
+      "signature": "export interface MembersSliceRow {\n    readonly id: string;\n    readonly tenantId: string;\n    readonly email: string;\n    readonly role: MembersSliceRole;\n    readonly status: MembersSliceStatus;\n    readonly permissions: string[];\n}"
+    },
+    {
+      "name": "MembersSliceStatus",
+      "kind": "type",
+      "signature": "export type MembersSliceStatus = \"invited\" | \"active\" | \"revoked\";"
+    },
+    {
+      "name": "MembersSliceStoreTx",
+      "kind": "type",
+      "signature": "export interface MembersSliceStoreTx {\n    upsertMember(tenantId: string, actorId: string, input: {\n        readonly email: string;\n        readonly role: MembersSliceRole;\n        readonly permissions: readonly string[];\n    }): Promise<MembersSliceRow>;\n    updateRole(tenantId: string, actorId: string, input: {\n        readonly id: string;\n        readonly role: MembersSliceRole;\n        readonly permissions: readonly string[];\n    }): Promise<MembersSliceRow | null>;\n    revokeMember(tenantId: string, actorId: string, input: {\n        readonly id: string;\n    }): Promise<MembersSliceRow | null>;\n}"
+    },
+    {
+      "name": "MemoryDatabase",
+      "kind": "type",
+      "signature": "export interface MemoryDatabase {\n    get(table: string, key: string): unknown;\n    set(table: string, key: string, value: unknown): void;\n    delete(table: string, key: string): boolean;\n    list(table: string): Array<{\n        key: string;\n        value: unknown;\n    }>;\n    clear(): void;\n    transaction<T>(work: (tx: MemoryDatabase) => T | Promise<T>): Promise<T>;\n}"
+    },
+    {
+      "name": "MemoryHandleLike",
+      "kind": "type",
+      "signature": "export interface HandleLike {\n    readonly __supacloud?: {\n        readonly routeAware: true;\n    };\n    handle(request: Request): Promise<Response> | Response;\n    fetch?(request: Request): Promise<Response> | Response;\n    get(path: string, handler: (context: {\n        request: Request;\n        params: Record<string, string>;\n    }) => unknown): unknown;\n    post(path: string, handler: (context: {\n        request: Request;\n        params: Record<string, string>;\n    }) => unknown): unknown;\n    put(path: string, handler: (context: {\n        request: Request;\n        params: Record<string, string>;\n    }) => unknown): unknown;\n    patch(path: string, handler: (context: {\n        request: Request;\n        params: Record<string, string>;\n    }) => unknown): unknown;\n    delete(path: string, handler: (context: {\n        request: Request;\n        params: Record<string, string>;\n    }) => unknown): unknown;\n}"
+    },
+    {
+      "name": "MemoryPolicy",
+      "kind": "type",
+      "signature": "export interface MemoryPolicy {\n    grant(subject: string, permission: string): void;\n    revoke(subject: string, permission: string): void;\n    can(subject: string, permission: string): boolean;\n    claimIdempotency(subject: string, key: string): boolean;\n    subject(context: unknown): string;\n    runOnce<T>(subject: string, command: string, key: string, input: unknown, work: () => T | Promise<T>): Promise<T>;\n    clear(): void;\n}"
+    },
+    {
+      "name": "MemorySandbox",
+      "kind": "type",
+      "signature": "export interface MemorySandbox {\n    app: HandleLike;\n    db: MemoryDatabase;\n    storage: MemoryStorage;\n    policy: MemoryPolicy;\n    audit: Array<{\n        command: string;\n        outcome: \"succeeded\" | \"failed\";\n    }>;\n    identity: TrustedRequestIdentity;\n    request(path: string, init?: RequestInit): Promise<Response>;\n    reset(): void;\n}"
+    },
+    {
+      "name": "MemorySandboxOptions",
+      "kind": "type",
+      "signature": "export interface MemorySandboxOptions<RequestContext = unknown> extends Omit<BunNativeApplicationOptions<RequestContext>, \"deps\" | \"requestContext\"> {\n    identity?: TrustedRequestIdentity;\n    requestId?: string;\n    deps?: Record<string, unknown>;\n    requestContext?: BunNativeApplicationOptions<RequestContext>[\"requestContext\"];\n    memoryGovernance?: boolean;\n}"
+    },
+    {
+      "name": "MemoryStorage",
+      "kind": "type",
+      "signature": "export interface MemoryStorage {\n    put(bucket: string, key: string, body: Uint8Array | string, options?: {\n        contentType?: string;\n        metadata?: Record<string, string>;\n    }): void;\n    get(bucket: string, key: string): MemoryStorageObject | undefined;\n    delete(bucket: string, key: string): boolean;\n    list(bucket: string, prefix?: string): MemoryStorageObject[];\n    clear(): void;\n    failNext(error?: Error): void;\n    setPolicy(policy?: (operation: \"put\" | \"get\" | \"delete\" | \"list\", bucket: string, key: string) => boolean): void;\n}"
+    },
+    {
+      "name": "MemoryStorageObject",
+      "kind": "type",
+      "signature": "export interface MemoryStorageObject {\n    bucket: string;\n    key: string;\n    body: Uint8Array;\n    contentType?: string;\n    metadata: Record<string, string>;\n}"
+    },
+    {
+      "name": "mergeStandardEffectErrors",
+      "kind": "value",
+      "signature": "export declare function mergeStandardEffectErrors(errors?: readonly CompiledEffectError[]): CompiledEffectError[];"
+    },
+    {
+      "name": "ModelHostActor",
+      "kind": "type",
+      "signature": "export interface ModelHostActor {\n    readonly id: string;\n    readonly tenantId: string;\n}"
+    },
+    {
+      "name": "ModelHostContextBinding",
+      "kind": "type",
+      "signature": "export interface ModelHostContextBinding<TPrincipal extends ModelHostPrincipal = ModelHostPrincipal> {\n    readonly principal: TPrincipal;\n    readonly identity: CommandIdentity;\n    readonly signal: AbortSignal | undefined;\n    readonly scoped: ModelHostScopedDatabase;\n}"
+    },
+    {
+      "name": "ModelHostDatabaseFacade",
+      "kind": "type",
+      "signature": "export interface ModelHostDatabaseFacade<TPrincipal extends ModelHostPrincipal = ModelHostPrincipal> {\n    forIdentity(identity: TPrincipal): ModelHostScopedDatabase;\n    dispose(): Promise<void>;\n}"
+    },
+    {
+      "name": "ModelHostIdentityAuthority",
+      "kind": "type",
+      "signature": "export interface ModelHostIdentityAuthority<TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TWorkerInput = unknown> {\n    verifyHttp(request: Request): Promise<ModelHostActor | null>;\n    verifyWorker?(claim: unknown): Promise<ModelHostWorkerClaim<TWorkerInput>>;\n    resolve(actor: ModelHostActor): Promise<TPrincipal | null>;\n}"
+    },
+    {
+      "name": "ModelHostOptions",
+      "kind": "type",
+      "signature": "export interface ModelHostOptions<TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TPorts = Record<string, unknown>, TWorkerInput = unknown, TWorkerResult = unknown> {\n    readonly name: string;\n    readonly modules: CompiledModule[];\n    readonly database: ModelHostDatabaseFacade<TPrincipal>;\n    readonly authority: ModelHostIdentityAuthority<TPrincipal, TWorkerInput>;\n    readonly createPorts: (bind: (context: unknown) => Promise<ModelHostContextBinding<TPrincipal>>) => TPorts;\n    readonly deps?: (ports: TPorts) => Record<string, unknown>;\n    readonly pool?: ModelHostPool;\n    readonly requiredRole?: string;\n    readonly ownedTables?: readonly string[];\n    readonly verifyRole?: boolean;\n    readonly commandGovernance?: CommandGovernance;\n    readonly onExecution?: ExecutionObserver;\n    readonly handleWorker?: (ports: TPorts, claim: ModelHostWorkerClaim<TWorkerInput>, issueContext: (actor: ModelHostActor, signal?: AbortSignal) => object) => Promise<TWorkerResult>;\n}"
+    },
+    {
+      "name": "ModelHostPool",
+      "kind": "type",
+      "signature": "export type ModelHostPool = (strings: TemplateStringsArray, ...values: readonly unknown[]) => Promise<readonly unknown[]>;"
+    },
+    {
+      "name": "ModelHostPrincipal",
+      "kind": "type",
+      "signature": "export interface ModelHostPrincipal extends ModelHostActor {\n    readonly permissions?: readonly string[];\n}"
+    },
+    {
+      "name": "ModelHostScopedDatabase",
+      "kind": "type",
+      "signature": "export interface ModelHostScopedDatabase {\n    readonly commandStore: unknown;\n    readonly models: unknown;\n}"
+    },
+    {
+      "name": "ModelHostWorkerClaim",
+      "kind": "type",
+      "signature": "export interface ModelHostWorkerClaim<Input = unknown> {\n    readonly actor: ModelHostActor;\n    readonly operationId: string;\n    readonly input: Input;\n}"
+    },
+    {
+      "name": "ModelSliceCommandConstructor",
+      "kind": "type",
+      "signature": "export type ModelSliceCommandConstructor<TInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal> = new (store: never, principal: TPrincipal) => ModelSliceCommandInstance<TInput, TDecision>;"
+    },
+    {
+      "name": "ModelSliceCommandInstance",
+      "kind": "type",
+      "signature": "export interface ModelSliceCommandInstance<TInput = unknown, TDecision = unknown> {\n    execute(identity: CommandIdentity, idempotencyKey: string, input: TInput, signal?: AbortSignal): Promise<DurableCommandReceipt<TDecision>>;\n}"
+    },
+    {
+      "name": "ModelSliceConfirmedReceipt",
+      "kind": "type",
+      "signature": "export interface ModelSliceConfirmedReceipt<TDecision = unknown> {\n    readonly tenantId: string;\n    readonly actorId: string;\n    readonly command: string;\n    readonly operationId: string;\n    readonly dispatchKey: string;\n    readonly status: \"confirmed\";\n    readonly audit: \"complete\";\n    readonly result: TDecision;\n}"
+    },
+    {
+      "name": "ModelSlicePort",
+      "kind": "type",
+      "signature": "export interface ModelSlicePort<TRow = unknown, TCreateInput = unknown, TApproveInput = unknown, TDecision = unknown, TUpdateInput = unknown, TDeleteInput = unknown> {\n    list(context: unknown, filter?: Readonly<Record<string, unknown>>): Promise<TRow[]>;\n    detail(context: unknown, id: string): Promise<TRow | null>;\n    create(context: unknown, idempotencyKey: string, input: TCreateInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n    update(context: unknown, idempotencyKey: string, input: TUpdateInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n    remove(context: unknown, idempotencyKey: string, input: TDeleteInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n    approve(context: unknown, idempotencyKey: string, input: TApproveInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n}"
+    },
+    {
+      "name": "ModelSlicePortOptions",
+      "kind": "type",
+      "signature": "export interface ModelSlicePortOptions<TRow = unknown, TCreateInput = unknown, TApproveInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TUpdateInput = unknown, TDeleteInput = unknown> {\n    readonly bind: (context: unknown) => Promise<ModelHostContextBinding<TPrincipal>>;\n    readonly model: string;\n    readonly idField?: string;\n    readonly tenantScoped?: boolean;\n    readonly commands?: {\n        readonly create?: ModelSliceCommandConstructor<TCreateInput, TDecision, TPrincipal>;\n        readonly update?: ModelSliceCommandConstructor<TUpdateInput, TDecision, TPrincipal>;\n        readonly remove?: ModelSliceCommandConstructor<TDeleteInput, TDecision, TPrincipal>;\n        readonly approve?: ModelSliceCommandConstructor<TApproveInput, TDecision, TPrincipal>;\n    };\n    readonly searchFields?: readonly string[];\n    readonly sortableFields?: readonly string[];\n    readonly delegateOverride?: ModelSliceReadDelegate<TRow>;\n}"
+    },
+    {
+      "name": "ModelSliceReadDelegate",
+      "kind": "type",
+      "signature": "export interface ModelSliceReadDelegate<TRow = unknown> {\n    findMany(args?: {\n        readonly where?: Record<string, unknown>;\n        readonly orderBy?: Record<string, unknown> | readonly Record<string, unknown>[];\n        readonly take?: number;\n        readonly skip?: number;\n    }): Promise<TRow[]>;\n    findFirst(args?: {\n        readonly where?: Record<string, unknown>;\n    }): Promise<TRow | null>;\n}"
+    },
+    {
+      "name": "normalizeRouterPath",
+      "kind": "value",
+      "signature": "export declare function normalizeRouterPath(path: string): string;"
+    },
+    {
+      "name": "OpenApiDocumentationOptions",
+      "kind": "type",
+      "signature": "export interface OpenApiDocumentationOptions {\n    document: DocumentationSource<unknown>;\n    specPath?: string;\n    uiPath?: string;\n    title?: string;\n}"
+    },
+    {
+      "name": "parseCookieHeader",
+      "kind": "value",
+      "signature": "export declare function parseCookieHeader(header: string | null): Record<string, string>;"
+    },
+    {
+      "name": "parseLowercaseHeaders",
+      "kind": "value",
+      "signature": "export declare function parseLowercaseHeaders(headers: Headers): Record<string, string>;"
+    },
+    {
+      "name": "parseNativeRouteSegments",
+      "kind": "value",
+      "signature": "export declare function parseNativeRouteSegments(path: string, onInvalidWildcard?: (routePath: string) => Error): {\n    readonly segments: readonly BunNativeCompiledPatternSegment[];\n    readonly isBunServeNativePath: boolean;\n};"
+    },
+    {
+      "name": "PersistentCommandHandler",
+      "kind": "type",
+      "signature": "export interface PersistentCommandHandler<Result> {\n    readonly kind: \"transactional\" | \"external\";\n    execute(identity: CommandIdentity, key: string, value: unknown, signal?: AbortSignal): Promise<DurableCommandReceipt<Result>>;\n}"
+    },
+    {
+      "name": "previewCompiledCommand",
+      "kind": "value",
+      "signature": "export declare function previewCompiledCommand<Input>(options: {\n    module: Pick<CompiledModule, \"name\" | \"commands\">;\n    command: string;\n    input: Input;\n    request: Request;\n    requestContext: unknown;\n    services?: Record<string, unknown>;\n    scope?: Record<string, unknown>;\n    governance: CommandGovernance;\n    preview: (input: Input) => unknown;\n}): Promise<CommandPreview>;"
+    },
+    {
+      "name": "PublicApplicationError",
+      "kind": "type",
+      "signature": "export interface PublicApplicationError extends Error {\n    readonly expose: true;\n    readonly status: number;\n    readonly code: string;\n    readonly details?: unknown;\n    readonly metadata?: ErrorMetadata;\n}"
+    },
+    {
+      "name": "QueueWorkerGovernance",
+      "kind": "type",
+      "signature": "export interface QueueWorkerGovernance {\n    readonly retry: GovernedQueueWorkerRetryPolicy;\n    readonly concurrency: number;\n    readonly visibilityTimeoutSec?: number;\n    readonly rateLimitPerMinute?: number;\n}"
+    },
+    {
+      "name": "QueueWorkerGovernanceOptions",
+      "kind": "type",
+      "signature": "export interface QueueWorkerGovernanceOptions {\n    rateLimitPerMinute?: number;\n}"
+    },
+    {
+      "name": "QueueWorkerRetryPolicy",
+      "kind": "type",
+      "signature": "export interface QueueWorkerRetryPolicy {\n    maxAttempts?: number;\n    delaySeconds?: number | ((attempt: number) => number);\n    deadLetter?: boolean;\n}"
+    },
+    {
+      "name": "QueueWorkerRetryPolicySource",
+      "kind": "type",
+      "signature": "export type QueueWorkerRetryPolicySource = () => QueueWorkerRetryPolicy | {\n    max_attempts?: number;\n    maxAttempts?: number;\n} | Promise<QueueWorkerRetryPolicy | {\n    max_attempts?: number;\n    maxAttempts?: number;\n}>;"
+    },
+    {
+      "name": "QueueWorkerRetrySettlement",
+      "kind": "type",
+      "signature": "export interface QueueWorkerRetrySettlement {\n    readonly outcome: \"retry\";\n    readonly messageId: string;\n    readonly attempt: number;\n    readonly maxAttempts: number;\n    readonly delaySeconds: number;\n    readonly error: string;\n}"
+    },
+    {
+      "name": "QueueWorkerSettingsLike",
+      "kind": "type",
+      "signature": "export interface QueueWorkerSettingsLike {\n    readonly max_attempts?: number;\n    readonly max_in_flight?: number;\n    readonly default_visibility_timeout_sec?: number;\n    readonly rate_limit_per_minute?: number;\n}"
+    },
+    {
+      "name": "QueueWorkerSettlement",
+      "kind": "type",
+      "signature": "export type QueueWorkerSettlement<TReceipt> = TReceipt | QueueWorkerRetrySettlement;"
+    },
+    {
+      "name": "QueueWorkerTransportOptions",
+      "kind": "type",
+      "signature": "export interface QueueWorkerTransportOptions<TMessage extends WorkerQueueMessage, TClaim, TReceipt> {\n    queue: WorkerQueuePort<TMessage, TReceipt>;\n    decodeClaim: (message: TMessage) => TClaim;\n    messageId: (claim: TClaim) => string | number;\n    receive?: WorkerQueueReceiveOptions;\n    retry?: QueueWorkerRetryPolicy | QueueWorkerRetryPolicySource;\n    governance?: QueueWorkerGovernanceOptions;\n}"
+    },
+    {
+      "name": "RabbitMqChannel",
+      "kind": "type",
+      "signature": "export interface RabbitMqChannel {\n    prefetch(count: number): Promise<void> | void;\n    consume(queue: string, onMessage: (message: RabbitMqMessage | null) => void, options?: {\n        noAck?: boolean;\n    }): Promise<{\n        consumerTag: string;\n    }>;\n    ack(message: RabbitMqMessage): void;\n    nack(message: RabbitMqMessage, allUpTo?: boolean, requeue?: boolean): void;\n    cancel(consumerTag: string): Promise<void> | void;\n}"
+    },
+    {
+      "name": "RabbitMqMessage",
+      "kind": "type",
+      "signature": "export interface RabbitMqMessage {\n    content: Uint8Array;\n    fields: {\n        deliveryTag: number;\n    };\n    properties?: Readonly<Record<string, unknown>>;\n}"
+    },
+    {
+      "name": "RabbitMqQueuePortOptions",
+      "kind": "type",
+      "signature": "export interface RabbitMqQueuePortOptions {\n    queue: string;\n    channel: RabbitMqChannel;\n    prefetch?: number;\n    receiveTimeoutMs?: number;\n}"
+    },
+    {
+      "name": "RequestContextFactory",
+      "kind": "type",
+      "signature": "export type RequestContextFactory = (request: Request) => unknown | Promise<unknown>;"
+    },
+    {
+      "name": "requireIdempotencyKey",
+      "kind": "value",
+      "signature": "export declare function requireIdempotencyKey(invocation: CommandInvocation): string;"
+    },
+    {
+      "name": "requireTrustedIdentity",
+      "kind": "value",
+      "signature": "export declare function requireTrustedIdentity(requestContext: unknown): Required<Pick<TrustedRequestIdentity, \"subject\" | \"accessToken\">> & TrustedRequestIdentity;"
+    },
+    {
+      "name": "ResponseMapSelector",
+      "kind": "type",
+      "signature": "export type ResponseMapSelector = AppResponseMapSelector;"
+    },
+    {
+      "name": "responseSchemaForStatus",
+      "kind": "value",
+      "signature": "export declare function responseSchemaForStatus(responses: Readonly<Record<string | number, unknown>>, statusCode: number): unknown | undefined;"
+    },
+    {
+      "name": "responseStatusDeclared",
+      "kind": "value",
+      "signature": "export declare function responseStatusDeclared(responses: Readonly<Record<string | number, unknown>>, statusCode: number): boolean;"
+    },
+    {
+      "name": "responseStatusOf",
+      "kind": "value",
+      "signature": "export declare function responseStatusOf(value: unknown, configuredStatus: number | string | undefined): number;"
+    },
+    {
+      "name": "RouteContractSchemas",
+      "kind": "type",
+      "signature": "export type RouteContractSchemas = AppRouteContractSchemas;"
+    },
+    {
+      "name": "runCompiledEffect",
+      "kind": "value",
+      "signature": "export declare function runCompiledEffect(value: unknown, descriptor?: CompiledEffectDescriptor, runtime?: SupaCloudEffectRuntime): Promise<unknown>;"
+    },
+    {
+      "name": "SchemaContractError",
+      "kind": "both",
+      "signature": "export declare class SchemaContractError extends Error {\n    readonly code: \"SCHEMA_CONTRACT_INVALID\";\n    constructor();\n}"
+    },
+    {
+      "name": "SchemaDecoderOptions",
+      "kind": "type",
+      "signature": "export interface SchemaDecoderOptions {\n    readonly normalize?: SchemaNormalizeMode;\n    readonly coerce?: boolean;\n}"
+    },
+    {
+      "name": "SchemaNormalizeMode",
+      "kind": "type",
+      "signature": "export type SchemaNormalizeMode = boolean | \"exactMirror\" | \"typebox\";"
+    },
+    {
+      "name": "STANDARD_EFFECT_ERRORS",
+      "kind": "value",
+      "signature": "export declare const STANDARD_EFFECT_ERRORS: readonly CompiledEffectError[];"
+    },
+    {
+      "name": "startJobSliceWorkerLoop",
+      "kind": "value",
+      "signature": "export declare function startJobSliceWorkerLoop(options: {\n    readonly intervalMs: number;\n    readonly runOnce: () => Promise<number>;\n    readonly onError?: (err: unknown) => void;\n}): JobWorkerLoopHandle;"
+    },
+    {
+      "name": "Static",
+      "kind": "type",
+      "signature": "export type Static<Type extends TSchema, Context extends TProperties = {}, Result extends unknown = StaticType<'Encode', Context, {}, Type>> = StaticNoInfer<Result>;"
+    },
+    {
+      "name": "status",
+      "kind": "value",
+      "signature": "export declare function status<const Code extends number, const Value>(code: Code, response: Value): HostStatus<Code, Value>;"
+    },
+    {
+      "name": "SupaCloudEffectRuntime",
+      "kind": "type",
+      "signature": "export interface SupaCloudEffectRuntime {\n    run(program: Effect.Effect<unknown, unknown, unknown>): Promise<Exit.Exit<unknown, unknown>>;\n    dispose?(): Promise<void>;\n}"
+    },
+    {
+      "name": "SupaCloudRequestContext",
+      "kind": "type",
+      "signature": "export interface SupaCloudRequestContext {\n    requestId: string;\n    request: Request;\n    identity: TrustedRequestIdentity;\n    idempotencyKey?: string;\n}"
+    },
+    {
+      "name": "SupaCloudWorker",
+      "kind": "both",
+      "signature": "export declare class SupaCloudWorker<TClaim = WorkerClaim, TReceipt = unknown, TFailure = TReceipt> {\n    private readonly registry;\n    private readonly modules;\n    private readonly moduleServices;\n    private readonly deps;\n    private readonly transport;\n    private readonly mapClaim;\n    private readonly requestContextFactory;\n    private readonly workerId;\n    private readonly concurrency;\n    private readonly pollIntervalMs;\n    private readonly shutdownTimeoutMs;\n    private work;\n    get pendingWork(): PendingWorkRegistry;\n    private readonly executor;\n    private readonly observer;\n    private readonly onError;\n    private readonly destroyServices;\n    private stateValue;\n    private claimController;\n    private loopPromise;\n    private startPromise;\n    private stopPromise;\n    private stopRequested;\n    private readonly inFlight;\n    private services;\n    private imported;\n    constructor(options: WorkerOptions<TClaim, TReceipt, TFailure>);\n    get state(): WorkerState;\n    get id(): string;\n    get jobNames(): readonly string[];\n    get jobs(): readonly CompiledJob[];\n    registerModule(module: CompiledModule): void;\n    register(module: CompiledModule): void;\n    start(): Promise<void>;\n    stop(): Promise<void>;\n    runOnce(): Promise<WorkerRunResult<TReceipt, TFailure> | null>;\n    processClaim(rawClaim: TClaim): Promise<WorkerRunResult<TReceipt, TFailure>>;\n    private executeClaim;\n    private failClaim;\n    private initialize;\n    private releaseServices;\n    private pollLoop;\n    private reportError;\n    private capturePositiveInteger;\n    private captureNonNegativeInteger;\n}"
+    },
+    {
+      "name": "SupAuthAccess",
+      "kind": "type",
+      "signature": "export interface SupAuthAccess {\n    projectId: string;\n    tenantId: string;\n    permissions: readonly string[];\n}"
+    },
+    {
+      "name": "SupAuthContextOptions",
+      "kind": "type",
+      "signature": "export interface SupAuthContextOptions {\n    issuer: string;\n    audience: string;\n    clientId: string;\n    projectId: string;\n    jwksUrl: string;\n    algorithms?: readonly (\"ES256\" | \"RS256\")[];\n    keyResolver?: JWTVerifyGetKey;\n    resolveAccess(identity: Readonly<SupAuthIdentity>, request: Request): Promise<SupAuthAccess | null>;\n}"
+    },
+    {
+      "name": "SupAuthIdentity",
+      "kind": "type",
+      "signature": "export interface SupAuthIdentity extends TrustedRequestIdentity {\n    authenticated: true;\n    subject: string;\n    issuer: string;\n    clientId: string;\n}"
+    },
+    {
+      "name": "SupAuthRequestContext",
+      "kind": "type",
+      "signature": "export interface SupAuthRequestContext extends SupaCloudRequestContext {\n    identity: SupAuthIdentity;\n    access: Readonly<SupAuthAccess>;\n}"
+    },
+    {
+      "name": "t",
+      "kind": "value",
+      "signature": "export declare const t: any;"
+    },
+    {
+      "name": "TProperties",
+      "kind": "type",
+      "signature": "export interface TProperties extends TSchema {\n    [key: PropertyKey]: TSchema;\n}"
+    },
+    {
+      "name": "TransactionalCommandGovernanceOptions",
+      "kind": "type",
+      "signature": "export interface TransactionalCommandGovernanceOptions<Input, Result, Transaction> {\n    definition: PersistentCommandDefinition<Input, Result, Transaction>;\n    permission: string;\n    identity(invocation: CommandInvocation): CommandIdentity | Promise<CommandIdentity>;\n    input(invocation: CommandInvocation): unknown;\n    rejection?(error: unknown): CommandError | undefined;\n}"
+    },
+    {
+      "name": "TrustedRequestIdentity",
+      "kind": "type",
+      "signature": "export interface TrustedRequestIdentity {\n    authenticated: boolean;\n    subject?: string;\n    accessToken?: string;\n}"
+    },
+    {
+      "name": "TSchema",
+      "kind": "type",
+      "signature": "export interface TSchema {\n}"
+    },
+    {
+      "name": "TSchemaOptions",
+      "kind": "type",
+      "signature": "export interface TSchemaOptions {\n    [key: PropertyKey]: unknown;\n    $schema?: string;\n    $id?: string;\n    title?: string;\n    description?: string;\n    default?: unknown;\n    examples?: unknown;\n    readOnly?: boolean;\n    writeOnly?: boolean;\n    if?: TSchema;\n    then?: TSchema;\n    else?: TSchema;\n}"
+    },
+    {
+      "name": "TxCommandSlicePort",
+      "kind": "type",
+      "signature": "export interface TxCommandSlicePort<TInput = unknown, TDecision = unknown> {\n    execute(context: unknown, idempotencyKey: string, input: TInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;\n}"
+    },
+    {
+      "name": "TxCommandSlicePortOptions",
+      "kind": "type",
+      "signature": "export interface TxCommandSlicePortOptions<TInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal> {\n    readonly bind: (context: unknown) => Promise<ModelHostContextBinding<TPrincipal>>;\n    readonly command: ModelSliceCommandConstructor<TInput, TDecision, TPrincipal>;\n}"
+    },
+    {
+      "name": "Type",
+      "kind": "value",
+      "signature": "export { Instantiate, type TInstantiate } from './type/engine/instantiate.mjs';\nexport { Extends, ExtendsResult, type TExtends } from './type/extends/index.mjs';\nexport { Script, type TScript } from './type/script/index.mjs';\nexport { Capitalize, type TCapitalize, type TCapitalizeDeferred } from './type/action/capitalize.mjs';\nexport { Conditional, type TConditional, type TConditionalDeferred } from './type/action/conditional.mjs';\nexport { ConstructorParameters, type TConstructorParameters, type TConstructorParametersDeferred } from './type/action/constructor_parameters.mjs';\nexport { Evaluate, type TEvaluate, type TEvaluateDeferred } from './type/action/evaluate.mjs';\nexport { Exclude, type TExclude, type TExcludeDeferred } from './type/action/exclude.mjs';\nexport { Extract, type TExtract, type TExtractDeferred } from './type/action/extract.mjs';\nexport { Index, type TIndex, type TIndexDeferred } from './type/action/index.mjs';\nexport { InstanceType, type TInstanceType, type TInstanceTypeDeferred } from './type/action/instance_type.mjs';\nexport { Interface, type TInterface, type TInterfaceDeferred } from './type/action/interface.mjs';\nexport { KeyOf, type TKeyOf, type TKeyOfDeferred } from './type/action/keyof.mjs';\nexport { Lowercase, type TLowercase, type TLowercaseDeferred } from './type/action/lowercase.mjs';\nexport { Mapped, type TMapped, type TMappedDeferred } from './type/action/mapped.mjs';\nexport { Module, type TModule, type TModuleDeferred } from './type/action/module.mjs';\nexport { NonNullable, type TNonNullable, type TNonNullableDeferred } from './type/action/non_nullable.mjs';\nexport { Omit, type TOmit, type TOmitDeferred } from './type/action/omit.mjs';\nexport { Parameters, type TParameters, type TParametersDeferred } from './type/action/parameters.mjs';\nexport { Partial, type TPartial, type TPartialDeferred } from './type/action/partial.mjs';\nexport { Pick, type TPick, type TPickDeferred } from './type/action/pick.mjs';\nexport { ReadonlyObject, ReadonlyType, type TReadonlyObject, type TReadonlyObjectDeferred } from './type/action/readonly_object.mjs';\nexport { Required, type TRequired, type TRequiredDeferred } from './type/action/required.mjs';\nexport { ReturnType, type TReturnType, type TReturnTypeDeferred } from './type/action/return_type.mjs';\nexport { type TUncapitalize, type TUncapitalizeDeferred, Uncapitalize } from './type/action/uncapitalize.mjs';\nexport { type TUppercase, type TUppercaseDeferred, Uppercase } from './type/action/uppercase.mjs';\nexport { type TWith, With } from './type/action/with.mjs';\nexport { Codec, Decode, DecodeBuilder, Encode, EncodeBuilder, IsCodec, type TCodec } from './type/types/_codec.mjs';\nexport { Immutable, IsImmutable, type TImmutable } from './type/types/_immutable.mjs';\nexport { IsOptional, Optional, type TOptional } from './type/types/_optional.mjs';\nexport { IsReadonly, Readonly, type TReadonly } from './type/types/_readonly.mjs';\nexport { IsRefine, Refine, type TRefine, type TRefineCheckCallback, type TRefineErrorCallback, type TRefinement } from './type/types/_refine.mjs';\nexport { Any, IsAny, type TAny } from './type/types/any.mjs';\nexport { Array, IsArray, type TArray } from './type/types/array.mjs';\nexport { BigInt, IsBigInt, type TBigInt } from './type/types/bigint.mjs';\nexport { Boolean, IsBoolean, type TBoolean } from './type/types/boolean.mjs';\nexport { Call, IsCall, type TCall } from './type/types/call.mjs';\nexport { Constructor, IsConstructor, type TConstructor } from './type/types/constructor.mjs';\nexport { Cyclic, IsCyclic, type TCyclic } from './type/types/cyclic.mjs';\nexport { Enum, IsEnum, IsEnumValue, type TEnum, type TEnumValue } from './type/types/enum.mjs';\nexport { Function, IsFunction, type TFunction } from './type/types/function.mjs';\nexport { Generic, IsGeneric, type TGeneric } from './type/types/generic.mjs';\nexport { Identifier, IsIdentifier, type TIdentifier } from './type/types/identifier.mjs';\nexport { Dependent, IsDependent, type TDependent } from './type/types/dependent.mjs';\nexport { Infer, IsInfer, type TInfer } from './type/types/infer.mjs';\nexport { Integer, IsInteger, type TInteger } from './type/types/integer.mjs';\nexport { Intersect, IsIntersect, type TIntersect } from './type/types/intersect.mjs';\nexport { IsLiteral, Literal, type TLiteral, type TLiteralValue } from './type/types/literal.mjs';\nexport { IsNever, Never, type TNever } from './type/types/never.mjs';\nexport { IsNull, Null, type TNull } from './type/types/null.mjs';\nexport { IsNumber, Number, type TNumber } from './type/types/number.mjs';\nexport { IsObject, Object, type TObject } from './type/types/object.mjs';\nexport { IsParameter, Parameter, type TParameter } from './type/types/parameter.mjs';\nexport { type TProperties, type TRequiredArray } from './type/types/properties.mjs';\nexport { IsRecord, Record, RecordKey, RecordPattern, RecordValue, type TRecord, type TRecordKey, type TRecordPattern, type TRecordValue } from './type/types/record.mjs';\nexport { IsRef, Ref, type TRef } from './type/types/ref.mjs';\nexport { IsRest, Rest, type TRest } from './type/types/rest.mjs';\nexport { IsKind, IsSchema, type TArrayOptions, type TFormat, type TIntersectOptions, type TNumberOptions, type TObjectOptions, type TSchema, type TSchemaOptions, type TStringOptions, type TTupleOptions } from './type/types/schema.mjs';\nexport { type Static, type StaticDecode, type StaticEncode, type StaticParse } from './type/types/static.mjs';\nexport { IsString, String, type TString } from './type/types/string.mjs';\nexport { IsSymbol, Symbol, type TSymbol } from './type/types/symbol.mjs';\nexport { IsTemplateLiteral, TemplateLiteral, type TTemplateLiteral } from './type/types/template_literal.mjs';\nexport { IsThis, This, type TThis } from './type/types/this.mjs';\nexport { IsTuple, type TTuple, Tuple } from './type/types/tuple.mjs';\nexport { IsUndefined, type TUndefined, Undefined } from './type/types/undefined.mjs';\nexport { IsUnion, type TUnion, Union } from './type/types/union.mjs';\nexport { IsUnknown, type TUnknown, Unknown } from './type/types/unknown.mjs';\nexport { IsUnsafe, type TUnsafe, Unsafe } from './type/types/unsafe.mjs';\nexport { IsVoid, type TVoid, Void } from './type/types/void.mjs';"
+    },
+    {
+      "name": "TypedValueValidator",
+      "kind": "type",
+      "signature": "export type TypedValueValidator<Value> = (value: unknown) => value is Value;"
+    },
+    {
+      "name": "UnwrapSchema",
+      "kind": "type",
+      "signature": "export type StaticDecode<Type extends TSchema, Context extends TProperties = {}, Result extends unknown = StaticType<'Decode', Context, {}, Type>> = StaticNoInfer<Result>;"
+    },
+    {
+      "name": "validatedJsonResponse",
+      "kind": "value",
+      "signature": "export declare function validatedJsonResponse<T>(validate: JsonResponseValidator<T>, value: NoInfer<T>, init?: ResponseInit): Response;"
+    },
+    {
+      "name": "VERIFIED_JWT_SUBJECT_HEADER",
+      "kind": "value",
+      "signature": "export declare const VERIFIED_JWT_SUBJECT_HEADER = \"x-supacloud-jwt-sub\";"
+    },
+    {
+      "name": "verifyModelHostRole",
+      "kind": "value",
+      "signature": "export declare function verifyModelHostRole(pool: ModelHostPool, requiredRole: string, ownedTables?: readonly string[]): Promise<void>;"
+    },
+    {
+      "name": "WorkerAcknowledge",
+      "kind": "type",
+      "signature": "export type WorkerAcknowledge<TClaim, TReceipt> = (claim: TClaim, output: unknown, context: WorkerReceiptContext) => TReceipt | Promise<TReceipt>;"
+    },
+    {
+      "name": "WorkerClaim",
+      "kind": "type",
+      "signature": "export interface WorkerClaim {\n    id: string;\n    jobName: string;\n    input: unknown;\n    attempt?: number;\n    requestContext?: unknown;\n}"
+    },
+    {
+      "name": "WorkerFail",
+      "kind": "type",
+      "signature": "export type WorkerFail<TClaim, TReceipt> = (claim: TClaim, error: unknown, context: WorkerReceiptContext) => TReceipt | Promise<TReceipt>;"
+    },
+    {
+      "name": "WorkerOptions",
+      "kind": "type",
+      "signature": "export interface WorkerOptions<TClaim = WorkerClaim, TReceipt = unknown, TFailure = TReceipt> {\n    modules?: readonly CompiledModule[];\n    deps?: Record<string, unknown>;\n    transport: WorkerTransport<TClaim, TReceipt, TFailure>;\n    mapClaim?: (claim: TClaim) => WorkerClaim;\n    requestContext?: (claim: WorkerClaim, signal: AbortSignal) => unknown | Promise<unknown>;\n    workerId?: string;\n    concurrency?: number;\n    pollIntervalMs?: number;\n    shutdownTimeoutMs?: number;\n    executor?: JobExecutor;\n    onExecution?: ExecutionObserver;\n    onError?: (error: unknown) => void | Promise<void>;\n    destroyServices?: (services: Record<string, unknown>, imported: Record<string, Record<string, unknown>>) => void | Promise<void>;\n}"
+    },
+    {
+      "name": "WorkerQueueFailureOptions",
+      "kind": "type",
+      "signature": "export interface WorkerQueueFailureOptions {\n    error?: string;\n    deadLetter?: boolean;\n}"
+    },
+    {
+      "name": "WorkerQueueMessage",
+      "kind": "type",
+      "signature": "export interface WorkerQueueMessage {\n    id: string | number;\n    payload: unknown;\n}"
+    },
+    {
+      "name": "WorkerQueuePort",
+      "kind": "type",
+      "signature": "export interface WorkerQueuePort<TMessage extends WorkerQueueMessage = WorkerQueueMessage, TReceipt = unknown> {\n    receive(options?: WorkerQueueReceiveOptions): Promise<TMessage | null>;\n    ack(messageId: string | number): TReceipt | Promise<TReceipt>;\n    fail(messageId: string | number, options?: WorkerQueueFailureOptions): TReceipt | Promise<TReceipt>;\n}"
+    },
+    {
+      "name": "WorkerQueueReceiveOptions",
+      "kind": "type",
+      "signature": "export interface WorkerQueueReceiveOptions {\n    visibilityTimeoutSec?: number;\n    sleepSeconds?: number;\n    sleep_seconds?: number;\n}"
+    },
+    {
+      "name": "WorkerQueueReleaseOptions",
+      "kind": "type",
+      "signature": "export interface WorkerQueueReleaseOptions {\n    sleepSeconds?: number;\n    sleep_seconds?: number;\n    delayMs?: number;\n    error?: string;\n}"
+    },
+    {
+      "name": "WorkerReceiptContext",
+      "kind": "type",
+      "signature": "export interface WorkerReceiptContext {\n    readonly jobId: string;\n    readonly jobName: string;\n    readonly attempt: number;\n    readonly signal: AbortSignal;\n}"
+    },
+    {
+      "name": "WorkerReceiptOperation",
+      "kind": "type",
+      "signature": "export type WorkerReceiptOperation = \"ack\" | \"fail\";"
+    },
+    {
+      "name": "WorkerReceiptUnconfirmedError",
+      "kind": "both",
+      "signature": "export declare class WorkerReceiptUnconfirmedError extends Error {\n    readonly operation: WorkerReceiptOperation;\n    readonly claimId: string;\n    readonly code: \"WORKER_RECEIPT_UNCONFIRMED\";\n    readonly mutationMayHaveApplied: true;\n    constructor(operation: WorkerReceiptOperation, claimId: string);\n}"
+    },
+    {
+      "name": "WorkerRegistrationError",
+      "kind": "both",
+      "signature": "export declare class WorkerRegistrationError extends Error {\n    readonly code: \"WORKER_DUPLICATE_JOB\" | \"WORKER_DUPLICATE_MODULE\" | \"WORKER_INVALID_JOB\" | \"WORKER_TRANSPORT_INVALID\" | \"WORKER_NOT_STARTED\";\n    constructor(code: WorkerRegistrationError[\"code\"], message: string);\n}"
+    },
+    {
+      "name": "WorkerRunResult",
+      "kind": "type",
+      "signature": "export interface WorkerRunResult<TReceipt, TFailure = TReceipt> {\n    claimId: string;\n    jobName: string;\n    status: \"acknowledged\" | \"failed\";\n    receipt: TReceipt | TFailure;\n}"
+    },
+    {
+      "name": "WorkerState",
+      "kind": "type",
+      "signature": "export type WorkerState = \"idle\" | \"starting\" | \"running\" | \"stopping\" | \"stopped\";"
+    },
+    {
+      "name": "WorkerTransport",
+      "kind": "type",
+      "signature": "export interface WorkerTransport<TClaim = WorkerClaim, TReceipt = unknown, TFailure = TReceipt> {\n    claim(signal: AbortSignal): Promise<TClaim | null>;\n    ack?: WorkerAcknowledge<TClaim, TReceipt>;\n    acknowledge?: WorkerAcknowledge<TClaim, TReceipt>;\n    fail: WorkerFail<TClaim, TFailure>;\n}"
+    }
+  ]
+}
