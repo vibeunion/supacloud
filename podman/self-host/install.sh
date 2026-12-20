@@ -233,7 +233,7 @@ ensure_env DATA_GATEWAY_INTERNAL data-gateway:9112
 ensure_env PGREDIS_TENANT_CONFIG_DIR /etc/supabase/pgredis-tenants
 ensure_env PGREDIS_TENANT_CONFIG_OWNER bun:bun
 ensure_env PGREDIS_RUNTIME_INTERNAL_URL "${http_scheme}://data-gateway:9112"
-ensure_env SUPACLOUD_WORKER_SUPERVISOR_ENGINE legacy-bun
+ensure_env SUPACLOUD_WORKER_SUPERVISOR_ENGINE rust
 ensure_env PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token"
 ensure_env DATA_GATEWAY_BIND_HOST 0.0.0.0
 ensure_env DATA_GATEWAY_PORT 9112

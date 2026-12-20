@@ -21,38 +21,6 @@
     },
     {
       "code": "WS_PRIVATE_IMPORT",
-      "file": "packages/admin/src/shared/releases/local-upgrade-bundle.ts",
-      "specifier": "../../../../management-api/src/sigstore-trusted-root",
-      "fingerprint": "07755d5ca8e527efef0a0cad09289c0d7319017901b3f81ec2d736246379ad8c",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_UNDECLARED_IMPORT",
-      "file": "packages/admin/src/shared/releases/local-upgrade-bundle.ts",
-      "specifier": "../../../../management-api/src/sigstore-trusted-root",
-      "fingerprint": "07755d5ca8e527efef0a0cad09289c0d7319017901b3f81ec2d736246379ad8c",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_PRIVATE_IMPORT",
-      "file": "packages/admin/src/shared/releases/local-upgrade-transfer.ts",
-      "specifier": "../../../../management-api/src/upgrade-lock",
-      "fingerprint": "888cbc33c6b7fafb6cf7a86b6c571a96335b171c2312205520626c4f97dd4f94",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_UNDECLARED_IMPORT",
-      "file": "packages/admin/src/shared/releases/local-upgrade-transfer.ts",
-      "specifier": "../../../../management-api/src/upgrade-lock",
-      "fingerprint": "888cbc33c6b7fafb6cf7a86b6c571a96335b171c2312205520626c4f97dd4f94",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_PRIVATE_IMPORT",
       "file": "packages/admin/src/shared/schema.ts",
       "specifier": "../../../cli/src/shared/schema",
       "fingerprint": "7a785c041e6fb6ec7da664036563818ae70b449c2bf9bc3b760579e045aa1481",
@@ -88,22 +56,6 @@
       "file": "packages/admin/src/shared/tools/project-read-projection.ts",
       "specifier": "@supacloud/cli/project-read-projection",
       "fingerprint": "5c2125c9e03f5b16572865c79c15c4e53835d988396ecec80d66ccf8fcec910b",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_PRIVATE_IMPORT",
-      "file": "packages/admin/src/shared/tools/ssh-tools.ts",
-      "specifier": "../../../../management-api/src/sigstore-trusted-root",
-      "fingerprint": "8dbf87f1e00a25fe4e9200732c17cc1289fbd7ffd8e3963058cc0b6acf65cfc7",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_UNDECLARED_IMPORT",
-      "file": "packages/admin/src/shared/tools/ssh-tools.ts",
-      "specifier": "../../../../management-api/src/sigstore-trusted-root",
-      "fingerprint": "8dbf87f1e00a25fe4e9200732c17cc1289fbd7ffd8e3963058cc0b6acf65cfc7",
       "count": 1,
       "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
     },
