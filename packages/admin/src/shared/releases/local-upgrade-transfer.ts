@@ -10,7 +10,7 @@ import {
 import {
     buildUpgradeLockScript,
     SUPACLOUD_UPGRADE_LOCK_PATH,
-} from "../../../../management-api/src/upgrade-lock";
+} from "./platformd-sigstore";
 import {
     cleanupLocalUpgradeBundle,
     githubCliArchiveIdentity,
