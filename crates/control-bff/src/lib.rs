@@ -1,0 +1,553 @@
+#![forbid(unsafe_code)]
+
+pub mod auth_and_functions;
+pub mod orgs_and_projects;
+pub mod sql_studio;
+pub mod state;
+pub mod vertical_domains;
+
+use axum::routing::{any, delete, get, post};
+use axum::Router;
+use std::sync::Arc;
+
+pub use sql_studio::{classify_postgres_sql, SqlClassification, SqlSafetyReport};
+pub use state::{ControlBffState, UserDeletionFenceRecord, UserDeletionFenceStatus};
+
+#[derive(Debug, Clone, Copy)]
+pub struct DocumentedBffRoute {
+    pub method: &'static str,
+    pub openapi_path: &'static str,
+    pub tag: &'static str,
+    pub summary: &'static str,
+}
+
+pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/organizations",
+        tag: "organizations",
+        summary: "List organizations",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/organizations",
+        tag: "organizations",
+        summary: "Create organization",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/organizations/{slug}",
+        tag: "organizations",
+        summary: "Get organization by slug",
+    },
+    DocumentedBffRoute {
+        method: "patch",
+        openapi_path: "/v1/organizations/{slug}",
+        tag: "organizations",
+        summary: "Update organization",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/organizations/{slug}/members",
+        tag: "organizations",
+        summary: "List organization members",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/organizations/{slug}/members",
+        tag: "organizations",
+        summary: "Add organization member",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/organizations/{slug}/teams",
+        tag: "organizations",
+        summary: "List organization teams",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/organizations/{slug}/teams",
+        tag: "organizations",
+        summary: "Create organization team",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/offline-packages",
+        tag: "maintenance",
+        summary: "List offline package bundles",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects",
+        tag: "projects",
+        summary: "List projects",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects",
+        tag: "projects",
+        summary: "Create project",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}",
+        tag: "projects",
+        summary: "Get project details",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/pause",
+        tag: "projects",
+        summary: "Pause project runtime",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/restore",
+        tag: "projects",
+        summary: "Restore paused project runtime",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/api-keys",
+        tag: "security",
+        summary: "List project publishable and masked secret API keys",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/api-keys/rotate",
+        tag: "security",
+        summary: "Rotate project publishable and secret API keys",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/secrets",
+        tag: "security",
+        summary: "List project secret names",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/secrets",
+        tag: "security",
+        summary: "Encrypt and upsert project secrets",
+    },
+    DocumentedBffRoute {
+        method: "delete",
+        openapi_path: "/v1/projects/{project_ref}/secrets/{secret_name}",
+        tag: "security",
+        summary: "Delete project secret",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/control-secrets",
+        tag: "security",
+        summary: "Upsert scoped control secret",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/branches",
+        tag: "projects",
+        summary: "List database branches",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/branches",
+        tag: "projects",
+        summary: "Create database branch via platformd branch-clone",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/backups",
+        tag: "backups",
+        summary: "List project logical and physical backups",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/database/query",
+        tag: "projects",
+        summary: "Execute AST-classified SQL Studio query",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/pg-meta/schemas",
+        tag: "projects",
+        summary: "List PostgreSQL schemas",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/pg-meta/tables",
+        tag: "projects",
+        summary: "List PostgreSQL tables",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/pg-meta/extensions",
+        tag: "extensions",
+        summary: "List PostgreSQL extensions",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/database/migrations",
+        tag: "projects",
+        summary: "List applied database migrations",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/auth/config",
+        tag: "auth",
+        summary: "Get GoTrue auth configuration",
+    },
+    DocumentedBffRoute {
+        method: "patch",
+        openapi_path: "/v1/projects/{project_ref}/auth/config",
+        tag: "auth",
+        summary: "Update GoTrue auth configuration",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/auth/providers",
+        tag: "auth",
+        summary: "List auth identity providers",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/auth/users",
+        tag: "auth",
+        summary: "List GoTrue users",
+    },
+    DocumentedBffRoute {
+        method: "delete",
+        openapi_path: "/v1/projects/{project_ref}/auth/users/{user_id}",
+        tag: "auth",
+        summary: "Delete GoTrue user with two-phase task activation fence",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/functions",
+        tag: "projects",
+        summary: "List deployed Edge Functions",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/functions",
+        tag: "projects",
+        summary: "Deploy Edge Function (pure-Rust prebundled or edge-runtime bundle-function)",
+    },
+    DocumentedBffRoute {
+        method: "delete",
+        openapi_path: "/v1/projects/{project_ref}/functions/{slug}",
+        tag: "projects",
+        summary: "Delete Edge Function",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/applications",
+        tag: "frontend",
+        summary: "List full-stack applications",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/frontend/deployments",
+        tag: "frontend",
+        summary: "List frontend deployments",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/releases",
+        tag: "frontend",
+        summary: "List immutable project release sagas",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/mutations",
+        tag: "maintenance",
+        summary: "List fenced project mutations",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/tasks",
+        tag: "tasks",
+        summary: "List background tasks",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/scheduled-functions",
+        tag: "tasks",
+        summary: "List scheduled functions",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/webhooks",
+        tag: "webhook",
+        summary: "List project webhooks",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/audit",
+        tag: "security",
+        summary: "List project audit events",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/diagnostics",
+        tag: "monitor",
+        summary: "List diagnostic runs",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/notebooks",
+        tag: "projects",
+        summary: "List SQL Studio notebooks",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/notebooks",
+        tag: "projects",
+        summary: "Create SQL Studio notebook",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/collaborators",
+        tag: "projects",
+        summary: "List project collaborators",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/egress-policies",
+        tag: "security",
+        summary: "Get outbound egress policy",
+    },
+    DocumentedBffRoute {
+        method: "put",
+        openapi_path: "/v1/projects/{project_ref}/egress-policies",
+        tag: "security",
+        summary: "Update outbound egress policy",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/errors",
+        tag: "monitor",
+        summary: "List error tracking groups",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/usage",
+        tag: "monitor",
+        summary: "Get metered project usage counters",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/capacity",
+        tag: "scaling",
+        summary: "Get tenant capacity budget",
+    },
+    DocumentedBffRoute {
+        method: "put",
+        openapi_path: "/v1/projects/{project_ref}/capacity",
+        tag: "scaling",
+        summary: "Update tenant capacity budget",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/health",
+        tag: "monitor",
+        summary: "Get tenant runtime health summary",
+    },
+];
+
+pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
+    Router::new()
+        .route(
+            "/v1/organizations",
+            get(orgs_and_projects::list_organizations).post(orgs_and_projects::create_organization),
+        )
+        .route(
+            "/v1/organizations/{slug}",
+            get(orgs_and_projects::get_organization).patch(orgs_and_projects::patch_organization),
+        )
+        .route(
+            "/v1/organizations/{slug}/members",
+            get(orgs_and_projects::list_org_members).post(orgs_and_projects::add_org_member),
+        )
+        .route(
+            "/v1/organizations/{slug}/teams",
+            get(orgs_and_projects::list_org_teams).post(orgs_and_projects::create_org_team),
+        )
+        .route(
+            "/v1/offline-packages",
+            get(orgs_and_projects::list_offline_packages),
+        )
+        .route(
+            "/v1/projects",
+            get(orgs_and_projects::list_projects).post(orgs_and_projects::create_project),
+        )
+        .route(
+            "/v1/projects/{project_ref}",
+            get(orgs_and_projects::get_project),
+        )
+        .route(
+            "/v1/projects/{project_ref}/pause",
+            post(orgs_and_projects::pause_project),
+        )
+        .route(
+            "/v1/projects/{project_ref}/restore",
+            post(orgs_and_projects::restore_project),
+        )
+        .route(
+            "/v1/projects/{project_ref}/api-keys",
+            get(orgs_and_projects::get_project_api_keys),
+        )
+        .route(
+            "/v1/projects/{project_ref}/api-keys/rotate",
+            post(orgs_and_projects::rotate_project_api_keys),
+        )
+        .route(
+            "/v1/projects/{project_ref}/secrets",
+            get(orgs_and_projects::list_project_secrets)
+                .post(orgs_and_projects::upsert_project_secrets),
+        )
+        .route(
+            "/v1/projects/{project_ref}/secrets/{secret_name}",
+            delete(orgs_and_projects::delete_project_secret),
+        )
+        .route(
+            "/v1/projects/{project_ref}/control-secrets",
+            post(orgs_and_projects::upsert_control_secret),
+        )
+        .route(
+            "/v1/projects/{project_ref}/branches",
+            get(orgs_and_projects::list_project_branches)
+                .post(orgs_and_projects::create_project_branch),
+        )
+        .route(
+            "/v1/projects/{project_ref}/backups",
+            get(orgs_and_projects::list_project_backups),
+        )
+        .route(
+            "/v1/projects/{project_ref}/database/query",
+            post(sql_studio::execute_sql_studio_query),
+        )
+        .route(
+            "/v1/projects/{project_ref}/pg-meta/schemas",
+            get(sql_studio::list_pg_meta_schemas),
+        )
+        .route(
+            "/v1/projects/{project_ref}/pg-meta/tables",
+            get(sql_studio::list_pg_meta_tables),
+        )
+        .route(
+            "/v1/projects/{project_ref}/pg-meta/extensions",
+            get(sql_studio::list_pg_meta_extensions),
+        )
+        .route(
+            "/v1/projects/{project_ref}/database/migrations",
+            get(sql_studio::list_database_migrations),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/config",
+            get(auth_and_functions::get_auth_config).patch(auth_and_functions::patch_auth_config),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/providers",
+            get(auth_and_functions::list_auth_providers),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users",
+            get(auth_and_functions::list_auth_users),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}",
+            delete(auth_and_functions::delete_auth_user_fenced),
+        )
+        .route(
+            "/v1/projects/{project_ref}/functions",
+            get(auth_and_functions::list_edge_functions)
+                .post(auth_and_functions::deploy_edge_function),
+        )
+        .route(
+            "/v1/projects/{project_ref}/functions/{slug}",
+            delete(auth_and_functions::delete_edge_function),
+        )
+        .route(
+            "/v1/projects/{project_ref}/applications",
+            get(vertical_domains::list_project_applications),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments",
+            get(vertical_domains::list_frontend_deployments),
+        )
+        .route(
+            "/v1/projects/{project_ref}/releases",
+            get(vertical_domains::list_project_releases),
+        )
+        .route(
+            "/v1/projects/{project_ref}/mutations",
+            get(vertical_domains::list_project_mutations),
+        )
+        .route(
+            "/v1/projects/{project_ref}/tasks",
+            get(vertical_domains::list_project_tasks),
+        )
+        .route(
+            "/v1/projects/{project_ref}/scheduled-functions",
+            get(vertical_domains::list_scheduled_functions),
+        )
+        .route(
+            "/v1/projects/{project_ref}/webhooks",
+            get(vertical_domains::list_project_webhooks),
+        )
+        .route(
+            "/v1/projects/{project_ref}/audit",
+            get(vertical_domains::list_project_audit_events),
+        )
+        .route(
+            "/v1/projects/{project_ref}/diagnostics",
+            get(vertical_domains::list_project_diagnostics),
+        )
+        .route(
+            "/v1/projects/{project_ref}/notebooks",
+            get(vertical_domains::list_project_notebooks)
+                .post(vertical_domains::create_project_notebook),
+        )
+        .route(
+            "/v1/projects/{project_ref}/collaborators",
+            get(vertical_domains::list_project_collaborators),
+        )
+        .route(
+            "/v1/projects/{project_ref}/egress-policies",
+            get(vertical_domains::get_project_egress_policy)
+                .put(vertical_domains::put_project_egress_policy),
+        )
+        .route(
+            "/v1/projects/{project_ref}/errors",
+            get(vertical_domains::list_project_error_groups),
+        )
+        .route(
+            "/v1/projects/{project_ref}/usage",
+            get(vertical_domains::get_project_usage),
+        )
+        .route(
+            "/v1/projects/{project_ref}/capacity",
+            get(vertical_domains::get_project_capacity).put(vertical_domains::put_project_capacity),
+        )
+        .route(
+            "/v1/projects/{project_ref}/health",
+            get(vertical_domains::get_project_health),
+        )
+        .route(
+            "/storage/v1/{*rest}",
+            any(auth_and_functions::proxy_dataplane_compat),
+        )
+        .route(
+            "/rest/v1/{*rest}",
+            any(auth_and_functions::proxy_dataplane_compat),
+        )
+        .route(
+            "/auth/v1/{*rest}",
+            any(auth_and_functions::proxy_dataplane_compat),
+        )
+        .route(
+            "/functions/v1/{*rest}",
+            any(auth_and_functions::proxy_dataplane_compat),
+        )
+        .with_state(state)
+}

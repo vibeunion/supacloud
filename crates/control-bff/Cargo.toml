@@ -1,0 +1,28 @@
+[package]
+name = "supacloud-control-bff"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Native Rust Axum control-plane BFF router (Waves 14-16): organizations, project lifecycle, sqlparser SQL Studio, 2-phase GoTrue user deletion fence, Edge Function activation, and vertical domains"
+
+[dependencies]
+supacloud-contracts.workspace = true
+supacloud-runtime-core.workspace = true
+supacloud-meta-db = { path = "../meta-db" }
+axum.workspace = true
+http.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+deadpool-postgres.workspace = true
+reqwest.workspace = true
+sqlparser.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+url.workspace = true
+jiff.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
