@@ -1652,9 +1652,9 @@ describe("WorkerPool framework routing", () => {
   test("routes public Function URLs through Elysia using function-local paths", async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), "supacloud-elysia-routing-"));
     const functionPath = join(projectRoot, "elysia.ts");
-    const routerEntry = Bun.resolveSync("@supacloud/host/router", import.meta.dir);
+    const routerEntry = join(import.meta.dir, "node_modules/@supacloud/host/src/router.ts");
     await Bun.write(functionPath, `
-      import { createBunNativeRouter } from ${JSON.stringify(routerEntry)};
+      import { createBunNativeRouter } from ${JSON.stringify(pathToFileURL(routerEntry).href)};
 
       export default createBunNativeRouter()
         .get("/", ({ request }) => {
