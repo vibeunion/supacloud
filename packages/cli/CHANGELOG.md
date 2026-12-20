@@ -14,6 +14,24 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.153.0](https://github.com/vibeunion/supacloud/compare/cli-v0.152.2...cli-v0.153.0) (2026-12-20)
+
+
+### Features
+
+* **host,edge-runtime,lite,cli:** extract standalone zero-Elysia @supacloud/host and purge elysia/exact-mirror deps ([#3292](https://github.com/vibeunion/supacloud/issues/3292)) ([be1a69d](https://github.com/vibeunion/supacloud/commit/be1a69d658644e05fc1f8ca00cd168f127016a94))
+* **rust-ops,diagnostics:** complete opsd host orchestration, zero-TCP worker-supervisor UDS & repair audit ([#3280](https://github.com/vibeunion/supacloud/issues/3280)) ([3ae6fd5](https://github.com/vibeunion/supacloud/commit/3ae6fd5db1c24bea650b9f33f5e1a29f5c3b2a6a))
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#3279](https://github.com/vibeunion/supacloud/issues/3279)) ([c836a19](https://github.com/vibeunion/supacloud/commit/c836a19525b6c08826bcdc46a8335b78a0977c87))
+
+
+### Miscellaneous Chores
+
+* adopt incremental bun check -i, svelte-check --tsgo, and bun fmt gates ([#3290](https://github.com/vibeunion/supacloud/issues/3290)) ([f0b93f4](https://github.com/vibeunion/supacloud/commit/f0b93f49485e1f919fb57cc92616b7c81c217bd5))
+
 ## [0.152.2](https://github.com/vibeunion/supacloud/compare/cli-v0.152.1...cli-v0.152.2) (2026-12-19)
 
 

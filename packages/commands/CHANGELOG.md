@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.1](https://github.com/vibeunion/supacloud/compare/commands-v0.19.0...commands-v0.19.1) (2026-12-20)
+
+
+### Miscellaneous Chores
+
+* adopt incremental bun check -i, svelte-check --tsgo, and bun fmt gates ([#3290](https://github.com/vibeunion/supacloud/issues/3290)) ([f0b93f4](https://github.com/vibeunion/supacloud/commit/f0b93f49485e1f919fb57cc92616b7c81c217bd5))
+
 ## [0.19.0](https://github.com/vibeunion/supacloud/compare/commands-v0.18.0...commands-v0.19.0) (2026-12-19)
 
 

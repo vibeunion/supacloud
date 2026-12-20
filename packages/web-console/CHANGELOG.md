@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.72.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.71.1...web-console-v0.72.0) (2026-12-20)
+
+
+### Features
+
+* **rust-ops,diagnostics:** complete opsd host orchestration, zero-TCP worker-supervisor UDS & repair audit ([#3280](https://github.com/vibeunion/supacloud/issues/3280)) ([3ae6fd5](https://github.com/vibeunion/supacloud/commit/3ae6fd5db1c24bea650b9f33f5e1a29f5c3b2a6a))
+
 ## [0.71.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.71.0...web-console-v0.71.1) (2026-12-19)
 
 
