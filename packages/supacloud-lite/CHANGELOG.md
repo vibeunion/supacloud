@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.58.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.58.0...supacloud-lite-v0.58.1) (2026-12-20)
+
+
+### Miscellaneous Chores
+
+* **deps:** merge dependabot dependency updates [#3293](https://github.com/vibeunion/supacloud/issues/3293)-[#3309](https://github.com/vibeunion/supacloud/issues/3309) ([#3310](https://github.com/vibeunion/supacloud/issues/3310)) ([89e341d](https://github.com/vibeunion/supacloud/commit/89e341daaf5a6fcba75c1f875ffb94f6c74b8a6d))
+
 ## [0.58.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.57.0...supacloud-lite-v0.58.0) (2026-12-20)
 
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.73.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.72.0...web-console-v0.73.0) (2026-12-20)
+
+
+### Features
+
+* **web-console:** upgrade @svadmin/core 0.92.0 & @svadmin/ui 0.150.0 Tailwind v4 single-entry ([#3311](https://github.com/vibeunion/supacloud/issues/3311)) ([c47e474](https://github.com/vibeunion/supacloud/commit/c47e4747438ebe777508fa3e5d8daa841f3e31f0))
+
+
+### Miscellaneous Chores
+
+* **deps:** merge dependabot dependency updates [#3293](https://github.com/vibeunion/supacloud/issues/3293)-[#3309](https://github.com/vibeunion/supacloud/issues/3309) ([#3310](https://github.com/vibeunion/supacloud/issues/3310)) ([89e341d](https://github.com/vibeunion/supacloud/commit/89e341daaf5a6fcba75c1f875ffb94f6c74b8a6d))
+
 ## [0.72.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.71.1...web-console-v0.72.0) (2026-12-20)
 
 
