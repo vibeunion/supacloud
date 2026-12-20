@@ -48,9 +48,7 @@ pub fn render_grafana_subpath_config(source: &str) -> Result<String, String> {
                 saw_cookie_samesite = true;
             }
 
-            current_section = trimmed[1..trimmed.len() - 1]
-                .trim()
-                .to_ascii_lowercase();
+            current_section = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
             if current_section == "server" {
                 saw_server = true;
             } else if current_section == "security" {
@@ -68,9 +66,8 @@ pub fn render_grafana_subpath_config(source: &str) -> Result<String, String> {
             .unwrap_or("");
         if current_section == "server" && key.eq_ignore_ascii_case("root_url") {
             if !saw_root_url {
-                out_lines.push(
-                    "root_url = %(protocol)s://%(domain)s:%(http_port)s/grafana/".to_owned(),
-                );
+                out_lines
+                    .push("root_url = %(protocol)s://%(domain)s:%(http_port)s/grafana/".to_owned());
                 saw_root_url = true;
             }
             continue;
@@ -243,8 +240,8 @@ pub async fn proxy_grafana_handler(
 
     match builder.send().await {
         Ok(upstream) => {
-            let status = StatusCode::from_u16(upstream.status().as_u16())
-                .unwrap_or(StatusCode::BAD_GATEWAY);
+            let status =
+                StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let upstream_headers = upstream.headers().clone();
             let bytes = upstream.bytes().await.unwrap_or_default();
 

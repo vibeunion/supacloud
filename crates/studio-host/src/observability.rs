@@ -190,7 +190,11 @@ pub async fn studio_observability_middleware(
         .record_request(&method_str, resp.status().as_u16());
 
     let headers = resp.headers_mut();
-    insert_header(headers, "x-supabase-api-version", SUPABASE_COMPAT_API_VERSION);
+    insert_header(
+        headers,
+        "x-supabase-api-version",
+        SUPABASE_COMPAT_API_VERSION,
+    );
     insert_header(headers, "x-request-id", &trace.request_id);
     insert_header(headers, "x-supacloud-trace-id", &trace.trace_id);
     insert_header(headers, "x-supacloud-correlation-id", &trace.correlation_id);
