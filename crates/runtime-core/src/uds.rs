@@ -187,7 +187,7 @@ pub async fn uds_http1_exchange(
         body.len()
     );
     for (k, v) in headers {
-        req.push_str(&format!("{k}: {v}\\r\\n"));
+        req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str("\r\n");
     stream.write_all(req.as_bytes()).await?;
