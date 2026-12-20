@@ -315,7 +315,7 @@ $1, NULL, $2, \
 struct ListenerSyncState {
     wake_notify: Arc<Notify>,
     poll_done_notify: Arc<Notify>,
-    poll_started_epoch: Arc<AtomicU64>,
+    poll_active: Arc<AtomicBool>,
     poll_epoch: Arc<AtomicU64>,
     slot_ready: Arc<AtomicBool>,
     initial_probe_done: Arc<AtomicBool>,
@@ -376,7 +376,7 @@ impl PostgresListenerManager {
         let sync = ListenerSyncState {
             wake_notify: Arc::new(Notify::new()),
             poll_done_notify: Arc::new(Notify::new()),
-            poll_started_epoch: Arc::new(AtomicU64::new(0)),
+            poll_active: Arc::new(AtomicBool::new(false)),
             poll_epoch: Arc::new(AtomicU64::new(0)),
             slot_ready: Arc::new(AtomicBool::new(false)),
             initial_probe_done: Arc::new(AtomicBool::new(false)),
@@ -448,10 +448,15 @@ impl PostgresListenerManager {
             }
         }
 
-        // Require a poll cycle that starts after this wake request. A poll
-        // already in flight may have snapshotted the WAL slot before the caller
-        // wrote its mutation, so its completion must not satisfy this wake.
-        let baseline_started = sync.poll_started_epoch.load(Ordering::Acquire);
+        // Require a poll that completes after this wake request. If a poll is
+        // already in flight it may have queried the WAL slot before the caller
+        // wrote its mutation; skip its completion and wait for the next one.
+        let in_flight = sync.poll_active.load(Ordering::Acquire);
+        let target_epoch = sync
+            .poll_epoch
+            .load(Ordering::Acquire)
+            .saturating_add(1)
+            .saturating_add(u64::from(in_flight));
         let deadline = tokio::time::Instant::now() + SYNC_WAIT_TIMEOUT;
         loop {
             let notified = sync.poll_done_notify.notified();
@@ -459,7 +464,7 @@ impl PostgresListenerManager {
             notified.as_mut().enable();
             sync.wake_notify.notify_one();
 
-            if sync.poll_epoch.load(Ordering::Acquire) > baseline_started
+            if sync.poll_epoch.load(Ordering::Acquire) >= target_epoch
                 || !sync.slot_ready.load(Ordering::Acquire)
             {
                 return;
@@ -472,7 +477,7 @@ impl PostgresListenerManager {
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
                 return;
             }
-            if sync.poll_epoch.load(Ordering::Acquire) > baseline_started
+            if sync.poll_epoch.load(Ordering::Acquire) >= target_epoch
                 || !sync.slot_ready.load(Ordering::Acquire)
             {
                 return;
@@ -730,7 +735,7 @@ async fn poll_changes(
             if active_consumer_count(hub, shape_hub, tenant_id) == 0 {
                 let since = *idle_since.get_or_insert_with(std::time::Instant::now);
                 if since.elapsed() >= IDLE_DISCONNECT_GRACE {
-                    sync.poll_started_epoch.fetch_add(1, Ordering::AcqRel);
+                    sync.poll_active.store(true, Ordering::Release);
                     if shape_hub.is_some() && shape_tables_ready {
                         has_persisted_shapes =
                             check_has_persisted_shapes(client, has_persisted_shapes).await;
@@ -762,6 +767,7 @@ async fn poll_changes(
                             .await;
                     }
                     sync.poll_epoch.fetch_add(1, Ordering::AcqRel);
+                    sync.poll_active.store(false, Ordering::Release);
                     sync.poll_done_notify.notify_waiters();
                     return Outcome::IdleStandby;
                 }
@@ -784,7 +790,7 @@ async fn poll_changes(
             return Outcome::Retry("the change stream connection closed".to_owned());
         }
 
-        sync.poll_started_epoch.fetch_add(1, Ordering::AcqRel);
+        sync.poll_active.store(true, Ordering::Release);
 
         if partitions_refreshed_at.elapsed() >= Duration::from_secs(6 * 60 * 60) {
             partitions_refreshed_at = std::time::Instant::now();
@@ -847,7 +853,10 @@ async fn poll_changes(
                     }
                     publication = Some(PublicationFilter::default());
                 }
-                Err(error) => return Outcome::Retry(error),
+                Err(error) => {
+                    sync.poll_active.store(false, Ordering::Release);
+                    return Outcome::Retry(error);
+                }
             }
         }
 
@@ -856,9 +865,11 @@ async fn poll_changes(
                 .query(DISCARD_SLOT_SQL, &[&slot, &feed.max_changes])
                 .await
             {
+                sync.poll_active.store(false, Ordering::Release);
                 return Outcome::Retry(error.to_string());
             }
             sync.poll_epoch.fetch_add(1, Ordering::AcqRel);
+            sync.poll_active.store(false, Ordering::Release);
             sync.poll_done_notify.notify_waiters();
             continue;
         }
@@ -881,10 +892,12 @@ async fn poll_changes(
         )
         .await
         {
+            sync.poll_active.store(false, Ordering::Release);
             return Outcome::Retry(error);
         }
 
         sync.poll_epoch.fetch_add(1, Ordering::AcqRel);
+        sync.poll_active.store(false, Ordering::Release);
         sync.poll_done_notify.notify_waiters();
     }
 }
