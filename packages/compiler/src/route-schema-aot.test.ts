@@ -14,10 +14,13 @@ import { APPLICATION_RUNTIME_PROBE_PATH } from "./delivery-readiness";
 import { bundleEdgeFunctionArtifact, verifyZeroEvalEdgeBundle } from "./edge-bundle";
 import { FIXTURE_TSCONFIG, RUNTIME_SOURCE } from "./fixtures/runtime-source";
 import { createDependencyGraphCache } from "./incremental";
+import { HTTP_COERCE_META_KEY } from "./http-decoder-aot";
 import {
   collectCompiledRouteValidators,
   extractStaticSchemaFromDeclaration,
+  inspectAotCoverage,
 } from "./route-schema-aot";
+import { compileStandaloneBunBinary } from "./standalone-binary";
 import { scanGeneratedArtifacts } from "./type-safety";
 
 async function extractNamedSchemasFromSource(
@@ -57,7 +60,9 @@ async function extractNamedSchemasFromSource(
     if (!sf) throw new Error("Missing entry source file");
 
     const resolveIdentifier = async (id: ts.Identifier): Promise<ts.Declaration | undefined> => {
-      let sym = await checker.getSymbolAtLocation(id);
+      let sym = id.parent && ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id
+        ? await checker.getShorthandAssignmentValueSymbol(id.parent)
+        : await checker.getSymbolAtLocation(id);
       if (!sym) return undefined;
       let decls = await ts.declarationsOf(sym);
       for (let guard = 0; guard < 4; guard += 1) {
@@ -193,17 +198,23 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
     }
 
     expect(extracted.get("SkippedOpaque")).toEqual({ kind: "skipped", reason: "opaque" });
-    expect(extracted.get("SkippedNumeric")).toEqual({ kind: "skipped", reason: "codec-or-transform" });
+    const numericQuery = extracted.get("SkippedNumeric");
+    expect(numericQuery?.kind).toBe("resolved");
+    if (numericQuery?.kind === "resolved") {
+      const pageProp = (numericQuery.schema as { properties?: Record<string, Record<string, unknown>> }).properties?.["page"];
+      expect(pageProp?.[HTTP_COERCE_META_KEY]).toBe("numeric");
+    }
     expect(extracted.get("SkippedTransform")).toEqual({ kind: "skipped", reason: "codec-or-transform" });
 
-    // Unresolved JSON Schema $ref / dependentSchemas must skip static codegen rather than miscompiling to false.
-    const refCollected = collectCompiledRouteValidators(
+    // Non-recursive $ref / $defs expands statically, while cyclic recursive $ref skips cleanly.
+    const nonRecursiveRef = collectCompiledRouteValidators(
       {
         routeSchemas: {
           "src/ref:RefSchema": {
             type: "object",
             properties: { node: { $ref: "#/$defs/Node" } },
-            $defs: { Node: { type: "string" } },
+            required: ["node"],
+            $defs: { Node: { type: "string", minLength: 2 } },
           },
         },
       },
@@ -225,11 +236,52 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           file: "src/ref.controller.ts",
           importPath: "src/ref.controller",
           schemaImports: { RefSchema: "src/ref" },
-          routes: [{ method: "POST", path: "/", handler: "check", body: "RefSchema" }],
+          routes: [{ method: "POST", path: "/", handler: "check", body: "RefSchema", response: "RefSchema" }],
         }],
       }],
     );
-    expect(refCollected.validatorCount).toBe(0);
+    expect(nonRecursiveRef.validatorCount).toBe(1);
+    expect(nonRecursiveRef.serializerCount).toBe(1);
+
+    const cyclicRef = collectCompiledRouteValidators(
+      {
+        routeSchemas: {
+          "src/ref:CyclicSchema": {
+            $id: "Node",
+            type: "object",
+            properties: { next: { $ref: "#/$defs/Node" } },
+            $defs: {
+              Node: {
+                type: "object",
+                properties: { next: { $ref: "#/$defs/Node" } },
+              },
+            },
+          },
+        },
+      },
+      [{
+        name: "cyclic-mod",
+        className: "CyclicModule",
+        file: "src/cyclic.module.ts",
+        line: 1,
+        imports: [],
+        providers: [],
+        commands: [],
+        queries: [],
+        exports: [],
+        controllers: [{
+          className: "CyclicController",
+          path: "/cyclic",
+          scope: "application",
+          deps: [],
+          file: "src/cyclic.controller.ts",
+          importPath: "src/cyclic.controller",
+          schemaImports: { CyclicSchema: "src/ref" },
+          routes: [{ method: "POST", path: "/", handler: "check", body: "CyclicSchema" }],
+        }],
+      }],
+    );
+    expect(cyclicRef.validatorCount).toBe(0);
   });
 
   test("compileProject embeds inline validators, supports standalone validators.ts, incremental cache, ZModel schemas & requireStaticValidators", async () => {
@@ -739,6 +791,269 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       } finally {
         await rm(isolatedDir, { recursive: true, force: true });
       }
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("executes full 6-part compiler + bun-native AOT pipeline (decoders, serializers, $defs shorthand, @Job validators, tree-shaking, inspectAotCoverage & standalone binary)", async () => {
+    const project = await mkdtemp(join(tmpdir(), "compiler-full-6opt-aot-"));
+    try {
+      await mkdir(join(project, "node_modules/@supacloud"), { recursive: true });
+      await symlink(resolve(import.meta.dir, "../../elysia"), join(project, "node_modules/@supacloud/elysia"));
+      await symlink(resolve(import.meta.dir, "../../app"), join(project, "node_modules/@supacloud/app"));
+      await symlink(resolve(import.meta.dir, "../../contracts"), join(project, "node_modules/@supacloud/contracts"));
+      await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
+      await symlink(resolve(import.meta.dir, "../../elysia/node_modules/elysia"), join(project, "node_modules/elysia"));
+      await symlink(resolve(import.meta.dir, "../node_modules/@types"), join(project, "node_modules/@types"));
+      await symlink(resolve(import.meta.dir, "../node_modules/bun-types"), join(project, "node_modules/bun-types"));
+      await mkdir(join(project, "src"), { recursive: true });
+
+      await writeFile(
+        join(project, "package.json"),
+        JSON.stringify({ name: "full-aot-6opt", private: true, type: "module" }),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "tsconfig.json"),
+        FIXTURE_TSCONFIG.replace('"strict": true', '"strict": true, "skipLibCheck": true, "types": ["bun"]'),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/runtime.ts"),
+        [
+          RUNTIME_SOURCE.replaceAll("() => {}", "(..._args: unknown[]) => {}").replace("export const Query = (_name: string | Record<string, unknown>)", "export const Query = (_name?: string | Record<string, unknown>)"),
+          "export const Param = (_name?: string | Record<string, unknown>) => (..._args: unknown[]) => {};",
+          "export const Cookie = (_name?: string) => (..._args: unknown[]) => {};",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/contracts.ts"),
+        [
+          'import { Type } from "typebox";',
+          'import { t } from "elysia";',
+          "",
+          "export enum TierCode { Basic = 1, Pro = 2 }",
+          "",
+          "const ItemTag = Type.Object({",
+          "  label: Type.String({ minLength: 1 }),",
+          "}, { $id: \"ItemTag\", additionalProperties: false });",
+          "",
+          "export const SearchParams = t.Object({",
+          "  orgId: t.IntegerString({ minimum: 1 }),",
+          "}, { additionalProperties: false });",
+          "",
+          "export const SearchQuery = t.Object({",
+          "  page: t.Numeric({ minimum: 1, default: 1 }),",
+          "  active: t.BooleanString({ default: true }),",
+          "  tier: t.Optional(t.NumericEnum(TierCode)),",
+          "  tags: t.Optional(t.ArrayString(t.String({ minLength: 1 }))),",
+          "  filter: t.Optional(t.ObjectString({ minScore: t.Number({ minimum: 0 }) })),",
+          "}, { additionalProperties: false });",
+          "",
+          "export const SearchResponse = Type.Object({",
+          "  orgId: Type.Integer(),",
+          "  page: Type.Number(),",
+          "  active: Type.Boolean(),",
+          "  tag: Type.Ref(\"ItemTag\"),",
+          "}, { additionalProperties: false, $defs: { ItemTag } });",
+          "",
+          "export const ReindexJobInput = Type.Object({",
+          "  orgId: Type.Integer({ minimum: 1 }),",
+          "}, { additionalProperties: false });",
+          "",
+          "export const ReindexJobOutput = Type.Object({",
+          "  indexed: Type.Integer({ minimum: 0 }),",
+          "}, { additionalProperties: false });",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/search.module.ts"),
+        [
+          'import { Controller, Get, Injectable, Job, Module, Param, Query } from "./runtime";',
+          'import { ReindexJobInput, ReindexJobOutput, SearchParams, SearchQuery, SearchResponse } from "./contracts";',
+          "",
+          '@Job({ name: "search.reindex", input: ReindexJobInput, output: ReindexJobOutput })',
+          "export class SearchReindexJob {",
+          "  async run(input: { orgId: number }) {",
+          "    return { indexed: input.orgId * 10 };",
+          "  }",
+          "}",
+          "",
+          '@Injectable({ scope: "application" })\n@Controller("/orgs")',
+          "export class SearchController {",
+          '  @Get("/:orgId/items", {',
+          "    effect: false,",
+          "    params: SearchParams,",
+          "    query: SearchQuery,",
+          "    responses: { 200: SearchResponse },",
+          "  })",
+          '  list(@Param("orgId") orgId: number, @Query({ name: "page" }) page: number, @Query({ name: "active" }) active: boolean) {',
+          '    return { orgId, page, active, tag: { label: "verified" } };',
+          "  }",
+          "}",
+          "",
+          '@Module({ name: "search", providers: [SearchReindexJob], controllers: [SearchController], jobs: [SearchReindexJob] })',
+          "export class SearchModule {}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const compiled = await compileProject({
+        rootDir: join(project, "src"),
+        outDir: join(project, "generated"),
+        hostTarget: "bun-native",
+        generateClient: true,
+        generateOpenApi: true,
+        requireStaticAot: true,
+        requireRouteContracts: false,
+        strict: false,
+      });
+      expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+      const coverage = inspectAotCoverage(compiled.graph);
+      expect(coverage.summary).toMatchObject({
+        totalRoutes: 1,
+        directFastRoutes: 1,
+        pipelineRoutes: 0,
+        fullyStaticRoutes: 1,
+        fallbackRoutes: 0,
+        totalJobs: 1,
+        fullyStaticJobs: 1,
+        fallbackJobs: 0,
+      });
+
+      const appCode = await readFile(join(project, "generated/application.ts"), "utf8");
+      const manifestJson = JSON.parse(await readFile(join(project, "generated/app.manifest.json"), "utf8")) as {
+        executionPlan: { host: { adapter: string; api: string; reflection: boolean; proxy: boolean } };
+      };
+      expect(manifestJson.executionPlan.host).toEqual({
+        adapter: "bun-native",
+        api: "1.5",
+        reflection: false,
+        proxy: false,
+      });
+      // Runtime TypeBox schemas from ./contracts are completely tree-shaken out of generated/application.ts!
+      expect(appCode).not.toContain("../src/contracts");
+      expect(appCode).toContain("__aotDecodeParams_SearchParams");
+      expect(appCode).toContain("__aotDecodeQuery_SearchQuery");
+      expect(appCode).toContain("__aotSerialize_SearchResponse");
+      expect(appCode).toContain("__aotValidate_ReindexJobInput");
+      expect(appCode).toContain("__aotValidate_ReindexJobOutput");
+      expect(appCode).toContain('executionMode: "direct"');
+
+      // Meanwhile client.ts and openapi.ts preserve full contract imports & schemas.
+      const openApiCode = await readFile(join(project, "generated/openapi.ts"), "utf8");
+      expect(openApiCode).toContain("SearchResponse");
+
+      const generatedApp = await import(`${pathToFileURL(join(project, "generated/application.ts")).href}?t=${Date.now()}`) as {
+        createCompiledModules: () => readonly unknown[];
+      };
+      const bunNativeMod = await import(pathToFileURL(resolve(import.meta.dir, "../../elysia/src/bun-native.ts")).href) as {
+        createBunNativeApplication: (opts: {
+          modules: readonly unknown[];
+          requireStaticValidators?: boolean;
+        }) => {
+          initialize: () => Promise<void>;
+          destroy: () => Promise<void>;
+          fetch: (request: Request) => Response | Promise<Response>;
+          executeJob: (name: string, input: unknown) => Promise<unknown>;
+        };
+      };
+      const app = bunNativeMod.createBunNativeApplication({
+        modules: generatedApp.createCompiledModules(),
+        requireStaticValidators: true,
+      });
+      try {
+        await app.initialize();
+        const res = await app.fetch(
+          new Request('http://localhost/orgs/42/items?page=3&active=false&tier=2&tags=a,b&filter=%7B%22minScore%22%3A1.5%7D'),
+        );
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({
+          orgId: 42,
+          page: 3,
+          active: false,
+          tag: { label: "verified" },
+        });
+
+        const badQuery = await app.fetch(new Request("http://localhost/orgs/42/items?page=0"));
+        expect(badQuery.status).toBe(422);
+
+        const jobResult = await app.executeJob("search.reindex", { orgId: 7 });
+        expect(jobResult).toEqual({ indexed: 70 });
+
+        await expect(app.executeJob("search.reindex", { orgId: 0 })).rejects.toThrow();
+      } finally {
+        await app.destroy();
+      }
+
+      // Verify compileStandaloneBunBinary builds and executes single-file native AOT binary
+      const binEntry = join(project, "src/bin-entry.ts");
+      await writeFile(
+        binEntry,
+        [
+          'import { createBunNativeApplication } from "@supacloud/elysia/bun-native";',
+          'import { createCompiledModules } from "../generated/application";',
+          "const app = createBunNativeApplication({ modules: createCompiledModules(), requireStaticValidators: true });",
+          "await app.initialize();",
+          'const res = await app.fetch(new Request("http://localhost/orgs/9/items?page=2&active=true"));',
+          'const jobOut = await app.executeJob("search.reindex", { orgId: 5 });',
+          "const payload = await res.json();",
+          "await app.destroy();",
+          "console.log(JSON.stringify({ status: res.status, payload, jobOut }));",
+        ].join("\n"),
+        "utf8",
+      );
+      const artifact = await compileStandaloneBunBinary({
+        entrypoint: binEntry,
+        outfile: join(project, "search-aot-bin"),
+        cwd: project,
+        mode: "aot",
+        trim: true,
+        minify: true,
+      });
+      expect(artifact.bytes).toBeGreaterThan(0);
+      expect(artifact.sha256).toMatch(/^[a-f0-9]{64}$/);
+      const binExec = spawnSync(artifact.outfile, [], { encoding: "utf8" });
+      expect(binExec.status, binExec.stderr).toBe(0);
+      expect(JSON.parse(binExec.stdout.trim())).toEqual({
+        status: 200,
+        payload: { orgId: 9, page: 2, active: true, tag: { label: "verified" } },
+        jobOut: { indexed: 50 },
+      });
+
+      // Verify requireStaticAot fails closed when a route declares an uncompilable runtime Transform/Codec schema
+      await writeFile(
+        join(project, "src/contracts.ts"),
+        [
+          await readFile(join(project, "src/contracts.ts"), "utf8"),
+          'export const DynamicTransformBody = Type.Codec(Type.String()).Decode((s) => s.trim()).Encode((s) => s);',
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/search.module.ts"),
+        (await readFile(join(project, "src/search.module.ts"), "utf8"))
+          .replace('SearchResponse } from "./contracts";', 'SearchResponse, DynamicTransformBody } from "./contracts";')
+          .replace('import { Controller, Get, Injectable, Job, Module, Param, Query } from "./runtime";', 'import { Body, Controller, Get, Injectable, Job, Module, Param, Post, Query } from "./runtime";')
+          .replace(
+            '  @Get("/:orgId/items",',
+            '  @Post("/transform", { body: DynamicTransformBody, response: SearchResponse })\n  transform(@Body() _raw: string) { return { orgId: 1, page: 1, active: true, tag: { label: "x" } }; }\n  @Get("/:orgId/items",',
+          ),
+        "utf8",
+      );
+      const failedAot = await compileProject({
+        rootDir: join(project, "src"),
+        outDir: join(project, "generated"),
+        hostTarget: "bun-native",
+        requireStaticAot: true,
+        requireRouteContracts: false,
+        strict: false,
+      });
+      expect(failedAot.diagnostics.some((d) => d.code === "aot-schema-fallback" && d.severity === "error")).toBe(true);
     } finally {
       await rm(project, { recursive: true, force: true });
     }

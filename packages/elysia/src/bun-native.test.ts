@@ -4,13 +4,22 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Effect } from "effect";
+import { exportJWK, generateKeyPair, importJWK, SignJWT } from "jose";
 import { Type } from "typebox";
 import {
+  ApplicationError,
   BunNativeApplicationError,
   createBunNativeApplication,
+  createHttpPolicySuite,
+  createMemoryHttpCacheStore,
+  createMemoryHttpRateLimitStore,
+  HttpPolicyConfigurationError,
+  httpRequestId,
+  httpTraceContext,
   type BunNativeCompiledModule,
   type BunNativeCompiledRoute,
   type BunNativeRouteRegistrar,
+  type HttpTelemetryEvent,
 } from "./bun-native";
 
 describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () => {
@@ -85,7 +94,6 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
     await app.initialize();
     expect(app.initialized).toBe(true);
 
-    // Native Bun.serve({ routes }) table contains exact & :param routes, while /* stays on fallback fetch.
     expect(Object.keys(app.routes)).toEqual(["/health", "/items/:id"]);
 
     const health = await app.fetch(new Request("http://localhost/health"));
@@ -100,7 +108,6 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
     expect(item.status).toBe(200);
     expect(await item.json()).toEqual({ id: "item:42", page: 3 });
 
-    // Direct invocation through the `Bun.serve({ routes })` handler with native `request.params` populated.
     const bunRequest = Object.assign(new Request("http://localhost/items/7"), { params: { id: "7" } });
     const viaNativeTable = await app.routes["/items/:id"]!["GET"]!(bunRequest);
     expect(viaNativeTable.status).toBe(200);
@@ -199,7 +206,7 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
     }
   });
 
-  test("fails closed on TypeBox codecs and declarative httpPolicies", async () => {
+  test("fails closed on TypeBox codecs and unregistered declarative httpPolicies", async () => {
     const QueryCodec = Type.Codec(Type.String()).Decode(Number).Encode(String);
     const codecApp = () => createBunNativeApplication({
       modules: [{
@@ -250,11 +257,11 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
         }],
       }],
     });
-    expect(policyApp).toThrow(BunNativeApplicationError);
+    expect(policyApp).toThrow(HttpPolicyConfigurationError);
     try {
       policyApp();
     } catch (error) {
-      expect(error).toMatchObject({ code: "ROUTE_HTTP_POLICIES_UNSUPPORTED" });
+      expect(error).toMatchObject({ code: "HTTP_POLICY_CONFIGURATION_INVALID" });
     }
   });
 
@@ -356,7 +363,6 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
     });
 
     try {
-      // Missing Idempotency-Key -> 400 before command execution.
       const missingKey = await app.fetch(new Request("http://localhost/approve", {
         method: "POST",
         headers: {
@@ -369,7 +375,6 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
       expect(missingKey.status).toBe(400);
       expect(await missingKey.json()).toMatchObject({ code: "IDEMPOTENCY_KEY_REQUIRED" });
 
-      // Valid governed invocation.
       trace.length = 0;
       const approved = await app.fetch(new Request("http://localhost/approve", {
         method: "POST",
@@ -396,7 +401,6 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
         "scope:destroy",
       ]);
 
-      // Mapped Effect domain error triggers audit:failed and 409 status.
       trace.length = 0;
       const conflict = await app.fetch(new Request("http://localhost/approve", {
         method: "POST",
@@ -481,7 +485,6 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
         ].join("\n"),
       );
 
-      // Verify JS bundle of the entrypoint contains zero Elysia runtime code.
       const bundleOut = join(dir, "bundle.js");
       const jsBuild = spawnSync(
         process.execPath,
@@ -493,7 +496,6 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
       expect(bundledText).not.toContain("ElysiaAdapter");
       expect(bundledText).not.toContain("composeGeneralHandler");
 
-      // Compile into a true Bun 1.5 AOT trimmed executable and run in an empty directory.
       const binary = join(dir, "bun-native-aot-bin");
       const aotBuild = spawnSync(
         process.execPath,
@@ -513,7 +515,7 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("requireStaticValidators fails closed on missing static validators, allows opaque/raw routes, and matches case-insensitive 4xx/4XX selectors", async () => {
     const BodySchema = Type.Object({ name: Type.String({ minLength: 1 }) }, { additionalProperties: false });
@@ -659,5 +661,360 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
         }],
       }),
     ).toThrow(expect.objectContaining({ code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" }));
+  });
+
+  test("executes static decoders, single-pass response serializers, broadened directInvokerFast, and executeJob natively", async () => {
+    const authCalls: string[] = [];
+    const app = createBunNativeApplication({
+      requireStaticValidators: true,
+      requestContext: (req) => ({ actor: req.headers.get("x-actor") ?? "anon" }),
+      authorizeRoute: ({ auth, permission, requestContext }) => {
+        const actor = (requestContext as { actor: string }).actor;
+        authCalls.push(`${auth}:${permission ?? "-"}:${actor}`);
+        if (actor === "blocked") {
+          throw new ApplicationError("Forbidden", { status: 403, code: "FORBIDDEN" });
+        }
+      },
+      modules: [{
+        name: "fast-aot",
+        createServices: () => ({
+          ctrl: {
+            search(id: number, q: { page: number }, sid: string, ctx: { actor: string }) {
+              return { id, page: q.page, sid, actor: ctx.actor };
+            },
+          },
+          syncJob: {
+            run(input: { batch: number }) {
+              return { synced: input.batch * 2 };
+            },
+          },
+        }),
+        registerRoutes(register) {
+          register(this.controllers[0]!, this.controllers[0]!.routes[0]!, "/orgs/:id/search");
+        },
+        controllers: [{
+          path: "/orgs",
+          serviceKey: "ctrl",
+          scope: "application",
+          routes: [{
+            method: "POST",
+            path: "/:id/search",
+            handler: "search",
+            auth: "permission",
+            permission: "orgs:read",
+            idempotency: "required",
+            inputFields: ["params", "query", "cookie", "context"],
+            schemaKinds: { params: "declared", query: "declared", cookie: "declared", response: "declared" },
+            responses: { 200: true },
+            decoders: {
+              params: (raw) => {
+                const n = Number(raw["id"]);
+                return Number.isInteger(n) && n >= 10 ? { id: n } : undefined;
+              },
+              query: (url) => {
+                const idx = url.indexOf("?");
+                const page = idx === -1 ? 1 : Number(new URLSearchParams(url.slice(idx + 1)).get("page") ?? "1");
+                return Number.isInteger(page) && page >= 1 ? { page } : undefined;
+              },
+            },
+            validators: {
+              cookie: (c) => typeof (c as Record<string, unknown>)["sid"] === "string",
+            },
+            serializers: {
+              responses: {
+                200: (val) => {
+                  const rec = val as Record<string, unknown>;
+                  if (typeof rec["id"] !== "number" || typeof rec["actor"] !== "string") return undefined;
+                  return JSON.stringify(rec);
+                },
+              },
+            },
+            executionMode: "direct",
+            directInvokerFast: (ctrl, fn, ctx) => {
+              const http = ctx as {
+                params: { id: number };
+                query: { page: number };
+                cookie: { sid: string };
+                context: { actor: string };
+              };
+              return fn.call(ctrl, http.params.id, http.query, http.cookie.sid, http.context);
+            },
+          }],
+        }],
+        jobs: [{
+          className: "SyncJob",
+          name: "orgs.sync",
+          serviceKey: "syncJob",
+          scope: "application",
+          schemaKinds: { input: "declared", output: "declared" },
+          validators: {
+            input: (v) => typeof (v as Record<string, unknown>)?.["batch"] === "number" && ((v as { batch: number }).batch >= 1),
+            output: (v) => typeof (v as Record<string, unknown>)?.["synced"] === "number",
+          },
+        }],
+      }],
+    });
+
+    await app.initialize();
+    try {
+      const ok = await app.fetch(new Request("http://localhost/orgs/25/search?page=4", {
+        method: "POST",
+        headers: {
+          cookie: "sid=sess-1",
+          "x-actor": "alice",
+          "idempotency-key": "idem-fast-1",
+        },
+      }));
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toEqual({ id: 25, page: 4, sid: "sess-1", actor: "alice" });
+      expect(authCalls).toEqual(["permission:orgs:read:alice"]);
+
+      const denied = await app.fetch(new Request("http://localhost/orgs/25/search", {
+        method: "POST",
+        headers: {
+          cookie: "sid=sess-1",
+          "x-actor": "blocked",
+          "idempotency-key": "idem-fast-2",
+        },
+      }));
+      expect(denied.status).toBe(403);
+
+      const jobRes = await app.executeJob("orgs.sync", { batch: 6 });
+      expect(jobRes).toEqual({ synced: 12 });
+
+      await expect(app.executeJob("orgs.sync", { batch: 0 })).rejects.toMatchObject({
+        status: 422,
+        code: "JOB_INPUT_VALIDATION_ERROR",
+      });
+    } finally {
+      await app.destroy();
+    }
+  });
+
+  test("executes zero-Elysia httpPolicies (SupAuth JWT, tenant, permission, rateLimit, cache, bodyLimit), documentation, healthProbes, and telemetry natively", async () => {
+    const { privateKey, publicKey } = await generateKeyPair("ES256");
+    const jwk = await exportJWK(publicKey);
+    const verifyKey = await importJWK(jwk, "ES256");
+
+    const issuer = "https://auth.example.com";
+    const audience = "https://api.example.com";
+    const clientId = "app_native";
+    const projectId = "proj_native";
+
+    const signToken = (sub: string) =>
+      new SignJWT({ role: "authenticated", client_id: clientId })
+        .setProtectedHeader({ alg: "ES256" })
+        .setIssuer(issuer)
+        .setAudience(audience)
+        .setSubject(sub)
+        .setIssuedAt()
+        .setExpirationTime("10m")
+        .sign(privateKey);
+
+    const aliceToken = await signToken("user_alice");
+    const bobToken = await signToken("user_bob");
+
+    const suite = createHttpPolicySuite({
+      auth: {
+        issuer,
+        audience,
+        clientId,
+        projectId,
+        jwksUrl: "https://auth.example.com/.well-known/jwks.json",
+        keyResolver: async () => verifyKey,
+        resolveAccess: async (identity) => ({
+          projectId,
+          tenantId: identity.subject === "user_alice" ? "tenant_a" : "tenant_b",
+          permissions: identity.subject === "user_alice" ? ["reports:read", "items:write"] : ["reports:read"],
+        }),
+      },
+      rateLimitStore: createMemoryHttpRateLimitStore(),
+      cacheStore: createMemoryHttpCacheStore(),
+      cacheNamespace: "v1-native",
+    });
+
+    const telemetryEvents: HttpTelemetryEvent[] = [];
+    let executions = 0;
+
+    const standardResponseSchema = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (val: unknown) =>
+          typeof (val as Record<string, unknown>)?.["accepted"] === "boolean"
+            ? { value: val }
+            : { issues: [{ message: "expected accepted boolean" }] },
+      },
+    };
+
+    const app = createBunNativeApplication({
+      requestContext: suite.requestContext,
+      httpPolicies: suite.httpPolicies,
+      telemetry: (ev) => {
+        telemetryEvents.push(ev);
+      },
+      documentation: {
+        openApi: { document: { openapi: "3.1.0", info: { title: "Native API", version: "1.0.0" } } },
+        graphql: { schema: "type Query { ping: String! }" },
+      },
+      healthProbes: {
+        graph: {
+          indicators: [
+            { id: "db.primary", kind: "database", resourceName: "primary", critical: true, timeoutMs: 200 },
+          ],
+        },
+        probes: {
+          "db.primary": () => "pg18-ready",
+        },
+      },
+      modules: [{
+        name: "policy-native",
+        createServices: () => ({
+          ctrl: {
+            report(req: Request) {
+              executions += 1;
+              return {
+                executions,
+                seq: executions,
+                reqId: httpRequestId(req),
+                hasTrace: Boolean(httpTraceContext(req)?.traceId),
+              };
+            },
+            upload() {
+              return { accepted: true };
+            },
+          },
+        }),
+        registerRoutes(register) {
+          for (const route of this.controllers[0]!.routes) {
+            register(this.controllers[0]!, route, route.path);
+          }
+        },
+        controllers: [{
+          path: "",
+          serviceKey: "ctrl",
+          scope: "application",
+          routes: [
+            {
+              method: "GET",
+              path: "/tenants/:tenantId/reports",
+              handler: "report",
+              data: {
+                httpPolicies: [
+                  { name: "authenticated" },
+                  { name: "tenant", options: { param: "tenantId" } },
+                  { name: "permission", options: { allOf: ["reports:read"] } },
+                  { name: "rateLimit", options: { limit: 2, windowMs: 60_000 } },
+                  { name: "cache", options: { ttlMs: 60_000 } },
+                ],
+              },
+              invoker: (ctrl, req) => (ctrl["report"] as (r: Request) => unknown)((req as { request: Request }).request),
+            },
+            {
+              method: "POST",
+              path: "/tenants/:tenantId/upload",
+              handler: "upload",
+              response: standardResponseSchema,
+              data: {
+                httpPolicies: [
+                  { name: "authenticated" },
+                  { name: "bodyLimit", options: { maxBytes: 32 } },
+                ],
+              },
+              invoker: (ctrl) => ctrl["upload"]!(),
+            },
+          ],
+        }],
+      }],
+    });
+
+    await app.initialize();
+    try {
+      // Unauthenticated -> 401
+      const unauth = await app.fetch(new Request("http://localhost/tenants/tenant_a/reports"));
+      expect(unauth.status).toBe(401);
+      expect(unauth.headers.get("x-request-id")).toBeTruthy();
+      expect(unauth.headers.get("traceparent")).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/u);
+
+      // Tenant mismatch -> 403
+      const wrongTenant = await app.fetch(new Request("http://localhost/tenants/tenant_a/reports", {
+        headers: { authorization: `Bearer ${bobToken}` },
+      }));
+      expect(wrongTenant.status).toBe(403);
+      expect(await wrongTenant.json()).toMatchObject({ code: "TENANT_ACCESS_DENIED" });
+
+      // First authorized request -> cache miss, executes handler once
+      const hit1 = await app.fetch(new Request("http://localhost/tenants/tenant_a/reports", {
+        headers: { authorization: `Bearer ${aliceToken}`, "x-request-id": "corr-1" },
+      }));
+      expect(hit1.status).toBe(200);
+      expect(hit1.headers.get("x-request-id")).toBe("corr-1");
+      expect(hit1.headers.get("ratelimit-limit")).toBe("2");
+      expect(hit1.headers.get("ratelimit-remaining")).toBe("1");
+      const json1 = await hit1.json();
+      expect(json1).toEqual({ executions: 1, seq: 1, reqId: "corr-1", hasTrace: true });
+
+      // Second authorized request -> served from private response cache without re-running handler!
+      const hit2 = await app.fetch(new Request("http://localhost/tenants/tenant_a/reports", {
+        headers: { authorization: `Bearer ${aliceToken}`, "x-request-id": "corr-2" },
+      }));
+      expect(hit2.status).toBe(200);
+      expect(hit2.headers.get("x-request-id")).toBe("corr-2");
+      expect(hit2.headers.get("ratelimit-remaining")).toBe("0");
+      expect(await hit2.json()).toEqual(json1);
+      expect(executions).toBe(1);
+
+      // Third authorized request -> exceeds rateLimit (limit: 2) -> 429
+      const hit3 = await app.fetch(new Request("http://localhost/tenants/tenant_a/reports", {
+        headers: { authorization: `Bearer ${aliceToken}` },
+      }));
+      expect(hit3.status).toBe(429);
+      expect(hit3.headers.get("retry-after")).toBeTruthy();
+
+      // BodyLimit + Standard Schema v1 response validation
+      const smallUpload = await app.fetch(new Request("http://localhost/tenants/tenant_a/upload", {
+        method: "POST",
+        headers: { authorization: `Bearer ${aliceToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ ok: 1 }),
+      }));
+      expect(smallUpload.status).toBe(200);
+      expect(await smallUpload.json()).toEqual({ accepted: true });
+
+      const bigUpload = await app.fetch(new Request("http://localhost/tenants/tenant_a/upload", {
+        method: "POST",
+        headers: { authorization: `Bearer ${aliceToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ oversized: "x".repeat(128) }),
+      }));
+      expect(bigUpload.status).toBe(413);
+      expect(await bigUpload.json()).toMatchObject({ code: "PAYLOAD_TOO_LARGE" });
+
+      // Documentation & Health Probes
+      const openApiRes = await app.fetch(new Request("http://localhost/openapi.json"));
+      expect(openApiRes.status).toBe(200);
+      expect(await openApiRes.json()).toMatchObject({ openapi: "3.1.0" });
+
+      const gqlRes = await app.fetch(new Request("http://localhost/graphql/schema.graphql"));
+      expect(gqlRes.status).toBe(200);
+      expect(await gqlRes.text()).toContain("type Query");
+
+      const liveRes = await app.fetch(new Request("http://localhost/health/live"));
+      expect(liveRes.status).toBe(200);
+      expect(await liveRes.json()).toMatchObject({ status: "ok" });
+
+      const readyRes = await app.fetch(new Request("http://localhost/health/ready"));
+      expect(readyRes.status).toBe(200);
+      expect(await readyRes.json()).toMatchObject({
+        status: "ok",
+        checks: [expect.objectContaining({ id: "db.primary", status: "up", detail: "pg18-ready" })],
+      });
+
+      // 404 telemetry records <unmatched>
+      const notFound = await app.fetch(new Request("http://localhost/missing-path"));
+      expect(notFound.status).toBe(404);
+      expect(telemetryEvents.some((e) => e.route === "<unmatched>" && e.status === 404)).toBe(true);
+      expect(telemetryEvents.some((e) => e.route === "/tenants/:tenantId/reports" && e.status === 200)).toBe(true);
+    } finally {
+      await app.destroy();
+    }
   });
 });

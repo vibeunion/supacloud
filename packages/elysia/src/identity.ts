@@ -4,7 +4,7 @@ import {
   createSupaCloudRequestContext,
   type SupaCloudRequestContext,
   type TrustedRequestIdentity,
-} from "./index";
+} from "./runtime-core";
 
 export interface SupAuthIdentity extends TrustedRequestIdentity {
   authenticated: true;
@@ -81,15 +81,14 @@ export function createSupAuthRequestContext(options: SupAuthContextOptions) {
         payload.sub.length > 1_024 || /[\u0000-\u001f\u007f]/.test(payload.sub)) {
         throw unauthenticated();
       }
-      const application = payload.client_id ?? payload.azp;
-      if (application !== clientId || payload.role !== "authenticated" ||
-        (payload.client_id !== undefined && payload.client_id !== clientId) ||
-        (payload.azp !== undefined && payload.azp !== clientId)) {
+      const application = payload["client_id"] ?? payload["azp"];
+      if (application !== clientId || payload["role"] !== "authenticated" ||
+        (payload["client_id"] !== undefined && payload["client_id"] !== clientId) ||
+        (payload["azp"] !== undefined && payload["azp"] !== clientId)) {
         throw unauthenticated();
       }
       subject = payload.sub;
     } catch (error) {
-      // Do not expose tokens, verifier causes, endpoints or claims in public errors.
       if (error instanceof ApplicationError ||
         error instanceof errors.JWTClaimValidationFailed ||
         error instanceof errors.JWTExpired ||
@@ -110,8 +109,6 @@ export function createSupAuthRequestContext(options: SupAuthContextOptions) {
     try {
       access = await resolveAccess(identity, request);
     } catch {
-      // Null means denied. Exceptions are an unavailable dependency, never a
-      // public error supplied by an identity/database SDK.
       throw new ApplicationError("Application access service unavailable", {
         status: 503, code: "APPLICATION_ACCESS_UNAVAILABLE",
       });
@@ -122,7 +119,6 @@ export function createSupAuthRequestContext(options: SupAuthContextOptions) {
       access.permissions.some((permission) => typeof permission !== "string" || !permission.trim())) {
       throw new ApplicationError("Application access denied", { status: 403, code: "APPLICATION_ACCESS_DENIED" });
     }
-    // Preserve correlation/idempotency parsing, but discard forwarded identity.
     const context = createSupaCloudRequestContext(request);
     return {
       ...context,
