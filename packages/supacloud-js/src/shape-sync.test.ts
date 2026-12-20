@@ -447,8 +447,7 @@ describe("SupaCloudShapeStore & SupaCloudSyncClient Shape snapshot streaming", (
   });
 
   test("PostgresShapePersistenceAdapter persists snapshots, incremental deltas, and cold-restart offset resume against real WASM @electric-sql/pglite", async () => {
-    const pgliteModPath = "../../supacloud-lite/node_modules/@electric-sql/pglite/dist/index.js";
-    const pgliteMod = (await import(pgliteModPath)) as {
+    const pgliteMod = (await import("@electric-sql/pglite")) as {
       PGlite: new () => PostgresShapeDriver & {
         waitReady: Promise<void>;
         close: () => Promise<void>;
