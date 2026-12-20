@@ -1,3 +1,4 @@
+pub mod edge_guard;
 pub mod jwt;
 pub mod lifecycle;
 pub mod observability;

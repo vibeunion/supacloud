@@ -1,3 +1,5 @@
+pub mod template;
+
 use office_oxide::Document;
 use std::path::Path;
 

@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod egress_policy;
 pub mod hotpath_admission;
 pub mod log_pipeline;
+pub mod notification_batch;
 pub mod outbox_relay;
 pub mod poller_wakeup;
 pub mod pool;
