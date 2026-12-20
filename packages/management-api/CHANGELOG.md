@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.169.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.169.0...management-api-v0.169.1) (2026-12-19)
+
+
+### Miscellaneous Chores
+
+* **runtime:** retire legacy Bun pgredis-runtime onto single-track Rust data-gateway ([#3276](https://github.com/vibeunion/supacloud/issues/3276)) ([3b708b9](https://github.com/vibeunion/supacloud/commit/3b708b9f81cb17f08b537451afde0a697d313b33))
+
+## [0.169.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.168.1...management-api-v0.169.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** land single-track Rust workspace, CRDT persistence, Pingap edge gateway, and legacy TS cleanup ([#3267](https://github.com/vibeunion/supacloud/issues/3267)) ([6e713b1](https://github.com/vibeunion/supacloud/commit/6e713b1d0f013f38efbbb5e861556c6fba0eb23d))
+
+
+### Performance Improvements
+
+* **management-api,supacloud-lite:** isolate tenant Bun.build env and precompile TypeBox checks ([#3269](https://github.com/vibeunion/supacloud/issues/3269)) ([f2d97d2](https://github.com/vibeunion/supacloud/commit/f2d97d20c54650f369491cdad209172f04b92837))
+
 ## [0.168.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.168.0...management-api-v0.168.1) (2026-12-19)
 
 

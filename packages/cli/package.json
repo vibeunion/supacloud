@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/cli",
-  "version": "0.152.1",
+  "version": "0.152.2",
   "description": "Project-scoped CLI for SupaCloud users",
   "type": "module",
   "main": "./dist/index.js",
@@ -53,7 +53,7 @@
     "directory": "packages/cli"
   },
   "dependencies": {
-    "@supacloud/compiler": "^0.83.2",
+    "@supacloud/compiler": "^0.85.0",
     "@supacloud/delivery": "file:../delivery",
     "@supacloud/db": "file:../db",
     "typebox": "1.4.9"

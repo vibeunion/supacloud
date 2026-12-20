@@ -101,10 +101,8 @@ pub async fn run_data_gateway_from_env() {
 
     let pgredis_cfg = pgredis::PgredisConfig::from_env(internal_token.as_deref());
     let pgredis = Arc::new(pgredis::TenantCacheRegistry::new(pgredis_cfg, None));
-    let locks: Arc<dyn locks::DistributedLockPort> = Arc::new(locks::TenantPostgresLockStore::new(
-        pgredis.clone(),
-        control_db_dsn,
-    ));
+    let locks: Arc<dyn locks::DistributedLockPort> =
+        Arc::new(locks::TenantPostgresLockStore::new(pgredis.clone()));
 
     {
         let sweeper = pgredis.clone();
@@ -136,6 +134,9 @@ pub async fn run_data_gateway_from_env() {
     )
     .expect("invalid DATA_GATEWAY bind address");
 
+    let control_db = control_db_dsn
+        .as_deref()
+        .and_then(|dsn| supacloud_runtime_core::pg_pool::build_pg_pool(dsn, 4).ok());
     let storage_cfg = storage_plane::StorageDataPlaneConfig::from_env();
     // Default storage upstream to MANAGEMENT_API_URL (:9090) so the standalone :9108 Bun process is unneeded!
     let storage_upstream_url = std::env::var("STORAGE_UPSTREAM_URL")
@@ -160,6 +161,7 @@ pub async fn run_data_gateway_from_env() {
             .unwrap_or_else(|_| "http://127.0.0.1:9114".to_owned()),
         storage_upstream_url,
         storage_cfg: storage_cfg.clone(),
+        control_db,
         jwt_secret_fallback: jwt_secret_str.map(String::into_bytes),
         internal_token,
         platform_capability_secret,

@@ -38,7 +38,7 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
       signingPublicKeyPem: keys.publicKeyPem,
     });
 
-    expect(coreBundle.manifest.components.length).toBe(16);
+    expect(coreBundle.manifest.components.length).toBe(15);
     const onnxImageComponent = coreBundle.manifest.components.find(
       (component) => component.id === "image-gateway-onnx",
     );

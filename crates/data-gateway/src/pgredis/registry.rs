@@ -369,6 +369,7 @@ pub struct TenantCacheRegistry {
     entries: DashMap<String, Arc<RegistryEntry>>,
     init_locks: DashMap<String, Arc<tokio::sync::Mutex<()>>>,
     evict_lock: Mutex<()>,
+    reserved_slots: AtomicUsize,
     custom_factory: Option<CustomBackendFactory>,
 }
 
@@ -390,6 +391,7 @@ impl TenantCacheRegistry {
             entries: DashMap::new(),
             init_locks: DashMap::new(),
             evict_lock: Mutex::new(()),
+            reserved_slots: AtomicUsize::new(0),
             custom_factory,
         }
     }
@@ -491,7 +493,12 @@ impl TenantCacheRegistry {
 
         {
             let _evict = self.evict_lock.lock();
-            while self.entries.len() >= self.config.max_tenants {
+            while self
+                .entries
+                .len()
+                .saturating_add(self.reserved_slots.load(Ordering::Acquire))
+                >= self.config.max_tenants
+            {
                 let oldest = self
                     .entries
                     .iter()
@@ -511,20 +518,38 @@ impl TenantCacheRegistry {
                     victim.backend.shutdown();
                 }
             }
+            // Reserve the slot under the eviction lock before any await so concurrent
+            // cold starts cannot all pass the capacity check and over-fill the registry.
+            self.reserved_slots.fetch_add(1, Ordering::AcqRel);
         }
 
-        let backend: Arc<dyn TenantBackendPort> = if let Some(factory) = &self.custom_factory {
-            factory(project_ref, &db_cfg, &self.config.l1)?
-        } else {
-            TenantPostgresBackend::connect(
-                db_cfg.database_url.clone(),
-                self.config.connections_per_tenant,
-                self.config.l1.clone(),
-                self.config.cross_instance_invalidation,
-                self.budget.clone(),
-                self.metrics.clone(),
-            )
-            .await?
+        let backend_result: Result<Arc<dyn TenantBackendPort>, PgredisError> =
+            if let Some(factory) = &self.custom_factory {
+                factory(project_ref, &db_cfg, &self.config.l1)
+            } else {
+                match TenantPostgresBackend::connect(
+                    db_cfg.database_url.clone(),
+                    self.config.connections_per_tenant,
+                    self.config.l1.clone(),
+                    self.config.cross_instance_invalidation,
+                    self.budget.clone(),
+                    self.metrics.clone(),
+                )
+                .await
+                {
+                    Ok(backend) => {
+                        let backend: Arc<dyn TenantBackendPort> = backend;
+                        Ok(backend)
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+        let backend = match backend_result {
+            Ok(backend) => backend,
+            Err(err) => {
+                self.reserved_slots.fetch_sub(1, Ordering::AcqRel);
+                return Err(err);
+            }
         };
 
         let entry = Arc::new(RegistryEntry {
@@ -537,6 +562,7 @@ impl TenantCacheRegistry {
         });
         self.entries
             .insert(project_ref.to_owned(), Arc::clone(&entry));
+        self.reserved_slots.fetch_sub(1, Ordering::AcqRel);
         Ok(TenantCacheLease { entry })
     }
 

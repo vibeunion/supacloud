@@ -106,7 +106,7 @@ export interface Config {
   scriptsPath: string;
   pigstyPath: string;
   tenantConfigDir: string;
-  pgredisEngine: "rust" | "legacy-bun";
+  pgredisEngine: "rust";
   pgredisTenantConfigDir: string;
   pgredisTenantConfigOwner: string;
   pgredisRuntimeInternalUrl: string;
@@ -198,6 +198,7 @@ export interface Config {
   edgeRuntimeInternal: string;
   edgeRuntimeBackgroundInternal: string;
   dataGatewayEngine: "rust" | "legacy-bun";
+  workerSupervisorEngine: "rust" | "legacy-bun";
   rustDataGatewayEnabled: boolean;
   rustDataGatewayPort: number;
   rustDataGatewayInternal: string;
@@ -284,17 +285,20 @@ const legacyDataGatewayRollback =
   || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "false"
   || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "0";
 const dataGatewayEngine: "rust" | "legacy-bun" = legacyDataGatewayRollback ? "legacy-bun" : "rust";
-const rawPgredisEngine = getEnv("SUPACLOUD_PGREDIS_ENGINE", "").trim().toLowerCase();
-const pgredisEngine: "rust" | "legacy-bun" =
-  rawPgredisEngine === "legacy-bun" || legacyDataGatewayRollback ? "legacy-bun" : "rust";
+const rawWorkerSupervisorEngine = getEnv("SUPACLOUD_WORKER_SUPERVISOR_ENGINE", "").trim().toLowerCase();
+const workerSupervisorEngine: "rust" | "legacy-bun" =
+  rawWorkerSupervisorEngine === "legacy-bun"
+  || rawWorkerSupervisorEngine === "bun"
+  || legacyDataGatewayRollback
+    ? "legacy-bun"
+    : "rust";
+const pgredisEngine = "rust" as const;
 const jitDatabaseGatewayEngine: "rust" | "internal" =
   getEnv("JIT_DATABASE_GATEWAY_ENGINE", "rust") === "internal" ? "internal" : "rust";
 const rawPgWakeProxyEngine = getEnv("SUPACLOUD_PG_WAKE_PROXY_ENGINE", "").trim().toLowerCase();
 const pgWakeProxyEngine: "rust" | "legacy-bun" =
   rawPgWakeProxyEngine === "legacy-bun" || jitDatabaseGatewayEngine === "internal" ? "legacy-bun" : "rust";
-const defaultPgredisRuntimeInternalUrl = pgredisEngine === "rust"
-  ? `http://${rustDataGatewayInternal}`
-  : `http://127.0.0.1:${getEnv("PGREDIS_RUNTIME_PORT", "9010")}`;
+const defaultPgredisRuntimeInternalUrl = `http://${rustDataGatewayInternal}`;
 const dockerHostIp = getEnv("DOCKER_HOST_IP").trim()
   || getEnv("INTERNAL_IP").trim()
   || "127.0.0.1";
@@ -549,6 +553,7 @@ export const config: Config = {
   pgredisEngine,
   dataGatewayEngine,
   rustDataGatewayEnabled: dataGatewayEngine === "rust",
+  workerSupervisorEngine,
   rustDataGatewayPort,
   rustDataGatewayInternal,
   rustOpsdPort,

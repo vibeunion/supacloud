@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.54.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.53.1...elysia-v0.54.0) (2026-12-19)
+
+
+### Features
+
+* **compiler,elysia:** auto-emit static TypeBox Code() route validators for zero-eval AOT builds ([#3271](https://github.com/vibeunion/supacloud/issues/3271)) ([e39699f](https://github.com/vibeunion/supacloud/commit/e39699fc06252efb5bb5abe729d2120196e07d48))
+
+
+### Performance Improvements
+
+* **edge-runtime,elysia:** switch Edge Runtime host to zero-Elysia Bun.serve native router and static TypeBox AOT validators ([#3270](https://github.com/vibeunion/supacloud/issues/3270)) ([673cc08](https://github.com/vibeunion/supacloud/commit/673cc081e85b90efd4d80d1c2a23d5c98666e95b))
+
 ## [0.53.1](https://github.com/vibeunion/supacloud/compare/elysia-v0.53.0...elysia-v0.53.1) (2026-12-19)
 
 

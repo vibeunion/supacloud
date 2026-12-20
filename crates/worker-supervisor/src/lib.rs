@@ -1,6 +1,7 @@
 pub mod async_scheduler;
 pub mod cron;
 pub mod crypto;
+pub mod egress_policy;
 pub mod hotpath_admission;
 pub mod log_pipeline;
 pub mod outbox_relay;

@@ -94,6 +94,7 @@ pub struct DataGatewayState {
     pub worker_supervisor_url: String,
     pub storage_upstream_url: String,
     pub storage_cfg: crate::storage_plane::StorageDataPlaneConfig,
+    pub control_db: Option<deadpool_postgres::Pool>,
     pub jwt_secret_fallback: Option<Vec<u8>>,
     pub internal_token: Option<String>,
     pub platform_capability_secret: Option<String>,

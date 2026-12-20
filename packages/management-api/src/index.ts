@@ -1827,10 +1827,32 @@ async function bootstrap() {
       startPgflowTaskWorker();
       activeWorkerNames.push("pgflow-task");
 
-      logger.info(
-        "[Bootstrap] Rust supacloud-worker-supervisor owns background-function, scheduled-function, webhook-delivery, local-log-collector, and log-drain-forwarder (single-track default)",
-        { endpoint: config.rustWorkerSupervisorInternal },
-      );
+      if (config.workerSupervisorEngine === "legacy-bun") {
+        const { backgroundFunctionWorker } = await import("./services/background-function-worker");
+        backgroundFunctionWorker.start();
+        activeWorkerNames.push("background-function");
+
+        const { scheduledFunctionWorker } = await import("./workers/scheduled-function.worker");
+        scheduledFunctionWorker.start();
+        activeWorkerNames.push("scheduled-function");
+
+        const { startLogDrainForwarder } = await import("./workers/log-drain-forwarder.worker");
+        startLogDrainForwarder();
+        activeWorkerNames.push("log-drain-forwarder");
+
+        const { startLocalLogCollector } = await import("./workers/local-log-collector.worker");
+        startLocalLogCollector();
+        activeWorkerNames.push("local-log-collector");
+
+        const { startWebhookDeliveryWorker } = await import("./workers/webhook-delivery.worker");
+        startWebhookDeliveryWorker();
+        activeWorkerNames.push("webhook-delivery");
+      } else {
+        logger.info(
+          "[Bootstrap] Rust supacloud-worker-supervisor owns background-function, scheduled-function, webhook-delivery, local-log-collector, and log-drain-forwarder (single-track default)",
+          { endpoint: config.rustWorkerSupervisorInternal },
+        );
+      }
 
       const { startStoragePostprocessWorker } = await import("./workers/storage-postprocess.worker");
       startStoragePostprocessWorker();
@@ -1932,6 +1954,23 @@ export function startManagementApi(): void {
       if (roleCaps.runHeavyWorkers) {
         const { stopPgflowTaskWorker } = await import("./workers/pgflow-task.worker");
         await stopPgflowTaskWorker();
+        if (config.workerSupervisorEngine === "legacy-bun") {
+          const { backgroundFunctionWorker } =
+            await import("./services/background-function-worker");
+          backgroundFunctionWorker.stop();
+          const { scheduledFunctionWorker } =
+            await import("./workers/scheduled-function.worker");
+          scheduledFunctionWorker.stop();
+          const { stopWebhookDeliveryWorker } =
+            await import("./workers/webhook-delivery.worker");
+          stopWebhookDeliveryWorker();
+          const { stopLogDrainForwarder } =
+            await import("./workers/log-drain-forwarder.worker");
+          stopLogDrainForwarder();
+          const { stopLocalLogCollector } =
+            await import("./workers/local-log-collector.worker");
+          stopLocalLogCollector();
+        }
         const { stopStoragePostprocessWorker } =
           await import("./workers/storage-postprocess.worker");
         stopStoragePostprocessWorker();

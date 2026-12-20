@@ -597,11 +597,6 @@ const CORE_COMPONENT_METADATA: Readonly<
     unit: "supacloud-edge-runtime.service",
     defaultVersion: "0.45.1",
   },
-  "pgredis-runtime": {
-    binaryPath: "/usr/local/bin/supacloud-pgredis-runtime",
-    unit: "supacloud-pgredis-runtime.service",
-    defaultVersion: "0.17.0",
-  },
   "image-gateway": {
     binaryPath: "/usr/local/bin/supacloud-image",
     unit: "supacloud-image.service",

@@ -58,6 +58,8 @@ export interface SupaCloudConfig {
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  generateRouteValidators?: boolean;
+  generateValidators?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb?: boolean;
   detectOrphanModules?: boolean;
@@ -81,6 +83,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
   | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts"
+  | "generateRouteValidators" | "generateValidators"
   | "governance" | "hygiene" | "defaultAspects" | "permissions"
 >> & {
   include: string[];
@@ -260,6 +263,8 @@ function validateGovernanceConfig(config: {
   generateApiSmoke?: unknown;
   generateI18n?: unknown;
   generateOfficeContracts?: unknown;
+  generateRouteValidators?: unknown;
+  generateValidators?: unknown;
 }): void {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -317,7 +322,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "generateRouteValidators", "generateValidators"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config.permissions !== undefined) {
@@ -490,6 +495,8 @@ export function resolveSupacloudConfig(
   generateApiSmoke?: boolean;
   generateI18n?: boolean;
   generateOfficeContracts?: boolean;
+  generateRouteValidators?: boolean;
+  generateValidators?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb: boolean;
   detectOrphanModules: boolean;
@@ -543,6 +550,8 @@ export function resolveSupacloudConfig(
     ...(resolved.generateApiSmoke === undefined ? {} : { generateApiSmoke: resolved.generateApiSmoke }),
     ...(resolved.generateI18n === undefined ? {} : { generateI18n: resolved.generateI18n }),
     ...(resolved.generateOfficeContracts === undefined ? {} : { generateOfficeContracts: resolved.generateOfficeContracts }),
+    ...(resolved.generateRouteValidators === undefined ? {} : { generateRouteValidators: resolved.generateRouteValidators }),
+    ...(resolved.generateValidators === undefined ? {} : { generateValidators: resolved.generateValidators }),
     ...(resolved.allowRouteCommandBindings === undefined ? {} : { allowRouteCommandBindings: resolved.allowRouteCommandBindings }),
     disallowControllerDirectDb: resolved.disallowControllerDirectDb ?? DEFAULT_SUPACLOUD_CONFIG.disallowControllerDirectDb,
     detectOrphanModules: resolved.detectOrphanModules ?? DEFAULT_SUPACLOUD_CONFIG.detectOrphanModules,

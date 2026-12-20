@@ -564,12 +564,16 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
                             std::env::var("PGREDIS_RUNTIME_TENANTS_DIR")
                                 .unwrap_or_else(|_| "/etc/supabase/pgredis-tenants".to_owned()),
                         );
-                        let _ = crate::auto_ops::migrate_unexpired_idempotency_keys(
+                        if let Err(err) = crate::auto_ops::migrate_unexpired_idempotency_keys(
                             &ctrl_dsn,
                             &pgredis_dir,
                             &receipt.migrated_projects,
                         )
-                        .await;
+                        .await
+                        {
+                            eprintln!("cutover idempotency migration failed: {err}");
+                            std::process::exit(1);
+                        }
                     }
                     println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
                     return;

@@ -30,11 +30,6 @@
         }
       ]
     },
-    "packages/pgredis-runtime": {
-      "release-type": "node",
-      "component": "pgredis-runtime",
-      "changelog-path": "CHANGELOG.md"
-    },
     "packages/supacloud-lite": {
       "release-type": "node",
       "component": "supacloud-lite",

@@ -1303,7 +1303,7 @@ pub fn parse_application_active_json(val: &Value) -> Option<ApplicationActivatio
     for t in targets_arr {
         let tobj = t.as_object()?;
         let kind = tobj.get("kind").and_then(Value::as_str).unwrap_or("");
-        if !matches!(kind, "web" | "service") {
+        if kind != "http" {
             continue;
         }
         let name = tobj.get("name")?.as_str()?;
@@ -1550,4 +1550,37 @@ fn resolve_application_activations(
     }
 
     by_scope.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_http_application_targets_from_active_record() {
+        let release_id = "a".repeat(64);
+        let value = json!({
+            "runtime": {
+                "environmentId": "prod",
+                "activationId": "11111111-1111-4111-8111-111111111111",
+                "ports": { "api": 39123 },
+                "release": {
+                    "project_ref": "demo",
+                    "application_id": "portal",
+                    "release_id": release_id,
+                    "targets": [
+                        { "name": "api", "kind": "http" },
+                        { "name": "jobs", "kind": "worker" }
+                    ]
+                }
+            },
+            "hosts": { "api": ["app.example.test"] }
+        });
+        let spec = parse_application_active_json(&value).expect("active record");
+        assert_eq!(spec.targets.len(), 1);
+        assert_eq!(spec.targets[0].target, "api");
+        assert_eq!(spec.targets[0].port, 39123);
+        assert_eq!(spec.targets[0].hosts, vec!["app.example.test".to_owned()]);
+    }
 }

@@ -514,4 +514,150 @@ describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () =>
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("requireStaticValidators fails closed on missing static validators, allows opaque/raw routes, and matches case-insensitive 4xx/4XX selectors", async () => {
+    const BodySchema = Type.Object({ name: Type.String({ minLength: 1 }) }, { additionalProperties: false });
+    const ErrorSchema = Type.Object({ error: Type.String() }, { additionalProperties: false });
+    const OpaqueSchema = Type.Unknown();
+
+    expect(() =>
+      createBunNativeApplication({
+        requireStaticValidators: true,
+        modules: [{
+          name: "missing-validator",
+          createServices: () => ({ ctrl: { post: () => ({ ok: true }) } }),
+          registerRoutes(register) {
+            register(this.controllers[0]!, this.controllers[0]!.routes[0]!, "/items");
+          },
+          controllers: [{
+            path: "",
+            serviceKey: "ctrl",
+            scope: "application",
+            routes: [{
+              method: "POST",
+              path: "/items",
+              handler: "post",
+              body: BodySchema,
+              schemaKinds: { body: "declared" },
+              invoker: (ctrl) => ctrl["post"]!(),
+            }],
+          }],
+        }],
+      }),
+    ).toThrow(expect.objectContaining({ code: "ROUTE_STATIC_VALIDATOR_REQUIRED" }));
+
+    const checkBody = (v: unknown): boolean =>
+      typeof v === "object" && v !== null && typeof (v as Record<string, unknown>)["name"] === "string"
+      && ((v as Record<string, unknown>)["name"] as string).length >= 1;
+    const checkErr = (v: unknown): boolean =>
+      typeof v === "object" && v !== null && typeof (v as Record<string, unknown>)["error"] === "string";
+
+    const app = createBunNativeApplication({
+      requireStaticValidators: true,
+      modules: [{
+        name: "strict-static",
+        createServices: () => ({
+          ctrl: {
+            create(ctx: unknown) {
+              const http = ctx as { body: { name: string }; set: { status?: number } };
+              if (http.body.name === "fail") {
+                http.set.status = 404;
+                return { error: "not_found" };
+              }
+              return { anythingGoes: true };
+            },
+            raw() {
+              return new Response("raw-ok");
+            },
+          },
+        }),
+        registerRoutes(register) {
+          for (const route of this.controllers[0]!.routes) {
+            register(this.controllers[0]!, route, route.path);
+          }
+        },
+        controllers: [{
+          path: "",
+          serviceKey: "ctrl",
+          scope: "application",
+          routes: [
+            {
+              method: "POST",
+              path: "/items",
+              handler: "create",
+              body: BodySchema,
+              responses: { 200: OpaqueSchema, "4xx": ErrorSchema },
+              schemaKinds: { body: "declared", response: "opaque" },
+              validators: {
+                body: checkBody,
+                responses: { "4XX": checkErr },
+              },
+              invoker: (ctrl, req) => ctrl["create"]!(req.context ?? req),
+            },
+            {
+              method: "POST",
+              path: "/raw",
+              handler: "raw",
+              parse: "none",
+              contract: { body: "domain", response: "binary", evidence: "hmac-stream" },
+              nativeResponse: true,
+              invoker: (ctrl) => ctrl["raw"]!(),
+            },
+          ],
+        }],
+      }],
+      requestContext: (_req, httpCtx) => httpCtx,
+    });
+
+    try {
+      const okRes = await app.fetch(new Request("http://localhost/items", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "widget" }),
+      }));
+      expect(okRes.status).toBe(200);
+      expect(await okRes.json()).toEqual({ anythingGoes: true });
+
+      const errRes = await app.fetch(new Request("http://localhost/items", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "fail" }),
+      }));
+      expect(errRes.status).toBe(404);
+      expect(await errRes.json()).toEqual({ error: "not_found" });
+    } finally {
+      await app.destroy();
+    }
+  });
+
+  test("rejects runtime TypeBox Codec/Transform schemas with ROUTE_SCHEMA_CODEC_UNSUPPORTED", () => {
+    const CodecField = Type.Codec(Type.String())
+      .Decode((value) => Number(value))
+      .Encode((value) => String(value));
+    const NestedCodecSchema = Type.Object({ count: CodecField });
+
+    expect(() =>
+      createBunNativeApplication({
+        modules: [{
+          name: "codec-guard",
+          createServices: () => ({ ctrl: { run: () => ({ ok: true }) } }),
+          registerRoutes(register) {
+            register(this.controllers[0]!, this.controllers[0]!.routes[0]!, "/codec");
+          },
+          controllers: [{
+            path: "",
+            serviceKey: "ctrl",
+            scope: "application",
+            routes: [{
+              method: "POST",
+              path: "/codec",
+              handler: "run",
+              body: NestedCodecSchema,
+              invoker: (ctrl) => ctrl["run"]!(),
+            }],
+          }],
+        }],
+      }),
+    ).toThrow(expect.objectContaining({ code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" }));
+  });
 });

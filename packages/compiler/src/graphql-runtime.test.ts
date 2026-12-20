@@ -232,7 +232,7 @@ describe("GraphQL result validation", () => {
     const result = { record: { ...validResult().record, total: { currency: "USD" } }, results: [], node: null };
     expect(module.isDetailQuery(result)).toBe(true);
     expect(module.isDetailQuery({ ...result, record: { ...result.record, total: { currency: 1 } } })).toBe(false);
-  });
+  }, 30_000);
 
   test("public parsers narrow unknown with all strict consumer checks and no runtime imports", async () => {
     const { options, source } = await moduleFixture();

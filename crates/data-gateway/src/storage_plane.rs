@@ -46,6 +46,7 @@ pub struct StorageDataPlaneConfig {
 impl StorageDataPlaneConfig {
     pub fn from_env() -> Self {
         let storage_type = std::env::var("STORAGE_TYPE")
+            .or_else(|_| std::env::var("S3_STORAGE_TYPE"))
             .unwrap_or_else(|_| "local".to_owned())
             .to_ascii_lowercase();
         let mount_point = PathBuf::from(
@@ -404,7 +405,7 @@ pub async fn try_direct_public_object_stream(
                     o.metadata->>'cacheControl' AS cc,
                     COALESCE((o.metadata->>'quarantined')::boolean, false) AS quarantined
              FROM storage.buckets b
-             LEFT JOIN storage.objects o
+             JOIN storage.objects o
                ON o.bucket_id = b.id AND o.name = $2
              WHERE b.id = $1
              LIMIT 1",
@@ -429,6 +430,84 @@ pub async fn try_direct_public_object_stream(
             )
                 .into_response(),
         );
+    }
+    let Some(control_pool) = state.control_db.as_ref() else {
+        // Without the control-plane database we cannot evaluate postprocess
+        // quarantine policy; fall back to the full management storage route.
+        return None;
+    };
+    let Ok(control_client) = control_pool.get().await else {
+        return None;
+    };
+    let policy_row = match control_client
+        .query_opt(
+            "SELECT COALESCE((config->'storage_postprocess'->>'enabled')::boolean, false),
+                    COALESCE((config->'storage_postprocess'->>'quarantine_until_clean')::boolean, false),
+                    COALESCE(config->'storage_postprocess'->'buckets', '[]'::jsonb)
+             FROM public.projects
+             WHERE ref = $1 AND deleted_at IS NULL
+             LIMIT 1",
+            &[&project_ref],
+        )
+        .await
+    {
+        Ok(row) => row,
+        Err(_) => return None,
+    };
+    if let Some(pr) = policy_row {
+        let policy_enabled: bool = pr.try_get(0).unwrap_or(false);
+        let quarantine_until_clean: bool = pr.try_get(1).unwrap_or(false);
+        let buckets_val: Value = pr.try_get(2).unwrap_or_else(|_| json!([]));
+        let bucket_in_policy = buckets_val
+            .as_array()
+            .map(|items| {
+                items.is_empty()
+                    || items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|item| item == bucket)
+            })
+            .unwrap_or(true);
+        if policy_enabled && bucket_in_policy {
+            let job_row = match control_client
+                .query_opt(
+                    "SELECT security_status, COALESCE(last_error, '')
+                     FROM public.storage_postprocess_jobs
+                     WHERE project_ref = $1 AND bucket_id = $2 AND object_path = $3
+                     ORDER BY created_at DESC
+                     LIMIT 1",
+                    &[&project_ref, &bucket, &object_key],
+                )
+                .await
+            {
+                Ok(row) => row,
+                Err(_) => return None,
+            };
+            if let Some(job) = job_row {
+                let security_status: String = job.try_get(0).unwrap_or_default();
+                let reason: String = job.try_get(1).unwrap_or_default();
+                let blocked = matches!(security_status.as_str(), "quarantined" | "rejected")
+                    || (quarantine_until_clean && security_status == "pending");
+                if blocked {
+                    let message = if reason.is_empty() {
+                        "Object is quarantined".to_owned()
+                    } else {
+                        reason
+                    };
+                    return Some(
+                        (
+                            StatusCode::LOCKED,
+                            Json(json!({
+                                "statusCode": "423",
+                                "error": "Locked",
+                                "message": message,
+                            })),
+                        )
+                            .into_response(),
+                    );
+                }
+            }
+        }
     }
 
     let (std_file, total_len, modified) = open_confined_object_file(

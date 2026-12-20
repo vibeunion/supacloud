@@ -247,8 +247,14 @@ impl AsyncSchedulerRuntime {
         )
         .await?;
 
-        self.evaluate_project_egress_policy(project_ref, validated_url.host_str().unwrap_or(""))
-            .await?;
+        let policy_client = self.control_db.get().await.map_err(|e| e.to_string())?;
+        crate::egress_policy::evaluate_project_egress_policy(
+            &policy_client,
+            project_ref,
+            validated_url.as_str(),
+            "webhook",
+        )
+        .await?;
 
         let secret = self
             .resolve_webhook_signing_secret(project_ref, webhook_id, legacy_secret)
@@ -284,7 +290,7 @@ impl AsyncSchedulerRuntime {
         webhook_id: &Uuid,
         legacy_secret: Option<&str>,
     ) -> Result<String, String> {
-        let secret_name = format!("webhook_signing_secret_{webhook_id}");
+        let secret_name = format!("webhook-{webhook_id}");
         let client = self.control_db.get().await?;
         let managed = client
             .query_opt(
@@ -322,44 +328,6 @@ impl AsyncSchedulerRuntime {
         Err(format!(
             "Managed webhook signing secret is unavailable for {webhook_id}"
         ))
-    }
-
-    pub(super) async fn evaluate_project_egress_policy(
-        &self,
-        project_ref: &str,
-        target_host: &str,
-    ) -> Result<(), String> {
-        let Ok(Some((_, _, _, cfg))) = self.lookup_project_status_and_db(project_ref).await else {
-            return Ok(());
-        };
-        let Some(policy) = cfg.get("egress_policy").and_then(Value::as_object) else {
-            return Ok(());
-        };
-        let host_lower = target_host.to_ascii_lowercase();
-        if let Some(denied) = policy.get("denied_domains").and_then(Value::as_array) {
-            for item in denied {
-                if let Some(pat) = item.as_str() {
-                    if domain_matches_pattern(&host_lower, &pat.to_ascii_lowercase()) {
-                        return Err(format!("Egress policy denies webhook host '{target_host}'"));
-                    }
-                }
-            }
-        }
-        if let Some(allowed) = policy.get("allowed_domains").and_then(Value::as_array) {
-            if !allowed.is_empty() {
-                let matched = allowed.iter().any(|item| {
-                    item.as_str().is_some_and(|pat| {
-                        domain_matches_pattern(&host_lower, &pat.to_ascii_lowercase())
-                    })
-                });
-                if !matched {
-                    return Err(format!(
-                        "Egress policy does not allow webhook host '{target_host}'"
-                    ));
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Cancels an active or queued `edge_function` task in PostgreSQL AND aborts its live flight on this node.
@@ -415,16 +383,6 @@ impl AsyncSchedulerRuntime {
         warn!(task_id = %task_id, attempt, "Accepted cancellation for background edge_function task");
         Ok(true)
     }
-}
-
-fn domain_matches_pattern(host: &str, pattern: &str) -> bool {
-    if pattern == "*" {
-        return true;
-    }
-    if let Some(suffix) = pattern.strip_prefix("*.") {
-        return host == suffix || host.ends_with(&format!(".{suffix}"));
-    }
-    host == pattern
 }
 
 fn redact_sensitive_json(val: Value) -> Value {

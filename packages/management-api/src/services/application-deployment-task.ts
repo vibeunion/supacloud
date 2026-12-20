@@ -2,7 +2,10 @@ import {
   ApplicationDeployRequestSchema, ApplicationIdSchema, parseApplicationDeployResult,
   type ApplicationDeployRequest,
 } from "@supacloud/delivery";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
+
+const checkApplicationId = createPrecompiledTypeBoxCheck(ApplicationIdSchema);
+const checkApplicationDeployRequest = createPrecompiledTypeBoxCheck(ApplicationDeployRequestSchema);
 import type { ProjectTask } from "../db";
 import {
   createTask, getTaskByIdempotencyKey,
@@ -47,9 +50,9 @@ export function parseApplicationDeploymentTask(task: ProjectTask): ApplicationDe
   const actor = value.principal;
   if (task.task_type !== APPLICATION_DEPLOYMENT_TASK_TYPE || value.schema !== PAYLOAD_SCHEMA
     || value.project_ref !== task.project_ref
-    || !Value.Check(ApplicationIdSchema, value.application_id)
-    || !Value.Check(ApplicationIdSchema, value.environment_id)
-    || !Value.Check(ApplicationDeployRequestSchema, value.request)
+    || !checkApplicationId(value.application_id)
+    || !checkApplicationId(value.environment_id)
+    || !checkApplicationDeployRequest(value.request)
     || value.request.configuration_write !== undefined
     || value.request.configuration_id === undefined
     || task.idempotency_key !== key(value.request.mutation_id)
@@ -76,9 +79,9 @@ export class ApplicationDeploymentTasks {
   async submit(input: ApplicationDeploymentOrchestrationInput): Promise<{ replayed: boolean }> {
     input = structuredClone(input);
     if (!/^[a-z0-9-]{1,20}$/.test(input.projectRef)
-      || !Value.Check(ApplicationIdSchema, input.applicationId)
-      || !Value.Check(ApplicationIdSchema, input.environmentId)
-      || !Value.Check(ApplicationDeployRequestSchema, input.request)
+      || !checkApplicationId(input.applicationId)
+      || !checkApplicationId(input.environmentId)
+      || !checkApplicationDeployRequest(input.request)
       || (input.request.configuration_write && input.request.configuration_id !== undefined
         && input.request.configuration_id !== input.request.configuration_write.configuration_id)) {
       throw new ApplicationDeploymentOrchestrationError("APPLICATION_DEPLOY_REQUEST_INVALID", 400);

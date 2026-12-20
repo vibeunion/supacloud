@@ -88,7 +88,7 @@ describe("Edge Runtime auth material invalidation", () => {
     // CORS decorates the response after the activation-validated dispatch finishes.
     const requestDispatchStart = source.indexOf("async function dispatchFunctionRequest(");
     const corsHandlerStart = source.indexOf("async function handleFunctionRequest(");
-    const appStart = source.indexOf("const app = new Elysia()");
+    const appStart = source.indexOf("const app = createBunNativeRouter(");
     expect(requestDispatchStart).toBeGreaterThanOrEqual(0);
     expect(corsHandlerStart).toBeGreaterThan(requestDispatchStart);
     expect(appStart).toBeGreaterThan(corsHandlerStart);

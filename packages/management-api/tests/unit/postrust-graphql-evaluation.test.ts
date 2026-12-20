@@ -53,10 +53,10 @@ test("Rust Pingap compiler rewrites /graphql/v1 to /v1/graphql and never exposes
     resolve(import.meta.dir, "../../../../crates/pingap-edge/src/compiler.rs"),
     "utf8",
   );
-  expect(compilerSource).toContain('path = "/graphql/v1"');
-  expect(compilerSource).toContain(POSTRUST_GRAPHQL_UPSTREAM_URI);
+  expect(compilerSource).toContain('path: Some("/graphql/v1".to_owned())');
+  expect(compilerSource).toContain(`TomlValue::String("${POSTRUST_GRAPHQL_UPSTREAM_URI}".to_owned())`);
   for (const blocked of [...PUBLISHED_POSTRUST_PATHS.filter((p) => p !== POSTRUST_GRAPHQL_UPSTREAM_URI), ...POSTRUST_GRAPHQL_EVALUATION_PATHS]) {
-    expect(compilerSource).not.toContain(`path = "${blocked}"`);
+    expect(compilerSource).not.toContain(`path: Some("${blocked}".to_owned())`);
   }
 });
 

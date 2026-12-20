@@ -435,90 +435,19 @@ impl DistributedLockPort for InMemoryLockStore {
     }
 }
 
-/// Hybrid Tenant-Isolated Postgres Lock & Idempotency Store:
-/// - Prefers the tenant's own `role_<ref>` database connection pool in `TenantCacheRegistry`
-///   (`public.supacloud_distributed_locks` & `public.supacloud_idempotency_keys`), achieving
-///   100% tenant isolation and zero control-plane database dependency.
-/// - Falls back to the control-plane Postgres client (`project_distributed_locks` &
-///   `project_idempotency_keys`) or `InMemoryLockStore` when `<ref>_pgredis.env` is absent.
+/// Tenant-Isolated Postgres Lock & Idempotency Store.
+///
+/// All lock and idempotency operations are pinned to each tenant's own
+/// `role_<ref>` database pool. Failures never fall back to a second store
+/// (control-plane table or process memory), preventing split-brain leases
+/// when a tenant pool is unavailable or a request is retried.
 pub struct TenantPostgresLockStore {
     pub tenant_registry: Arc<TenantCacheRegistry>,
-    pub control_db_dsn: Option<String>,
-    pub fallback_memory: InMemoryLockStore,
-    control_pool: Option<deadpool_postgres::Pool>,
-    control_schema_ready: tokio::sync::OnceCell<()>,
 }
 
 impl TenantPostgresLockStore {
-    pub fn new(tenant_registry: Arc<TenantCacheRegistry>, control_db_dsn: Option<String>) -> Self {
-        let control_pool = control_db_dsn
-            .as_deref()
-            .and_then(|dsn| supacloud_runtime_core::pg_pool::build_pg_pool(dsn, 8).ok());
-        Self {
-            tenant_registry,
-            control_db_dsn,
-            fallback_memory: InMemoryLockStore::default(),
-            control_pool,
-            control_schema_ready: tokio::sync::OnceCell::new(),
-        }
-    }
-
-    async fn get_control_client(&self) -> Result<Option<deadpool_postgres::Object>, LockError> {
-        let Some(ref pool) = self.control_pool else {
-            if self.control_db_dsn.is_some() {
-                return Err(LockError::Unavailable(
-                    "control DB pool unavailable".to_owned(),
-                ));
-            }
-            return Ok(None);
-        };
-        let obj = pool
-            .get()
-            .await
-            .map_err(|e| LockError::Unavailable(e.to_string()))?;
-        Ok(Some(obj))
-    }
-
-    async fn ensure_control_schema(
-        &self,
-        client: &tokio_postgres::Client,
-    ) -> Result<(), LockError> {
-        self.control_schema_ready
-            .get_or_try_init(|| async {
-                client
-                    .batch_execute(
-                        "CREATE TABLE IF NOT EXISTS project_distributed_locks (
-                            project_ref text NOT NULL,
-                            lock_key text NOT NULL,
-                            owner text NOT NULL,
-                            fencing_token bigint NOT NULL DEFAULT 1,
-                            expires_at timestamptz NOT NULL,
-                            updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-                            PRIMARY KEY (project_ref, lock_key)
-                        );
-                        CREATE INDEX IF NOT EXISTS idx_proj_distributed_locks_exp
-                            ON project_distributed_locks (expires_at);
-                        CREATE TABLE IF NOT EXISTS project_idempotency_keys (
-                            project_ref text NOT NULL,
-                            idem_key text NOT NULL,
-                            request_hash text NOT NULL,
-                            status text NOT NULL CHECK (status IN ('in_progress', 'completed')),
-                            status_code integer,
-                            response_headers jsonb NOT NULL DEFAULT '{}'::jsonb,
-                            response_body jsonb,
-                            expires_at timestamptz NOT NULL,
-                            created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-                            updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-                            PRIMARY KEY (project_ref, idem_key)
-                        );
-                        CREATE INDEX IF NOT EXISTS idx_proj_idempotency_exp
-                            ON project_idempotency_keys (expires_at);",
-                    )
-                    .await
-                    .map_err(|e| LockError::Unavailable(e.to_string()))
-            })
-            .await
-            .map(|_| ())
+    pub fn new(tenant_registry: Arc<TenantCacheRegistry>) -> Self {
+        Self { tenant_registry }
     }
 }
 
@@ -834,41 +763,22 @@ impl DistributedLockPort for TenantPostgresLockStore {
             };
             let ttl_ms = clamp_ttl(input.ttl_ms, DEFAULT_LOCK_TTL_MS, MAX_LOCK_TTL_MS);
             let expires_at_ms = now_ms.saturating_add(ttl_ms);
-
-            if let Ok(lease) = self.tenant_registry.acquire(project_ref).await {
-                if let Some(res) = lease
-                    .locks_acquire(project_ref, &key, &owner, now_ms, expires_at_ms)
-                    .await
-                {
-                    return res;
-                }
-            }
-
-            if let Some(client) = self.get_control_client().await? {
-                self.ensure_control_schema(&client).await?;
-                return execute_sql_lock_acquire(
-                    &client,
-                    "project_distributed_locks",
-                    project_ref,
-                    &key,
-                    &owner,
-                    now_ms,
-                    expires_at_ms,
-                )
-                .await;
-            }
-
-            self.fallback_memory
-                .acquire(
-                    project_ref,
-                    AcquireLockInput {
-                        key,
-                        owner: Some(owner),
-                        ttl_ms: Some(ttl_ms),
-                    },
-                    now_ms,
-                )
+            let lease = self
+                .tenant_registry
+                .acquire(project_ref)
                 .await
+                .map_err(|e| {
+                    LockError::Unavailable(format!("tenant lock store unavailable: {e}"))
+                })?;
+            match lease
+                .locks_acquire(project_ref, &key, &owner, now_ms, expires_at_ms)
+                .await
+            {
+                Some(result) => result,
+                None => Err(LockError::Unavailable(
+                    "tenant pgredis lock store is unavailable".to_owned(),
+                )),
+            }
         })
     }
 
@@ -883,41 +793,22 @@ impl DistributedLockPort for TenantPostgresLockStore {
             let owner = validate_key(&input.owner, "lock owner", 256)?;
             let ttl_ms = clamp_ttl(input.ttl_ms, DEFAULT_LOCK_TTL_MS, MAX_LOCK_TTL_MS);
             let expires_at_ms = now_ms.saturating_add(ttl_ms);
-
-            if let Ok(lease) = self.tenant_registry.acquire(project_ref).await {
-                if let Some(res) = lease
-                    .locks_renew(project_ref, &key, &owner, now_ms, expires_at_ms)
-                    .await
-                {
-                    return res;
-                }
-            }
-
-            if let Some(client) = self.get_control_client().await? {
-                self.ensure_control_schema(&client).await?;
-                return execute_sql_lock_renew(
-                    &client,
-                    "project_distributed_locks",
-                    project_ref,
-                    &key,
-                    &owner,
-                    now_ms,
-                    expires_at_ms,
-                )
-                .await;
-            }
-
-            self.fallback_memory
-                .renew(
-                    project_ref,
-                    RenewLockInput {
-                        key,
-                        owner,
-                        ttl_ms: Some(ttl_ms),
-                    },
-                    now_ms,
-                )
+            let lease = self
+                .tenant_registry
+                .acquire(project_ref)
                 .await
+                .map_err(|e| {
+                    LockError::Unavailable(format!("tenant lock store unavailable: {e}"))
+                })?;
+            match lease
+                .locks_renew(project_ref, &key, &owner, now_ms, expires_at_ms)
+                .await
+            {
+                Some(result) => result,
+                None => Err(LockError::Unavailable(
+                    "tenant pgredis lock store is unavailable".to_owned(),
+                )),
+            }
         })
     }
 
@@ -929,28 +820,19 @@ impl DistributedLockPort for TenantPostgresLockStore {
         Box::pin(async move {
             let key = validate_key(&input.key, "lock key", 512)?;
             let owner = validate_key(&input.owner, "lock owner", 256)?;
-
-            if let Ok(lease) = self.tenant_registry.acquire(project_ref).await {
-                if let Some(res) = lease.locks_release(project_ref, &key, &owner).await {
-                    return res;
-                }
-            }
-
-            if let Some(client) = self.get_control_client().await? {
-                self.ensure_control_schema(&client).await?;
-                return execute_sql_lock_release(
-                    &client,
-                    "project_distributed_locks",
-                    project_ref,
-                    &key,
-                    &owner,
-                )
-                .await;
-            }
-
-            self.fallback_memory
-                .release(project_ref, ReleaseLockInput { key, owner })
+            let lease = self
+                .tenant_registry
+                .acquire(project_ref)
                 .await
+                .map_err(|e| {
+                    LockError::Unavailable(format!("tenant lock store unavailable: {e}"))
+                })?;
+            match lease.locks_release(project_ref, &key, &owner).await {
+                Some(result) => result,
+                None => Err(LockError::Unavailable(
+                    "tenant pgredis lock store is unavailable".to_owned(),
+                )),
+            }
         })
     }
 
@@ -965,41 +847,22 @@ impl DistributedLockPort for TenantPostgresLockStore {
             let request_hash = validate_key(&input.request_hash, "request_hash", 256)?;
             let ttl_ms = clamp_ttl(input.ttl_ms, DEFAULT_IDEM_TTL_MS, MAX_IDEM_TTL_MS);
             let expires_at_ms = now_ms.saturating_add(ttl_ms);
-
-            if let Ok(lease) = self.tenant_registry.acquire(project_ref).await {
-                if let Some(res) = lease
-                    .idempotency_begin(project_ref, &key, &request_hash, now_ms, expires_at_ms)
-                    .await
-                {
-                    return res;
-                }
-            }
-
-            if let Some(client) = self.get_control_client().await? {
-                self.ensure_control_schema(&client).await?;
-                return execute_sql_idempotency_begin(
-                    &client,
-                    "project_idempotency_keys",
-                    project_ref,
-                    &key,
-                    &request_hash,
-                    now_ms,
-                    expires_at_ms,
-                )
-                .await;
-            }
-
-            self.fallback_memory
-                .begin_idempotency(
-                    project_ref,
-                    IdempotencyBeginInput {
-                        key,
-                        request_hash,
-                        ttl_ms: Some(ttl_ms),
-                    },
-                    now_ms,
-                )
+            let lease = self
+                .tenant_registry
+                .acquire(project_ref)
                 .await
+                .map_err(|e| {
+                    LockError::Unavailable(format!("tenant lock store unavailable: {e}"))
+                })?;
+            match lease
+                .idempotency_begin(project_ref, &key, &request_hash, now_ms, expires_at_ms)
+                .await
+            {
+                Some(result) => result,
+                None => Err(LockError::Unavailable(
+                    "tenant pgredis idempotency store is unavailable".to_owned(),
+                )),
+            }
         })
     }
 
@@ -1011,47 +874,28 @@ impl DistributedLockPort for TenantPostgresLockStore {
         Box::pin(async move {
             let key = validate_key(&input.key, "idempotency key", 512)?;
             let status_code = input.status_code.clamp(100, 599);
-
-            if let Ok(lease) = self.tenant_registry.acquire(project_ref).await {
-                if let Some(res) = lease
-                    .idempotency_complete(
-                        project_ref,
-                        &key,
-                        status_code,
-                        input.headers.clone(),
-                        input.body.clone(),
-                    )
-                    .await
-                {
-                    return res;
-                }
-            }
-
-            if let Some(client) = self.get_control_client().await? {
-                self.ensure_control_schema(&client).await?;
-                return execute_sql_idempotency_complete(
-                    &client,
-                    "project_idempotency_keys",
+            let lease = self
+                .tenant_registry
+                .acquire(project_ref)
+                .await
+                .map_err(|e| {
+                    LockError::Unavailable(format!("tenant lock store unavailable: {e}"))
+                })?;
+            match lease
+                .idempotency_complete(
                     project_ref,
                     &key,
                     status_code,
-                    input.headers,
-                    input.body,
-                )
-                .await;
-            }
-
-            self.fallback_memory
-                .complete_idempotency(
-                    project_ref,
-                    IdempotencyCompleteInput {
-                        key,
-                        status_code,
-                        headers: input.headers,
-                        body: input.body,
-                    },
+                    input.headers.clone(),
+                    input.body.clone(),
                 )
                 .await
+            {
+                Some(result) => result,
+                None => Err(LockError::Unavailable(
+                    "tenant pgredis idempotency store is unavailable".to_owned(),
+                )),
+            }
         })
     }
 
@@ -1062,27 +906,19 @@ impl DistributedLockPort for TenantPostgresLockStore {
     ) -> BoxFuture<'a, Result<IdempotencyFailResult, LockError>> {
         Box::pin(async move {
             let key = validate_key(&input.key, "idempotency key", 512)?;
-
-            if let Ok(lease) = self.tenant_registry.acquire(project_ref).await {
-                if let Some(res) = lease.idempotency_fail(project_ref, &key).await {
-                    return res;
-                }
-            }
-
-            if let Some(client) = self.get_control_client().await? {
-                self.ensure_control_schema(&client).await?;
-                return execute_sql_idempotency_fail(
-                    &client,
-                    "project_idempotency_keys",
-                    project_ref,
-                    &key,
-                )
-                .await;
-            }
-
-            self.fallback_memory
-                .fail_idempotency(project_ref, IdempotencyFailInput { key })
+            let lease = self
+                .tenant_registry
+                .acquire(project_ref)
                 .await
+                .map_err(|e| {
+                    LockError::Unavailable(format!("tenant lock store unavailable: {e}"))
+                })?;
+            match lease.idempotency_fail(project_ref, &key).await {
+                Some(result) => result,
+                None => Err(LockError::Unavailable(
+                    "tenant pgredis idempotency store is unavailable".to_owned(),
+                )),
+            }
         })
     }
 }

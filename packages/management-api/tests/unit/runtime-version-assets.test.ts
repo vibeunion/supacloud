@@ -126,7 +126,6 @@ describe("runtime companion version assets", () => {
     expect(setup).toContain('source "${SCRIPT_DIR}/scripts/lib/release_assets.sh"');
     expect(setup).toContain("supacloud_fetch_component_release management-api");
     expect(setup).toContain("supacloud_fetch_component_release edge-runtime");
-    expect(setup).toContain("supacloud_fetch_component_release pgredis-runtime");
     expect(setup).toContain("supacloud_download_release_asset");
     expect(setup).toContain("ensure_release_attestation_verifier");
     expect(setup).not.toContain("releases/latest/download");
@@ -524,7 +523,6 @@ describe("runtime companion version assets", () => {
       const invocations = readFileSync(calls, "utf8").trim().split("\n");
       expect(invocations.filter((line) => line === "fetch:management-api")).toHaveLength(2);
       expect(invocations.filter((line) => line === "fetch:edge-runtime")).toHaveLength(2);
-      expect(invocations.filter((line) => line === "fetch:pgredis-runtime")).toHaveLength(2);
       for (const asset of [
         "supacloud-linux-amd64",
         "web-console-build.tar.gz",
@@ -532,7 +530,6 @@ describe("runtime companion version assets", () => {
         "supacloud-image-linux-amd64",
         "supacloud-realtime-gateway-linux-amd64",
         "supacloud-edge-runtime-linux-amd64",
-        "supacloud-pgredis-runtime-linux-amd64",
       ]) {
         expect(invocations.filter((line) => line === `asset:${asset}`)).toHaveLength(2);
       }

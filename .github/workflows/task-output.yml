@@ -59,7 +59,7 @@ jobs:
         run: bun run packages/management-api/tests/integration/background-attempt.postgres.ts
       - name: Compile standalone retention command and validate safe CLI defaults
         run: |
-          bun build packages/management-api/scripts/task-output-retention.ts --compile --outfile /tmp/task-output-retention
+          bun build packages/management-api/scripts/task-output-retention.ts --compile --bytecode --trim --format=esm --outfile /tmp/task-output-retention
           if /tmp/task-output-retention --apply; then
             echo 'Missing fingerprint and database configuration must fail'; exit 1
           fi

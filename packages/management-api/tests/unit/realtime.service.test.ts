@@ -16,7 +16,6 @@ import {
   validateRealtimeSecretConfiguration,
 } from "../../src/services/realtime.service";
 import { buildRealtimeTenantPayload } from "../../src/services/realtime-tenant-payload";
-import { resetGatewayHealthState, runGatewayHealthCheck } from "../../src/workers/gateway-health.worker";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -659,7 +658,7 @@ describe("Realtime in-memory tenant registry reconciliation", () => {
     }
   });
 
-  test("systemd unit, CLI parser, gateway health check, and platform service restart wire Realtime reconciliation", async () => {
+  test("systemd unit, CLI parser, and platform service restart wire Realtime reconciliation", async () => {
     expect(parseRealtimeReconcileCliArgs(["--only-missing", "--json"])).toEqual({
       onlyMissing: true,
       json: true,
@@ -682,30 +681,5 @@ describe("Realtime in-memory tenant registry reconciliation", () => {
     });
     expect(receipt.success).toBe(true);
     expect(realtimeReconcileCount).toBe(1);
-
-    globalThis.fetch = (async () => Response.json({})) as typeof fetch;
-    resetGatewayHealthState();
-    let healthRealtimeChecks = 0;
-    await runGatewayHealthCheck({
-      reconcileAll: async () => ({
-        tenants: { success: true, updated: 1, errors: [] },
-        hostedAuth: { success: true },
-        frontends: { total: 0, configured: 0, skipped: 0, errors: [] },
-      }),
-      reconcileRealtime: async () => {
-        healthRealtimeChecks += 1;
-      },
-    });
-    await runGatewayHealthCheck({
-      reconcileAll: async () => ({
-        tenants: { success: true, updated: 1, errors: [] },
-        hostedAuth: { success: true },
-        frontends: { total: 0, configured: 0, skipped: 0, errors: [] },
-      }),
-      reconcileRealtime: async () => {
-        healthRealtimeChecks += 1;
-      },
-    });
-    expect(healthRealtimeChecks).toBe(2);
   });
 });

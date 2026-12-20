@@ -59,6 +59,7 @@ ${databaseFactory}
 
 interface DeliveryHttpHost {
   fetch(request: Request): Response | Promise<Response>;
+  routes?: Readonly<Record<string, Readonly<Record<string, (request: Request) => Response | Promise<Response>>>>>;
   close(): void | Promise<void>;
   ready?(): boolean | Promise<boolean>;
 }
@@ -92,22 +93,55 @@ ${database ? "    await closeDatabase();" : ""}
     await closeHost();
     throw new Error("Invalid delivery HTTP readiness hook.");
   }
+  if (
+    host.routes !== undefined
+    && (typeof host.routes !== "object" || host.routes === null || Array.isArray(host.routes))
+  ) {
+    await closeHost();
+    throw new Error("Invalid delivery HTTP routes.");
+  }
+  const handleProbe = async (request: Request) => {
+    if (request.method !== "GET") return new Response(null, { status: 405 });
+    const ready = !signal.aborted && (host.ready ? await host.ready() === true : true) && !signal.aborted;
+    return Response.json({ identity, ready }, {
+      status: ready ? 200 : 503, headers: { "cache-control": "no-store" },
+    });
+  };
+  const dispatchFallback = async (request: Request) => {
+    if (identity && new URL(request.url).pathname === ${JSON.stringify(APPLICATION_RUNTIME_PROBE_PATH)}) {
+      return handleProbe(request);
+    }
+    return host.fetch(request);
+  };
+  const deliveryHttpMethods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
+  let deliveryRoutes: Record<string, Record<string, (request: Request) => Response | Promise<Response>>> | undefined;
+  if (host.routes) {
+    for (const [routePath, handlers] of Object.entries(host.routes)) {
+      if (identity && routePath === ${JSON.stringify(APPLICATION_RUNTIME_PROBE_PATH)}) continue;
+      if (!handlers || typeof handlers !== "object" || Array.isArray(handlers)) continue;
+      deliveryRoutes ??= {};
+      const methodHandlers: Record<string, (request: Request) => Response | Promise<Response>> = { ...handlers };
+      for (const method of deliveryHttpMethods) {
+        methodHandlers[method] ??= dispatchFallback;
+      }
+      deliveryRoutes[routePath] = methodHandlers;
+    }
+    if (identity && deliveryRoutes) {
+      const probeHandlers: Record<string, (request: Request) => Response | Promise<Response>> = {};
+      for (const method of deliveryHttpMethods) {
+        probeHandlers[method] = handleProbe;
+      }
+      deliveryRoutes[${JSON.stringify(APPLICATION_RUNTIME_PROBE_PATH)}] = probeHandlers;
+    }
+  }
   if (signal.aborted) { await closeHost(); return undefined; }
   let server: ReturnType<typeof serveDeliveryHttp>;
   try {
     server = serveDeliveryHttp({
       hostname, port,
       development: false,
-      fetch: async (request) => {
-        if (identity && new URL(request.url).pathname === ${JSON.stringify(APPLICATION_RUNTIME_PROBE_PATH)}) {
-          if (request.method !== "GET") return new Response(null, { status: 405 });
-          const ready = !signal.aborted && (host.ready ? await host.ready() === true : true) && !signal.aborted;
-          return Response.json({ identity, ready }, {
-            status: ready ? 200 : 503, headers: { "cache-control": "no-store" },
-          });
-        }
-        return host.fetch(request);
-      },
+      ...(deliveryRoutes ? { routes: deliveryRoutes } : {}),
+      fetch: dispatchFallback,
       error: () => new Response("Internal Server Error", { status: 500 }),
     });
   } catch {

@@ -106,7 +106,7 @@ const PLATFORM_LOG_UNITS: Readonly<
   storage: ["supacloud-storage.service"],
   realtime: ["supacloud-realtime-gateway.service", "supacloud-realtime.service"],
   postgresql: ["patroni.service"],
-  pgredis: ["supacloud-pgredis-runtime.service"],
+  pgredis: ["supacloud-data-gateway.service"],
   opsd: ["supacloud-opsd.service"],
   data_gateway: ["supacloud-data-gateway.service"],
   worker_supervisor: ["supacloud-worker-supervisor.service"],
@@ -200,7 +200,7 @@ function systemdUnitForService(service: CanonicalPlatformService): string {
     case "postgresql":
       return "patroni.service";
     case "pgredis":
-      return "supacloud-pgredis-runtime.service";
+      return "supacloud-data-gateway.service";
     case "opsd":
       return "supacloud-opsd.service";
     case "data_gateway":
