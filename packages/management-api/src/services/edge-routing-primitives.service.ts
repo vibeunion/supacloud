@@ -6,7 +6,7 @@ import { projectRepository } from "../repositories/project.repository";
 import { egressProxyService, EgressPolicyError } from "./egress-proxy.service";
 import { AppError, NotFoundError, ValidationError } from "../utils/errors";
 import { isBlockedOutboundAddress } from "../utils/outbound-http";
-import { getConfiguredMmdbReader, type MmdbReader } from "../utils/mmdb-reader";
+import { getConfiguredPlatformdMmdbReader, type MmdbLookupProvider } from "./rust-platformd";
 
 const SLUG_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const ALLOWED_REDIRECT_CODES = new Set([301, 302, 307, 308]);
@@ -85,7 +85,7 @@ export function extractClientIp(request: Request): string {
 export function lookupGeoIp(
   ipInput: string,
   customCidrs: readonly GeoIpCidrEntry[] = [],
-  options: { mmdbReader?: MmdbReader | null } = {},
+  options: { mmdbReader?: MmdbLookupProvider | null } = {},
 ): GeoIpLookupResult {
   const ip = ipInput.trim();
   const family = isIP(ip);
@@ -109,7 +109,7 @@ export function lookupGeoIp(
     };
   }
 
-  const reader = options.mmdbReader !== undefined ? options.mmdbReader : getConfiguredMmdbReader();
+  const reader = options.mmdbReader !== undefined ? options.mmdbReader : getConfiguredPlatformdMmdbReader();
   if (reader) {
     const mmdbMatch = reader.lookup(ip);
     if (mmdbMatch && (mmdbMatch.country_code || mmdbMatch.region || mmdbMatch.city || mmdbMatch.asn)) {

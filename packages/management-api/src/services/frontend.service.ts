@@ -37,10 +37,12 @@ import { FrontendDomainService } from "./frontend-domain.service";
 import { FrontendRecordService } from "./frontend-record.service";
 import {
   assertSystemdValue,
+  installManagedSystemdUnit,
   prepareSvelteKitRuntime,
+  removeManagedSystemdUnit,
   renderSvelteKitSystemdUnit,
-} from "./frontend-runtime";
-import { installManagedSystemdUnit, removeManagedSystemdUnit, tenantRuntimeService } from "./rust-opsd.service";
+  tenantRuntimeService,
+} from "./rust-opsd.service";
 import {
   withFrontendDeploymentLock,
   type FrontendDeploymentLock,
@@ -306,7 +308,7 @@ export class FrontendService {
     return false;
   }
 
-  // ── CRUD ──────────────────────────────────────────────────────────
+  // ── CRUD ────────────────────────────────────────────────────────
 
   async listDeployments(projectRef: string): Promise<FrontendDeployment[]> {
     if (typeof projectRef !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(projectRef)) {
@@ -1393,7 +1395,7 @@ WantedBy=multi-user.target
     }
   }
 
-  // ── Misc ──────────────────────────────────────────────────────────
+  // ── Misc ────────────────────────────────────────────────────────
 
   async getBuildLog(projectRef: string, deploymentId: string): Promise<string> {
     const deployment = await this.getDeployment(projectRef, deploymentId);
