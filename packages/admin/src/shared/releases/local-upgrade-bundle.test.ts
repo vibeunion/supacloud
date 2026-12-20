@@ -24,7 +24,7 @@ import {
 import {
     LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY,
     RELEASE_BUNDLE_SIZE_LIMITS,
-} from "../../../../management-api/src/release-manifest";
+} from "@supacloud/delivery/release-manifest";
 import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_FILENAME,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_JSONL,
@@ -440,6 +440,7 @@ describe("local upgrade download trust boundary", () => {
         if (!node) return;
         const directory = mkdtempSync(join(tmpdir(), "supacloud-admin-node-runtime-"));
         try {
+            writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "module" }));
             const build = await Bun.build({
                 entrypoints: [join(import.meta.dir, "local-upgrade-bundle.ts")],
                 target: "node",
