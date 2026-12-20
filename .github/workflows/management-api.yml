@@ -1362,6 +1362,45 @@ jobs:
           docker start $(docker ps -a -q --filter "ancestor=supabase/gotrue:v2.199.0") || true
           sleep 4
 
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust opsd build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+
+      - name: Build Rust opsd
+        run: cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
+
+      - name: Start Rust opsd fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/supacloud-state" "$RUNNER_TEMP/supacloud-frontends" \
+            "$RUNNER_TEMP/supacloud-functions" "$RUNNER_TEMP/supacloud-snapshots" \
+            "$RUNNER_TEMP/supacloud-tenants"
+          setsid --fork env \
+            DATABASE_URL=postgresql://supabase_admin:postgres@localhost:5432/postgres \
+            OPSD_BIND_HOST=127.0.0.1 OPSD_PORT=9110 \
+            OPSD_CONTROL_TOKEN=ci-opsd-control-token \
+            PINGAP_ADMIN_URL=http://127.0.0.1:2019 \
+            SUPACLOUD_STATE_DIR="$RUNNER_TEMP/supacloud-state" \
+            SUPACLOUD_FRONTEND_DIR="$RUNNER_TEMP/supacloud-frontends" \
+            SUPACLOUD_FUNCTIONS_DIR="$RUNNER_TEMP/supacloud-functions" \
+            SUPACLOUD_SNAPSHOT_DIR="$RUNNER_TEMP/supacloud-snapshots" \
+            SUPACLOUD_TENANTS_DIR="$RUNNER_TEMP/supacloud-tenants" \
+            crates/target/debug/supacloud-opsd serve \
+            > "${RUNNER_TEMP}/opsd.log" 2>&1 < /dev/null
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:9110/health >/dev/null 2>&1; then
+              echo "Rust opsd is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Rust opsd did not become ready" >&2
+          cat "${RUNNER_TEMP}/opsd.log" >&2 || true
+          exit 1
+
       - name: Launch API & Execute Full Defenses
         working-directory: packages/management-api
         run: |
@@ -1438,6 +1477,8 @@ jobs:
           REALTIME_ADMIN_URL: http://127.0.0.1:4000
           PG_HOST: 127.0.0.1
           SUPACLOUD_GATEWAY_ADMIN_URL: http://127.0.0.1:2019
+          SUPACLOUD_OPSD_URL: http://127.0.0.1:9110
+          OPSD_CONTROL_TOKEN: ci-opsd-control-token
           S3_ENDPOINT: http://127.0.0.1:9001
           S3_REGION: us-east-1
           STORAGE_TYPE: s3
@@ -1448,6 +1489,10 @@ jobs:
       - name: Dump Realtime gateway log
         if: failure()
         run: cat "${RUNNER_TEMP}/realtime-gateway.log" || true
+
+      - name: Dump Rust opsd log
+        if: failure()
+        run: cat "${RUNNER_TEMP}/opsd.log" || true
 
       - name: Stop patched Postrust
         if: always()
