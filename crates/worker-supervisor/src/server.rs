@@ -340,6 +340,41 @@ async fn forward_to_bun_worker(
         slug,
         subpath
     );
+    #[cfg(unix)]
+    if let Ok(endpoint) = supacloud_runtime_core::uds::ServiceEndpoint::parse(&state.bun_worker_url) {
+        if let Some(socket_path) = endpoint.unix_path_ref() {
+            let mut forwarded = Vec::new();
+            for (name, value) in &headers {
+                let lower = name.as_str().to_ascii_lowercase();
+                if matches!(lower.as_str(), "host" | "content-length" | "connection" | "x-project-ref" | "x-supacloud-project-ref") {
+                    continue;
+                }
+                if let Ok(value) = value.to_str() {
+                    forwarded.push((name.as_str(), value));
+                }
+            }
+            forwarded.push(("x-project-ref", &project_ref));
+            forwarded.push(("x-supacloud-project-ref", &project_ref));
+            let path = format!("/{slug}{subpath}");
+            return match supacloud_runtime_core::uds::uds_http1_exchange(
+                socket_path,
+                method.as_str(),
+                &path,
+                &forwarded,
+                &body,
+            )
+            .await
+            {
+                Ok((status, bytes)) => (
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+                    bytes,
+                )
+                    .into_response(),
+                Err(err) => map_sup_err(SupervisorError::ExecutionFailed(err.to_string())),
+            };
+        }
+    }
+
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
     let mut outbound = state.http.request(req_method, &target);
