@@ -3,16 +3,8 @@
 # This is the CANONICAL systemd unit for the management API.
 # The installer (install.sh) deploys this file to /etc/systemd/system/supacloud.service.
 #
-# Two startup modes are supported:
-#   1. Production (default): Uses the compiled global CLI binary ($BIN_TARGET)
-#   2. Development: Uses bun directly (set EXEC_MODE=bun in environment)
-#
-# The installer writes this file with ExecStart pointing to the compiled binary.
-# To switch to dev mode, override ExecStart in an override file:
-#   systemctl edit supacloud
-#   [Service]
-#   ExecStart=/usr/local/bin/bun run src/index.ts
-#   WorkingDirectory=/opt/supacloud/management-api
+# Production (default): /usr/local/bin/supacloud hardlinks directly to the
+# single multicall Rust binary (supacloud-platformd -> DaemonPersonality::Api).
 
 [Unit]
 Description=SupaCloud Management API Server
@@ -49,8 +41,8 @@ SystemCallFilter=~@mount @reboot @swap @raw-io @keyring
 SystemCallArchitectures=native
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETGID CAP_SETUID
 
-MemoryMax=4G
-MemoryHigh=3G
+MemoryMax=512M
+MemoryHigh=384M
 CPUQuota=400%
 TasksMax=4096
 
