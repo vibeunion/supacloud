@@ -1,0 +1,34 @@
+[package]
+name = "supacloud-control-bff"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Unified Rust axum :8080 SupaCloud control-plane BFF, Studio/CLI session auth, worker role runtime, observability, and Studio static host integration"
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+hex.workspace = true
+http.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+supacloud-meta-db.workspace = true
+supacloud-opsd.workspace = true
+supacloud-runtime-core.workspace = true
+supacloud-studio-host.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
