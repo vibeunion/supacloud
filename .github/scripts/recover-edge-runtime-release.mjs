@@ -31,7 +31,7 @@ export const EDGE_RUNTIME_BUILD_INPUTS = [
   '.env.production',
   'tsconfig.json',
   'tsconfig.base.json',
-  'scripts/generate_release_manifest.ts',
+  'crates/platformd/src/release_manifest.rs',
   'packages/management-api/src/release-manifest.ts',
 ];
 

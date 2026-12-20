@@ -159,7 +159,7 @@ No host was upgraded, no image was retagged, and npm was not published.
 ## 2026-12-07 PostgreSQL 19 容器与 Lite 基线
 
 - Docker（`docker/self-host/postgres`、`docker/dev`、`docker/approval`、`infrastructure/restore-drill`）与 Podman（`podman/self-host/postgres`）镜像基础镜像升级至 `postgres:19-bookworm`，安装 PGDG 19（含 `postgresql-19-pgaudit` 19.0 GA）与 Pigsty APT `postgresql-19-*` 扩展包（含 `postgresql-19-pg-durable` 0.2.9 与 `postgresql-19-documentdb` 1.2）；已退役的 `pg_graphql` 同步从 Podman `Containerfile`、`verify-extensions.sh` 及管理端能力目录标为弃用并移除构建安装。
-- `timescaledb` 已确认未在 SupaCloud 使用：从 Pigsty `supabase` 模板 `pg_libs` 自动剥离（`patch_pigsty_tenant_hba.py` 与 `pigsty.ts`），并从控制台推荐扩展列表移除。
+- `timescaledb` 已确认未在 SupaCloud 使用：从 Pigsty `supabase` 模板 `pg_libs` 自动剥离（`patch_pigsty_tenant_hba.sh` 与 `pigsty.ts`），并从控制台推荐扩展列表移除。
 - `docker/dev/docker-compose.yml` 数据卷由 `pgdata18` 切至 `pgdata19`，保留旧 PG18 开发卷用于显式 dump/restore；`postgres-major-upgrade.service.ts`、`postgres_major_upgrade_executor.sh` 与 `postgres_major_upgrade_provider.sh` 已放行目标主版本 `19`。
 - SupaCloud Lite native 引擎默认版本从 Theseus `18.6.1` 升级至 `19.0.0`（四平台 SHA-256 已固定），PGlite 保持 `@electric-sql/pglite@0.6.1`（PostgreSQL 19.0）。
 - Pigsty 原生宿主安装仍维持 `PG_VERSION=18` 与 `PIGSTY_VERSION=v4.6.0`（`v4.6.0` 尚无 `pg19-*` 包别名，待 Pigsty `v4.7.0` 正式发版后再切换）。本轮仅包含仓库配置与本地契约测试验证，未执行线上宿主升级或镜像发布。
@@ -175,7 +175,7 @@ The source-build patch (`docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch`
 
 | 组件 | 旧版本 | 当前版本 | 破坏性/迁移关注点 | 本仓库处理 |
 | --- | --- | --- | --- | --- |
-| Pigsty | v4.6.0（原生新装 `PG_VERSION=18`） | v4.7.0（原生新装 `PG_VERSION=19`） | 上游将 PostgreSQL 19.0 纳入稳定 `pgsql` 源（EL9/10、Debian 12/13、Ubuntu 22/24/26 双架构；EL8 上限保持 PG15–18；PG14 退役），扩展目录扩充至 632 项（+7），PIG 1.13.0、Grafana 13.4.0、VictoriaMetrics 1.158.0、VictoriaLogs 1.55.0、etcd 3.7.4。`conf/supabase.yml`（`self-hosted/v0.8.6`）将 `pg_libs` 中的 `pgsodium` 切换为 `supabase_vault`（配合 `pg_secret_key` / `/pg/bin/pg-getkey`），仍包含 `timescaledb`、`supabase_etl_admin` `bypassrls: true` 与 `172.16.0.0/12` HBA 规则；`node_admin_ssh_exchange` 默认改为 `false`，证书签发由 certbot 改为 `lego`（`acme_sign: false`） | 所有安装与升级入口锁定 `v4.7.0`，新装显式向 `./configure -c supabase -v "${PG_VERSION}"` 传入 `19`，详见 [Upgrade to Pigsty 4.7](./upgrade-to-pigsty-4.7.md)。`patch_pigsty_tenant_hba.py` 与 `pigsty.ts` 同步剥离 `pg_libs` 和 `pg_databases` 中的 `timescaledb`，并保留 `172.17.0.0/16` HBA 收敛与 `supabase_etl_admin` `NOBYPASSRLS`。`scripts/upgrade_pigsty.sh` 自动保持存量主机的活跃 PG 主版本并拒绝跨大版本就地覆盖 `PGDATA`，同时修复为优先调用 `deploy.yml`。租户已有扩展在显式 `ALTER EXTENSION ... UPDATE` 前不会自动升级 |
+| Pigsty | v4.6.0（原生新装 `PG_VERSION=18`） | v4.7.0（原生新装 `PG_VERSION=19`） | 上游将 PostgreSQL 19.0 纳入稳定 `pgsql` 源（EL9/10、Debian 12/13、Ubuntu 22/24/26 双架构；EL8 上限保持 PG15–18；PG14 退役），扩展目录扩充至 632 项（+7），PIG 1.13.0、Grafana 13.4.0、VictoriaMetrics 1.158.0、VictoriaLogs 1.55.0、etcd 3.7.4。`conf/supabase.yml`（`self-hosted/v0.8.6`）将 `pg_libs` 中的 `pgsodium` 切换为 `supabase_vault`（配合 `pg_secret_key` / `/pg/bin/pg-getkey`），仍包含 `timescaledb`、`supabase_etl_admin` `bypassrls: true` 与 `172.16.0.0/12` HBA 规则；`node_admin_ssh_exchange` 默认改为 `false`，证书签发由 certbot 改为 `lego`（`acme_sign: false`） | 所有安装与升级入口锁定 `v4.7.0`，新装显式向 `./configure -c supabase -v "${PG_VERSION}"` 传入 `19`，详见 [Upgrade to Pigsty 4.7](./upgrade-to-pigsty-4.7.md)。`patch_pigsty_tenant_hba.sh` 与 `pigsty.ts` 同步剥离 `pg_libs` 和 `pg_databases` 中的 `timescaledb`，并保留 `172.17.0.0/16` HBA 收敛与 `supabase_etl_admin` `NOBYPASSRLS`。`scripts/upgrade_pigsty.sh` 自动保持存量主机的活跃 PG 主版本并拒绝跨大版本就地覆盖 `PGDATA`，同时修复为优先调用 `deploy.yml`。租户已有扩展在显式 `ALTER EXTENSION ... UPDATE` 前不会自动升级 |
 
 本节仅记录仓库配置、脚本与本地契约测试同步，未在任何真实服务器执行升级或部署（合码≠上线），不构成第二至第四道验收门的线上通过记录。
 

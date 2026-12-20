@@ -400,273 +400,51 @@ verify_bundle_directory() {
     fi
   done
 
-  if ! command -v python3 >/dev/null 2>&1; then
-    log_error "python3 is required to validate the offline bundle manifest and Ed25519 signature"
-    exit 1
-  fi
   if [[ -z "$TRUSTED_PUBLIC_KEY_PEM" ]]; then
     log_error "SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM is required to verify offline bundle signatures"
     exit 1
   fi
 
+  local verifier_bin=""
+  local repo_candidate pwd_repo
+  repo_candidate="$(cd -P "$SCRIPT_DIR/.." 2>/dev/null && pwd || true)"
+  pwd_repo="$(git rev-parse --show-toplevel 2>/dev/null || pwd || true)"
+  local candidate
+  local candidates=(
+    "${SUPACLOUD_PLATFORMD_BIN:-}"
+    "/usr/local/bin/supacloud-platformd"
+    "$SC_RELEASES_ROOT/current/core/bin/supacloud-platformd"
+    "$SC_RELEASES_ROOT/current/core/bin/supacloud-opsd"
+    "$SC_RELEASES_ROOT/current/core/bin/supacloud-edge-gateway"
+    "${repo_candidate:+$repo_candidate/crates/target/release/supacloud-platformd}"
+    "${repo_candidate:+$repo_candidate/crates/target/debug/supacloud-platformd}"
+    "${pwd_repo:+$pwd_repo/crates/target/release/supacloud-platformd}"
+    "${pwd_repo:+$pwd_repo/crates/target/debug/supacloud-platformd}"
+  )
+  if command -v supacloud-platformd >/dev/null 2>&1; then
+    candidates+=("$(command -v supacloud-platformd)")
+  fi
+  if [[ "${MAIN_CMD:-}" == "install" && ! -e "$SC_RELEASES_ROOT/current" ]]; then
+    candidates+=(
+      "$dir/core/bin/supacloud-platformd"
+      "$dir/core/bin/supacloud-opsd"
+    )
+  fi
+  for candidate in "${candidates[@]}"; do
+    if [[ -n "$candidate" && -x "$candidate" && ! -d "$candidate" ]] \
+      && ! head -c 80 "$candidate" 2>/dev/null | LC_ALL=C grep -q "SupaCloud CI Smoke Artifact:"; then
+      verifier_bin="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$verifier_bin" ]]; then
+    log_error "supacloud-platformd is required to validate the offline bundle manifest and Ed25519 signature"
+    exit 1
+  fi
+
   local manifest_meta=""
-  manifest_meta="$(OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$TRUSTED_PUBLIC_KEY_PEM" python3 - "$dir" <<'PY'
-import base64
-import hashlib
-import json
-import os
-import re
-import sys
-from pathlib import Path
-
-root = Path(sys.argv[1])
-manifest_path = root / "SUPACLOUD-OFFLINE-BUNDLE.json"
-sig_path = root / "SUPACLOUD-OFFLINE-BUNDLE.sig"
-
-def fail(message):
-    print(message, file=sys.stderr)
-    raise SystemExit(1)
-
-def load_pem_public_key(pem):
-    lines = [line.strip() for line in pem.strip().splitlines() if line.strip()]
-    if not lines or lines[0] != "-----BEGIN PUBLIC KEY-----" or lines[-1] != "-----END PUBLIC KEY-----":
-        fail("Trusted public key must be an SPKI PEM PUBLIC KEY block")
-    try:
-        der = base64.b64decode("".join(lines[1:-1]), validate=True)
-    except Exception as exc:
-        fail(f"Invalid trusted public key base64: {exc}")
-    if len(der) != 44 or der[:12] != bytes.fromhex("302a300506032b6570032100"):
-        fail("Trusted public key is not an Ed25519 SPKI key")
-    return der[12:]
-
-P = 2 ** 255 - 19
-L = 2 ** 252 + 27742317777372353535851937790883648493
-D = (-121665 * pow(121666, P - 2, P)) % P
-I = pow(2, (P - 1) // 4, P)
-
-def xrecover(y):
-    xx = (y * y - 1) * pow(D * y * y + 1, P - 2, P) % P
-    x = pow(xx, (P + 3) // 8, P)
-    if (x * x - xx) % P != 0:
-        x = (x * I) % P
-    if (x * x - xx) % P != 0:
-        fail("Invalid Ed25519 public key point")
-    if x % 2 != 0:
-        x = P - x
-    return x
-
-By = 4 * pow(5, P - 2, P) % P
-Bx = xrecover(By)
-B = (Bx % P, By % P)
-
-def edwards_add(P1, P2):
-    x1, y1 = P1
-    x2, y2 = P2
-    denom = (D * x1 * x2 * y1 * y2) % P
-    x3 = (x1 * y2 + x2 * y1) * pow(1 + denom, P - 2, P) % P
-    y3 = (y1 * y2 + x1 * x2) * pow(1 - denom, P - 2, P) % P
-    return x3, y3
-
-def scalarmult(P1, e):
-    if e == 0:
-        return (0, 1)
-    Q = scalarmult(P1, e // 2)
-    Q = edwards_add(Q, Q)
-    if e & 1:
-        Q = edwards_add(Q, P1)
-    return Q
-
-def decode_point(raw):
-    if len(raw) != 32:
-        fail("Invalid Ed25519 point length")
-    y = int.from_bytes(raw, "little") & ((1 << 255) - 1)
-    sign = raw[31] >> 7
-    if y >= P:
-        fail("Invalid Ed25519 point encoding")
-    x = xrecover(y)
-    if x & 1 != sign:
-        x = P - x
-    return x, y
-
-def verify_ed25519(public_key, message, signature):
-    if len(public_key) != 32 or len(signature) != 64:
-        return False
-    try:
-        R = decode_point(signature[:32])
-        A = decode_point(public_key)
-    except SystemExit:
-        return False
-    S = int.from_bytes(signature[32:], "little")
-    if S >= L:
-        return False
-    h = int.from_bytes(hashlib.sha512(signature[:32] + public_key + message).digest(), "little") % L
-    return scalarmult(B, S) == edwards_add(R, scalarmult(A, h))
-
-semver_re = re.compile(r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:[+-][A-Za-z0-9._-]+)?$")
-safe_id_re = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-relative_re = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]{1,256}$")
-sha256_re = re.compile(r"^[a-f0-9]{64}$")
-commit_re = re.compile(r"^[a-f0-9]{40}$")
-glibc_re = re.compile(r"^\d+\.\d+$")
-
-def require(condition, message):
-    if not condition:
-        fail(message)
-
-def file_sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-def allowed_bundle_files(manifest):
-    allowed = {
-        "SUPACLOUD-OFFLINE-BUNDLE.json",
-        "SUPACLOUD-OFFLINE-BUNDLE.sig",
-        "SHA256SUMS",
-    }
-    allowed.update(component["relative_path"] for component in manifest["components"])
-    if manifest["bundle_kind"] == "core":
-        allowed.update({
-            "install.sh",
-            "bin/supacloudctl",
-            "addons/README.txt",
-            "supacloud.install.example.yaml",
-            "systemd/supacloud-postgres.service",
-            "systemd/supacloud.service",
-            "systemd/supacloud-postrust.service",
-            "systemd/external/supacloud.service",
-            "systemd/external/supacloud-postrust.service",
-        })
-    return allowed
-
-def validate_manifest(obj):
-    require(isinstance(obj, dict), "Manifest must be a JSON object")
-    required = {
-        "schema", "bundle_id", "bundle_kind", "release_version", "architecture",
-        "built_at", "source_commit", "min_glibc_version", "supported_distro_families",
-        "total_unpacked_bytes", "components",
-    }
-    optional = {"addon_id", "target_component", "min_compatible_release"}
-    require(required.issubset(obj.keys()), "Manifest is missing required fields")
-    require(set(obj.keys()).issubset(required | optional), "Manifest contains unexpected fields")
-    require(obj["schema"] == "supacloud.offline-bundle-manifest.v1", "Unsupported manifest schema")
-    require(isinstance(obj["bundle_id"], str) and safe_id_re.match(obj["bundle_id"]), "Invalid bundle_id")
-    require(obj["bundle_kind"] in ("core", "addon", "patch"), "Invalid bundle_kind")
-    require(isinstance(obj["release_version"], str) and semver_re.match(obj["release_version"]), "Invalid release_version")
-    require(obj["architecture"] in ("amd64", "arm64"), "Invalid architecture")
-    require(isinstance(obj["built_at"], str) and 20 <= len(obj["built_at"]) <= 40, "Invalid built_at")
-    require(isinstance(obj["source_commit"], str) and commit_re.match(obj["source_commit"]), "Invalid source_commit")
-    require(isinstance(obj["min_glibc_version"], str) and glibc_re.match(obj["min_glibc_version"]), "Invalid min_glibc_version")
-    families = obj["supported_distro_families"]
-    allowed_families = {"debian", "ubuntu", "rhel", "openeuler", "anolis", "opencloudos"}
-    require(isinstance(families, list) and 1 <= len(families) <= 6 and all(f in allowed_families for f in families), "Invalid supported_distro_families")
-    require(isinstance(obj["total_unpacked_bytes"], int) and not isinstance(obj["total_unpacked_bytes"], bool) and obj["total_unpacked_bytes"] >= 1, "Invalid total_unpacked_bytes")
-    components = obj["components"]
-    require(isinstance(components, list) and 1 <= len(components) <= 32, "Invalid components list")
-    comp_required = {"id", "version", "category", "delivery_kind", "upgrade_class", "relative_path", "sha256", "size_bytes", "requires_db_backup", "supports_arm64_64k_page"}
-    comp_optional = {"patch_stamp", "health_endpoint", "systemd_unit"}
-    delivery_kinds = {"oci-image-archive", "native-binary", "static-web-archive", "systemd-template", "addon-archive", "repo-archive"}
-    ids = set()
-    total = 0
-    for comp in components:
-        require(isinstance(comp, dict), "Component entries must be objects")
-        require(comp_required.issubset(comp.keys()), "Component is missing required fields")
-        require(set(comp.keys()).issubset(comp_required | comp_optional), "Component contains unexpected fields")
-        require(isinstance(comp["id"], str) and safe_id_re.match(comp["id"]), "Invalid component id")
-        require(comp["id"] not in ids, f"Duplicate component id: {comp['id']}")
-        ids.add(comp["id"])
-        require(isinstance(comp["version"], str) and semver_re.match(comp["version"]), "Invalid component version")
-        require(comp["category"] in ("core", "addon"), "Invalid component category")
-        require(comp["delivery_kind"] in delivery_kinds, "Invalid component delivery_kind")
-        require(comp["upgrade_class"] in ("class-a", "class-b", "class-c"), "Invalid component upgrade_class")
-        require(isinstance(comp["relative_path"], str) and relative_re.match(comp["relative_path"]), "Invalid component relative_path")
-        require(isinstance(comp["sha256"], str) and sha256_re.match(comp["sha256"]), "Invalid component sha256")
-        require(isinstance(comp["size_bytes"], int) and not isinstance(comp["size_bytes"], bool) and comp["size_bytes"] >= 1, "Invalid component size_bytes")
-        require(isinstance(comp["requires_db_backup"], bool), "Invalid component requires_db_backup")
-        require(isinstance(comp["supports_arm64_64k_page"], bool), "Invalid component supports_arm64_64k_page")
-        if comp["upgrade_class"] == "class-b":
-            require(comp["requires_db_backup"], "Class-B component must require database backup")
-        total += comp["size_bytes"]
-    require(total == obj["total_unpacked_bytes"], "total_unpacked_bytes must equal sum of component sizes")
-    if obj["bundle_kind"] == "core":
-        needed = {"postgres", "postrust", "gotrue", "realtime-gateway", "edge-gateway", "management-api", "edge-runtime", "data-gateway", "image-gateway", "jit-gateway", "victoria-logs", "web-console"}
-        require(needed.issubset(ids), "Core manifest is missing required components")
-    if "addon_id" in obj:
-        require(isinstance(obj["addon_id"], str) and safe_id_re.match(obj["addon_id"]), "Invalid addon_id")
-    if "target_component" in obj:
-        require(isinstance(obj["target_component"], str) and safe_id_re.match(obj["target_component"]), "Invalid target_component")
-    if "min_compatible_release" in obj:
-        require(isinstance(obj["min_compatible_release"], str) and semver_re.match(obj["min_compatible_release"]), "Invalid min_compatible_release")
-    require(len(obj["built_at"]) >= 20 and obj["built_at"].endswith("Z"), "Invalid built_at timestamp")
-    require(obj["bundle_kind"] != "addon" or "addon_id" in obj, "Addon bundle requires addon_id")
-    if obj["bundle_kind"] == "patch":
-        require("target_component" in obj and len(components) == 1 and components[0]["id"] == obj["target_component"], "Patch bundle must contain exactly one matching target_component")
-    return obj
-
-try:
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest = validate_manifest(manifest)
-    canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    signature_text = sig_path.read_text(encoding="utf-8").strip()
-    require(bool(signature_text) and re.fullmatch(r"[A-Za-z0-9+/=]+", signature_text), "Invalid signature encoding")
-    signature = base64.b64decode(signature_text, validate=True)
-    require(len(signature) == 64, "Invalid Ed25519 signature length")
-    public_key = load_pem_public_key(os.environ.get("OFFLINE_TRUSTED_PUBLIC_KEY_PEM", ""))
-    require(verify_ed25519(public_key, canonical, signature), "Ed25519 signature verification failed")
-
-    allowed_files = allowed_bundle_files(manifest)
-    for entry in root.rglob("*"):
-        if entry.is_symlink():
-            fail(f"Bundle contains a symbolic link: {entry.relative_to(root).as_posix()}")
-        if entry.is_dir():
-            continue
-        relative = entry.relative_to(root).as_posix()
-        require(relative in allowed_files, f"Bundle contains an unexpected member: {relative}")
-    for relative in allowed_files:
-        candidate = root / relative
-        require(candidate.is_file() and not candidate.is_symlink(), f"Bundle is missing required file: {relative}")
-
-    checksum_path = root / "SHA256SUMS"
-    checksum_entries = {}
-    for raw_line in checksum_path.read_text(encoding="utf-8").splitlines():
-        if not raw_line:
-            continue
-        match = re.fullmatch(r"([a-f0-9]{64}) [ *](.+)", raw_line)
-        require(match is not None, "Invalid SHA256SUMS entry")
-        relative = match.group(2)
-        require(relative in allowed_files and relative != "SHA256SUMS", f"SHA256SUMS contains unsafe or unexpected path: {relative}")
-        require(relative not in checksum_entries, f"SHA256SUMS contains duplicate path: {relative}")
-        checksum_entries[relative] = match.group(1)
-    expected_entries = allowed_files - {"SHA256SUMS"}
-    require(set(checksum_entries) == expected_entries, "SHA256SUMS inventory does not match signed bundle contents")
-    for relative, expected_digest in checksum_entries.items():
-        actual_digest = file_sha256(root / relative)
-        require(actual_digest == expected_digest, f"SHA256SUMS mismatch for {relative}")
-    for component in manifest["components"]:
-        relative = component["relative_path"]
-        require(checksum_entries.get(relative) == component["sha256"], f"Component digest does not match signed manifest: {relative}")
-        require((root / relative).stat().st_size == component["size_bytes"], f"Component size does not match signed manifest: {relative}")
-except Exception as exc:
-    if isinstance(exc, SystemExit):
-        raise
-    fail(f"Offline bundle verification failed: {exc}")
-
-requires_backup = "true" if any(c.get("requires_db_backup") for c in manifest["components"]) else "false"
-all_64k_supported = "true" if all(c.get("supports_arm64_64k_page") for c in manifest["components"]) else "false"
-component_paths = ";".join(c["relative_path"] for c in manifest["components"])
-print("\t".join([
-    manifest["bundle_kind"],
-    manifest["release_version"],
-    manifest.get("addon_id", ""),
-    manifest.get("target_component", ""),
-    requires_backup,
-    component_paths,
-    all_64k_supported,
-]))
-PY
-)" || { log_error "Offline bundle manifest validation or Ed25519 signature verification failed in $dir"; exit 1; }
+  manifest_meta="$(OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$TRUSTED_PUBLIC_KEY_PEM" "$verifier_bin" verify-offline-bundle "$dir")" \
+    || { log_error "Offline bundle manifest validation or Ed25519 signature verification failed in $dir"; exit 1; }
   IFS=$'\t' read -r VERIFIED_BUNDLE_KIND VERIFIED_RELEASE_VERSION VERIFIED_ADDON_ID VERIFIED_TARGET_COMPONENT VERIFIED_REQUIRES_BACKUP VERIFIED_COMPONENT_PATHS VERIFIED_ALL_ARM64_64K_SUPPORTED <<<"$manifest_meta"
   local host_arch host_page_size
   host_arch="$(detect_arch)"

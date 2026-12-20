@@ -91,7 +91,7 @@ Generate a production-grade `.env`:
 
 ```bash
 cd docker/self-host
-python3 init-env.py --public-url https://api.example.com --studio-url https://studio.example.com --output .env
+bash ../../scripts/lib/platformd_exec.sh init-env --public-url https://api.example.com --studio-url https://studio.example.com --output .env
 ```
 
 The command also creates the private `DASHBOARD_PASSWORD`, the one-shot
@@ -156,7 +156,7 @@ If `postgres-data` already exists, Docker entrypoint init scripts will not run a
 
 ## PgSodium and Vault runtime
 
-The recommended `init-env.py` quickstart enables `pgsodium` and Supabase Vault and generates independent, stable 64-character hex keys. Rerunning the generator preserves those keys. This makes the built-in Stripe and MongoDB Wrappers usable on a fresh standard installation.
+The recommended `platformd_exec.sh init-env` quickstart enables `pgsodium` and Supabase Vault and generates independent, stable 64-character hex keys. Rerunning the generator preserves those keys. This makes the built-in Stripe and MongoDB Wrappers usable on a fresh standard installation.
 
 The manual `.env.example` template remains fail-closed with both extensions disabled because PostgreSQL must never start encrypted storage with a placeholder or ephemeral key. If you use that template instead of the generator, enable the extensions on a fresh database volume only after setting stable keys:
 
@@ -256,6 +256,6 @@ Resolution:
 - This stack is one GoTrue and one Postrust beside one PostgreSQL service. It is a self-host bootstrap, not evidence of multi-project Pigsty behavior, and not a Gate 2–4 or HA pass. It borrows Pigsty/PGEXT packages for extension coverage, but it does not replace a full Pigsty deployment. HA is not claimed here.
 - The generated quickstart creates `pgsodium` and `supabase_vault`; the manual `.env.example` template keeps both disabled until stable keys are supplied.
 - `supabase_vault` has its own preload-time key loader. If you enable it, either set `VAULT_KEY` / `VAULT_KEY_FILE` explicitly or let it reuse the pgsodium key sources by leaving those variables empty.
-- `BASE_DOMAIN` is derived from `PUBLIC_URL` by `init-env.py`. Override it manually if you need a different wildcard routing suffix.
-- `init-env.py --output .env` replaces the file atomically with mode `0600`; reruns preserve the existing independent `SUPAOAUTH_BFF_SIGNING_SECRET` unless an explicit replacement is supplied.
+- `BASE_DOMAIN` is derived from `PUBLIC_URL` by `platformd_exec.sh init-env`. Override it manually if you need a different wildcard routing suffix.
+- `platformd_exec.sh init-env --output .env` replaces the file atomically with mode `0600`; reruns preserve the existing independent `SUPAOAUTH_BFF_SIGNING_SECRET` unless an explicit replacement is supplied.
 - Legacy encryption material lives only in the `0600` one-shot file named by `LEGACY_SECRETS_MIGRATION_FILE`; a rerun without a key preserves a non-empty recovery file until migration succeeds.

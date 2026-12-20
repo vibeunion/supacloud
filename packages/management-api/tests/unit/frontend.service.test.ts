@@ -13,7 +13,7 @@ import { FrontendDeploymentReadError, MAX_FRONTEND_DEPLOYMENT_BYTES, readFronten
 import {
   prepareSvelteKitRuntime,
   renderSvelteKitSystemdUnit,
-} from "../../src/services/frontend-runtime";
+} from "../../src/services/rust-opsd.service";
 import { FRAMEWORK_DEFAULTS, type FrontendDeployment } from "../../src/types/frontend";
 
 const originalFetch = globalThis.fetch;

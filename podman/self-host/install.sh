@@ -132,14 +132,13 @@ ensure_quadlet_generator() {
   return 1
 }
 
+PLATFORMD_EXEC="$REPO_ROOT/scripts/lib/platformd_exec.sh"
+
 if [[ "$DRY_RUN" != "true" ]]; then
   [[ "$(id -u)" -eq 0 ]] || { echo "Run the installer as root." >&2; exit 1; }
   install_podman_runtime
   require_command systemctl
-  require_command python3
   ensure_quadlet_generator
-else
-  require_command python3
 fi
 
 if [[ "$DRY_RUN" != "true" || -n "$ROOT_PREFIX" ]]; then
@@ -147,7 +146,7 @@ if [[ "$DRY_RUN" != "true" || -n "$ROOT_PREFIX" ]]; then
 fi
 
 if [[ ! -f "$ENV_FILE" ]]; then
-  python3 "$SCRIPT_DIR/init-env.py" \
+  "$PLATFORMD_EXEC" init-env --flavor podman \
     --public-url "$PUBLIC_URL" \
     --studio-url "$STUDIO_URL" \
     --output "$ENV_FILE"
@@ -171,25 +170,7 @@ STUDIO_URL="$(read_env STUDIO_URL)"
 ensure_env() {
   local key="$1"
   local value="$2"
-  KEY="$key" VALUE="$value" ENV_PATH="$ENV_FILE" python3 - <<'PY'
-from pathlib import Path
-import os
-
-path = Path(os.environ["ENV_PATH"])
-key = os.environ["KEY"]
-value = os.environ["VALUE"]
-lines = path.read_text(encoding="utf-8").splitlines()
-found = False
-for index, line in enumerate(lines):
-    if line.startswith(f"{key}="):
-        found = True
-        if not line[len(key) + 1:]:
-            lines[index] = f"{key}={value}"
-        break
-if not found:
-    lines.append(f"{key}={value}")
-path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-PY
+  "$PLATFORMD_EXEC" podman-helper ensure-env "$ENV_FILE" "$key" "$value"
 }
 
 postgres_password="$(read_env POSTGRES_PASSWORD)"
@@ -199,7 +180,7 @@ pgredis_token="$(read_env PGREDIS_RUNTIME_INTERNAL_TOKEN)"
 gotrue_key_id="$(read_env GOTRUE_DB_ENCRYPTION_KEY_ID)"
 gotrue_key="$(read_env GOTRUE_DB_ENCRYPTION_KEY)"
 
-postgres_password_uri="$(printf '%s' "$postgres_password" | python3 -c 'import sys; from urllib.parse import quote; print(quote(sys.stdin.read(), safe=""), end="")')"
+postgres_password_uri="$("$PLATFORMD_EXEC" podman-helper percent-encode "$postgres_password")"
 database_url="postgres://postgres:${postgres_password_uri}@postgres:5432/postgres"
 ensure_env SUPACLOUD_DATABASE_URL "$database_url"
 ensure_env DATABASE_URL "$database_url"
@@ -268,8 +249,8 @@ ensure_env REALTIME_API_SECRET "$jwt_secret"
 ensure_env SUPACLOUD_REALTIME_CONTAINER_ENV_FILE "$REALTIME_ENV_FILE"
 
 if [[ ! -f "$REALTIME_ENV_FILE" ]]; then
-  realtime_secret_key_base="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
-  realtime_db_enc_key="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+  realtime_secret_key_base="$("$PLATFORMD_EXEC" podman-helper random-urlsafe 48)"
+  realtime_db_enc_key="$("$PLATFORMD_EXEC" podman-helper random-hex 8)"
   cat > "$REALTIME_ENV_FILE" <<EOF
 PORT=4000
 DB_HOST=postgres
@@ -314,7 +295,7 @@ fi
 }
 chmod 600 "$LEGACY_MIGRATION_FILE"
 
-python3 "$SCRIPT_DIR/render-env.py" "$CONFIG_DIR"
+"$PLATFORMD_EXEC" render-podman-env "$CONFIG_DIR"
 
 for directory in \
   "$STATE_DIR/postgres" "$STATE_DIR/tenants" "$STATE_DIR/pgredis-tenants" \
@@ -356,23 +337,13 @@ if [[ "$DRY_RUN" != "true" || -n "$ROOT_PREFIX" ]]; then
   done
   install -m 0644 "$SCRIPT_DIR/systemd/supacloud.target" "$SYSTEMD_DIR/supacloud.target"
   if [[ "$realtime_engine" == "container" ]]; then
-    SYSTEMD_DIR="$SYSTEMD_DIR" QUADLET_DIR="$QUADLET_DIR" python3 - <<'PY'
-from pathlib import Path
-import os
-root = Path(os.environ["SYSTEMD_DIR"])
-quadlet = Path(os.environ["QUADLET_DIR"])
-for path in (root / "supacloud.target", quadlet / "supacloud-management-api.container"):
-    text = path.read_text(encoding="utf-8")
-    text = text.replace("supacloud-realtime-gateway.service", "supacloud-realtime.service")
-    text = "\n".join(line for line in text.splitlines() if not line.startswith("AddHost=realtime:")) + "\n"
-    path.write_text(text, encoding="utf-8")
-PY
+    "$PLATFORMD_EXEC" podman-helper rewrite-container-realtime "$SYSTEMD_DIR" "$QUADLET_DIR"
   else
     install -m 0644 "$SCRIPT_DIR/systemd/supacloud-realtime-gateway.service" \
       "$SYSTEMD_DIR/supacloud-realtime-gateway.service"
     gateway_env="${CONFIG_DIR}/realtime-gateway.env"
     if [[ ! -f "$gateway_env" ]]; then
-      token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+      token="$("$PLATFORMD_EXEC" podman-helper random-hex 32)"
       previous_umask="$(umask)"
       umask 077
       printf 'REALTIME_CONTROL_TOKEN=%s\n' "$token" > "$gateway_env"

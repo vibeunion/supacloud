@@ -321,7 +321,7 @@ WORKER_ACCEPTANCE_DURATION_SECONDS=1800 WORKER_ACCEPTANCE_LONG_SOAK=true \
 WORKER_ACCEPTANCE_CRASH_COMMAND='["systemctl","kill","--kill-who=main","--signal=SIGKILL","supacloud-application-demo-a1-r1-s00.service"]' \
 WORKER_ACCEPTANCE_RESTART_COMMAND='["systemctl","restart","supacloud-application-demo-a1-r1-s00.service"]' \
 WORKER_ACCEPTANCE_CPU_LIMIT=0.5 WORKER_ACCEPTANCE_MEMORY_LIMIT_MIB=256 \
-bun run scripts/worker-horizontal-acceptance.ts
+bash scripts/lib/platformd_exec.sh worker-horizontal-acceptance
 ```
 
 `WORKER_ACCEPTANCE_DURATION_SECONDS` accepts up to 86,400 seconds. The load

@@ -25,10 +25,10 @@ activation, current/previous route equivalence, and full old-platform recovery
 remain separate cutover gates.
 
 ```bash
-bun run scripts/frontend-archive-cutover.ts \
+bun run frontend:archive-cutover -- \
   --source /private/recovery/web --project-ref demo --deployment-id web
 
-bun run scripts/frontend-archive-cutover.ts \
+bun run frontend:archive-cutover -- \
   --source /private/recovery/web --project-ref demo --deployment-id web \
   --prepare --plan-digest <reviewed-sha256> --output /private/prepared/web
 ```
