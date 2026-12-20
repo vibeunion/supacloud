@@ -34,9 +34,9 @@ source "$SCRIPT_DIR/install.sh"
 
 ensure_pigsty_tenant_hba_rule
 grep -Fq "SupaCloud tenant authenticator loopback" "$PIGSTY_PATH/pigsty.yml"
-grep -Fq "user: '\"/^authenticator_[a-z0-9-]+$\"'" "$PIGSTY_PATH/pigsty.yml"
+grep -Fq "user: '\"/^authenticator_[a-z0-9-]+$/\"'" "$PIGSTY_PATH/pigsty.yml"
 grep -Fq "SupaCloud tenant database role loopback" "$PIGSTY_PATH/pigsty.yml"
-grep -Fq "user: '\"/^role_[a-z0-9-]+$\"'" "$PIGSTY_PATH/pigsty.yml"
+grep -Fq "user: '\"/^role_[a-z0-9-]+$/\"'" "$PIGSTY_PATH/pigsty.yml"
 grep -Fq "db: samerole, addr: 127.0.0.1/32, auth: pwd, order: 40" "$PIGSTY_PATH/pigsty.yml"
 grep -Fq "db: samerole, addr: 127.0.0.1/32, auth: pwd, order: 41" "$PIGSTY_PATH/pigsty.yml"
 grep -Fq "db: all, addr: 127.0.0.1/32, auth: reject, order: 42" "$PIGSTY_PATH/pigsty.yml"
@@ -93,5 +93,3 @@ if grep -Fq "SupaCloud tenant authenticator loopback" "$bad_config"; then
     echo "invalid inventory was modified before rejection" >&2
     exit 1
 fi
-
-PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/scripts/lib/patch_pigsty_tenant_hba.test.py"

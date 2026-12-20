@@ -26,7 +26,7 @@ not production RPO/RTO evidence.
 Manual `test` acceptance uses the protected `test` environment and must provide
 the test host identity and Management API credentials as GitHub Environment
 secrets. The workflow reads `hostname` and `hostname -I` before acceptance,
-then runs `scripts/ci-single-node-acceptance.ts --refresh-evidence`.
+then runs `bash scripts/lib/platformd_exec.sh single-node-acceptance --refresh-evidence`.
 
 Production read-only acceptance is not part of this workflow. The previous
 manual job used the GitHub `production` Environment without configured secrets

@@ -1,4 +1,10 @@
 import pkg from "../package.json";
+import {
+  invokeOpsdSync,
+  POSTRUST_PROCESS_IDENTITY_PROBE_FLAG,
+  POSTRUST_PROCESS_IDENTITY_TERMINATE_FLAG,
+  runDataGatewayForeground,
+} from "./services/rust-platformd";
 
 function writeStandaloneIdentity(identity: string): void {
   process.stdout.write(`${identity}\n`);
@@ -17,11 +23,11 @@ export function isPostrustLauncherDigestCommand(args: string[]): boolean {
 }
 
 export function isPostrustProcessIdentityProbeCommand(args: string[]): boolean {
-  return args.length === 4 && args[0] === "--postrust-process-identity-probe-v1";
+  return args.length === 4 && args[0] === POSTRUST_PROCESS_IDENTITY_PROBE_FLAG;
 }
 
 export function isPostrustProcessIdentityTerminationCommand(args: string[]): boolean {
-  return args.length === 5 && args[0] === "--postrust-process-identity-terminate-v1";
+  return args.length === 5 && args[0] === POSTRUST_PROCESS_IDENTITY_TERMINATE_FLAG;
 }
 
 export function isStorageDataPlaneCommand(args: string[]): boolean {
@@ -32,21 +38,18 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   if (isStandaloneVersionCommand(args)) {
     writeStandaloneIdentity(`SupaCloud Version: ${pkg.version}`);
-  } else if (isSystemdUnitBrokerDigestCommand(args)) {
-    const { EMBEDDED_SYSTEMD_UNIT_BROKER_SHA256 } = await import("./embedded-systemd-unit-broker");
-    writeStandaloneIdentity(`SupaCloud systemd-unit helper SHA-256: ${EMBEDDED_SYSTEMD_UNIT_BROKER_SHA256}`);
-  } else if (isPostrustLauncherDigestCommand(args)) {
-    const { EMBEDDED_POSTRUST_LAUNCHER_SHA256 } = await import("./embedded-postrust-launcher");
-    writeStandaloneIdentity(`SupaCloud Postrust launcher SHA-256: ${EMBEDDED_POSTRUST_LAUNCHER_SHA256}`);
-  } else if (isPostrustProcessIdentityProbeCommand(args)) {
-    const { runPostrustProcessIdentityProbe } = await import("./services/postrust-process-identity");
-    process.exitCode = await runPostrustProcessIdentityProbe(args.slice(1));
-  } else if (isPostrustProcessIdentityTerminationCommand(args)) {
-    const { runPostrustProcessIdentityTermination } = await import("./services/postrust-process-identity");
-    process.exitCode = await runPostrustProcessIdentityTermination(args.slice(1));
+  } else if (
+    isSystemdUnitBrokerDigestCommand(args)
+    || isPostrustLauncherDigestCommand(args)
+    || isPostrustProcessIdentityProbeCommand(args)
+    || isPostrustProcessIdentityTerminationCommand(args)
+  ) {
+    const res = invokeOpsdSync(args);
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+    process.exitCode = res.exitCode;
   } else if (isStorageDataPlaneCommand(args)) {
-    const { startStorageDataPlane } = await import("./storage-data-plane");
-    startStorageDataPlane();
+    process.exitCode = runDataGatewayForeground();
   } else {
     const { startManagementApi } = await import("./index");
     startManagementApi();

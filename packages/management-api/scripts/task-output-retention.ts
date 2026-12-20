@@ -1,31 +1,44 @@
-import { SQL } from "bun";
-import { controlPlaneDatabaseFingerprint, inspectControlPlaneDatabaseIdentity } from "../src/db/control-plane-database-identity";
-import { maintainTaskOutput } from "../src/repositories/task-output-maintenance-store";
-import { taskOutputMaintenanceFingerprint, taskOutputMaintenanceOptions } from "../src/utils/task-output-maintenance-options";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
 
-let database: SQL | undefined;
-try {
-  const options = taskOutputMaintenanceOptions(process.argv.slice(2));
-  const fingerprint = options.mode === "inspect" ? null
-    : taskOutputMaintenanceFingerprint(process.env.SUPACLOUD_TASK_OUTPUT_CONTROL_FINGERPRINT);
-  const connection = process.env.DATABASE_URL;
-  if (!connection) throw new Error("DATABASE_URL is required");
-  database = new SQL(connection, { max: 1, connectTimeout: 10, idleTimeout: 5 });
-  if (options.mode === "inspect") {
-    const identity = await inspectControlPlaneDatabaseIdentity(database);
-    console.log(JSON.stringify({ schema_version: 1, mode: "inspect", database_name: identity.databaseName,
-      fingerprint: controlPlaneDatabaseFingerprint(identity) }));
-  } else {
-    const report = await maintainTaskOutput(database, {
-      fingerprint: fingerprint!, apply: options.mode === "apply", limit: options.limit,
-    });
-    console.log(JSON.stringify(report));
+function resolveBinary(): string {
+  const fromEnv = process.env["SUPACLOUD_PLATFORMD_BIN"];
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const candidates: string[] = [
+    "/usr/local/bin/supacloud-platformd",
+    "/opt/supacloud/current/core/bin/supacloud-platformd",
+    path.resolve(process.cwd(), "crates/target/release/supacloud-platformd"),
+    path.resolve(process.cwd(), "crates/target/debug/supacloud-platformd"),
+    path.resolve(process.cwd(), "../../crates/target/release/supacloud-platformd"),
+    path.resolve(process.cwd(), "../../crates/target/debug/supacloud-platformd"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
   }
-} catch {
-  // Never log connection strings or raw database/provider exceptions. A timeout
-  // or unknown COMMIT is a failure, never a synthetic successful cleanup report.
-  console.error(JSON.stringify({ schema_version: 1, code: "TASK_OUTPUT_RETENTION_FAILED" }));
-  process.exitCode = 1;
-} finally {
-  await database?.close();
+  return "supacloud-platformd";
 }
+
+function main(): number {
+  const cliArgs: string[] = process.argv.slice(2);
+  const isInspect: boolean = cliArgs.includes("--inspect");
+  const dsn: string = (process.env["DATABASE_URL"] ?? "").trim();
+  const fp: string = (process.env["SUPACLOUD_TASK_OUTPUT_CONTROL_FINGERPRINT"] ?? "").trim();
+  if (!dsn || (!isInspect && !/^[0-9a-f]{64}$/i.test(fp))) {
+    console.error(JSON.stringify({ schema_version: 1, code: "TASK_OUTPUT_RETENTION_FAILED" }));
+    return 1;
+  }
+  const res = spawnSync(resolveBinary(), ["task-output-retention", ...cliArgs], {
+    env: process.env,
+    encoding: "utf8",
+  });
+  if (res.stdout) process.stdout.write(res.stdout);
+  if (res.stderr) process.stderr.write(res.stderr);
+  if (res.status === 0) return 0;
+  if (!res.stderr) {
+    console.error(JSON.stringify({ schema_version: 1, code: "TASK_OUTPUT_RETENTION_FAILED" }));
+  }
+  return res.status ?? 1;
+}
+
+process.exitCode = main();
