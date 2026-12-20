@@ -10,7 +10,7 @@ import {
 import {
     buildUpgradeLockScript,
     SUPACLOUD_UPGRADE_LOCK_PATH,
-} from "../../../../management-api/src/upgrade-lock";
+} from "./platformd-sigstore";
 import {
     cleanupLocalUpgradeBundle,
     githubCliArchiveIdentity,
@@ -1060,7 +1060,7 @@ async function completedUpgradeOutput(ssh: SshTransport, paths: RemoteUpgradePat
             "Upgrade succeeded but remote evidence cleanup could not be confirmed", [error], paths,
         );
     }
-    return `✅ Upgrade done\n${JSON.stringify({ preflight: preflightEvidence, transaction: safetyEvidence })}\n${log.slice(-1_500)}`;
+    return `\u2705 Upgrade done\n${JSON.stringify({ preflight: preflightEvidence, transaction: safetyEvidence })}\n${log.slice(-1_500)}`;
 }
 
 async function throwRemoteUpgradeFailure(ssh: SshTransport, paths: RemoteUpgradePaths, status: string): Promise<never> {

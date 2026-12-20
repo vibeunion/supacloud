@@ -28,7 +28,7 @@ import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SHA256,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SIZE,
     withSigstoreVerificationDirectory,
-} from "../../../../management-api/src/sigstore-trusted-root";
+} from "./platformd-sigstore";
 
 export type UpgradeArchitecture = "amd64" | "arm64";
 
@@ -328,7 +328,7 @@ async function downloadGithubReleaseAsset(request: GithubReleaseAssetDownloadReq
             if (!cached.isFile() || cached.isSymbolicLink() || cached.size > request.maxBytes) {
                 throw new Error("Cached release asset must be a bounded regular file");
             }
-            // 缓存仅替代传输；复制后仍执行相同的 manifest、签名及摘要验证。
+            // \u7f13\u5b58\u4ec5\u66ff\u4ee3\u4f20\u8f93\uff1b\u590d\u5236\u540e\u4ecd\u6267\u884c\u76f8\u540c\u7684 manifest\u3001\u7b7e\u540d\u53ca\u6458\u8981\u9a8c\u8bc1\u3002
             copyFileSync(cachedPath, request.destination, fsConstants.COPYFILE_EXCL);
             chmodSync(request.destination, 0o600);
             assertDownloadedReleaseAsset(request);
@@ -500,12 +500,12 @@ function waitForProcessClose(child: ChildProcess): Promise<number> {
 function spawnGithubCli(arguments_: string[], download = false) {
     const environment = directEnvironment();
     if (download) {
-        // 仅本地下载沿用操作者的传输代理，签名校验和远端离线执行仍保持原边界。
+        // \u4ec5\u672c\u5730\u4e0b\u8f7d\u6cbf\u7528\u64cd\u4f5c\u8005\u7684\u4f20\u8f93\u4ee3\u7406\uff0c\u7b7e\u540d\u6821\u9a8c\u548c\u8fdc\u7aef\u79bb\u7ebf\u6267\u884c\u4ecd\u4fdd\u6301\u539f\u8fb9\u754c\u3002
         for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"]) {
             if (process.env[key]) environment[key] = process.env[key];
         }
     }
-    // 使用 Node 标准 child_process 保持 npx / bunx 两种运行方式一致。
+    // \u4f7f\u7528 Node \u6807\u51c6 child_process \u4fdd\u6301 npx / bunx \u4e24\u79cd\u8fd0\u884c\u65b9\u5f0f\u4e00\u81f4\u3002
     return spawn(githubCliExecutable(environment), arguments_, {
         env: environment,
         stdio: ["ignore", "pipe", "pipe"],
