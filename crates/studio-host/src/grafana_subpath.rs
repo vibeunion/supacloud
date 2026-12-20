@@ -286,7 +286,7 @@ mod tests {
         let original = "[server]\nhttp_port = 3000\n";
         fs::write(&cfg_path, original).unwrap();
 
-        let snaps = capture_grafana_config_snapshots(&[cfg_path.clone()]).unwrap();
+        let snaps = capture_grafana_config_snapshots(std::slice::from_ref(&cfg_path)).unwrap();
         assert_eq!(snaps.len(), 1);
         assert!(apply_grafana_subpath_config(&snaps).unwrap());
         let updated = fs::read_to_string(&cfg_path).unwrap();

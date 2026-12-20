@@ -204,7 +204,7 @@ impl ControlBffConfig {
             .get("WEB_CONSOLE_DIR")
             .filter(|_| std::env::var_os("WEB_CONSOLE_DIR").is_none())
             .map(PathBuf::from)
-            .unwrap_or_else(|| resolve_web_console_dir_from_env());
+            .unwrap_or_else(resolve_web_console_dir_from_env);
 
         Self {
             bind_host: get("HOST", "0.0.0.0"),
