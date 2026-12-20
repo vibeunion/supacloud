@@ -186,7 +186,9 @@ pub async fn uds_http1_exchange(
         "{method} {path_and_query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
     );
-    for (k, v) in headers { req.push_str(&format!("{k}: {v}\r\n")); }
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\\r\\n"));
+    }
     req.push_str("\r\n");
     stream.write_all(req.as_bytes()).await?;
     if !body.is_empty() {
