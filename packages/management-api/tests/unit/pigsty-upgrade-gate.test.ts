@@ -39,9 +39,12 @@ describe("Pigsty upgrade acceptance gate", () => {
     const mode = statSync(resolve(repoRoot, "scripts/lib/backup_manager.sh")).mode;
     expect(mode & 0o111).not.toBe(0);
 
-    // The acceptance checker spawns the manager directly, without a shell.
-    expect(readRepoFile("scripts/verify-pigsty-backup-acceptance.ts")).toContain(
-      'Bun.spawn([manager, "verify"]',
+    // The Rust acceptance checker spawns the manager directly via std::process::Command, without a shell.
+    expect(readRepoFile("crates/platformd/src/backup_acceptance.rs")).toContain(
+      'Command::new(&manager)',
+    );
+    expect(readRepoFile("crates/platformd/src/backup_acceptance.rs")).toContain(
+      '.arg("verify")',
     );
   });
 
