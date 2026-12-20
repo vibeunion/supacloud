@@ -290,13 +290,13 @@ test('targeted Elysia recovery skips unrelated publications and release creation
 test('elysia publication preserves RC support without waiting for build-only overrides', () => {
   const input = JSON.parse(readFileSync(new URL('../../packages/elysia/package.json', import.meta.url), 'utf8'));
   const localSiblings = new Map(
-    ['app', 'contracts', 'commands', 'delivery', 'compiler', 'db'].map((directory) => {
+    ['app', 'contracts', 'commands', 'delivery', 'compiler', 'db', 'host'].map((directory) => {
       const pkg = JSON.parse(readFileSync(new URL(`../../packages/${directory}/package.json`, import.meta.url), 'utf8'));
       return [pkg.name, pkg];
     }),
   );
   const result = prepareCommandPackage(input, localSiblings);
-  assert.deepEqual(result.required, ['app', 'commands', 'contracts'].map((name) => {
+  assert.deepEqual(result.required, ['app', 'commands', 'contracts', 'host'].map((name) => {
     const pkg = localSiblings.get(`@supacloud/${name}`);
     return `${pkg.name}@${pkg.version}`;
   }));
@@ -568,13 +568,13 @@ test('registry retries wait long enough for provenance visibility', () => {
 test('fresh protocol consumers all publish the same exact contracts version', () => {
   /** @param {string} name */
   const readPackage = (name) => JSON.parse(readFileSync(new URL(`../../packages/${name}/package.json`, import.meta.url), 'utf8'));
-  const names = ['contracts', 'commands', 'db', 'app', 'elysia', 'compiler', 'delivery', 'supacloud-js', 'query', 'app-svelte'];
+  const names = ['contracts', 'commands', 'db', 'app', 'host', 'elysia', 'compiler', 'delivery', 'supacloud-js', 'query', 'app-svelte'];
   const manifests = new Map(names.map((name) => {
     const manifest = readPackage(name);
     return [manifest.name, manifest];
   }));
   const contractsVersion = manifests.get('@supacloud/contracts').version;
-  for (const name of ['commands', 'db', 'elysia', 'app', 'app-svelte', 'supacloud-js']) {
+  for (const name of ['commands', 'db', 'host', 'elysia', 'app', 'app-svelte', 'supacloud-js']) {
     const prepared = prepareCommandPackage(readPackage(name), manifests);
     const dependencies = prepared.package['dependencies'];
     assert.ok(isRecord(dependencies));
@@ -653,13 +653,13 @@ test('elysia publication rejects a published app version that lacks an imported 
 
 test('elysia publication checks the registry after the dependency rewrite and before the manifest write', () => {
   const source = readFileSync(new URL('./prepare-command-package.mjs', import.meta.url), 'utf8');
-  assert.match(source, /await assertPublishedDependencies\(result\.required\);\n {2}if \(candidate\['name'\] === '@supacloud\/elysia'\) await assertElysiaAppPublication\(directory, result\.package\);\n {2}await writeFile/);
+  assert.match(source, /await assertPublishedDependencies\(result\.required\);\n {2}if \(candidate\['name'\] === '@supacloud\/elysia' \|\| candidate\['name'\] === '@supacloud\/host'\) await assertElysiaAppPublication\(directory, result\.package\);\n {2}await writeFile/);
 });
 
 test('Lite publishes a current exact database dependency after database publication', () => {
   /** @param {string} name */
   const readPackage = (name) => JSON.parse(readFileSync(new URL(`../../packages/${name}/package.json`, import.meta.url), 'utf8'));
-  const names = ['contracts', 'commands', 'db', 'app', 'elysia', 'compiler', 'delivery'];
+  const names = ['contracts', 'commands', 'db', 'app', 'host', 'elysia', 'compiler', 'delivery'];
   const manifests = new Map(names.map((name) => {
     const manifest = readPackage(name);
     return [manifest.name, manifest];

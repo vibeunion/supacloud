@@ -71,9 +71,9 @@ export async function runSliceVsFeatureBenchmark() {
     await symlink(join(repo, "packages/commands"), join(nm, "@supacloud/commands"));
     await symlink(join(repo, "packages/contracts"), join(nm, "@supacloud/contracts"));
     await symlink(join(repo, "packages/db"), join(nm, "@supacloud/db"));
+    await symlink(join(repo, "packages/host"), join(nm, "@supacloud/host"));
     await symlink(join(repo, "packages/cli/node_modules/typebox"), join(nm, "typebox"));
     await symlink(join(repo, "packages/cli/node_modules/effect"), join(nm, "effect"));
-    await symlink(join(repo, "packages/cli/node_modules/elysia"), join(nm, "elysia"));
 
     await writeFile(join(root, "zenstack/schema.zmodel"), SAMPLE_ZMODEL, "utf8");
     await writeFile(join(root, "tsconfig.json"), JSON.stringify({

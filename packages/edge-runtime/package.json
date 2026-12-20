@@ -23,9 +23,9 @@
     "typecheck": "bun check --no-script -i"
   },
   "dependencies": {
-    "@supacloud/delivery": "file:../delivery",
-    "@supacloud/elysia": "file:../elysia",
     "@supabase/supabase-js": "^2.120.0",
+    "@supacloud/delivery": "file:../delivery",
+    "@supacloud/host": "file:../host",
     "es-module-lexer": "3.0.6",
     "jose": "^6.3.1",
     "typebox": "1.4.9"
@@ -33,7 +33,6 @@
   "devDependencies": {
     "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
-    "elysia": "2.0.0-rc.9",
     "typescript": "7.1.1-rc"
   }
 }

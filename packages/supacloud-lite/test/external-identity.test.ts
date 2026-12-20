@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose'
-import { createSupAuthRequestContext } from '@supacloud/elysia'
+import { createSupAuthRequestContext } from '@supacloud/host'
 import { createSupAuthLiteIdentity, validateExternalIdentityClaims } from '../src/runtime/identity.js'
 import { createBackend } from '../src/runtime/index.js'
 import { signJwt } from '../src/runtime/jwt.js'

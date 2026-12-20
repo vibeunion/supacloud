@@ -11,7 +11,7 @@ import { webDirectoryFiles, type FrontendFramework } from "./app-frontend-templa
 const {
   compiler: compilerMetadata,
   app: appMetadata,
-  elysia: elysiaMetadata,
+  host: hostMetadata,
   commands: commandsMetadata,
   contracts: contractsMetadata,
 } = starterMetadata.packages;
@@ -20,7 +20,7 @@ const {
 export const STARTER_TEMPLATES = ["minimal", "client", "command", "model-command", "fullstack", "enterprise-vibecoding"] as const;
 export type StarterTemplate = (typeof STARTER_TEMPLATES)[number];
 
-/** Forced vibecoding default: compiler, Elysia, and @supacloud/app. */
+/** Forced vibecoding default: compiler, @supacloud/host, and @supacloud/app. */
 export const DEFAULT_STARTER_TEMPLATE = "minimal" satisfies StarterTemplate;
 
 /** Explicit data-plane-only scaffold. Never the default. */
@@ -161,7 +161,7 @@ const APPLICATION_SOURCE = (name: string): string => `import {
   type SupAuthContextOptions,
   type CommandGovernance,
   type ExecutionObserver,
-} from "@supacloud/elysia";
+} from "@supacloud/host";
 import { createCompiledModules } from "../generated/application";
 
 /** Trusted-host adapters. Keep these explicit so indexed ApplicationOptions access cannot widen to any. */
@@ -294,9 +294,8 @@ export function baseTemplateFiles(
         "@supacloud/app": `^${appMetadata.version}`,
         "@supacloud/commands": `^${commandsMetadata.version}`,
         "@supacloud/contracts": `^${contractsMetadata.version}`,
-        "@supacloud/elysia": `^${elysiaMetadata.version}`,
+        "@supacloud/host": `^${hostMetadata.version}`,
         effect: "4.2.1",
-        elysia: "2.0.0-rc.9",
         typebox: "1.4.9",
         ...sdkDependencies,
       },
@@ -503,7 +502,7 @@ This project talks to a provisioned Supabase-compatible API with
 
 Explicit data-plane client (\`supacloud app init --template client\`) for a
 provisioned project. This scaffold depends on \`@supabase/supabase-js\` only. It
-does not install \`@supacloud/app\`, the compiler, Elysia, or Effect.
+does not install \`@supacloud/app\`, the compiler, @supacloud/host, or Effect.
 
 ## Local check
 
@@ -587,7 +586,7 @@ test("health is a public, side-effect-free operation", async () => {
   return {
     ...baseTemplateFiles(name, sdkDependencies, frontend, governance),
     ...(frontend === "none" ? {} : webDirectoryFiles(name, frontend, sdkDependencies)),
-    "src/features/health/contracts.ts": `import { t } from "elysia";
+    "src/features/health/contracts.ts": `import { t } from "@supacloud/host";
 export const HealthResult = t.Object({ ok: t.Boolean() });
 `,
     "src/features/health/health.ts": healthControllerSource,
@@ -598,7 +597,7 @@ import { HealthModule } from "./features/health/health";
 @Module({ name: "application-root", tags: ["type:app"], imports: [HealthModule] })
 export class AppModule {}
 `,
-    "scripts/sandbox.ts": `import { createLiteDevHost, createMemorySandbox } from "@supacloud/elysia";
+    "scripts/sandbox.ts": `import { createLiteDevHost, createMemorySandbox } from "@supacloud/host";
 import { createCompiledModules } from "../generated/application";
 import { createGeneratedSliceDeps } from "../generated/slices";
 
@@ -695,7 +694,7 @@ model Item {
     "README.md": `# ${name}
 
 Default application stack from \`supacloud app init\` (template \`minimal\`).
-It installs \`@supacloud/app\`, the compiler, Elysia, and Effect. The data-plane
+It installs \`@supacloud/app\`, the compiler, @supacloud/host, and Effect. The data-plane
 client remains \`@supabase/supabase-js\` inside this project. Use
 \`--template client\` only when you need a client-only directory.
 
@@ -759,7 +758,7 @@ export function deliveryHostScaffold(name = "app"): string {
   type ModelHostIdentityAuthority,
   type ModelHostPool,
   type ModelHostPrincipal,
-} from "@supacloud/elysia";
+} from "@supacloud/host";
 import { createCompiledModules } from "../generated/application";
 import { createGeneratedSliceDeps } from "../generated/slices";
 

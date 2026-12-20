@@ -4,7 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { compileProject, compileOptionsFromConfig, loadSupacloudConfig } from "@supacloud/compiler";
 import { COMMAND_PERSISTENCE_SQL } from "@supacloud/db";
 import { SupaCloudWorkflowsClient } from "@supacloud/js";
-import type { ExecutionEvent } from "@supacloud/elysia";
+import type { ExecutionEvent } from "@supacloud/host";
 import { startStarterLite } from "#starter-lite";
 
 // A source-only browser harness. No production credentials or remote database.

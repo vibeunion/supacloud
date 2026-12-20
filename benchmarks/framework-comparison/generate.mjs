@@ -61,7 +61,7 @@ const { applicationCode } = renderApplication({
       ],
     }],
   }],
-}, { rootDir: root, outDir, generateRouteValidators: true });
+}, { rootDir: root, outDir, hostTarget: "bun-native", omitRuntimeSchemas: false, generateRouteValidators: true, generateRouteDecoders: true });
 
 for (const expectedValidator of ["__aotValidate_Params", "__aotValidate_Body"]) {
   if (!applicationCode.includes(expectedValidator)) {

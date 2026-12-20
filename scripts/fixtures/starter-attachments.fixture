@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { SupaCloudArtifactsClient, SupaCloudWorkflowsClient } from "@supacloud/js";
-import { executeJob, type ExecutionEvent, type SupAuthRequestContext } from "@supacloud/elysia";
+import { executeJob, type ExecutionEvent, type SupAuthRequestContext } from "@supacloud/host";
 import type { CommandTransaction } from "@supacloud/db";
 import { createCompiledModules } from "../generated/application";
 import { createReviewAttachmentAdapters } from "../src/host/review-attachments";

@@ -1,0 +1,6 @@
+{
+  "name": "@supacloud/host",
+  "tags": ["scope:runtime", "type:adapter"],
+  "projectType": "library",
+  "sourceRoot": "packages/host/src"
+}

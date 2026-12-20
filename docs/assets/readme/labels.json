@@ -15,7 +15,7 @@
         ],
         [
           "Application engineering",
-          "@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia",
+          "@supacloud/app  +  @supacloud/compiler  +  @supacloud/host",
           "Business modules, static wiring, schemas and generated clients",
           "Optional development layer",
           "Not required for platform use"
@@ -56,10 +56,10 @@
           "Runtime uses compiled modules"
         ],
         [
-          "Application services",
-          "Business policy",
-          "Authorization and persistence",
-          "Business acceptance tests"
+          "Native HTTP host",
+          "@supacloud/host",
+          "Zero-Elysia Bun.serve host",
+          "Input / output validation"
         ],
         [
           "Compiled invocation",
@@ -149,7 +149,7 @@
         ],
         [
           "应用工程层",
-          "@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia",
+          "@supacloud/app  +  @supacloud/compiler  +  @supacloud/host",
           "业务模块、静态装配、Schema 与生成的客户端",
           "可选开发层",
           "平台使用不要求采用"
@@ -190,10 +190,10 @@
           "运行时使用编译后的模块"
         ],
         [
-          "应用服务",
-          "业务规则",
-          "授权与持久化",
-          "业务验收测试"
+          "原生 HTTP 宿主",
+          "@supacloud/host",
+          "零 Elysia 原生 Bun.serve 宿主",
+          "请求与响应校验"
         ],
         [
           "编译后的调用",
@@ -283,7 +283,7 @@
         ],
         [
           "Ingeniería de aplicaciones",
-          "@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia",
+          "@supacloud/app  +  @supacloud/compiler  +  @supacloud/host",
           "Módulos de negocio, cableado estático, esquemas y clientes generados",
           "Capa de desarrollo opcional",
           "No es necesaria para operar la plataforma"
@@ -324,10 +324,10 @@
           "El runtime usa módulos compilados"
         ],
         [
-          "Servicios de la aplicación",
-          "Política de negocio",
-          "Autorización y persistencia",
-          "Pruebas de aceptación del negocio"
+          "Host HTTP nativo",
+          "@supacloud/host",
+          "Host Bun.serve sin Elysia",
+          "Validación de entrada y salida"
         ],
         [
           "Invocación compilada",

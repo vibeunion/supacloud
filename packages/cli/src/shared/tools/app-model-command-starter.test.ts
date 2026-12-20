@@ -57,7 +57,7 @@ async function appExecution(): Promise<AppExecution> {
   return await import(pathToFileURL(join(repo, "packages/app/dist/execution.js")).href) as AppExecution;
 }
 async function elysiaRuntime(): Promise<ElysiaRuntime> {
-  return await import(pathToFileURL(join(repo, "packages/elysia/dist/index.js")).href) as ElysiaRuntime;
+  return await import(pathToFileURL(join(repo, "packages/host/dist/index.js")).href) as ElysiaRuntime;
 }
 interface StarterPostgres {
   exec(sql: string): Promise<void>;
@@ -90,10 +90,10 @@ async function temporary() {
 async function dependencies(root: string) {
   const modules = join(root, "node_modules");
   await mkdir(join(modules, "@supacloud"), { recursive: true });
-  for (const name of ["app", "commands", "contracts", "db", "db-zenstack", "compiler", "elysia"]) {
+  for (const name of ["app", "commands", "contracts", "db", "db-zenstack", "compiler", "host"]) {
     await symlink(join(repo, "packages", name), join(modules, "@supacloud", name));
   }
-  for (const name of ["typebox", "effect", "elysia", "typescript", "@types"]) {
+  for (const name of ["typebox", "effect", "typescript", "@types"]) {
     await symlink(join(repo, "packages/cli/node_modules", name), join(modules, name));
   }
   await symlink(join(repo, "packages/db-zenstack/node_modules/pg"), join(modules, "pg"));

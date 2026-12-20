@@ -410,7 +410,7 @@ export function verifyZeroEvalEdgeBundle(code: string, slug: string): void {
   }
   if (ELYSIA_RUNTIME_MARKER_PATTERN.test(executableCode)) {
     throw new Error(
-      `Function '${slug}' bundles runtime ElysiaAdapter code forbidden under verifyZeroEval; use @supacloud/elysia/bun-native`,
+      `Function '${slug}' bundles runtime ElysiaAdapter code forbidden under verifyZeroEval; use @supacloud/host`,
     );
   }
 }

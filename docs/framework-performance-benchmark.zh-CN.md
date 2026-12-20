@@ -4,7 +4,7 @@
 
 每次 SupaCloud 核心版本发布或基准套件变更后，在固定的云端 CI runner（`ubuntu-24.04`）上自动测量 SupaCloud 原生 AOT 宿主、Elysia 适配器与主流框架的同契约 HTTP 开销，用于两件事：
 
-1. 量化 `@supacloud/elysia/bun-native`（零 Elysia 原生 `Bun.serve` 路由表 + 编译器静态 TypeBox `Code()` AOT 校验器 + `--compile --bytecode --trim` 独立可执行文件）相对旧版 Elysia 包装层及原生框架的开销收敛效果；
+1. 量化 `@supacloud/host`（零 Elysia 原生 `Bun.serve` 路由表 + 编译器静态 TypeBox `Code()` AOT 校验器 + `--compile --bytecode --trim` 独立可执行文件）相对旧版 Elysia 包装层及原生框架的开销收敛效果；
 2. 在相同请求契约、预检探针与受控客户端下，给出 SupaCloud 与 Hono、Elysia、Gin、Fastify、Express、NestJS 的可复现横向对比。
 
 “性能强”只能在同一场景、同一 runner、重复测量后成立。单次 CI 结果是相对框架开销信号，不是生产容量承诺。
@@ -14,7 +14,7 @@
 | 路径 ID | 运行时与形态 | 校验机制 | 角色 |
 | --- | --- | --- | --- |
 | `supacloud-bun-native-compiled` | Bun 1.5 `--compile --bytecode --trim` 独立二进制 | `@supacloud/compiler` 静态 TypeBox `Code()` AOT | 单二进制生产交付主路径 |
-| `supacloud-bun-native-aot` | Bun 1.5 + `@supacloud/elysia/bun-native` | `@supacloud/compiler` 静态 TypeBox `Code()` AOT (`requireStaticValidators: true`) | 原生 `Bun.serve({ routes })` 宿主主路径 |
+| `supacloud-bun-native-aot` | Bun 1.5 + `@supacloud/host` | `@supacloud/compiler` 静态 TypeBox `Code()` AOT (`requireStaticValidators: true`) | 原生 `Bun.serve({ routes })` 宿主主路径 |
 | `supacloud-elysia-bun` | Bun 1.5 + `@supacloud/elysia` (Elysia 2) | Elysia 2 route schema + 静态 AOT | Elysia 兼容宿主对照 |
 | `elysia-native-contract-bun` | Bun 1.5 + Elysia 2 原生 | Elysia 2 TypeBox route schema | Bun 内部对照基线 |
 | `hono-bun` | Bun 1.5 + Hono 4 | TypeBox `Compile()` 预编译校验 | Bun 生态轻量框架对手 |

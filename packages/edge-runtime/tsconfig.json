@@ -9,7 +9,7 @@
     "noEmit": true,
     "types": ["bun"],
     "paths": {
-      "@supacloud/elysia/bun-native/router": ["../elysia/src/bun-native-router.ts"],
+      "@supacloud/host/router": ["../host/src/router.ts"],
       "typebox": ["./node_modules/typebox"],
       "typebox/*": ["./node_modules/typebox/build/*/index.d.mts"]
     }

@@ -61,7 +61,7 @@ test('current generated starter runs through Lite bundling, routes, contracts an
     for (const name of ['api', 'denied']) {
       await mkdir(join(project, `supabase/functions/${name}`), { recursive: true })
       await writeFile(join(project, `supabase/functions/${name}/index.ts`), `
-        import { createMemorySandbox, validatedJsonResponse } from '@supacloud/elysia';
+        import { createMemorySandbox, validatedJsonResponse } from '@supacloud/host';
         import { createCompiledModules } from '../../../generated/application';
         const sandbox = createMemorySandbox({
           modules: createCompiledModules(), identity: { authenticated: true, subject: 'local-demo' },
@@ -82,10 +82,10 @@ runtime_mode = "strict"
 [lite.graphql]
 enabled = false
 [functions.api]
-framework = "elysia"
+framework = "fetch"
 verify_jwt = false
 [functions.denied]
-framework = "elysia"
+framework = "fetch"
 verify_jwt = false
 `)
     running = await startProjectServer({ projectDir: project, memory: true, port: 0, log: () => {} })

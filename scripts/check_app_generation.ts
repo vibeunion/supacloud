@@ -11,11 +11,6 @@ import { fileURLToPath } from "node:url";
 import { installStarterConsumer, runStarterCommand, starterInstallArgs } from "./check_app_starter";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-// The Elysia pin has a single source of truth: the compatibility matrix that
-// check-elysia-compatibility.mjs also validates.
-const compatibility = JSON.parse(await readFile(join(repo, "packages/elysia/compatibility.json"), "utf8"));
-const elysiaPin = compatibility.packages?.elysia;
-assert.equal(typeof elysiaPin, "string", "compatibility.json must pin the Elysia version");
 const temporary = await mkdtemp(join(tmpdir(), "supacloud-packed-generation-"));
 const runner = join(temporary, "runner");
 const project = join(temporary, "project");
@@ -61,7 +56,7 @@ try {
     // version may not be published yet; registry resolution would hang or fail.
     const candidates: [name: string, directory: string][] = [
         ["contracts", "contracts"], ["commands", "commands"], ["delivery", "delivery"],
-        ["compiler", "compiler"], ["db", "db"], ["db-zenstack", "db-zenstack"], ["model-tooling", "model-tooling"], ["app", "app"], ["elysia", "elysia"],
+        ["compiler", "compiler"], ["db", "db"], ["db-zenstack", "db-zenstack"], ["model-tooling", "model-tooling"], ["app", "app"], ["host", "host"], ["elysia", "elysia"],
         // @supacloud/js depends on the locally linked @supacloud/query package.
         ["query", "query"], ["js", "supacloud-js"], ["cli", "cli"],
     ];
@@ -82,7 +77,9 @@ try {
     const cli = join(runner, "node_modules/@supacloud/cli/dist/index.js");
     await run([cli, "app", "init", "--root", project, "--name", "generation-acceptance", "--template", "app"], runner);
     const generatedManifest = JSON.parse(await readFile(join(project, "package.json"), "utf8"));
-    assert.equal(generatedManifest.dependencies.elysia, elysiaPin);
+    assert.equal(generatedManifest.dependencies.elysia, undefined);
+    assert.equal(generatedManifest.dependencies["@supacloud/elysia"], undefined);
+    assert.equal(typeof generatedManifest.dependencies["@supacloud/host"], "string");
     // Candidate tarballs replace only project-owned packages; third-party versions
     // and the generated template otherwise remain exactly as the CLI emitted them.
     for (const group of ["dependencies", "devDependencies"]) {
@@ -130,8 +127,7 @@ try {
     await run(["run", "build"]);
 
     await writeFile(join(project, "scripts/verify-generated-resource.ts"), `import { strict as assert } from "node:assert";
-import { Elysia } from "elysia";
-import { createModulePlugin } from "@supacloud/elysia";
+import { createApplication } from "@supacloud/host";
 import { createCompiledModules } from "../generated/application";
 import type { InventoryReadPort, InventoryResult } from "../src/features/inventory/inventory.model";
 
@@ -140,20 +136,19 @@ const typedResult: InventoryResult = { id: "example" };
 const invalidResult: InventoryResult = { id: 1 };
 void typedResult; void invalidResult;
 
-const version = await Bun.file("node_modules/elysia/package.json").json();
-assert.equal(version.version, ${JSON.stringify(elysiaPin)});
+assert.equal(await Bun.file("node_modules/elysia/package.json").exists(), false);
+const hostManifest = await Bun.file("node_modules/@supacloud/host/package.json").json();
+assert.equal(hostManifest.name, "@supacloud/host");
 const module = createCompiledModules().find(value => value.name === "inventory");
 assert.ok(module);
-const unavailableApp = new Elysia().use(createModulePlugin(module, module.createServices({}, {})));
+const unavailableApp = createApplication({ modules: [module], deps: {} });
 const unavailable = await unavailableApp.handle(new Request("http://localhost/inventory/example"));
 assert.equal(unavailable.status, 500);
 assert.ok(!(await unavailable.text()).includes("Bind InventoryReader"));
 let calls = 0;
 const reader: InventoryReadPort = { readAuthorized: async id => { calls++; return { id }; } };
-const services = module.createServices({ inventoryReader: reader }, {});
-const app = new Elysia().use(createModulePlugin(module, services));
-// Elysia 2 seals registration on its first request; mount every route first.
-app.get("/native-generation-probe", {}, () => ({ native: true }));
+const app = createApplication({ modules: [module], deps: { inventoryReader: reader } });
+app.get("/native-generation-probe", () => ({ native: true }));
 const invalid = await app.handle(new Request("http://localhost/inventory/%20"));
 assert.equal(invalid.status, 422);
 assert.equal(calls, 0);
@@ -171,7 +166,7 @@ try {
     const response = await fetch(new URL("/native-generation-probe", server.url), { signal: AbortSignal.timeout(5000) });
     assert.deepEqual(await response.json(), { native: true });
 } finally { await server.stop(true); }
-console.log("Packed resource: real compiled DI/routes, fail-closed placeholder, input validation, test-double read and Elysia 2 listener passed");
+console.log("Packed resource: real compiled DI/routes, fail-closed placeholder, input validation, test-double read and zero-Elysia Bun host listener passed");
 `);
     await run(["run", "typecheck"]);
     console.log(await run(["scripts/verify-generated-resource.ts"]));

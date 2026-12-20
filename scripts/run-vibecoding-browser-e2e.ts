@@ -14,7 +14,7 @@ import {
   type CompiledModule,
   type ModelHostContextBinding,
   type ModelHostPrincipal,
-} from "../packages/elysia/src/index";
+} from "../packages/host/src/index";
 import { initializeAppProject } from "../packages/cli/src/shared/tools/app-starter";
 import { runAppTool } from "../packages/cli/src/shared/tools/app-tools";
 import { buildMembersScaffold } from "../packages/cli/src/shared/tools/app-members";
@@ -146,12 +146,12 @@ function assertOk(condition: unknown, message: string): asserts condition {
 async function linkAppDeps(root: string): Promise<void> {
   const nm = join(root, "node_modules");
   await mkdir(join(nm, "@supacloud"), { recursive: true });
-  for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "query"]) {
+  for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "host", "query"]) {
     await symlink(join(REPO_ROOT, "packages", pkg), join(nm, "@supacloud", pkg));
   }
   await symlink(join(REPO_ROOT, "packages/cli/node_modules/@supabase"), join(nm, "@supabase"));
-  await symlink(join(REPO_ROOT, "packages/sdk"), join(nm, "@supacloud/js"));
-  for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
+  await symlink(join(REPO_ROOT, "packages/supacloud-js"), join(nm, "@supacloud/js"));
+  for (const pkg of ["typebox", "effect", "@types"]) {
     await symlink(join(REPO_ROOT, "packages/cli/node_modules", pkg), join(nm, pkg));
   }
   await mkdir(join(nm, "@tanstack"), { recursive: true });

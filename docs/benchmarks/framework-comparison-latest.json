@@ -72,7 +72,7 @@
     {
       "id": "supacloud-bun-native-aot",
       "shortLabel": "SupaCloud Native Host (Bun.serve)",
-      "runtimeLabel": "Bun 1.5 (@supacloud/elysia/bun-native)",
+      "runtimeLabel": "Bun 1.5 (@supacloud/host)",
       "validation": "Compiler static TypeBox Code() AOT",
       "isSupaCloud": true
     },

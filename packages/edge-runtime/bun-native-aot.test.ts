@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Value } from "typebox/value";
-import { createBunNativeRouter } from "@supacloud/elysia/bun-native/router";
+import { createBunNativeRouter } from "@supacloud/host/router";
 import {
   EdgeFunctionNameParamSchema,
   EdgeProjectFunctionParamsSchema,

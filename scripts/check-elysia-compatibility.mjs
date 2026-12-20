@@ -6,8 +6,6 @@ const sections = ['dependencies', 'devDependencies', 'peerDependencies', 'option
 const frameworkPackages = new Set(['@supacloud/app', '@supacloud/compiler']);
 const templatePaths = [
   'packages/cli/src/shared/tools/advanced-tools.ts',
-  'packages/cli/src/shared/tools/app-starter.ts',
-  'packages/cli/src/shared/tools/app-starter-templates.ts',
   'packages/compiler/src/migration-policy.ts',
 ];
 
@@ -144,7 +142,7 @@ export function checkAdapterAppImports(root) {
   const exportsMap = isRecord(manifest) ? manifest['exports'] : undefined;
   /** @type {string[]} */
   const problems = [];
-  for (const file of shippingTypeScript(resolve(root, 'packages/elysia/src'))) {
+  for (const file of [...shippingTypeScript(resolve(root, 'packages/elysia/src')), ...shippingTypeScript(resolve(root, 'packages/host/src'))]) {
     const relative = file.slice(resolve(root).length + 1);
     for (const problem of unmetAppSubpaths(appPackageSpecifiers(readFileSync(file, 'utf8')), exportsMap)) {
       problems.push(`${relative}: ${problem}`);
@@ -201,7 +199,7 @@ export function checkElysiaCompatibility(root) {
     // Every repository-owned Elysia consumer, plus the framework packages that
     // emit TypeBox schemas, must pin the active schema version so a mixed graph
     // cannot resolve two copies of the same schema runtime.
-    if (declared.length || ['@supacloud/app', '@supacloud/compiler'].includes(manifest.name)) {
+    if (declared.length || ['@supacloud/app', '@supacloud/compiler', '@supacloud/host'].includes(manifest.name)) {
       if (manifest.dependencies?.typebox !== matrix.packages.typebox) {
         problems.push(`${manifestPath}: active typebox dependency must match compatibility.json`);
       }

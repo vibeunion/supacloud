@@ -16,7 +16,7 @@
 <text x="48" y="392" class="lane">CAMINOS DEL PRODUCTO / LÍMITES OPERATIVOS DIFERENTES</text>
 <rect x="48" y="420" width="536" height="224" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
 <text x="72" y="460" class="heading">Ingeniería de aplicaciones</text>
-<text x="72" y="498" class="body">@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia</text>
+<text x="72" y="498" class="body">@supacloud/app  +  @supacloud/compiler  +  @supacloud/host</text>
 <text x="72" y="528" class="body">Módulos de negocio, cableado estático, esquemas y clientes generados</text>
 <text x="72" y="558" class="body">Capa de desarrollo opcional</text>
 <text x="72" y="588" class="body">No es necesaria para operar la plataforma</text>

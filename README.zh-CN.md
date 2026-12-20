@@ -154,11 +154,11 @@ bunx supacloud-lite keys
 
 ### 从声明到执行
 
-![应用路径从 TypeScript 声明经过静态编译，生成契约并进入 Elysia 宿主；业务服务始终由应用负责。](docs/assets/readme/build-runtime.zh-CN.svg)
+![应用路径从 TypeScript 声明经过静态编译，生成契约并进入零 Elysia 原生 Bun.serve 宿主（@supacloud/host）；业务服务始终由应用负责。](docs/assets/readme/build-runtime.zh-CN.svg)
 
 项目数据访问使用 `@supabase/supabase-js`。下面这些包是默认 `app init`（`minimal`）强制应用工程栈。Management API 开通项目时不编译、也不导入这套栈。
 
-`@supacloud/app` 声明应用模型，`@supacloud/compiler` 分析并生成装配与契约，`@supacloud/elysia` 托管编译后的模块。**HTTP 宿主仍需安装 Elysia。** 应用元数据和业务模块不必导入原生 Elysia 类型，但共享 Schema 依赖仍需协同升级。这不代表已支持任意框架，也不代表与全部原生 Elysia 能力完全等价。静态 AOP 与现有 Angular 风格 DI 契约已冻结，不要新增运行时切点或新的 Angular API。
+`@supacloud/app` 声明应用模型，`@supacloud/compiler` 分析并生成静态 AOT 装配、解码器、响应序列化器与契约，`@supacloud/host` 直接基于原生 `Bun.serve` 托管编译后的模块（**运行时零 Elysia 依赖**，`@supacloud/elysia` 保留为可选的 Elysia 2 向后兼容适配器）。应用元数据和业务模块不引入第三方 HTTP 框架类型。静态 AOP 与现有 Angular 风格 DI 契约已冻结，不要新增运行时切点或新的 Angular API。
 
 ### 从请求到项目级存储
 
@@ -181,7 +181,7 @@ bunx supacloud-lite keys
 | Elysia 2 Native | `Bun 1.5 (elysia 2.0.0-rc.9)` | 53,280 (2.60 ms) | 64,200 | 66,882 |
 | **SupaCloud Native AOT Binary** | `Bun 1.5 (--compile --bytecode --trim, 86.28 MiB)` | 52,839 (2.48 ms) | 62,042 | 58,324 |
 | Hono 4 | `Bun 1.5 (hono 4.13.18)` | 49,667 (2.78 ms) | 59,483 | 64,536 |
-| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5 (@supacloud/elysia/bun-native)` | 49,572 (2.80 ms) | 63,722 | 59,159 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5 (@supacloud/host)` | 49,572 (2.80 ms) | 63,722 | 59,159 |
 | **SupaCloud Elysia 2 Adapter** | `Bun 1.5 (@supacloud/elysia)` | 43,642 (3.28 ms) | 56,255 | 56,477 |
 | Gin | `Go 1.27.4 binary (gin 1.11.0, 28.70 MiB)` | 43,372 (3.76 ms) | 49,670 | 52,188 |
 | Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 17,090 (4.36 ms) | 31,420 | 25,962 |

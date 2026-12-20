@@ -8,31 +8,29 @@ import { startProjectServer } from '../src/project-runtime.js'
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('loads an Elysia function with framework profile and routes function-local paths', async () => {
-  const projectDir = await mkdtemp(join(tmpdir(), 'supacloud-lite-elysia-'))
-  // A real project has node_modules at its root; link ours so the bundled
-  // function can resolve the bare `elysia` specifier like a user project would.
+test('loads a route-aware framework function with framework profile and routes function-local paths', async () => {
+  const projectDir = await mkdtemp(join(tmpdir(), 'supacloud-lite-framework-'))
   await symlink(join(packageRoot, 'node_modules'), join(projectDir, 'node_modules'))
   await mkdir(join(projectDir, 'supabase', 'functions', 'api'), { recursive: true })
   await writeFile(
     join(projectDir, 'supabase', 'config.toml'),
-    `[functions.api]\nframework = "elysia"\nverify_jwt = false\n`
+    `[functions.api]\nframework = "fetch"\nverify_jwt = false\n`
   )
   await writeFile(
     join(projectDir, 'supabase', 'functions', 'api', 'index.ts'),
-    `import { Elysia } from 'elysia'\n` +
-      `export default new Elysia()\n` +
+    `import { createBunNativeRouter } from '@supacloud/host/router'\n` +
+      `export default createBunNativeRouter()\n` +
       `  .get('/', () => ({ root: true }))\n` +
       `  .get('/cases/:id', ({ params }) => ({ id: params.id }))\n` +
-      `  .post('/cases', ({ body }) => ({ created: body }))\n`
+      `  .post('/cases', ({ body }) => ({ created: body }), { parse: 'json' })\n`
   )
 
   try {
     const running = await startProjectServer({ projectDir, port: 0, log: () => {} })
     try {
-      const root = await fetch(`${running.url}/functions/v1/api`)
-      expect(root.status).toBe(200)
-      expect(await root.json()).toEqual({ root: true })
+      const rootRes = await fetch(`${running.url}/functions/v1/api`)
+      expect(rootRes.status).toBe(200)
+      expect(await rootRes.json()).toEqual({ root: true })
 
       const nested = await fetch(`${running.url}/functions/v1/api/cases/42`)
       expect(nested.status).toBe(200)

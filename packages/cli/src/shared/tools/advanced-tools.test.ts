@@ -99,7 +99,7 @@ describe("edge_functions CLI tool", () => {
         const previous = process.env.SUPACLOUD_AOT_PARENT_SECRET;
         process.env.SUPACLOUD_AOT_PARENT_SECRET = "must-not-be-inherited";
         try {
-            symlinkSync(join(import.meta.dir, "../../../node_modules"), join(directory, "node_modules"));
+            symlinkSync(join(import.meta.dir, "../../../../elysia/node_modules"), join(directory, "node_modules"));
             writeFileSync(join(directory, "package.json"), '{"type":"module"}');
             writeFileSync(join(directory, ".env"), "SUPACLOUD_AOT_PARENT_SECRET=must-not-load\n");
             writeFileSync(appEntry, `
