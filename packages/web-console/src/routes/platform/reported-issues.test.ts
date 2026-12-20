@@ -59,10 +59,49 @@ describe("platform reported issue regressions", () => {
       "PlatformOperations.pigsty_ready",
       "Diagnostics.not_checked",
       "Diagnostics.run_label",
+      "Diagnostics.check_title_platform_worker_supervisor_health",
+      "Diagnostics.check_platform_worker_supervisor_health",
+      "Diagnostics.transport_uds",
+      "Diagnostics.transport_uds_zero_tcp",
+      "Diagnostics.transport_tcp",
+      "Diagnostics.repairable_badge",
+      "Diagnostics.repair_now",
+      "Diagnostics.repairing",
+      "Diagnostics.repair_preview_label",
+      "Diagnostics.repair_succeeded",
+      "Diagnostics.repair_failed",
+      "Diagnostics.repair_admin_required",
+      "Diagnostics.repair_history_title",
+      "Diagnostics.repair_history_filter_run",
+      "Diagnostics.repair_history_filter_recent",
+      "Diagnostics.repair_history_empty",
+      "Diagnostics.repair_log_status_success",
+      "Diagnostics.repair_log_status_failed",
+      "Diagnostics.repair_logs_for_result",
+      "Diagnostics.repair_log_view_result",
+      "Diagnostics.repair_log_command",
     ];
     for (const key of requiredKeys) {
       expect(hasTranslation(englishMessages, key)).toBe(true);
       expect(hasTranslation(chineseMessages, key)).toBe(true);
     }
+  });
+
+  test("maps platform-worker-supervisor-health title, transport badges, admin repair, and repair history views in DiagnosticsRunPanel", () => {
+    expect(diagnosticsSource).toContain('"platform-worker-supervisor-health": "Diagnostics.check_title_platform_worker_supervisor_health"');
+    expect(diagnosticsSource).toContain('"platform-worker-supervisor-health": "Diagnostics.check_platform_worker_supervisor_health"');
+    expect(diagnosticsSource).toContain("function resultTransportBadge(");
+    expect(diagnosticsSource).toContain('$t("Diagnostics.transport_uds_zero_tcp")');
+    expect(diagnosticsSource).toContain('$t("Diagnostics.transport_uds")');
+    expect(diagnosticsSource).toContain('$t("Diagnostics.transport_tcp")');
+    expect(diagnosticsSource).toContain("getStudioSession");
+    expect(diagnosticsSource).toContain("/v1/diagnostics/results/${encodeURIComponent(result.id)}/repair");
+    expect(diagnosticsSource).toContain("/runs/${encodeURIComponent(run.id)}/repair-logs");
+    expect(diagnosticsSource).toContain("/results/${encodeURIComponent(resultId)}/repair-logs");
+    expect(diagnosticsSource).toContain("/repair-logs?limit=20");
+    expect(diagnosticsSource).toContain("await executeFreshDiagnosticsRun()");
+    expect(diagnosticsSource).toContain('$t("Diagnostics.repair_now")');
+    expect(diagnosticsSource).toContain('$t("Diagnostics.repairable_badge")');
+    expect(diagnosticsSource).toContain('$t("Diagnostics.repair_history_title")');
   });
 });
