@@ -7,7 +7,7 @@ mock.module("../../src/db", () => ({
 }));
 mock.module("../../src/diagnostics/checks/index", () => ({}));
 
-const { getRun, listRuns, getRunResults } = await import("../../src/services/diagnostics.service");
+const { getRun, listRuns, getRunResults, getRunRepairLogs, getResultRepairLogs, listRepairLogs } = await import("../../src/services/diagnostics.service");
 
 const summary = {
   total: 1, pass: 1, drift: 0, missing: 0, tampered: 0, unreachable: 0, degraded: 0, error: 0,
@@ -83,5 +83,47 @@ test("invalid result statuses and metadata are not discarded or accepted", async
   for (const metadata of [[], "{}", 42]) {
     rows = [{ ...resultRow, metadata }];
     await expect(getRunResults("run-1")).rejects.toThrow("Invalid diagnostic metadata");
+  }
+});
+
+test("repair audit logs decode run and result records and fail closed on malformed fields", async () => {
+  const repairRow = {
+    id: "01234567-89ab-4def-8123-456789abcdef",
+    result_id: "result-1",
+    run_id: "run-1",
+    scope: "platform",
+    project_ref: null,
+    check_id: "platform-worker-supervisor-health",
+    success: true,
+    message: "Service worker_supervisor restart succeeded",
+    applied_command: "systemctl restart supacloud-worker-supervisor.service",
+    created_at: new Date("2026-10-10T00:02:00Z"),
+  };
+  rows = [repairRow];
+  expect(await getRunRepairLogs("run-1")).toEqual([
+    {
+      id: repairRow.id,
+      resultId: "result-1",
+      runId: "run-1",
+      scope: "platform",
+      projectRef: null,
+      checkId: "platform-worker-supervisor-health",
+      success: true,
+      message: "Service worker_supervisor restart succeeded",
+      appliedCommand: "systemctl restart supacloud-worker-supervisor.service",
+      createdAt: repairRow.created_at,
+    },
+  ]);
+  expect(await getResultRepairLogs("result-1")).toHaveLength(1);
+  expect(await listRepairLogs({ scope: "platform", limit: 10 })).toHaveLength(1);
+
+  for (const bad of [
+    { ...repairRow, success: "yes" },
+    { ...repairRow, scope: "unknown" },
+    { ...repairRow, applied_command: 123 },
+    { ...repairRow, created_at: "not-a-date" },
+  ]) {
+    rows = [bad];
+    await expect(getRunRepairLogs("run-1")).rejects.toThrow(TypeError);
   }
 });

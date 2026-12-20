@@ -205,6 +205,8 @@ export interface Config {
   rustOpsdPort: number;
   rustWorkerSupervisorPort: number;
   rustWorkerSupervisorInternal: string;
+  rustWorkerSupervisorUdsPath: string | null;
+  rustWorkerSupervisorDisableTcp: boolean;
   pgWakeProxyEngine: "rust" | "legacy-bun";
   storageDataPlanePort: number;
   storageDataPlaneInternal: string;
@@ -279,6 +281,17 @@ const rustWorkerSupervisorInternal = getEnv(
   "WORKER_SUPERVISOR_INTERNAL",
   `127.0.0.1:${rustWorkerSupervisorPort}`,
 );
+const rustWorkerSupervisorDisableTcp = /^(?:1|true|yes|on)$/i.test(
+  getEnv("WORKER_SUPERVISOR_DISABLE_TCP", "").trim(),
+);
+const rawWorkerSupervisorUdsPath = getEnv("WORKER_SUPERVISOR_UDS_PATH", "").trim();
+const rustWorkerSupervisorUdsPath: string | null = /^(?:0|false|off|none|disabled)$/i.test(
+  rawWorkerSupervisorUdsPath,
+)
+  ? null
+  : rawWorkerSupervisorUdsPath.length > 0
+    ? rawWorkerSupervisorUdsPath
+    : "/run/supacloud/worker-supervisor.sock";
 const rawDataGatewayEngine = getEnv("SUPACLOUD_DATA_GATEWAY_ENGINE", "").trim().toLowerCase();
 const legacyDataGatewayRollback =
   rawDataGatewayEngine === "legacy-bun"
@@ -559,6 +572,8 @@ export const config: Config = {
   rustOpsdPort,
   rustWorkerSupervisorPort,
   rustWorkerSupervisorInternal,
+  rustWorkerSupervisorUdsPath,
+  rustWorkerSupervisorDisableTcp,
   pgWakeProxyEngine,
   storageDataPlanePort,
   storageDataPlaneInternal,

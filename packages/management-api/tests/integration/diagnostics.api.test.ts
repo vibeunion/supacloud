@@ -54,6 +54,23 @@ const getRunResults = mock(() => Promise.resolve([
 ]));
 
 const executeRepair = mock(() => Promise.resolve({ success: true, message: "repaired" }));
+const sampleRepairLogs = [
+  {
+    id: "log_1",
+    resultId: "result_1",
+    runId: "run_1",
+    scope: "project" as const,
+    projectRef: "proj_1",
+    checkId: "project-schema-hash",
+    success: true,
+    message: "Schema repaired",
+    appliedCommand: "SELECT 1",
+    createdAt: new Date("2026-05-20T00:00:02.000Z"),
+  },
+];
+const getRunRepairLogs = mock(() => Promise.resolve(sampleRepairLogs));
+const getResultRepairLogs = mock(() => Promise.resolve(sampleRepairLogs));
+const listRepairLogs = mock(() => Promise.resolve(sampleRepairLogs));
 
 spyOn(diagnosticsService, "runDiagnostics").mockImplementation(
   runDiagnostics as typeof diagnosticsService.runDiagnostics,
@@ -67,6 +84,15 @@ spyOn(diagnosticsService, "getRunResults").mockImplementation(
 spyOn(diagnosticsService, "executeRepair").mockImplementation(
   executeRepair as typeof diagnosticsService.executeRepair,
 );
+spyOn(diagnosticsService, "getRunRepairLogs").mockImplementation(
+  getRunRepairLogs as typeof diagnosticsService.getRunRepairLogs,
+);
+spyOn(diagnosticsService, "getResultRepairLogs").mockImplementation(
+  getResultRepairLogs as typeof diagnosticsService.getResultRepairLogs,
+);
+spyOn(diagnosticsService, "listRepairLogs").mockImplementation(
+  listRepairLogs as typeof diagnosticsService.listRepairLogs,
+);
 
 describe("diagnostics API", () => {
   beforeEach(() => {
@@ -74,6 +100,9 @@ describe("diagnostics API", () => {
     getRun.mockClear();
     getRunResults.mockClear();
     executeRepair.mockClear();
+    getRunRepairLogs.mockClear();
+    getResultRepairLogs.mockClear();
+    listRepairLogs.mockClear();
   });
 
   test("runs project diagnostics", async () => {
@@ -107,5 +136,33 @@ describe("diagnostics API", () => {
 
     expect(response.status).toBe(401);
     expect(executeRepair).not.toHaveBeenCalled();
+  });
+
+  test("reads repair audit logs by run, by result, and with tenant-isolated project filters", async () => {
+    const byRun = await request("/v1/projects/proj_1/diagnostics/runs/run_1/repair-logs");
+    expect(byRun.status).toBe(200);
+    expect((await byRun.json())[0].id).toBe("log_1");
+    expect(getRunRepairLogs).toHaveBeenCalledWith("run_1");
+
+    const wrongTenantRun = await request("/v1/projects/other_proj/diagnostics/runs/run_1/repair-logs");
+    expect(wrongTenantRun.status).toBe(404);
+
+    const byResult = await request("/v1/projects/proj_1/diagnostics/results/result_1/repair-logs");
+    expect(byResult.status).toBe(200);
+    expect(getResultRepairLogs).toHaveBeenCalledWith("result_1", {
+      scope: "project",
+      projectRef: "proj_1",
+    });
+
+    const platformList = await request("/v1/diagnostics/repair-logs?run_id=run_1&limit=10");
+    expect(platformList.status).toBe(200);
+    expect(listRepairLogs).toHaveBeenCalledWith({
+      scope: undefined,
+      projectRef: undefined,
+      runId: "run_1",
+      resultId: undefined,
+      checkId: undefined,
+      limit: 10,
+    });
   });
 });

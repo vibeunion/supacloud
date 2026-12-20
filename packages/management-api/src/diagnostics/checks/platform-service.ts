@@ -6,6 +6,12 @@ import { $ } from "bun";
 import { hashPayload, statusForHash } from "../hash";
 import { registerCheck } from "../../services/diagnostics.registry";
 import type { DiagnosticCheckResult, DiagnosticRepairResult } from "../../services/diagnostics.types";
+import {
+  defaultIsUnixSocketFile,
+  probeWorkerSupervisorHealth,
+  resolveWorkerSupervisorTransport,
+  type WorkerSupervisorHealthProbeOptions,
+} from "../../services/worker-supervisor-health";
 import { isRecord } from "../../utils/record";
 
 async function isSystemdUnitInstalled(unit: string): Promise<boolean> {
@@ -62,6 +68,13 @@ registerCheck({
       services.push({ unit: "patroni", label: "Patroni (PostgreSQL HA)" });
     } else {
       optionalSkipped.push("Patroni (PostgreSQL HA)");
+    }
+
+    const wsupUnitInstalled = await isSystemdUnitInstalled("supacloud-worker-supervisor");
+    if (wsupUnitInstalled) {
+      services.push({ unit: "supacloud-worker-supervisor", label: "Worker Supervisor" });
+    } else {
+      optionalSkipped.push("Worker Supervisor (supacloud-worker-supervisor.service)");
     }
 
     const failed: string[] = [];
@@ -142,6 +155,46 @@ registerCheck({
       }
     }
 
+    const wsupTransport = resolveWorkerSupervisorTransport();
+    const wsupSocketPresent =
+      wsupTransport.udsPath !== null &&
+      (await defaultIsUnixSocketFile(wsupTransport.udsPath));
+    if (wsupTransport.disableTcp) {
+      skipped.push(
+        `Worker Supervisor(:${wsupTransport.tcpPort}) TCP disabled by WORKER_SUPERVISOR_DISABLE_TCP=1`,
+      );
+      const wsupProbe = await probeWorkerSupervisorHealth();
+      if (wsupProbe.ok) {
+        listening.push(`Worker Supervisor(${wsupProbe.target})`);
+      } else {
+        notListening.push(`Worker Supervisor(${wsupProbe.target})`);
+      }
+    } else if (
+      wsupTransport.udsExplicitlyConfigured ||
+      wsupSocketPresent ||
+      (await isSystemdUnitInstalled("supacloud-worker-supervisor"))
+    ) {
+      if (wsupSocketPresent && wsupTransport.udsPath !== null) {
+        const udsProbe = await probeWorkerSupervisorHealth();
+        if (udsProbe.ok && udsProbe.transport === "uds") {
+          listening.push(`Worker Supervisor(${udsProbe.target})`);
+        } else {
+          notListening.push(`Worker Supervisor(${udsProbe.target})`);
+        }
+      } else {
+        try {
+          const result = await $`ss -tlnp sport = :${String(wsupTransport.tcpPort)}`.nothrow().quiet();
+          if (result.stdout.toString().includes(String(wsupTransport.tcpPort))) {
+            listening.push(`Worker Supervisor(:${wsupTransport.tcpPort})`);
+          } else {
+            notListening.push(`Worker Supervisor(:${wsupTransport.tcpPort})`);
+          }
+        } catch {
+          notListening.push(`Worker Supervisor(:${wsupTransport.tcpPort})`);
+        }
+      }
+    }
+
     if (notListening.length > 0) {
       return {
         checkId: "platform-port-listeners",
@@ -155,7 +208,7 @@ registerCheck({
     return {
       checkId: "platform-port-listeners",
       status: "pass",
-      message: `All ${ports.length} expected local ports are listening`,
+      message: `All ${listening.length} expected local listeners are active`,
       metadata: { listening, skipped },
     };
   },
@@ -238,11 +291,35 @@ registerCheck({
       }
     }
 
+    const wsupTransport = resolveWorkerSupervisorTransport();
+    const wsupShouldProbe =
+      wsupTransport.disableTcp ||
+      wsupTransport.udsExplicitlyConfigured ||
+      (wsupTransport.udsPath !== null &&
+        (await defaultIsUnixSocketFile(wsupTransport.udsPath))) ||
+      (await isSystemdUnitInstalled("supacloud-worker-supervisor"));
+    let wsupMetadata: Record<string, unknown> | undefined;
+    if (wsupShouldProbe) {
+      const wsupProbe = await probeWorkerSupervisorHealth();
+      wsupMetadata = {
+        transport: wsupProbe.transport,
+        target: wsupProbe.target,
+        disableTcp: wsupProbe.disableTcp,
+        ok: wsupProbe.ok,
+      };
+      if (!wsupProbe.ok) {
+        failed.push(
+          `Worker Supervisor [${wsupProbe.target}] (${wsupProbe.error ?? "unreachable"})`,
+        );
+      }
+    }
+
     if (failed.length > 0) {
       return {
         checkId: "platform-api-health",
         status: "unreachable",
         message: `API probes failed: ${failed.join("; ")}`,
+        ...(wsupMetadata ? { metadata: { workerSupervisor: wsupMetadata } } : {}),
       };
     }
 
@@ -250,7 +327,104 @@ registerCheck({
       checkId: "platform-api-health",
       status: "pass",
       message: "All API health probes OK",
+      ...(wsupMetadata ? { metadata: { workerSupervisor: wsupMetadata } } : {}),
     };
+  },
+});
+
+export async function runPlatformWorkerSupervisorHealthCheck(
+  options: WorkerSupervisorHealthProbeOptions & {
+    readonly checkUnitInstalled?: () => Promise<boolean>;
+  } = {},
+): Promise<DiagnosticCheckResult | null> {
+  const resolved = resolveWorkerSupervisorTransport(options.env, {
+    udsPath: options.udsPath,
+    disableTcp: options.disableTcp,
+    tcpEndpoint: options.tcpEndpoint,
+    tcpPort: options.tcpPort,
+  });
+  const socketExists = options.socketExists ?? defaultIsUnixSocketFile;
+  const unitInstalled =
+    options.checkUnitInstalled !== undefined
+      ? await options.checkUnitInstalled()
+      : await isSystemdUnitInstalled("supacloud-worker-supervisor");
+  const socketPresent =
+    resolved.udsPath !== null && (await socketExists(resolved.udsPath));
+
+  if (
+    !resolved.disableTcp &&
+    !resolved.udsExplicitlyConfigured &&
+    !socketPresent &&
+    !unitInstalled &&
+    options.fetchImpl === undefined &&
+    options.tcpEndpoint === undefined &&
+    options.tcpPort === undefined
+  ) {
+    return null;
+  }
+
+  const probe = await probeWorkerSupervisorHealth(options);
+  if (!probe.ok) {
+    return {
+      checkId: "platform-worker-supervisor-health",
+      status: "unreachable",
+      message: `Worker Supervisor unreachable via ${probe.transport.toUpperCase()} (${probe.target}): ${probe.error ?? "probe failed"}`,
+      repairPreview: "Restart supacloud-worker-supervisor.service",
+      repairCommand: "POST /v1/system/services/worker_supervisor/restart",
+      metadata: {
+        transport: probe.transport,
+        target: probe.target,
+        udsPath: probe.udsPath,
+        disableTcp: probe.disableTcp,
+        status: probe.status,
+        error: probe.error ?? null,
+      },
+    };
+  }
+
+  return {
+    checkId: "platform-worker-supervisor-health",
+    status: "pass",
+    message: `Worker Supervisor healthy via ${probe.transport.toUpperCase()} (${probe.target})`,
+    metadata: {
+      transport: probe.transport,
+      target: probe.target,
+      udsPath: probe.udsPath,
+      disableTcp: probe.disableTcp,
+      status: probe.status,
+      engine: probe.engine,
+      workerHotPathV1Enabled: probe.workerHotPathV1Enabled,
+    },
+  };
+}
+
+// --- Worker Supervisor health probe (UDS-priority when WORKER_SUPERVISOR_DISABLE_TCP=1) ---
+registerCheck({
+  id: "platform-worker-supervisor-health",
+  name: "Worker Supervisor Health",
+  description: "Probe Rust supacloud-worker-supervisor health, preferring WORKER_SUPERVISOR_UDS_PATH over TCP and enforcing UDS-only probing when WORKER_SUPERVISOR_DISABLE_TCP=1",
+  category: "api_probe",
+  scope: "platform",
+  severity: "critical",
+  repairable: true,
+  async run(): Promise<DiagnosticCheckResult | null> {
+    return await runPlatformWorkerSupervisorHealthCheck();
+  },
+  async repair(): Promise<DiagnosticRepairResult> {
+    try {
+      const { controlPlatformService } = await import("../../services/system-auto-ops.service");
+      const receipt = await controlPlatformService("worker_supervisor", "restart");
+      return {
+        success: receipt.success,
+        message: receipt.message,
+        appliedCommand: "systemctl restart supacloud-worker-supervisor.service",
+      };
+    } catch (err: unknown) {
+      return {
+        success: false,
+        message: `Repair failed: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
   },
 });
 

@@ -427,6 +427,13 @@ export async function controlPlatformService(
     edgeRuntimePort?: number;
     runCommand?: CommandRunner;
     probeEdgeHealth?: (port: number) => Promise<boolean>;
+    probeWorkerSupervisor?: () => Promise<{
+      ok: boolean;
+      transport: "uds" | "tcp";
+      target: string;
+      disableTcp: boolean;
+      error?: string;
+    }>;
     reconcileRealtimeTenants?: () => Promise<void>;
     embeddedEdge?: {
       start: () => Promise<void>;
@@ -578,13 +585,49 @@ export async function controlPlatformService(
   const unit = systemdUnitForService(service);
   if (action === "status") {
     const statusRes = await runCommand(["systemctl", "is-active", unit], 10_000);
-    const active = statusRes.exitCode === 0 && statusRes.stdout.trim() === "active";
+    const unitActive = statusRes.exitCode === 0 && statusRes.stdout.trim() === "active";
+    if (service === "worker_supervisor") {
+      const {
+        defaultIsUnixSocketFile,
+        probeWorkerSupervisorHealth,
+        resolveWorkerSupervisorTransport,
+      } = await import("./worker-supervisor-health");
+      const wsupTransport = resolveWorkerSupervisorTransport();
+      const socketReady =
+        wsupTransport.udsPath !== null &&
+        (await defaultIsUnixSocketFile(wsupTransport.udsPath));
+      if (
+        deps.probeWorkerSupervisor !== undefined ||
+        wsupTransport.disableTcp ||
+        wsupTransport.udsExplicitlyConfigured ||
+        socketReady
+      ) {
+        const probe =
+          deps.probeWorkerSupervisor !== undefined
+            ? await deps.probeWorkerSupervisor()
+            : await probeWorkerSupervisorHealth();
+        const active = unitActive
+          ? probe.ok
+          : probe.ok && probe.transport === "uds";
+        return {
+          service,
+          action,
+          mode: "systemd",
+          unit,
+          active,
+          success: true,
+          message: active
+            ? `Service ${service} is active (${probe.target})`
+            : `Service ${service} is inactive (${probe.target}: ${probe.error ?? (statusRes.stdout.trim() || "unreachable")})`,
+        };
+      }
+    }
     return {
       service,
       action,
       mode: "systemd",
       unit,
-      active,
+      active: unitActive,
       success: true,
       message: `Service ${service} is ${statusRes.stdout.trim() || "inactive"}`,
     };

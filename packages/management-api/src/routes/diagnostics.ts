@@ -51,6 +51,40 @@ const diagnosticsApi = new Elysia({ prefix: "/v1/diagnostics" })
     if (!run) return status(404, { error: "Run not found" });
     return { run, results: await diag.getRunResults(params.id) };
   })
+  .get("/runs/:id/repair-logs", {
+    params: t.Object({ id: t.String() }),
+    detail: { tags: ["diagnostics"], summary: "Get repair audit logs for a diagnostic run" },
+  }, async ({ params }) => {
+    const run = await diag.getRun(params.id);
+    if (!run) return status(404, { error: "Run not found" });
+    return await diag.getRunRepairLogs(params.id);
+  })
+  .get("/results/:id/repair-logs", {
+    params: t.Object({ id: t.String() }),
+    detail: { tags: ["diagnostics"], summary: "Get repair audit logs for a diagnostic result" },
+  }, async ({ params }) => {
+    return await diag.getResultRepairLogs(params.id);
+  })
+  .get("/repair-logs", {
+    query: t.Object({
+      scope: t.Optional(t.String()),
+      project_ref: t.Optional(t.String()),
+      run_id: t.Optional(t.String()),
+      result_id: t.Optional(t.String()),
+      check_id: t.Optional(t.String()),
+      limit: t.Optional(t.String()),
+    }),
+    detail: { tags: ["diagnostics"], summary: "List diagnostic repair audit logs" },
+  }, async ({ query }) => {
+    return await diag.listRepairLogs({
+      scope: query.scope === "platform" || query.scope === "project" ? query.scope : undefined,
+      projectRef: query.project_ref || undefined,
+      runId: query.run_id || undefined,
+      resultId: query.result_id || undefined,
+      checkId: query.check_id || undefined,
+      limit: query.limit ? parseInt(query.limit, 10) : 20,
+    });
+  })
   .get("/runs", {
     query: t.Object({
       scope: t.Optional(t.String()),
@@ -145,6 +179,47 @@ const projectDiagnosticsApi = new Elysia({ prefix: "/v1/projects/:ref/diagnostic
       return status(404, { error: "Run not found" });
     }
     return { run, results: await diag.getRunResults(params.id) };
+  })
+  .get("/runs/:id/repair-logs", {
+    params: t.Object({ ref: t.String(), id: t.String() }),
+    detail: { tags: ["diagnostics"], summary: "Get project diagnostic run repair logs" },
+  }, async ({ params, request }) => {
+    const authError = await requireProjectOrAdminAuth(request, params.ref);
+    if (authError) return status(authError.status, authError.body);
+    const run = await diag.getRun(params.id);
+    if (!run || run.scope !== "project" || run.projectRef !== params.ref) {
+      return status(404, { error: "Run not found" });
+    }
+    return await diag.getRunRepairLogs(params.id);
+  })
+  .get("/results/:id/repair-logs", {
+    params: t.Object({ ref: t.String(), id: t.String() }),
+    detail: { tags: ["diagnostics"], summary: "Get project diagnostic result repair logs" },
+  }, async ({ params, request }) => {
+    const authError = await requireProjectOrAdminAuth(request, params.ref);
+    if (authError) return status(authError.status, authError.body);
+    return await diag.getResultRepairLogs(params.id, { scope: "project", projectRef: params.ref });
+  })
+  .get("/repair-logs", {
+    params: t.Object({ ref: t.String() }),
+    query: t.Object({
+      run_id: t.Optional(t.String()),
+      result_id: t.Optional(t.String()),
+      check_id: t.Optional(t.String()),
+      limit: t.Optional(t.String()),
+    }),
+    detail: { tags: ["diagnostics"], summary: "List project diagnostic repair logs" },
+  }, async ({ params, query, request }) => {
+    const authError = await requireProjectOrAdminAuth(request, params.ref);
+    if (authError) return status(authError.status, authError.body);
+    return await diag.listRepairLogs({
+      scope: "project",
+      projectRef: params.ref,
+      runId: query.run_id || undefined,
+      resultId: query.result_id || undefined,
+      checkId: query.check_id || undefined,
+      limit: query.limit ? parseInt(query.limit, 10) : 20,
+    });
   });
 
 export const diagnosticsRoutes = new Elysia({ name: "diagnostics-routes" })

@@ -100,3 +100,16 @@ export interface DiagnosticResultRow {
   metadata: Record<string, unknown> | null;
   createdAt: Date;
 }
+
+export interface DiagnosticRepairLogRow {
+  id: string;
+  resultId: string;
+  runId: string | null;
+  scope: DiagnosticScope | null;
+  projectRef: string | null;
+  checkId: string;
+  success: boolean;
+  message: string;
+  appliedCommand: string | null;
+  createdAt: Date;
+}

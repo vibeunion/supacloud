@@ -878,6 +878,10 @@ export async function initDatabase() {
         `,
         description: "diagnostic_repair_logs table",
       },
+      {
+        statement: "CREATE INDEX IF NOT EXISTS idx_diagnostic_repair_logs_result ON diagnostic_repair_logs(result_id, created_at DESC)",
+        description: "idx_diagnostic_repair_logs_result",
+      },
       { statement: 'CREATE INDEX IF NOT EXISTS idx_project_tasks_cancel_requested ON project_tasks(cancel_requested_at) WHERE cancel_requested_at IS NOT NULL', description: "idx_project_tasks_cancel_requested" },
       {
         statement: `
