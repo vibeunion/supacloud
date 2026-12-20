@@ -1,4 +1,4 @@
-export const STARTER_TASK_CONTRACTS = `import { t, type UnwrapSchema } from "elysia";
+export const STARTER_TASK_CONTRACTS = `import { t, type UnwrapSchema } from "@supacloud/host";
 import { AttachmentResult } from "./attachment";
 import { REVIEW_VERSION_MAX } from "./limits";
 import { ReviewVersion } from "./contracts";
@@ -38,7 +38,7 @@ export type ReviewRetryResult = UnwrapSchema<typeof RetryResult>;
 
 export const STARTER_TASK_FEATURE = `import { Effect } from "effect";
 import { Body, Controller, DB_CLIENT, Get, Inject, Injectable, Param, Post, REQUEST_CONTEXT } from "@supacloud/app";
-import { ApplicationError } from "@supacloud/elysia";
+import { ApplicationError } from "@supacloud/host";
 import { RetryBody, RetryResult, TaskParams, TaskStatus,
   type ReviewRetryBody, type ReviewRetryInput, type ReviewRetryResult, type ReviewTaskStatus } from "./task-contracts";
 
@@ -133,11 +133,10 @@ CREATE POLICY "starter_attachment_retries_select" ON "public"."starter_attachmen
 GRANT EXECUTE ON FUNCTION supacloud_workflows.snapshot(uuid,boolean) TO starter_review_http;
 `;
 
-export const STARTER_TASK_HOST = `import { t } from "elysia";
-import { createTransactionalCommand, plaintextCommandInput } from "@supacloud/commands";
+export const STARTER_TASK_HOST = `import { createTransactionalCommand, plaintextCommandInput } from "@supacloud/commands";
 import { CommandError } from "@supacloud/contracts";
 import { createPostgresCommandStore, type CommandDatabase, type CommandTransaction } from "@supacloud/db";
-import { ApplicationError, createSchemaDecoder, requireTrustedIdentity } from "@supacloud/elysia";
+import { ApplicationError, createSchemaDecoder, requireTrustedIdentity, t } from "@supacloud/host";
 import { AttachmentInput, AttachmentResult } from "../review/attachment";
 import { ReviewResult } from "../review/contracts";
 import { RetryInput, RetryResult, TaskParams, TaskStatus, type ReviewRetryInput } from "../review/task-contracts";
