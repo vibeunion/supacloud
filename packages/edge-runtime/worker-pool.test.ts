@@ -572,7 +572,7 @@ describe("WorkerPool subprocess guard", () => {
   test("blocks computed filesystem imports before runtime dependency reads", async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), "supacloud-runtime-read-root-"));
     const functionPath = join(projectRoot, "runtime-read.ts");
-    const dependencyPath = Bun.resolveSync("elysia", import.meta.dir);
+    const dependencyPath = Bun.resolveSync("typebox", import.meta.dir);
     const runtimePath = join(import.meta.dir, "package.json");
     await Bun.write(functionPath, `
       export default async function () {
@@ -1652,11 +1652,11 @@ describe("WorkerPool framework routing", () => {
   test("routes public Function URLs through Elysia using function-local paths", async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), "supacloud-elysia-routing-"));
     const functionPath = join(projectRoot, "elysia.ts");
-    const elysiaEntry = Bun.resolveSync("elysia", import.meta.dir);
+    const routerEntry = Bun.resolveSync("@supacloud/host/router", import.meta.dir);
     await Bun.write(functionPath, `
-      import { Elysia } from ${JSON.stringify(elysiaEntry)};
+      import { createBunNativeRouter } from ${JSON.stringify(routerEntry)};
 
-      export default new Elysia()
+      export default createBunNativeRouter()
         .get("/", ({ request }) => {
           const url = new URL(request.url);
           return { pathname: url.pathname, query: url.searchParams.get("source") };
