@@ -7,11 +7,11 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import {
-  SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SHA256,
-  SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SIZE,
-  SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_TUF_TARGET_SHA256,
-} from "../../src/sigstore-trusted-root";
+const SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_TUF_TARGET_SHA256 =
+  "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66";
+const SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SHA256 =
+  "3c2cc7f357dc064ec527fdcd78da6e9245c21a381e1abaa0f2b62b186bcac1a1";
+const SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SIZE = 5748;
 
 const repoRoot = join(import.meta.dir, "../../..", "..");
 const commandPath = process.env["PATH"];
@@ -397,11 +397,11 @@ describe("runtime companion version assets", () => {
 
   test("production units use dedicated runtime env files and pinned compiled Edge Runtime commands", () => {
     const installer = readRepoFile("install.sh");
-    const upgrade = readRepoFile("packages/management-api/src/upgrade.ts");
+    const upgrade = readRepoFile("crates/platformd/src/host_install_upgrade.rs");
     const managementUnit = readRepoFile("infrastructure/systemd/supacloud.service");
     const edgeUnit = readRepoFile("infrastructure/systemd/supacloud-edge-runtime.service");
     const realtimeUnit = readRepoFile("infrastructure/systemd/supacloud-realtime.service");
-    const serviceRenderer = readRepoFile("packages/management-api/src/infra/service.ts");
+    const serviceRenderer = readRepoFile("crates/platformd/src/infra_cli.rs");
     const managementConfig = readRepoFile("packages/management-api/src/config.ts");
     const edgeRuntimeManager = readRepoFile("packages/management-api/src/plugins/edge-runtime-manager.ts");
     const edgeRuntimeServer = readRepoFile("packages/edge-runtime/server.ts");
@@ -411,7 +411,7 @@ describe("runtime companion version assets", () => {
     const devEnv = readRepoFile("docker/dev/.env.example");
     const selfHostCompose = readRepoFile("docker/self-host/docker-compose.yml");
     const selfHostEnv = readRepoFile("docker/self-host/.env.example");
-    const selfHostEnvGenerator = readRepoFile("docker/self-host/init-env.py");
+    const selfHostEnvGenerator = readRepoFile("crates/platformd/src/self_host_env.rs");
     const edgeDockerfile = readRepoFile("packages/edge-runtime/Dockerfile");
     const selfHostEdgeDockerfile = readRepoFile("docker/self-host/edge-runtime.Dockerfile");
     const edgeGatewayBuilder = readRepoFile("scripts/build_supacloud_edge_gateway.sh");
@@ -457,7 +457,7 @@ describe("runtime companion version assets", () => {
     expect(installer).toContain("CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETGID CAP_SETUID");
     expect(installer).toContain("ensure_management_privilege_tools_available");
     expect(installer).toContain("for tool in setpriv id");
-    expect(upgrade).toContain("verifyBackupPrivilegeDropPreflight();");
+    expect(upgrade).toContain("verify_backup_privilege_drop_preflight");
     expect(upgrade).toContain("40-management-privilege.conf");
     expect(installer).toContain("configure_management_edge_privilege_dropin");
     expect(installer).toContain(
@@ -486,7 +486,7 @@ describe("runtime companion version assets", () => {
     const systemdBrokerUnit = readRepoFile("infrastructure/systemd/supacloud-systemd-unit@.service");
     expect(systemdBrokerUnit).toContain("ExecStart=/usr/local/libexec/supacloud/systemd-unit %i");
     expect(systemdBrokerUnit).toContain("ProtectSystem=strict");
-    expect(serviceRenderer).not.toContain("/opt/supacloud/config.env");
+    expect(serviceRenderer).toContain("legacy /opt/supacloud/config.env is prohibited");
     expect(serviceRenderer).toContain("/etc/supabase/management-api.env");
     expect(installer).toContain("scripts/build_supacloud_edge_gateway.sh");
     expect(workflow).toContain("scripts/build_supacloud_edge_gateway.sh");
@@ -509,7 +509,7 @@ describe("runtime companion version assets", () => {
       const result = spawnSync("bash", ["-c", [
         `source ${JSON.stringify(join(repoRoot, "setup.sh"))}`,
         'uname() { printf "x86_64\\n"; }',
-        'supacloud_fetch_component_release() { printf "fetch:%s\\n" "$1" >> "$CALLS"; printf "{\\\"tag_name\\\":\\\"%s-v1\\\"}" "$1"; }',
+        'supacloud_fetch_component_release() { printf "fetch:%s\\n" "$1" >> "$CALLS"; printf "{\\"tag_name\\":\\"%s-v1\\"}" "$1"; }',
         'supacloud_download_release_asset() { printf "asset:%s\\n" "$2" >> "$CALLS"; mkdir -p "$(dirname "$3")"; printf verified > "$3"; }',
         "download_binaries",
         "download_binaries",
@@ -810,7 +810,7 @@ describe("runtime companion version assets", () => {
   test("pinned GitHub CLI archive requires the exact member, checksum, ELF shape, and version", () => {
     const dir = mkdtempSync(join(tmpdir(), "supacloud-gh-bootstrap-"));
     const fixtureRoot = join(dir, "gh_2.96.0_linux_amd64");
-    const binDir = join(fixtureRoot, "bin");
+    const binDir = fixtureRoot && join(fixtureRoot, "bin");
     const fakeTools = join(dir, "tools");
     const archive = join(dir, "gh.tar.gz");
     const target = join(dir, "installed-gh");
