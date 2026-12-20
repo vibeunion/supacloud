@@ -435,7 +435,19 @@ fn materialize_component_file(
     }
     let is_bin = relative_path.contains("/bin/");
     if let Some(src_root) = artifacts_source_dir {
-        let candidate = src_root.join(relative_path);
+        let primary_candidate = src_root.join(relative_path);
+        let candidate = if fs::symlink_metadata(&primary_candidate).is_ok_and(|m| m.is_file()) {
+            primary_candidate
+        } else if relative_path == "core/bin/supacloud" {
+            let platformd_cand = src_root.join("core/bin/supacloud-platformd");
+            if fs::symlink_metadata(&platformd_cand).is_ok_and(|m| m.is_file()) {
+                platformd_cand
+            } else {
+                src_root.join("core/bin/supacloud-opsd")
+            }
+        } else {
+            primary_candidate
+        };
         if fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_file()) {
             let raw = fs::read(&candidate).map_err(|e| e.to_string())?;
             let sha = sha256_hex(&raw);
@@ -489,6 +501,7 @@ fn render_portable_binary_unit(
     working_dir: Option<&str>,
     env_file: &str,
     bundled_pg: bool,
+    memory_max: Option<&str>,
 ) -> String {
     let after_list = if bundled_pg {
         "network-online.target supacloud-postgres.service"
@@ -512,6 +525,9 @@ fn render_portable_binary_unit(
     }
     lines.push(format!("EnvironmentFile=-{env_file}"));
     lines.push(format!("ExecStart={executable_path}"));
+    if let Some(mem) = memory_max {
+        lines.push(format!("MemoryMax={mem}"));
+    }
     lines.extend([
         "Restart=always".to_owned(),
         "RestartSec=5s".to_owned(),
@@ -561,6 +577,7 @@ fn write_portable_systemd_templates(
         Some("/opt/supacloud/current"),
         "/etc/supabase/config.env",
         true,
+        Some("512M"),
     );
     let postrust_unit = render_portable_binary_unit(
         "SupaCloud Postrust Data API Gateway",
@@ -568,6 +585,7 @@ fn write_portable_systemd_templates(
         None,
         "/etc/supabase/postrust.env",
         true,
+        None,
     );
     let ext_api_unit = render_portable_binary_unit(
         &format!(
@@ -577,6 +595,7 @@ fn write_portable_systemd_templates(
         Some("/opt/supacloud/current"),
         "/etc/supabase/config.env",
         false,
+        Some("512M"),
     );
     let ext_postrust_unit = render_portable_binary_unit(
         "SupaCloud Postrust Data API Gateway (External PostgreSQL)",
@@ -584,6 +603,7 @@ fn write_portable_systemd_templates(
         None,
         "/etc/supabase/postrust.env",
         false,
+        None,
     );
 
     fs::write(sys_dir.join("supacloud-postgres.service"), pg_unit).map_err(|e| e.to_string())?;
