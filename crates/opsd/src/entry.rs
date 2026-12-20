@@ -446,12 +446,16 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
             mutations,
             Arc::new(crate::frontend_activation::PingapFrontendGatewayAdapter::from_env()),
         );
-        let (status_code, body) = crate::release_routes::dispatch_release_rpc(&fe_engine, action, payload).await;
+        let (status_code, body) =
+            crate::release_routes::dispatch_release_rpc(&fe_engine, action, payload).await;
         let envelope = serde_json::json!({
             "status": status_code,
             "body": body,
         });
-        println!("{}", serde_json::to_string(&envelope).unwrap_or_else(|_| "{}".to_owned()));
+        println!(
+            "{}",
+            serde_json::to_string(&envelope).unwrap_or_else(|_| "{}".to_owned())
+        );
         return;
     }
     if raw_args.first().map(String::as_str) == Some("cutover") {

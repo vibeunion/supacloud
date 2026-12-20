@@ -364,7 +364,11 @@ pub fn parse_render_worker_supervisor_cli_args(
             }
         }
     }
-    if let Some(bin) = positionals.first().copied().filter(|s| !s.trim().is_empty()) {
+    if let Some(bin) = positionals
+        .first()
+        .copied()
+        .filter(|s| !s.trim().is_empty())
+    {
         opts.supervisor_binary = bin.to_owned();
     }
     if let Some(uds) = positionals.get(1).copied().filter(|s| !s.trim().is_empty()) {
@@ -374,8 +378,10 @@ pub fn parse_render_worker_supervisor_cli_args(
         opts.env_file = env_file.to_owned();
     }
     if let Some(raw_disable) = positionals.get(3).copied() {
-        let disabled =
-            matches!(raw_disable.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+        let disabled = matches!(
+            raw_disable.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        );
         opts.disable_tcp = disabled;
         opts.single_node_uds_only = disabled;
     }
@@ -503,8 +509,9 @@ mod tests {
 
     #[test]
     fn worker_supervisor_template_configures_runtime_dir_and_default_uds_path() {
-        let rendered =
-            render_worker_supervisor_systemd_template(&WorkerSupervisorSystemdTemplateOptions::default());
+        let rendered = render_worker_supervisor_systemd_template(
+            &WorkerSupervisorSystemdTemplateOptions::default(),
+        );
         assert!(rendered.contains("RuntimeDirectory=supacloud"));
         assert!(rendered.contains("RuntimeDirectoryMode=0755"));
         assert!(rendered.contains(

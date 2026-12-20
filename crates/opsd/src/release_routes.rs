@@ -182,16 +182,13 @@ async fn dispatch_inner(
         "frontend.prune_releases" => {
             let p = str_field(&payload, "projectRef")?;
             let d = str_field(&payload, "deploymentId")?;
-            let keep = payload
-                .get("keep")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| {
-                    frontend_err(FrontendReleaseError::new(
-                        "FRONTEND_RELEASE_RETENTION_INVALID",
-                        400,
-                        "Missing keep count",
-                    ))
-                })? as usize;
+            let keep = payload.get("keep").and_then(Value::as_u64).ok_or_else(|| {
+                frontend_err(FrontendReleaseError::new(
+                    "FRONTEND_RELEASE_RETENTION_INVALID",
+                    400,
+                    "Missing keep count",
+                ))
+            })? as usize;
             let dry_run = payload
                 .get("dryRun")
                 .and_then(Value::as_bool)
@@ -417,8 +414,9 @@ async fn dispatch_inner(
                         .get("objects")
                         .and_then(Value::as_array)
                         .and_then(|arr| {
-                            arr.iter()
-                                .find(|item| item.get("name").and_then(Value::as_str) == Some(&o.name))
+                            arr.iter().find(|item| {
+                                item.get("name").and_then(Value::as_str) == Some(&o.name)
+                            })
                         })
                         .cloned()
                         .unwrap_or_else(|| json!({ "name": o.name, "objectId": o.object_id }));
@@ -453,7 +451,9 @@ async fn dispatch_inner(
             let a = str_field(&payload, "applicationId")?;
             let sr = str_field(&payload, "sourceReleaseId")?;
             let tp = str_field(&payload, "targetProjectRef")?;
-            let exp_sha = payload.get("expectedManifestSha256").and_then(Value::as_str);
+            let exp_sha = payload
+                .get("expectedManifestSha256")
+                .and_then(Value::as_str);
             let rec = storage
                 .materialize_release(sp, a, sr, tp, exp_sha)
                 .map_err(|e| app_err(e.code, e.status_code))?;
@@ -485,10 +485,9 @@ async fn dispatch_inner(
                     .filter(|s| !s.is_empty())
                     .unwrap_or(APPLICATION_RUNTIME_ROOT),
             );
-            let input: ApplicationRuntimeInput = serde_json::from_value(
-                payload.get("input").cloned().unwrap_or_else(|| json!({})),
-            )
-            .map_err(|e| app_err(e.to_string(), 400))?;
+            let input: ApplicationRuntimeInput =
+                serde_json::from_value(payload.get("input").cloned().unwrap_or_else(|| json!({})))
+                    .map_err(|e| app_err(e.to_string(), 400))?;
             let env: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_value(
                 payload
                     .get("environment")
@@ -502,7 +501,10 @@ async fn dispatch_inner(
         }
         "application.systemd_install" => {
             let input: ApplicationRuntimeInput = serde_json::from_value(
-                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
             )
             .map_err(|e| app_err(e.to_string(), 400))?;
             let plan = install_application_systemd_units(&input)
@@ -512,7 +514,10 @@ async fn dispatch_inner(
         }
         "application.systemd_start" => {
             let input: ApplicationRuntimeInput = serde_json::from_value(
-                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
             )
             .map_err(|e| app_err(e.to_string(), 400))?;
             let obs = start_application_systemd_units(&input)
@@ -522,7 +527,10 @@ async fn dispatch_inner(
         }
         "application.systemd_stop" => {
             let input: ApplicationRuntimeInput = serde_json::from_value(
-                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
             )
             .map_err(|e| app_err(e.to_string(), 400))?;
             let obs = stop_application_systemd_units(&input)
@@ -532,7 +540,10 @@ async fn dispatch_inner(
         }
         "application.systemd_require_stopped" => {
             let input: ApplicationRuntimeInput = serde_json::from_value(
-                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
             )
             .map_err(|e| app_err(e.to_string(), 400))?;
             let obs = require_stopped_application_systemd_units(&input)
@@ -542,7 +553,10 @@ async fn dispatch_inner(
         }
         "application.systemd_inspect" => {
             let input: ApplicationRuntimeInput = serde_json::from_value(
-                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
             )
             .map_err(|e| app_err(e.to_string(), 400))?;
             let obs = inspect_application_systemd_units(&input)
@@ -552,7 +566,10 @@ async fn dispatch_inner(
         }
         "application.readiness_inspect" => {
             let input: ApplicationRuntimeInput = serde_json::from_value(
-                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
             )
             .map_err(|e| app_err(e.to_string(), 400))?;
             let report = inspect_application_readiness(&input)
@@ -561,10 +578,9 @@ async fn dispatch_inner(
             serde_json::to_value(report).map_err(|e| app_err(e.to_string(), 500))
         }
         "application.readiness_require_ready" => {
-            let input: ApplicationRuntimeInput = serde_json::from_value(
-                payload.get("input").cloned().unwrap_or_else(|| json!({})),
-            )
-            .map_err(|e| app_err(e.to_string(), 400))?;
+            let input: ApplicationRuntimeInput =
+                serde_json::from_value(payload.get("input").cloned().unwrap_or_else(|| json!({})))
+                    .map_err(|e| app_err(e.to_string(), 400))?;
             let wait_ms = payload
                 .get("waitMs")
                 .and_then(Value::as_u64)

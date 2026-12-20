@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createApplicationRoutes } from "../../src/routes/applications";
-import { ApplicationReleaseStorage } from "../../src/services/application-release-storage";
+import { ApplicationReleaseStorage } from "../../src/services/rust-opsd.service";
 import type { ApplicationDeploymentService } from "../../src/services/application-deployment";
 import { runtimeInput } from "../helpers/application-runtime";
 import { ConflictError } from "../../src/utils/errors";

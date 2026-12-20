@@ -175,10 +175,7 @@ impl FrontendGatewayPort for PingapFrontendGatewayAdapter {
             let status = resp.status();
             let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
             if !status.is_success() || body.get("ok").and_then(Value::as_bool) == Some(false) {
-                let err_code = body
-                    .get("error_code")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let err_code = body.get("error_code").and_then(Value::as_str).unwrap_or("");
                 let msg = body
                     .get("error")
                     .or_else(|| body.get("message"))
@@ -432,8 +429,7 @@ impl FrontendReleaseHostEngine {
             })?;
         let (prev_rel, prev_act_id) = match cp.previous_authority {
             Some(prev) => {
-                let rec =
-                    storage.release_record(project_ref, deployment_id, &prev.release_id)?;
+                let rec = storage.release_record(project_ref, deployment_id, &prev.release_id)?;
                 if rec.sha256 != prev.sha256 || rec.tree_sha256 != prev.tree_sha256 {
                     return Err(FrontendReleaseError::new(
                         "FRONTEND_RELEASE_AUTHORITY_INVALID",
@@ -639,8 +635,7 @@ impl FrontendReleaseHostEngine {
         let release =
             storage.release_record(&input.project_ref, &input.deployment_id, &input.release_id)?;
 
-        let current_active =
-            storage.active_release(&input.project_ref, &input.deployment_id)?;
+        let current_active = storage.active_release(&input.project_ref, &input.deployment_id)?;
         let legacy_exists = storage
             .legacy_build_dir(&input.project_ref, &input.deployment_id)
             .exists();
@@ -751,8 +746,8 @@ impl FrontendReleaseHostEngine {
         record: MutationRecord,
         lease: FencedLease,
     ) -> Result<FrontendReleaseActivation, FrontendReleaseError> {
-        let mut cp: FrontendActivationCheckpoint =
-            serde_json::from_value(record.checkpoint).map_err(|_| {
+        let mut cp: FrontendActivationCheckpoint = serde_json::from_value(record.checkpoint)
+            .map_err(|_| {
                 FrontendReleaseError::new(
                     "FRONTEND_RELEASE_OUTCOME_UNKNOWN",
                     503,
@@ -872,7 +867,11 @@ impl FrontendReleaseHostEngine {
             }
 
             let expected_root = storage
-                .release_build_dir(&input.project_ref, &input.deployment_id, &release.release_id)
+                .release_build_dir(
+                    &input.project_ref,
+                    &input.deployment_id,
+                    &release.release_id,
+                )
                 .to_string_lossy()
                 .into_owned();
             let live_root = self
@@ -980,14 +979,14 @@ impl FrontendReleaseHostEngine {
                     .await;
                 continue;
             }
-            let cp: FrontendActivationCheckpoint =
-                serde_json::from_value(rec.checkpoint.clone()).map_err(|_| {
-                    FrontendReleaseError::new(
-                        "FRONTEND_RELEASE_OUTCOME_UNKNOWN",
-                        503,
-                        "Malformed checkpoint during recovery",
-                    )
-                })?;
+            let cp: FrontendActivationCheckpoint = serde_json::from_value(rec.checkpoint.clone())
+                .map_err(|_| {
+                FrontendReleaseError::new(
+                    "FRONTEND_RELEASE_OUTCOME_UNKNOWN",
+                    503,
+                    "Malformed checkpoint during recovery",
+                )
+            })?;
             let input = ActivateFrontendReleaseInput {
                 project_ref: rec.project_ref.clone(),
                 deployment_id: cp.deployment_id.clone(),

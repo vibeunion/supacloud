@@ -400,8 +400,8 @@ fn render_systemd_env_line(name: &str, value: &str) -> Result<String, String> {
     if value.bytes().any(|b| b <= 0x1f || b == 0x7f) {
         return Err("APPLICATION_RUNTIME_ENVIRONMENT_INVALID".to_owned());
     }
-    let quoted =
-        serde_json::to_string(value).map_err(|_| "APPLICATION_RUNTIME_ENVIRONMENT_INVALID".to_owned())?;
+    let quoted = serde_json::to_string(value)
+        .map_err(|_| "APPLICATION_RUNTIME_ENVIRONMENT_INVALID".to_owned())?;
     Ok(format!("{name}={quoted}"))
 }
 
@@ -541,7 +541,11 @@ pub fn prepare_application_runtime_files(
             0o600,
         )?;
     }
-    write_durable_file(&staging_path.join("runtime.json"), receipt.as_bytes(), 0o600)?;
+    write_durable_file(
+        &staging_path.join("runtime.json"),
+        receipt.as_bytes(),
+        0o600,
+    )?;
 
     let _ = read_delivery_executable_archive(&staging_path.join("delivery.manifest.json"))
         .map_err(|e| e.code)?;
@@ -567,14 +571,12 @@ pub fn prepare_application_runtime_files(
     sync_dir(&project_dir);
 
     let dest_stat = fs::symlink_metadata(&destination).map_err(|e| e.to_string())?;
-    let stored_receipt =
-        fs::read_to_string(destination.join("runtime.json")).unwrap_or_default();
+    let stored_receipt = fs::read_to_string(destination.join("runtime.json")).unwrap_or_default();
     if dest_stat.file_type().is_symlink() || !dest_stat.is_dir() || stored_receipt != receipt {
         return Err("APPLICATION_RUNTIME_CONFIGURATION_CONFLICT".to_owned());
     }
-    let existing =
-        read_delivery_executable_archive(&destination.join("delivery.manifest.json"))
-            .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
+    let existing = read_delivery_executable_archive(&destination.join("delivery.manifest.json"))
+        .map_err(|_| "APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned())?;
     if canonical_json(&existing.manifest) != manifest_canon {
         return Err("APPLICATION_RUNTIME_ARTIFACT_MISMATCH".to_owned());
     }
@@ -684,21 +686,24 @@ fn parse_systemctl_observation(
     let active_state = props["ActiveState"].clone();
     let sub_state = props["SubState"].clone();
     let result = props["Result"].clone();
-    let process_running =
-        load_state == "loaded" && active_state == "active" && sub_state == "running" && main_pid > 0;
+    let process_running = load_state == "loaded"
+        && active_state == "active"
+        && sub_state == "running"
+        && main_pid > 0;
 
     let resources_verified = match target.resources {
         None => Some(true),
         Some(ref res) => {
             let expected_us = (res.cpu_limit * 1_000_000.0).round() as u64;
             let expected_mem = (res.memory_limit_mib * 1024 * 1024).to_string();
-            let props_ok = parse_systemd_microseconds(props.get("CPUQuotaPerSecUSec").map(String::as_str))
-                == Some(expected_us)
-                && props.get("MemoryMax").map(String::as_str) == Some(expected_mem.as_str())
-                && props.get("MemorySwapMax").map(String::as_str) == Some("0")
-                && props.get("CPUAccounting").map(String::as_str) == Some("yes")
-                && props.get("MemoryAccounting").map(String::as_str) == Some("yes")
-                && props.get("KillMode").map(String::as_str) == Some("control-group");
+            let props_ok =
+                parse_systemd_microseconds(props.get("CPUQuotaPerSecUSec").map(String::as_str))
+                    == Some(expected_us)
+                    && props.get("MemoryMax").map(String::as_str) == Some(expected_mem.as_str())
+                    && props.get("MemorySwapMax").map(String::as_str) == Some("0")
+                    && props.get("CPUAccounting").map(String::as_str) == Some("yes")
+                    && props.get("MemoryAccounting").map(String::as_str) == Some("yes")
+                    && props.get("KillMode").map(String::as_str) == Some("control-group");
             Some(props_ok)
         }
     };

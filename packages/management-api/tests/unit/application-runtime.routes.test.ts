@@ -3,10 +3,10 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createApplicationRoutes } from "../../src/routes/applications";
-import { ApplicationActiveStorage } from "../../src/services/application-active-storage";
-import { ApplicationReadiness } from "../../src/services/application-readiness";
-import { ApplicationDeploymentEvidenceStorage } from "../../src/services/application-deployment-evidence";
-import { ApplicationDeploymentEvidenceObserver } from "../../src/services/application-deployment-evidence-observer";
+import { ApplicationActiveStorage } from "../../src/services/rust-opsd.service";
+import { ApplicationReadiness } from "../../src/services/rust-opsd.service";
+import { ApplicationDeploymentEvidenceStorage } from "../../src/services/rust-opsd.service";
+import { ApplicationDeploymentEvidenceObserver } from "../../src/services/rust-opsd.service";
 import { runtimeInput } from "../helpers/application-runtime";
 
 let root: string;

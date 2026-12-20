@@ -3,7 +3,7 @@ import { createApplicationRoutes } from "../../src/routes/applications";
 import { buildApplicationPreviewReceipt, type StoredApplicationPreview } from "../../src/services/application-preview-contract";
 import { applicationPreviewBranchRef, applicationReleaseId, parseApplicationPreviewReceipt } from "@supacloud/delivery";
 import { ApplicationPreviewConflictError } from "../../src/repositories/project-config-writes";
-import { ApplicationReleaseStorage } from "../../src/services/application-release-storage";
+import { ApplicationReleaseStorage } from "../../src/services/rust-opsd.service";
 import { runtimeInput } from "../helpers/application-runtime";
 
 const previewId = "01234567-89ab-4def-8123-456789abcdef";

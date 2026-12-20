@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { deliveryObjectDigest, type DeliveryBuildManifest, type DeliveryObject } from "@supacloud/delivery/build-schema";
 import { canonical, digest } from "@supacloud/delivery/files";
 import type { DeliveryTarget } from "@supacloud/delivery/schema";
-import { ApplicationReleaseStorage } from "../../src/services/application-release-storage";
+import { ApplicationReleaseStorage } from "../../src/services/rust-opsd.service";
 
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "application-intake-unit-")); });

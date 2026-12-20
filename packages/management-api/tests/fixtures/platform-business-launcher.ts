@@ -6,10 +6,10 @@ import { SQL } from "bun";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { readDeliveryExecutableArchive, readDeliveryMigrationArchive } from "../../../delivery/src";
 import { COMMAND_PERSISTENCE_SQL } from "../../../db/src/command-schema";
-import { ApplicationReleaseStorage } from "../../src/services/application-release-storage";
-import { ApplicationRuntimeFiles } from "../../src/services/application-runtime-files";
-import { ApplicationSystemdRuntime, applicationRuntimePlan, type ApplicationRuntimeInput } from "../../src/services/application-runtime";
-import { ApplicationReadiness } from "../../src/services/application-readiness";
+import { ApplicationReleaseStorage } from "../../src/services/rust-opsd.service";
+import { ApplicationRuntimeFiles } from "../../src/services/rust-opsd.service";
+import { ApplicationSystemdRuntime, applicationRuntimePlan, type ApplicationRuntimeInput } from "../../src/services/rust-opsd.service";
+import { ApplicationReadiness } from "../../src/services/rust-opsd.service";
 import { removeManagedSystemdUnit } from "../../src/services/rust-opsd.service";
 import { runPlatformBusinessWorkflow } from "./platform-business-workflow-smoke";
 

@@ -6,7 +6,7 @@ import {
   FRONTEND_BLOB_GC_SCHEMA,
   FRONTEND_BLOB_PLAN_SCHEMA,
 } from "@supacloud/delivery/frontend-archive";
-import type { FrontendReleaseRecord } from "../../src/services/frontend-release-contract";
+import type { FrontendReleaseRecord } from "../../src/services/rust-opsd.service";
 import { createProjectDeploymentRoutes } from "../../src/routes/project-deployments";
 import { delegatedProjectCapability } from "../../src/middleware/auth";
 import type { ApplicationDeploymentStatus } from "../../src/services/application-deployment-orchestrator";

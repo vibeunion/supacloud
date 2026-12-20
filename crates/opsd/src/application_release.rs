@@ -510,9 +510,7 @@ pub fn verify_migration_archive_for_object(
         .collect();
 
     let total_selected: u64 = selected.iter().map(|(_, b)| b.len() as u64).sum();
-    if selected.iter().any(|(_, b)| b.len() as u64 > 1_048_576)
-        || total_selected > 17 * 1_048_576
-    {
+    if selected.iter().any(|(_, b)| b.len() as u64 > 1_048_576) || total_selected > 17 * 1_048_576 {
         return Err(ApplicationReleaseError::invalid());
     }
 
@@ -773,7 +771,8 @@ impl ApplicationReleaseStorage {
         expected_objects: &BTreeMap<String, String>,
     ) -> Result<ApplicationReleaseRecord, ApplicationReleaseError> {
         let _ = self.releases_directory(project_ref, application_id, true)?;
-        let archive = read_delivery_executable_archive(manifest_path)?;
+        let archive = read_delivery_executable_archive(manifest_path)
+            .map_err(|_| ApplicationReleaseError::new("Invalid delivery build manifest.", 500))?;
         let actual_objects: BTreeMap<String, String> = archive
             .objects
             .iter()
@@ -821,7 +820,9 @@ impl ApplicationReleaseStorage {
             0o600,
         )?;
         for obj in &archive.objects {
-            let _ = verify_migration_archive_for_object(obj)?;
+            let _ = verify_migration_archive_for_object(obj).map_err(|_| {
+                ApplicationReleaseError::new("Invalid delivery migration archive.", 500)
+            })?;
             for (rel_path, content) in &obj.files {
                 let dest = staging_path
                     .join("objects")
@@ -893,8 +894,8 @@ impl ApplicationReleaseStorage {
         if rec_stat.file_type().is_symlink() || !rec_stat.is_file() || rec_stat.len() > 65_536 {
             return Err(ApplicationReleaseError::invalid());
         }
-        let bytes =
-            fs::read(&record_path).map_err(|_| ApplicationReleaseError::new("APPLICATION_RELEASE_CORRUPT", 409))?;
+        let bytes = fs::read(&record_path)
+            .map_err(|_| ApplicationReleaseError::new("APPLICATION_RELEASE_CORRUPT", 409))?;
         let record: ApplicationReleaseRecord = serde_json::from_slice(&bytes)
             .map_err(|_| ApplicationReleaseError::new("APPLICATION_RELEASE_CORRUPT", 409))?;
         if record.schema != "supacloud.application-release.v1"
@@ -970,13 +971,15 @@ impl ApplicationReleaseStorage {
         project_ref: &str,
         application_id: &str,
         release_id: &str,
-    ) -> Result<(ApplicationReleaseRecord, VerifiedExecutableArchive), ApplicationReleaseError> {
+    ) -> Result<(ApplicationReleaseRecord, VerifiedExecutableArchive), ApplicationReleaseError>
+    {
         let (directory, record) = self.stored_record(project_ref, application_id, release_id)?;
-        let archive = read_delivery_executable_archive(&directory.join("delivery.manifest.json"))?;
+        let archive = read_delivery_executable_archive(&directory.join("delivery.manifest.json"))
+            .map_err(|_| ApplicationReleaseError::new("Artifact hash mismatch.", 500))?;
         let manifest_sha = sha256_hex(canonical_json(&archive.manifest).as_bytes());
         let expected_targets = build_targets_from_archive(&archive)?;
-        let rec_targets_val =
-            serde_json::to_value(&record.targets).map_err(|_| ApplicationReleaseError::invalid())?;
+        let rec_targets_val = serde_json::to_value(&record.targets)
+            .map_err(|_| ApplicationReleaseError::invalid())?;
         let exp_targets_val = serde_json::to_value(&expected_targets)
             .map_err(|_| ApplicationReleaseError::invalid())?;
         if manifest_sha != record.manifest_sha256
@@ -993,7 +996,9 @@ impl ApplicationReleaseStorage {
         application_id: &str,
         release_id: &str,
     ) -> Result<ApplicationReleaseRecord, ApplicationReleaseError> {
-        Ok(self.read_archive(project_ref, application_id, release_id)?.0)
+        Ok(self
+            .read_archive(project_ref, application_id, release_id)?
+            .0)
     }
 
     pub fn read_migrations(
@@ -1011,7 +1016,9 @@ impl ApplicationReleaseStorage {
                 .iter()
                 .find(|o| o.name == target.name)
                 .ok_or_else(|| ApplicationReleaseError::new("APPLICATION_RELEASE_CORRUPT", 409))?;
-            let mig = verify_migration_archive_for_object(obj)?;
+            let mig = verify_migration_archive_for_object(obj).map_err(|_| {
+                ApplicationReleaseError::new("Invalid delivery migration archive.", 500)
+            })?;
             if mig.object_id != target.object_id {
                 return Err(ApplicationReleaseError::new(
                     "APPLICATION_RELEASE_CORRUPT",
@@ -1041,8 +1048,11 @@ impl ApplicationReleaseStorage {
                 ));
             }
         }
-        let target_id =
-            application_release_id(target_project_ref, application_id, &source_rec.manifest_sha256);
+        let target_id = application_release_id(
+            target_project_ref,
+            application_id,
+            &source_rec.manifest_sha256,
+        );
         match self.read_release(target_project_ref, application_id, &target_id) {
             Ok(existing) => Ok(existing),
             Err(e) if e.code == "APPLICATION_RELEASE_NOT_FOUND" => {

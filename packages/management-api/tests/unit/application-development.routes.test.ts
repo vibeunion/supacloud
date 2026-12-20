@@ -7,7 +7,7 @@ import { canonical, digest } from "@supacloud/delivery/files";
 import type { DeliveryTarget } from "@supacloud/delivery/schema";
 import { APPLICATION_DEVELOPMENT_LIMITS } from "@supacloud/delivery/development";
 import { createApplicationRoutes } from "../../src/routes/applications";
-import { ApplicationReleaseStorage } from "../../src/services/application-release-storage";
+import { ApplicationReleaseStorage } from "../../src/services/rust-opsd.service";
 import { APPLICATION_DEVELOPMENT_ARTIFACT } from "../../src/services/application-development.service";
 
 let root: string;

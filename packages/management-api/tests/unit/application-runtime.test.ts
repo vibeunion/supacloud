@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import {
   applicationRuntimePlan, ApplicationSystemdRuntime, type ApplicationSystemdOperations,
-} from "../../src/services/application-runtime";
+} from "../../src/services/rust-opsd.service";
 import { assertManagedSystemdUnitContent } from "../helpers/opsd-systemd-cli";
 import { runtimeInput } from "../helpers/application-runtime";
 import {
   applicationResourceUsage, buildApplicationCapacityReport,
   type ApplicationRuntimeAllocation,
 } from "../../src/services/application-runtime-allocation";
-import { ApplicationReadiness } from "../../src/services/application-readiness";
+import { ApplicationReadiness } from "../../src/services/rust-opsd.service";
 
 const running = "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=123\nInvocationID=" + "a".repeat(32) + "\nResult=success\n";
 const stopped = "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nInvocationID=\nResult=success\n";

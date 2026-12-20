@@ -9,7 +9,7 @@ import {
 import { deliveryObjectDigest, type DeliveryBuildManifest, type DeliveryObject } from "@supacloud/delivery/build-schema";
 import { canonical, digest } from "@supacloud/delivery/files";
 import type { DeliveryTarget } from "@supacloud/delivery/schema";
-import { ApplicationReleaseStorage } from "../../src/services/application-release-storage";
+import { ApplicationReleaseStorage } from "../../src/services/rust-opsd.service";
 import { ApplicationReleaseTransfers } from "../../src/services/application-release-transfer";
 import { createApplicationRoutes } from "../../src/routes/applications";
 

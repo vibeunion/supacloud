@@ -128,7 +128,7 @@ printf 'operation=install\nunit_name=%s\n' "$application_unit" > "$TMP_DIR/reque
 (
   cd "$ROOT_DIR/packages/management-api"
   bun -e '
-    import { applicationRuntimePlan } from "./src/services/application-runtime";
+    import { applicationRuntimePlan } from "./src/services/rust-opsd.service";
     import { runtimeInput } from "./tests/helpers/application-runtime";
     process.stdout.write(applicationRuntimePlan(runtimeInput()).targets[0].unitContent);
   '

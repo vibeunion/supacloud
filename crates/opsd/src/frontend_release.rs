@@ -495,12 +495,7 @@ impl FrontendReleaseStorage {
             .join("releases")
     }
 
-    pub fn release_dir(
-        &self,
-        project_ref: &str,
-        deployment_id: &str,
-        release_id: &str,
-    ) -> PathBuf {
+    pub fn release_dir(&self, project_ref: &str, deployment_id: &str, release_id: &str) -> PathBuf {
         self.releases_dir(project_ref, deployment_id)
             .join(release_id)
     }
@@ -671,10 +666,10 @@ impl FrontendReleaseStorage {
         let _ = fs::set_permissions(&artifact_dir, fs::Permissions::from_mode(0o700));
         let _ = fs::set_permissions(&build_dir, fs::Permissions::from_mode(0o700));
 
-        let extracted =
-            verify_and_extract_tar_zst(Cursor::new(archive_bytes), Some(&build_dir)).map_err(
-                |msg| FrontendReleaseError::new("FRONTEND_RELEASE_ARCHIVE_INVALID", 400, msg),
-            )?;
+        let extracted = verify_and_extract_tar_zst(Cursor::new(archive_bytes), Some(&build_dir))
+            .map_err(|msg| {
+                FrontendReleaseError::new("FRONTEND_RELEASE_ARCHIVE_INVALID", 400, msg)
+            })?;
 
         write_atomic_json(
             &artifact_dir,
@@ -718,13 +713,15 @@ impl FrontendReleaseStorage {
         let final_dir = self.release_dir(project_ref, deployment_id, &release_id);
         match fs::rename(&artifact_dir, &final_dir) {
             Ok(()) => {
-                fs::set_permissions(&final_dir, fs::Permissions::from_mode(0o555)).map_err(|e| {
-                    FrontendReleaseError::new(
-                        "FRONTEND_RELEASE_STORAGE_INVALID",
-                        500,
-                        e.to_string(),
-                    )
-                })?;
+                fs::set_permissions(&final_dir, fs::Permissions::from_mode(0o555)).map_err(
+                    |e| {
+                        FrontendReleaseError::new(
+                            "FRONTEND_RELEASE_STORAGE_INVALID",
+                            500,
+                            e.to_string(),
+                        )
+                    },
+                )?;
                 sync_dir(&releases_dir);
                 let read_back = self.release_record(project_ref, deployment_id, &release_id)?;
                 if read_back.tree_sha256 != record.tree_sha256 {

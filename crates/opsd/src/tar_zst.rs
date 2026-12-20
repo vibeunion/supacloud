@@ -45,9 +45,7 @@ pub fn assert_frontend_archive_path(path: &str) -> Result<(), String> {
         || path.len() > 4096
         || path.starts_with('/')
         || path.contains('\\')
-        || path
-            .bytes()
-            .any(|b| b <= 0x1f || b == 0x7f)
+        || path.bytes().any(|b| b <= 0x1f || b == 0x7f)
         || path
             .split('/')
             .any(|seg| seg.is_empty() || seg == "." || seg == "..")
@@ -129,7 +127,9 @@ pub fn validate_frontend_manifest_entries(
     Ok(by_path.into_values().collect())
 }
 
-pub fn compute_frontend_tree_sha256(entries: &[FrontendManifestFileEntry]) -> Result<String, String> {
+pub fn compute_frontend_tree_sha256(
+    entries: &[FrontendManifestFileEntry],
+) -> Result<String, String> {
     let mut sorted = entries.to_vec();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
     let mut hasher = Sha256::new();
@@ -584,12 +584,7 @@ pub fn build_deterministic_tar_zst_from_blobs(
             }
         }
 
-        let hdr = build_ustar_header(
-            &entry.path,
-            b'0',
-            entry.size.min(0o77_777_777_777),
-            0o644,
-        );
+        let hdr = build_ustar_header(&entry.path, b'0', entry.size.min(0o77_777_777_777), 0o644);
         encoder
             .write_all(&hdr)
             .map_err(|e| format!("tar write failed: {e}"))?;

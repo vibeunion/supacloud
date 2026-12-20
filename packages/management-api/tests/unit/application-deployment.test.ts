@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import {
   ApplicationDeploymentService, type ApplicationDeploymentDependencies, type DeployApplicationInput,
 } from "../../src/services/application-deployment";
-import { ApplicationReleaseStorage } from "../../src/services/application-release-storage";
-import { ApplicationActiveStorage } from "../../src/services/application-active-storage";
+import { ApplicationReleaseStorage } from "../../src/services/rust-opsd.service";
+import { ApplicationActiveStorage } from "../../src/services/rust-opsd.service";
 import { ApplicationMigrations } from "../../src/services/application-migrations";
-import { applicationRuntimePlan } from "../../src/services/application-runtime";
+import { applicationRuntimePlan } from "../../src/services/rust-opsd.service";
 import type { ApplicationGatewayInput } from "../../src/services/rust-opsd.service";
 import { runtimeInput } from "../helpers/application-runtime";
 import { activationJournal } from "../helpers/application-activation-journal";

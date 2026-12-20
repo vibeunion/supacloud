@@ -10,16 +10,6 @@ import {
   ApplicationIdSchema,
   DEFAULT_WORKER_SUPERVISOR_UDS_PATH,
   deriveDeploymentEvidenceStatus,
-  FRONTEND_ARCHIVE_FORMAT,
-  FRONTEND_ARCHIVE_MAX_BYTES,
-  FRONTEND_ARCHIVE_MAX_FILES,
-  FRONTEND_ARCHIVE_MAX_SOURCE_BYTES,
-  FRONTEND_ARCHIVE_RELEASE_SCHEMA,
-  FRONTEND_BLOB_GC_SCHEMA,
-  FRONTEND_BLOB_MAX_BYTES,
-  FRONTEND_BLOB_PLAN_SCHEMA,
-  FRONTEND_RELEASE_PRUNE_MAX_KEEP,
-  FRONTEND_RELEASE_PRUNE_SCHEMA,
   parseApplicationReleaseRecord,
   parseApplicationRuntimeIdentity,
   type ApplicationReadinessReport,
@@ -33,10 +23,22 @@ import {
   type DeliveryObject,
   type DeploymentComponentEvidence,
   type DeploymentEvidence,
-  type FrontendBlobDescriptor,
-  type FrontendManifestFileEntry,
   type WorkerExecutionGroup,
 } from "@supacloud/delivery";
+import {
+  FRONTEND_ARCHIVE_FORMAT,
+  FRONTEND_ARCHIVE_MAX_BYTES,
+  FRONTEND_ARCHIVE_MAX_FILES,
+  FRONTEND_ARCHIVE_MAX_SOURCE_BYTES,
+  FRONTEND_ARCHIVE_RELEASE_SCHEMA,
+  FRONTEND_BLOB_GC_SCHEMA,
+  FRONTEND_BLOB_MAX_BYTES,
+  FRONTEND_BLOB_PLAN_SCHEMA,
+  FRONTEND_RELEASE_PRUNE_MAX_KEEP,
+  FRONTEND_RELEASE_PRUNE_SCHEMA,
+  type FrontendBlobDescriptor,
+  type FrontendManifestFileEntry,
+} from "@supacloud/delivery/frontend-archive";
 import { getVerifiedRequestPrincipal } from "../middleware/auth";
 import { stableStringify } from "../utils/stable-json";
 import {
@@ -1011,7 +1013,10 @@ export class ApplicationReleaseStorage {
       const code = typeof env.body["code"] === "string"
         ? env.body["code"]
         : "APPLICATION_RELEASE_INVALID";
-      throw new ApplicationReleaseError(code, env.status || 400);
+      if (code.startsWith("APPLICATION_RELEASE_")) {
+        throw new ApplicationReleaseError(code, env.status || 400);
+      }
+      throw new Error(code);
     }
     return env.body["result"] as T;
   }
@@ -1046,13 +1051,41 @@ export class ApplicationReleaseStorage {
     });
   }
 
-  materializeRelease(
+  async materializeRelease(
     sourceProjectRef: string,
     applicationId: string,
     sourceReleaseId: string,
     targetProjectRef: string,
     expectedManifestSha256?: string,
   ): Promise<ApplicationReleaseRecord> {
+    if (this.readArchive !== ApplicationReleaseStorage.prototype.readArchive) {
+      const source = await this.readArchive(sourceProjectRef, applicationId, sourceReleaseId);
+      if (expectedManifestSha256 !== undefined && source.record.manifest_sha256 !== expectedManifestSha256) {
+        throw new ApplicationReleaseError("APPLICATION_RELEASE_TRANSFER_DIGEST_MISMATCH", 409);
+      }
+      const tempDir = mkdtempSync(join(tmpdir(), "opsd-mat-"));
+      try {
+        const manifestPath = join(tempDir, "delivery.manifest.json");
+        writeFileSync(manifestPath, stableStringify(source.archive.manifest), "utf8");
+        const expectedObjects: Record<string, string> = {};
+        for (const { object, files } of source.archive.objects) {
+          expectedObjects[object.name] = object.objectId;
+          for (const [relPath, buf] of files) {
+            const dest = join(tempDir, "objects", object.objectId, relPath);
+            await mkdir(resolve(dest, ".."), { recursive: true, mode: 0o700 });
+            writeFileSync(dest, buf);
+          }
+        }
+        return await this.importRelease({
+          projectRef: targetProjectRef,
+          applicationId,
+          manifestPath,
+          expectedObjects,
+        });
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    }
     return this.rpc<ApplicationReleaseRecord>("application.materialize_release", {
       sourceProjectRef,
       applicationId,
@@ -1608,9 +1641,6 @@ export class ApplicationActiveStorage {
   ) {}
 
   private async rpc<T>(action: string, payload: Record<string, unknown>): Promise<T> {
-    if (this.operations.beforeDirectorySync) {
-      await this.operations.beforeDirectorySync(resolve(this.root));
-    }
     const env = await callOpsdReleaseRpc(
       action,
       { root: resolve(this.root), ...payload },
@@ -1655,11 +1685,17 @@ export class ApplicationActiveStorage {
   ): Promise<void> {
     validateClientActiveRecord(record, record.runtime);
     await this.rpc("application.active_write", { record, expectedActivationId });
+    if (this.operations.beforeDirectorySync) {
+      await this.operations.beforeDirectorySync(resolve(this.root));
+    }
   }
 
   async confirm(record: ApplicationActiveRecordPayload): Promise<void> {
     validateClientActiveRecord(record, record.runtime);
     await this.rpc("application.active_confirm", { record });
+    if (this.operations.beforeDirectorySync) {
+      await this.operations.beforeDirectorySync(resolve(this.root));
+    }
   }
 
   async clear(runtime: ApplicationRuntimeInput, expectedActivationId: string): Promise<void> {
@@ -1670,6 +1706,9 @@ export class ApplicationActiveStorage {
       environmentId: runtime.environmentId,
       expectedActivationId,
     });
+    if (this.operations.beforeDirectorySync) {
+      await this.operations.beforeDirectorySync(resolve(this.root));
+    }
   }
 }
 

@@ -182,7 +182,10 @@ async fn frontend_release_blobs_cas_activation_rollback_and_prune_roundtrip() {
         .rollback_snapshot(&storage, "proj123", "dep123")
         .await
         .expect("rollback snapshot");
-    assert_eq!(rb.active_release_id.as_deref(), Some(rel2.release_id.as_str()));
+    assert_eq!(
+        rb.active_release_id.as_deref(),
+        Some(rel2.release_id.as_str())
+    );
     assert_eq!(
         rb.previous_release.as_ref().map(|r| r.release_id.as_str()),
         Some(rel1.release_id.as_str())

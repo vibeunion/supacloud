@@ -7,7 +7,7 @@ import {
 } from "../../src/services/application-activation";
 import { ApplicationDeployPlans, ApplicationDeployPlanError } from "../../src/services/application-deploy-plan";
 import type { ApplicationMigrations } from "../../src/services/application-migrations";
-import { applicationRuntimePlan } from "../../src/services/application-runtime";
+import { applicationRuntimePlan } from "../../src/services/rust-opsd.service";
 import { projectMutationResourceKey } from "../../src/services/project-mutation.service";
 import { stableSha256, stableStringify } from "../../src/utils/stable-json";
 import { createApplicationRoutes } from "../../src/routes/applications";
