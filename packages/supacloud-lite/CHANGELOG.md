@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.58.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.57.0...supacloud-lite-v0.58.0) (2026-12-20)
+
+
+### Features
+
+* **host,edge-runtime,lite,cli:** extract standalone zero-Elysia @supacloud/host and purge elysia/exact-mirror deps ([#3292](https://github.com/vibeunion/supacloud/issues/3292)) ([be1a69d](https://github.com/vibeunion/supacloud/commit/be1a69d658644e05fc1f8ca00cd168f127016a94))
+* **rust-ops,diagnostics:** complete opsd host orchestration, zero-TCP worker-supervisor UDS & repair audit ([#3280](https://github.com/vibeunion/supacloud/issues/3280)) ([3ae6fd5](https://github.com/vibeunion/supacloud/commit/3ae6fd5db1c24bea650b9f33f5e1a29f5c3b2a6a))
+
+
+### Miscellaneous Chores
+
+* adopt incremental bun check -i, svelte-check --tsgo, and bun fmt gates ([#3290](https://github.com/vibeunion/supacloud/issues/3290)) ([f0b93f4](https://github.com/vibeunion/supacloud/commit/f0b93f49485e1f919fb57cc92616b7c81c217bd5))
+* release main ([#3277](https://github.com/vibeunion/supacloud/issues/3277)) ([7e806c8](https://github.com/vibeunion/supacloud/commit/7e806c8107138665f1c394f0c30af00114ec4363))
+
 ## [0.57.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.56.1...supacloud-lite-v0.57.0) (2026-12-19)
 
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.42.0](https://github.com/vibeunion/supacloud/compare/admin-v0.41.1...admin-v0.42.0) (2026-12-20)
+
+
+### Features
+
+* **rust-ops,diagnostics:** complete opsd host orchestration, zero-TCP worker-supervisor UDS & repair audit ([#3280](https://github.com/vibeunion/supacloud/issues/3280)) ([3ae6fd5](https://github.com/vibeunion/supacloud/commit/3ae6fd5db1c24bea650b9f33f5e1a29f5c3b2a6a))
+* **rust-waves7-11:** complete host/attestation/upgrade/data-plane Rust migrations and retire 55 TS files ([#3291](https://github.com/vibeunion/supacloud/issues/3291)) ([6f28e62](https://github.com/vibeunion/supacloud/commit/6f28e62d5d4e9e20ec55d832cb68ae5ed46a5d91))
+
+
+### Miscellaneous Chores
+
+* adopt incremental bun check -i, svelte-check --tsgo, and bun fmt gates ([#3290](https://github.com/vibeunion/supacloud/issues/3290)) ([f0b93f4](https://github.com/vibeunion/supacloud/commit/f0b93f49485e1f919fb57cc92616b7c81c217bd5))
+
 ## [0.41.1](https://github.com/vibeunion/supacloud/compare/admin-v0.41.0...admin-v0.41.1) (2026-12-19)
 
 
