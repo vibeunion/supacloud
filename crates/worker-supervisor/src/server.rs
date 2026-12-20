@@ -323,7 +323,10 @@ async fn forward_to_bun_worker_tcp(
     let mut outbound = state.http.request(req_method, target);
     for (name, value) in headers {
         let lower = name.as_str().to_ascii_lowercase();
-        if matches!(lower.as_str(), "host" | "content-length" | "connection" | "x-project-ref" | "x-supacloud-project-ref") {
+        if matches!(
+            lower.as_str(),
+            "host" | "content-length" | "connection" | "x-project-ref" | "x-supacloud-project-ref"
+        ) {
             continue;
         }
         if let (Ok(n), Ok(v)) = (
@@ -333,10 +336,14 @@ async fn forward_to_bun_worker_tcp(
             outbound = outbound.header(n, v);
         }
     }
-    outbound = outbound.header("x-project-ref", project_ref).header("x-supacloud-project-ref", project_ref).body(body.to_vec());
+    outbound = outbound
+        .header("x-project-ref", project_ref)
+        .header("x-supacloud-project-ref", project_ref)
+        .body(body.to_vec());
     match outbound.send().await {
         Ok(resp) => {
-            let code = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let code =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let resp_headers = resp.headers().clone();
             let bytes = resp.bytes().await.unwrap_or_default();
             let mut out = (code, bytes).into_response();
@@ -398,12 +405,20 @@ async fn forward_to_bun_worker(
         subpath
     );
     #[cfg(unix)]
-    if let Ok(endpoint) = supacloud_runtime_core::uds::ServiceEndpoint::parse(&state.bun_worker_url) {
+    if let Ok(endpoint) = supacloud_runtime_core::uds::ServiceEndpoint::parse(&state.bun_worker_url)
+    {
         if let Some(socket_path) = endpoint.unix_path_ref() {
             let mut forwarded = Vec::new();
             for (name, value) in &headers {
                 let lower = name.as_str().to_ascii_lowercase();
-                if matches!(lower.as_str(), "host" | "content-length" | "connection" | "x-project-ref" | "x-supacloud-project-ref") {
+                if matches!(
+                    lower.as_str(),
+                    "host"
+                        | "content-length"
+                        | "connection"
+                        | "x-project-ref"
+                        | "x-supacloud-project-ref"
+                ) {
                     continue;
                 }
                 if let Ok(value) = value.to_str() {
@@ -430,11 +445,8 @@ async fn forward_to_bun_worker(
                 Err(err) => {
                     if let Some(fallback_url) = state.bun_worker_tcp_fallback_url.as_deref() {
                         tracing::warn!(error = %err, fallback_url, "UDS edge runtime failed; using explicitly enabled TCP fallback");
-                        let target = format!(
-                            "{}/{slug}{}",
-                            fallback_url.trim_end_matches('/'),
-                            subpath
-                        );
+                        let target =
+                            format!("{}/{slug}{}", fallback_url.trim_end_matches('/'), subpath);
                         return forward_to_bun_worker_tcp(
                             &state,
                             &headers,
@@ -448,7 +460,7 @@ async fn forward_to_bun_worker(
                     }
                     tracing::error!(error = %err, "UDS edge runtime failed and TCP fallback is disabled");
                     map_sup_err(SupervisorError::ExecutionFailed(err.to_string()))
-                },
+                }
             };
         }
     }
