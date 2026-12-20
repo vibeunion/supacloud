@@ -35,6 +35,7 @@ pub const WORKER_SUPERVISOR_ROUTES: &[&str] = &[
 pub struct SupervisorHttpState {
     pub pool: Arc<WorkerPoolSupervisor>,
     pub bun_worker_url: String,
+    pub bun_worker_tcp_fallback_url: Option<String>,
     pub http: reqwest::Client,
     pub scheduler_metrics: Arc<AsyncSchedulerMetrics>,
     pub task_aborts: Arc<ActiveTaskAbortRegistry>,
@@ -306,6 +307,62 @@ async fn dispatch_subpath(
     .await
 }
 
+fn req_method_for(method: &Method) -> reqwest::Method {
+    reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST)
+}
+
+async fn forward_to_bun_worker_tcp(
+    state: &SupervisorHttpState,
+    headers: &HeaderMap,
+    project_ref: &str,
+    target: &str,
+    req_method: reqwest::Method,
+    body: axum::body::Bytes,
+    warning: Option<String>,
+) -> Response {
+    let mut outbound = state.http.request(req_method, target);
+    for (name, value) in headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if matches!(lower.as_str(), "host" | "content-length" | "connection" | "x-project-ref" | "x-supacloud-project-ref") {
+            continue;
+        }
+        if let (Ok(n), Ok(v)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()),
+            reqwest::header::HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            outbound = outbound.header(n, v);
+        }
+    }
+    outbound = outbound.header("x-project-ref", project_ref).header("x-supacloud-project-ref", project_ref).body(body.to_vec());
+    match outbound.send().await {
+        Ok(resp) => {
+            let code = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let resp_headers = resp.headers().clone();
+            let bytes = resp.bytes().await.unwrap_or_default();
+            let mut out = (code, bytes).into_response();
+            for (name, value) in &resp_headers {
+                let lower = name.as_str().to_ascii_lowercase();
+                if matches!(lower.as_str(), "connection" | "keep-alive" | "proxy-authenticate" | "proxy-authorization" | "te" | "trailer" | "transfer-encoding" | "upgrade" | "content-length") {
+                    continue;
+                }
+                if let (Ok(n), Ok(v)) = (
+                    axum::http::HeaderName::from_bytes(name.as_str().as_bytes()),
+                    axum::http::HeaderValue::from_bytes(value.as_bytes()),
+                ) {
+                    out.headers_mut().insert(n, v);
+                }
+            }
+            if let Some(w) = warning {
+                if let Ok(hv) = axum::http::HeaderValue::from_str(&w) {
+                    out.headers_mut().insert("x-supacloud-compat-deprecation", hv);
+                }
+            }
+            out
+        }
+        Err(err) => map_sup_err(SupervisorError::ExecutionFailed(err.to_string())),
+    }
+}
+
 fn append_query(path: String, query: Option<String>) -> String {
     match query.as_deref().filter(|q| !q.is_empty()) {
         Some(q) => format!("{path}?{q}"),
@@ -370,7 +427,28 @@ async fn forward_to_bun_worker(
                     bytes,
                 )
                     .into_response(),
-                Err(err) => map_sup_err(SupervisorError::ExecutionFailed(err.to_string())),
+                Err(err) => {
+                    if let Some(fallback_url) = state.bun_worker_tcp_fallback_url.as_deref() {
+                        tracing::warn!(error = %err, fallback_url, "UDS edge runtime failed; using explicitly enabled TCP fallback");
+                        let target = format!(
+                            "{}/{slug}{}",
+                            fallback_url.trim_end_matches('/'),
+                            subpath
+                        );
+                        return forward_to_bun_worker_tcp(
+                            &state,
+                            &headers,
+                            &project_ref,
+                            &target,
+                            req_method_for(&method),
+                            body,
+                            warning,
+                        )
+                        .await;
+                    }
+                    tracing::error!(error = %err, "UDS edge runtime failed and TCP fallback is disabled");
+                    map_sup_err(SupervisorError::ExecutionFailed(err.to_string()))
+                },
             };
         }
     }
