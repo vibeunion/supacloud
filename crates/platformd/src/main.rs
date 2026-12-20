@@ -25,6 +25,8 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DaemonPersonality {
+    Api,
+    InitDb,
     Opsd,
     DataGateway,
     WorkerSupervisor,
@@ -62,6 +64,8 @@ enum DaemonPersonality {
 
 fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
     match sub {
+        "api" | "supacloud-api" | "studio-host" => Some(DaemonPersonality::Api),
+        "init-db" | "--init-db" => Some(DaemonPersonality::InitDb),
         "build-offline-bundle" => Some(DaemonPersonality::BuildOfflineBundle),
         "verify-offline-bundle" => Some(DaemonPersonality::VerifyOfflineBundle),
         "linux-delivery-acceptance" => Some(DaemonPersonality::LinuxDeliveryAcceptance),
@@ -110,6 +114,9 @@ fn detect_personality(
         .unwrap_or(argv0);
 
     match bin_name {
+        "supacloud" | "supacloud-api" | "studio-host" | "supacloud-studio-host" => {
+            return Ok((DaemonPersonality::Api, false))
+        }
         "supacloud-opsd" | "opsd" => return Ok((DaemonPersonality::Opsd, false)),
         "supacloud-data-gateway" | "data-gateway" => {
             return Ok((DaemonPersonality::DataGateway, false))
@@ -147,7 +154,7 @@ fn detect_personality(
             Ok((DaemonPersonality::EdgeGateway, true))
         }
         other => Err(format!(
-            "Usage: supacloud-platformd <opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|build-offline-bundle|verify-offline-bundle|linux-delivery-acceptance|init-env|render-podman-env|podman-helper|patch-pigsty-hba|realtime-slot-isolation|generate-onnx-fixtures|generate-release-manifest|single-node-acceptance|verify-pigsty-backup-acceptance|worker-horizontal-acceptance|rust-ops-fault-drill> [args...] (got '{other}')"
+            "Usage: supacloud-platformd <api|init-db|opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|build-offline-bundle|verify-offline-bundle|linux-delivery-acceptance|init-env|render-podman-env|podman-helper|patch-pigsty-hba|realtime-slot-isolation|generate-onnx-fixtures|generate-release-manifest|single-node-acceptance|verify-pigsty-backup-acceptance|worker-horizontal-acceptance|rust-ops-fault-drill> [args...] (got '{other}')"
         )),
     }
 }
@@ -224,6 +231,25 @@ fn run_geoip_cli(args: &[String]) -> Result<(), String> {
             "usage: supacloud-platformd geoip <lookup|build-synthetic> (got '{other}')"
         )),
     }
+}
+
+fn strip_legacy_role_flags(args: &[String]) -> Vec<String> {
+    let mut cleaned = Vec::with_capacity(args.len());
+    let mut idx = 0;
+    while idx < args.len() {
+        let cur = args[idx].as_str();
+        if cur == "--server" || cur.starts_with("--role=") {
+            idx += 1;
+            continue;
+        }
+        if cur == "--role" {
+            idx += 2;
+            continue;
+        }
+        cleaned.push(args[idx].clone());
+        idx += 1;
+    }
+    cleaned
 }
 
 fn main() {
@@ -343,6 +369,38 @@ fn main() {
 
     rt.block_on(async move {
         match personality {
+            DaemonPersonality::Api => {
+                if forwarded_args.iter().any(|a| a == "--init-db") {
+                    let filtered: Vec<String> = forwarded_args
+                        .into_iter()
+                        .filter(|a| a != "--init-db")
+                        .collect();
+                    supacloud_runtime_core::init_tracing("info,supacloud_meta_db=debug");
+                    exit_on_coded_err(supacloud_meta_db::run_init_db_cli(&filtered).await);
+                    return;
+                }
+                if forwarded_args
+                    .iter()
+                    .any(|a| a == "--control-plane-upgrade-preflight")
+                {
+                    exit_on_err(
+                        host_install_upgrade::run_upgrade_cli(&[
+                            "--control-plane-upgrade-preflight".to_owned(),
+                        ])
+                        .await,
+                    );
+                    return;
+                }
+                supacloud_runtime_core::init_tracing(
+                    "info,supacloud_studio_host=debug,supacloud_control_bff=debug",
+                );
+                let api_args = strip_legacy_role_flags(&forwarded_args);
+                exit_on_err(supacloud_studio_host::run_studio_host_with_args(&api_args).await);
+            }
+            DaemonPersonality::InitDb => {
+                supacloud_runtime_core::init_tracing("info,supacloud_meta_db=debug");
+                exit_on_coded_err(supacloud_meta_db::run_init_db_cli(&forwarded_args).await);
+            }
             DaemonPersonality::Opsd => {
                 supacloud_runtime_core::init_tracing("info,supacloud_opsd=debug");
                 supacloud_opsd::entry::run_opsd_with_args(&forwarded_args).await;
@@ -429,6 +487,26 @@ mod tests {
 
     #[test]
     fn resolves_personality_from_symlink_argv0_or_subcommand() {
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud", None).unwrap(),
+            (DaemonPersonality::Api, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud", Some("--role=api")).unwrap(),
+            (DaemonPersonality::Api, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud", Some("--init-db")).unwrap(),
+            (DaemonPersonality::InitDb, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("api")).unwrap(),
+            (DaemonPersonality::Api, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("init-db")).unwrap(),
+            (DaemonPersonality::InitDb, true)
+        );
         assert_eq!(
             detect_personality("/usr/local/bin/supacloud-data-gateway", None).unwrap(),
             (DaemonPersonality::DataGateway, false)
