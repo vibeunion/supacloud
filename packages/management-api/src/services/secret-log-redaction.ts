@@ -16,5 +16,6 @@ export function redactLoggedSecrets(text: string, secrets: readonly string[] = [
   for (const secret of secrets) {
     if (secret.length < 12) continue;
     redacted = redacted.split(secret).join("[REDACTED]");
-  }\n  return redacted;
+  }
+  return redacted;
 }

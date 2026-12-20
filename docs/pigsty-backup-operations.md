@@ -111,7 +111,7 @@ For a release or upgrade gate, also run the deterministic SupaCloud acceptance
 checker:
 
 ```bash
-bun scripts/verify-pigsty-backup-acceptance.ts --max-age-seconds 86400
+bash scripts/lib/platformd_exec.sh verify-pigsty-backup-acceptance --max-age-seconds 86400
 ```
 
 The checker requires a ready provider, at least one repository, and a fresh

@@ -92,7 +92,7 @@ sudo /usr/local/libexec/supacloud/backup_manager.sh verify
 在发布或升级门禁中，再执行 SupaCloud 的确定性验收器：
 
 ```bash
-bun scripts/verify-pigsty-backup-acceptance.ts \
+bash scripts/lib/platformd_exec.sh verify-pigsty-backup-acceptance \
   --max-age-seconds 86400
 ```
 
@@ -110,7 +110,7 @@ sudo /usr/local/libexec/supacloud/backup_manager.sh restore \
 ```
 
 `create` 会在命令返回后对 pgBackRest 清单进行校验。
-`restore` 要求 `SUPACLOUD_PITR_ENABLED=true`，调用 Pigsty 的 `pig pitr`，且仅在命令成功退出后才报告成功。
+`restore` 要求 `SUPACLOUD_PITR_ENABLED=true`, 调用 Pigsty 的 `pig pitr`, 且仅在命令成功退出后才报告成功。
 
 在普通生产使用中，推荐使用已认证的 Management API：
 

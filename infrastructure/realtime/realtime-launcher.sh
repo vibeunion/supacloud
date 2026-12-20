@@ -15,7 +15,7 @@ REALTIME_SLOT_ISOLATION_BEAM="${REALTIME_SLOT_ISOLATION_BEAM:-$REALTIME_SLOT_ISO
 REALTIME_IMAGE="${REALTIME_IMAGE:-$REALTIME_BASE_IMAGE}"
 REALTIME_CONTAINER_NAME="${REALTIME_CONTAINER_NAME:-supacloud-realtime}"
 REALTIME_CONTAINER_ENV_FILE="${REALTIME_CONTAINER_ENV_FILE:-/etc/supabase/realtime-container.env}"
-PINNED_VERIFY_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verify_slot_isolation_artifact.py"
+PINNED_VERIFY_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verify_slot_isolation_artifact.sh"
 if [[ -n "${REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT:-}" && "$REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT" != "$PINNED_VERIFY_SCRIPT" ]]; then
     printf 'Realtime slot-isolation verifier override is not allowed\n' >&2
     exit 1
@@ -64,7 +64,7 @@ validate_artifact() {
         printf 'Realtime artifact owner override is only allowed for validate-only tests\n' >&2
         return 1
     fi
-    python3 "$REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT" \
+    bash "$REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT" \
         --artifact-dir "$REALTIME_SLOT_ISOLATION_ARTIFACT_DIR" \
         --manifest "$REALTIME_SLOT_ISOLATION_MANIFEST" \
         --beam "$REALTIME_SLOT_ISOLATION_BEAM" \
