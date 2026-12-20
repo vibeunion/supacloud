@@ -22,7 +22,7 @@ import {
     releaseTag,
     type ReleaseComponent,
     type ReleaseManifest,
-} from "../../../../management-api/src/release-manifest";
+} from "@supacloud/delivery/release-manifest";
 import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_FILENAME,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SHA256,
