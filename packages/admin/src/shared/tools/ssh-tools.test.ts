@@ -327,8 +327,8 @@ function addPlatformVersionFixture(ssh: FakeSsh): void {
         versionOutput: "supacloud-edge-runtime 0.16.9", sha256: "2".repeat(64),
     });
     addBinaryVersionFixture(ssh, {
-        unit: "supacloud-caddy.service", executablePath: "/usr/local/bin/supacloud-caddy",
-        versionOutput: "v2.11.7", sha256: "3".repeat(64),
+        unit: "supacloud-edge-gateway.service", executablePath: "/usr/local/bin/supacloud-edge-gateway",
+        versionOutput: "supacloud-edge-gateway 0.1.0", sha256: "3".repeat(64),
     });
     addFakeExecution(ssh, "ROOT='/opt/supacloud/web-console/current'", fakeWebConsoleProbe(
         '{"schema_version":1,"component":"web-console","version":"0.28.8","future":true}\n',
@@ -1717,7 +1717,7 @@ describe("ssh admin tool", () => {
         expect(response.isError).not.toBe(true);
         expect(report.schema_version).toBe(1);
         expect(Object.keys(report.components)).toEqual([
-            "management_api", "edge_runtime", "caddy", "web_console",
+            "management_api", "edge_runtime", "edge_gateway", "web_console",
         ]);
         expect(report.components.management_api).toEqual({
             status: "ok",
@@ -1728,7 +1728,7 @@ describe("ssh admin tool", () => {
             error: null,
         });
         expect(report.components.edge_runtime.version).toBe("0.16.9");
-        expect(report.components.caddy.version).toBe("2.11.7");
+        expect(report.components.edge_gateway.version).toBe("0.1.0");
         expect(report.components.web_console).toEqual({
             status: "ok",
             version: "0.28.8",
@@ -1877,7 +1877,7 @@ describe("ssh admin tool", () => {
             error: "binary_changed_during_probe",
         });
         expect(components.edge_runtime.status).toBe("ok");
-        expect(components.caddy.status).toBe("ok");
+        expect(components.edge_gateway.status).toBe("ok");
         expect(components.web_console.status).toBe("ok");
     });
 
@@ -2236,8 +2236,8 @@ describe("ssh admin tool", () => {
             versionOutput: "supacloud-edge-runtime 0.16.9", sha256: "b".repeat(64),
         });
         addBinaryVersionFixture(ssh, {
-            unit: "supacloud-caddy.service", executablePath: "/usr/local/bin/supacloud-caddy",
-            versionOutput: "v2.11.7", sha256: "c".repeat(64),
+            unit: "supacloud-edge-gateway.service", executablePath: "/usr/local/bin/supacloud-edge-gateway",
+            versionOutput: "supacloud-edge-gateway 0.1.0", sha256: "c".repeat(64),
         });
         addFakeExecution(ssh, "ROOT='/opt/supacloud/web-console/current'", fakeWebConsoleProbe(
             '{"schema_version":1,"component":"web-console","version":"0.28.8"}',
@@ -2318,7 +2318,7 @@ describe("ssh admin tool", () => {
         expect(response.isError).toBe(true);
         expect(components.management_api.error).toBe("systemd_probe_transport_failed");
         expect(components.edge_runtime.error).toBe("systemd_probe_transport_failed");
-        expect(components.caddy.error).toBe("systemd_probe_transport_failed");
+        expect(components.edge_gateway.error).toBe("systemd_probe_transport_failed");
         expect(components.web_console.error).toBe("web_console_probe_transport_failed");
         expect(output).not.toContain(privateDiagnostic);
     });
@@ -2336,7 +2336,7 @@ describe("ssh admin tool", () => {
         expect(response.isError).not.toBe(true);
         expect(components.management_api).toMatchObject({ status: "unknown", error: "unit_not_loaded" });
         expect(components.edge_runtime).toMatchObject({ status: "unknown", error: "unit_not_loaded" });
-        expect(components.caddy).toMatchObject({ status: "unknown", error: "unit_not_loaded" });
+        expect(components.edge_gateway).toMatchObject({ status: "unknown", error: "unit_not_loaded" });
         expect(components.web_console).toMatchObject({ status: "unknown", error: "web_console_missing" });
     });
 
@@ -2359,7 +2359,7 @@ describe("ssh admin tool", () => {
             error: "sha256_probe_failed",
         });
         expect(components.edge_runtime.status).toBe("ok");
-        expect(components.caddy.status).toBe("ok");
+        expect(components.edge_gateway.status).toBe("ok");
         expect(components.web_console.status).toBe("ok");
     });
 

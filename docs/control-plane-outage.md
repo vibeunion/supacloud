@@ -23,7 +23,7 @@ already-running paths keep serving:
 
 The gateway prefers the Management API for Functions and Storage so opaque-key
 translation and background-task admission stay on the control plane while it
-is up. Caddy retries a refused connection for every HTTP method, then skips
+is up. Pingap retries a refused connection for every HTTP method, then skips
 that upstream for 1 second (`fail_duration`). A response that the Management
 API actually returns is not retried. During the outage, a background route is
 executed by Edge Runtime instead of being admitted as a task.
@@ -50,7 +50,7 @@ bun test tests/unit/storage-data-plane-unit.test.ts tests/unit/control-plane-out
 ```
 
 That command passed on 2026-11-01: 91 tests, 1 pre-existing gateway skip, 0
-failures. Caddy v2.11.7 served the routes `setupUpstream` publishes. The
+failures. Pingap v2.11.7 served the routes `setupUpstream` publishes. The
 Management API listener was closed until `connect` was refused (184 ms in the
 2026-11-01T01:11:18.830Z run). Ten authenticated requests then ran for each
 in-scope path. Postrust and GoTrue were JWT-verifying stand-ins on the

@@ -10,7 +10,7 @@ import {
 import * as MonitorService from "../../src/services/monitor.service";
 import { shellService } from "../../src/services/shell.service";
 import { projectRepository } from "../../src/repositories/project.repository";
-import { gatewayService } from "../../src/services/gateway.service";
+import { rustOpsdService } from "../../src/services/rust-opsd.service";
 import * as db from "../../src/db";
 import type { Project } from "../../src/db";
 
@@ -67,7 +67,11 @@ describe("ScalingService", () => {
       mem_usage: 10,
     });
     const shellSpy = spyOn(shellService, "execute").mockResolvedValue({ success: true, output: "" });
-    const gatewaySpy = spyOn(gatewayService, "addUpstreamTarget").mockResolvedValue({ success: true });
+    const gatewaySpy = spyOn(rustOpsdService, "reconcileGateway").mockResolvedValue({
+      ok: true,
+      status: 200,
+      configHash: "hash-1",
+    });
     const dbSpy = spyOn(db, "resolveDbName").mockResolvedValue("supa_test-proj");
     const updateSpy = spyOn(projectRepository, "updateConfig").mockImplementation(async (_ref, config) => ({
       ...mockProject,
@@ -77,7 +81,7 @@ describe("ScalingService", () => {
     const result = await ScalingService.checkAndScale("test-proj");
 
     expect(result.action).toBe("horizontal_scale");
-    expect(gatewaySpy).toHaveBeenCalledWith("test-proj", expect.any(String));
+    expect(gatewaySpy).toHaveBeenCalledWith({ projectRef: "test-proj" });
     expect(updateSpy).toHaveBeenCalledWith("test-proj", expect.objectContaining({
       read_replicas: expect.arrayContaining([
         expect.objectContaining({ status: "active" }),
@@ -129,7 +133,11 @@ describe("ScalingService", () => {
       },
     } as Project);
     const shellSpy = spyOn(shellService, "execute").mockResolvedValue({ success: true, output: "" });
-    const gatewaySpy = spyOn(gatewayService, "removeUpstreamTarget").mockResolvedValue({ success: true });
+    const gatewaySpy = spyOn(rustOpsdService, "reconcileGateway").mockResolvedValue({
+      ok: true,
+      status: 200,
+      configHash: "hash-2",
+    });
     const updateSpy = spyOn(projectRepository, "updateConfig").mockImplementation(async (_ref, config) => ({
       ...mockProject,
       config,
@@ -138,7 +146,7 @@ describe("ScalingService", () => {
     const removed = await ScalingService.removeReadReplica("test-proj", "rr_1");
 
     expect(removed).toEqual(expect.objectContaining({ id: "rr_1", status: "deleted" }));
-    expect(gatewaySpy).toHaveBeenCalledWith("test-proj", "10.0.0.2");
+    expect(gatewaySpy).toHaveBeenCalledWith({ projectRef: "test-proj" });
     expect(updateSpy).toHaveBeenCalledWith("test-proj", expect.objectContaining({
       read_replicas: [expect.objectContaining({ id: "rr_1", status: "deleted" })],
     }));

@@ -35,6 +35,7 @@ on:
       - "crates/realtime-core/**"
       - "crates/realtime-gateway/**"
       - "crates/runtime-core/**"
+      - "crates/opsd/**"
       - "scripts/build_supacloud_image.sh"
       - "scripts/build_supacloud_realtime_gateway.sh"
       - "rust-toolchain.toml"
@@ -69,8 +70,6 @@ concurrency:
 env:
   NODE_VERSION: "24.x"
   BUN_VERSION: "1.5.0"
-  GO_VERSION: "1.27.1"
-  XCADDY_VERSION: "v0.4.7"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   # noqa: hardcoded-jwt — these are the Supabase public demo keys used for local/CI testing only
   # Source: https://supabase.com/docs/guides/self-hosting/docker#generate-api-keys
@@ -466,6 +465,20 @@ jobs:
         working-directory: ${{ matrix.working-directory }}
         run: ${{ matrix.build_script }}
 
+      - name: Install the pinned Rust toolchain
+        if: ${{ matrix.name == 'App Compiler' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust opsd build
+        if: ${{ matrix.name == 'App Compiler' }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+
+      - name: Build Rust opsd for release storage tests
+        if: ${{ matrix.name == 'App Compiler' }}
+        run: cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
+
       - name: Verify installed package consumers
         if: ${{ matrix.acceptance_script != '' }}
         working-directory: ${{ matrix.working-directory }}
@@ -731,6 +744,14 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update
           install_with_retry postgresql-18
           test -x /usr/lib/postgresql/18/bin/postgres
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust opsd build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+      - name: Build Rust opsd for activation storage tests
+        run: cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
       - name: Verify activation journal on an owned cluster
         run: |
           "$SUPACLOUD_STARTER_POSTGRES_BIN/postgres" --version
@@ -776,7 +797,7 @@ jobs:
         run: python3 -m unittest infrastructure/realtime/test_apply_slot_isolation.py
 
       - name: Validate self-host docker durability and env tests
-        run: python3 -m unittest docker/self-host/test_init_env.py docker/self-host/test_caddy_durability.py
+        run: python3 -m unittest docker/self-host/test_init_env.py docker/self-host/test_edge_gateway_durability.py
 
       - name: Validate Podman single-node installation
         run: |
@@ -804,7 +825,7 @@ jobs:
   unit-test:
     name: Unit Tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout code
@@ -875,11 +896,13 @@ jobs:
         with:
           workspaces: crates -> target
 
-      - name: Build Rust image gateway for unit tests
-        run: cargo build --release --manifest-path crates/image-gateway/Cargo.toml
+      - name: Install Rust build and image media dependencies
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg pkg-config protobuf-compiler cmake clang
 
-      - name: Install ffmpeg for image media tests
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Build Rust binaries for unit tests
+        run: |
+          cargo build --release --manifest-path crates/image-gateway/Cargo.toml
+          cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd -p supacloud-platformd
 
       - name: Run unit tests
         working-directory: packages/management-api
@@ -1039,7 +1062,7 @@ jobs:
     name: Integration & Compliance Tests
     needs: [postrust-patched-binary, realtime-gateway-binary]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     services:
       postgres:
         # Upstream Supabase compatibility fixture only. SupaCloud deployment remains PostgreSQL 18.
@@ -1168,15 +1191,16 @@ jobs:
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Build Caddy integration image
+      - name: Build Edge Gateway integration image
         uses: docker/build-push-action@v7
         with:
-          context: docker/self-host/caddy
+          context: .
+          file: docker/self-host/edge-gateway.Dockerfile
           load: true
           push: false
-          tags: supacloud-caddy:2.11.9-ratelimit
-          cache-from: type=gha,scope=caddy-integration
-          cache-to: type=gha,scope=caddy-integration,mode=max,ignore-error=true
+          tags: supacloud-edge-gateway:local
+          cache-from: type=gha,scope=edge-gateway-integration
+          cache-to: type=gha,scope=edge-gateway-integration,mode=max,ignore-error=true
 
       - name: Build Postrust integration image
         uses: docker/build-push-action@v7
@@ -1198,23 +1222,23 @@ jobs:
             --env MINIO_ROOT_PASSWORD=minioadmin \
             pgsty/silo:latest server /data
 
-      # Management refuses to serve until the Caddy Admin API is reachable and
-      # accepts its canonical JSON config, so this job needs a real Caddy. The
-      # admin endpoint is published only on the runner loopback and Management
-      # connects via CADDY_ADMIN_URL=http://0.0.0.0:2019, so the /load-posted
-      # admin.listen stays 0.0.0.0:2019 and remains reachable; the :80/:443
-      # data plane stays inside the container network, unreachable from outside.
-      - name: Start Caddy fixture
+      # Management waits for the Pingap Edge Gateway health endpoint and triggers
+      # autonomous reconciliation on startup.
+      - name: Start Edge Gateway fixture
         run: |
-          caddy_modules="$(docker run --rm --entrypoint caddy supacloud-caddy:2.11.9-ratelimit list-modules)"
-          grep -Fx http.handlers.rate_limit <<<"${caddy_modules}"
-          grep -Fx http.matchers.query <<<"${caddy_modules}"
-          printf '%s\n' '{"admin":{"listen":"0.0.0.0:2019"}}' > "$RUNNER_TEMP/caddy-ci.json"
           docker run --detach --rm \
-            --name supacloud-ci-caddy \
+            --name supacloud-ci-edge-gateway \
             --publish 127.0.0.1:2019:2019 \
-            --volume "$RUNNER_TEMP/caddy-ci.json:/etc/supacloud/caddy/config.json:ro" \
-            supacloud-caddy:2.11.9-ratelimit
+            --env PINGAP_DISABLE_ACME=1 \
+            --env PINGAP_DISABLE_AUTONOMOUS_RECONCILE=1 \
+            supacloud-edge-gateway:local
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:2019/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:2019/health
 
       - name: Show runtime versions
         run: |
@@ -1338,6 +1362,45 @@ jobs:
           docker start $(docker ps -a -q --filter "ancestor=supabase/gotrue:v2.199.0") || true
           sleep 4
 
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust opsd build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+
+      - name: Build Rust opsd
+        run: cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
+
+      - name: Start Rust opsd fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/supacloud-state" "$RUNNER_TEMP/supacloud-frontends" \
+            "$RUNNER_TEMP/supacloud-functions" "$RUNNER_TEMP/supacloud-snapshots" \
+            "$RUNNER_TEMP/supacloud-tenants"
+          setsid --fork env \
+            DATABASE_URL=postgresql://supabase_admin:postgres@localhost:5432/postgres \
+            OPSD_BIND_HOST=127.0.0.1 OPSD_PORT=9110 \
+            OPSD_CONTROL_TOKEN=ci-opsd-control-token \
+            PINGAP_ADMIN_URL=http://127.0.0.1:2019 \
+            SUPACLOUD_STATE_DIR="$RUNNER_TEMP/supacloud-state" \
+            SUPACLOUD_FRONTEND_DIR="$RUNNER_TEMP/supacloud-frontends" \
+            SUPACLOUD_FUNCTIONS_DIR="$RUNNER_TEMP/supacloud-functions" \
+            SUPACLOUD_SNAPSHOT_DIR="$RUNNER_TEMP/supacloud-snapshots" \
+            SUPACLOUD_TENANTS_DIR="$RUNNER_TEMP/supacloud-tenants" \
+            crates/target/debug/supacloud-opsd serve \
+            > "${RUNNER_TEMP}/opsd.log" 2>&1 < /dev/null
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:9110/health >/dev/null 2>&1; then
+              echo "Rust opsd is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Rust opsd did not become ready" >&2
+          cat "${RUNNER_TEMP}/opsd.log" >&2 || true
+          exit 1
+
       - name: Launch API & Execute Full Defenses
         working-directory: packages/management-api
         run: |
@@ -1413,7 +1476,9 @@ jobs:
           SUPACLOUD_REALTIME_ENGINE: rust
           REALTIME_ADMIN_URL: http://127.0.0.1:4000
           PG_HOST: 127.0.0.1
-          CADDY_ADMIN_URL: http://0.0.0.0:2019
+          SUPACLOUD_GATEWAY_ADMIN_URL: http://127.0.0.1:2019
+          SUPACLOUD_OPSD_URL: http://127.0.0.1:9110
+          OPSD_CONTROL_TOKEN: ci-opsd-control-token
           S3_ENDPOINT: http://127.0.0.1:9001
           S3_REGION: us-east-1
           STORAGE_TYPE: s3
@@ -1424,6 +1489,10 @@ jobs:
       - name: Dump Realtime gateway log
         if: failure()
         run: cat "${RUNNER_TEMP}/realtime-gateway.log" || true
+
+      - name: Dump Rust opsd log
+        if: failure()
+        run: cat "${RUNNER_TEMP}/opsd.log" || true
 
       - name: Stop patched Postrust
         if: always()
@@ -1467,10 +1536,10 @@ jobs:
           echo "=== Checking Podman single-node installer ==="
           shellcheck podman/self-host/install.sh podman/self-host/wait-health.sh
 
-  caddy-edge-proxy-smoke:
-    name: Caddy Edge Proxy Smoke
+  edge-gateway-proxy-smoke:
+    name: Edge Gateway Proxy Smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout code
@@ -1489,61 +1558,39 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
 
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          # xcaddy creates its module in a temporary directory; this repo has no go.mod.
-          cache: false
-
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-gnu
 
       - name: Ensure the requested Rust targets are installed
         shell: bash
-        run: |
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do rustup target add "$target"; done
+        run: rustup target add x86_64-unknown-linux-gnu
 
-      - name: Install the Linux arm64 cross linker
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+      - name: Install system build dependencies
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
 
-      - name: Configure Caddy Go cache paths
-        run: |
-          echo "GOCACHE=$RUNNER_TEMP/caddy-go-build" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=$RUNNER_TEMP/caddy-go-mod" >> "$GITHUB_ENV"
-
-      - name: Restore Caddy Go cache
+      - name: Restore Edge Gateway Cargo cache
         uses: actions/cache@v6
         with:
           path: |
-            ${{ env.GOCACHE }}
-            ${{ env.GOMODCACHE }}
-          key: caddy-go-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ env.XCADDY_VERSION }}-${{ hashFiles('scripts/build_supacloud_caddy.sh', 'docker/self-host/caddy/Dockerfile') }}
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/target
+          key: edge-gateway-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock', 'scripts/build_supacloud_edge_gateway.sh') }}
           restore-keys: |
-            caddy-go-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ env.XCADDY_VERSION }}-
+            edge-gateway-cargo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install edge-runtime dependencies
         working-directory: packages/edge-runtime
         run: bun install --frozen-lockfile
 
-      - name: Install xcaddy
-        run: go install github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}
+      - name: Build Pingap Edge Gateway Linux amd64 binary
+        run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64 OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_edge_gateway.sh
 
-      - name: Typecheck Caddy build contracts
-        working-directory: packages/management-api
-        run: |
-          cd ../..
-          bash scripts/prepare_management_api_dependencies.sh
-          cd packages/management-api
-          bun run typecheck:caddy-tests
-
-      - name: Build Caddy Linux amd64 binary
-        run: CADDY_BUILD_TARGETS=linux-amd64 OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_caddy.sh
-
-      - name: Test Caddy to Edge Runtime cancellation and proxying
-        run: CADDY_BINARY=packages/management-api/dist/supacloud-caddy-linux-amd64 bash scripts/test_supacloud_caddy_edge_proxy.sh
+      - name: Test Pingap Edge Gateway to Edge Runtime cancellation and proxying
+        run: EDGE_GATEWAY_BINARY=packages/management-api/dist/supacloud-edge-gateway-linux-amd64 bash scripts/test_supacloud_edge_gateway_proxy.sh
 
   app-generation:
     name: App Generation Acceptance
@@ -1574,7 +1621,7 @@ jobs:
       - realtime-gateway-binary
       - integration-test
       - shell-scripts-lint
-      - caddy-edge-proxy-smoke
+      - edge-gateway-proxy-smoke
       - app-generation
       - workspace-tooling
       - generate-sbom
@@ -1600,7 +1647,7 @@ jobs:
           REALTIME_GATEWAY: ${{ needs.realtime-gateway-binary.result }}
           INTEGRATION_TESTS: ${{ needs.integration-test.result }}
           SHELL_SCRIPTS_LINT: ${{ needs.shell-scripts-lint.result }}
-          CADDY_EDGE_PROXY: ${{ needs.caddy-edge-proxy-smoke.result }}
+          EDGE_GATEWAY_PROXY: ${{ needs.edge-gateway-proxy-smoke.result }}
           APP_GENERATION: ${{ needs.app-generation.result }}
           WORKSPACE_TOOLING: ${{ needs.workspace-tooling.result }}
           SBOM: ${{ needs.generate-sbom.result }}
@@ -1622,7 +1669,7 @@ jobs:
             "$REALTIME_GATEWAY" \
             "$INTEGRATION_TESTS" \
             "$SHELL_SCRIPTS_LINT" \
-            "$CADDY_EDGE_PROXY" \
+            "$EDGE_GATEWAY_PROXY" \
             "$APP_GENERATION" \
             "$WORKSPACE_TOOLING" \
             "$SBOM"; do
@@ -1652,13 +1699,6 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          # xcaddy creates its module in a temporary directory; this repo has no go.mod.
-          cache: false
-
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -1670,29 +1710,25 @@ jobs:
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do rustup target add "$target"; done
 
       - name: Install the Linux arm64 cross linker
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu pkg-config protobuf-compiler cmake clang
 
       - name: Show runtime versions
         run: |
           node --version
-          go version
           bun --version
 
-      - name: Configure Caddy Go cache paths
-        run: |
-          echo "GOCACHE=$RUNNER_TEMP/caddy-go-build" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=$RUNNER_TEMP/caddy-go-mod" >> "$GITHUB_ENV"
-
-      - name: Restore Caddy Go cache
+      - name: Restore Edge Gateway Cargo cache
         uses: actions/cache@v6
         with:
           path: |
-            ${{ env.GOCACHE }}
-            ${{ env.GOMODCACHE }}
-          key: caddy-go-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ env.XCADDY_VERSION }}-binaries-${{ hashFiles('scripts/build_supacloud_caddy.sh', 'docker/self-host/caddy/Dockerfile') }}
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/target
+          key: edge-gateway-cargo-${{ runner.os }}-${{ runner.arch }}-binaries-${{ hashFiles('crates/Cargo.lock', 'scripts/build_supacloud_edge_gateway.sh') }}
           restore-keys: |
-            caddy-go-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ env.XCADDY_VERSION }}-binaries-
-            caddy-go-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ env.XCADDY_VERSION }}-
+            edge-gateway-cargo-${{ runner.os }}-${{ runner.arch }}-binaries-
+            edge-gateway-cargo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install delivery dependencies
         working-directory: packages/delivery
@@ -1809,11 +1845,8 @@ jobs:
           mv supacloud-edge-runtime-macos-amd64 dist/
           mv supacloud-edge-runtime-macos-arm64 dist/
 
-      - name: Install xcaddy
-        run: go install github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}
-
-      - name: Build Caddy edge binaries
-        run: OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_caddy.sh
+      - name: Build Pingap Edge Gateway binaries
+        run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64,linux-arm64 OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_edge_gateway.sh
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v7

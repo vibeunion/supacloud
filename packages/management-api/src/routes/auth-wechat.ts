@@ -1,7 +1,7 @@
 import { Elysia, t, status } from "elysia";
 import { logger } from "../utils/logger";
 import { projectService } from "../services";
-import { tenantRuntimeService } from "../services/tenant-runtime.service";
+import { tenantRuntimeService } from "../services/rust-opsd.service";
 import { edgeFunctionService } from "../services/edge-function.service";
 import { runtimeCacheService } from "../services/runtime-cache.service";
 import { WECHAT_PROVIDER_INFO } from "../types/oauth";

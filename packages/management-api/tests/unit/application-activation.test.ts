@@ -7,7 +7,7 @@ import {
   ApplicationActivationService, type ActivateApplicationInput, type ApplicationActivationPorts,
   type ApplicationActiveRecord,
 } from "../../src/services/application-activation";
-import { ApplicationActiveStorage } from "../../src/services/application-active-storage";
+import { ApplicationActiveStorage } from "../../src/services/rust-opsd.service";
 import { runtimeInput } from "../helpers/application-runtime";
 import { activationJournal } from "../helpers/application-activation-journal";
 import { projectMutationResourceKey } from "../../src/services/project-mutation.service";

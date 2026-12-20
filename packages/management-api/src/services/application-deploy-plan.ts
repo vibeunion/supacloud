@@ -11,13 +11,13 @@ import {
   applicationActivationMutations, parseApplicationActiveRecord, parseSuccessfulApplicationActivation,
   type ApplicationActivationMutations, type ApplicationActiveRecord,
 } from "./application-activation";
-import { ApplicationActiveStorage } from "./application-active-storage";
+import { ApplicationActiveStorage } from "./rust-opsd.service";
 import { ApplicationConfigurations } from "./application-configuration";
-import { ApplicationReleaseStorage } from "./application-release-storage";
+import { ApplicationReleaseStorage } from "./rust-opsd.service";
 import { ApplicationMigrations } from "./application-migrations";
-import { ApplicationReadiness } from "./application-readiness";
-import { applicationRuntimePlan } from "./application-runtime";
-import { gatewayService } from "./gateway.service";
+import { ApplicationReadiness } from "./rust-opsd.service";
+import { applicationRuntimePlan } from "./rust-opsd.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import { readActiveProjectMutationForResource } from "./project-mutation.service";
 import { stableSha256, stableStringify } from "../utils/stable-json";
 
@@ -77,7 +77,7 @@ export class ApplicationDeployPlans {
     });
     this.verifyRoute = dependencies.verifyRoute ?? (async record => {
       if (!record.hosts) throw new Error("APPLICATION_DEPLOY_PLAN_HOSTS_REQUIRED");
-      await gatewayService.verifyApplicationRoute({ runtime: record.runtime, hosts: record.hosts });
+      await rustOpsdService.verifyApplicationGatewayRoute({ runtime: record.runtime, hosts: record.hosts });
     });
   }
 

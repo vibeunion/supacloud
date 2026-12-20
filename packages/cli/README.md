@@ -328,7 +328,7 @@ SUPACLOUD_TLS_VERIFY=true
 ```
 
 This setting only affects HTTPS requests made by the CLI transport. It does not
-change server-side SupaCloud, Caddy, Edge Runtime, or browser certificate
+change server-side SupaCloud, Pingap, Edge Runtime, or browser certificate
 verification. Keep the default only on trusted internal networks; use a
 trusted CA and `SUPACLOUD_TLS_VERIFY=true` for public or untrusted networks.
 The setting uses the selected context source, not a mix of profile and process
@@ -1227,7 +1227,7 @@ Diagnostic commands:
 - `diagnostics get_run`
 - `diagnostics repair`
 
-Gateway / Caddy commands (require admin privileges; config is injected via the Caddy JSON Admin API):
+Gateway / Pingap commands (require admin privileges; config is injected via the Pingap JSON Admin API):
 
 - `gateway routes` — list custom gateway routes (reverse_proxy / static sites / redirects)
 - `gateway upsert_route` — create or replace a route

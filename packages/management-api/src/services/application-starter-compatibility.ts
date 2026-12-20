@@ -1,6 +1,6 @@
 import { SQL } from "bun";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
-import { applicationRuntimePlan } from "./application-runtime";
+import { applicationRuntimePlan } from "./rust-opsd.service";
 import type { ApplicationCompatibilityInput } from "./application-compatibility";
 import { PLATFORM_PUBLIC_ROUTINE_VALUES_SQL } from "./platform-ownership";
 import { stableSha256 } from "../utils/stable-json";

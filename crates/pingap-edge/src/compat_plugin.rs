@@ -39,6 +39,13 @@ static OPAQUE_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("opaque bearer regex")
 });
 
+static GOTRUE_ADMIN_USER_DELETE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^/auth/v1/admin/users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/?$",
+    )
+    .expect("gotrue admin user delete regex")
+});
+
 fn get_bool_conf(value: &PluginConf, key: &str) -> bool {
     match value.get(key) {
         Some(toml::Value::Boolean(item)) => *item,
@@ -63,6 +70,7 @@ pub struct SupacloudCompatPlugin {
     route_opaque_keys_to_management: bool,
     route_openapi_root_to_management: bool,
     route_auth_admin_to_management: bool,
+    route_auth_admin_user_delete_to_management: bool,
     allow_methods: Vec<String>,
     path_regex: Option<Regex>,
     redirect_to: Option<String>,
@@ -167,6 +175,10 @@ impl SupacloudCompatPlugin {
                 "route_openapi_root_to_management",
             ),
             route_auth_admin_to_management: get_bool_conf(params, "route_auth_admin_to_management"),
+            route_auth_admin_user_delete_to_management: get_bool_conf(
+                params,
+                "route_auth_admin_user_delete_to_management",
+            ),
             allow_methods: get_str_slice_conf(params, "allow_methods")
                 .into_iter()
                 .map(|m| m.to_ascii_uppercase())
@@ -520,10 +532,16 @@ fn percent_decode_plus_preserved(input: &str) -> Result<String, ()> {
 }
 
 fn cors_origin_matches(pattern: &str, origin: &str) -> bool {
-    if pattern.eq_ignore_ascii_case(origin) {
+    let trimmed = pattern.trim();
+    if let Some(raw_re) = trimmed.strip_prefix('~') {
+        return Regex::new(&format!("^(?:{raw_re})$"))
+            .map(|re| re.is_match(origin))
+            .unwrap_or(false);
+    }
+    if trimmed.eq_ignore_ascii_case(origin) {
         return true;
     }
-    if let Some((prefix, suffix)) = pattern.split_once('*') {
+    if let Some((prefix, suffix)) = trimmed.split_once('*') {
         return origin.len() >= prefix.len() + suffix.len()
             && origin[..prefix.len()].eq_ignore_ascii_case(prefix)
             && origin[origin.len() - suffix.len()..].eq_ignore_ascii_case(suffix);
@@ -650,21 +668,7 @@ impl Plugin for SupacloudCompatPlugin {
             ));
         }
 
-        // 5. Dynamic management-api upstream routing (opaque keys, OpenAPI root, GoTrue admin)
-        if let Some(ref mgmt_up) = self.management_upstream {
-            let is_openapi_root = self.route_openapi_root_to_management
-                && matches!(method, Method::GET | Method::HEAD)
-                && (path == "/rest/v1" || path == "/rest/v1/");
-            let is_opaque = self.route_opaque_keys_to_management && has_opaque_api_key(session);
-            let is_auth_admin = self.route_auth_admin_to_management
-                && (path == "/auth/v1/admin" || path.starts_with("/auth/v1/admin/"));
-            if is_openapi_root || is_opaque || is_auth_admin {
-                ctx.upstream.name = mgmt_up.clone();
-                return Ok(RequestPluginResult::Continue);
-            }
-        }
-
-        // 6. Postrust internal blocked paths
+        // 5. Postrust internal blocked paths (evaluated BEFORE opaque-key/upstream routing)
         if self.block_postrust_internal && is_blocked_postrust_upstream_path(&path) {
             return Ok(RequestPluginResult::Respond(
                 HttpResponse::builder(StatusCode::NOT_FOUND)
@@ -678,13 +682,33 @@ impl Plugin for SupacloudCompatPlugin {
             ));
         }
 
-        // 7. URI prefix stripping, fixed URI rewrite, and Postrust `columns` query unquoting
+        // 6. Dynamic management-api upstream routing (opaque keys, OpenAPI root, GoTrue admin)
+        if let Some(ref mgmt_up) = self.management_upstream {
+            let is_openapi_root = self.route_openapi_root_to_management
+                && matches!(method, Method::GET | Method::HEAD)
+                && (path == "/rest/v1" || path == "/rest/v1/");
+            let is_opaque = self.route_opaque_keys_to_management && has_opaque_api_key(session);
+            let is_auth_admin = self.route_auth_admin_to_management
+                && (path == "/auth/v1/admin" || path.starts_with("/auth/v1/admin/"));
+            let is_auth_admin_user_delete = self.route_auth_admin_user_delete_to_management
+                && method == Method::DELETE
+                && GOTRUE_ADMIN_USER_DELETE_RE.is_match(&path);
+            if is_openapi_root || is_opaque || is_auth_admin || is_auth_admin_user_delete {
+                ctx.upstream.name = mgmt_up.clone();
+                return Ok(RequestPluginResult::Continue);
+            }
+        }
+
+        // 7. URI prefix stripping, template/fixed URI rewrite, and Postrust `columns` query unquoting
         let mut next_path = path.clone();
         let mut uri_mutated = false;
 
         if let Some(ref fixed_uri) = self.rewrite_uri {
-            if next_path != *fixed_uri {
-                next_path = fixed_uri.clone();
+            let interpolated = fixed_uri
+                .replace("{http.request.uri.path}", &path)
+                .replace("$uri", &path);
+            if next_path != interpolated {
+                next_path = interpolated;
                 uri_mutated = true;
             }
         } else if let Some(ref prefix) = self.strip_prefix

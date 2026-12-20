@@ -64,7 +64,7 @@ if (runtimeNodeEnv === "development" || runtimeNodeEnv === "test") {
   loadEnvFile(LOCAL_ENV);
 }
 
-type CaddyTlsIssuer = "acme" | "internal";
+export type GatewayTlsIssuer = "acme" | "internal";
 
 export interface Config {
   port: number;
@@ -87,11 +87,14 @@ export interface Config {
   storageType: string;
   storageMountPoint: string;
   imageTransformUrl: string;
-  gatewayProvider: "caddy";
-  caddyAdminUrl: string;
-  caddyConfigPath: string;
-  caddyStateDir: string;
-  caddyBinaryPath: string;
+  gatewayProvider: "pingap";
+  gatewayAdminUrl: string;
+  gatewayAdminToken: string;
+  gatewayConfigPath: string;
+  gatewayStateDir: string;
+  gatewayBinaryPath: string;
+  gatewayTlsBlockedDomains: string[];
+  gatewayTlsIssuer: GatewayTlsIssuer;
   grafanaUrl: string;
   victoriaMetricsUrl: string;
   realtimeEngine: string;
@@ -202,6 +205,8 @@ export interface Config {
   rustOpsdPort: number;
   rustWorkerSupervisorPort: number;
   rustWorkerSupervisorInternal: string;
+  rustWorkerSupervisorUdsPath: string | null;
+  rustWorkerSupervisorDisableTcp: boolean;
   pgWakeProxyEngine: "rust" | "legacy-bun";
   storageDataPlanePort: number;
   storageDataPlaneInternal: string;
@@ -219,9 +224,6 @@ export interface Config {
   kmsKeyId: string;
   kmsAllowPrivateEndpoint: boolean;
   supaoauthBffSigningSecret: string;
-  caddyTlsBlockedDomains: string[];
-  /** TLS certificate issuer for on-demand Caddy certificates. */
-  caddyTlsIssuer: CaddyTlsIssuer;
   hostedAuthPageEnabled: boolean;
   hostedAuthPageHost: string;
   hostedAuthPageRoot: string;
@@ -279,6 +281,17 @@ const rustWorkerSupervisorInternal = getEnv(
   "WORKER_SUPERVISOR_INTERNAL",
   `127.0.0.1:${rustWorkerSupervisorPort}`,
 );
+const rustWorkerSupervisorDisableTcp = /^(?:1|true|yes|on)$/i.test(
+  getEnv("WORKER_SUPERVISOR_DISABLE_TCP", "").trim(),
+);
+const rawWorkerSupervisorUdsPath = getEnv("WORKER_SUPERVISOR_UDS_PATH", "").trim();
+const rustWorkerSupervisorUdsPath: string | null = /^(?:0|false|off|none|disabled)$/i.test(
+  rawWorkerSupervisorUdsPath,
+)
+  ? null
+  : rawWorkerSupervisorUdsPath.length > 0
+    ? rawWorkerSupervisorUdsPath
+    : "/run/supacloud/worker-supervisor.sock";
 const rawDataGatewayEngine = getEnv("SUPACLOUD_DATA_GATEWAY_ENGINE", "").trim().toLowerCase();
 const legacyDataGatewayRollback =
   rawDataGatewayEngine === "legacy-bun"
@@ -304,7 +317,7 @@ const dockerHostIp = getEnv("DOCKER_HOST_IP").trim()
   || "127.0.0.1";
 
 // A private listen address indicates the common single-node LAN setup. Public
-// deployments behind NAT can explicitly force ACME with SUPACLOUD_CADDY_TLS_ISSUER.
+// deployments behind NAT can explicitly force ACME with SUPACLOUD_GATEWAY_TLS_ISSUER.
 function isPrivateNetworkAddress(address: string): boolean {
   const normalized = address.trim().toLowerCase();
   if (normalized === "localhost" || normalized === "::1") return true;
@@ -329,11 +342,11 @@ function isPrivateNetworkAddress(address: string): boolean {
   return (firstHextet & 0xfe00) === 0xfc00 || (firstHextet & 0xffc0) === 0xfe80;
 }
 
-function resolveCaddyTlsIssuer(explicitIssuer: string, listenAddress: string): CaddyTlsIssuer {
+function resolveGatewayTlsIssuer(explicitIssuer: string, listenAddress: string): GatewayTlsIssuer {
   const normalizedIssuer = explicitIssuer.trim().toLowerCase();
   if (normalizedIssuer === "acme" || normalizedIssuer === "internal") return normalizedIssuer;
   if (normalizedIssuer) {
-    throw new Error('Invalid SUPACLOUD_CADDY_TLS_ISSUER. Expected "acme" or "internal".');
+    throw new Error('Invalid SUPACLOUD_GATEWAY_TLS_ISSUER. Expected "acme" or "internal".');
   }
   return isPrivateNetworkAddress(listenAddress) ? "internal" : "acme";
 }
@@ -394,21 +407,45 @@ export const config: Config = {
   storageMountPoint: getEnv("STORAGE_MOUNT_POINT", "/data/storage"),
 
   imageTransformUrl: getEnv("IMAGE_TRANSFORM_URL", "http://127.0.0.1:9010"),
-  gatewayProvider: "caddy",
-  caddyAdminUrl: getEnv("CADDY_ADMIN_URL", "http://127.0.0.1:2019"),
-  caddyConfigPath: getEnv(
-    "CADDY_CONFIG_PATH",
-    process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
-      ? "/tmp/supacloud-caddy-test/config.json"
-      : "/etc/supacloud/caddy/config.json",
+  gatewayProvider: "pingap",
+  gatewayAdminUrl: getEnv(
+    "SUPACLOUD_GATEWAY_ADMIN_URL",
+    getEnv("PINGAP_ADMIN_URL", "http://127.0.0.1:2019"),
   ),
-  caddyStateDir: getEnv(
-    "CADDY_STATE_DIR",
-    process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
-      ? "/tmp/supacloud-caddy-test/state"
-      : "/var/lib/supacloud/caddy",
+  gatewayAdminToken: getEnv("SUPACLOUD_GATEWAY_ADMIN_TOKEN", getEnv("PINGAP_ADMIN_TOKEN", "")),
+  gatewayConfigPath: getEnv(
+    "SUPACLOUD_GATEWAY_CONFIG_PATH",
+    getEnv(
+      "PINGAP_CONF",
+      process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
+        ? "/tmp/supacloud-pingap-test/pingap.toml"
+        : "/etc/supacloud/pingap/pingap.toml",
+    ),
   ),
-  caddyBinaryPath: getEnv("CADDY_BINARY_PATH", "/usr/local/bin/supacloud-caddy"),
+  gatewayStateDir: getEnv(
+    "SUPACLOUD_GATEWAY_STATE_DIR",
+    getEnv(
+      "PINGAP_STATE_DIR",
+      process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
+        ? "/tmp/supacloud-pingap-test/state"
+        : "/var/lib/supacloud/pingap",
+    ),
+  ),
+  gatewayBinaryPath: getEnv(
+    "SUPACLOUD_GATEWAY_BINARY_PATH",
+    getEnv("PINGAP_BINARY_PATH", "/usr/local/bin/supacloud-edge-gateway"),
+  ),
+  gatewayTlsBlockedDomains: getEnv(
+    "SUPACLOUD_GATEWAY_TLS_BLOCKED_DOMAINS",
+    "localhost,*.localhost,*.local,*.internal,*.supacloud.local,*.supacloud.internal,*.nip.io,*.sslip.io",
+  )
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+  gatewayTlsIssuer: resolveGatewayTlsIssuer(
+    getEnv("SUPACLOUD_GATEWAY_TLS_ISSUER"),
+    dockerHostIp,
+  ),
   grafanaUrl: getEnv("GRAFANA_URL", "http://127.0.0.1:3000/grafana"),
   victoriaMetricsUrl: getEnv("VICTORIAMETRICS_URL", "http://127.0.0.1:8428"),
   realtimeEngine: getEnv("SUPACLOUD_REALTIME_ENGINE", "rust"),
@@ -535,6 +572,8 @@ export const config: Config = {
   rustOpsdPort,
   rustWorkerSupervisorPort,
   rustWorkerSupervisorInternal,
+  rustWorkerSupervisorUdsPath,
+  rustWorkerSupervisorDisableTcp,
   pgWakeProxyEngine,
   storageDataPlanePort,
   storageDataPlaneInternal,
@@ -569,11 +608,6 @@ export const config: Config = {
     process.env["NODE_ENV"] === "test" || process.env["BUN_ENV"] === "test"
       ? "dev-supaoauth-bff-signing-secret-change-me"
       : "",
-  ),
-  caddyTlsBlockedDomains: getEnv("CADDY_TLS_BLOCKED_DOMAINS").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
-  caddyTlsIssuer: resolveCaddyTlsIssuer(
-    getEnv("SUPACLOUD_CADDY_TLS_ISSUER"),
-    dockerHostIp,
   ),
 
   hostedAuthPageEnabled: getEnv("HOSTED_AUTH_PAGE_ENABLED", getEnv("SUPAUTH_HOSTED_LOGIN_ENABLED", "false")) === "true",

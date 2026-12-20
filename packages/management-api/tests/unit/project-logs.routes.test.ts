@@ -67,7 +67,7 @@ describe("project persisted log routes", () => {
     });
   });
 
-  test("never subscribes a project stream to shared realtime or caddy journals", () => {
+  test("never subscribes a project stream to shared realtime or edge-gateway journals", () => {
     expect(getProjectLogUnits("proj_1")).toEqual([
       "supacloud-gotrue@proj_1",
       "supacloud-postrust@proj_1",
@@ -75,11 +75,11 @@ describe("project persisted log routes", () => {
       "supacloud-storage@proj_1",
     ]);
     expect(() => getProjectLogUnits("proj_1", "realtime")).toThrow("project-isolated");
-    expect(() => getProjectLogUnits("proj_1", "caddy")).toThrow("project-isolated");
+    expect(() => getProjectLogUnits("proj_1", "edge-gateway")).toThrow("project-isolated");
   });
 
   test("rejects shared or unknown services before starting an SSE process", async () => {
-    for (const service of ["realtime", "caddy", "unknown"]) {
+    for (const service of ["realtime", "edge-gateway", "unknown"]) {
       const response = await request(`/v1/projects/proj_1/logs/stream?service=${service}`, {
         headers: { authorization: "Bearer dev-master-token" },
       });

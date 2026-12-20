@@ -79,7 +79,7 @@ SupaCloud is built to run more than one project on a shared Pigsty cluster. How 
 - a management API for project lifecycle and settings
 - a self-hosted web console
 - tenant runtime generation/restart flows
-- Caddy-based per-project routing
+- Pingap-based per-project routing
 - operator and project-user CLIs
 
 That is the main difference from the official self-hosted Supabase stack, which is documented as Docker-based self-hosting where **you are responsible for server provisioning, security hardening, database operations, backups, and disaster recovery**.

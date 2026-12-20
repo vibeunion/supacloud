@@ -7,8 +7,8 @@ import {
 import {
   renderRequestMetrics,
 } from "../utils/observability";
-import { ApplicationReleaseStorage } from "../services/application-release-storage";
-import { ApplicationDeploymentEvidenceStorage } from "../services/application-deployment-evidence";
+import { ApplicationReleaseStorage } from "../services/rust-opsd.service";
+import { ApplicationDeploymentEvidenceStorage } from "../services/rust-opsd.service";
 import { ApplicationDevelopmentError, extractApplicationDevelopment } from "../services/application-development.service";
 import { developerInvocationPolicy, invokeApplicationRoute } from "../services/application-invocation";
 import {

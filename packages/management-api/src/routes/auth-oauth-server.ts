@@ -1,7 +1,7 @@
 import { Elysia, t, status } from "elysia";
 import { isDeepStrictEqual } from "node:util";
 import { projectService } from "../services";
-import { tenantRuntimeService } from "../services/tenant-runtime.service";
+import { tenantRuntimeService } from "../services/rust-opsd.service";
 import { requireProjectOrAdminAuth } from "../middleware/auth";
 import { logger } from "../utils/logger";
 import { projectAuthRepository } from "../repositories/project-auth.repository";

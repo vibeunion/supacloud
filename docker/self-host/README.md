@@ -5,7 +5,7 @@ This stack is isolated from `docker/dev` and is intended for one-command self-ho
 ## Included services
 
 - PostgreSQL 18
-- Caddy (API gateway, managed via Admin API)
+- Pingap (API gateway, managed via Admin API)
 - GoTrue
 - Postrust
 - SupaCloud Management API
@@ -13,9 +13,9 @@ This stack is isolated from `docker/dev` and is intended for one-command self-ho
 - VictoriaLogs (persistent project logs)
 - FerretDB MongoDB wire protocol gateway, optional through the `ferretdb` Compose profile
 
-On an empty first start, Caddy validates and serves a bootstrap Caddyfile on ports `80` and `443`; both listeners return `503` until Management publishes the real routing JSON. Bootstrap HTTPS uses one fixed internal certificate for `supacloud-bootstrap.invalid` as the default and fallback SNI, so it can fail closed without issuing certificates on demand. Clients must not trust or hostname-validate that bootstrap-only certificate. Once Management has durably persisted and read back the real JSON, it creates `/etc/supacloud/caddy/INITIALIZED`. Every later Caddy start validates and serves `/etc/supacloud/caddy/config.json` directly, including a Caddy-only container recreation. If the marker remains but the JSON is missing, or if the JSON fails `caddy validate`, Caddy fails closed and leaves the mounted evidence untouched.
+On an empty first start, Pingap validates and serves a bootstrap Pingapfile on ports `80` and `443`; both listeners return `503` until Management publishes the real routing JSON. Bootstrap HTTPS uses one fixed internal certificate for `supacloud-bootstrap.invalid` as the default and fallback SNI, so it can fail closed without issuing certificates on demand. Clients must not trust or hostname-validate that bootstrap-only certificate. Once Management has durably persisted and read back the real JSON, it creates `/etc/supacloud/edge-gateway/INITIALIZED`. Every later Pingap start validates and serves `/etc/supacloud/edge-gateway/config.json` directly, including a Pingap-only container recreation. If the marker remains but the JSON is missing, or if the JSON fails `edge-gateway validate`, Pingap fails closed and leaves the mounted evidence untouched.
 
-The Compose volumes enforce the runtime ownership boundaries: Management writes `frontend-data` and `caddy-managed-config`, while Caddy mounts both read-only. `caddy-managed-state` stays writable from both containers because Management stores manual certificates there and Caddy's configured `file_system` storage writes on-demand TLS state there. Caddy's own `/data` and `/config` volumes remain separate. Caddy does not depend on Management; Management waits for Caddy health before completing its startup recovery and reconciliation. Tenant routes (`/rest/v1`, `/auth/v1`, `/functions/v1`, `/platform/v1`) remain owned by the durable JSON, never by the bootstrap Caddyfile.
+The Compose volumes enforce the runtime ownership boundaries: Management writes `frontend-data` and `edge-gateway-managed-config`, while Pingap mounts both read-only. `edge-gateway-managed-state` stays writable from both containers because Management stores manual certificates there and Pingap's configured `file_system` storage writes on-demand TLS state there. Pingap's own `/data` and `/config` volumes remain separate. Pingap does not depend on Management; Management waits for Pingap health before completing its startup recovery and reconciliation. Tenant routes (`/rest/v1`, `/auth/v1`, `/functions/v1`, `/platform/v1`) remain owned by the durable JSON, never by the bootstrap Pingapfile.
 
 ## Packaged PostgreSQL extensions
 
@@ -241,7 +241,7 @@ Diagnosis:
 
 1. Find the blocking mutation in the platform database:
    `SELECT project_ref, mutation_id, operation, resource_key, principal_type, principal_id, fencing_epoch, checkpoint, receipt, completed_at FROM project_mutations WHERE status = 'outcome_unknown' ORDER BY updated_at;`
-2. Establish ground truth on the gateway: compare the live Caddy configuration (`GET http://localhost:2019/config/`) and the durable JSON in the `caddy-managed-config` volume against the release recorded in the mutation's `resource_key`/`checkpoint`. Decide whether the activation actually took effect.
+2. Establish ground truth on the gateway: compare the live Pingap configuration (`GET http://localhost:2019/config/`) and the durable JSON in the `edge-gateway-managed-config` volume against the release recorded in the mutation's `resource_key`/`checkpoint`. Decide whether the activation actually took effect.
 
 Resolution:
 

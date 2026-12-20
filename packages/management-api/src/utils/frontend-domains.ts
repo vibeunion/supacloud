@@ -1,11 +1,9 @@
 /**
- * Scans frontend deployment directories for custom_domains.
- * Used by the Caddy on-demand TLS ask endpoint to authorize certificate issuance
- * for domains registered in frontend deployments but not present in projects.config.
+ * Scans frontend deployment directories for registered domains and custom_domains.
  */
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { normalizeCaddyHost } from "./caddy-domains";
+const normalizeGatewayHost = (h: string): string => h.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\.$/, "").replace(/:\d+$/, "");
 
 const FRONTEND_BASE_DIR = "/var/supacloud/frontends";
 
@@ -23,7 +21,7 @@ export async function isFrontendDomain(
   domain: string,
   baseDir = FRONTEND_BASE_DIR,
 ): Promise<boolean> {
-  const normalizedDomain = normalizeCaddyHost(domain);
+  const normalizedDomain = normalizeGatewayHost(domain);
   if (!normalizedDomain) return false;
   try {
     const projectDirs = await readdir(baseDir, { withFileTypes: true });
@@ -38,13 +36,15 @@ export async function isFrontendDomain(
               join(baseDir, entry.name, deploy.name, "deployment.json"),
             ).json();
             if (cfg.status === "deleted") continue;
-            if (normalizeCaddyHost(cfg.domain || "") === normalizedDomain) return true;
+            if (normalizeGatewayHost(cfg.domain || "") === normalizedDomain) return true;
             if (
               Array.isArray(cfg.custom_domains)
-              && cfg.custom_domains.some((candidate) =>
-                normalizeCaddyHost(candidate) === normalizedDomain
+              && cfg.custom_domains.some(
+                (candidate) => normalizeGatewayHost(candidate) === normalizedDomain,
               )
-            ) return true;
+            ) {
+              return true;
+            }
           } catch {
             continue;
           }

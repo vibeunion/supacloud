@@ -11,7 +11,7 @@ import {
 import {
   assertFrontendIdentity, parseActiveRelease, parseActivationCheckpoint, parseReleaseRecord,
   RELEASE_ID_PATTERN, type FrontendActiveReleaseRecord, type FrontendReleaseRecord,
-} from "../../src/services/frontend-release-contract";
+} from "../../src/services/rust-opsd.service";
 import { stableSha256, stableStringify } from "../../src/utils/stable-json";
 
 type LegacyRecord = Omit<FrontendReleaseRecord, "schema" | "archive_format"> & {

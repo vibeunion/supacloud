@@ -34,6 +34,11 @@ base64.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
+jiff.workspace = true
+hmac.workspace = true
+percent-encoding.workspace = true
+url.workspace = true
+regex.workspace = true
+zstd.workspace = true
 tempfile.workspace = true
+libc.workspace = true

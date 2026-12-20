@@ -9,7 +9,7 @@ on:
       - packages/management-api/src/routes/offline-packages.ts
       - packages/management-api/src/services/offline-package-center.service.ts
       - packages/web-console/src/routes/platform/packages/**
-      - scripts/build_offline_bundle.ts
+      - crates/platformd/**
       - scripts/build_offline_bundle.test.ts
       - scripts/build_offline_unxz.sh
       - scripts/offline_bundle_self_extract.sh.in
@@ -79,8 +79,27 @@ jobs:
         with:
           bun-version: "1.5.0"
 
-      - name: Install workspace dependencies
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+
+      - name: Restore Cargo cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/target
+          key: offline-platformd-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock') }}
+          restore-keys: |
+            offline-platformd-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build supacloud-platformd and install workspace dependencies
         run: |
+          cargo build --manifest-path crates/Cargo.toml --locked -p supacloud-platformd
           bun install --frozen-lockfile
           bash scripts/prepare_management_api_dependencies.sh
 
@@ -105,9 +124,9 @@ jobs:
           EOF
           chmod 0755 /tmp/offline-smoke-unxz
           SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM="$(cat /tmp/offline-smoke-key.pem)" \
-            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch amd64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
+            ./crates/target/debug/supacloud-platformd build-offline-bundle --kind core --version 0.159.0 --arch amd64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
           SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM="$(cat /tmp/offline-smoke-key.pem)" \
-            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch arm64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
+            ./crates/target/debug/supacloud-platformd build-offline-bundle --kind core --version 0.159.0 --arch arm64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
           dist/smoke/supacloud-offline-v0.159.0-linux-amd64.run --extract-only /tmp/supacloud-offline-smoke-extracted
           test -x /tmp/supacloud-offline-smoke-extracted/install.sh
           test -f /tmp/supacloud-offline-smoke-extracted/SUPACLOUD-OFFLINE-BUNDLE.json
@@ -189,7 +208,6 @@ jobs:
           bash scripts/prepare_management_api_dependencies.sh
           (cd packages/edge-runtime && bun install --frozen-lockfile)
           (cd packages/web-console && bun install --frozen-lockfile)
-          go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           bun run --cwd packages/web-console build
 
@@ -224,10 +242,10 @@ jobs:
           # 3. Postrust pinned release build
           OUT_DIR="$STAGE_DIR/core/bin" bash scripts/build_supacloud_postrust.sh
 
-          # 4. Go edge gateway
-          CADDY_OUT="$(mktemp -d)"
-          OUT_DIR="$CADDY_OUT" CADDY_BUILD_TARGETS="linux-${ARCH}" bash scripts/build_supacloud_caddy.sh
-          install -m 0755 "$CADDY_OUT/supacloud-caddy-linux-${ARCH}" "$STAGE_DIR/core/bin/supacloud-caddy"
+          # 4. Rust Pingap edge gateway
+          EDGE_GW_OUT="$(mktemp -d)"
+          OUT_DIR="$EDGE_GW_OUT" EDGE_GATEWAY_BUILD_TARGETS="linux-${ARCH}" bash scripts/build_supacloud_edge_gateway.sh
+          install -m 0755 "$EDGE_GW_OUT/supacloud-edge-gateway-linux-${ARCH}" "$STAGE_DIR/core/bin/supacloud-edge-gateway"
 
           # 5. Native Rust gateways
           REALTIME_OUT="$(mktemp -d)"
@@ -287,7 +305,7 @@ jobs:
 
           for required in \
             core/bin/supacloud core/bin/postrust core/bin/gotrue core/bin/supacloud-realtime-gateway \
-            core/bin/supacloud-caddy core/bin/supacloud-edge-runtime \
+            core/bin/supacloud-edge-gateway core/bin/supacloud-edge-runtime \
             core/bin/supacloud-image core/bin/supacloud-image-onnx core/bin/supacloud-jit-gateway \
             core/bin/supacloud-opsd core/bin/supacloud-data-gateway core/bin/supacloud-worker-supervisor \
             core/bin/victoria-logs-prod core/web-console/dist.tar core/images/supacloud-postgres-19.oci.tar; do
@@ -311,7 +329,7 @@ jobs:
           if [[ "${{ steps.meta.outputs.kind }}" == "patch" && -n "${{ inputs.target_component }}" ]]; then
             EXTRA_ARGS+=(--target-component "${{ inputs.target_component }}")
           fi
-          bun run scripts/build_offline_bundle.ts \
+          "${{ github.workspace }}/dist/staged-${{ matrix.arch }}/core/bin/supacloud-platformd" build-offline-bundle \
             --kind "${{ steps.meta.outputs.kind }}" \
             --version "${{ steps.meta.outputs.version }}" \
             --arch "${{ matrix.arch }}" \

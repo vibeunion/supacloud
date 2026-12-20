@@ -11,6 +11,13 @@ use tokio_util::sync::CancellationToken;
 /// and tightening socket permissions to `0660`.
 #[cfg(unix)]
 pub fn bind_unix_socket(socket_path: &Path) -> io::Result<UnixListener> {
+    bind_unix_socket_with_mode(socket_path, 0o660)
+}
+
+/// Binds a Unix Domain Socket listener with an explicit POSIX file mode (e.g., `0o660` or `0o666`
+/// when cryptographic Bearer token authentication is enforced on all routes).
+#[cfg(unix)]
+pub fn bind_unix_socket_with_mode(socket_path: &Path, mode: u32) -> io::Result<UnixListener> {
     if let Some(parent) = socket_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -32,7 +39,7 @@ pub fn bind_unix_socket(socket_path: &Path) -> io::Result<UnixListener> {
     }
     let listener = UnixListener::bind(socket_path)?;
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o660));
+    let _ = std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(mode & 0o777));
     Ok(listener)
 }
 

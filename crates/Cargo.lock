@@ -7827,8 +7827,13 @@ dependencies = [
  "base64 0.23.1",
  "deadpool-postgres",
  "hex",
+ "hmac 0.12.1",
+ "jiff",
  "jsonwebtoken 12.0.0",
+ "libc",
  "parking_lot",
+ "percent-encoding",
+ "regex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -7843,7 +7848,9 @@ dependencies = [
  "tokio-util",
  "tower-http",
  "tracing",
+ "url",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
@@ -7895,6 +7902,7 @@ dependencies = [
  "supacloud-fs-authority",
  "tempfile",
  "tokio",
+ "tokio-postgres",
  "tokio-test",
  "toml",
  "tracing",
@@ -7905,13 +7913,24 @@ dependencies = [
 name = "supacloud-platformd"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "jiff",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "supacloud-contracts",
  "supacloud-data-gateway",
  "supacloud-jit-gateway",
  "supacloud-opsd",
  "supacloud-pingap-edge",
  "supacloud-runtime-core",
  "supacloud-worker-supervisor",
+ "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

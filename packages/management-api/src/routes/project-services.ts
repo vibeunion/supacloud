@@ -11,11 +11,12 @@ import {
   requireProjectOrAdminAuth,
 } from "../middleware/auth";
 import { $ } from "bun";
-import { tenantRuntimeService, postrustAdminPort } from "../services/tenant-runtime.service";
 import {
   DataPlaneUnavailableError,
   dataPlaneRuntimeService,
-} from "../services/dataplane-runtime.service";
+  postrustAdminPort,
+  tenantRuntimeService,
+} from "../services/rust-opsd.service";
 import {
   getShadowReport,
   parseDataPlaneShadowConfig,
@@ -293,7 +294,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
   )
 
   // Protected proxy for the tenant-local Postrust admin listener. It is never
-  // rendered into a public Caddy route.
+  // rendered into a public edge gateway route.
   .get(
     "/:ref/postrust/admin/:endpoint",
     {
@@ -385,7 +386,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
     },
   )
 
-  // Atomically switch Caddy /rest/v1 and /graphql/v1 traffic to supacloud-dataplane
+  // Atomically switch edge gateway /rest/v1 and /graphql/v1 traffic to supacloud-dataplane
   .post(
     "/:ref/services/dataplane/cutover",
     {
@@ -415,7 +416,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
     },
   )
 
-  // Atomically roll back Caddy /rest/v1 and /graphql/v1 traffic to Postrust
+  // Atomically roll back edge gateway /rest/v1 and /graphql/v1 traffic to Postrust
   .post(
     "/:ref/services/dataplane/rollback",
     {
@@ -567,8 +568,9 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
         postgresql: "patroni",
         realtime: config.realtimeEngine === "container" ? "supacloud-realtime" : "supacloud-realtime-gateway",
         storage: "supacloud-storage",
-        gateway: "supacloud-caddy",
-        caddy: "supacloud-caddy",
+        gateway: "supacloud-edge-gateway",
+        edge_gateway: "supacloud-edge-gateway",
+        "edge-gateway": "supacloud-edge-gateway",
         edge_runtime: "supacloud-edge-runtime",
         "edge-runtime": "supacloud-edge-runtime",
       };

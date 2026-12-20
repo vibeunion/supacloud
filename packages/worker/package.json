@@ -77,7 +77,7 @@
     "test:pdf-helper": "bun --no-env-file test tests/pdf-helper.test.ts",
     "check:runtime": "tsc -p tsconfig.runtime.json",
     "build": "tsc -p tsconfig.json",
-    "test": "bun test tests/worker.test.ts src/job-policy.test.ts src/job-policy-boundaries.test.ts src/outbox-and-sla.test.ts",
+    "test": "bun test tests/worker.test.ts src/polling.test.ts src/job-policy.test.ts src/job-policy-boundaries.test.ts src/outbox-and-sla.test.ts src/native-supervisor.test.ts",
     "prepublishOnly": "bun run build"
   },
   "repository": {

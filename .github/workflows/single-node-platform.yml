@@ -17,8 +17,8 @@ on:
       - "infrastructure/restore-drill/**"
       - "infrastructure/systemd/**"
       - "scripts/ci-single-node-acceptance.ts"
-      - "scripts/build-linux-delivery-acceptance.ts"
-      - "scripts/linux-delivery-acceptance.ts"
+      - "crates/platformd/**"
+      - "crates/opsd/**"
       - "scripts/lib/systemd_unit_broker.sh"
       - "scripts/check_example_stability.ts"
       - "scripts/check_example_stability.test.ts"
@@ -53,8 +53,6 @@ concurrency:
 
 env:
   BUN_VERSION: "1.5.0"
-  GO_VERSION: "1.27.1"
-  XCADDY_VERSION: "v0.4.7"
 
 jobs:
   contracts:
@@ -78,7 +76,15 @@ jobs:
           bun install --frozen-lockfile --cwd packages/compiler
           bun run --cwd packages/compiler build
           bun run --cwd packages/cli prepare:db
-      - name: Validate deployment evidence, Linux fd-bound Slice 3 releases, and Edge noisy-neighbor SLO
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust opsd build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+      - name: Build Rust opsd for release storage tests
+        run: cargo build --locked --manifest-path crates/Cargo.toml -p supacloud-opsd
+      - name: Validate deployment evidence, Rust opsd releases, and Edge noisy-neighbor SLO
         run: |
           bun run --cwd packages/cli prepare:db
           bun run --cwd packages/delivery build
@@ -91,7 +97,7 @@ jobs:
             --level daily \
             --tuple docs/examples/example-delivery-tuple.fixture.json \
             --matrix docs/example-contract-matrix.json
-          bun test packages/management-api/tests/unit/frontend-release.service.test.ts
+          bun test packages/management-api/tests/unit/opsd-release-rpc.test.ts
           bun test packages/management-api/tests/unit/project-deployments.routes.test.ts
           bun test packages/cli/src/shared/tools/frontend-release-blobs.test.ts
           bun test packages/edge-runtime/tenant-capacity-fairness.test.ts
@@ -132,7 +138,7 @@ jobs:
         run: git diff --check
 
   linux-delivery-acceptance:
-    name: Real Linux systemd + Caddy delivery acceptance (ubuntu-24.04 CI host)
+    name: Real Linux systemd + Pingap delivery acceptance (ubuntu-24.04 CI host)
     needs: contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -141,25 +147,24 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - name: Setup Go for SupaCloud Caddy
-        uses: actions/setup-go@v7
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: Configure Caddy Go cache paths
-        run: |
-          echo "GOCACHE=$RUNNER_TEMP/caddy-go-build" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=$RUNNER_TEMP/caddy-go-mod" >> "$GITHUB_ENV"
-      - name: Restore Caddy Go cache
+          targets: x86_64-unknown-linux-gnu
+      - name: Install system build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+      - name: Restore Edge Gateway Cargo cache
         uses: actions/cache@v6
         with:
           path: |
-            ${{ env.GOCACHE }}
-            ${{ env.GOMODCACHE }}
-          key: caddy-go-delivery-acceptance-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ env.XCADDY_VERSION }}-${{ hashFiles('scripts/build_supacloud_caddy.sh', 'docker/self-host/caddy/Dockerfile') }}
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/target
+          key: edge-gateway-delivery-acceptance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock', 'scripts/build_supacloud_edge_gateway.sh') }}
           restore-keys: |
-            caddy-go-delivery-acceptance-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ env.XCADDY_VERSION }}-
-      - name: Build compiler, delivery bundle, and SupaCloud Caddy binary
+            edge-gateway-delivery-acceptance-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build compiler, delivery bundle, and SupaCloud Pingap Edge Gateway binary
         run: |
           set -euo pipefail
           bash scripts/prepare_management_api_dependencies.sh
@@ -170,14 +175,13 @@ jobs:
           (cd packages/db && bun install --frozen-lockfile && bun run build)
           (cd packages/db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
           (cd packages/compiler && bun install --frozen-lockfile && bun run build)
-          go install github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}
-          CADDY_BUILD_TARGETS=linux-amd64 OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_caddy.sh
-      - name: Run detached Linux systemd + journald + Caddy delivery acceptance on ubuntu-24.04 host
+          EDGE_GATEWAY_BUILD_TARGETS=linux-amd64 OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_edge_gateway.sh
+      - name: Run detached Linux systemd + journald + Pingap delivery acceptance on ubuntu-24.04 host
         run: |
           set -euo pipefail
-          ACCEPTANCE_DIR="$(bun run scripts/build-linux-delivery-acceptance.ts | tail -n 1)"
-          test -f "$ACCEPTANCE_DIR/linux-delivery-acceptance.js"
-          sudo systemctl stop apache2 nginx caddy 2>/dev/null || true
+          ACCEPTANCE_DIR="$(packages/management-api/dist/supacloud-edge-gateway-linux-amd64 linux-delivery-acceptance --stage | tail -n 1)"
+          test -x "$ACCEPTANCE_DIR/linux-delivery-acceptance"
+          sudo systemctl stop apache2 nginx 2>/dev/null || true
           if ! id -u supacloud-delivery-linux >/dev/null 2>&1; then
             sudo useradd --system --user-group --no-create-home supacloud-delivery-linux
           fi
@@ -187,18 +191,18 @@ jobs:
           sudo install -m 0644 "$ACCEPTANCE_DIR/supacloud-systemd-unit@.service" /etc/systemd/system/supacloud-systemd-unit@.service
           sudo install -D -m 0755 "$(command -v bun)" /opt/supacloud/bun/1.5.0/bun
           sudo install -m 0755 "$(command -v bun)" /usr/local/bin/bun
-          sudo install -m 0755 packages/management-api/dist/supacloud-caddy-linux-amd64 /usr/local/bin/caddy
+          sudo install -m 0755 packages/management-api/dist/supacloud-edge-gateway-linux-amd64 /usr/local/bin/supacloud-edge-gateway
           test -x /opt/supacloud/bun/1.5.0/bun
           sudo systemctl daemon-reload
           sudo env \
             SUPACLOUD_LINUX_ACCEPTANCE=1 \
-            CADDY_TLS_ISSUER=internal \
-            CADDY_BINARY_PATH=/usr/local/bin/caddy \
+            SUPACLOUD_GATEWAY_TLS_ISSUER=internal \
+            SUPACLOUD_GATEWAY_BINARY_PATH=/usr/local/bin/supacloud-edge-gateway \
             BUN_PATH=/usr/local/bin/bun \
-            /usr/local/bin/bun "$ACCEPTANCE_DIR/linux-delivery-acceptance.js" \
+            "$ACCEPTANCE_DIR/linux-delivery-acceptance" \
             | tee linux-delivery-acceptance-receipt.json
           {
-            echo "## Real Linux systemd + Caddy Delivery Acceptance (GitHub Actions ubuntu-24.04 Runner)"
+            echo "## Real Linux systemd + Pingap Delivery Acceptance (GitHub Actions ubuntu-24.04 Runner)"
             echo "- Provenance: disposable GitHub Actions \`ubuntu-24.04\` VM runner (not a named production Pigsty host)"
             echo '```json'
             cat linux-delivery-acceptance-receipt.json

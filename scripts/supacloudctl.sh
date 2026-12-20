@@ -591,7 +591,7 @@ def validate_manifest(obj):
         total += comp["size_bytes"]
     require(total == obj["total_unpacked_bytes"], "total_unpacked_bytes must equal sum of component sizes")
     if obj["bundle_kind"] == "core":
-        needed = {"postgres", "postrust", "gotrue", "realtime-gateway", "caddy", "management-api", "edge-runtime", "data-gateway", "image-gateway", "jit-gateway", "victoria-logs", "web-console"}
+        needed = {"postgres", "postrust", "gotrue", "realtime-gateway", "edge-gateway", "management-api", "edge-runtime", "data-gateway", "image-gateway", "jit-gateway", "victoria-logs", "web-console"}
         require(needed.issubset(ids), "Core manifest is missing required components")
     if "addon_id" in obj:
         require(isinstance(obj["addon_id"], str) and safe_id_re.match(obj["addon_id"]), "Invalid addon_id")
@@ -787,7 +787,7 @@ unit_names_for_release() {
       postrust) printf '%s\n' supacloud-postrust.service ;;
       gotrue) printf '%s\n' supacloud-gotrue.service ;;
       realtime-gateway) printf '%s\n' supacloud-realtime-gateway.service ;;
-      caddy) printf '%s\n' supacloud-caddy.service ;;
+      edge-gateway) printf '%s\n' supacloud-edge-gateway.service ;;
       management-api) printf '%s\n' supacloud.service ;;
       edge-runtime) printf '%s\n' supacloud-edge-runtime.service ;;
       pgredis|pgredis-runtime) printf '%s\n' supacloud-data-gateway.service ;;

@@ -4,7 +4,7 @@ import { branchService } from "./branch.service";
 import { pgmqService } from "./pgmq.service";
 import { projectService } from "./project.service";
 import { runtimeCacheService } from "./runtime-cache.service";
-import { tenantRuntimeService } from "./tenant-runtime.service";
+import { tenantRuntimeService } from "./rust-opsd.service";
 import { projectRepository } from "../repositories/project.repository";
 import { ApplicationPreviewConflictError } from "../repositories/project-config-writes";
 import { normalizeProjectConfig } from "../utils/project-config";
@@ -15,7 +15,7 @@ import {
   type ApplicationPreviewReceipt,
   type StoredApplicationPreview,
 } from "./application-preview-contract";
-import type { ApplicationReleaseStorage } from "./application-release-storage";
+import type { ApplicationReleaseStorage } from "./rust-opsd.service";
 import type { ApplicationConfigurations } from "./application-configuration";
 import { withApplicationPreviewLifecycle, withApplicationProjectLifecycle } from "./application-lifecycle-lock";
 import { StorageService } from "./storage.service";

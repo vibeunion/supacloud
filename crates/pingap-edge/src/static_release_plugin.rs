@@ -53,6 +53,7 @@ pub struct SupacloudStaticReleasePlugin {
     project_ref: Option<String>,
     deployment_id: Option<String>,
     release_id: Option<String>,
+    strip_prefix: Option<String>,
     rewrite_to: Option<String>,
     cache_mode: String,
     asset_cache_control: String,
@@ -112,6 +113,7 @@ impl SupacloudStaticReleasePlugin {
             project_ref: non_empty(get_str_conf(params, "project_ref")),
             deployment_id: non_empty(get_str_conf(params, "deployment_id")),
             release_id: non_empty(get_str_conf(params, "release_id")),
+            strip_prefix: non_empty(get_str_conf(params, "strip_prefix")),
             rewrite_to: non_empty(get_str_conf(params, "rewrite_to")),
             cache_mode: if cache_mode.is_empty() {
                 "public_versioned".to_owned()
@@ -293,7 +295,7 @@ fn sanitize_rel_path(raw: &str) -> Result<String, ()> {
         match comp {
             Component::Normal(seg) if !seg.is_empty() => {
                 let s = seg.to_str().ok_or(())?;
-                if s == "." || s == ".." {
+                if s == "." || s == ".." || s == ".git" || s == ".env" || s == "deployment.json" {
                     return Err(());
                 }
                 parts.push(s);
@@ -524,11 +526,27 @@ impl Plugin for SupacloudStaticReleasePlugin {
             return Ok(RequestPluginResult::Respond(resp));
         }
 
-        let target_raw = self.rewrite_to.as_deref().unwrap_or(&raw_path);
+        let stripped_path = if let Some(ref pfx) = self.strip_prefix {
+            raw_path
+                .strip_prefix(pfx.as_str())
+                .map(|tail| {
+                    if tail.is_empty() {
+                        "/".to_owned()
+                    } else if tail.starts_with('/') {
+                        tail.to_owned()
+                    } else {
+                        format!("/{tail}")
+                    }
+                })
+                .unwrap_or_else(|| raw_path.clone())
+        } else {
+            raw_path.clone()
+        };
+        let target_raw = self.rewrite_to.as_deref().unwrap_or(&stripped_path);
         let Ok(clean_rel) = sanitize_rel_path(target_raw) else {
             return Ok(RequestPluginResult::Respond(
-                HttpResponse::builder(StatusCode::FORBIDDEN)
-                    .body(Bytes::from_static(b"Forbidden"))
+                HttpResponse::builder(StatusCode::NOT_FOUND)
+                    .body(Bytes::from_static(b"Not Found"))
                     .no_store()
                     .finish(),
             ));
@@ -537,7 +555,8 @@ impl Plugin for SupacloudStaticReleasePlugin {
         let req_headers = &session.req_header().headers;
         let encodings = accepted_encodings(req_headers);
         let image_variants = accepted_image_variants(req_headers);
-        let is_strict_asset = self.rewrite_to.is_none() && self.is_strict_asset_path(&raw_path);
+        let is_strict_asset =
+            self.rewrite_to.is_none() && self.is_strict_asset_path(&stripped_path);
 
         // 2. `.avif` / `.webp` image variant negotiation
         let mut resolved: Option<(OpenedAsset, u64, bool)> = None;

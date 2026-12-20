@@ -15,7 +15,7 @@ import {
   ApplicationPromotions, ApplicationPromotionError, type ApplicationPromotionDependencies,
 } from "../../src/services/application-promotion";
 import { assertApplicationPromotionReconciliation } from "../../src/services/application-promotion-ownership";
-import { applicationRuntimePlan } from "../../src/services/application-runtime";
+import { applicationRuntimePlan } from "../../src/services/rust-opsd.service";
 import {
   applicationPromotionFingerprint, applicationPromotionResource, parseApplicationPromotionCheckpoint,
   type ApplicationPromotionCheckpoint, type ApplicationPromotionRequest,

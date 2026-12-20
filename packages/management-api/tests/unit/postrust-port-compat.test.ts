@@ -25,16 +25,18 @@ describe("legacy postgrest_port compatibility", () => {
     });
   });
 
-  test("gateway rebuild resolves legacy ports before rejecting a tenant", () => {
-    const source = sourceFile("src/services/gateway.service.ts");
-    expect(source).toContain("const pgrstPort = resolvePostrustPort(cfg);");
+  test("Rust edge gateway truth-source resolves legacy postgrest_port before rejecting a tenant", () => {
+    const source = sourceFile("../../crates/pingap-edge/src/truth_source.rs");
+    expect(source).toContain('"postrust_port"');
+    expect(source).toContain('"postgrest_port"');
   });
 
   test("tenant runtime reads legacy ports and keeps the canonical write", () => {
-    const source = sourceFile("src/services/tenant-runtime.service.ts");
-    expect(source).toContain('if (type === "pgrst") return resolvePostrustPort(projectConfig) ?? null;');
-    expect(source).toContain("postrustPort: resolvePostrustPort(projectConfig),");
-    expect(source).toContain("postrust_port: pgrstPort,");
+    const envSource = sourceFile("../../crates/opsd/src/tenant_runtime_env.rs");
+    const dpSource = sourceFile("../../crates/opsd/src/dataplane_runtime.rs");
+    expect(envSource).toContain("resolve_postrust_port(&cfg)");
+    expect(dpSource).toContain('"postgrest_port"');
+    expect(envSource).toContain('"postrust_port": pgrst_port');
   });
 
   test("application port allocation avoids legacy tenant ports", () => {

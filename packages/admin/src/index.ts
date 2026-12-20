@@ -75,7 +75,7 @@ function registerUnavailableAdminTools(tools: ToolMap): void {
     tools.ssh = unavailableTool(schemas.ssh,
         "⚠️ SSH commands require SUPACLOUD_HOST (or `supacloud-admin host add`), SSH credentials, and SUPACLOUD_SSH_HOST_FINGERPRINT.");
     tools.gateway = unavailableTool(schemas.gateway,
-        "⚠️ Gateway / Caddy commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN).");
+        "⚠️ Gateway (Pingap) commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN).");
     tools.frontend = unavailableTool(schemas.frontend,
         "⚠️ Frontend commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN).");
 }

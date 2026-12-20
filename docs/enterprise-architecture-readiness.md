@@ -32,7 +32,7 @@ Pigsty may own or provision:
 Pigsty does not by itself complete:
 
 - SupaCloud project and tenant isolation
-- Caddy routing, TLS, per-tenant rate limits, and gateway policy
+- Pingap routing, TLS, per-tenant rate limits, and gateway policy
 - Management API authorization, approval, audit, and idempotency
 - PostgREST, GoTrue, Edge Runtime, Realtime, and pgredis lifecycle coordination
 - Release compatibility, artifact identity, deployment receipts, and rollback

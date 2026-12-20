@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import {
   applicationRuntimePlan, ApplicationSystemdRuntime, type ApplicationSystemdOperations,
-} from "../../src/services/application-runtime";
-import { assertManagedSystemdUnitContent } from "../../src/services/systemd-unit-broker";
+} from "../../src/services/rust-opsd.service";
+import { assertManagedSystemdUnitContent } from "../helpers/opsd-systemd-cli";
 import { runtimeInput } from "../helpers/application-runtime";
 import {
   applicationResourceUsage, buildApplicationCapacityReport,
   type ApplicationRuntimeAllocation,
 } from "../../src/services/application-runtime-allocation";
-import { ApplicationReadiness } from "../../src/services/application-readiness";
+import { ApplicationReadiness } from "../../src/services/rust-opsd.service";
 
 const running = "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=123\nInvocationID=" + "a".repeat(32) + "\nResult=success\n";
 const stopped = "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nInvocationID=\nResult=success\n";
@@ -82,7 +82,9 @@ test("HTTP and worker plans share immutable release identity and pass the manage
     expect(() => assertManagedSystemdUnitContent(target.unit, target.unitContent)).not.toThrow();
   }
   expect(plan.targets[0]!.unitContent).toContain('Environment="PORT=31000"');
+  expect(plan.targets[0]!.unitContent).not.toContain('Environment="WORKER_SUPERVISOR_UDS_PATH=');
   expect(plan.targets[1]!.unitContent).not.toContain('Environment="PORT=');
+  expect(plan.targets[1]!.unitContent).toContain('Environment="WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock"');
   expect(plan.targets[0]!.unitContent).toContain("TimeoutStopSec=15");
 });
 

@@ -1,4 +1,7 @@
 import { createPgflowQueueWorker, type TaskHandler } from "./index.js";
+import { DEFAULT_WORKER_SUPERVISOR_UDS_PATH, validateUnixSocketPath } from "./native.js";
+
+export { DEFAULT_WORKER_SUPERVISOR_UDS_PATH } from "./native.js";
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -39,6 +42,7 @@ export interface WorkerDelivery {
   tasksMax: number;
   stopTimeoutSeconds: number;
   artifactDirectory?: string;
+  supervisorUdsPath?: string;
 }
 
 const keys: readonly (keyof WorkerDelivery)[] = [
@@ -46,7 +50,7 @@ const keys: readonly (keyof WorkerDelivery)[] = [
   "entrypoint", "environmentFile", "concurrency", "maxPgConnections",
   "visibilityTimeoutSeconds", "retryLimit", "cpuQuotaPercent", "memoryMaxMiB",
   "tasksMax", "stopTimeoutSeconds",
-  "artifactDirectory",
+  "artifactDirectory", "supervisorUdsPath",
 ];
 
 function absolutePath(value: unknown): string {
@@ -93,12 +97,21 @@ export function parseWorkerDelivery(value: unknown): Readonly<WorkerDelivery> {
       throw new Error("WORKER_DELIVERY_INVALID");
     result.artifactDirectory = directory;
   }
+  if (input.supervisorUdsPath !== undefined) {
+    const udsPath = absolutePath(input.supervisorUdsPath);
+    try {
+      result.supervisorUdsPath = validateUnixSocketPath(udsPath);
+    } catch {
+      throw new Error("WORKER_DELIVERY_INVALID");
+    }
+  }
   return Object.freeze(result);
 }
 
 export function renderWorkerService(value: unknown): string {
   const plan = parseWorkerDelivery(value);
   const runtime = plan.runtime;
+  const supervisorUdsPath = plan.supervisorUdsPath ?? DEFAULT_WORKER_SUPERVISOR_UDS_PATH;
   const command = runtime === "bun"
     ? `${plan.runtimePath} --no-env-file ${plan.entrypoint}`
     : plan.runtimePath;
@@ -125,6 +138,7 @@ Type=exec
 User=${plan.user}
 WorkingDirectory=${plan.releaseDirectory}
 EnvironmentFile=${plan.environmentFile}
+Environment=WORKER_SUPERVISOR_UDS_PATH=${supervisorUdsPath}
 ExecStart=/usr/bin/env ${environment} ${command}
 Restart=on-failure
 RestartSec=5

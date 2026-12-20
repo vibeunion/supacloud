@@ -15,6 +15,7 @@ Environment=DATA_GATEWAY_BIND_STORAGE_PORT=true
 Environment=STORAGE_DATA_PLANE_PORT=9108
 Environment=PGREDIS_RUNTIME_TENANTS_DIR=/etc/supabase/pgredis-tenants
 Environment=SUPACLOUD_STATE_DIR=/var/lib/supacloud/runtime
+Environment=WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock
 EnvironmentFile=-/etc/supabase/data-gateway.env
 ExecStartPre=/bin/sh -ec 'test -x "$${DATA_GATEWAY_BINARY}"'
 ExecStart=/bin/sh -ec 'exec "$${DATA_GATEWAY_BINARY}"'

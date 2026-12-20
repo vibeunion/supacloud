@@ -100,7 +100,7 @@ describe("project delivery optimization routes", () => {
   });
 
   test("PATCH reports a saved policy when gateway reconciliation fails", async () => {
-    reconcileGatewayRoutes.mockResolvedValue({ total: 1, configured: 0, skipped: 0, errors: ["caddy unavailable"] });
+    reconcileGatewayRoutes.mockResolvedValue({ total: 1, configured: 0, skipped: 0, errors: ["edge gateway unavailable"] });
 
     const response = await request("PATCH", { cache_mode: "disabled" });
 

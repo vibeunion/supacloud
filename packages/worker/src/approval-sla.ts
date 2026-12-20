@@ -1,4 +1,8 @@
 import { stableJobKey } from "./job-policy.js";
+import {
+  evaluateNativeApprovalSlaSweep,
+  type NativeSupervisorClientConfig,
+} from "./native.js";
 
 /** Structural mirror of `GeneratedApprovalDefinition` emitted by `@supacloud/compiler`. */
 export interface WorkerApprovalWorkflowDefinition<
@@ -74,6 +78,8 @@ export interface CreateApprovalSlaSweeperOptions<
   readonly listActiveInstances: () => Promise<readonly ActiveApprovalInstanceRecord<TState>[]>;
   readonly onEscalate?: (action: ApprovalSlaEscalationAction<TState, TEvent>) => Promise<void>;
   readonly clock?: () => Date;
+  /** Optional Rust `supacloud-worker-supervisor` offload for SLA deadline & transition evaluation. */
+  readonly nativeSupervisor?: NativeSupervisorClientConfig;
 }
 
 export interface ApprovalSlaSweeper<
@@ -98,13 +104,102 @@ export function createApprovalSlaSweeper<
     policyByState.set(pol.state, pol);
   }
 
+  const stateByName = new Map<string, TState>();
+  for (const st of options.workflow.states) stateByName.set(st, st);
+  for (const st of options.workflow.terminal) stateByName.set(st, st);
+  for (const tr of options.workflow.transitions) {
+    stateByName.set(tr.from, tr.from);
+    stateByName.set(tr.to, tr.to);
+  }
+  for (const pol of options.slaPolicies) stateByName.set(pol.state, pol.state);
+
+  const eventByName = new Map<string, TEvent>();
+  for (const tr of options.workflow.transitions) eventByName.set(tr.event, tr.event);
+  for (const pol of options.slaPolicies) {
+    if (pol.escalationEvent !== undefined) {
+      eventByName.set(pol.escalationEvent, pol.escalationEvent);
+    }
+  }
+
   const emittedKeys = new Set<string>();
   const nowFn = options.clock ?? (() => new Date());
 
   return {
     async sweepOnce(): Promise<ApprovalSlaSweepResult<TState, TEvent>> {
-      const nowMs = nowFn().getTime();
+      const now = nowFn();
+      const nowMs = now.getTime();
       const instances = await options.listActiveInstances();
+
+      if (options.nativeSupervisor) {
+        const evaluated = await evaluateNativeApprovalSlaSweep(options.nativeSupervisor, {
+          nowIso: now.toISOString(),
+          workflow: {
+            key: options.workflow.key,
+            terminal: [...options.workflow.terminal],
+            transitions: options.workflow.transitions.map((t) => ({
+              from: t.from,
+              event: t.event,
+              to: t.to,
+            })),
+          },
+          slaPolicies: options.slaPolicies.map((pol) => ({
+            state: pol.state,
+            slaHours: pol.slaHours,
+            escalationRole: pol.escalationRole,
+            ...(pol.escalationEvent !== undefined
+              ? { escalationEvent: pol.escalationEvent }
+              : {}),
+          })),
+          alreadyEscalatedKeys: [...emittedKeys],
+          instances: instances.map((inst) => ({
+            definitionKey: inst.definitionKey,
+            tenantId: inst.tenantId,
+            entityId: inst.entityId,
+            state: inst.state,
+            rowVersion: inst.rowVersion,
+            enteredStateAtIso: inst.enteredStateAtIso,
+          })),
+        });
+
+        const mappedActions: ApprovalSlaEscalationAction<TState, TEvent>[] = [];
+        for (const wire of evaluated.actions) {
+          const fromState = stateByName.get(wire.fromState);
+          if (fromState === undefined) {
+            throw new Error("NATIVE_EXECUTION_FAILED");
+          }
+          const targetState =
+            wire.targetState === null ? null : (stateByName.get(wire.targetState) ?? null);
+          const escalationEvent =
+            wire.escalationEvent === null
+              ? null
+              : (eventByName.get(wire.escalationEvent) ?? null);
+          const action: ApprovalSlaEscalationAction<TState, TEvent> = {
+            idempotencyKey: wire.idempotencyKey,
+            definitionKey: wire.definitionKey,
+            tenantId: wire.tenantId,
+            entityId: wire.entityId,
+            fromState,
+            targetState,
+            escalationEvent,
+            escalationRole: wire.escalationRole,
+            overdueMs: wire.overdueMs,
+            expectedRowVersion: wire.expectedRowVersion,
+          };
+          if (options.onEscalate) {
+            await options.onEscalate(action);
+          }
+          emittedKeys.add(action.idempotencyKey);
+          mappedActions.push(action);
+        }
+
+        return {
+          scanned: evaluated.scanned,
+          overdue: mappedActions.length,
+          skippedTerminal: evaluated.skippedTerminal,
+          skippedAlreadyEscalated: evaluated.skippedAlreadyEscalated,
+          actions: mappedActions,
+        };
+      }
       let skippedTerminal = 0;
       let skippedAlreadyEscalated = 0;
       const actions: ApprovalSlaEscalationAction<TState, TEvent>[] = [];

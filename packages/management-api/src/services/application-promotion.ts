@@ -18,14 +18,14 @@ import {
   parseApplicationActiveRecord,
   type ApplicationActiveRecord, type ApplicationActivationMutations,
 } from "./application-activation";
-import { ApplicationActiveStorage } from "./application-active-storage";
+import { ApplicationActiveStorage } from "./rust-opsd.service";
 import { ApplicationConfigurations } from "./application-configuration";
-import { ApplicationDeploymentEvidenceStorage } from "./application-deployment-evidence";
+import { ApplicationDeploymentEvidenceStorage } from "./rust-opsd.service";
 import { ApplicationMigrations } from "./application-migrations";
-import { ApplicationReadiness } from "./application-readiness";
-import { ApplicationReleaseStorage } from "./application-release-storage";
+import { ApplicationReadiness } from "./rust-opsd.service";
+import { ApplicationReleaseStorage } from "./rust-opsd.service";
 import { ApplicationReleaseTransfers } from "./application-release-transfer";
-import { applicationRuntimePlan } from "./application-runtime";
+import { applicationRuntimePlan } from "./rust-opsd.service";
 import { readActiveProjectMutationForResource, type ProjectMutationState } from "./project-mutation.service";
 import { parseApplicationPromotionCheckpoint } from "./application-promotion-operation";
 import { stableSha256, stableStringify } from "../utils/stable-json";

@@ -22,19 +22,12 @@ SH
 chmod 755 "$TMP_DIR/bin/"*
 
 render_canonical_postrust_unit() {
-  (
-    cd "$ROOT_DIR/packages/management-api"
-    bun -e '
-      import { renderPostrustSystemdTemplate } from "./src/services/postrust-systemd-template";
-      process.stdout.write(renderPostrustSystemdTemplate({
-        postrustRts: "-N2 -A8m",
-        postrustBinary: "/opt/supacloud/postrust-v16.5/bin/postrust",
-        tenantConfigDir: "/etc/supabase/tenants",
-        memoryMax: "64M",
-        cpuWeight: 20,
-      }));
-    '
-  )
+  local opsd_bin="$ROOT_DIR/crates/target/debug/supacloud-opsd"
+  if [[ -x "$opsd_bin" ]]; then
+    "$opsd_bin" systemd render-postrust-template "/opt/supacloud/postrust-v16.5/bin/postrust" "/etc/supabase/tenants" "64M" "20" "-N2 -A8m"
+  else
+    cargo run --manifest-path "$ROOT_DIR/crates/Cargo.toml" --locked -q -p supacloud-opsd -- systemd render-postrust-template "/opt/supacloud/postrust-v16.5/bin/postrust" "/etc/supabase/tenants" "64M" "20" "-N2 -A8m"
+  fi
 }
 
 token=01234567-89ab-cdef-0123-456789abcdef
@@ -135,7 +128,7 @@ printf 'operation=install\nunit_name=%s\n' "$application_unit" > "$TMP_DIR/reque
 (
   cd "$ROOT_DIR/packages/management-api"
   bun -e '
-    import { applicationRuntimePlan } from "./src/services/application-runtime";
+    import { applicationRuntimePlan } from "./src/services/rust-opsd.service";
     import { runtimeInput } from "./tests/helpers/application-runtime";
     process.stdout.write(applicationRuntimePlan(runtimeInput()).targets[0].unitContent);
   '

@@ -41,7 +41,7 @@ def render(config_dir: Path) -> None:
                        "EDGE_FUNCTIONS_DIR", "TENANTS_DIR"}
             or key.startswith(("EDGE_RUNTIME_", "EDGE_MAX_", "PGREDIS_RUNTIME_"))
         },
-        "caddy": {},
+        "edge-gateway": {},
         "victorialogs": {},
         "management-api": {
             key: value for key, value in values.items()

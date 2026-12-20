@@ -23,6 +23,10 @@ export class HealthChecker {
 
         // 2. Infrastructure service checks
         reports.push(await this.checkServiceStatus("supacloud", "Management API"));
+        const workerSupervisorReport = await this.checkWorkerSupervisorHealth();
+        if (workerSupervisorReport) {
+            reports.push(workerSupervisorReport);
+        }
         reports.push(await this.checkPigstyStatus());
 
         // 3. Database-specific checks
@@ -117,6 +121,52 @@ export class HealthChecker {
         } catch (err: unknown) {
           logger.warn("[HealthChecker] Service status check failed", { error: err });
             return { component: label, status: "WARN", message: "Cannot access service status" };
+        }
+    }
+
+    public static async checkWorkerSupervisorHealth(): Promise<HealthReport | null> {
+        try {
+            const {
+                defaultIsUnixSocketFile,
+                probeWorkerSupervisorHealth,
+                resolveWorkerSupervisorTransport,
+            } = await import("../services/worker-supervisor-health");
+            const transport = resolveWorkerSupervisorTransport();
+            const socketPresent =
+                transport.udsPath !== null &&
+                (await defaultIsUnixSocketFile(transport.udsPath));
+            const unitInstalled =
+                (await $`systemctl cat supacloud-worker-supervisor.service`.nothrow().quiet())
+                    .exitCode === 0;
+            if (
+                !transport.disableTcp &&
+                !transport.udsExplicitlyConfigured &&
+                !socketPresent &&
+                !unitInstalled
+            ) {
+                return null;
+            }
+            const probe = await probeWorkerSupervisorHealth();
+            if (probe.ok) {
+                return {
+                    component: "Worker Supervisor",
+                    status: "OK",
+                    message: `Healthy via ${probe.transport.toUpperCase()} (${probe.target})`,
+                };
+            }
+            return {
+                component: "Worker Supervisor",
+                status: "ERROR",
+                message: `Unreachable via ${probe.transport.toUpperCase()} (${probe.target}): ${probe.error ?? "probe failed"}`,
+                recommendation: "Verify supacloud-worker-supervisor.service and WORKER_SUPERVISOR_UDS_PATH (/run/supacloud/worker-supervisor.sock).",
+            };
+        } catch (err: unknown) {
+            logger.warn("[HealthChecker] Worker Supervisor check failed", { error: err });
+            return {
+                component: "Worker Supervisor",
+                status: "WARN",
+                message: "Cannot probe Worker Supervisor health",
+            };
         }
     }
 

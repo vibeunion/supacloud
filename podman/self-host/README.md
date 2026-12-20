@@ -21,12 +21,12 @@ sudo ./podman/self-host/install.sh \
 安装器会：
 
 - 创建 `/etc/supacloud/supacloud.env` 和 root-only Secret 文件；
-- 从安装输入生成每个组件自己的私有环境文件，Edge/pgredis/Caddy 不接收平台数据库密码；
-- 创建 `/var/lib/supacloud` 下的数据库、函数、Storage、Caddy 和日志目录；
-- 构建本地 Management API、Edge Runtime、pgredis、Caddy 和 PostgreSQL 镜像；
+- 从安装输入生成每个组件自己的私有环境文件，Edge/pgredis/Pingap 不接收平台数据库密码；
+- 创建 `/var/lib/supacloud` 下的数据库、函数、Storage、Pingap 和日志目录；
+- 构建本地 Management API、Edge Runtime、pgredis、Pingap 和 PostgreSQL 镜像；
 - 安装 Quadlet unit 与 `supacloud.target`；
 - 启动 PostgreSQL、GoTrue、Postrust、Realtime、Management API、Edge Runtime、
-  pgredis、VictoriaLogs 和 Caddy。
+  pgredis、VictoriaLogs 和 Pingap。
 
 `PartOf=supacloud.target` 使整套服务随 target 停止/重启。数据库、网关和 Bun 服务
 在健康检查通过后才完成启动排序，异常退出由 systemd 重启；健康检查超时使安装返回失败。
@@ -68,7 +68,7 @@ PgBouncer 或外部 S3。单机 Storage 数据位于 `/var/lib/supacloud/storage
 | 组件 | 当前单机方案 | 迁移/替代边界 |
 | --- | --- | --- |
 | Realtime | 固定版本的官方 Realtime 容器，独立 Quadlet unit | 需要多节点连接迁移、租户级扩缩容或跨区恢复时，迁移到 Kubernetes/Nomad 的 Stateful/Service 编排，不把 Podman Pod 当作集群 |
-| Caddy 路由 | Caddy 仍由 Management API 发布经过校验的 JSON | 不要手工编辑运行中的 Caddy 配置；集群环境由网关 Ingress/Gateway 接管，但仍保留同一条路由契约 |
+| Pingap 路由 | Pingap 仍由 Management API 发布经过校验的 JSON | 不要手工编辑运行中的 Pingap 配置；集群环境由网关 Ingress/Gateway 接管，但仍保留同一条路由契约 |
 | Storage | 本地文件 provider | 多节点或大对象场景迁移到 S3-compatible provider；必须先完成对象盘点、校验和、adoption 与回滚演练 |
 | PostgreSQL 高可用 | 单实例，无 failover 声明 | 迁移到 Pigsty/Patroni、托管 PostgreSQL 或编排平台的 operator；单机 unit 不承担选主和复制 |
 | 服务编排 | Quadlet 生成 systemd unit | Quadlet 只解决单节点生命周期；跨节点调度、滚动升级、服务发现、故障转移应迁移到 Kubernetes 或 Nomad |

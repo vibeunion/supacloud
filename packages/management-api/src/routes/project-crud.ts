@@ -11,7 +11,7 @@ import { normalizeProjectConfig } from "../utils/project-config";
 import { publicScheduledFunctionProjectConfig } from "../utils/scheduled-function-config";
 import { getAuthContext, requireAdminAuth, requireProjectOrAdminAuth } from "../middleware/auth";
 import { publicProjectList } from "../services/project-list-response";
-import { tenantRuntimeService } from "../services/tenant-runtime.service";
+import { tenantRuntimeService } from "../services/rust-opsd.service";
 import {
   getAuthRuntimeManagedError,
   getAuthRuntimeOwnerProtectionError,

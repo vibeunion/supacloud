@@ -239,11 +239,11 @@ describe("Postrust launcher installation", () => {
     const installer = readFileSync(join(repoRoot, "install.sh"), "utf8");
     const runtime = readFileSync(join(repoRoot, "scripts/lib/tenant_runtime.sh"), "utf8");
     const service = readFileSync(
-      join(repoRoot, "packages/management-api/src/services/tenant-runtime.service.ts"),
+      join(repoRoot, "crates/opsd/src/tenant_runtime_env.rs"),
       "utf8",
     );
     const template = readFileSync(
-      join(repoRoot, "packages/management-api/src/services/postrust-systemd-template.ts"),
+      join(repoRoot, "crates/opsd/src/systemd_templates.rs"),
       "utf8",
     );
     const canonicalPath = "/usr/local/libexec/supacloud/postrust-launcher";
@@ -254,7 +254,7 @@ describe("Postrust launcher installation", () => {
     expect(installer).toContain("install_postrust_launcher || activation_status=$?");
     expect(runtime).toContain(`ExecStart=${canonicalPath} %i`);
     expect(template).toContain(`ExecStart=${canonicalPath} %i`);
-    expect(service).toContain("renderPostrustSystemdTemplate({");
+    expect(service).toContain("render_postrust_systemd_template(");
     expect(`${service}\n${template}`).not.toContain("/usr/local/libexec/supacloud-postrust-launcher");
   });
 });

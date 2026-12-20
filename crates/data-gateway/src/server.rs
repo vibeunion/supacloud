@@ -99,6 +99,7 @@ pub struct DataGatewayState {
     pub internal_token: Option<String>,
     pub platform_capability_secret: Option<String>,
     pub http: reqwest::Client,
+    pub worker_supervisor_http: Option<reqwest::Client>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1204,8 +1205,13 @@ async fn handle_function_dispatch(
 
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
+    let upstream_client = if dev_routed {
+        &state.http
+    } else {
+        state.worker_supervisor_http.as_ref().unwrap_or(&state.http)
+    };
     let outbound = apply_forward_request_headers(
-        state.http.request(req_method, &target_url),
+        upstream_client.request(req_method, &target_url),
         &headers,
         &project_ref,
         role.as_claim_str(),

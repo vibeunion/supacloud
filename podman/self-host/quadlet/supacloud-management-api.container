@@ -1,8 +1,8 @@
 [Unit]
-PartOf=supacloud.target supacloud-postgres.service supacloud-caddy.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-data-gateway.service
+PartOf=supacloud.target supacloud-postgres.service supacloud-edge-gateway.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-data-gateway.service
 Description=SupaCloud Management API
-Requires=supacloud-postgres.service supacloud-caddy.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-data-gateway.service
-After=supacloud-postgres.service supacloud-caddy.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-data-gateway.service
+Requires=supacloud-postgres.service supacloud-edge-gateway.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-data-gateway.service
+After=supacloud-postgres.service supacloud-edge-gateway.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-data-gateway.service
 
 [Container]
 Image=localhost/supacloud-management-api:local
@@ -16,8 +16,8 @@ Volume=/var/lib/supacloud/pgredis-tenants:/etc/supabase/pgredis-tenants:z
 Volume=/var/lib/supacloud/functions:/data/functions:z
 Volume=/var/lib/supacloud/storage:/data/storage:z
 Volume=/var/lib/supacloud/frontends:/var/supacloud/frontends:z
-Volume=/var/lib/supacloud/caddy:/etc/supacloud/caddy:z
-Volume=/var/lib/supacloud/caddy-state:/var/lib/supacloud/caddy:z
+Volume=/var/lib/supacloud/pingap:/etc/supacloud/pingap:z
+Volume=/var/lib/supacloud/pingap-state:/var/lib/supacloud/pingap:z
 Volume=/etc/supacloud/.legacy-secrets-migration.env:/run/secrets/supacloud-legacy-secrets-migration:z
 Volume=/etc/supacloud/realtime.env:/etc/supacloud/realtime.env:ro,z
 PublishPort=127.0.0.1:9090:9090

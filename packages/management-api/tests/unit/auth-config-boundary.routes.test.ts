@@ -9,7 +9,7 @@ import {
   SupAuthDependentRefreshError,
   tenantRuntimeService,
   renderManagedGoTrueSecretEnv,
-} from "../../src/services/tenant-runtime.service";
+} from "../../src/services/rust-opsd.service";
 import { projectControlSecretsService } from "../../src/services/project-control-secrets.service";
 
 const app = new Elysia().use(projectConfigRoutes);
@@ -23,22 +23,6 @@ const originalListControlSecrets = projectControlSecretsService.listStatuses;
 const originalGetControlSecret = projectControlSecretsService.getStatus;
 const originalUpsertControlSecret = projectControlSecretsService.upsert;
 const originalReadControlSecret = projectControlSecretsService.readValue;
-const authApplyInternals = tenantRuntimeService as unknown as {
-  applyGotrueAuthConfig: (ref: string) => Promise<{
-    authRuntime: { mode: "local" | "owner" };
-    status: unknown;
-  }>;
-  refreshProjectPostrustVerifier: (ref: string) => Promise<void>;
-  refreshProjectRealtimeVerifier: (ref: string) => Promise<void>;
-  listSharedAuthDependentRefs: (ownerRef: string) => Promise<string[]>;
-  refreshSharedAuthDependents: (ownerRef: string) => Promise<void>;
-};
-const originalApplyGotrueAuthConfig = authApplyInternals.applyGotrueAuthConfig;
-const originalRefreshProjectPostrustVerifier = authApplyInternals.refreshProjectPostrustVerifier;
-const originalRefreshProjectRealtimeVerifier = authApplyInternals.refreshProjectRealtimeVerifier;
-const originalListSharedAuthDependentRefs = authApplyInternals.listSharedAuthDependentRefs;
-const originalRefreshSharedAuthDependents = authApplyInternals.refreshSharedAuthDependents;
-
 function request(path: string, init: RequestInit = {}) {
   return app.handle(new Request(`http://localhost${path}`, {
     ...init,
@@ -62,11 +46,6 @@ afterEach(() => {
   projectControlSecretsService.getStatus = originalGetControlSecret;
   projectControlSecretsService.upsert = originalUpsertControlSecret;
   projectControlSecretsService.readValue = originalReadControlSecret;
-  authApplyInternals.applyGotrueAuthConfig = originalApplyGotrueAuthConfig;
-  authApplyInternals.refreshProjectPostrustVerifier = originalRefreshProjectPostrustVerifier;
-  authApplyInternals.refreshProjectRealtimeVerifier = originalRefreshProjectRealtimeVerifier;
-  authApplyInternals.listSharedAuthDependentRefs = originalListSharedAuthDependentRefs;
-  authApplyInternals.refreshSharedAuthDependents = originalRefreshSharedAuthDependents;
 });
 
 describe("SupAuth auth config boundary", () => {
@@ -1219,145 +1198,5 @@ describe("SupAuth auth config boundary", () => {
       configuration_management: "owner_only",
     });
     expect(updateCalls).toBe(1);
-  });
-});
-
-describe("TenantRuntimeService auth config runtime impact", () => {
-  test("explicit signing reconciliation retries all consumers after a persisted partial apply", async () => {
-    const events: string[] = [];
-    const auth = { oauth_server: { jwt_jwks: { keys: [{ kid: "current" }] } } };
-    let unavailable = true;
-    authApplyInternals.applyGotrueAuthConfig = async () => {
-      events.push("gotrue");
-      return { authRuntime: { mode: "owner" }, status: {} };
-    };
-    authApplyInternals.refreshProjectPostrustVerifier = async () => { events.push("postrust"); };
-    authApplyInternals.refreshProjectRealtimeVerifier = async () => {
-      events.push("realtime");
-      if (unavailable) throw new Error("realtime unavailable");
-    };
-    authApplyInternals.refreshSharedAuthDependents = async () => { events.push("dependents"); };
-    const reconcile = () => originalApplyAuthConfig.call(
-      tenantRuntimeService, "auth-owner", auth, auth, { refreshVerifiers: true },
-    );
-
-    await expect(reconcile()).rejects.toThrow("realtime unavailable");
-    await expect(reconcile()).rejects.toThrow("realtime unavailable");
-    expect(events).toEqual(["gotrue", "postrust", "realtime", "gotrue", "postrust", "realtime"]);
-    unavailable = false;
-    events.length = 0;
-    await reconcile();
-    expect(events).toEqual(["gotrue", "postrust", "realtime", "dependents"]);
-  });
-
-  test("session-only owner changes apply GoTrue without Postrust refresh or dependent fan-out", async () => {
-    const events: string[] = [];
-    authApplyInternals.applyGotrueAuthConfig = async () => {
-      events.push("gotrue");
-      return { authRuntime: { mode: "owner" }, status: {} };
-    };
-    authApplyInternals.refreshProjectPostrustVerifier = async () => {
-      events.push("postrust");
-    };
-    authApplyInternals.refreshProjectRealtimeVerifier = async () => {
-      events.push("realtime");
-    };
-    authApplyInternals.refreshSharedAuthDependents = async () => {
-      events.push("dependents");
-    };
-
-    await originalApplyAuthConfig.call(
-      tenantRuntimeService,
-      "auth-owner",
-      { jwt_expiry: 3600, sessions_single_per_user: false },
-      { jwt_expiry: 7200, sessions_single_per_user: true },
-    );
-
-    expect(events).toEqual(["gotrue"]);
-  });
-
-  test("unchanged owner signing retries preserve dependent failure until fan-out succeeds", async () => {
-    const events: string[] = [];
-    const auth = { oauth_server: { jwt_jwks: { keys: [{ kid: "current" }] } } };
-    let unavailable = true;
-    authApplyInternals.applyGotrueAuthConfig = async () => ({
-      authRuntime: { mode: "owner" }, status: {},
-    });
-    authApplyInternals.refreshProjectPostrustVerifier = async (ref) => {
-      events.push(`postrust:${ref}`);
-    };
-    authApplyInternals.refreshProjectRealtimeVerifier = async (ref) => {
-      events.push(`realtime:${ref}`);
-      if (ref === "tenant-a" && unavailable) throw new Error("dependent unavailable");
-    };
-    authApplyInternals.listSharedAuthDependentRefs = async () => ["tenant-a", "tenant-b"];
-    const reconcile = () => originalApplyAuthConfig.call(
-      tenantRuntimeService, "auth-owner", auth, auth, { refreshVerifiers: true },
-    );
-    for (let attempt = 0; attempt < 2; attempt++) {
-      events.length = 0;
-      await expect(reconcile()).rejects.toMatchObject({
-        code: "SUPAUTH_DEPENDENT_REFRESH_FAILED", failedRefs: ["tenant-a"],
-      });
-      expect(events).toEqual([
-        "postrust:auth-owner", "realtime:auth-owner",
-        "postrust:tenant-a", "realtime:tenant-a", "postrust:tenant-b", "realtime:tenant-b",
-      ]);
-    }
-    unavailable = false;
-    events.length = 0;
-    await reconcile();
-    expect(events).toHaveLength(6);
-  });
-
-  test("owner signing changes refresh local Postrust and fan out dependents exactly once", async () => {
-    const events: string[] = [];
-    authApplyInternals.applyGotrueAuthConfig = async () => {
-      events.push("gotrue");
-      return { authRuntime: { mode: "owner" }, status: {} };
-    };
-    authApplyInternals.refreshProjectPostrustVerifier = async (ref) => {
-      events.push(`postrust:${ref}`);
-    };
-    authApplyInternals.refreshProjectRealtimeVerifier = async (ref) => {
-      events.push(`realtime:${ref}`);
-    };
-    authApplyInternals.refreshSharedAuthDependents = async (ownerRef) => {
-      events.push(`dependents:${ownerRef}`);
-    };
-
-    await originalApplyAuthConfig.call(
-      tenantRuntimeService,
-      "auth-owner",
-      { oauth_server: { jwt_jwks: { keys: [{ kid: "old" }] } } },
-      { oauth_server: { jwt_jwks: { keys: [{ kid: "new" }] } } },
-    );
-
-    expect(events).toEqual([
-      "gotrue",
-      "postrust:auth-owner",
-      "realtime:auth-owner",
-      "dependents:auth-owner",
-    ]);
-  });
-
-  test("owner signing changes refresh Postrust and Realtime for every dependent", async () => {
-    const events: string[] = [];
-    authApplyInternals.listSharedAuthDependentRefs = async () => ["tenant-a", "tenant-b"];
-    authApplyInternals.refreshProjectPostrustVerifier = async (ref) => {
-      events.push(`postrust:${ref}`);
-    };
-    authApplyInternals.refreshProjectRealtimeVerifier = async (ref) => {
-      events.push(`realtime:${ref}`);
-    };
-
-    await originalRefreshSharedAuthDependents.call(tenantRuntimeService, "auth-owner");
-
-    expect(events).toEqual([
-      "postrust:tenant-a",
-      "realtime:tenant-a",
-      "postrust:tenant-b",
-      "realtime:tenant-b",
-    ]);
   });
 });

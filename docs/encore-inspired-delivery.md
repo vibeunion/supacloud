@@ -7,7 +7,7 @@ Source: user request on 2026-09-24 to implement the Encore-inspired direction.
 
 Current priority: run the same representative business workflow end to end on
 the dedicated full-platform target. Individual Auth, Storage, Realtime, queue,
-systemd, Caddy, recovery, or API smoke checks are supporting evidence only; they
+systemd, Pingap, recovery, or API smoke checks are supporting evidence only; they
 must not be promoted to full acceptance of the business workflow.
 
 Current verified evidence:
@@ -19,7 +19,7 @@ Current verified evidence:
 - Native activation/allocation verification passes with 11 tests.
 - Dedicated-platform evidence covers OIDC discovery and signed login/refresh,
   OAuth PKCE, Storage/PostgREST RLS, Realtime transport/CDC, queue transport,
-  and systemd/Caddy runtime components as separately scoped checks.
+  and systemd/Pingap runtime components as separately scoped checks.
 - The dedicated-tenant Workflow SDK `start` ownership blocker is resolved by
   the actual `renderPlatformRpcOwnershipSql` executed inside a transaction,
   guarded by dedicated-tenant metadata. The live Workflow fixture passed all
@@ -100,7 +100,7 @@ Existing uncommitted Lite changes are outside the write scope.
 | Requirement | Current status | Existing evidence | Remaining acceptance |
 | --- | --- | --- | --- |
 | 1. Business workflow | Real-platform representative workflow passed; broader acceptance PARTIAL | Shipped compiled HTTP/Worker archive passed upload, approval, idempotency, audit, native Workflow queue and durable result checks on the dedicated tenant for v1, v2 and v1 rollback; native ownership regression passed 81 assertions | Live SupAuth membership/RBAC; default Management API activation/gateway workflow and independently restored application data |
-| 2. Environments | PARTIAL | Complete local starter regression passed; dedicated-platform OIDC/PKCE, Storage/PostgREST RLS, Realtime, queue and systemd/Caddy evidence; same shipped approval/upload/Worker workflow now passes real systemd execution with tenant Caddy service origins | Default management activation/gateway, live SupAuth overlay and independent platform recovery |
+| 2. Environments | PARTIAL | Complete local starter regression passed; dedicated-platform OIDC/PKCE, Storage/PostgREST RLS, Realtime, queue and systemd/Pingap evidence; same shipped approval/upload/Worker workflow now passes real systemd execution with tenant Pingap service origins | Default management activation/gateway, live SupAuth overlay and independent platform recovery |
 | 3. Feedback | Core implementation complete; platform collection incomplete | ApplicationGraph-based bounded context, diagnostic repair, immutable snapshots/artifact identity and detached HTTP failure correlation without source checkout | Environment/release-associated runtime feedback from the full-platform business workflow; supplied events remain untrusted hints |
 | 4. Delivery | PARTIAL | Immutable HTTP/Worker artifacts, migration ledger checks and native old/new execution; real-platform v2 schema refusal before migration, v2 business execution, v1 rollback and exact per-run retained data; default activation composition and concrete starter compatibility verifier implemented locally | Real-platform verification of the default activation/verifier composition and migration ledger; independent application-data recovery |
 
@@ -1228,7 +1228,7 @@ hosting stack instead of blocking again on an optional backend selection.
 - Stack: existing TypeScript/Bun compiler and Elysia Management API; detection
   evidence is their package manifests and existing tenant/systemd services.
   Deployment profile: existing SupaCloud backend/private infrastructure with
-  existing Caddy ownership; database/auth/Storage/queue remain unchanged.
+  existing Pingap ownership; database/auth/Storage/queue remain unchanged.
   Actual full-platform target and credentials remain unselected.
 - Current writer scope: shared `@supacloud/delivery` contracts/readers extracted
   from the compiler with compatible compiler re-exports, package/lock/build and
@@ -1462,7 +1462,7 @@ Phase 19 local verification:
   expires only the owned fixture lease, restarts PostgreSQL, and verifies
   checkpoint decoding plus successful takeover at fencing epoch 2.
 - Native runtime/readiness/gateway effects remain injected in this journal
-  test; it proves persistence and mutation semantics, not systemd or live Caddy.
+  test; it proves persistence and mutation semantics, not systemd or live Pingap.
 - A reviewer found legal target names such as `token` collided with the existing
   public-journal field checks. Checkpoints now encode ports as fixed-field
   `{target, port}` arrays; both unit fixtures and the native test exercise the
@@ -1492,7 +1492,7 @@ One writer and the reused read-only reviewer; no production changes.
 Readiness means host initialization/start has completed; an HTTP host may
 implement ready() for dependency checks. It is not a replacement for the
 representative authenticated business workflow acceptance. Actual Linux journal
-provenance, Caddy activation, unresolved-outcome reconciliation and the remaining
+provenance, Pingap activation, unresolved-outcome reconciliation and the remaining
 full-platform/data-recovery acceptance are still required.
 
 Phase 20 local verification:
@@ -1531,17 +1531,17 @@ the concrete gateway/compatibility adapters, write API and reconciliation;
 Linux/full-platform and separate data recovery evidence remain outstanding.
 Overall status stays PARTIAL. No commit, push, publication or remote deployment.
 
-## Phase 21 Follow-Up: Application-Owned Caddy Routes
+## Phase 21 Follow-Up: Application-Owned Pingap Routes
 
 Parent: Phase 20. Source: continued implementation of the existing delivery goal.
 Reason: provide the concrete traffic adapter without routing applications through
 frontend deployment identities or introducing another proxy/control plane.
-Scope: application route construction, existing Caddy provider integration,
+Scope: application route construction, existing Pingap provider integration,
 live/durable verification, reconciliation isolation and focused regressions.
 Native execution with one writer and the reused read-only verifier.
 
 - One project/application/environment owns one stable route group. All HTTP
-  targets switch in one existing Caddy configuration load; each child binds
+  targets switch in one existing Pingap configuration load; each child binds
   its activation and target and proxies to its explicit loopback port. Worker
   targets never receive routes. Worker-only releases remove the previous group.
 - Exact hostname bindings are explicit inputs, not inferred configuration.
@@ -1570,8 +1570,8 @@ the focused application-release test typecheck passed. The final review closed
 both findings; the writer also added the suggested hyphenated-project and
 empty/mixed matcher assertions. Diff whitespace validation passed.
 
-Acceptance boundary: Caddy admin requests are mocked in the portable tests;
-filesystem persistence is real. No Caddy executable is available on this host,
+Acceptance boundary: Pingap admin requests are mocked in the portable tests;
+filesystem persistence is real. No Pingap executable is available on this host,
 so these checks do not prove live traffic, TLS issuance or Linux behavior.
 The application activation write API remains unmounted. Environment/port/host
 configuration, migration compatibility, explicit unresolved-outcome
@@ -1678,7 +1678,7 @@ restart/takeover at epoch 2, generic recovery receipt replay and authority-write
 response loss at the routed checkpoint. Both suites also inject a directory-sync
 failure after rename and verify that recovery stays unknown until durability can
 be confirmed. Runtime and gateway effects in this
-native suite are explicit test adapters, not Linux/systemd/Caddy acceptance.
+native suite are explicit test adapters, not Linux/systemd/Pingap acceptance.
 Management API, focused application tests and tools typechecks passed. The
 independent verifier closed the authority-durability finding after checking
 the confirmation path and both fault regressions.
@@ -1703,7 +1703,7 @@ read-only verifier.
 - `ApplicationDeploymentService` connects verified intake, private runtime files,
   managed systemd installation/start/stop, readiness, migration inventory,
   durable active authority and the existing gateway singleton. It does not
-  create another Caddy owner with independent mutable configuration.
+  create another Pingap owner with independent mutable configuration.
 - Hostname bindings are persisted in active authority and included in request
   and recovery fingerprints. Journal checkpoints use fixed-field arrays, so
   target names such as `token` remain legal. Recovery reconstructs traffic from
@@ -1724,13 +1724,13 @@ read-only verifier.
   the complete target set before publishing traffic.
 
 Portable integration uses actual archived HTTP/Worker executables, runtime file
-preparation, running child PIDs, loopback HTTP readiness, persisted Caddy JSON
+preparation, running child PIDs, loopback HTTP readiness, persisted Pingap TOML
 and active authority. After an injected success-receipt loss, a new deployment
 service/provider instance recovers using the persisted hosts, with one process
-start command and one Caddy load in total. Systemd operations and journal
-provenance are explicit test adapters; Caddy admin transport, migration inventory
+start command and one Pingap load in total. Systemd operations and journal
+provenance are explicit test adapters; Pingap admin transport, migration inventory
 and mutation journal in this one fixture are also test adapters. It is not
-Linux, actual Caddy traffic, or full business-workflow acceptance.
+Linux, actual Pingap traffic, or full business-workflow acceptance.
 
 The shared gateway and controller regression suites, native PostgreSQL journal
 suite and detached compiler consumer suite remain part of verification. The
@@ -1745,7 +1745,7 @@ Local verification with Bun 1.4.2:
   composed real-child activation and receipt recovery scenario.
 - Native PostgreSQL journal suite: two tests, 44 assertions, now also checking
   persisted hostname arrays and recovery after restart.
-- Management API, focused application and Caddy test typechecks passed.
+- Management API, focused application and Pingap test typechecks passed.
   Root tools typecheck passed after adding the existing SQL declaration.
   Independent read-only review reported no new explicit correctness issue;
   suggested wrong-readiness-identity and changed-checkpoint-host regressions
@@ -1755,7 +1755,7 @@ Local test-host discovery: the explicit `orbstack` Docker context points to the
 local Unix socket and responds as Linux/aarch64; `orb list` reported no existing
 machines. No machine/container was created or modified by this discovery.
 This is an available avenue for dedicated local Linux acceptance, not proof
-that the platform or its systemd/Caddy services have been exercised.
+that the platform or its systemd/Pingap services have been exercised.
 
 The activation write API is intentionally still unmounted. Remaining work
 includes target configuration/port ownership, the concrete application
@@ -1767,7 +1767,7 @@ Overall status stays PARTIAL; no commit, push, publication or deployment.
 
 Parent: Phase 24. Source: continued implementation of the original delivery goal.
 Reason: portable process adapters cannot prove the real broker, systemd,
-journald or Caddy path. Native execution with one writer and the reused
+journald or Pingap path. Native execution with one writer and the reused
 read-only verifier; changes are confined to acceptance tooling/documentation.
 
 Created the owned isolated OrbStack machine
@@ -1781,17 +1781,17 @@ modified. Two temporary binary-extraction containers were removed.
 fixture with the current compiler dist and bundles the actual runtime services.
 It records compiler, runner, broker, template and manifest digests.
 `scripts/linux-delivery-acceptance.ts` uses unmodified default runtime files,
-systemd broker/operations, readiness probes and Caddy provider operations.
+systemd broker/operations, readiness probes and Pingap provider operations.
 The reproduction steps and exact coverage are in
 `docs/linux-delivery-acceptance.md`.
 
 September 26, 2026 local Linux evidence:
 
-- Bun 1.4.2; stock Caddy 2.11.7 from cached arm64 images.
+- Bun 1.4.2; stock Pingap 2.11.7 from cached arm64 images.
 - Successful final normal receipt:
   `/var/lib/supacloud-delivery-acceptance/run-yLhmvK/receipt.json`.
 - Real tenant HTTP and Worker start, exact UID/GID checks, loopback readiness,
-  Worker journal PID/invocation binding, real Caddy proxied HTTP 200, persisted
+  Worker journal PID/invocation binding, real Pingap proxied HTTP 200, persisted
   route readback after provider reconstruction.
 - Target stop/start generated new journal invocation identities; an HTTP
   readiness failure was detected while the Worker remained ready.
@@ -1799,10 +1799,10 @@ September 26, 2026 local Linux evidence:
   server (old server request count remained zero).
 - SIGTERM receipt `run-YoWIpw` and SIGINT receipt `run-nJsbc3` both reported
   failure, confirmed two targets stopped and removed all owned application units.
-- Stalled-gateway regression `run-zPtJ5h`: SIGSTOP the owned Caddy after targets
-  start, then SIGTERM the runner. Cancellation terminates only that Caddy child,
+- Stalled-gateway regression `run-zPtJ5h`: SIGSTOP the owned Pingap after targets
+  start, then SIGTERM the runner. Cancellation terminates only that Pingap child,
   closes its requests and reaches serial cleanup: failure receipt, two stopped
-  targets, no owned application units and no remaining Caddy PID.
+  targets, no owned application units and no remaining Pingap PID.
 - Detached archive/storage/host regression: 18 tests, 96 assertions passed.
 - Compiler build and root tools typecheck passed. Compiler builds and their
   dist consumers must remain sequential; an overlapping check was rerun after
@@ -1810,8 +1810,8 @@ September 26, 2026 local Linux evidence:
 
 The verifier's initial port-ownership and signal-cleanup findings were repaired
 and exercised on the real machine. Runtime artifact directories and receipts
-are retained for inspection; application units and Caddy children are stopped
-and removed after each run. Stock Caddy and an isolated host do not prove the
+are retained for inspection; application units and Pingap children are stopped
+and removed after each run. Stock Pingap and an isolated host do not prove the
 custom platform deployment. No real business database or activation journal is
 used by this fixture, and no activation write API was enabled.
 
@@ -2073,7 +2073,7 @@ compatibility proof. Operator-provisioning declarations are left to that
 verifier rather than rejected by the platform preflight. Default Management API
 activation writes remain unmounted.
 
-Retirement observes stopped processes and checks both live and durable Caddy
+Retirement observes stopped processes and checks both live and durable Pingap
 routes for the retired activation's child route IDs and allocated ports. It does
 not delete the environment's route ID, which may already belong to the next
 activation. Tests cover preserving the new route, stale durable routes, aliased
@@ -2113,7 +2113,7 @@ Verification:
   database/roles. Canonical schema SHA-256:
   `fd4f769f676c0fffeb257bfc5bdea76fa6fe0e76825fff9a2f488d0f90fed55d`.
 
-The VM had a stock Caddy executable without `http.handlers.rate_limit`.
+The VM had a stock Pingap executable without `http.handlers.rate_limit`.
 Replacing that test-only executable with the existing self-host test
 container's module-enabled binary unblocked tenant gateway configuration.
 Project `ugckmpkijwfbibxtaemr` subsequently completed provision_db, provision_s3,
@@ -2149,7 +2149,7 @@ Evidence:
 - The actual `/health` service list and `/status` endpoint now report Storage
   healthy; Realtime remains unhealthy.
 - `packages/management-api/tests/fixtures/platform-gateway-smoke.ts` ran
-  through the VM Caddy gateway with the official `supabase-js` client:
+  through the VM Pingap gateway with the official `supabase-js` client:
   signup, password login, user readback, session refresh, signout, private
   bucket creation, upload/download content equality, and denial of private
   object download by an unprivileged authenticated user passed. The same
@@ -2163,7 +2163,7 @@ Evidence:
 The fixture requires `SUPACLOUD_GATEWAY_TEST=1`, an explicit
 `SUPACLOUD_TEST_PROJECT_REF`, and a project name prefixed
 `platform-app-acceptance-`. Credentials stay in the test environment and are
-not printed. Its transport targets only the VM loopback Caddy, supplies the
+not printed. Its transport targets only the VM loopback Pingap, supplies the
 tenant Host header and accepts the test certificate. This does not prove
 public DNS or production TLS. Bucket provisioning and cleanup use the service
 role; the owner-isolation checks use real GoTrue user sessions and the shipped
@@ -2180,7 +2180,7 @@ writes remain unmounted and overall delivery remains PARTIAL.
 On 2026-09-27, `tests/fixtures/platform-queue-smoke.ts` passed against the
 same dedicated VM and tenant using real PGMQ, Postrust and Management API.
 The fixture creates a random queue through the Management API, sends through
-official `supabase-js` `pgmq_public` RPC over Caddy, adds a batch through
+official `supabase-js` `pgmq_public` RPC over Pingap, adds a batch through
 Management API, then reads all three messages and proves they are hidden
 during the visibility lease. SDK archive calls and Management API archive
 readback agree on the exact message IDs. Subsequent receive is empty.
@@ -2207,17 +2207,17 @@ lifecycle. No production deployment was performed. Overall status PARTIAL.
 ### Platform Follow-Up: Systemd HTTP and Worker Runtime
 
 On 2026-09-27 the existing detached Linux acceptance archive passed the real
-systemd/journald/Caddy runner on the dedicated test VM:
+systemd/journald/Pingap runner on the dedicated test VM:
 
 - Release: `b4834cd4be03734937ef9a0725b10130b9bd0b9c534cd12610090f0f86c649c8`.
 - Activation: `314e5300-1386-464e-a9c7-2e111be737b9`.
 - Receipt: `/var/lib/supacloud-delivery-acceptance/run-Ybues5/receipt.json`.
 - Both targets ran as the exact non-root tenant identity. HTTP passed through
-  Caddy; reconstructing the provider preserved route readback.
+  Pingap; reconstructing the provider preserved route readback.
 - Target restart changed both invocation identities. Injected HTTP not-ready
   state was detected while Worker readiness remained healthy.
 - Targets stopped with PID zero; generated units were removed. Existing
-  Management/Caddy services were restored, with GoTrue, Postrust and Storage
+  Management/Pingap services were restored, with GoTrue, Postrust and Storage
   healthy afterward. Realtime remained unhealthy.
 
 The first relocated-build attempt failed because its TypeScript standard
@@ -2255,7 +2255,7 @@ sessions; `SUPACLOUD_OIDC_MIGRATE=1` additionally requests migration exactly
 once. It never automatically retries a failed migration. Management credentials
 are required only for the latter operation.
 
-The fixture passed on the test VM through Caddy with public-only JWKS,
+The fixture passed on the test VM through Pingap with public-only JWKS,
 ES256/RS256 signature verification, exact issuer/audience/subject checks,
 official SDK `getClaims`, signed refresh sessions, and the existing
 two-user Storage/PostgREST RLS checks and cleanup. This proves the configured
@@ -2291,7 +2291,7 @@ It does not inject an outage, rotate signing keys or claim recovery succeeded.
 Afterward the existing OIDC gateway fixture again passed signed login/refresh,
 SDK claims verification, private Storage operations, cross-user denial and
 PostgREST RLS, with temporary users/buckets/objects cleaned up. Management,
-Caddy, GoTrue and PostgREST systemd units remained active. Fixture compilation,
+Pingap, GoTrue and PostgREST systemd units remained active. Fixture compilation,
 focused fixture typechecking and diff checks passed.
 
 This is actual partial-failure/retry evidence, not Realtime restoration,
@@ -2304,7 +2304,7 @@ On 2026-09-27 the current gateway fixture was rebuilt and passed on the
 dedicated acceptance VM with `SUPACLOUD_GATEWAY_TEST=1`,
 `SUPACLOUD_OIDC_TEST=1` and `SUPACLOUD_OAUTH_PKCE_TEST=1`.
 The fixture creates a temporary public OAuth client through Management API,
-requests S256 authorization through Caddy, and uses the official Supabase SDK
+requests S256 authorization through Pingap, and uses the official Supabase SDK
 for authorization details and consent. The callback URL is inspected locally,
 not contacted.
 
@@ -2387,7 +2387,7 @@ the previous executable retained. SHA-256:
 `804e8dea8583f52cb5fca98004b7f9863ede1e356fc35e84e8e284da0840885e`.
 
 The rebuilt official-SDK gateway fixture passed all 18 evidence flags through
-real Caddy and GoTrue, now including `gatewayAuthAdminList`, using the stored
+real Pingap and GoTrue, now including `gatewayAuthAdminList`, using the stored
 legacy service-role key after OIDC migration. PKCE positive/negative checks,
 signed sessions, Storage/RLS and cleanup also passed. This resolves the
 observed user-list rejection; it does not prove injected lost-signup-response
@@ -2607,7 +2607,7 @@ it is not PostgreSQL restart, real process restart or full-platform acceptance.
 Verification: 25 API/deployment tests (194 assertions), 32 CLI/schema/policy
 tests (253 assertions), Management API and CLI typechecks, application-release
 test typecheck and worktree diff checks passed. Read-only inspection also found
-the dedicated acceptance VM's Management API, Caddy, tenant GoTrue, tenant
+the dedicated acceptance VM's Management API, Pingap, tenant GoTrue, tenant
 Postrust and Realtime units active/running; no business acceptance is inferred.
 Default compatibility composition, full-platform application execution,
 rollback and independent application-data recovery remain open. Status PARTIAL.
@@ -2809,7 +2809,7 @@ The database dependency was a Docker PostgreSQL volume exposed on port 55432,
 not a native macOS PostgreSQL process. Its stopped data volume and original
 image were exported and restored into the new Docker storage. The existing
 active business project and paused default-activation project were read back.
-Management API returned HTTP 200 from `/health`; Caddy, GoTrue, Postrust and
+Management API returned HTTP 200 from `/health`; Pingap, GoTrue, Postrust and
 Realtime were running after the database was restored.
 
 The migrated machine reported about 535 GiB available. Its business receipt,

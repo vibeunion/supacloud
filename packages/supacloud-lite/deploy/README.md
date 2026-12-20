@@ -52,7 +52,7 @@ sudo systemctl enable --now supacloud-lite
 curl -fsS http://127.0.0.1:54321/health
 ```
 
-7. Install the Caddy site from `deploy/caddy/Caddyfile`, replace the hostname,
+7. Install the Pingap site from `deploy/pingap/pingap.toml`, replace the hostname,
    and verify HTTPS plus an authenticated API request.
 
 ## External SupAuth

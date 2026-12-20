@@ -8,7 +8,7 @@ import { projectAuthRepository } from "../../src/repositories/project-auth.repos
 import { config } from "../../src/config";
 import {
   SupAuthDependentRefreshError, tenantRuntimeService, type GotrueRuntimeStatus,
-} from "../../src/services/tenant-runtime.service";
+} from "../../src/services/rust-opsd.service";
 import {
   buildAwsKmsRs256JwtKeyMaterial, generateOidcJwtKeyMaterial, normalizeProjectJwtKeys, normalizeProjectJwtJwks,
 } from "../../src/utils/project-jwt";

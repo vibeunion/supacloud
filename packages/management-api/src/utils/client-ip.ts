@@ -36,7 +36,7 @@ export function resolveRequestPeerAddress(request: Request): string {
 /**
  * Resolve the address appended by the local reverse proxy.
  *
- * Caddy appends the browser peer to the right side of X-Forwarded-For. Those
+ * The edge gateway appends the browser peer to the right side of X-Forwarded-For. Those
  * headers are considered only when Bun reports an explicitly trusted direct
  * proxy; direct clients are always keyed by their socket peer address.
  */

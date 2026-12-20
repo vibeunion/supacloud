@@ -5,17 +5,11 @@
 import { Elysia, t, status } from "elysia";
 import { config } from "../config";
 import { projectService } from "../services";
-import { dataPlaneRuntimeService } from "../services/dataplane-runtime.service";
 import { resolveDataPlanePort } from "../utils/project-routing";
-import {
-  type CustomGatewayRouteConfig,
-  MAX_CUSTOM_GATEWAY_HOSTS,
-  MAX_CUSTOM_GATEWAY_PATHS,
-  gatewayService,
-  normalizeCustomGatewayRoute,
-  normalizeCustomGatewayRoutes,
-} from "../services/gateway.service";
-import { certificateService } from "../services/certificate.service";
+import { rustOpsdService } from "../services/rust-opsd.service";
+
+const MAX_CUSTOM_GATEWAY_HOSTS = 20;
+const MAX_CUSTOM_GATEWAY_PATHS = 32;
 import { logger } from "../utils/logger";
 import { recordOrEmpty } from "../utils/record";
 import { parseFileSizeLimit } from "./storage-compat.helpers";
@@ -93,9 +87,10 @@ import {
   summarizePowerSyncReadiness,
 } from "../services/replication-readiness";
 import {
+  dataPlaneRuntimeService,
   tenantRuntimeService,
   type PostrustRuntimeStatus,
-} from "../services/tenant-runtime.service";
+} from "../services/rust-opsd.service";
 import {
   effectivePostrustSchemas,
   normalizeCustomPostrustSchemas,
@@ -494,52 +489,9 @@ const CustomGatewayPathSchema = t.Union([
   t.Array(t.String(), { minItems: 1, maxItems: MAX_CUSTOM_GATEWAY_PATHS }),
 ]);
 
-function readCustomGatewayRoutes(settings: Record<string, unknown>): CustomGatewayRouteConfig[] {
-  return normalizeCustomGatewayRoutes(settings.gateway_routes);
-}
-
-function customGatewayRouteBody(body: Record<string, unknown>, routeId?: string): CustomGatewayRouteConfig {
-  return normalizeCustomGatewayRoute({
-    ...(body as unknown as CustomGatewayRouteConfig),
-    id: routeId || String(body.id || ""),
-  });
-}
-
-async function applyCustomGatewayRoutes(projectRef: string, settings: Record<string, unknown>, routes: CustomGatewayRouteConfig[]): Promise<
-  | { ok: true; settings: Record<string, unknown> | null }
-  | { ok: false; status: 400 | 500; body: { message: string; code: string } }
-> {
-  if (routes.length > 50) {
-    return { ok: false, status: 400, body: { message: "Maximum of 50 custom gateway routes allowed per project", code: "400" } };
-  }
-
-  const previousRoutes = readCustomGatewayRoutes(settings);
-  const result = await gatewayService.configureCustomGatewayRoutes(projectRef, routes);
-  if (!result.success) {
-    return { ok: false, status: 500, body: { message: result.error || "Failed to update custom gateway routes", code: "500" } };
-  }
-
-  try {
-    const updated = await projectService.updateProjectSettings(projectRef, {
-      ...settings,
-      gateway_routes: routes,
-    });
-    if (!updated) throw new Error("Project settings update returned no result");
-    return { ok: true, settings: updated };
-  } catch (error: unknown) {
-    const persistenceError = error instanceof Error ? error.message : String(error);
-    let rollbackError = "";
-    try {
-      const rollback = await gatewayService.configureCustomGatewayRoutes(projectRef, previousRoutes);
-      if (!rollback.success) rollbackError = rollback.error || "unknown rollback failure";
-    } catch (rollback: unknown) {
-      rollbackError = rollback instanceof Error ? rollback.message : String(rollback);
-    }
-    const message = rollbackError
-      ? `Failed to persist custom gateway routes: ${persistenceError}; Caddy rollback failed: ${rollbackError}`
-      : `Failed to persist custom gateway routes: ${persistenceError}; Caddy routes restored`;
-    return { ok: false, status: 500, body: { message, code: "500" } };
-  }
+function relayGatewayResponse(resp: { status: number; ok: boolean; body: Record<string, unknown> }) {
+  if (resp.ok) return resp.body;
+  return status(resp.status as 400 | 404 | 500 | 503, resp.body);
 }
 
 function buildCustomHostnameResponse(domainInfo: unknown) {
@@ -1563,7 +1515,7 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
       // refreshed by the owner-aware service path after GoTrue is healthy.
       try {
         const { tenantRuntimeService } =
-          await import("../services/tenant-runtime.service");
+          await import("../services/rust-opsd.service");
         await tenantRuntimeService.applyAuthConfig(params.ref, currentAuth, mergedAuth);
       } catch (error: unknown) {
         logger.warn(
@@ -2662,14 +2614,9 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     async ({ params, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const settings = await projectService.getProjectSettings(params.ref);
-      if (!settings)
-        return status(404, { message: "Project not found", code: "404" });
-      try {
-        return { routes: readCustomGatewayRoutes(settings) };
-      } catch (error: unknown) {
-        return status(500, { message: error instanceof Error ? error.message : String(error), code: "500" });
-      }
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "routes", "GET"),
+      );
     },
   )
 
@@ -2701,18 +2648,9 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     async ({ params, body, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const settings = await projectService.getProjectSettings(params.ref);
-      if (!settings)
-        return status(404, { message: "Project not found", code: "404" });
-      try {
-        const route = customGatewayRouteBody(body);
-        const current = readCustomGatewayRoutes(settings).filter((item) => item.id !== route.id);
-        const result = await applyCustomGatewayRoutes(params.ref, settings, [...current, route]);
-        if (!result.ok) return status(result.status, result.body);
-        return { success: true, route };
-      } catch (error: unknown) {
-        return status(400, { message: error instanceof Error ? error.message : String(error), code: "400" });
-      }
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "routes", "POST", body),
+      );
     },
   )
 
@@ -2743,18 +2681,14 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     async ({ params, body, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const settings = await projectService.getProjectSettings(params.ref);
-      if (!settings)
-        return status(404, { message: "Project not found", code: "404" });
-      try {
-        const route = customGatewayRouteBody(body, params.routeId);
-        const current = readCustomGatewayRoutes(settings).filter((item) => item.id !== route.id);
-        const result = await applyCustomGatewayRoutes(params.ref, settings, [...current, route]);
-        if (!result.ok) return status(result.status, result.body);
-        return { success: true, route };
-      } catch (error: unknown) {
-        return status(400, { message: error instanceof Error ? error.message : String(error), code: "400" });
-      }
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(
+          params.ref,
+          `routes/${encodeURIComponent(params.routeId)}`,
+          "PUT",
+          body,
+        ),
+      );
     },
   )
 
@@ -2767,64 +2701,39 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     async ({ params, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const settings = await projectService.getProjectSettings(params.ref);
-      if (!settings)
-        return status(404, { message: "Project not found", code: "404" });
-      try {
-        const current = readCustomGatewayRoutes(settings);
-        const next = current.filter((route) => route.id !== params.routeId);
-        const result = await applyCustomGatewayRoutes(params.ref, settings, next);
-        if (!result.ok) return status(result.status, result.body);
-        return { success: true, deleted: current.length !== next.length };
-      } catch (error: unknown) {
-        return status(400, { message: error instanceof Error ? error.message : String(error), code: "400" });
-      }
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(
+          params.ref,
+          `routes/${encodeURIComponent(params.routeId)}`,
+          "DELETE",
+        ),
+      );
     },
   )
 
-  // Update gateway config (rate limiting, CORS, JWT)
   .post(
     "/:ref/gateway/config",
     {
-      params: t.Object({
-        ref: t.String(),
-      }),
+      params: t.Object({ ref: t.String() }),
       body: t.Object({
         rate_limit_tier: t.Optional(
-          t.Union([
-            t.Literal("free"),
-            t.Literal("pro"),
-            t.Literal("enterprise"),
-          ]),
+          t.Union([t.Literal("free"), t.Literal("pro"), t.Literal("enterprise")]),
         ),
         cors_origins: t.Optional(t.String()),
         jwt_enabled: t.Optional(t.Boolean()),
         jwt_secret: t.Optional(t.String()),
       }),
-
       detail: { tags: ["projects"], summary: "Update gateway config" },
-},
+    },
     async ({ params, body, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const result = await gatewayService.applyConfig(params.ref, {
-        rateLimitTier: body.rate_limit_tier as
-          | "free"
-          | "pro"
-          | "enterprise"
-          | undefined,
-        corsOrigins: body.cors_origins,
-        jwtEnabled: body.jwt_enabled,
-        jwtSecret: body.jwt_secret,
-      });
-      if (!result.success) {
-        return status(500, { message: result.message, code: "500" });
-      }
-      return result;
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "config", "POST", body),
+      );
     },
   )
 
-  // Get gateway certificate automation settings
   .get(
     "/:ref/gateway/certificate",
     {
@@ -2834,15 +2743,12 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     async ({ params, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const settings = await certificateService.getSettings(params.ref);
-      if (!settings) {
-        return status(404, { message: "Project not found", code: "404" });
-      }
-      return settings;
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "certificate", "GET"),
+      );
     },
   )
 
-  // Save certificate automation settings
   .put(
     "/:ref/gateway/certificate",
     {
@@ -2861,15 +2767,12 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     async ({ params, body, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const settings = await certificateService.updateSettings(params.ref, body);
-      if (!settings) {
-        return status(404, { message: "Project not found", code: "404" });
-      }
-      return settings;
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "certificate", "PUT", body),
+      );
     },
   )
 
-  // Issue or renew a certificate with lego, then deploy it into gateway certificates.
   .post(
     "/:ref/gateway/certificate/issue",
     {
@@ -2888,15 +2791,12 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     async ({ params, body, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const result = await certificateService.issueWithLego(params.ref, body);
-      if (!result.success) {
-        return status(500, { message: result.error || "Certificate issuance failed", output: result.output, code: "500" });
-      }
-      return result;
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "certificate/issue", "POST", body),
+      );
     },
   )
 
-  // Upload an existing certificate/key pair and bind it to gateway hostnames.
   .post(
     "/:ref/gateway/certificate/deploy",
     {
@@ -2911,57 +2811,50 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     async ({ params, body, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const result = await certificateService.deployCertificate(params.ref, {
-        cert: body.cert,
-        key: body.key,
-        domains: body.domains,
-      });
-      if (!result.success) {
-        return status(500, { message: result.error || "Certificate deployment failed", code: "500" });
-      }
-      return result;
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "certificate/deploy", "POST", body),
+      );
     },
   )
 
-  // Rebuild ALL tenant gateway configs (propagate CORS / template changes)
   .post(
     "/:ref/gateway/rebuild-all",
     {
       params: t.Object({ ref: t.String() }),
       query: t.Object({ clean: t.Optional(t.String()) }),
-      detail: {
-        tags: ["projects"],
-        summary: "Rebuild all tenant gateway configs",
-      },
+      detail: { tags: ["projects"], summary: "Rebuild all tenant gateway configs" },
     },
     async ({ request, query }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      const { frontendService } = await import("../services/frontend.service");
       const clean = query.clean === "true" || query.clean === "1";
-      const { result, frontend } = clean
-        ? await gatewayService.withDeferredPersist(async () => {
-            await gatewayService.prepareCleanRebuild();
-            await gatewayService.setupMasterRoutes();
-            const result = await gatewayService.rebuildAllTenantConfigs();
-            const frontend = await frontendService.reconcileGatewayRoutes();
-            const hostedAuth = await gatewayService.setupHostedAuthRoutes();
-            return { result, frontend, hostedAuth };
-          }, ({ result, frontend, hostedAuth }) => result.success && frontend.errors.length === 0 && hostedAuth.success)
-        : {
-            result: await gatewayService.rebuildAllTenantConfigs(),
-            frontend: await frontendService.reconcileGatewayRoutes(),
-          };
-      if (!result.success) {
-        return { ...result, frontend, clean, message: "Rebuild failed" };
+      const rec = await rustOpsdService.reconcileGateway({ clean });
+      const frontend = {
+        total: rec.frontends ?? 0,
+        configured: rec.ok ? (rec.frontends ?? 0) : 0,
+        skipped: 0,
+        errors: rec.ok ? [] : [rec.error || "Gateway reconcile failed"],
+      };
+      if (!rec.ok) {
+        return {
+          success: false,
+          updated: 0,
+          failed: [rec.error || "Rebuild failed"],
+          frontend,
+          clean,
+          message: "Rebuild failed",
+        };
       }
-      return { ...result, frontend, clean };
+      return {
+        success: true,
+        updated: rec.tenants ?? 0,
+        failed: [],
+        frontend,
+        clean,
+      };
     },
   )
 
-  // --- Programmable Rate Limiting (gateway provider) ---
-
-  // Get current rate limit config for a project
   .get(
     "/:ref/gateway/rate-limit",
     {
@@ -2969,30 +2862,18 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
       detail: { tags: ["projects"], summary: "Get project rate limit config" },
     },
     async ({ params }) => {
-      const rateLimit = await gatewayService.getRateLimit(params.ref);
-      if (rateLimit === null) {
-        return status(500, {
-          message: "Failed to query rate limit from gateway",
-          code: "500",
-        });
-      }
-      return rateLimit;
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "rate-limit", "GET"),
+      );
     },
   )
 
-  // Set rate limit — supports tier presets OR custom values
   .put(
     "/:ref/gateway/rate-limit",
     {
       params: t.Object({ ref: t.String() }),
       body: t.Object({
-        tier: t.Optional(
-          t.Union([
-            t.Literal("free"),
-            t.Literal("pro"),
-            t.Literal("enterprise"),
-          ]),
-        ),
+        tier: t.Optional(t.Union([t.Literal("free"), t.Literal("pro"), t.Literal("enterprise")])),
         second: t.Optional(t.Number()),
         minute: t.Optional(t.Number()),
         hour: t.Optional(t.Number()),
@@ -3002,154 +2883,48 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     async ({ params, body, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      let success: boolean;
-      if (body.tier) {
-        success = await gatewayService.setRateLimit(params.ref, body.tier);
-      } else {
-        success = await gatewayService.setRateLimit(params.ref, {
-          second: body.second,
-          minute: body.minute,
-          hour: body.hour,
-        });
-      }
-      if (!success) {
-        return status(500, {
-          message: "Failed to update rate limit",
-          code: "500",
-        });
-      }
-      return { success: true, message: "Rate limit updated" };
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "rate-limit", "PUT", body),
+      );
     },
   )
 
-  // --- Tenant Custom Path Rate Limiting ---
-
-  // Set custom rate limit for a specific path
   .put(
     "/:ref/gateway/custom-rate-limits",
     {
       params: t.Object({ ref: t.String() }),
       body: t.Object({
-        path: t.String({
-          description: "Base path to rate limit. e.g. /rest/v1/payments",
-        }),
+        path: t.String({ description: "Base path to rate limit. e.g. /rest/v1/payments" }),
         second: t.Optional(t.Number()),
         minute: t.Optional(t.Number()),
         hour: t.Optional(t.Number()),
       }),
-      detail: {
-        tags: ["projects"],
-        summary: "Set a custom rate limit for a specific path",
-      },
+      detail: { tags: ["projects"], summary: "Set a custom rate limit for a specific path" },
     },
     async ({ params, body, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      // 1. Fetch current settings to persist and check limits
-      const settings = await projectService.getProjectSettings(params.ref);
-      if (!settings)
-        return status(404, { message: "Project not found", code: "404" });
-
-      const currentLimits =
-        (settings.rate_limits as Record<string, unknown>) || {};
-      const customPaths = Object.keys(currentLimits);
-
-      // Enforce max 20 custom rate-limit routes per project
-      if (customPaths.length >= 20 && !customPaths.includes(body.path)) {
-        return status(400, {
-          message: "Maximum of 20 custom rate limit routes allowed per project",
-          code: "400",
-        });
-      }
-
-      // 2. Apply to gateway
-      const success = await gatewayService.setCustomRouteRateLimit(
-        params.ref,
-        body.path,
-        {
-          second: body.second,
-          minute: body.minute,
-          hour: body.hour,
-        },
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "custom-rate-limits", "PUT", body),
       );
-
-      if (!success) {
-        return status(500, {
-          message: "Failed to update custom route rate limit in gateway",
-          code: "500",
-        });
-      }
-
-      // 3. Persist in database
-      await projectService.updateProjectSettings(params.ref, {
-        ...settings,
-        rate_limits: {
-          ...currentLimits,
-          [body.path]: {
-            second: body.second,
-            minute: body.minute,
-            hour: body.hour,
-          },
-        },
-      });
-
-      return {
-        success: true,
-        message: `Custom rate limit set for ${body.path}`,
-      };
     },
   )
 
-  // Remove custom rate limit for a specific path
   .delete(
     "/:ref/gateway/custom-rate-limits",
     {
       params: t.Object({ ref: t.String() }),
       body: t.Object({
-        path: t.String({
-          description: "Base path to rate limit. e.g. /rest/v1/payments",
-        }),
+        path: t.String({ description: "Base path to rate limit. e.g. /rest/v1/payments" }),
       }),
-      detail: {
-        tags: ["projects"],
-        summary: "Remove a custom rate limit for a specific path",
-      },
+      detail: { tags: ["projects"], summary: "Remove a custom rate limit for a specific path" },
     },
     async ({ params, body, request }) => {
       const authError = await requireAdminAuth(request);
       if (authError) return status(authError.status, authError.body);
-      // 1. Fetch current settings
-      const settings = await projectService.getProjectSettings(params.ref);
-      if (!settings)
-        return status(404, { message: "Project not found", code: "404" });
-
-      // 2. Remove from gateway
-      const success = await gatewayService.removeCustomRouteRateLimit(
-        params.ref,
-        body.path,
+      return relayGatewayResponse(
+        await rustOpsdService.forwardProjectGateway(params.ref, "custom-rate-limits", "DELETE", body),
       );
-      if (!success) {
-        return status(500, {
-          message: "Failed to remove custom route rate limit from gateway",
-          code: "500",
-        });
-      }
-
-      // 3. Persist removal in DB
-      const currentLimits =
-        (settings.rate_limits as Record<string, unknown>) || {};
-      if (currentLimits[body.path]) {
-        delete currentLimits[body.path];
-        await projectService.updateProjectSettings(params.ref, {
-          ...settings,
-          rate_limits: currentLimits,
-        });
-      }
-
-      return {
-        success: true,
-        message: `Custom rate limit removed for ${body.path}`,
-      };
     },
   )
   // --- Cloudflare-style delivery optimization policy ---

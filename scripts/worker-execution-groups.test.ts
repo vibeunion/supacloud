@@ -10,10 +10,10 @@ import {
 import { parseDeliveryOptions } from "../packages/delivery/src/delivery-schema";
 import { createDeliveryPlan } from "../packages/compiler/src/delivery-plan";
 import type { ApplicationGraph } from "../packages/compiler/src/types";
-import { applicationRuntimePlan, ApplicationSystemdRuntime } from "../packages/management-api/src/services/application-runtime";
-import { assertManagedSystemdUnitContent } from "../packages/management-api/src/services/systemd-unit-broker";
+import { applicationRuntimePlan, ApplicationSystemdRuntime } from "../packages/management-api/src/services/rust-opsd.service";
+import { assertManagedSystemdUnitContent } from "../packages/management-api/tests/helpers/opsd-systemd-cli";
 import { runtimeInput } from "../packages/management-api/tests/helpers/application-runtime";
-import { ApplicationReadiness } from "../packages/management-api/src/services/application-readiness";
+import { ApplicationReadiness } from "../packages/management-api/src/services/rust-opsd.service";
 import { executionQueueOptions, workerEnvelope, workerExecutionFromEnvironment } from "../packages/worker/src/execution-group";
 import { admitWorkerOperation, releaseWorkerOperation, requireDrainedWorkerGroup, type WorkerTransaction } from "../packages/worker/src/admission";
 import { createQueueHandler } from "../packages/worker/src/queue-handler";
@@ -24,8 +24,8 @@ import { renderDeliveryWorkerEntry } from "../packages/compiler/src/delivery-wor
 import { measureWorkerApiLoad } from "../packages/worker/src/acceptance";
 import { ensureApplicationRuntimeAllocationSchema } from "../packages/management-api/src/db/application-runtime-allocation-schema";
 import { ApplicationRuntimeAllocations } from "../packages/management-api/src/services/application-runtime-allocation";
-import { ApplicationReleaseStorage } from "../packages/management-api/src/services/application-release-storage";
-import { ApplicationRuntimeFiles } from "../packages/management-api/src/services/application-runtime-files";
+import { ApplicationReleaseStorage } from "../packages/management-api/src/services/rust-opsd.service";
+import { ApplicationRuntimeFiles } from "../packages/management-api/src/services/rust-opsd.service";
 import { canonical, digest } from "../packages/delivery/src/delivery-files";
 import { deliveryObjectDigest, type DeliveryBuildManifest } from "../packages/delivery/src/delivery-build-schema";
 import { ApplicationDeploymentService, type ApplicationDeploymentDependencies } from "../packages/management-api/src/services/application-deployment";

@@ -9,7 +9,7 @@ import {
 
 const checkActivationHistoryPosition = createPrecompiledTypeBoxCheck(ApplicationActivationHistoryPositionSchema);
 import { sql } from "../db";
-import { ApplicationActiveStorage } from "./application-active-storage";
+import { ApplicationActiveStorage } from "./rust-opsd.service";
 import {
   applicationActivationMutations, parseApplicationActiveRecord, parseSuccessfulApplicationActivation,
   type ApplicationActivationMutations,

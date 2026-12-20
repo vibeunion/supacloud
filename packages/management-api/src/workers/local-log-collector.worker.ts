@@ -7,7 +7,7 @@ import { logger } from "../utils/logger";
 
 const JOURNAL_UNITS = [
   "supacloud.service",
-  "supacloud-caddy.service",
+  "supacloud-edge-gateway.service",
   "supacloud-edge-runtime.service",
   "supacloud-realtime.service",
   "supacloud-realtime-gateway.service",
@@ -123,7 +123,7 @@ export function projectLogFields(unit: string): {
     };
   }
   if (unit === "supacloud-edge-runtime.service") return { service: "functions-runtime" };
-  if (unit === "supacloud-caddy.service") return { service: "gateway" };
+  if (unit === "supacloud-edge-gateway.service") return { service: "gateway" };
   if (unit === "supacloud-opsd.service") return { service: "opsd" };
   if (unit === "supacloud-data-gateway.service") return { service: "data-gateway" };
   if (unit === "supacloud-worker-supervisor.service") return { service: "worker-supervisor" };

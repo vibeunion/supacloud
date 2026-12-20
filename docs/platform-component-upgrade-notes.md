@@ -9,7 +9,7 @@
 | GoTrue | v2.191.0 | v2.199.0 | v2.192 增加 `custom_oauth_providers.custom_claims_allowlist` 数据库迁移；v2.193.1 关闭 refresh token 与 OAuth authorization code 重放问题；v2.194 的 admin users cursor pagination 默认关闭；v2.195 将 SCIM router 置于实验性 feature flag 之后并拒绝已封禁用户的 access token；v2.196 增加 SCIM 元数据端点和规范错误响应、identity link/unlink 审计动作，并修复 email 替换、identity unlink、未支持 JWKS 算法和遗留 email token 处理；v2.197 增加 MFA recovery codes、`one_time_tokens.expires_at` 和 SCIM 表；v2.198 将 OTP 的权威状态迁至 `one_time_tokens`，新增 `link_token_hash`、对应索引和 `saml_providers.dedicated_scope`，并限制 OAuth client access token 的用户修改权限；v2.199 为 `custom_oauth_providers` 增加 `client_auth_method`（默认 `client_secret`）和可空 `client_assertion_audience`，`private_key_jwt` 仍由实验开关控制且本仓库不启用 | GoTrue 启动时执行嵌入迁移；`supabase_auth_admin` 保留建表/改列权限。Compose、Podman、CI 和二进制 pin 同步。升级前在隔离副本验证邮件链接、OTP、密码恢复和 OAuth client token；保留升级前数据库备份 |
 | Postrust | PostgREST v16.6 | v3.5.0+supacloud.1 | Official v3.5.0 image is linux/amd64 only. It is the GraphQL security release, but still binds JSON null RPC arguments as empty strings, does not decode form-encoded `+`, and emits schema-qualified GraphQL type names. The host default is the temporary layer, which carries all three fixes. Compatibility mode is required because the default API lives under /api and RPC bodies differ. OpenAPI and object key order are not bit-for-bit with PostgREST. Public `/graphql/v1` is this process's Hasura dialect. `/rest/v1/rpc/graphql` is 404. | The host installer and tenant runtime pin the published temporary layer `v3.5.0+supacloud.1` and verify its layer and binary SHA-256. `POSTRUST_VERSION=v3.5.0` builds pinned v3.5.0 source with `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch` and rustc 1.98.1, and refuses the official unpatched binary. Compose, Podman, and CI stay on that source-build. They do not install the official image and they do not switch to the temporary layer. The launcher keeps per-tenant .conf files and translates them to env with PGRST_COMPAT_MODE=true. See [Postrust v3.5.0 adoption](./postrust-v3.5.0-adoption.md). |
 | Realtime | v2.111.4 | v2.150.0 | 2.112 恢复 pg filters；2.117-2.121 增加 inspector/status、tenant shutdown、Muster 和 fanout 可观测性；2.121.1 更新 pg-delta。v2.120.1 修订既有 `20241019105805_uuid_auto_generation.ex`，先回填 `realtime.messages.uuid` 空值，再设置 default 和 `NOT NULL`。2.130 修复容器内 pg-delta 的 `libpg-query.wasm` 运行时资产，2.132 增加 broadcast persistence，并把 tenant migration 总数提升到 82；v2.138.1 包含 86 个 tenant migrations，新增权限委派迁移和空 selected_columns 修复；2.139-2.150 增加私有频道授权、broadcast 持久化 opt-in、presence/连接指标、RLS 评估实验、Postgres Changes 订阅修复与多项传输稳定性修复。v2.150.0 包含 95 个 tenant migrations 和 26 个导出 schema 文件，manifest 与 schema tree 校验值已更新 | 多租户默认使用 `REGION=us-east-1`、`SEED_SELF_HOST=false`。fresh tenant 由官方 migrator 接管；已有 hybrid tenant 必须先备份，再使用镜像自带 tenant schema/profile 执行 pg-delta plan/apply，二次确认零漂移后才补齐官方 migration ledger 和 `migrations_ran`。不得用顺序迁移强行重放已存在的中间对象。升级后读回 `uuid`、default、`NOT NULL`、schema owner、migration marker、publication 和 replication slot，并完成真实 CDC/broadcast 验收 |
-| Caddy | v2.10.2 | v2.11.9 | 2.11 对 HTTPS upstream 默认重写 `Host`；2.11.7 的路径、rewrite、模板和下划线 header 安全修复可能让依赖旧错误行为的配置失效 | SupaCloud JSON 路由显式设置 `Host`/`X-Forwarded-Host`，并只发送连字符 header；此前的双架构构建验证针对 v2.11.7，不能替代 v2.11.9 的验证 |
+| Pingap | v2.10.2 | v2.11.9 | 2.11 对 HTTPS upstream 默认重写 `Host`；2.11.7 的路径、rewrite、模板和下划线 header 安全修复可能让依赖旧错误行为的配置失效 | SupaCloud JSON 路由显式设置 `Host`/`X-Forwarded-Host`，并只发送连字符 header；此前的双架构构建验证针对 v2.11.7，不能替代 v2.11.9 的验证 |
 | JuiceFS | 1.2.2 | 1.4.1 | 1.4 是 LTS；启用 storage tiers 时所有客户端必须先到 1.4.0；元数据备份默认清理两年以上备份；1.4 包含 SQL 元数据字段类型调整 | 本平台只使用单一 gateway 和 Postgres metadata；不启用 storage tiers。已有 `juicefs` metadata 在生产升级前必须做 `juicefs dump`/pg_dump 并保留回滚副本 |
 | Docker Compose | v2.29.2 | v5.5.1 | v5 删除内部构建器，`compose build` 改走 Docker Bake，并要求 Docker Buildx >= 0.17；这是唯一需要额外运行时前置条件的主版本更新 | CI 已使用 Docker Buildx；安装器的 Podman 路径只负责 `pull/up`，不把 Compose v5 当作 Podman 的构建器。Podman 用户构建镜像应使用 Podman build/兼容的 Buildx，或先提供已构建镜像 |
 
@@ -17,7 +17,7 @@
 
 - 已通过官方 GitHub Releases API 核实并更新 Realtime v2.150.0、PostgREST v16.5、
   JuiceFS v1.4.1、Docker Compose v5.5.1、PGMQ v1.13.0。
-- GoTrue v2.197.0、Caddy v2.11.7、xcaddy v0.4.7、VictoriaLogs v1.52.0、
+- GoTrue v2.197.0、Pingap v2.11.7、cargo v0.4.7、VictoriaLogs v1.52.0、
   FerretDB v2.7.0、Pigsty v4.5.0、Bun v1.4.2、pgflow 0.16.0 已匹配最新稳定 release，
   不为升级而重复改写。Storage、Edge Runtime 和 pg-meta 采用仓库自身实现，
   不替换为上游同名容器；未执行任何生产部署。
@@ -67,19 +67,19 @@
 [JuiceFS v1.4.1](https://github.com/juicedata/juicefs/releases/tag/v1.4.1)、
 [Compose v5.5.1](https://github.com/docker/compose/releases/tag/v5.5.1)。
 
-## Caddy 构建工具链
+## Pingap 构建工具链
 
-Caddy 升级至 v2.11.9，xcaddy 从 v0.4.5 升级至 v0.4.7，Go 编译器统一固定为
+Pingap 升级至 v2.11.9，cargo 从 v0.4.5 升级至 v0.4.7，Go 编译器统一固定为
 1.27.1。源码脚本和 Docker builder 显式使用 `GOTOOLCHAIN=go1.27.1`，发布与 CI
-通过 `GO_VERSION` 选择相同版本，不再使用浮动的 `stable`。Docker 基础镜像摘要随 2.11.9 更新（`caddy:2.11.9`
+通过 `GO_VERSION` 选择相同版本，不再使用浮动的 `stable`。Docker 基础镜像摘要随 2.11.9 更新（`pingap:2.11.9`
 `sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b`、
-`caddy:2.11.9-builder`
+`pingap:2.11.9-builder`
 `sha256:f9beaa5ddbe7df6f26ebbcf9cbf44e05a1917b9bba464f0c3229038d7e2e6e13`），
-限流与缓存插件提交保持不变；源码安装器始终安装指定 xcaddy，避免复用主机旧版本。
+限流与缓存插件提交保持不变；源码安装器始终安装指定 cargo，避免复用主机旧版本。
 
 Go 1.21 或更高版本可自动下载该工具链，离线构建需要提前缓存。源码构建可通过
 `GO_VERSION` 显式选择回滚版本；Docker 和发布回滚仍应使用已验证的旧产物，
-不要仅根据 Caddy 的版本字符串判断编译器是否升级，应读取 `go version -m <binary>`。
+不要仅根据 Pingap 的版本字符串判断编译器是否升级，应读取 `go version -m <binary>`。
 
 Docker 构建默认使用官方 Go 模块代理；网络受限时可通过 `--build-arg GOPROXY=...`
 显式指定可信代理，不关闭 Go 模块校验。
@@ -90,10 +90,10 @@ SupaCloud 的 Docker/Podman/Dev/Approval/Restore-drill 镜像使用 `postgres:19
 
 ## 升级顺序与回滚
 
-1. 先保存当前 GoTrue/PostgREST 二进制、Realtime 镜像、Caddy 二进制和 Caddy JSON 状态；JuiceFS 额外保存 metadata dump。
-2. 先更新一台非关键节点或本地 Compose，再检查 GoTrue migration 日志、PostgREST `/`、Realtime `/api/tenants` 和 Caddy `config/`。
+1. 先保存当前 GoTrue/PostgREST 二进制、Realtime 镜像、Pingap 二进制和 Pingap TOML 状态；JuiceFS 额外保存 metadata dump。
+2. 先更新一台非关键节点或本地 Compose，再检查 GoTrue migration 日志、PostgREST `/`、Realtime `/api/tenants` 和 Pingap `config/`。
 3. 生产滚动更新时一次只重启一个组件；如果 GoTrue 数据库迁移已执行，二进制可以回滚，但数据库迁移不能假设存在自动 down migration，必须按 GoTrue 上游迁移策略处理。
-4. Caddy/Realtime/PostgREST/GoTrue 的二进制或镜像回滚必须保留旧 digest；JuiceFS 回滚前先停止 gateway 并确认 metadata dump 可读；Compose v5 构建失败时回退到预构建镜像，不删除数据库卷。
+4. Pingap/Realtime/PostgREST/GoTrue 的二进制或镜像回滚必须保留旧 digest；JuiceFS 回滚前先停止 gateway 并确认 metadata dump 可读；Compose v5 构建失败时回退到预构建镜像，不删除数据库卷。
 
 ## 官方变更记录
 
@@ -102,7 +102,7 @@ SupaCloud 的 Docker/Podman/Dev/Approval/Restore-drill 镜像使用 `postgres:19
 - [GoTrue v2.192.0](https://github.com/supabase/auth/releases/tag/v2.192.0)、[v2.193.1](https://github.com/supabase/auth/releases/tag/v2.193.1)、[v2.194.0](https://github.com/supabase/auth/releases/tag/v2.194.0)、[v2.195.0](https://github.com/supabase/auth/releases/tag/v2.195.0)、[v2.196.0](https://github.com/supabase/auth/releases/tag/v2.196.0)、[v2.197.0](https://github.com/supabase/auth/releases/tag/v2.197.0) / [v2.196.0...v2.197.0](https://github.com/supabase/auth/compare/v2.196.0...v2.197.0)
 - [PostgREST v16.6](https://github.com/PostgREST/postgrest/releases/tag/v16.6) / [v16.5...v16.6](https://github.com/PostgREST/postgrest/compare/v16.5...v16.6)
 - [Realtime v2.150.0](https://github.com/supabase/realtime/releases/tag/v2.150.0) / [v2.138.1...v2.150.0](https://github.com/supabase/realtime/compare/v2.138.1...v2.150.0)
-- [Caddy v2.11.1](https://github.com/caddyserver/caddy/releases/tag/v2.11.1) / [v2.11.7](https://github.com/caddyserver/caddy/releases/tag/v2.11.7)
+- [Pingap v2.11.1](https://github.com/pingapserver/pingap/releases/tag/v2.11.1) / [v2.11.7](https://github.com/pingapserver/pingap/releases/tag/v2.11.7)
 - [JuiceFS v1.4.1](https://github.com/juicedata/juicefs/releases/tag/v1.4.1)
 - [Docker Compose v5.5.1](https://github.com/docker/compose/releases/tag/v5.5.1)
 
@@ -111,9 +111,9 @@ SupaCloud 的 Docker/Podman/Dev/Approval/Restore-drill 镜像使用 `postgres:19
 | 组件 | 旧版本 | 当前版本 | 本仓库处理 |
 | --- | --- | --- | --- |
 | Bun | 1.4.4 | 1.4.5 | 安装器、CI 与验收流程、Docker 与 Podman 容器、`packageManager`、`@types/bun` 与锁文件同步到 1.4.5 |
-| Caddy | 2.11.7 | 2.11.9 | Docker 与 Podman 的 builder/runtime 摘要同步到 2.11.9；保留各自现有的插件组合，并同步更新 Compose、安装器和 CI 的版本号 |
+| Pingap | 2.11.7 | 2.11.9 | Docker 与 Podman 的 builder/runtime 摘要同步到 2.11.9；保留各自现有的插件组合，并同步更新 Compose、安装器和 CI 的版本号 |
 
-Bun 1.4.5 是补丁级运行时更新，没有已知的配置迁移项。Caddy 2.11.8/2.11.9 属于
+Bun 1.4.5 是补丁级运行时更新，没有已知的配置迁移项。Pingap 2.11.8/2.11.9 属于
 2.11 系列的修复版本，未引入新的配置语法；升级后仍应复核自定义 rate-limit/cache
 模块的构建产物，并读取 `go version -m <binary>` 确认 `GOTOOLCHAIN=go1.27.1`
 未变。本节只记录版本与文件同步，没有执行任何主机升级或生产部署。

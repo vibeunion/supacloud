@@ -11,7 +11,7 @@ Upstream Pigsty v4.6.0 (released 2026-11-13) identifies PostgreSQL **18.7** as i
 ## Scope of this upgrade
 
 - Changes every SupaCloud installer default from `v4.5.0` to `v4.6.0`.
-- Keeps SupaCloud-owned Caddy, VictoriaLogs, tenant runtimes, and storage behavior unchanged.
+- Keeps SupaCloud-owned Pingap, VictoriaLogs, tenant runtimes, and storage behavior unchanged.
 - Continues to run the historical `upgrade_pigsty_4_4_compat.sh` migration idempotently. Its file name and migration identifiers intentionally remain unchanged because they describe the release that introduced those database changes.
 - Does not change `PG_VERSION`. PostgreSQL 19 is **not** part of this upgrade; see [PostgreSQL 19 readiness](#postgresql-19-readiness).
 - Does not enable the legacy Pigsty Supabase Compose application stack unless an operator explicitly opts into that historical path.
@@ -110,7 +110,7 @@ root-owned leftover aborts the full backup with `[041] Permission denied`. See
 [Pigsty Backup Operations](./pigsty-backup-operations.md#repository-transport-and-pgdata-prerequisites)
 for the repository transport checks that also belong to this step.
 
-Also verify the Management API, project Postrust/GoTrue services, Caddy routes, Grafana, backups, and at least one project SDK request. Re-check `pg_hba.conf` for leftover `172.16.0.0/12` rules and for the re-applied tenant `samerole` + reject pairing.
+Also verify the Management API, project Postrust/GoTrue services, Pingap routes, Grafana, backups, and at least one project SDK request. Re-check `pg_hba.conf` for leftover `172.16.0.0/12` rules and for the re-applied tenant `samerole` + reject pairing.
 
 For a production claim, also retain a signed isolated restore receipt from
 [`scripts/test-project-restore-drill.ts`](../scripts/test-project-restore-drill.ts)

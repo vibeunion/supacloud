@@ -385,6 +385,48 @@ impl PostrustPointerStore {
         )?;
         Ok(pointer_target)
     }
+
+    pub fn cas_activate_pointer(
+        &self,
+        project_ref: &str,
+        expected_previous: Option<&str>,
+        next_target: &str,
+    ) -> Result<(), FsAuthorityError> {
+        validate_safe_segment(project_ref, "project_ref")?;
+        let expected_prefix = format!("{project_ref}_postrust.d/");
+        let Some(rest) = next_target.strip_prefix(&expected_prefix) else {
+            return Err(FsAuthorityError::DigestMismatch(
+                "postrust pointer target escapes project generation directory".to_owned(),
+            ));
+        };
+        let Some(digest) = rest.strip_suffix(".conf") else {
+            return Err(FsAuthorityError::DigestMismatch(
+                "postrust pointer target must end with .conf".to_owned(),
+            ));
+        };
+        if !is_lower_hex_len(digest, 64) {
+            return Err(FsAuthorityError::DigestMismatch(
+                "postrust pointer digest is invalid".to_owned(),
+            ));
+        }
+        let observed = self.read_pointer_target(project_ref)?;
+        if observed.as_deref() != expected_previous {
+            return Err(FsAuthorityError::CasConflict {
+                resource: format!("postrust:{project_ref}"),
+                expected: expected_previous.unwrap_or("absent").to_owned(),
+                observed: observed.unwrap_or_else(|| "absent".to_owned()),
+            });
+        }
+        let pointer_name = format!("{project_ref}_postrust.current");
+        atomic_write_confined(
+            &self.tenant_dir,
+            Path::new(""),
+            &pointer_name,
+            format!("{next_target}\n").as_bytes(),
+            0o440,
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]

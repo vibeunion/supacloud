@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { ApplicationReadiness, ApplicationReadinessError } from "../../src/services/application-readiness";
-import { applicationRuntimePlan, type ApplicationProcessObservation } from "../../src/services/application-runtime";
+import { ApplicationReadiness, ApplicationReadinessError } from "../../src/services/rust-opsd.service";
+import { applicationRuntimePlan, type ApplicationProcessObservation } from "../../src/services/rust-opsd.service";
 import { runtimeInput } from "../helpers/application-runtime";
 
 function fixture() {

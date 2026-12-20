@@ -101,6 +101,19 @@ pub struct BeginSagaInput {
 }
 
 #[derive(Debug, Clone)]
+pub struct BeginResourceMutationInput {
+    pub project_ref: String,
+    pub mutation_id: String,
+    pub operation: String,
+    pub resource_key: String,
+    pub request_fingerprint: String,
+    pub principal: MutationPrincipal,
+    pub lease_owner: String,
+    pub lease_seconds: u32,
+    pub initial_checkpoint: Value,
+}
+
+#[derive(Debug, Clone)]
 pub enum BeginSagaOutcome {
     Claimed {
         record: MutationRecord,
@@ -186,13 +199,35 @@ pub trait MutationStorePort: Send + Sync {
         &self,
         reason_code: String,
     ) -> BoxFuture<'_, Result<usize, MutationStoreError>>;
+
+    fn begin_and_claim_resource_mutation(
+        &self,
+        input: BeginResourceMutationInput,
+    ) -> BoxFuture<'_, Result<BeginSagaOutcome, MutationStoreError>>;
+
+    fn active_mutation_for_resource(
+        &self,
+        project_ref: String,
+        resource_key: String,
+    ) -> BoxFuture<'_, Result<Option<MutationRecord>, MutationStoreError>>;
+
+    fn claim_recoverable_operation(
+        &self,
+        operation: String,
+        lease_owner: String,
+        lease_seconds: u32,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<(MutationRecord, FencedLease)>, MutationStoreError>>;
+}
+
+pub fn resource_key_v1(resource_type: &str, resource_id: &str) -> String {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(resource_id.as_bytes());
+    format!("v1/{resource_type}/{encoded}")
 }
 
 pub fn saga_resource_key(environment_id: &str) -> String {
-    use base64::Engine;
-    let encoded =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(environment_id.as_bytes());
-    format!("v1/project_release/{encoded}")
+    resource_key_v1("project_release", environment_id)
 }
 
 fn now_ms() -> u64 {
@@ -552,6 +587,171 @@ impl MutationStorePort for InMemoryMutationStore {
             Ok(fenced)
         })
     }
+
+    fn begin_and_claim_resource_mutation(
+        &self,
+        input: BeginResourceMutationInput,
+    ) -> BoxFuture<'_, Result<BeginSagaOutcome, MutationStoreError>> {
+        Box::pin(async move {
+            if !is_operational_project_ref(&input.project_ref) || !is_uuid_v4(&input.mutation_id) {
+                return Err(MutationStoreError::InvalidInput(
+                    "project_ref or mutation_id is invalid".to_owned(),
+                ));
+            }
+            assert_public_mutation_payload(&input.initial_checkpoint)
+                .map_err(|e| MutationStoreError::InvalidInput(e.to_string()))?;
+            let mut guard = self.rows.lock();
+            let key = (input.project_ref.clone(), input.mutation_id.clone());
+            let now = now_ms();
+            if let Some(existing) = guard.get_mut(&key) {
+                if existing.record.request_fingerprint != input.request_fingerprint
+                    || existing.record.principal != input.principal
+                    || existing.record.operation != input.operation
+                    || existing.record.resource_key.as_deref() != Some(input.resource_key.as_str())
+                {
+                    return Err(MutationStoreError::IdentityConflict(input.mutation_id));
+                }
+                if matches!(
+                    existing.record.status,
+                    MutationStatus::Succeeded
+                        | MutationStatus::FailedTerminal
+                        | MutationStatus::OutcomeUnknown
+                ) {
+                    return Ok(BeginSagaOutcome::ReplayTerminal(existing.record.clone()));
+                }
+                if existing.record.status == MutationStatus::Running
+                    && existing.lease_expires_at_ms.is_some_and(|exp| exp > now)
+                {
+                    return Err(MutationStoreError::ResourceBusy {
+                        project_ref: input.project_ref,
+                        blocking_id: input.mutation_id,
+                        operation: existing.record.operation.clone(),
+                    });
+                }
+                let token = Uuid::new_v4().to_string();
+                existing.record.status = MutationStatus::Running;
+                existing.record.fencing_epoch += 1;
+                existing.lease_token = Some(token.clone());
+                existing.lease_expires_at_ms = Some(now + u64::from(input.lease_seconds) * 1_000);
+                let lease = FencedLease {
+                    project_ref: input.project_ref,
+                    mutation_id: input.mutation_id,
+                    lease_token: token,
+                    fencing_epoch: existing.record.fencing_epoch,
+                };
+                return Ok(BeginSagaOutcome::Claimed {
+                    record: existing.record.clone(),
+                    lease,
+                });
+            }
+            for ((p_ref, m_id), row) in guard.iter() {
+                if p_ref == &input.project_ref
+                    && row.record.status.is_unresolved()
+                    && (row.record.resource_key.as_deref() == Some(input.resource_key.as_str())
+                        || row.record.operation == RELEASE_SAGA_OPERATION)
+                {
+                    return Err(MutationStoreError::ResourceBusy {
+                        project_ref: input.project_ref,
+                        blocking_id: m_id.clone(),
+                        operation: row.record.operation.clone(),
+                    });
+                }
+            }
+            let token = Uuid::new_v4().to_string();
+            let record = MutationRecord {
+                project_ref: input.project_ref.clone(),
+                mutation_id: input.mutation_id.clone(),
+                operation: input.operation,
+                resource_key: Some(input.resource_key),
+                request_fingerprint: input.request_fingerprint,
+                principal: input.principal,
+                status: MutationStatus::Running,
+                checkpoint: input.initial_checkpoint,
+                receipt: None,
+                response_status: None,
+                failure_code: None,
+                fencing_epoch: 1,
+            };
+            guard.insert(
+                key,
+                MemoryRow {
+                    record: record.clone(),
+                    lease_token: Some(token.clone()),
+                    lease_expires_at_ms: Some(now + u64::from(input.lease_seconds) * 1_000),
+                },
+            );
+            Ok(BeginSagaOutcome::Claimed {
+                record,
+                lease: FencedLease {
+                    project_ref: input.project_ref,
+                    mutation_id: input.mutation_id,
+                    lease_token: token,
+                    fencing_epoch: 1,
+                },
+            })
+        })
+    }
+
+    fn active_mutation_for_resource(
+        &self,
+        project_ref: String,
+        resource_key: String,
+    ) -> BoxFuture<'_, Result<Option<MutationRecord>, MutationStoreError>> {
+        Box::pin(async move {
+            let guard = self.rows.lock();
+            Ok(guard
+                .values()
+                .find(|row| {
+                    row.record.project_ref == project_ref
+                        && row.record.resource_key.as_deref() == Some(resource_key.as_str())
+                        && row.record.status.is_unresolved()
+                })
+                .map(|r| r.record.clone()))
+        })
+    }
+
+    fn claim_recoverable_operation(
+        &self,
+        operation: String,
+        _lease_owner: String,
+        lease_seconds: u32,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<(MutationRecord, FencedLease)>, MutationStoreError>> {
+        Box::pin(async move {
+            let mut guard = self.rows.lock();
+            let now = now_ms();
+            let mut out = Vec::new();
+            for entry in guard.values_mut() {
+                if out.len() >= limit {
+                    break;
+                }
+                let recoverable = entry.record.operation == operation
+                    && (entry.record.status == MutationStatus::FailedRetryable
+                        || (entry.record.status == MutationStatus::Running
+                            && entry.lease_expires_at_ms.is_none_or(|exp| exp <= now)));
+                if recoverable {
+                    let token = Uuid::new_v4().to_string();
+                    entry.record.status = MutationStatus::Running;
+                    entry.record.fencing_epoch += 1;
+                    entry.lease_token = Some(token.clone());
+                    entry.lease_expires_at_ms = Some(now + u64::from(lease_seconds) * 1_000);
+                    let lease = FencedLease {
+                        project_ref: entry.record.project_ref.clone(),
+                        mutation_id: entry.record.mutation_id.clone(),
+                        lease_token: token,
+                        fencing_epoch: entry.record.fencing_epoch,
+                    };
+                    out.push((entry.record.clone(), lease));
+                }
+            }
+            Ok(out)
+        })
+    }
+}
+
+fn uuid_param(value: &str, field: &str) -> Result<Uuid, MutationStoreError> {
+    Uuid::parse_str(value)
+        .map_err(|_| MutationStoreError::InvalidInput(format!("{field} must be a UUID")))
 }
 
 /// Production PostgreSQL `project_mutations` store sharing the exact table
@@ -577,8 +777,14 @@ impl MutationStorePort for PostgresMutationStore {
         input: BeginSagaInput,
     ) -> BoxFuture<'_, Result<BeginSagaOutcome, MutationStoreError>> {
         Box::pin(async move {
+            if !is_operational_project_ref(&input.project_ref) || !is_uuid_v4(&input.mutation_id) {
+                return Err(MutationStoreError::InvalidInput(
+                    "project_ref or mutation_id is invalid".to_owned(),
+                ));
+            }
             assert_public_mutation_payload(&input.initial_checkpoint)
                 .map_err(|e| MutationStoreError::InvalidInput(e.to_string()))?;
+            let mutation_id = uuid_param(&input.mutation_id, "mutation_id")?;
             let mut db = self
                 .pool
                 .get()
@@ -596,7 +802,7 @@ impl MutationStorePort for PostgresMutationStore {
                             COALESCE(lease_expires_at > clock_timestamp(), false) AS lease_active \
                      FROM project_mutations \
                      WHERE project_ref = $1 AND mutation_id = $2 FOR UPDATE",
-                    &[&input.project_ref, &input.mutation_id],
+                    &[&input.project_ref, &mutation_id],
                 )
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
@@ -665,7 +871,7 @@ impl MutationStorePort for PostgresMutationStore {
                 if let Some(b) = blocker {
                     return Err(MutationStoreError::ResourceBusy {
                         project_ref: input.project_ref,
-                        blocking_id: b.get("mutation_id"),
+                        blocking_id: b.get::<_, Uuid>("mutation_id").to_string(),
                         operation: b.get("operation"),
                     });
                 }
@@ -676,7 +882,7 @@ impl MutationStorePort for PostgresMutationStore {
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                     &[
                         &input.project_ref,
-                        &input.mutation_id,
+                        &mutation_id,
                         &RELEASE_SAGA_OPERATION,
                         &res_key,
                         &input.request_fingerprint,
@@ -689,7 +895,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             }
 
-            let lease_token = Uuid::new_v4().to_string();
+            let lease_token_uuid = Uuid::new_v4();
+            let lease_token = lease_token_uuid.to_string();
             let lease_secs = f64::from(input.lease_seconds);
             let claimed_row = tx
                 .query_one(
@@ -702,9 +909,9 @@ impl MutationStorePort for PostgresMutationStore {
                      RETURNING resource_key, checkpoint, fencing_epoch",
                     &[
                         &input.project_ref,
-                        &input.mutation_id,
+                        &mutation_id,
                         &input.lease_owner,
-                        &lease_token,
+                        &lease_token_uuid,
                         &lease_secs,
                     ],
                 )
@@ -754,6 +961,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .get()
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let mutation_id = uuid_param(&lease.mutation_id, "mutation_id")?;
+            let lease_token = uuid_param(&lease.lease_token, "lease_token")?;
             let secs = f64::from(lease_seconds);
             let rows = db
                 .execute(
@@ -766,8 +975,8 @@ impl MutationStorePort for PostgresMutationStore {
                        AND lease_expires_at > clock_timestamp()",
                     &[
                         &lease.project_ref,
-                        &lease.mutation_id,
-                        &lease.lease_token,
+                        &mutation_id,
+                        &lease_token,
                         &lease.fencing_epoch,
                         &checkpoint,
                         &secs,
@@ -793,6 +1002,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .get()
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let mutation_id = uuid_param(&lease.mutation_id, "mutation_id")?;
+            let lease_token = uuid_param(&lease.lease_token, "lease_token")?;
             let secs = f64::from(lease_seconds);
             let rows = db
                 .execute(
@@ -804,8 +1015,8 @@ impl MutationStorePort for PostgresMutationStore {
                        AND lease_expires_at > clock_timestamp()",
                     &[
                         &lease.project_ref,
-                        &lease.mutation_id,
-                        &lease.lease_token,
+                        &mutation_id,
+                        &lease_token,
                         &lease.fencing_epoch,
                         &secs,
                     ],
@@ -833,6 +1044,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .get()
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let mutation_id = uuid_param(&lease.mutation_id, "mutation_id")?;
+            let lease_token = uuid_param(&lease.lease_token, "lease_token")?;
             let rows = db
                 .execute(
                     "UPDATE project_mutations \
@@ -844,8 +1057,8 @@ impl MutationStorePort for PostgresMutationStore {
                        AND lease_expires_at > clock_timestamp()",
                     &[
                         &lease.project_ref,
-                        &lease.mutation_id,
-                        &lease.lease_token,
+                        &mutation_id,
+                        &lease_token,
                         &lease.fencing_epoch,
                         &receipt,
                         &http_status,
@@ -877,6 +1090,8 @@ impl MutationStorePort for PostgresMutationStore {
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             let status_str = status.as_str();
+            let mutation_id = uuid_param(&lease.mutation_id, "mutation_id")?;
+            let lease_token = uuid_param(&lease.lease_token, "lease_token")?;
             let rows = db
                 .execute(
                     "UPDATE project_mutations \
@@ -888,8 +1103,8 @@ impl MutationStorePort for PostgresMutationStore {
                        AND lease_expires_at > clock_timestamp()",
                     &[
                         &lease.project_ref,
-                        &lease.mutation_id,
-                        &lease.lease_token,
+                        &mutation_id,
+                        &lease_token,
                         &lease.fencing_epoch,
                         &status_str,
                         &failure_code,
@@ -917,12 +1132,13 @@ impl MutationStorePort for PostgresMutationStore {
                 .get()
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let mutation_uuid = uuid_param(&mutation_id, "mutation_id")?;
             let row = db
                 .query_opt(
                     "SELECT operation, resource_key, request_fingerprint, principal_type, principal_id, \
                             status, checkpoint, receipt, response_status, failure_code, fencing_epoch \
                      FROM project_mutations WHERE project_ref = $1 AND mutation_id = $2",
-                    &[&project_ref, &mutation_id],
+                    &[&project_ref, &mutation_uuid],
                 )
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
@@ -974,7 +1190,7 @@ impl MutationStorePort for PostgresMutationStore {
                        ORDER BY updated_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED \
                      ) \
                      UPDATE project_mutations AS m \
-                     SET status = 'running', lease_owner = $2, lease_token = gen_random_uuid()::text, \
+                     SET status = 'running', lease_owner = $2, lease_token = gen_random_uuid(), \
                          lease_expires_at = clock_timestamp() + ($3 * INTERVAL '1 second'), \
                          fencing_epoch = m.fencing_epoch + 1, updated_at = clock_timestamp() \
                      FROM candidates c \
@@ -993,9 +1209,9 @@ impl MutationStorePort for PostgresMutationStore {
             let mut out = Vec::with_capacity(rows.len());
             for r in rows {
                 let p_ref: String = r.get("project_ref");
-                let m_id: String = r.get("mutation_id");
+                let m_id = r.get::<_, Uuid>("mutation_id").to_string();
                 let epoch: i64 = r.get("fencing_epoch");
-                let token: String = r.get("lease_token");
+                let token = r.get::<_, Uuid>("lease_token").to_string();
                 let record = MutationRecord {
                     project_ref: p_ref.clone(),
                     mutation_id: m_id.clone(),
@@ -1078,6 +1294,314 @@ impl MutationStorePort for PostgresMutationStore {
                 .await
                 .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
             Ok(count as usize)
+        })
+    }
+
+    fn begin_and_claim_resource_mutation(
+        &self,
+        input: BeginResourceMutationInput,
+    ) -> BoxFuture<'_, Result<BeginSagaOutcome, MutationStoreError>> {
+        Box::pin(async move {
+            if !is_operational_project_ref(&input.project_ref) || !is_uuid_v4(&input.mutation_id) {
+                return Err(MutationStoreError::InvalidInput(
+                    "project_ref or mutation_id is invalid".to_owned(),
+                ));
+            }
+            assert_public_mutation_payload(&input.initial_checkpoint)
+                .map_err(|e| MutationStoreError::InvalidInput(e.to_string()))?;
+            let mutation_id = uuid_param(&input.mutation_id, "mutation_id")?;
+            let mut db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let tx = db
+                .transaction()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let _ = tx
+                .query_one(
+                    "SELECT pg_advisory_xact_lock(hashtext('project_mutation'), hashtext($1))",
+                    &[&input.project_ref],
+                )
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+
+            let existing = tx
+                .query_opt(
+                    "SELECT operation, resource_key, request_fingerprint, principal_type, principal_id, \
+                            status, checkpoint, receipt, response_status, failure_code, fencing_epoch, \
+                            COALESCE(lease_expires_at > clock_timestamp(), false) AS lease_active \
+                     FROM project_mutations WHERE project_ref = $1 AND mutation_id = $2 FOR UPDATE",
+                    &[&input.project_ref, &mutation_id],
+                )
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+
+            if let Some(row) = existing {
+                let fp: String = row.get("request_fingerprint");
+                let p_type: String = row.get("principal_type");
+                let p_id: String = row.get("principal_id");
+                let op: String = row.get("operation");
+                let rk: Option<String> = row.get("resource_key");
+                if fp != input.request_fingerprint
+                    || p_type != input.principal.principal_type
+                    || p_id != input.principal.id
+                    || op != input.operation
+                    || rk.as_deref() != Some(input.resource_key.as_str())
+                {
+                    return Err(MutationStoreError::IdentityConflict(input.mutation_id));
+                }
+                let status = MutationStatus::from_db(row.get::<_, &str>("status"))?;
+                let lease_active: bool = row.get("lease_active");
+                let record = MutationRecord {
+                    project_ref: input.project_ref.clone(),
+                    mutation_id: input.mutation_id.clone(),
+                    operation: op,
+                    resource_key: rk,
+                    request_fingerprint: fp,
+                    principal: MutationPrincipal {
+                        principal_type: p_type,
+                        id: p_id,
+                    },
+                    status,
+                    checkpoint: row.get("checkpoint"),
+                    receipt: row.get("receipt"),
+                    response_status: row.get("response_status"),
+                    failure_code: row.get("failure_code"),
+                    fencing_epoch: row.get("fencing_epoch"),
+                };
+                if matches!(
+                    status,
+                    MutationStatus::Succeeded
+                        | MutationStatus::FailedTerminal
+                        | MutationStatus::OutcomeUnknown
+                ) {
+                    tx.commit()
+                        .await
+                        .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+                    return Ok(BeginSagaOutcome::ReplayTerminal(record));
+                }
+                if status == MutationStatus::Running && lease_active {
+                    return Err(MutationStoreError::ResourceBusy {
+                        project_ref: input.project_ref,
+                        blocking_id: input.mutation_id,
+                        operation: record.operation,
+                    });
+                }
+            } else {
+                let blocker = tx
+                    .query_opt(
+                        "SELECT mutation_id, operation FROM project_mutations \
+                         WHERE project_ref = $1 \
+                           AND status IN ('pending', 'running', 'failed_retryable', 'outcome_unknown') \
+                           AND (resource_key = $2 OR operation = 'project.release.apply') \
+                         LIMIT 1 FOR UPDATE",
+                        &[&input.project_ref, &input.resource_key],
+                    )
+                    .await
+                    .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+                if let Some(b) = blocker {
+                    return Err(MutationStoreError::ResourceBusy {
+                        project_ref: input.project_ref,
+                        blocking_id: b.get::<_, Uuid>("mutation_id").to_string(),
+                        operation: b.get("operation"),
+                    });
+                }
+                tx.execute(
+                    "INSERT INTO project_mutations (project_ref, mutation_id, operation, resource_key, \
+                     request_fingerprint, principal_type, principal_id, checkpoint) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                    &[
+                        &input.project_ref,
+                        &mutation_id,
+                        &input.operation,
+                        &input.resource_key,
+                        &input.request_fingerprint,
+                        &input.principal.principal_type,
+                        &input.principal.id,
+                        &input.initial_checkpoint,
+                    ],
+                )
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            }
+
+            let lease_token_uuid = Uuid::new_v4();
+            let lease_token = lease_token_uuid.to_string();
+            let lease_secs = f64::from(input.lease_seconds);
+            let claimed_row = tx
+                .query_one(
+                    "UPDATE project_mutations \
+                     SET status = 'running', lease_owner = $3, lease_token = $4, \
+                         lease_expires_at = clock_timestamp() + ($5 * INTERVAL '1 second'), \
+                         recovery_not_before = COALESCE(recovery_not_before, clock_timestamp()), \
+                         fencing_epoch = fencing_epoch + 1, completed_at = NULL, updated_at = clock_timestamp() \
+                     WHERE project_ref = $1 AND mutation_id = $2 \
+                     RETURNING resource_key, checkpoint, fencing_epoch",
+                    &[
+                        &input.project_ref,
+                        &mutation_id,
+                        &input.lease_owner,
+                        &lease_token_uuid,
+                        &lease_secs,
+                    ],
+                )
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let epoch: i64 = claimed_row.get("fencing_epoch");
+            let record = MutationRecord {
+                project_ref: input.project_ref.clone(),
+                mutation_id: input.mutation_id.clone(),
+                operation: input.operation,
+                resource_key: claimed_row.get("resource_key"),
+                request_fingerprint: input.request_fingerprint,
+                principal: input.principal,
+                status: MutationStatus::Running,
+                checkpoint: claimed_row.get("checkpoint"),
+                receipt: None,
+                response_status: None,
+                failure_code: None,
+                fencing_epoch: epoch,
+            };
+            tx.commit()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            Ok(BeginSagaOutcome::Claimed {
+                record,
+                lease: FencedLease {
+                    project_ref: input.project_ref,
+                    mutation_id: input.mutation_id,
+                    lease_token,
+                    fencing_epoch: epoch,
+                },
+            })
+        })
+    }
+
+    fn active_mutation_for_resource(
+        &self,
+        project_ref: String,
+        resource_key: String,
+    ) -> BoxFuture<'_, Result<Option<MutationRecord>, MutationStoreError>> {
+        Box::pin(async move {
+            let db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let row = db
+                .query_opt(
+                    "SELECT operation, resource_key, request_fingerprint, principal_type, principal_id, \
+                            status, checkpoint, receipt, response_status, failure_code, fencing_epoch \
+                     FROM project_mutations \
+                     WHERE project_ref = $1 AND resource_key = $2 \
+                       AND status IN ('pending', 'running', 'failed_retryable', 'outcome_unknown') \
+                     LIMIT 1",
+                    &[&project_ref, &resource_key],
+                )
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let Some(r) = row else {
+                return Ok(None);
+            };
+            Ok(Some(MutationRecord {
+                project_ref,
+                mutation_id: String::new(),
+                operation: r.get("operation"),
+                resource_key: r.get("resource_key"),
+                request_fingerprint: r.get("request_fingerprint"),
+                principal: MutationPrincipal {
+                    principal_type: r.get("principal_type"),
+                    id: r.get("principal_id"),
+                },
+                status: MutationStatus::from_db(r.get::<_, &str>("status"))?,
+                checkpoint: r.get("checkpoint"),
+                receipt: r.get("receipt"),
+                response_status: r.get("response_status"),
+                failure_code: r.get("failure_code"),
+                fencing_epoch: r.get("fencing_epoch"),
+            }))
+        })
+    }
+
+    fn claim_recoverable_operation(
+        &self,
+        operation: String,
+        lease_owner: String,
+        lease_seconds: u32,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<(MutationRecord, FencedLease)>, MutationStoreError>> {
+        Box::pin(async move {
+            let mut db = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let tx = db
+                .transaction()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let lim = i64::try_from(limit).unwrap_or(16);
+            let secs = f64::from(lease_seconds);
+            let rows = tx
+                .query(
+                    "WITH candidates AS ( \
+                       SELECT project_ref, mutation_id FROM project_mutations \
+                       WHERE operation = $4 \
+                         AND (status = 'failed_retryable' OR (status = 'running' AND lease_expires_at <= clock_timestamp())) \
+                       ORDER BY updated_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED \
+                     ) \
+                     UPDATE project_mutations AS m \
+                     SET status = 'running', lease_owner = $2, lease_token = gen_random_uuid(), \
+                         lease_expires_at = clock_timestamp() + ($3 * INTERVAL '1 second'), \
+                         fencing_epoch = m.fencing_epoch + 1, updated_at = clock_timestamp() \
+                     FROM candidates c \
+                     WHERE m.project_ref = c.project_ref AND m.mutation_id = c.mutation_id \
+                     RETURNING m.project_ref, m.mutation_id, m.operation, m.resource_key, \
+                               m.request_fingerprint, m.principal_type, m.principal_id, \
+                               m.checkpoint, m.fencing_epoch, m.lease_token",
+                    &[&lim, &lease_owner, &secs, &operation],
+                )
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            tx.commit()
+                .await
+                .map_err(|e| MutationStoreError::Storage(e.to_string()))?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in rows {
+                let p_ref: String = r.get("project_ref");
+                let m_id = r.get::<_, Uuid>("mutation_id").to_string();
+                let epoch: i64 = r.get("fencing_epoch");
+                let token = r.get::<_, Uuid>("lease_token").to_string();
+                let record = MutationRecord {
+                    project_ref: p_ref.clone(),
+                    mutation_id: m_id.clone(),
+                    operation: r.get("operation"),
+                    resource_key: r.get("resource_key"),
+                    request_fingerprint: r.get("request_fingerprint"),
+                    principal: MutationPrincipal {
+                        principal_type: r.get("principal_type"),
+                        id: r.get("principal_id"),
+                    },
+                    status: MutationStatus::Running,
+                    checkpoint: r.get("checkpoint"),
+                    receipt: None,
+                    response_status: None,
+                    failure_code: None,
+                    fencing_epoch: epoch,
+                };
+                out.push((
+                    record,
+                    FencedLease {
+                        project_ref: p_ref,
+                        mutation_id: m_id,
+                        lease_token: token,
+                        fencing_epoch: epoch,
+                    },
+                ));
+            }
+            Ok(out)
         })
     }
 }

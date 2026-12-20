@@ -10,12 +10,12 @@ const checkApplicationId = createPrecompiledTypeBoxCheck(ApplicationIdSchema);
 const checkApplicationConfigurationId = createPrecompiledTypeBoxCheck(ApplicationConfigurationIdSchema);
 const checkApplicationReleaseId = createPrecompiledTypeBoxCheck(ApplicationReleaseIdSchema);
 const checkApplicationDeployRequest = createPrecompiledTypeBoxCheck(ApplicationDeployRequestSchema);
-import type { FrontendReleaseService } from "./frontend-release.service";
+import type { FrontendReleaseService } from "./rust-opsd.service";
 import type { ApplicationDeploymentService } from "./application-deployment";
 import type { ApplicationDeployPlans } from "./application-deploy-plan";
 import type { ApplicationConfigurations } from "./application-configuration";
 import type { ApplicationMigrations } from "./application-migrations";
-import type { ApplicationReleaseStorage } from "./application-release-storage";
+import type { ApplicationReleaseStorage } from "./rust-opsd.service";
 import {
   applicationActivationMutations, type ApplicationActivationMutations,
 } from "./application-activation";

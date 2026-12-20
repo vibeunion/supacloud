@@ -52,7 +52,7 @@ describe("performance regressions", () => {
     expect(databaseSource).toContain("Number.isFinite(parsed)");
   });
 
-  test("one-shot CLI commands do not initialize Caddy gateway routes", async () => {
+  test("one-shot CLI commands do not initialize edge gateway routes", async () => {
     const indexSource = await read("../../src/index.ts");
     const serverBranch = indexSource.indexOf("else if (isServerStartupInvocation(args))");
     const gatewayReadyCall = indexSource.indexOf("await waitForGatewayBeforeServe();");
@@ -67,11 +67,10 @@ describe("performance regressions", () => {
     expect(gatewayReconcileCall).toBeLessThan(serveCall);
   });
 
-  test("gateway rebuild-all skips inactive projects", async () => {
-    const gatewaySource = await read("../../src/services/gateway.service.ts");
+  test("Rust edge gateway truth-source query skips paused and deleted projects", async () => {
+    const truthSource = await read("../../../../crates/pingap-edge/src/truth_source.rs");
 
-    expect(gatewaySource).toContain("async rebuildAllTenantConfigs()");
-    expect(gatewaySource).toContain("WHERE status = 'active' AND deleted_at IS NULL");
-    expect(gatewaySource).not.toContain("WHERE status != 'deleted' AND deleted_at IS NULL");
+    expect(truthSource).toContain("WHERE deleted_at IS NULL");
+    expect(truthSource).toContain("lower(status) IN ('active', 'creating')");
   });
 });

@@ -821,7 +821,7 @@ export class DatabaseService {
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
     // Import TenantRuntimeService to avoid shell script dual-path
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       const status = await tenantRuntimeService.startRuntime(projectRef);
       const result = {
@@ -841,7 +841,7 @@ export class DatabaseService {
   async stopRuntime(
     projectRef: string,
   ): Promise<{ success: boolean; error?: string }> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       await tenantRuntimeService.stopRuntime(projectRef);
       return { success: true };
@@ -856,7 +856,7 @@ export class DatabaseService {
   async pauseRuntime(
     projectRef: string,
   ): Promise<{ success: boolean; error?: string }> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       await tenantRuntimeService.pauseProjectRuntime(projectRef);
       return { success: true };
@@ -871,7 +871,7 @@ export class DatabaseService {
   async resumeRuntime(
     projectRef: string,
   ): Promise<{ success: boolean; error?: string }> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       await tenantRuntimeService.resumeProjectRuntime(projectRef);
       return { success: true };
@@ -886,7 +886,7 @@ export class DatabaseService {
   async restartRuntime(
     projectRef: string,
   ): Promise<{ success: boolean; error?: string }> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       await tenantRuntimeService.restartRuntime(projectRef);
       return { success: true };
@@ -901,7 +901,7 @@ export class DatabaseService {
   async getRuntimeStatus(
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       const status = await tenantRuntimeService.checkStatus(projectRef);
       return { success: true, output: JSON.stringify(status) };
@@ -917,7 +917,7 @@ export class DatabaseService {
   async pausePostrust(
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       const status = await tenantRuntimeService.pausePostrust(projectRef);
       return { success: status.actual !== "error", output: JSON.stringify(status) };
@@ -933,7 +933,7 @@ export class DatabaseService {
   async resumePostrust(
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       const status = await tenantRuntimeService.resumePostrust(projectRef);
       return { success: status.actual !== "error", output: JSON.stringify(status) };
@@ -949,7 +949,7 @@ export class DatabaseService {
   async restartPostrust(
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       const status = await tenantRuntimeService.restartPostrust(projectRef);
       return { success: status.actual !== "error", output: JSON.stringify(status) };
@@ -965,7 +965,7 @@ export class DatabaseService {
   async getPostrustStatus(
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       const status = await tenantRuntimeService.statusPostrust(projectRef);
       return { success: true, output: JSON.stringify(status) };
@@ -979,7 +979,7 @@ export class DatabaseService {
   }
 
   async getRuntimePort(projectRef: string): Promise<string> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       const status = await tenantRuntimeService.checkStatus(projectRef);
       return String(status.port);
@@ -992,26 +992,22 @@ export class DatabaseService {
 
   async setupUpstream(
     projectRef: string,
-    pgrstPort: string,
-    gotruePort: string,
-    customApiDomain?: string,
-    opts?: { functionsPort?: number; storagePort?: number; realtimeApiPort?: number; realtimeWsPort?: number },
+    _pgrstPort: string,
+    _gotruePort: string,
+    _customApiDomain?: string,
+    _opts?: { functionsPort?: number; storagePort?: number; realtimeApiPort?: number; realtimeWsPort?: number },
   ): Promise<{ success: boolean; error?: string }> {
-    const { gatewayService } = await import("./gateway.service");
-    return await gatewayService.setupUpstream(
-      projectRef,
-      pgrstPort,
-      gotruePort,
-      customApiDomain,
-      opts,
-    );
+    const { rustOpsdService } = await import("./rust-opsd.service");
+    const res = await rustOpsdService.reconcileGateway({ projectRef });
+    return res.ok ? { success: true } : { success: false, error: res.error || "Edge gateway reconcile failed" };
   }
 
   async removeService(
     projectRef: string,
   ): Promise<{ success: boolean; error?: string }> {
-    const { gatewayService } = await import("./gateway.service");
-    return await gatewayService.removeService(projectRef);
+    const { rustOpsdService } = await import("./rust-opsd.service");
+    const res = await rustOpsdService.reconcileGateway({ projectRef });
+    return res.ok ? { success: true } : { success: false, error: res.error || "Edge gateway reconcile failed" };
   }
 }
 

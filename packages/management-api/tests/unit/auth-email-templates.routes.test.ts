@@ -8,7 +8,7 @@ const restartRuntime = mock(() => Promise.resolve());
 
 const authModule = await import("../../src/middleware/auth");
 const servicesModule = await import("../../src/services");
-const tenantRuntimeModule = await import("../../src/services/tenant-runtime.service");
+const tenantRuntimeModule = await import("../../src/services/rust-opsd.service");
 
 const requireProjectOrAdminAuthSpy = spyOn(authModule, "requireProjectOrAdminAuth").mockImplementation(
   requireProjectOrAdminAuth as typeof authModule.requireProjectOrAdminAuth,

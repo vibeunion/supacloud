@@ -2,7 +2,7 @@ import { $ } from "bun";
 import * as p from "@clack/prompts";
 import { logger } from "../utils/logger";
 
-const GATEWAY_UNIT = "supacloud-caddy";
+const GATEWAY_UNIT = "supacloud-edge-gateway";
 const REALTIME_UNIT = process.env.SUPACLOUD_REALTIME_ENGINE === "container"
   ? "supacloud-realtime"
   : "supacloud-realtime-gateway";

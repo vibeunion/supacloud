@@ -15,7 +15,18 @@ import { quoteIdent } from '../db/database.js'
 import type { EngineUnsubscribe } from '../db/engine.js'
 import { verifyJwt } from '../jwt.js'
 import type { RequestContext } from '../types.js'
-import { corePayloadRef, type CoreRequest, type CoreResponse } from './core-ffi.js'
+import {
+  corePayloadRef,
+  type CoreRequest,
+  type CoreResponse,
+  type ShapeCoreRequest,
+  type ShapeCoreResponse,
+} from './core-ffi.js'
+import {
+  LiteShapeError,
+  LiteShapeStreamEngine,
+  type LiteShapeConnectParams,
+} from './shape-engine.js'
 
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder()
@@ -42,7 +53,14 @@ create table if not exists realtime.crdt_snapshots (
 export interface RealtimeProtocolCore {
   /** Whether the loaded core exposes ABI v2 binary symbols. */
   readonly supportsBinaryV2?: boolean
+  /** Whether the loaded core exposes Shape state-machine FFI symbols (`sc_realtime_core_shape_*`). */
+  readonly supportsShapeV2?: boolean
   call(request: CoreRequest): CoreResponse
+  /**
+   * Optional Shape state-machine FFI bridge (`sc_realtime_core_shape_handle`):
+   * delegates Shape ring-buffer, CDC matching/eviction, cursor codec, and RLS delta filtering to Rust.
+   */
+  callShape?: (request: ShapeCoreRequest) => ShapeCoreResponse
   /**
    * Optional ABI v2 binary fast path (`sc_realtime_core_handle_binary_v2`):
    * ingests Phoenix v2 binary `userBroadcastPush` (`[0x03, ...]`, JSON `encoding === 1`)
@@ -252,6 +270,8 @@ export class RealtimeEngine {
   private corePayloadCounter = 1
   private readonly corePayloadNonce = Math.random().toString(36).slice(2, 10)
   private coreOutcomeDepth = 0
+  /** Embedded Shape stream & RLS-isolated table snapshot engine. */
+  readonly shapes: LiteShapeStreamEngine
 
   constructor(
     private db: Database,
@@ -259,6 +279,7 @@ export class RealtimeEngine {
     private resolveExternalToken?: (token: string) => Promise<RequestContext>,
     options: RealtimeEngineOptions = {}
   ) {
+    this.shapes = new LiteShapeStreamEngine(db, options.core)
     this.core = options.core
     this.ownsCore = options.ownsCore ?? false
     const persistOpt = options.crdtPersistence
@@ -758,8 +779,12 @@ export class RealtimeEngine {
     if (this.crdtRecoverOnStart && this.canPersistCrdt() && !this.crdtCatalogRecovered) {
       await this.recoverCrdtSnapshots()
     }
+    await this.shapes.start()
     if (this.stopCdc) return
-    this.stopCdc = await this.db.onCdcEvent((e) => this.dispatchCdc(e))
+    this.stopCdc = await this.db.onCdcEvent((e) => {
+      void this.dispatchCdc(e)
+      void this.shapes.handleCdcEvent(e)
+    })
     // broadcast-from-database: realtime.send() → pg_notify → fan out to topic
     this.stopDbBroadcast = await this.db.engine.listen('supacloud_lite_realtime_broadcast', (payload) => {
       try {
@@ -770,11 +795,63 @@ export class RealtimeEngine {
     })
   }
 
-  /** Flush pending CRDT snapshots, detach listeners, and close every open socket (server shutdown). */
+  /**
+   * Validates a `/realtime/v1/shapes/:tenant/:shape` WebSocket upgrade token and
+   * ensures the target Shape exists before upgrading the connection.
+   */
+  async authorizeShapeUpgrade(input: {
+    tenantId: string
+    shapeKey: string
+    token: string | undefined
+  }): Promise<RequestContext> {
+    if (!input.token) {
+      throw new LiteShapeError('Missing apikey or bearer token for Shape stream', 401)
+    }
+    let ctx: RequestContext
+    if (this.resolveExternalToken) {
+      try {
+        ctx = await this.resolveExternalToken(input.token)
+      } catch {
+        throw new LiteShapeError('Invalid Shape stream access token', 401)
+      }
+    } else if (this.jwtSecret) {
+      const claims = await verifyJwt(input.token, this.jwtSecret)
+      if (!claims) {
+        throw new LiteShapeError('Invalid Shape stream JWT', 401)
+      }
+      const role = typeof claims.role === 'string' && claims.role ? claims.role : 'authenticated'
+      ctx = { role, claims }
+    } else {
+      ctx = { role: 'anon', claims: null }
+    }
+    const exists = await this.shapes.hasShape(input.tenantId, input.shapeKey)
+    if (!exists) {
+      throw new LiteShapeError(
+        `Shape '${input.shapeKey}' not found for tenant '${input.tenantId}'`,
+        404
+      )
+    }
+    return ctx
+  }
+
+  /** Attach a Shape stream WebSocket or in-process transport socket. */
+  connectShape(
+    socket: RealtimeSocketLike,
+    params: LiteShapeConnectParams
+  ): { onMessage: (data: string | Uint8Array) => void; onClose: () => void } {
+    return this.shapes.connectShape(socket, params)
+  }
+
+  /** Flush pending CRDT & Shape snapshots, detach listeners, and close every open socket (server shutdown). */
   async stop(): Promise<void> {
     let firstError: unknown
     try {
       await this.flushCrdtSnapshots()
+    } catch (error) {
+      firstError ??= error
+    }
+    try {
+      await this.shapes.stop()
     } catch (error) {
       firstError ??= error
     }

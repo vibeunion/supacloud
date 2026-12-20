@@ -1,5 +1,5 @@
 import { applicationReleaseId, type ApplicationReleaseRecord } from "@supacloud/delivery";
-import type { ApplicationRuntimeInput } from "../../src/services/application-runtime";
+import type { ApplicationRuntimeInput } from "../../src/services/rust-opsd.service";
 
 export function runtimeInput(): ApplicationRuntimeInput {
   const release: ApplicationReleaseRecord = {

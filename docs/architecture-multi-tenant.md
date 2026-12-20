@@ -1,13 +1,13 @@
 # SupaCloud Multi-Tenant Architecture
 
-> **Status**: Implemented (Option C+ with Caddy Admin API-Driven Gateway)  
+> **Status**: Implemented (Option C+ with Pingap Edge Gateway Admin API-Driven Gateway)
 > **Last Updated**: 2026-11-10
 
 ## Current Architecture
 
 ```
 ┌──────────────┐     ┌──────────────────┐     ┌───────────────┐
-│  Caddy       │ ──► │ Postrust(:310x) ──► │ supa_tenant_1 │
+│  Pingap       │ ──► │ Postrust(:310x) ──► │ supa_tenant_1 │
 │  Gateway     │     │ GoTrue(:410x)    │     └───────────────┘
 │  :80/:443    │     │ (per-tenant)     │     ┌───────────────┐
 │              │     └──────────────────┘ ──► │ supa_tenant_N │
@@ -35,8 +35,8 @@
                      └──────────────────┘
 ```
 
-> **Note**: SupaCloud natively relies on **Caddy** running as a systemd service.
-> All tenant routing, rate limiting, CORS, and TLS are managed via the Caddy Admin API — no manual config file edits needed.
+> **Note**: SupaCloud natively relies on **Pingap** running as a systemd service.
+> All tenant routing, rate limiting, CORS, and TLS are managed via the Pingap Edge Gateway Admin API — no manual config file edits needed.
 
 ### 1. Postrust REST & Authentication Runtime ⭐ Implemented
 Postrust provides the PostgREST-compatible REST API as a per-tenant process. Authentication supports two explicit product modes:
@@ -65,15 +65,15 @@ In SupAuth shared mode:
 
 This prevents duplicate authentication authorities and avoids exposing the shared global user directory through every tenant's Studio panel.
 
-### 2. Caddy API-Driven Gateway ⭐ Implemented
-Caddy runs as a native systemd service, fully managed via the Caddy Admin API:
-- `GatewayService.ensureServiceAndRoute()` creates/updates Caddy routes per tenant.
+### 2. Pingap API-Driven Gateway ⭐ Implemented
+Pingap runs as a native systemd service, fully managed via the Pingap Edge Gateway Admin API:
+- `GatewayService.ensureServiceAndRoute()` creates/updates Pingap routes per tenant.
 - Per-route CORS, rate-limiting, auth forwarding, and websocket behavior are rendered dynamically into JSON config.
 - Global Automatic HTTPS, security response headers, and TLS issuance policy are configured at the gateway level.
 - **Programmable Rate Limiting**: Per-tenant rate limits can be set via `PUT /v1/projects/:ref/gateway/rate-limit` (supports tier presets or custom second/minute/hour values).
-- Safe delivery optimization is enabled by default at the gateway boundary: REST/GraphQL responses and opaque API-key variants use Caddy `zstd`/`gzip` encoding for responses of at least 1 KiB. Auth, Storage uploads/downloads, Functions, Realtime, and streaming routes keep their existing transport behavior.
-- Static frontend routes and custom static routes serve precompressed sidecars (`br`/`zstd`/`gzip`) directly from `file_server` backed by the kernel page cache and fall back to negotiated response encoding, without a secondary Caddy HTTP cache plugin. Hashed `/_app/*` and `/assets/*` files emit `Cache-Control: public, max-age=<ttl>, immutable` by default; a project can opt into `public` or `disabled` browser cache policies from Web Console **Settings → Delivery optimization** (`GET/PATCH /v1/projects/:ref/config/delivery-optimization`). Missing static assets (`404`), HTML documents (`no-cache`), and the release pointer (`no-store`) remain revalidated or uncached. Negotiated `.avif`/`.webp` sidecars emit matching asset `Cache-Control` and `Vary: Accept`.
-- Storage media render routes (`/storage/v1/render/*`) delegate transform caching and object-deletion/quarantine invalidation directly to the Storage/Image data plane (`image-gateway` and `TransformCacheService`) rather than a gateway-tier disk cache. When project rate limiting is enabled, heavy PDF and video render endpoints (`/storage/v1/render/pdf/*` and `/storage/v1/render/video/*`) remain protected by a dedicated `media_heavy` Caddy `rate_limit` subroute (`20/s`, `300/m`, `5000/h` caps).
+- Safe delivery optimization is enabled by default at the gateway boundary: REST/GraphQL responses and opaque API-key variants use Pingap `zstd`/`gzip` encoding for responses of at least 1 KiB. Auth, Storage uploads/downloads, Functions, Realtime, and streaming routes keep their existing transport behavior.
+- Static frontend routes and custom static routes serve precompressed sidecars (`br`/`zstd`/`gzip`) directly from `file_server` backed by the kernel page cache and fall back to negotiated response encoding, without a secondary Pingap HTTP cache plugin. Hashed `/_app/*` and `/assets/*` files emit `Cache-Control: public, max-age=<ttl>, immutable` by default; a project can opt into `public` or `disabled` browser cache policies from Web Console **Settings → Delivery optimization** (`GET/PATCH /v1/projects/:ref/config/delivery-optimization`). Missing static assets (`404`), HTML documents (`no-cache`), and the release pointer (`no-store`) remain revalidated or uncached. Negotiated `.avif`/`.webp` sidecars emit matching asset `Cache-Control` and `Vary: Accept`.
+- Storage media render routes (`/storage/v1/render/*`) delegate transform caching and object-deletion/quarantine invalidation directly to the Storage/Image data plane (`image-gateway` and `TransformCacheService`) rather than a gateway-tier disk cache. When project rate limiting is enabled, heavy PDF and video render endpoints (`/storage/v1/render/pdf/*` and `/storage/v1/render/video/*`) remain protected by a dedicated `media_heavy` Pingap `rate_limit` subroute (`20/s`, `300/m`, `5000/h` caps).
 - The gateway does not rewrite arbitrary HTML, JavaScript, or authenticated responses. Build-time asset optimization and explicit CDN or image transformation policies remain opt-in.
 - No manual config editing or daemon reload workflow — all changes take effect via Admin API publishing.
 
@@ -103,8 +103,8 @@ Storage object listing is paginated and sorted in SQL rather than loading full o
 
 ### 6. Realtime API & Admin Console
 - **Realtime (Rust gateway)**: The hosted default. It consumes each tenant's logical replication slot. `SUPACLOUD_REALTIME_ENGINE=container` is the explicit Elixir rollback and is not started otherwise. Recommended to remain a shared premium feature or require dedicated high-tier clusters.
-- **Web Console (SVAdmin Hybrid Mount)**: The central dashboard (`web-console`) is fully multi-tenant aware via URL routing parameter `[ref]`. It acts as the Host/SuperAdmin dashboard, but internally relies on the `@svadmin/core` `DataProvider`. When standard CRUD is requested (e.g. Auth Users or DB Tables), the root `+layout.svelte` dynamically bridges SvelteKit routing into SVAdmin's resources array. 
-  - This allows the UI to render `svadmin` `<AutoTable>` and `useList` hooks seamlessly while hitting RESTful routes securely proxied to the tenant specific GoTrue / Postrust instances via the Caddy gateway.
+- **Web Console (SVAdmin Hybrid Mount)**: The central dashboard (`web-console`) is fully multi-tenant aware via URL routing parameter `[ref]`. It acts as the Host/SuperAdmin dashboard, but internally relies on the `@svadmin/core` `DataProvider`. When standard CRUD is requested (e.g. Auth Users or DB Tables), the root `+layout.svelte` dynamically bridges SvelteKit routing into SVAdmin's resources array.
+  - This allows the UI to render `svadmin` `<AutoTable>` and `useList` hooks seamlessly while hitting RESTful routes securely proxied to the tenant specific GoTrue / Postrust instances via the Pingap gateway.
 
 ### 7. Edge Function Preheating ⭐ Implemented
 When a function is deployed via the Management API:
@@ -121,7 +121,7 @@ When a function is deployed via the Management API:
 - Mutations and invalidation notifications commit in the same PostgreSQL transaction. Reconnect clears the tenant L1 before reads resume.
 - Web Console operations go through the authenticated Management API proxy. The browser never receives the internal service token or connects to the private runtime port (Docker `9010`, systemd default `9011`); the proxy exposes bounded platform/project status, exact-key operations, and a project-ref-confirmed namespace flush.
 - Namespace flush deletes cached rows and emits the `clearNamespace` invalidation in one PostgreSQL transaction, then clears that runtime instance's L1 only after commit.
-- The service has no Caddy route or host port and does not implement queues or platform rate limiting. PGMQ and Caddy remain the sole owners of those capabilities.
+- The service has no Pingap route or host port and does not implement queues or platform rate limiting. PGMQ and Pingap remain the sole owners of those capabilities.
 
 ## Additional Issues Found
 

@@ -28,7 +28,7 @@ function ownEntries(value: unknown, message: string): Array<[string, unknown]> {
 
 /**
  * Normalize the optional per-site response headers for a static frontend
- * deployment. Values are emitted as Caddy `headers` response `set` entries,
+ * deployment. Values are emitted as edge gateway response header entries,
  * so names and values must never be able to break out of the route document.
  */
 export function normalizeFrontendResponseHeaders(value: unknown): Record<string, string> | undefined {

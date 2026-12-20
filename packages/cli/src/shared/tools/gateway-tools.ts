@@ -1,13 +1,12 @@
 /**
- * Gateway / Caddy — Compound tool.
+ * Gateway (Pingap) — Compound tool.
  *
- * SupaCloud injects gateway configuration as JSON through the Caddy Admin API (POST /load),
- * rather than writing a Caddyfile. This tool exposes these managed endpoints to the CLI:
+ * SupaCloud injects gateway configuration as autonomous Rust Pingap TOML state with loopback RPC barriers. This tool exposes these managed endpoints to the CLI:
  *   - CRUD for custom gateway routes (reverse_proxy / static site / redirect)
  *   - Gateway configuration (rate limit tiers, CORS, JWT)
  *   - Certificate automation (lego issuance/renewal, manual certificate deployment)
  *   - Full rebuild (propagates template/CORS changes to all tenants)
- *   - Custom domains (bind to Caddy TLS routes)
+ *   - Custom domains (bind to Pingap TLS routes)
  *
  * Note: These endpoints require admin privileges and must use an admin API token.
  */
@@ -82,7 +81,7 @@ export function registerGatewayTools(
 
     registerTool(server,
         "gateway",
-        `Gateway / Caddy 配置（通过 JSON Admin API 注入）。要求 admin 权限。
+        `Gateway (Pingap) 配置（由 Rust Pingap 自治对账并经本地控制面触发）。要求 admin 权限。
 Actions: routes, upsert_route, update_route, delete_route, config, get_certificate, update_certificate, issue_certificate, deploy_certificate, rebuild, custom_hostname, set_custom_hostname, delete_custom_hostname, verify_custom_hostname`,
         {
             action: withDescription(stringEnum([

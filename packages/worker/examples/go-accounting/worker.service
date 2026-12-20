@@ -8,6 +8,7 @@ StartLimitBurst=5
 Type=exec
 User=scw-native
 EnvironmentFile=/etc/scw/native.env
+Environment=WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock
 ExecStart=/opt/scw/native/current/accounting-worker
 Restart=on-failure
 RestartSec=5

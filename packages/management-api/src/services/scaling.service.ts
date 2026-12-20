@@ -3,7 +3,7 @@ import { logger } from "../utils/logger";
 import { shellService } from './shell.service';
 import { projectRepository } from '../repositories/project.repository';
 import { normalizeProjectConfig } from '../utils/project-config';
-import { gatewayService } from './gateway.service';
+import { rustOpsdService } from './rust-opsd.service';
 import {
     getScalingRuntimeLifecycle,
     recordProjectActivity,
@@ -514,8 +514,18 @@ export class ScalingService {
             throw new Error(replicaResult.error || "replica initialization failed");
         }
 
-        const gatewayResult = await gatewayService.addUpstreamTarget(projectRef, ip);
-        if (!gatewayResult.success) {
+        const active: ReadReplicaRecord = {
+            ...record,
+            status: "active",
+            updated_at: nowIso(),
+        };
+        await projectRepository.updateConfig(projectRef, {
+            ...config,
+            read_replicas: nextReplicas.map((replica) => replica.id === record.id ? active : replica),
+        });
+
+        const gatewayResult = await rustOpsdService.reconcileGateway({ projectRef });
+        if (!gatewayResult.ok) {
             const failed: ReadReplicaRecord = {
                 ...record,
                 status: "failed",
@@ -528,16 +538,6 @@ export class ScalingService {
             });
             throw new Error(gatewayResult.error || "gateway registration failed");
         }
-
-        const active: ReadReplicaRecord = {
-            ...record,
-            status: "active",
-            updated_at: nowIso(),
-        };
-        await projectRepository.updateConfig(projectRef, {
-            ...config,
-            read_replicas: nextReplicas.map((replica) => replica.id === record.id ? active : replica),
-        });
         return active;
     }
 
@@ -555,8 +555,14 @@ export class ScalingService {
             read_replicas: replicas.map((replica) => replica.id === replicaId ? deleting : replica),
         });
 
-        const gatewayResult = await gatewayService.removeUpstreamTarget(projectRef, existing.ip);
-        if (!gatewayResult.success) {
+        const deleted: ReadReplicaRecord = { ...existing, status: "deleted", updated_at: nowIso() };
+        await projectRepository.updateConfig(projectRef, {
+            ...config,
+            read_replicas: replicas.map((replica) => replica.id === replicaId ? deleted : replica),
+        });
+
+        const gatewayResult = await rustOpsdService.reconcileGateway({ projectRef });
+        if (!gatewayResult.ok) {
             const failed: ReadReplicaRecord = {
                 ...existing,
                 status: "failed",
@@ -569,12 +575,6 @@ export class ScalingService {
             });
             throw new Error(gatewayResult.error || "gateway removal failed");
         }
-
-        const deleted: ReadReplicaRecord = { ...existing, status: "deleted", updated_at: nowIso() };
-        await projectRepository.updateConfig(projectRef, {
-            ...config,
-            read_replicas: replicas.map((replica) => replica.id === replicaId ? deleted : replica),
-        });
         return deleted;
     }
 }

@@ -2,9 +2,61 @@ pub mod async_scheduler;
 pub mod cron;
 pub mod crypto;
 pub mod egress_policy;
+pub mod hotpath_admission;
 pub mod log_pipeline;
+pub mod outbox_relay;
+pub mod poller_wakeup;
 pub mod pool;
 pub mod server;
+
+/// Canonical host UNIX Domain Socket path shared between `supacloud-worker-supervisor.service`
+/// (`RuntimeDirectory=supacloud`) and isolated project/application Worker units.
+pub const DEFAULT_WORKER_SUPERVISOR_UDS_PATH: &str = "/run/supacloud/worker-supervisor.sock";
+
+pub fn resolve_worker_supervisor_uds_path_from_env(
+    raw_env: Option<&str>,
+    default_runtime_dir_exists: bool,
+) -> Option<std::path::PathBuf> {
+    if let Some(trimmed) = raw_env.map(str::trim).filter(|s| !s.is_empty()) {
+        if matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "off" | "none" | "disabled" | "false" | "0"
+        ) {
+            return None;
+        }
+        return Some(std::path::PathBuf::from(trimmed));
+    }
+    if default_runtime_dir_exists {
+        Some(std::path::PathBuf::from(DEFAULT_WORKER_SUPERVISOR_UDS_PATH))
+    } else {
+        None
+    }
+}
+
+pub fn resolve_worker_supervisor_uds_mode(
+    raw_mode_env: Option<&str>,
+    has_internal_token: bool,
+) -> u32 {
+    if let Some(trimmed) = raw_mode_env.map(str::trim).filter(|s| !s.is_empty()) {
+        let stripped = trimmed.strip_prefix("0o").unwrap_or(trimmed);
+        if let Ok(parsed) = u32::from_str_radix(stripped, 8) {
+            if parsed > 0 && parsed <= 0o777 {
+                return parsed;
+            }
+        }
+    }
+    if has_internal_token {
+        0o666
+    } else {
+        0o660
+    }
+}
+
+pub fn is_worker_supervisor_tcp_disabled(raw_env: Option<&str>) -> bool {
+    raw_env
+        .map(str::trim)
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
 
 pub async fn run_worker_supervisor_from_env() {
     use std::sync::Arc;
@@ -64,6 +116,7 @@ pub async fn run_worker_supervisor_from_env() {
     )
     .expect("invalid WORKER_SUPERVISOR bind address");
 
+    let has_auth_token = internal_token.is_some();
     let app = server::build_supervisor_router(Arc::new(server::SupervisorHttpState {
         pool,
         bun_worker_url,
@@ -72,32 +125,70 @@ pub async fn run_worker_supervisor_from_env() {
         task_aborts,
         scheduler_runtime: scheduler_runtime.clone(),
         log_pipeline_metrics: log_pipeline_runtime.as_ref().map(|r| r.metrics.clone()),
+        poller_coordinator: Arc::new(poller_wakeup::AdaptivePollerCoordinator::new()),
+        bounded_admission: Arc::new(hotpath_admission::BoundedAdmissionController::default()),
         internal_token,
     }));
 
-    #[cfg(unix)]
-    let uds_task = std::env::var("WORKER_SUPERVISOR_UDS_PATH")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(|p| {
-            let sock = std::path::PathBuf::from(p.trim());
-            tracing::info!(
-                "supacloud-worker-supervisor UDS listener bound at {}",
-                sock.display()
-            );
-            let app_uds = app.clone();
-            let tok = lifecycle.token();
-            tokio::spawn(async move {
-                let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock, app_uds, tok).await;
-            })
-        });
+    let disable_tcp = is_worker_supervisor_tcp_disabled(
+        std::env::var("WORKER_SUPERVISOR_DISABLE_TCP")
+            .ok()
+            .as_deref(),
+    );
 
-    tracing::info!("SupaCloud Rust Worker Pool Supervisor listening on http://{addr}");
-    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .unwrap();
+    #[cfg(unix)]
+    let uds_task = {
+        let env_uds = std::env::var("WORKER_SUPERVISOR_UDS_PATH").ok();
+        let default_dir_ready = std::path::Path::new("/run/supacloud").is_dir() || disable_tcp;
+        let uds_mode = resolve_worker_supervisor_uds_mode(
+            std::env::var("WORKER_SUPERVISOR_UDS_MODE").ok().as_deref(),
+            has_auth_token,
+        );
+        resolve_worker_supervisor_uds_path_from_env(env_uds.as_deref(), default_dir_ready).map(
+            |sock| {
+                let uds_listener =
+                    supacloud_runtime_core::uds::bind_unix_socket_with_mode(&sock, uds_mode)
+                        .expect("failed to bind WORKER_SUPERVISOR_UDS_PATH");
+                tracing::info!(
+                    "supacloud-worker-supervisor UDS listener bound at {} (mode {:04o})",
+                    sock.display(),
+                    uds_mode
+                );
+                let app_uds = app.clone();
+                let tok = lifecycle.token();
+                tokio::spawn(async move {
+                    let _ = axum::serve(uds_listener, app_uds)
+                        .with_graceful_shutdown(async move {
+                            tok.cancelled().await;
+                        })
+                        .await;
+                    let _ = std::fs::remove_file(&sock);
+                })
+            },
+        )
+    };
+
+    #[cfg(unix)]
+    let has_uds = uds_task.is_some();
+    #[cfg(not(unix))]
+    let has_uds = false;
+
+    if disable_tcp {
+        assert!(
+            has_uds,
+            "WORKER_SUPERVISOR_DISABLE_TCP=1 requires an active UDS socket listener"
+        );
+        tracing::info!("SupaCloud Rust Worker Pool Supervisor running in UDS-only zero-TCP mode");
+        shutdown_signal().await;
+    } else {
+        let proto = "http";
+        tracing::info!("SupaCloud Rust Worker Pool Supervisor listening on {proto}://{addr}");
+        let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+            .unwrap();
+    }
     lifecycle.cancel();
     #[cfg(unix)]
     if let Some(t) = uds_task {
@@ -459,6 +550,10 @@ mod tests {
             task_aborts,
             scheduler_runtime: None,
             log_pipeline_metrics: None,
+            poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(
+                crate::hotpath_admission::BoundedAdmissionController::default(),
+            ),
             internal_token: Some("sup-secret-token".to_owned()),
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -505,5 +600,384 @@ mod tests {
         assert_eq!(ok_cancel["cancelled"], true);
         assert_eq!(ok_cancel["aborted_in_flight"], true);
         assert!(*rx.borrow_and_update());
+    }
+
+    #[tokio::test]
+    async fn worker_hotpath_v1_endpoints_enforce_auth_and_state_transitions() {
+        let driver = Arc::new(MockDriver {
+            hang_destroy: AtomicBool::new(false),
+            kills: AtomicUsize::new(0),
+        });
+        let pool = Arc::new(WorkerPoolSupervisor::new(
+            2,
+            4,
+            128 * 1024 * 1024,
+            Duration::from_millis(50),
+            driver,
+        ));
+        let token = "x".repeat(32);
+        let closed_bun = format!("{}://127.0.0.1:9", "http");
+        let app = build_supervisor_router(Arc::new(SupervisorHttpState {
+            pool,
+            bun_worker_url: closed_bun,
+            http: reqwest::Client::new(),
+            scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
+            task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
+            scheduler_runtime: None,
+            log_pipeline_metrics: None,
+            poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(crate::hotpath_admission::BoundedAdmissionController::new(
+                8, 1,
+            )),
+            internal_token: Some(token.clone()),
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("{}://{}", "http", addr);
+        let client = reqwest::Client::new();
+        let bearer = format!("Bearer {token}");
+
+        let unauth = client
+            .post(format!("{base}/v1/wakeup/channel"))
+            .json(&json!({ "queueName": "scw_reports" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let acct: Value = client
+            .post(format!("{base}/v1/accounting/normalize"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "schemaVersion": 1,
+                "projectRef": "tenant-a",
+                "operationId": "op:acct:1",
+                "records": [{
+                    "sessionId": "sess-1",
+                    "sequence": "1",
+                    "kind": "interim",
+                    "inputOctets": "18446744073709551615",
+                    "outputOctets": "9007199254740993",
+                    "recordedAt": "2026-10-04T08:00:00+08:00"
+                }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(acct["records"][0]["inputOctets"], "18446744073709551615");
+        assert_eq!(acct["records"][0]["recordedAt"], "2026-10-04T00:00:00Z");
+
+        let ch: Value = client
+            .post(format!("{base}/v1/wakeup/channel"))
+            .header("authorization", &bearer)
+            .json(&json!({ "queueName": "scw_reports" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ch["channel"].as_str().unwrap().len(), 63);
+
+        let sig: Value = client
+            .post(format!("{base}/v1/wakeup/signal"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "queueName": "scw_reports",
+                "jobKey": "job:42"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sig["pendingWakeups"], 1);
+
+        let poll: Value = client
+            .post(format!("{base}/v1/polling/evaluate"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "queueName": "scw_reports",
+                "policy": { "minIntervalMs": 25, "maxIntervalMs": 500, "idleBackoffFactor": 2.0 },
+                "messageCount": 0
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(poll["immediateRewake"], true);
+        assert_eq!(poll["recommendedSleepMs"], 0);
+        assert_eq!(poll["coalescedWakeupsDrained"], 1);
+        assert_eq!(poll["lastWakeupJobKey"], "job:42");
+
+        let admit1: Value = client
+            .post(format!("{base}/v1/admission/evaluate"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "group": "reports",
+                "queueName": "scw_reports",
+                "shardCount": 4,
+                "orderingKey": "org-1",
+                "operationId": "op-1",
+                "fingerprint": "a".repeat(64),
+                "payloadBytes": 256,
+                "maxGroupInflight": 1
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(admit1["admitted"], true);
+        assert_eq!(admit1["replay"], false);
+
+        let admit_full = client
+            .post(format!("{base}/v1/admission/evaluate"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "group": "reports",
+                "queueName": "scw_reports",
+                "shardCount": 4,
+                "orderingKey": "org-2",
+                "operationId": "op-2",
+                "fingerprint": "b".repeat(64),
+                "payloadBytes": 256,
+                "maxGroupInflight": 1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(admit_full.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        let full_json: Value = admit_full.json().await.unwrap();
+        assert_eq!(full_json["code"], "WORKER_QUEUE_FULL");
+
+        let rel: Value = client
+            .post(format!("{base}/v1/admission/release"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "projectRef": "tenant-a",
+                "group": "reports",
+                "operationId": "op-1",
+                "terminalState": "succeeded"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rel["released"], true);
+        assert_eq!(rel["groupOutstanding"], 0);
+
+        let planned: Value = client
+            .post(format!("{base}/v1/outbox/plan-batch"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "nowIso": "2026-12-19T00:00:00Z",
+                "maxAttempts": 3,
+                "registeredHandlers": ["order.created"],
+                "hasDefaultHandler": false,
+                "items": [
+                    { "eventId": "10", "queueName": "orders", "eventType": "order.created", "attempts": 0 },
+                    { "eventId": "11", "queueName": "orders", "eventType": "order.unknown", "attempts": 0 }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(planned["items"][0]["routeKind"], "event_type");
+        assert_eq!(planned["items"][1]["routeKind"], "unroutable");
+
+        let eval_out: Value = client
+            .post(format!("{base}/v1/outbox/evaluate-outcomes"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "nowIso": "2026-12-19T00:00:00Z",
+                "maxAttempts": 3,
+                "policy": planned["policy"],
+                "outcomes": [
+                    { "eventId": "10", "attempt": 1, "delivered": false, "unroutable": false, "errorMessage": "timeout" },
+                    { "eventId": "11", "attempt": 1, "delivered": false, "unroutable": true, "errorMessage": "No handler" }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(eval_out["retried"], 1);
+        assert_eq!(eval_out["deadLettered"], 1);
+
+        let sla: Value = client
+            .post(format!("{base}/v1/sla/evaluate"))
+            .header("authorization", &bearer)
+            .json(&json!({
+                "nowIso": "2026-12-19T05:00:00Z",
+                "workflow": {
+                    "key": "expense_approval",
+                    "terminal": ["approved", "rejected"],
+                    "transitions": [{ "from": "pending_manager", "event": "escalate", "to": "pending_vp" }]
+                },
+                "slaPolicies": [{
+                    "state": "pending_manager",
+                    "slaHours": 4.0,
+                    "escalationEvent": "escalate",
+                    "escalationRole": "vp_finance"
+                }],
+                "alreadyEscalatedKeys": [],
+                "instances": [{
+                    "definitionKey": "expense_approval",
+                    "tenantId": "t-1",
+                    "entityId": "exp-99",
+                    "state": "pending_manager",
+                    "rowVersion": 2,
+                    "enteredStateAtIso": "2026-12-19T00:00:00Z"
+                }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sla["overdue"], 1);
+        assert_eq!(sla["actions"][0]["targetState"], "pending_vp");
+        assert_eq!(sla["actions"][0]["overdueMs"], 3_600_000);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worker_hotpath_v1_endpoints_serve_over_unix_domain_socket() {
+        let driver = Arc::new(MockDriver {
+            hang_destroy: AtomicBool::new(false),
+            kills: AtomicUsize::new(0),
+        });
+        let pool = Arc::new(WorkerPoolSupervisor::new(
+            2,
+            4,
+            128 * 1024 * 1024,
+            Duration::from_millis(50),
+            driver,
+        ));
+        let token = "u".repeat(32);
+        let closed_bun = format!("{}://127.0.0.1:9", "http");
+        let app = build_supervisor_router(Arc::new(SupervisorHttpState {
+            pool,
+            bun_worker_url: closed_bun,
+            http: reqwest::Client::new(),
+            scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
+            task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
+            scheduler_runtime: None,
+            log_pipeline_metrics: None,
+            poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(crate::hotpath_admission::BoundedAdmissionController::new(
+                8, 2,
+            )),
+            internal_token: Some(token.clone()),
+        }));
+
+        let tmp = tempfile::Builder::new()
+            .prefix("scw-uds-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock_path = tmp.path().join("sup.sock");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let sock_bg = sock_path.clone();
+        let cancel_bg = cancel.clone();
+        let srv_task = tokio::spawn(async move {
+            let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock_bg, app, cancel_bg).await;
+        });
+
+        for _ in 0..50 {
+            if sock_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(sock_path.exists(), "UDS socket was not created");
+
+        let bearer = format!("Bearer {token}");
+        let body = serde_json::to_vec(&json!({
+            "projectRef": "tenant-uds",
+            "queueName": "scw_uds_jobs",
+            "policy": { "minIntervalMs": 20, "maxIntervalMs": 400, "idleBackoffFactor": 2.0 },
+            "messageCount": 0
+        }))
+        .unwrap();
+
+        let (status, resp_bytes) = supacloud_runtime_core::uds::uds_http1_exchange(
+            &sock_path,
+            "POST",
+            "/v1/polling/evaluate",
+            &[
+                ("authorization", &bearer),
+                ("content-type", "application/json"),
+            ],
+            &body,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 200);
+        let parsed: Value = serde_json::from_slice(&resp_bytes).unwrap();
+        assert_eq!(parsed["recommendedSleepMs"], 40);
+        assert_eq!(parsed["wakeupChannel"].as_str().unwrap().len(), 63);
+
+        cancel.cancel();
+        let _ = srv_task.await;
+    }
+
+    #[test]
+    fn default_uds_path_and_mode_resolution_handles_runtime_dir_and_explicit_overrides() {
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_path_from_env(None, true),
+            Some(std::path::PathBuf::from(
+                crate::DEFAULT_WORKER_SUPERVISOR_UDS_PATH
+            ))
+        );
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_path_from_env(None, false),
+            None
+        );
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_path_from_env(Some("disabled"), true),
+            None
+        );
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_path_from_env(Some("/tmp/custom.sock"), false),
+            Some(std::path::PathBuf::from("/tmp/custom.sock"))
+        );
+        assert_eq!(crate::resolve_worker_supervisor_uds_mode(None, true), 0o666);
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_mode(None, false),
+            0o660
+        );
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_mode(Some("0660"), true),
+            0o660
+        );
+        assert!(crate::is_worker_supervisor_tcp_disabled(Some("1")));
+        assert!(crate::is_worker_supervisor_tcp_disabled(Some("true")));
+        assert!(crate::is_worker_supervisor_tcp_disabled(Some("ON")));
+        assert!(!crate::is_worker_supervisor_tcp_disabled(Some("0")));
+        assert!(!crate::is_worker_supervisor_tcp_disabled(None));
     }
 }

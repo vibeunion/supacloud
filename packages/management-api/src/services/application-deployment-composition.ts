@@ -1,22 +1,22 @@
 import { getProjectDb, resolveDbName, sql } from "../db";
 import { getAuthRuntimeDescriptor } from "./auth-runtime.service";
-import { gatewayService } from "./gateway.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import {
   ApplicationDeploymentService,
   type ApplicationDeploymentDependencies,
 } from "./application-deployment";
 import { createApplicationRoutes } from "../routes/applications";
 import { createWorkspaceReleaseRoutes } from "../routes/workspace-releases";
-import { ApplicationDeploymentEvidenceStorage } from "./application-deployment-evidence";
-import { ApplicationDeploymentEvidenceObserver } from "./application-deployment-evidence-observer";
-import { ApplicationActiveStorage } from "./application-active-storage";
+import { ApplicationDeploymentEvidenceStorage } from "./rust-opsd.service";
+import { ApplicationDeploymentEvidenceObserver } from "./rust-opsd.service";
+import { ApplicationActiveStorage } from "./rust-opsd.service";
 import { ApplicationConfigurations } from "./application-configuration";
 import { ApplicationMigrations } from "./application-migrations";
-import { ApplicationReadiness } from "./application-readiness";
-import { ApplicationReleaseStorage } from "./application-release-storage";
-import { ApplicationSystemdRuntime } from "./application-runtime";
+import { ApplicationReadiness } from "./rust-opsd.service";
+import { ApplicationReleaseStorage } from "./rust-opsd.service";
+import { ApplicationSystemdRuntime } from "./rust-opsd.service";
 import { ApplicationRuntimeAllocations } from "./application-runtime-allocation";
-import { ApplicationRuntimeFiles } from "./application-runtime-files";
+import { ApplicationRuntimeFiles } from "./rust-opsd.service";
 import { createApplicationCompatibilityVerifier } from "./application-compatibility";
 import { createApplicationWorkerRetirementChecks } from "./application-worker-retirement";
 import { ApplicationPreviewService } from "./application-preview.service";
@@ -34,8 +34,8 @@ import { ApplicationReleaseTransfers } from "./application-release-transfer";
 import { createApplicationSmokeVerifier } from "./application-smoke";
 import { ApplicationDeployPlans } from "./application-deploy-plan";
 import { ApplicationDeploymentOrchestrator } from "./application-deployment-orchestrator";
-import { frontendReleaseService } from "./frontend-release.service";
-import { tenantRuntimeService } from "./tenant-runtime.service";
+import { frontendReleaseService } from "./rust-opsd.service";
+import { tenantRuntimeService } from "./rust-opsd.service";
 import { provisionApplicationWorkerQueues } from "./application-worker-queues";
 
 type CompatibilityInput = Parameters<
@@ -71,12 +71,12 @@ export async function verifyApplicationPlatformAvailability(
     throwCompatibility("APPLICATION_RUNTIME_ENVIRONMENT_MISMATCH");
   }
 
-  const runtime = await (await import("./tenant-runtime.service")).tenantRuntimeService.checkStatus(projectRef);
+  const runtime = await (await import("./rust-opsd.service")).tenantRuntimeService.checkStatus(projectRef);
   if (runtime.status !== "running" || runtime.health !== "healthy") {
     throwCompatibility("APPLICATION_TENANT_RUNTIME_NOT_READY");
   }
 
-  const postrust = await (await import("./tenant-runtime.service"))
+  const postrust = await (await import("./rust-opsd.service"))
     .tenantRuntimeService.statusPostrust(projectRef);
   if (postrust.health !== "healthy" || postrust.actual !== "running") {
     throwCompatibility("APPLICATION_POSTRUST_NOT_READY");
@@ -158,11 +158,11 @@ export function createDefaultApplicationRouteComposition(
     },
     files,
     runtime,
-    gateway: gatewayService,
+    gateway: rustOpsdService.applicationDeploymentGateway,
     retirementVerifier: async ({ allocation, configuration }) => {
       const gatewayInput = { runtime: allocation.runtime, hosts: configuration.hosts };
       await runtime.requireStopped(allocation.runtime);
-      await gatewayService.verifyApplicationRouteAbsent(gatewayInput);
+      await rustOpsdService.verifyApplicationGatewayRouteAbsent(gatewayInput);
     },
   };
 

@@ -4,7 +4,7 @@ import { FrontendService, frontendService } from "../../src/services/frontend.se
 import {
   FrontendReleaseError,
   frontendReleaseService,
-} from "../../src/services/frontend-release.service";
+} from "../../src/services/rust-opsd.service";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import * as filesystem from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1220,7 +1220,7 @@ describe("Frontend deployment upload routes", () => {
 
   test("rejects immutable upload before reading its body when storage mutations are unsupported", async () => {
     const preflight = spyOn(frontendReleaseService, "prepareReleaseUpload").mockRejectedValue(
-      new (await import("../../src/services/frontend-release.service")).FrontendReleaseError(
+      new (await import("../../src/services/rust-opsd.service")).FrontendReleaseError(
         "FRONTEND_RELEASE_STORAGE_PLATFORM_UNSUPPORTED",
         503,
         "Immutable frontend release storage requires Linux directory binding",

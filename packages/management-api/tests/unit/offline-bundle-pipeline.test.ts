@@ -7,7 +7,7 @@ import {
   generateOfflineBundleSigningKeyPair,
   resolveLinuxDistroCompatibility,
 } from "../../../delivery/src/offline-bundle";
-import { buildOfflineBundle } from "../../../../scripts/build_offline_bundle";
+import { buildOfflineBundle } from "../helpers/offline-bundle-cli";
 import {
   applyStagedOfflineBundle,
   completeChunkedBundleUpload,

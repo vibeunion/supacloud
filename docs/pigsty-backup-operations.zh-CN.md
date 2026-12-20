@@ -128,7 +128,7 @@ Pigsty 备份就绪度仅仅是数据库层的门禁。一次完整的 SupaCloud
 2. 恢复数据库并记录实际恢复时间戳。
 3. 恢复项目的对象存储数据与运行时元数据。
 4. 对齐数据库迁移（migrations）与组件版本。
-5. 验证 Management API、Caddy、PostgREST、GoTrue、Edge Runtime、Realtime 与 pgredis 的健康状态。
+5. 验证 Management API、Pingap、PostgREST、GoTrue、Edge Runtime、Realtime 与 pgredis 的健康状态。
 6. 验证已认证请求成功，以及跨租户访问被拦截拒绝。
 7. 记录实测 RPO、RTO、备份标识及未解决的偏差。
 

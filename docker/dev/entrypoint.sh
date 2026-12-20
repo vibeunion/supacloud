@@ -86,8 +86,8 @@ start_detached victorialogs /usr/local/bin/victoria-logs-prod \
   -retentionPeriod="${VICTORIALOGS_RETENTION:-7d}" \
   -httpListenAddr=:9428
 
-start_detached caddy caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
-wait_for_http caddy "http://127.0.0.1:2019/config/"
+start_detached edge-gateway /usr/local/bin/supacloud-edge-gateway -c /etc/supacloud/pingap/pingap.toml --admin 127.0.0.1:2019
+wait_for_http edge-gateway "http://127.0.0.1:2019/health"
 
 start_detached data-gateway env \
   DATA_GATEWAY_BIND_HOST="${DATA_GATEWAY_BIND_HOST:-127.0.0.1}" \

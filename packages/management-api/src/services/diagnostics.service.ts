@@ -7,6 +7,7 @@ import { nanoid } from "nanoid";
 import type {
   DiagnosticCheckResult,
   DiagnosticContext,
+  DiagnosticRepairLogRow,
   DiagnosticRun,
   DiagnosticResultRow,
   DiagnosticRunSummary,
@@ -31,6 +32,17 @@ function nullableStringField(row: Record<string, unknown>, key: string): string 
 function runScope(value: unknown): DiagnosticScope {
   if (value === "project" || value === "platform") return value;
   throw new TypeError("Invalid diagnostic run scope");
+}
+
+function nullableRunScope(value: unknown): DiagnosticScope | null {
+  if (value === null || value === undefined) return null;
+  return runScope(value);
+}
+
+function booleanField(row: Record<string, unknown>, key: string): boolean {
+  const value = row[key];
+  if (typeof value !== "boolean") throw new TypeError(`Missing diagnostic boolean field: ${key}`);
+  return value;
 }
 
 function runStatus(value: unknown): DiagnosticRun["status"] {
@@ -189,6 +201,131 @@ export async function getRunResults(runId: string): Promise<DiagnosticResultRow[
     metadata: diagnosticMetadata(r["metadata"]),
     createdAt: diagnosticDate(r["created_at"]),
   }));
+}
+
+function mapRepairLogRow(r: Record<string, unknown>): DiagnosticRepairLogRow {
+  return {
+    id: stringField(r, "id"),
+    resultId: stringField(r, "result_id"),
+    runId: nullableStringField(r, "run_id"),
+    scope: nullableRunScope(r["scope"]),
+    projectRef: nullableStringField(r, "project_ref"),
+    checkId: stringField(r, "check_id"),
+    success: booleanField(r, "success"),
+    message: stringField(r, "message"),
+    appliedCommand: nullableStringField(r, "applied_command"),
+    createdAt: diagnosticDate(r["created_at"]),
+  };
+}
+
+export async function getRunRepairLogs(runId: string): Promise<DiagnosticRepairLogRow[]> {
+  const rows = await sql`
+    SELECT
+      l.id::text AS id,
+      l.result_id,
+      r.run_id,
+      dr.scope,
+      dr.project_ref,
+      l.check_id,
+      l.success,
+      l.message,
+      l.applied_command,
+      l.created_at
+    FROM diagnostic_repair_logs l
+    INNER JOIN diagnostic_results r ON r.id = l.result_id
+    LEFT JOIN diagnostic_runs dr ON dr.id = r.run_id
+    WHERE r.run_id = ${runId}
+    ORDER BY l.created_at DESC, l.id DESC
+  `;
+  return rows.map(mapRepairLogRow);
+}
+
+export async function getResultRepairLogs(
+  resultId: string,
+  scopeFilter?: { scope: DiagnosticScope; projectRef?: string },
+): Promise<DiagnosticRepairLogRow[]> {
+  const rows = scopeFilter
+    ? await sql`
+        SELECT
+          l.id::text AS id,
+          l.result_id,
+          r.run_id,
+          dr.scope,
+          dr.project_ref,
+          l.check_id,
+          l.success,
+          l.message,
+          l.applied_command,
+          l.created_at
+        FROM diagnostic_repair_logs l
+        INNER JOIN diagnostic_results r ON r.id = l.result_id
+        INNER JOIN diagnostic_runs dr ON dr.id = r.run_id
+        WHERE l.result_id = ${resultId}
+          AND dr.scope = ${scopeFilter.scope}
+          AND (${scopeFilter.projectRef ?? null}::text IS NULL OR dr.project_ref = ${scopeFilter.projectRef ?? null})
+        ORDER BY l.created_at DESC, l.id DESC
+      `
+    : await sql`
+        SELECT
+          l.id::text AS id,
+          l.result_id,
+          r.run_id,
+          dr.scope,
+          dr.project_ref,
+          l.check_id,
+          l.success,
+          l.message,
+          l.applied_command,
+          l.created_at
+        FROM diagnostic_repair_logs l
+        LEFT JOIN diagnostic_results r ON r.id = l.result_id
+        LEFT JOIN diagnostic_runs dr ON dr.id = r.run_id
+        WHERE l.result_id = ${resultId}
+        ORDER BY l.created_at DESC, l.id DESC
+      `;
+  return rows.map(mapRepairLogRow);
+}
+
+export async function listRepairLogs(opts: {
+  scope?: DiagnosticScope;
+  projectRef?: string;
+  runId?: string;
+  resultId?: string;
+  checkId?: string;
+  limit?: number;
+}): Promise<DiagnosticRepairLogRow[]> {
+  const rawLimit = opts.limit ?? 20;
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 100)) : 20;
+  const scope = opts.scope ?? null;
+  const projectRef = opts.projectRef ?? null;
+  const runId = opts.runId ?? null;
+  const resultId = opts.resultId ?? null;
+  const checkId = opts.checkId ?? null;
+
+  const rows = await sql`
+    SELECT
+      l.id::text AS id,
+      l.result_id,
+      r.run_id,
+      dr.scope,
+      dr.project_ref,
+      l.check_id,
+      l.success,
+      l.message,
+      l.applied_command,
+      l.created_at
+    FROM diagnostic_repair_logs l
+    LEFT JOIN diagnostic_results r ON r.id = l.result_id
+    LEFT JOIN diagnostic_runs dr ON dr.id = r.run_id
+    WHERE (${scope}::text IS NULL OR dr.scope = ${scope})
+      AND (${projectRef}::text IS NULL OR dr.project_ref = ${projectRef})
+      AND (${runId}::text IS NULL OR r.run_id = ${runId})
+      AND (${resultId}::text IS NULL OR l.result_id = ${resultId})
+      AND (${checkId}::text IS NULL OR l.check_id = ${checkId})
+    ORDER BY l.created_at DESC, l.id DESC
+    LIMIT ${limit}
+  `;
+  return rows.map(mapRepairLogRow);
 }
 
 export async function executeRepair(

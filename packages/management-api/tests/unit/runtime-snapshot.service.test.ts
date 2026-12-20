@@ -5,7 +5,7 @@ import {
   buildPublicRuntimeSnapshot,
   runtimeSnapshotServiceInternals,
 } from "../../src/services/runtime-snapshot.service";
-import { tenantRuntimeService } from "../../src/services/tenant-runtime.service";
+import { tenantRuntimeService } from "../../src/services/rust-opsd.service";
 import {
   edgeRuntimeEnvProof,
   postrustConfigRevision,

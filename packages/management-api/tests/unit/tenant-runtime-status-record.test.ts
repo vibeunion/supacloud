@@ -131,7 +131,7 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
   async () => withNativePostgres(async database => {
     const originalDb = { ...await import("../../src/db") };
     mock.module("../../src/db", () => ({ ...originalDb, sql: database }));
-    const { tenantRuntimeService } = await import("../../src/services/tenant-runtime.service");
+    const { tenantRuntimeService } = await import("../../src/services/rust-opsd.service");
     let resolvedPort: unknown = 54321;
     const port = mock(async () => resolvedPort);
     let observation: unknown = { actual: "running", health: "healthy", last_error: null };

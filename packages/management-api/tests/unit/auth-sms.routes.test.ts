@@ -42,7 +42,7 @@ mock.module("../../src/services/auth-hook-replay.service", () => ({
 mock.module("../../src/services", () => ({
   projectService: { getProjectSettings, getProject: async () => ({ ref: projectRef }) },
 }));
-mock.module("../../src/services/tenant-runtime.service", () => ({ tenantRuntimeService: {} }));
+mock.module("../../src/services/rust-opsd.service", () => ({ tenantRuntimeService: {} }));
 mock.module("../../src/services/auth-runtime.service", () => ({
   getAuthRuntimeManagedError: () => null,
   getAuthRuntimeDescriptor: () => ({}),

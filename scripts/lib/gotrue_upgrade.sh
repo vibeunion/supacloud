@@ -131,12 +131,12 @@ supacloud_backup_gotrue_upgrade() (
     local binary_path="$2"
     local tenant_dir="${SUPACLOUD_GOTRUE_TENANT_CONFIG_DIR:-/etc/supabase/tenants}"
     local unit_path="${SUPACLOUD_GOTRUE_UNIT_PATH:-/etc/systemd/system/supacloud-gotrue@.service}"
-    local caddy_path="${CADDY_CONFIG_PATH:-/etc/supacloud/caddy/config.json}"
+    local gateway_path="${SUPACLOUD_GATEWAY_CONFIG_PATH:-/etc/supacloud/pingap/pingap.toml}"
     mkdir -p "$backup_dir"
     chmod 700 "$backup_dir"
     supacloud_capture_file_snapshot "$binary_path" "${backup_dir}/binary" || return 1
     supacloud_capture_file_snapshot "$unit_path" "${backup_dir}/unit" || return 1
-    supacloud_capture_file_snapshot "$caddy_path" "${backup_dir}/routes" || return 1
+    supacloud_capture_file_snapshot "$gateway_path" "${backup_dir}/routes" || return 1
     mkdir -p "${backup_dir}/tenant-config"
     chmod 700 "${backup_dir}/tenant-config"
     if [[ -d "$tenant_dir" ]]; then

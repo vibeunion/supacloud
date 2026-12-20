@@ -190,10 +190,9 @@ function hostNameFromHeaderValue(rawHost: string): string {
     }
 }
 
-// A gateway may emit the same header twice (for example Caddy joins a route
-// that defines both the canonical "X-Project-Ref" and lower-case
-// "x-project-ref" into "ref,ref"). Tenant refs never contain a comma, so keep
-// the first token and ignore the duplicated remainder.
+// A reverse proxy may emit the same header twice when upstream and edge
+// layers define both "X-Project-Ref" and "x-project-ref" into "ref,ref".
+// Tenant refs never contain a comma, so keep the first token.
 function firstHeaderToken(rawValue: string): string {
     const [first] = rawValue.split(",");
     return (first || "").trim();
@@ -858,8 +857,8 @@ async function executeProxy(request: Request, targetUrl: string, interceptors: P
             const lowerKey = key.toLowerCase();
             if (lowerKey === 'set-cookie') return;
             // Upstream access-control-* headers are preserved: the upstream owns
-            // its CORS policy. Gateway routes that manage CORS themselves drop
-            // these headers at the Caddy layer (see preserveUpstreamCors).
+            // its CORS policy. Edge gateway routes that manage CORS themselves drop
+            // duplicate upstream CORS headers at the edge layer.
 
             if (lowerKey === 'link' && interceptors.linkOrigin) {
                 const rewritten = val.replace(/<(https?:\/\/[^>]+)(\/[^>]*)>/g, `<${interceptors.linkOrigin}$2>`);

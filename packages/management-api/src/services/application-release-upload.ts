@@ -7,7 +7,7 @@ import {
   DELIVERY_ARTIFACT_MAX_FILE_BYTES, DELIVERY_ARTIFACT_MAX_TOTAL_BYTES,
   parseDeliveryBuildManifest, readDeliveryExecutableArchive, readDeliveryMigrationArchive, type DeliveryBuildManifest,
 } from "@supacloud/delivery";
-import { ApplicationReleaseError, type ApplicationReleaseStorage } from "./application-release-storage";
+import { ApplicationReleaseError, type ApplicationReleaseStorage } from "./rust-opsd.service";
 
 export const APPLICATION_RELEASE_UPLOAD_MAX_BYTES = 500 * 1024 * 1024;
 const objectsSchema = Type.Record(

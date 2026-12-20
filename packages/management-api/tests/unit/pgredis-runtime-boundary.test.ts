@@ -58,16 +58,17 @@ describe("pgredis-runtime single-track Rust data-gateway boundary", () => {
   test("keeps self-host Rust data-gateway private to Edge and PostgreSQL networks", () => {
     const compose = readRepoFile("docker/self-host/docker-compose.yml");
     const dataGateway = composeService(compose, "data-gateway");
-    const caddy = composeService(compose, "caddy");
+    const edgeGateway = composeService(compose, "edge-gateway");
 
     expect(compose).not.toContain("\n  pgredis-runtime:\n");
+    expect(compose).not.toContain("\n  caddy:\n");
     expect(dataGateway).not.toContain("ports:");
     expect(dataGateway).toContain("pgredis-database");
     expect(dataGateway).toContain("edge-pgredis");
     expect(dataGateway).toContain("pgredis-tenant-config");
     expect(dataGateway).not.toContain("tenant-config:/etc/supabase/tenants");
-    expect(caddy).not.toContain("data-gateway");
-    expect(caddy).not.toContain("edge-pgredis");
+    expect(edgeGateway).not.toContain("pgredis-runtime");
+    expect(edgeGateway).not.toContain("edge-pgredis");
   });
 
   test("keeps the single development container from publishing data-gateway PgRedis port", () => {
@@ -93,12 +94,12 @@ describe("pgredis-runtime single-track Rust data-gateway boundary", () => {
   });
 
   test("keeps PostgreSQL credentials and cache state out of the Worker singleton", () => {
-    const tenantRuntime = readRepoFile("packages/management-api/src/services/tenant-runtime.service.ts");
+    const tenantRuntime = readRepoFile("crates/opsd/src/tenant_runtime_env.rs");
     const edgeManager = readRepoFile("packages/management-api/src/plugins/edge-runtime-manager.ts");
     const managementConfig = readRepoFile("packages/management-api/src/config.ts");
     const sandbox = readRepoFile("packages/edge-runtime/runtime-sandbox.ts");
 
-    expect(tenantRuntime).not.toContain('renderSystemdEnvLine("SUPABASE_DB_URL"');
+    expect(tenantRuntime).not.toContain("SUPABASE_DB_URL");
     expect(edgeManager).not.toContain("...process.env");
     expect(edgeManager).toContain("EDGE_RUNTIME_USER requires setpriv");
     expect(managementConfig).toContain('process.platform === "linux" ? "supacloud-edge" : ""');

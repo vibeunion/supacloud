@@ -1,5 +1,5 @@
 import { config } from "../config";
-import { tenantRuntimeService } from "./tenant-runtime.service";
+import { tenantRuntimeService } from "./rust-opsd.service";
 import { runtimeEnvService } from "./runtime-env.service";
 import {
   ATTESTED_REVISION_PATTERN,

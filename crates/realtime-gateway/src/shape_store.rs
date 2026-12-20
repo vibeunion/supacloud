@@ -142,9 +142,7 @@ WHERE updated_at < $1
   AND NOT (shape_key = ANY($2))
 RETURNING shape_key";
 
-pub fn canonical_shape_key(raw: &str) -> String {
-    raw.trim().to_owned()
-}
+pub use supacloud_realtime_core::shape::canonical_shape_key;
 
 #[derive(Debug, Clone)]
 pub struct PersistedShapeStream {
@@ -372,8 +370,10 @@ impl ShapeStreamStore for PostgresShapeStreamStore {
                 .map_err(|e| format!("failed to start shape stream flush transaction: {e}"))?;
 
             let shape_key = canonical_shape_key(&definition.shape_key);
-            let where_json = serde_json::to_string(&definition.where_eq).unwrap_or_else(|_| "{}".into());
-            let cols_json = serde_json::to_string(&definition.columns).unwrap_or_else(|_| "[]".into());
+            let where_json =
+                serde_json::to_string(&definition.where_eq).unwrap_or_else(|_| "{}".into());
+            let cols_json =
+                serde_json::to_string(&definition.columns).unwrap_or_else(|_| "[]".into());
             let max_buf_i32 = i32::try_from(definition.max_buffer.clamp(1, 10_000)).unwrap_or(1024);
             let next_off_i64 = i64::try_from(next_offset).unwrap_or(i64::MAX);
 
@@ -409,7 +409,9 @@ impl ShapeStreamStore for PostgresShapeStreamStore {
                 let min_keep_i64 = i64::try_from(min_keep_offset).unwrap_or(0);
                 tx.execute(TRIM_STREAM_EVENTS_SQL, &[&shape_key, &min_keep_i64])
                     .await
-                    .map_err(|e| format!("failed to trim realtime.shape_stream_events ring: {e}"))?;
+                    .map_err(|e| {
+                        format!("failed to trim realtime.shape_stream_events ring: {e}")
+                    })?;
             }
 
             tx.commit()
@@ -596,7 +598,10 @@ impl ShapeStreamStore for MemoryShapeStreamStore {
         min_keep_offset: u64,
     ) -> BoxFuture<'a, Result<u64, String>> {
         Box::pin(async move {
-            let key = (tenant_id.to_owned(), canonical_shape_key(&definition.shape_key));
+            let key = (
+                tenant_id.to_owned(),
+                canonical_shape_key(&definition.shape_key),
+            );
             let now = SystemTime::now();
             let mut next_rev = 1_u64;
             self.streams

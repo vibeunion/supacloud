@@ -7,7 +7,7 @@
 | 决议标识 | ADR-2026-11-24-DATA-PLANE |
 | 决议状态 | Approved |
 | 实施状态 | 第一阶段与第二阶段控制面代码及契约测试已实施；真实主机 7 天影子比对与回滚演练待执行 |
-| 范围 | `packages/supacloud-lite` 数据面、Management API 项目运行时、Caddy 路由、systemd 单元 |
+| 范围 | `packages/supacloud-lite` 数据面、Management API 项目运行时、Pingap 路由、systemd 单元 |
 | 取代 | 部分取代 [ADR-2026-11-23-RUST](2026-11-23-rust-platform-adoption.md) 第 4 节“当前不替换 PostgREST” |
 | 保持 | 该决议的其余部分（Rust 服务基线、控制面协调、编译器增强）不变 |
 
@@ -132,7 +132,7 @@ verified JWT → role ∈ {anon, authenticated, service_role}
       （`dataPlaneRuntimeService.provision/start/restart/stop`，`authenticator_<ref>` 角色、
       连接池上限 `DATA_PLANE_DB_POOL`、JWKS 校验、`exposed_schemas` 同步、只读 Hasura GraphQL
       `/graphql/v1` 统一入口）。
-- [x] Caddy 动态路由与 `sdk-proxy` 指向新端口，支持原子切换与回滚
+- [x] Pingap 动态路由与 `sdk-proxy` 指向新端口，支持原子切换与回滚
       （`POST /v1/projects/:ref/services/dataplane/{provision,cutover,rollback}`，
       切换后保留 Postrust 实例用于零停机回滚）。
 - [x] 项目状态 `dataplane_desired` / `dataplane_actual` / `dataplane_health` 接入
@@ -180,7 +180,7 @@ verified JWT → role ∈ {anon, authenticated, service_role}
 | OpenAPI 根文档 | `GET /rest/v1/` 按 profile 返回 OpenAPI 3.0.3 |
 | 只读 Hasura GraphQL | `POST/GET /graphql/v1` 与 `/v1/graphql` 在同一进程复用 `GraphqlHandler` + `allowlist` + JWKS |
 | 每项目单元状态字段与服务列表 | `dataplane_desired/actual/health/port/last_error/updated_at`，接入 `getProjectServiceStatuses` |
-| 配置生成、端口持久化与 Caddy 切换 | `provision` / `start` / `restart` / `cutover` / `rollback` 与 `sdk-proxy` 路由 |
+| 配置生成、端口持久化与 Pingap 切换 | `provision` / `start` / `restart` / `cutover` / `rollback` 与 `sdk-proxy` 路由 |
 | 只读影子比对 | `GET/PUT /v1/projects/:ref/services/dataplane/shadow` |
 
 上线前仍需真实验收门禁：
@@ -253,7 +253,7 @@ Feature: Unified data plane
 
 第一阶段只新增代码与导出，不改变任何现有路径：
 
-- 现有 PostgREST 单元、Caddy 路由、`postgrest_*` 状态字段、日志采集全部不变；
+- 现有 PostgREST 单元、Pingap 路由、`postgrest_*` 状态字段、日志采集全部不变；
 - 删除 `src/dataplane*.ts`、`src/runtime/db/bun-sql-engine.ts`、两处 `index.ts` 导出与
   `Database.attach` 即可完全回滚，不影响数据库、迁移账本或客户端。
 

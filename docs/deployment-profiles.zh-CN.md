@@ -70,7 +70,7 @@ Patroni、集群故障转移或多节点声明。
 
 ```text
 supacloud.target
-  ├── caddy
+  ├── pingap
   ├── management-api
   ├── postrust
   ├── gotrue
@@ -113,7 +113,7 @@ OCI 镜像并通过 `podman kube generate` 生成迁移草稿，但不负责跨�
 | 本地 PostgreSQL provider 尚未覆盖所有 Pigsty 扩展 | 使用 Podman 管理的本地 PostgreSQL，或显式绑定外部 PostgreSQL | provider 完成扩展能力矩阵后再启用 native `solo` 默认路径 |
 | 本地 Storage 与数据库事务不能天然原子提交 | 使用数据库元数据 + 文件原子 rename/补偿动作；生产使用外部 S3 | 稳定后提供本地 Storage snapshot/import/export 验收 |
 | Realtime 仍依赖独立运行时 | Podman 模式保留独立 Realtime 服务；Solo 使用受支持的 systemd 单元 | 不把 Realtime 伪装成 Management API 内存模块 |
-| Web Console、Edge Runtime 和 Caddy 版本需要协同 | 发布 manifest 固定组件版本和 digest | 失败时回滚组件，不自动回滚已应用数据库迁移 |
+| Web Console、Edge Runtime 和 Pingap 版本需要协同 | 发布 manifest 固定组件版本和 digest | 失败时回滚组件，不自动回滚已应用数据库迁移 |
 | 企业 HA 不能由单机 Compose 提供 | `pigsty` 档次继续承载 Patroni/pgBackRest/HA | 从 Solo 导出快照，再按恢复手册迁移到 Pigsty |
 
 ## 验收场景

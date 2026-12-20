@@ -9,7 +9,6 @@ import {
 export type { QueueSettings } from "../utils/pgmq-settings";
 import { jwtService } from "./jwt.service";
 import { databaseService } from "./database.service";
-import { gatewayService } from "./gateway.service";
 import { rustOpsdService } from "./rust-opsd.service";
 import { taskRepository } from "../repositories/task.repository";
 import type { Project, ProjectStatus } from "../db";
@@ -202,13 +201,8 @@ export class ProjectService {
       return;
     }
 
-    const result = await gatewayService.setupUpstream(
-      ref,
-      tenantPorts.pgrstPort,
-      tenantPorts.gotruePort,
-      routingConfig,
-    );
-    if (!result.success) {
+    const result = await rustOpsdService.reconcileGateway({ projectRef: ref });
+    if (!result.ok) {
       throw new Error(result.error || "gateway route reconcile failed");
     }
   }
@@ -225,7 +219,7 @@ export class ProjectService {
 
   private async checkProjectStorageHealth(ref: string, projectConfig: unknown): Promise<boolean> {
     try {
-      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      const { tenantRuntimeService } = await import("./rust-opsd.service");
       const services = await tenantRuntimeService.getProjectServiceStatuses(ref, projectConfig, "studio");
       const storage = services.find((service) => service.id === "storage" || service.name.toLowerCase() === "storage");
       if (storage?.healthy || storage?.status === "ACTIVE_HEALTHY") return true;
@@ -545,7 +539,7 @@ export class ProjectService {
       checkService(`supacloud-postrust@${ref}`),
       checkService(`supacloud-gotrue@${ref}`),
       checkService(config.realtimeEngine === "container" ? "supacloud-realtime" : "supacloud-realtime-gateway"),
-      checkService("supacloud-caddy"),
+      checkService("supacloud-edge-gateway"),
       checkContainer("supacloud-realtime"),
     ]);
 
@@ -596,7 +590,7 @@ export class ProjectService {
         { name: "GoTrue", status: gotrueStatus },
         { name: "Realtime", status: realtimeStatus },
         { name: "Storage", status: storageStatus },
-        { name: "Caddy", status: gatewaySystemd },
+        { name: "Edge Gateway", status: gatewaySystemd },
       ],
     };
   }
@@ -641,7 +635,7 @@ export class ProjectService {
     if (!project) return false;
 
     // Delegate to tenantRuntimeService to ensure config is regenerated properly
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       await tenantRuntimeService.restartRuntime(ref);
       await this.reconcileGatewayRoutes(ref, normalizeProjectConfig(project.config));
@@ -701,7 +695,7 @@ export class ProjectService {
 
     if (shouldRestartRuntime) {
       try {
-        const { tenantRuntimeService } = await import("./tenant-runtime.service");
+        const { tenantRuntimeService } = await import("./rust-opsd.service");
         await tenantRuntimeService.restartRuntime(ref);
         if (updated) {
           await this.reconcileGatewayRoutes(ref, updatedConfig);
@@ -1152,11 +1146,6 @@ export class ProjectService {
       service_role_key: previous.service_role_key,
     }));
     await attempt(async () => {
-      if (!(await gatewayService.setupJwt(ref, previous.jwt_secret))) {
-        throw new Error(`Project ${ref} gateway JWT rollback failed`);
-      }
-    });
-    await attempt(async () => {
       const { realtimeService } = await import("./realtime.service");
       const dbName = await resolveDbName(ref);
       const restored = await realtimeService.updateTenant({
@@ -1169,7 +1158,7 @@ export class ProjectService {
       if (!restored) throw new Error(`Project ${ref} Realtime JWT rollback failed`);
     });
     await attempt(async () => {
-      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      const { tenantRuntimeService } = await import("./rust-opsd.service");
       await tenantRuntimeService.restartRuntime(ref);
     });
 
@@ -1212,11 +1201,6 @@ export class ProjectService {
         service_role_key: serviceRoleKey,
       });
 
-      // 3. Update Gateway JWT
-      if (!(await gatewayService.setupJwt(ref, jwtSecret))) {
-        throw new Error(`Project ${ref} gateway JWT update failed`);
-      }
-
       // 4. Update Realtime JWT
       const { realtimeService } = await import("./realtime.service");
       const dbName = await resolveDbName(ref);
@@ -1231,7 +1215,7 @@ export class ProjectService {
       }
 
       // 5. Restart Postrust and GoTrue to pick up new keys
-      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      const { tenantRuntimeService } = await import("./rust-opsd.service");
       await tenantRuntimeService.restartRuntime(ref);
     } catch (error: unknown) {
       try {

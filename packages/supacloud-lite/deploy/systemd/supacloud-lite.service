@@ -18,7 +18,7 @@ ExecStart=/usr/local/bin/supacloud-lite start --project-dir /opt/supacloud-lite/
 Restart=on-failure
 RestartSec=3
 # Lite has no bundled TLS termination. Keep it on loopback and terminate TLS in
-# Caddy/Nginx; bind a non-loopback address only when another trusted proxy or
+# Pingap/Nginx; bind a non-loopback address only when another trusted proxy or
 # network boundary protects it.
 UMask=0077
 NoNewPrivileges=true

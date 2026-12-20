@@ -11,6 +11,7 @@ Type=simple
 User=supacloud-%i
 Group=supacloud-%i
 Environment="SUPACLOUD_DATAPLANE_RUNTIME_DIR=/etc/supacloud/dataplane"
+Environment="WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock"
 EnvironmentFile=-/etc/supacloud/dataplane/%i.env
 ExecStart=/usr/local/bin/bun /usr/local/libexec/supacloud/dataplane-main.js
 Restart=on-failure

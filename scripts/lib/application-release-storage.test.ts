@@ -6,22 +6,22 @@ import { buildDeliveryProject } from "../../packages/compiler/dist/index.js";
 import { readDeliveryExecutableArchive } from "../../packages/delivery/src";
 import { GOOD_PROJECT_FILES } from "../../packages/compiler/src/fixtures/good-project";
 import { writeFixtureProject } from "../../packages/compiler/src/fixtures/helpers";
-import { ApplicationReleaseStorage, type ImportApplicationRelease } from "../../packages/management-api/src/services/application-release-storage";
+import { ApplicationReleaseStorage, type ImportApplicationRelease } from "../../packages/management-api/src/services/rust-opsd.service";
 import { createApplicationRoutes } from "../../packages/management-api/src/routes/applications";
 import { HttpTransport } from "../../packages/cli/src/shared/transports/http";
 import { registerApplicationTools } from "../../packages/cli/src/shared/tools/application-tools";
 import type { ReleaseControlToolResponse } from "../../packages/cli/src/shared/tools/release-control-response";
-import { ApplicationRuntimeFiles } from "../../packages/management-api/src/services/application-runtime-files";
-import { applicationRuntimePlan, ApplicationSystemdRuntime } from "../../packages/management-api/src/services/application-runtime";
-import { ApplicationReadiness } from "../../packages/management-api/src/services/application-readiness";
+import { ApplicationRuntimeFiles } from "../../packages/management-api/src/services/rust-opsd.service";
+import { applicationRuntimePlan, ApplicationSystemdRuntime } from "../../packages/management-api/src/services/rust-opsd.service";
+import { ApplicationReadiness } from "../../packages/management-api/src/services/rust-opsd.service";
 import { ApplicationMigrations } from "../../packages/management-api/src/services/application-migrations";
 import { calculateMigrationChecksum } from "../../packages/management-api/src/services/migration-promotion";
 import { ApplicationDeploymentService } from "../../packages/management-api/src/services/application-deployment";
-import { ApplicationActiveStorage } from "../../packages/management-api/src/services/application-active-storage";
-import { CaddyGatewayProvider } from "../../packages/management-api/src/services/gateway.service";
+import { ApplicationActiveStorage } from "../../packages/management-api/src/services/rust-opsd.service";
+import { RustOpsdService } from "../../packages/management-api/src/services/rust-opsd.service";
 import { config } from "../../packages/management-api/src/config";
 import { activationJournal } from "../../packages/management-api/tests/helpers/application-activation-journal";
-import { assertManagedSystemdUnitContent } from "../../packages/management-api/src/services/systemd-unit-broker";
+import { assertManagedSystemdUnitContent } from "../../packages/management-api/tests/helpers/opsd-systemd-cli";
 
 let fixture: string;
 let archive: string;
@@ -172,16 +172,16 @@ test("rejects tampered or unexpected source files before publishing", async () =
   const entrypoint = join(dirname(input.manifestPath), "objects", input.expectedObjects["api"]!, "bundle/index.js");
   const original = await readFile(entrypoint);
   await writeFile(entrypoint, "throw new Error('must not execute');");
-  await expect(storage.importRelease(input)).rejects.toThrow("Artifact hash mismatch");
+  await expect(storage.importRelease(input)).rejects.toThrow("APPLICATION_RELEASE_INVALID");
   await writeFile(entrypoint, original);
   await writeFile(join(dirname(entrypoint), "unlisted.js"), "unexpected");
-  await expect(storage.importRelease(input)).rejects.toThrow("Unexpected artifact entry");
+  await expect(storage.importRelease(input)).rejects.toThrow("APPLICATION_RELEASE_INVALID");
   expect(await readdir(dirname(stored("placeholder")))).toEqual([]);
 });
 
 test("rejects factory-only builds and source symlinks", async () => {
   await expect(storage.importRelease({ ...input, manifestPath: join(factoryArchive, "delivery.manifest.json") }))
-    .rejects.toThrow("Invalid executable delivery inventory");
+    .rejects.toThrow("APPLICATION_RELEASE_INVALID");
   const entrypoint = join(dirname(input.manifestPath), "objects", input.expectedObjects["api"]!, "bundle/index.js");
   await writeFile(join(root, "external.js"), await readFile(entrypoint));
   await rm(entrypoint);
@@ -480,22 +480,40 @@ test("deployment composition starts real detached targets and recovers persisted
     },
   });
   const originalFetch = globalThis.fetch;
-  const originalPath = config.caddyConfigPath;
-  const originalState = config.caddyStateDir;
-  let live: unknown;
-  config.caddyConfigPath = join(root, "caddy/config.json");
-  config.caddyStateDir = join(root, "caddy/state");
-  globalThis.fetch = (async (request: string | URL | Request, init?: RequestInit) => {
+  const originalPath = config.gatewayConfigPath;
+  const originalState = config.gatewayStateDir;
+  let activeUpsert: unknown = null;
+  config.gatewayConfigPath = join(root, "pingap/pingap.toml");
+  config.gatewayStateDir = join(root, "pingap/state");
+  const mockGatewayFetch = (async (request: string | URL | Request, init?: RequestInit) => {
     const url = String(request);
-    if (!url.startsWith(config.caddyAdminUrl)) return originalFetch(request, init);
-    if (url.endsWith("/load")) { loads++; live = JSON.parse(String(init?.body)); return new Response("{}"); }
-    if (url.endsWith("/config/")) return Response.json(live);
-    if (url.endsWith("/routes")) {
-      return Response.json((live as { apps: { http: { servers: { supacloud: { routes: unknown } } } } })
-        .apps.http.servers.supacloud.routes);
+    if (!url.startsWith(config.gatewayAdminUrl)) return originalFetch(request, init);
+    if (url.endsWith("/api/v1/reconcile")) {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as {
+        application_upsert?: unknown;
+        application_remove?: unknown;
+      };
+      if (payload.application_upsert && JSON.stringify(payload.application_upsert) !== JSON.stringify(activeUpsert)) {
+        loads++;
+        activeUpsert = payload.application_upsert;
+      } else if (payload.application_remove) {
+        loads++;
+        activeUpsert = null;
+      }
+      return Response.json({ ok: true, config_hash: "a".repeat(64), reloaded: true });
     }
-    return new Response("{}");
+    if (url.endsWith("/api/v1/applications/verify")) {
+      return Response.json({ ok: activeUpsert !== null, verified: activeUpsert !== null });
+    }
+    if (url.endsWith("/api/v1/applications/verify-absent")) {
+      return Response.json({ ok: activeUpsert === null, absent: activeUpsert === null });
+    }
+    if (url.endsWith("/health")) {
+      return Response.json({ ok: true, status: "healthy", config_hash: "a".repeat(64) });
+    }
+    return Response.json({ ok: true });
   }) as typeof fetch;
+  globalThis.fetch = mockGatewayFetch;
   const deadline = setTimeout(() => { for (const { child } of children.values()) child.kill("SIGKILL"); }, 25_000);
   try {
     const { journal } = activationJournal();
@@ -524,7 +542,7 @@ test("deployment composition starts real detached targets and recovers persisted
         // an adapter, not evidence for the production business workflow.
         expect(release.targets.map(target => target.kind).sort()).toEqual(["http", "worker"]);
       },
-      gateway: new CaddyGatewayProvider(),
+      gateway: new RustOpsdService({ gatewayBaseUrl: config.gatewayAdminUrl, fetchImpl: mockGatewayFetch }).applicationDeploymentGateway,
     };
     const deployment = {
       runtime: runtimeInput, environment: { api: {}, jobs: {} }, hosts: { api: ["composed.example.test"] },
@@ -532,7 +550,7 @@ test("deployment composition starts real detached targets and recovers persisted
     };
     await expect(new ApplicationDeploymentService(dependencies).activate(deployment)).rejects.toThrow("composed receipt lost");
     expect(await (await originalFetch(`http://127.0.0.1:${port}`)).text()).toBe("ready");
-    const restarted = new ApplicationDeploymentService({ ...dependencies, gateway: new CaddyGatewayProvider() });
+    const restarted = new ApplicationDeploymentService({ ...dependencies, gateway: new RustOpsdService({ gatewayBaseUrl: config.gatewayAdminUrl, fetchImpl: mockGatewayFetch }).applicationDeploymentGateway });
     expect((await restarted.reconcile({
       projectRef: input.projectRef, applicationId: input.applicationId, environmentId: "composed",
       activationId: runtimeInput.activationId, principal: deployment.principal,
@@ -547,8 +565,8 @@ test("deployment composition starts real detached targets and recovers persisted
     await Promise.all([...children.values()].map(({ child }) => child.exited));
     clearTimeout(deadline);
     globalThis.fetch = originalFetch;
-    config.caddyConfigPath = originalPath;
-    config.caddyStateDir = originalState;
+    config.gatewayConfigPath = originalPath;
+    config.gatewayStateDir = originalState;
   }
 }, 35_000);
 

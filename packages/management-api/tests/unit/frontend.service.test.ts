@@ -17,8 +17,6 @@ import {
 import { FRAMEWORK_DEFAULTS, type FrontendDeployment } from "../../src/types/frontend";
 
 const originalFetch = globalThis.fetch;
-const originalCaddyPaths = { config: config.caddyConfigPath, state: config.caddyStateDir };
-let caddyFixtureDirectory: string | undefined;
 const withoutDeploymentLock = async <T>(
   _projectRef: string,
   _deploymentId: string,
@@ -35,19 +33,14 @@ function barrier(): { wait: Promise<void>; release: () => void } {
   return { wait: new Promise<void>((resolve) => { release = resolve; }), release };
 }
 
-beforeEach(async () => {
-  caddyFixtureDirectory = await mkdtemp(join(tmpdir(), "supacloud-frontend-caddy-"));
-  config.caddyConfigPath = join(caddyFixtureDirectory, "config.json");
-  config.caddyStateDir = join(caddyFixtureDirectory, "state");
-  globalThis.fetch = mock(() => Promise.resolve(new Response(JSON.stringify({ data: [] })))) as unknown as typeof fetch;
+beforeEach(() => {
+  globalThis.fetch = mock(() =>
+    Promise.resolve(new Response(JSON.stringify({ ok: true, config_hash: "test-hash" })))
+  ) as unknown as typeof fetch;
 });
 
-afterEach(async () => {
+afterEach(() => {
   globalThis.fetch = originalFetch;
-  config.caddyConfigPath = originalCaddyPaths.config;
-  config.caddyStateDir = originalCaddyPaths.state;
-  if (caddyFixtureDirectory) await rm(caddyFixtureDirectory, { recursive: true, force: true });
-  caddyFixtureDirectory = undefined;
 });
 
 test("native deployment reads distinguish missing files from invalid records and filesystem failures", async () => {
@@ -847,9 +840,14 @@ describe("FrontendService SvelteKit defaults", () => {
 });
 
 describe("FrontendService gateway routing", () => {
-  test("registers frontend root route through the gateway provider", async () => {
-    const calls: Array<{ url: string; method: string; body: any }> = [];
+  interface GatewayCall {
+    url: string;
+    method: string;
+    body: Record<string, unknown> | null;
+  }
 
+  function captureGatewayCalls(): GatewayCall[] {
+    const calls: GatewayCall[] = [];
     globalThis.fetch = mock((input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string"
         ? input
@@ -857,80 +855,68 @@ describe("FrontendService gateway routing", () => {
           ? input.toString()
           : input.url;
       const method = init?.method || "GET";
-      let body: any = null;
+      let body: Record<string, unknown> | null = null;
       if (typeof init?.body === "string" && init.body.length > 0) {
         try {
-          body = JSON.parse(init.body);
+          const parsed: unknown = JSON.parse(init.body);
+          body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : null;
         } catch {
           body = null;
         }
       }
       calls.push({ url, method, body });
-      return Promise.resolve(new Response(JSON.stringify({ data: [] })));
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, config_hash: "hash-reconciled" })));
     }) as unknown as typeof fetch;
+    return calls;
+  }
 
-    const service = new FrontendService(
-      "/tmp/supacloud-frontend-test",
-      withoutDeploymentLock,
-      noImmutableRelease,
-    );
-    const deployment: FrontendDeployment = {
-      id: "0000002a",
-      project_ref: "proj123",
-      name: "site",
-      framework: "static",
-      domain: "site.example.com",
-      custom_domains: ["www.example.com"],
-      build_command: "",
-      output_dir: ".",
-      install_command: "",
-      node_version: "20",
-      env_vars: {},
-      status: "pending",
-      created_at: "2026-05-26T00:00:00.000Z",
-      updated_at: "2026-05-26T00:00:00.000Z",
-      deployment_url: "https://site.example.com",
-    };
+  test("triggers autonomous edge gateway reconcile barrier for project frontend route", async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), "supacloud-frontend-route-"));
+    const calls = captureGatewayCalls();
+    try {
+      const service = new FrontendService(
+        baseDir,
+        withoutDeploymentLock,
+        noImmutableRelease,
+      );
+      const deployment: FrontendDeployment = {
+        id: "0000002a",
+        project_ref: "proj123",
+        name: "site",
+        framework: "static",
+        domain: "site.supacloud.local",
+        custom_domains: ["www.site.supacloud.local"],
+        build_command: "",
+        output_dir: ".",
+        install_command: "",
+        node_version: "20",
+        env_vars: {},
+        status: "pending",
+        created_at: "2026-05-26T00:00:00.000Z",
+        updated_at: "2026-05-26T00:00:00.000Z",
+        deployment_url: "https://site.supacloud.local",
+      };
 
-    await mkdir(join("/tmp/supacloud-frontend-test", "proj123", deployment.id), { recursive: true });
-    await writeFile(
-      join("/tmp/supacloud-frontend-test", "proj123", deployment.id, "deployment.json"),
-      JSON.stringify(deployment),
-    );
-    await service.configureGatewayRoute(deployment, "/tmp/build", false);
+      await mkdir(join(baseDir, "proj123", deployment.id), { recursive: true });
+      await writeFile(
+        join(baseDir, "proj123", deployment.id, "deployment.json"),
+        JSON.stringify(deployment),
+      );
+      await service.configureGatewayRoute(deployment, join(baseDir, "build"), false);
 
-    const loadCall = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
-    const routes = loadCall?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
-    const route = routes.find((item: any) => item["@id"] === "route-frontend-proj123-0000002a");
-
-    expect(route).toBeDefined();
-    expect(route?.match?.[0]?.path).toEqual(["/*"]);
-    expect(route?.match?.[0]?.host).toEqual(["site.example.com", "www.example.com"]);
-    const redirect = routes.find((item: any) => item["@id"] === "route-frontend-proj123-0000002a-https-redirect");
-    expect(redirect?.match?.[0]?.not).toEqual([{ path: ["/.well-known/acme-challenge*"] }]);
-    const subroute = route?.handle?.find((handler: any) => handler.handler === "subroute");
-    const fileServer = subroute?.routes?.at(-1)?.handle?.at(-1);
-    expect(fileServer?.handler).toBe("file_server");
-    expect(fileServer?.root).toBe("/tmp/build");
-    expect(fileServer?.precompressed_order).toEqual(["br", "zstd", "gzip"]);
+      const reconcileCall = calls.filter((call) => call.method === "POST" && call.url.endsWith("/api/v1/reconcile")).at(-1);
+      expect(reconcileCall).toBeDefined();
+      expect(reconcileCall?.body).toEqual({ project_ref: "proj123" });
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
   });
 
-  test("turning https_redirect off removes a published HTTP redirect", async () => {
+  test("toggling https_redirect persists metadata before invoking gateway reconcile barrier", async () => {
     const baseDir = await mkdtemp(join(tmpdir(), "supacloud-frontend-https-redirect-"));
-    const calls: Array<{ url: string; method: string; body: any }> = [];
-    globalThis.fetch = mock((input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-      const method = init?.method || "GET";
-      const body = typeof init?.body === "string" && init.body.length > 0
-        ? JSON.parse(init.body) as any
-        : null;
-      calls.push({ url, method, body });
-      return Promise.resolve(new Response(JSON.stringify({ data: [] })));
-    }) as unknown as typeof fetch;
+    const calls = captureGatewayCalls();
 
     try {
       const deploymentId = "0000002f";
@@ -941,7 +927,7 @@ describe("FrontendService gateway routing", () => {
         project_ref: "proj123",
         name: "site",
         framework: "static",
-        domain: "plain.example.com",
+        domain: "plain.supacloud.local",
         custom_domains: [],
         build_command: "",
         output_dir: ".",
@@ -951,61 +937,33 @@ describe("FrontendService gateway routing", () => {
         status: "success",
         created_at: new Date(0).toISOString(),
         updated_at: new Date(0).toISOString(),
-        deployment_url: "https://plain.example.com",
+        deployment_url: "https://plain.supacloud.local",
       };
       await writeFile(join(deploymentDir, "deployment.json"), JSON.stringify(deployment));
       const service = new FrontendService(baseDir, withoutDeploymentLock, noImmutableRelease);
-      const redirectId = `route-frontend-proj123-${deploymentId}-https-redirect`;
-      const siteId = `route-frontend-proj123-${deploymentId}`;
-      const published = () => {
-        const load = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
-        const routes = load?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
-        return {
-          redirect: routes.find((item: any) => item["@id"] === redirectId),
-          site: routes.find((item: any) => item["@id"] === siteId),
-        };
-      };
 
       await service.configureGatewayRoute(deployment, join(deploymentDir, "build"), false);
-      expect(published().redirect?.match?.[0]?.not).toEqual([{ path: ["/.well-known/acme-challenge*"] }]);
+      expect(calls.at(-1)?.body).toEqual({ project_ref: "proj123" });
 
       const disabled = await service.updateDeployment("proj123", deploymentId, { https_redirect: false });
       expect(disabled?.https_redirect).toBe(false);
-      expect(published().redirect).toBeUndefined();
-      expect(published().site?.match?.[0]?.host).toEqual(["plain.example.com"]);
+      expect((await service.getDeployment("proj123", deploymentId))?.https_redirect).toBe(false);
+      expect(calls.filter((c) => c.url.endsWith("/api/v1/reconcile"))).toHaveLength(2);
 
       const enabled = await service.updateDeployment("proj123", deploymentId, { https_redirect: true });
       expect(enabled?.https_redirect).toBe(true);
-      expect(published().redirect?.match?.[0]).toEqual({
-        host: ["plain.example.com"],
-        path: ["/*"],
-        not: [{ path: ["/.well-known/acme-challenge*"] }],
-        vars: { "{http.request.scheme}": ["http"] },
-      });
+      expect((await service.getDeployment("proj123", deploymentId))?.https_redirect).toBe(true);
+      expect(calls.filter((c) => c.url.endsWith("/api/v1/reconcile"))).toHaveLength(3);
     } finally {
       await rm(baseDir, { recursive: true, force: true });
     }
   });
 
-  test("publishes the active immutable release pointer with the static route", async () => {
+  test("triggers gateway reconcile when immutable release pointer is active", async () => {
     const baseDir = await mkdtemp(join(tmpdir(), "supacloud-frontend-release-pointer-"));
     const releaseRoot = join(baseDir, "proj123", "0000002a", "releases", "a".repeat(64), "build");
     await mkdir(releaseRoot, { recursive: true });
-    const calls: Array<{ url: string; method: string; body: any }> = [];
-
-    globalThis.fetch = mock((input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-      const method = init?.method || "GET";
-      const body = typeof init?.body === "string" && init.body.length > 0
-        ? JSON.parse(init.body) as any
-        : null;
-      calls.push({ url, method, body });
-      return Promise.resolve(new Response(JSON.stringify({ data: [] })));
-    }) as unknown as typeof fetch;
+    const calls = captureGatewayCalls();
 
     const releaseState = async () => ({
       activeBuildDir: async () => releaseRoot,
@@ -1020,45 +978,16 @@ describe("FrontendService gateway routing", () => {
       const service = new FrontendService(baseDir, withoutDeploymentLock, releaseState);
       await service.configureGatewayRoute(deployment, join(baseDir, "legacy-build"), false);
 
-      const loadCall = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
-      const route = loadCall?.body?.apps?.http?.servers?.supacloud?.routes?.find(
-        (item: any) => item["@id"] === `route-frontend-proj123-${deployment.id}`,
-      );
-      const subroutes = route?.handle?.find((handler: any) => handler.handler === "subroute")?.routes ?? [];
-      const pointer = subroutes.find(
-        (item: any) => item.match?.[0]?.path?.includes("/.well-known/supacloud-frontend-release"),
-      );
-      expect(JSON.parse(pointer?.handle?.[1]?.body ?? "null")).toEqual({
-        schema: "supacloud.frontend-release-pointer.v1",
-        release_id: "a".repeat(64),
-      });
+      const reconcileCall = calls.filter((call) => call.method === "POST" && call.url.endsWith("/api/v1/reconcile")).at(-1);
+      expect(reconcileCall?.body).toEqual({ project_ref: "proj123" });
     } finally {
       await rm(baseDir, { recursive: true, force: true });
     }
   });
 
-  test("reconciles successful static deployments back into Caddy routes", async () => {
+  test("reconciles successful static deployments via edge gateway barrier", async () => {
     const baseDir = await mkdtemp(join(tmpdir(), "supacloud-frontend-reconcile-test-"));
-    const calls: Array<{ url: string; method: string; body: any }> = [];
-
-    globalThis.fetch = mock((input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-      const method = init?.method || "GET";
-      let body: any = null;
-      if (typeof init?.body === "string" && init.body.length > 0) {
-        try {
-          body = JSON.parse(init.body);
-        } catch {
-          body = null;
-        }
-      }
-      calls.push({ url, method, body });
-      return Promise.resolve(new Response(JSON.stringify({ data: [] })));
-    }) as unknown as typeof fetch;
+    const calls = captureGatewayCalls();
 
     try {
       const deploymentDir = join(baseDir, "proj123", "0000002c");
@@ -1070,8 +999,8 @@ describe("FrontendService gateway routing", () => {
         project_ref: "proj123",
         name: "site",
         framework: "static",
-        domain: "site.example.com",
-        custom_domains: ["www.example.com"],
+        domain: "site.supacloud.local",
+        custom_domains: ["www.site.supacloud.local"],
         build_command: "",
         output_dir: ".",
         install_command: "",
@@ -1080,53 +1009,37 @@ describe("FrontendService gateway routing", () => {
         status: "success",
         created_at: "2026-05-27T00:00:00.000Z",
         updated_at: "2026-05-27T00:00:00.000Z",
-        deployment_url: "https://site.example.com",
+        deployment_url: "https://site.supacloud.local",
       }));
 
       const service = new FrontendService(baseDir, withoutDeploymentLock, noImmutableRelease);
       const result = await service.reconcileGatewayRoutes();
 
       expect(result).toEqual({ total: 1, configured: 1, skipped: 0, errors: [] });
-
-      const loadCall = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
-      const routes = loadCall?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
-      const route = routes.find((item: any) => item["@id"] === "route-frontend-proj123-0000002c");
-      const subroute = route?.handle?.find((handler: any) => handler.handler === "subroute");
-      const fileServer = subroute?.routes?.at(-1)?.handle?.at(-1);
-
-      expect(route?.match?.[0]?.host).toEqual(["site.example.com", "www.example.com"]);
-      expect(route?.match?.[0]?.path).toEqual(["/*"]);
-      expect(fileServer?.handler).toBe("file_server");
-      expect(fileServer?.root).toBe(buildDir);
+      const reconcileCall = calls.filter((call) => call.method === "POST" && call.url.endsWith("/api/v1/reconcile")).at(-1);
+      expect(reconcileCall?.body).toEqual({ project_ref: "proj123" });
     } finally {
       await rm(baseDir, { recursive: true, force: true });
     }
   });
 
-  test("re-reads deployment hosts inside the route lock", async () => {
+  test("verifies deployment existence inside the route lock before invoking reconcile", async () => {
     const baseDir = await mkdtemp(join(tmpdir(), "supacloud-frontend-stale-hosts-"));
-    const gatewayCalls: Array<{ method: string; body: any }> = [];
-    globalThis.fetch = mock((_input: string | URL | Request, init?: RequestInit) => {
-      const method = init?.method || "GET";
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
-      gatewayCalls.push({ method, body });
-      return Promise.resolve(new Response(JSON.stringify({ data: [] })));
-    }) as unknown as typeof fetch;
+    const calls = captureGatewayCalls();
 
     try {
       const service = new FrontendService(baseDir, withoutDeploymentLock, noImmutableRelease);
       const stale = await service.createDeployment("proj123", { name: "site", framework: "static" });
       await writeFile(
         join(baseDir, "proj123", stale.id, "deployment.json"),
-        JSON.stringify({ ...stale, domain: "current.example.com", custom_domains: ["www.current.example.com"] }),
+        JSON.stringify({ ...stale, domain: "current.supacloud.local", custom_domains: ["www.current.supacloud.local"] }),
       );
 
       await service.configureGatewayRoute(stale, join(baseDir, "build"), false);
 
-      const routes = gatewayCalls.filter((call) => call.method === "POST").at(-1)
-        ?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
-      const route = routes.find((candidate: any) => candidate["@id"] === `route-frontend-proj123-${stale.id}`);
-      expect(route?.match?.[0]?.host).toEqual(["current.example.com", "www.current.example.com"]);
+      expect(calls.filter((call) => call.method === "POST" && call.url.endsWith("/api/v1/reconcile")).at(-1)?.body).toEqual({
+        project_ref: "proj123",
+      });
     } finally {
       await rm(baseDir, { recursive: true, force: true });
     }

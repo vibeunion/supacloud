@@ -12,7 +12,7 @@ import {
   FrontendReleaseError,
   frontendReleasePrincipal,
   frontendReleaseService,
-} from "../services/frontend-release.service";
+} from "../services/rust-opsd.service";
 import { FRONTEND_FRAMEWORKS } from "../types/frontend";
 import { FRAMEWORK_DEFAULTS } from "../types/frontend";
 import { requireProjectOrAdminAuth } from "../middleware/auth";

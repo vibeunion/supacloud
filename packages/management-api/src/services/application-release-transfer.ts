@@ -7,7 +7,7 @@ import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 
 const checkApplicationId = createPrecompiledTypeBoxCheck(ApplicationIdSchema);
 const checkApplicationReleaseId = createPrecompiledTypeBoxCheck(ApplicationReleaseIdSchema);
-import { ApplicationReleaseError, ApplicationReleaseStorage } from "./application-release-storage";
+import { ApplicationReleaseError, ApplicationReleaseStorage } from "./rust-opsd.service";
 import { stableStringify } from "../utils/stable-json";
 
 export interface ApplicationReleaseTransferInput {

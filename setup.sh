@@ -211,7 +211,7 @@ download_binaries() {
     local ARCH=$(uname -m)
     local BIN_NAME=""
     local EDGE_RT_BIN_NAME=""
-    local CADDY_BIN_NAME=""
+    local EDGE_GATEWAY_BIN_NAME=""
     local IMAGE_BIN_NAME=""
     local REALTIME_GATEWAY_BIN_NAME=""
     local artifact_mode="${SUPACLOUD_SETUP_ARTIFACT_MODE:-release}"
@@ -219,13 +219,13 @@ download_binaries() {
     if [[ "$ARCH" == "x86_64" ]]; then
         BIN_NAME="supacloud-linux-amd64"
         EDGE_RT_BIN_NAME="supacloud-edge-runtime-linux-amd64"
-        CADDY_BIN_NAME="supacloud-caddy-linux-amd64"
+        EDGE_GATEWAY_BIN_NAME="supacloud-edge-gateway-linux-amd64"
         IMAGE_BIN_NAME="supacloud-image-linux-amd64"
         REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-amd64"
     elif [[ "$ARCH" == "aarch64" ]]; then
         BIN_NAME="supacloud-linux-arm64"
         EDGE_RT_BIN_NAME="supacloud-edge-runtime-linux-arm64"
-        CADDY_BIN_NAME="supacloud-caddy-linux-arm64"
+        EDGE_GATEWAY_BIN_NAME="supacloud-edge-gateway-linux-arm64"
         IMAGE_BIN_NAME="supacloud-image-linux-arm64"
         REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-arm64"
     else
@@ -248,14 +248,14 @@ download_binaries() {
             local management_release
             management_release=$(supacloud_fetch_component_release management-api \
                 "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" \
-                "$BIN_NAME" web-console-build.tar.gz "$CADDY_BIN_NAME" \
+                "$BIN_NAME" web-console-build.tar.gz "$EDGE_GATEWAY_BIN_NAME" \
                 "$IMAGE_BIN_NAME" "$REALTIME_GATEWAY_BIN_NAME") || {
                 log_error "No verified Management API release contains all required artifacts"
                 return 1
             }
             supacloud_download_release_asset "$management_release" "$BIN_NAME" "dist/${BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" web-console-build.tar.gz "dist/web-console-build.tar.gz" tar || return 1
-            supacloud_download_release_asset "$management_release" "$CADDY_BIN_NAME" "dist/${CADDY_BIN_NAME}" binary || return 1
+            supacloud_download_release_asset "$management_release" "$EDGE_GATEWAY_BIN_NAME" "dist/${EDGE_GATEWAY_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$IMAGE_BIN_NAME" "dist/${IMAGE_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$REALTIME_GATEWAY_BIN_NAME" "dist/${REALTIME_GATEWAY_BIN_NAME}" binary || return 1
 
@@ -270,7 +270,7 @@ download_binaries() {
             ;;
         local)
             log_warn "Explicit local artifact mode enabled; network Release attestations are not used"
-            local management_source="" edge_source="" caddy_source=""
+            local management_source="" edge_source="" edge_gateway_source=""
             for management_source in "dist/${BIN_NAME}" "./${BIN_NAME}"; do
                 [[ -f "$management_source" ]] && break
                 management_source=""
@@ -280,13 +280,13 @@ download_binaries() {
                 [[ -f "$edge_source" ]] && break
                 edge_source=""
             done
-            for caddy_source in "dist/${CADDY_BIN_NAME}" "./${CADDY_BIN_NAME}"; do
-                [[ -f "$caddy_source" ]] && break
-                caddy_source=""
+            for edge_gateway_source in "dist/${EDGE_GATEWAY_BIN_NAME}" "./${EDGE_GATEWAY_BIN_NAME}"; do
+                [[ -f "$edge_gateway_source" ]] && break
+                edge_gateway_source=""
             done
             [[ -n "$management_source" ]] && supacloud_validate_binary "$management_source" "$BIN_NAME" || return 1
             [[ -n "$edge_source" ]] && supacloud_validate_binary "$edge_source" "$EDGE_RT_BIN_NAME" || return 1
-            [[ -n "$caddy_source" ]] && supacloud_validate_binary "$caddy_source" "$CADDY_BIN_NAME" || return 1
+            [[ -n "$edge_gateway_source" ]] && supacloud_validate_binary "$edge_gateway_source" "$EDGE_GATEWAY_BIN_NAME" || return 1
             if [[ -f dist/web-console-build.tar.gz ]]; then
                 supacloud_validate_tar dist/web-console-build.tar.gz || return 1
             elif [[ ! -f packages/web-console/build/index.html ]]; then
@@ -295,7 +295,7 @@ download_binaries() {
             fi
             [[ "$management_source" == "dist/${BIN_NAME}" ]] || cp "$management_source" "dist/${BIN_NAME}"
             [[ "$edge_source" == "dist/${EDGE_RT_BIN_NAME}" ]] || cp "$edge_source" "dist/${EDGE_RT_BIN_NAME}"
-            [[ "$caddy_source" == "dist/${CADDY_BIN_NAME}" ]] || cp "$caddy_source" "dist/${CADDY_BIN_NAME}"
+            [[ "$edge_gateway_source" == "dist/${EDGE_GATEWAY_BIN_NAME}" ]] || cp "$edge_gateway_source" "dist/${EDGE_GATEWAY_BIN_NAME}"
             ;;
         *)
             log_error "Unknown SUPACLOUD_SETUP_ARTIFACT_MODE: $artifact_mode (expected release or local)"

@@ -215,8 +215,8 @@ class InitEnvTests(unittest.TestCase):
 
         self.assertIn("API_EXTERNAL_URL: ${PUBLIC_URL}/auth/v1", self_host_compose)
         self.assertIn("GOTRUE_JWT_ISSUER: ${PUBLIC_URL}/auth/v1", self_host_compose)
-        self.assertIn("API_EXTERNAL_URL: http://localhost:${CADDY_HTTP_PORT:-8000}/auth/v1", dev_compose)
-        self.assertIn("GOTRUE_JWT_ISSUER: http://localhost:${CADDY_HTTP_PORT:-8000}/auth/v1", dev_compose)
+        self.assertIn("API_EXTERNAL_URL: http://localhost:${GATEWAY_HTTP_PORT:-8000}/auth/v1", dev_compose)
+        self.assertIn("GOTRUE_JWT_ISSUER: http://localhost:${GATEWAY_HTTP_PORT:-8000}/auth/v1", dev_compose)
         for compose in (self_host_compose, dev_compose):
             self.assertIn("GOTRUE_CUSTOM_OAUTH_ENABLED:", compose)
             self.assertIn("GOTRUE_SECURITY_DATABASE_ENCRYPTION_ENCRYPT:", compose)

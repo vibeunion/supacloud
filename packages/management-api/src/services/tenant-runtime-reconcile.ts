@@ -8,7 +8,7 @@ import type {
   PostrustRuntimeSnapshot,
   PostrustRuntimeStatus,
   RuntimeDesiredState,
-} from "./tenant-runtime.service";
+} from "./rust-opsd.service";
 
 export type ReconcilableRuntimeComponent = "postrust" | "gotrue" | "dataplane";
 

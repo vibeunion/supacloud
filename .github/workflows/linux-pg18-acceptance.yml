@@ -112,10 +112,9 @@ jobs:
           bun run scripts/build-command-dependencies.ts supacloud-lite
           (cd packages/supacloud-lite && bun install --frozen-lockfile)
 
-      - name: Verify Linux /proc/self/fd FrontendReleaseService (Slice 3) and Edge noisy-neighbor SLO
+      - name: Verify Edge noisy-neighbor SLO on Linux /proc/self/fd
         run: |
           set -euo pipefail
-          bun test packages/management-api/tests/unit/frontend-release.service.test.ts
           bun test packages/edge-runtime/tenant-capacity-fairness.test.ts
 
       - name: Verify Hosted Postrust /graphql/v1 RLS on PostgreSQL 18

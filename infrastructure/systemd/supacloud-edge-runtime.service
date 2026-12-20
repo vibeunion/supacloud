@@ -24,6 +24,7 @@ Environment=EDGE_RUNTIME_HOST=127.0.0.1
 Environment=EDGE_FUNCTIONS_DIR=/opt/supacloud/functions
 Environment=EDGE_FUNCTIONS_BASE_DIR=/opt/supacloud/functions
 Environment=MANAGEMENT_API_URL=http://127.0.0.1:9090
+Environment=WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock
 EnvironmentFile=-/etc/supabase/edge-runtime.env
 
 NoNewPrivileges=true

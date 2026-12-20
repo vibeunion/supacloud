@@ -10,7 +10,7 @@ import { runApplicationPreviewCleanupSweep } from "../../src/workers/application
 import { buildApplicationPreviewReceipt } from "../../src/services/application-preview-contract";
 import { cleanupEmptyPreviewStorage, createApplicationPreviewCleanupChecks } from "../../src/services/application-preview-cleanup";
 import { ApplicationDeploymentService, type ApplicationDeploymentDependencies } from "../../src/services/application-deployment";
-import { ApplicationActiveStorage } from "../../src/services/application-active-storage";
+import { ApplicationActiveStorage } from "../../src/services/rust-opsd.service";
 import type { ApplicationActiveRecord } from "../../src/services/application-activation";
 import type { ApplicationRuntimeAllocation } from "../../src/services/application-runtime-allocation";
 import { activationJournal } from "../helpers/application-activation-journal";

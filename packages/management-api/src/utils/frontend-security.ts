@@ -1,4 +1,20 @@
-import { isValidCaddyDomain, normalizeCaddyHost } from "./caddy-domains";
+function normalizeGatewayHost(host: string): string {
+  return host
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\.$/, "")
+    .replace(/:\d+$/, "");
+}
+
+function isValidGatewayDomain(domain: string): boolean {
+  const raw = domain.trim();
+  if (!raw || raw.includes("://") || /[/?#*]/.test(raw) || raw.length > 253) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(raw) || raw.includes(":")) return false;
+  const labels = raw.toLowerCase().split(".");
+  if (labels.length < 2 || /^\d+$/.test(labels[labels.length - 1] ?? "")) return false;
+  return labels.every((l) => l.length > 0 && l.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(l));
+}
 import type { FrontendDeployment } from "../types/frontend";
 
 export const MASKED_FRONTEND_VALUE = "********";
@@ -30,10 +46,10 @@ function normalizeFrontendHost(value: string): string {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
     if (parsed.pathname !== "/" || parsed.search || parsed.hash) return "";
-    return normalizeCaddyHost(parsed.hostname);
+    return normalizeGatewayHost(parsed.hostname);
   }
   if (/[/?#]/.test(trimmed)) return "";
-  return normalizeCaddyHost(trimmed);
+  return normalizeGatewayHost(trimmed);
 }
 
 function assertSafeFrontendEnvName(name: string): void {
@@ -77,7 +93,7 @@ export function normalizeFrontendEnvVars(
 
 export function normalizeFrontendCustomDomain(domain: string): string {
   const normalized = normalizeFrontendHost(domain);
-  if (!isValidCaddyDomain(normalized)) throw new Error("Invalid custom domain");
+  if (!isValidGatewayDomain(normalized)) throw new Error("Invalid custom domain");
   return normalized;
 }
 
@@ -88,7 +104,7 @@ export function normalizeFrontendCustomDomains(domains: string[] | undefined): s
 export function normalizeFrontendCertificateDomain(domain: string): string {
   const normalized = normalizeFrontendHost(domain);
   const candidate = normalized.startsWith("*.") ? normalized.slice(2) : normalized;
-  if (!isValidCaddyDomain(candidate)) throw new Error("Invalid certificate domain");
+  if (!isValidGatewayDomain(candidate)) throw new Error("Invalid certificate domain");
   return normalized;
 }
 

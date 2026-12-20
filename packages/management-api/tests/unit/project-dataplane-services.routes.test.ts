@@ -4,7 +4,7 @@ import { Elysia } from "elysia";
 
 const authModule = await import("../../src/middleware/auth");
 const servicesModule = await import("../../src/services");
-const dataPlaneModule = await import("../../src/services/dataplane-runtime.service");
+const dataPlaneModule = await import("../../src/services/rust-opsd.service");
 const shadowModule = await import("../../src/services/dataplane-shadow.service");
 
 const requireProjectOrAdminAuth = mock(async () => null);

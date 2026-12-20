@@ -29,7 +29,7 @@ test("invalid targets, domains, identity and runtime-owned values are rejected",
     change(value);
     expect(() => parseApplicationConfigurationWrite(value)).toThrow();
   }
-  for (const name of ["PORT", "NODE_OPTIONS", "SUPACLOUD_TARGET", "lowercase", "BAD-NAME"]) {
+  for (const name of ["PORT", "NODE_OPTIONS", "SUPACLOUD_TARGET", "SUPACLOUD_WORKER_SHARD", "WORKER_SUPERVISOR_UDS_PATH", "lowercase", "BAD-NAME"]) {
     const value = input();
     value.configuration.targets[0]!.environment = { [name]: "bad" } as { APP_SETTING: string };
     expect(() => parseApplicationConfigurationWrite(value)).toThrow();

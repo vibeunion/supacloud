@@ -3,11 +3,14 @@
  *
  * The core is a small `cdylib` that owns the Phoenix protocol state machine
  * (frame codec, `postgres_changes` matching, presence bookkeeping and
- * channel/broadcast transitions) plus ABI v2 binary fast paths:
+ * channel/broadcast transitions), ABI v2 binary fast paths:
  * - `sc_realtime_core_handle_binary_v2`: direct Phoenix v2 binary `userBroadcastPush`
  *   (`[0x03, ...]`) ingestion without caller-side JSON stringification.
  * - `sc_realtime_core_yrs_merge_v2`: zero-JSON, zero-Base64 conflict-free Yjs v1
  *   CRDT update merging and compaction powered by `yrs`.
+ * - `sc_realtime_core_shape_*`: synchronous Local-First Shape ring-buffer, WAL LSN
+ *   cutover alignment, cursor codec, and per-subscriber RLS ownership-transfer
+ *   synthetic `delete` eviction state machine shared with `crates/realtime-gateway`.
  */
 import { dlopen, FFIType, ptr, toArrayBuffer, type Pointer } from 'bun:ffi'
 
@@ -113,13 +116,165 @@ export type CoreRequest =
   | { op: 'presence_state'; connection_id: string; topic: string }
   | { op: 'disconnect'; connection_id: string }
 
+/** Canonical Shape change event exchanged across `sc_realtime_core_shape_handle`. */
+export interface ShapeCoreChangeEvent {
+  offset: number
+  op: 'insert' | 'update' | 'upsert' | 'delete'
+  key: string
+  record: Record<string, unknown>
+  ts_ms: number
+}
+
+/** Emitted Shape delta produced by `op: "ingest_cdc"` across matching Shapes. */
+export interface ShapeCoreEmittedDelta {
+  tenant_id: string
+  shape_key: string
+  event: ShapeCoreChangeEvent
+  latest_offset: number
+  next_assign_offset: number
+  min_retained_offset: number
+  known_keys?: string[]
+}
+
+/** JSON commands accepted by `sc_realtime_core_shape_handle`. */
+export type ShapeCoreRequest =
+  | {
+      op: 'register_shape'
+      tenant_id: string
+      shape_key: string
+      schema: string
+      table: string
+      where_eq: Record<string, unknown>
+      columns: string[]
+      max_buffer: number
+      hydrate?: boolean
+      initial_latest_offset?: number
+      initial_events?: ShapeCoreChangeEvent[]
+      initial_known_keys?: string[]
+    }
+  | {
+      op: 'delete_shape'
+      tenant_id: string
+      shape_key: string
+    }
+  | {
+      op: 'seed_known_keys'
+      tenant_id: string
+      shape_key: string
+      keys: string[]
+    }
+  | {
+      op: 'ingest_delta'
+      tenant_id: string
+      shape_key: string
+      delta_op: 'insert' | 'update' | 'upsert' | 'delete'
+      key: string
+      record: Record<string, unknown>
+      ts_ms: number
+      lsn?: string
+      explicit_offset?: number
+    }
+  | {
+      op: 'ingest_cdc'
+      tenant_id?: string
+      shape_key?: string
+      schema: string
+      table: string
+      cdc_type: 'INSERT' | 'UPDATE' | 'DELETE'
+      new_key?: string | null
+      old_key?: string | null
+      new_record?: Record<string, unknown> | null
+      old_record?: Record<string, unknown> | null
+      pk_columns?: string[]
+      ts_ms: number
+      lsn?: string
+      loose_scalars?: boolean
+      include_known_keys?: boolean
+    }
+  | {
+      op: 'pull_window'
+      tenant_id: string
+      shape_key: string
+      since_offset: number
+      limit: number
+    }
+  | {
+      op: 'align_snapshot'
+      tenant_id: string
+      shape_key: string
+      pre_snapshot_offset: number
+      lsn?: string
+      row_keys: string[]
+      include_known_keys?: boolean
+    }
+  | {
+      op: 'filter_rls_deltas'
+      events: ShapeCoreChangeEvent[]
+      allowed_keys: string[]
+      visible_keys: string[] | null
+      seeded_from_snapshot: boolean
+    }
+  | {
+      op: 'encode_cursor'
+      key_tuple?: string[]
+      index?: number
+      last_key?: string
+    }
+  | {
+      op: 'decode_cursor'
+      cursor: string
+      indexed?: boolean
+    }
+
+/** Decoded JSON response envelope returned by `sc_realtime_core_shape_handle`. */
+export interface ShapeCoreResponse {
+  ok: boolean
+  error?: string
+  shape_key?: string
+  deleted?: boolean
+  known_count?: number
+  latest_offset?: number
+  next_assign_offset?: number
+  min_retained_offset?: number
+  buffered_events?: number
+  known_keys?: string[]
+  event?: ShapeCoreChangeEvent
+  emitted?: ShapeCoreEmittedDelta[]
+  events?: ShapeCoreChangeEvent[]
+  visible_keys?: string[] | null
+  cursor?: string
+  index?: number
+  last_key?: string
+  key_tuple?: string[]
+  window?: {
+    next_offset: number
+    min_retained_offset: number
+    must_refetch: boolean
+    up_to_date: boolean
+    changes: ShapeCoreChangeEvent[]
+  }
+  alignment?: {
+    snapshot_offset: number
+    next_offset: number
+    min_retained_offset: number
+    post_events: ShapeCoreChangeEvent[]
+  }
+}
+
 export interface RealtimeCore {
   /** ABI version reported by the loaded library. */
   readonly abiVersion: number
   /** Whether the loaded library exports the Binary FFI v2 fast-path symbols. */
   readonly supportsBinaryV2: boolean
+  /** Whether the loaded library exports the Shape state-machine FFI symbols (`sc_realtime_core_shape_*`). */
+  readonly supportsShapeV2: boolean
   /** Execute one JSON command and decode the JSON response. */
   call(request: CoreRequest): CoreResponse
+  /**
+   * Execute one Shape state-machine command over `sc_realtime_core_shape_handle`
+   * when `supportsShapeV2` is true.
+   */
+  callShape(request: ShapeCoreRequest): ShapeCoreResponse
   /**
    * Execute a raw Phoenix v2 binary `userBroadcastPush` frame (`[0x03, ...]`, JSON encoding=1)
    * directly over `sc_realtime_core_handle_binary_v2` without caller-side JSON stringification.
@@ -175,6 +330,16 @@ const v2Symbols = {
   },
 } as const
 
+const shapeV2Symbols = {
+  ...v2Symbols,
+  sc_realtime_core_shape_new: { args: [], returns: FFIType.ptr },
+  sc_realtime_core_shape_handle: {
+    args: [FFIType.ptr, FFIType.ptr, FFIType.u64],
+    returns: FFIType.ptr,
+  },
+  sc_realtime_core_shape_free: { args: [FFIType.ptr], returns: FFIType.void },
+} as const
+
 /** Platform-specific file name of the core library. */
 export function realtimeCoreLibraryName(platform: string = process.platform): string {
   if (platform === 'darwin') return 'libsupacloud_realtime_core.dylib'
@@ -206,6 +371,13 @@ interface CoreSymbols {
     packed: Pointer | null,
     packedLen: number | bigint
   ) => Pointer | null
+  sc_realtime_core_shape_new?: () => Pointer | null
+  sc_realtime_core_shape_handle?: (
+    engine: Pointer,
+    request: Pointer | null,
+    len: number | bigint
+  ) => Pointer | null
+  sc_realtime_core_shape_free?: (engine: Pointer) => void
   sc_realtime_core_free(session: Pointer): void
   sc_realtime_core_buffer_data(buffer: Pointer): Pointer
   sc_realtime_core_buffer_len(buffer: Pointer): number | bigint
@@ -270,23 +442,30 @@ function decodeCoreResponse(ffi: CoreSymbols, reply: Pointer | null): CoreRespon
 /**
  * Load the core from an explicit path.
  *
- * Probes Binary FFI v2 symbols (`sc_realtime_core_handle_binary_v2`,
- * `sc_realtime_core_yrs_merge_v2`) first and gracefully degrades to ABI v1 only
- * if an older prebuilt library without v2 exports is explicitly supplied.
+ * Probes Shape + Binary FFI v2 symbols (`sc_realtime_core_shape_*`,
+ * `sc_realtime_core_handle_binary_v2`, `sc_realtime_core_yrs_merge_v2`) first
+ * and gracefully degrades to Binary v2 or ABI v1 only if an older prebuilt
+ * library without newer exports is explicitly supplied.
  */
 export function loadRealtimeCore(path: string): RealtimeCore {
   let library: LoadedCoreLibrary
   let supportsBinaryV2 = true
+  let supportsShapeV2 = true
   try {
-    library = dlopen(path, v2Symbols) as unknown as LoadedCoreLibrary
-  } catch (v2Error) {
-    supportsBinaryV2 = false
+    library = dlopen(path, shapeV2Symbols) as unknown as LoadedCoreLibrary
+  } catch (shapeErr) {
+    supportsShapeV2 = false
     try {
-      library = dlopen(path, v1Symbols) as unknown as LoadedCoreLibrary
-    } catch {
-      throw new RealtimeCoreUnavailableError(
-        `failed to load realtime core at ${path}: ${(v2Error as Error).message}`
-      )
+      library = dlopen(path, v2Symbols) as unknown as LoadedCoreLibrary
+    } catch (v2Error) {
+      supportsBinaryV2 = false
+      try {
+        library = dlopen(path, v1Symbols) as unknown as LoadedCoreLibrary
+      } catch {
+        throw new RealtimeCoreUnavailableError(
+          `failed to load realtime core at ${path}: ${(shapeErr as Error).message || (v2Error as Error).message}`
+        )
+      }
     }
   }
 
@@ -308,11 +487,30 @@ export function loadRealtimeCore(path: string): RealtimeCore {
     )
   }
 
+  let shapeEngine: Pointer | null = null
   let released = false
   const ensureOpen = () => {
     if (released) {
       throw new RealtimeCoreUnavailableError('realtime core session is closed')
     }
+  }
+
+  const ensureShapeEngine = (): Pointer => {
+    ensureOpen()
+    if (!supportsShapeV2 || !ffi.sc_realtime_core_shape_new || !ffi.sc_realtime_core_shape_handle) {
+      throw new RealtimeCoreUnavailableError(
+        'loaded realtime core does not support sc_realtime_core_shape_handle'
+      )
+    }
+    if (!shapeEngine) {
+      shapeEngine = ffi.sc_realtime_core_shape_new()
+      if (!shapeEngine) {
+        throw new RealtimeCoreUnavailableError(
+          `failed to create realtime core shape engine: ${readLastErrorMessage(ffi)}`
+        )
+      }
+    }
+    return shapeEngine
   }
 
   const mergePackedYrsUpdates = (packed: Uint8Array): Uint8Array => {
@@ -337,6 +535,7 @@ export function loadRealtimeCore(path: string): RealtimeCore {
   return {
     abiVersion,
     supportsBinaryV2,
+    supportsShapeV2,
     call(request: CoreRequest): CoreResponse {
       ensureOpen()
       const payload = utf8Encoder.encode(JSON.stringify(request))
@@ -346,6 +545,20 @@ export function loadRealtimeCore(path: string): RealtimeCore {
         BigInt(payload.byteLength)
       )
       return decodeCoreResponse(ffi, reply)
+    },
+    callShape(request: ShapeCoreRequest): ShapeCoreResponse {
+      const enginePtr = ensureShapeEngine()
+      const payload = utf8Encoder.encode(JSON.stringify(request))
+      const reply = ffi.sc_realtime_core_shape_handle!(
+        enginePtr,
+        payload.byteLength > 0 ? ptr(payload) : null,
+        BigInt(payload.byteLength)
+      )
+      if (!reply) {
+        throw new Error(`realtime core shape request failed: ${readLastErrorMessage(ffi)}`)
+      }
+      const json = readOwnedString(ffi, reply)
+      return JSON.parse(json) as ShapeCoreResponse
     },
     callBinaryFrame(connectionId: string, frame: Uint8Array): CoreResponse {
       ensureOpen()
@@ -371,6 +584,10 @@ export function loadRealtimeCore(path: string): RealtimeCore {
     close() {
       if (released) return
       released = true
+      if (shapeEngine && ffi.sc_realtime_core_shape_free) {
+        ffi.sc_realtime_core_shape_free(shapeEngine)
+        shapeEngine = null
+      }
       ffi.sc_realtime_core_free(session)
       library.close()
     },

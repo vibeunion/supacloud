@@ -5,7 +5,7 @@ import {
   MANAGED_TENANT_RUNTIME_UNIT_LIST_PATTERNS,
   parseManagedTenantRuntimeUnitRefs,
   tenantRuntimeService,
-} from "../../src/services/tenant-runtime.service";
+} from "../../src/services/rust-opsd.service";
 
 describe("TenantRuntimeService reconcile unit discovery", () => {
   test("queries postrust, legacy pgrst, and gotrue unit globs", () => {

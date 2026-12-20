@@ -1,6 +1,9 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
+/** Canonical host UNIX Domain Socket path injected into isolated project Worker units. */
+export const DEFAULT_WORKER_SUPERVISOR_UDS_PATH = "/run/supacloud/worker-supervisor.sock" as const;
+
 const closed = { additionalProperties: false } as const;
 const positive = (maximum: number) => Type.Integer({ minimum: 1, maximum });
 export const ComputeResourcesSchema = Type.Object({

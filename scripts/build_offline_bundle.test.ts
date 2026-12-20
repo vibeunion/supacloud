@@ -7,7 +7,7 @@ import {
   generateOfflineBundleSigningKeyPair,
   verifyOfflineBundleManifestSignature,
 } from "../packages/delivery/src/offline-bundle";
-import { buildOfflineBundle } from "./build_offline_bundle";
+import { buildOfflineBundle } from "../packages/management-api/tests/helpers/offline-bundle-cli";
 
 describe("offline bundle builder & supacloudctl CLI integration", () => {
   let tmpDir = "";
@@ -38,7 +38,7 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
       signingPublicKeyPem: keys.publicKeyPem,
     });
 
-    expect(coreBundle.manifest.components.length).toBe(15);
+    expect(coreBundle.manifest.components.length).toBe(16);
     const onnxImageComponent = coreBundle.manifest.components.find(
       (component) => component.id === "image-gateway-onnx",
     );

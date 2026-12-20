@@ -119,6 +119,7 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
         internal_token: Some(TEST_PGREDIS_SECRET.to_owned()),
         platform_capability_secret: Some(TEST_CAPABILITY_SECRET.to_owned()),
         http: reqwest::Client::new(),
+        worker_supervisor_http: None,
     })
 }
 
