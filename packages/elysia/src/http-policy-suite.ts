@@ -1,8 +1,14 @@
 import {
-  ApplicationError, createSupaCloudRequestContext, type SupaCloudRequestContext,
-} from "./index";
+  ApplicationError,
+  createSupaCloudRequestContext,
+  type SupaCloudRequestContext,
+} from "./runtime-core";
 import { createSupAuthRequestContext, type SupAuthContextOptions, type SupAuthRequestContext } from "./identity";
-import type { HttpPolicy, HttpPolicyRegistry } from "./http-policy";
+import type {
+  HttpPolicyFor,
+  HttpPolicyMinimalHttpContext,
+  HttpPolicyRegistryFor,
+} from "./http-policy";
 import { HttpPolicyConfigurationError } from "./http-policy";
 import type { HttpCacheStore, HttpRateLimitStore } from "./http-policy-stores";
 import { createCachePolicy } from "./http-response-cache";
@@ -53,16 +59,16 @@ export function principalKey(context: SupAuthRequestContext): unknown[] {
     context.access.projectId, context.access.tenantId];
 }
 
-
 /**
- * Standalone transport-level body size limit policy. Can be passed directly
- * into `createApplication({ httpPolicies: { bodyLimit: createBodyLimitPolicy } })`
- * for applications that do not use SupAuth (`createHttpPolicySuite`).
+ * Standalone transport-level body size limit policy. Works identically on both
+ * `createBunNativeApplication({ httpPolicies })` and `createApplication({ httpPolicies })`.
  */
-export function createBodyLimitPolicy(value: BodyLimitPolicyOptions | unknown): HttpPolicy {
+export function createBodyLimitPolicy<HttpCtx extends HttpPolicyMinimalHttpContext = HttpPolicyMinimalHttpContext>(
+  value: BodyLimitPolicyOptions | unknown,
+): HttpPolicyFor<HttpCtx> {
   const config = policyOptions(value, ["maxBytes", "code"]);
-  const maxBytes = positiveInteger(config.maxBytes, 100_000_000);
-  const code = config.code === undefined ? "PAYLOAD_TOO_LARGE" : config.code;
+  const maxBytes = positiveInteger(config["maxBytes"], 100_000_000);
+  const code = config["code"] === undefined ? "PAYLOAD_TOO_LARGE" : config["code"];
   if (typeof code !== "string" || !/^[A-Z][A-Z0-9_]{1,63}$/.test(code)) {
     throw new HttpPolicyConfigurationError("bodyLimit code must be an uppercase error code");
   }
@@ -77,8 +83,6 @@ export function createBodyLimitPolicy(value: BodyLimitPolicyOptions | unknown): 
       const declared = Number(trimmed);
       if (!Number.isSafeInteger(declared) || declared > maxBytes) rejectTooLarge();
     }
-    // Clone before touching `http.request.body`: in Bun, instantiating `.body`
-    // prior to `.clone()` locks the original ReadableStream on forwarded Requests.
     if (!http.request.bodyUsed) {
       const reader = http.request.clone().body?.getReader();
       if (reader) {
@@ -115,6 +119,7 @@ export function createBodyLimitPolicy(value: BodyLimitPolicyOptions | unknown): 
     }
   };
 }
+
 /** Pair the returned factory and registry; only this verifier can populate policy identity. */
 export function createHttpPolicySuite(options: HttpPolicySuiteOptions) {
   const verify = createSupAuthRequestContext(options.auth);
@@ -136,7 +141,7 @@ export function createHttpPolicySuite(options: HttpPolicySuiteOptions) {
     });
     return context;
   };
-  const registry: HttpPolicyRegistry = {
+  const registry: HttpPolicyRegistryFor<HttpPolicyMinimalHttpContext> = {
     authenticated: (value) => {
       if (value !== undefined) throw new HttpPolicyConfigurationError("authenticated does not accept options");
       return ({ http }) => { requireAccess(http.request); };
@@ -148,7 +153,7 @@ export function createHttpPolicySuite(options: HttpPolicySuiteOptions) {
       }
       return ({ http }) => {
         const context = requireAccess(http.request);
-        if (http.params[param] !== context.access.tenantId) {
+        if (String(http.params[param] ?? "") !== context.access.tenantId && http.params[param] !== context.access.tenantId) {
           throw new ApplicationError("Tenant access denied", { status: 403, code: "TENANT_ACCESS_DENIED" });
         }
       };
@@ -169,8 +174,8 @@ export function createHttpPolicySuite(options: HttpPolicySuiteOptions) {
     },
     rateLimit: (value, route) => {
       const config = policyOptions(value, ["limit", "windowMs"]);
-      const limit = positiveInteger(config.limit, 1_000_000_000);
-      const windowMs = positiveInteger(config.windowMs, 86_400_000);
+      const limit = positiveInteger(config["limit"], 1_000_000_000);
+      const windowMs = positiveInteger(config["windowMs"], 86_400_000);
       const store = options.rateLimitStore;
       if (!store) throw new HttpPolicyConfigurationError("rateLimit requires an explicit store");
       return async ({ http }) => {
@@ -191,13 +196,13 @@ export function createHttpPolicySuite(options: HttpPolicySuiteOptions) {
         }
       };
     },
-    cache: (value, route): HttpPolicy => {
+    cache: (value, route): HttpPolicyFor<HttpPolicyMinimalHttpContext> => {
       if (route.method !== "GET" || route.command) {
         throw new HttpPolicyConfigurationError("cache is restricted to GET queries, never commands");
       }
       const config = policyOptions(value, ["ttlMs", "maxBodyBytes"]);
-      const ttlMs = positiveInteger(config.ttlMs, 86_400_000);
-      const maxBodyBytes = positiveInteger(config.maxBodyBytes ?? 262_144, 16_777_216);
+      const ttlMs = positiveInteger(config["ttlMs"], 86_400_000);
+      const maxBodyBytes = positiveInteger(config["maxBodyBytes"] ?? 262_144, 16_777_216);
       if (!options.cacheStore) throw new HttpPolicyConfigurationError("cache requires an explicit store");
       if (typeof options.cacheNamespace !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(options.cacheNamespace)) {
         throw new HttpPolicyConfigurationError("cache requires an explicit deployment cacheNamespace");
