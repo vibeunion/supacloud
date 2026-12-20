@@ -73,7 +73,7 @@ pub fn acquire_supacloud_upgrade_lock(lock_path: &str) -> Result<SupaCloudUpgrad
     let fd = openat(
         CWD,
         lock_path,
-        OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW,
+        OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::from_raw_mode(0o600),
     )
     .map_err(|e| format!("Unable to open the SupaCloud upgrade lock: {e}"))?;
