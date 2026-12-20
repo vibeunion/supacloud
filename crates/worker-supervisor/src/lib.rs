@@ -33,8 +33,12 @@ pub async fn run_worker_supervisor_from_env() {
         .unwrap_or_else(|_| "http://127.0.0.1:9005".to_owned());
     let bun_worker_tcp_fallback_url = if std::env::var("BUN_EDGE_WORKER_TCP_FALLBACK")
         .ok()
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-    {
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        }) {
         std::env::var("BUN_EDGE_WORKER_TCP_URL")
             .ok()
             .filter(|value| !value.trim().is_empty())
