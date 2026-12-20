@@ -14,6 +14,7 @@ ASSETS_DIR="${ASSETS_DIR:-}"
 RELEASE_TAG="${RELEASE_TAG:-}"
 GITHUB_REPO="${SUPACLOUD_GITHUB_REPO:-vibeunion/supacloud}"
 RAW_WSUP_DISABLE_TCP="${WORKER_SUPERVISOR_DISABLE_TCP:-0}"
+CUTOVER_API="${SUPACLOUD_CUTOVER_RUST_API:-0}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -25,6 +26,7 @@ while [[ $# -gt 0 ]]; do
         --repo) GITHUB_REPO="${2:-}"; shift 2 ;;
         --disable-supervisor-tcp|--uds-only) RAW_WSUP_DISABLE_TCP="1"; shift ;;
         --enable-supervisor-tcp) RAW_WSUP_DISABLE_TCP="0"; shift ;;
+        --cutover-api) CUTOVER_API="1"; shift ;;
         *)
             echo "Unknown argument: $1 (expected --dry-run | --apply | --rollback | --disable-supervisor-tcp | --uds-only | --assets-dir <dir> | --release-tag <tag>)" >&2
             exit 2
@@ -201,6 +203,14 @@ install_prebuilt_artifacts() {
                 fi
             fi
         done
+    fi
+
+    if [[ "$CUTOVER_API" == "1" ]]; then
+        if [[ "$MODE" == "dry-run" ]]; then
+            echo "[DRY-RUN] ln -f ${BIN_DIR}/supacloud-platformd ${BIN_DIR}/supacloud"
+        elif [[ -x "${BIN_DIR}/supacloud-platformd" ]]; then
+            ln -f "${BIN_DIR}/supacloud-platformd" "${BIN_DIR}/supacloud" 2>/dev/null || install -m 0755 "${BIN_DIR}/supacloud-platformd" "${BIN_DIR}/supacloud"
+        fi
     fi
 
     for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
