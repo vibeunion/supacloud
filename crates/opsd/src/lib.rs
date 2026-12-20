@@ -3,6 +3,7 @@
 pub mod application_release;
 pub mod application_runtime;
 pub mod auto_ops;
+pub mod control_reconcilers;
 pub mod dataplane_runtime;
 pub use tokio_postgres;
 pub mod entry;

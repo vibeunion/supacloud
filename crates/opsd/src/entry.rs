@@ -798,7 +798,7 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         pg_pool.clone(),
     ));
     let tenant_runtime = Arc::new(crate::tenant_runtime::TenantRuntimeHostEngine::from_env(
-        pg_pool,
+        pg_pool.clone(),
         Arc::clone(&dataplane),
     ));
     let app = build_opsd_router(Arc::new(OpsdAppState {
@@ -812,6 +812,11 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
     }));
 
     let uds_cancel = tokio_util::sync::CancellationToken::new();
+    let _reconciler_telemetry = crate::control_reconcilers::spawn_control_reconcilers(
+        pg_pool,
+        Duration::from_secs(30),
+        uds_cancel.clone(),
+    );
     #[cfg(unix)]
     let uds_task = std::env::var("OPSD_UDS_PATH")
         .ok()

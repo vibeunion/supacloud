@@ -11,6 +11,9 @@ members = [
     "data-gateway",
     "worker-supervisor",
     "pingap-edge",
+    "meta-db",
+    "control-bff",
+    "studio-host",
     "platformd",
     "image-core",
     "image-gateway",
@@ -28,6 +31,9 @@ default-members = [
     "data-gateway",
     "worker-supervisor",
     "pingap-edge",
+    "meta-db",
+    "control-bff",
+    "studio-host",
     "platformd",
     "image-core",
     "image-gateway",
@@ -52,6 +58,9 @@ supacloud-data-gateway = { path = "data-gateway" }
 supacloud-worker-supervisor = { path = "worker-supervisor" }
 supacloud-jit-gateway = { path = "jit-gateway" }
 supacloud-pingap-edge = { path = "pingap-edge" }
+supacloud-meta-db = { path = "meta-db" }
+supacloud-control-bff = { path = "control-bff" }
+supacloud-studio-host = { path = "studio-host" }
 http = "1"
 regex = "1"
 
