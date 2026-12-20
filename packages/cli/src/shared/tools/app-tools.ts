@@ -474,7 +474,7 @@ export class ${pascalName(name)}Job {
 
 function contractScaffold(moduleName: string, name: string): string {
     const prefix = pascalName(name);
-    return `import { t } from "elysia";
+    return `import { t } from "@supacloud/host";
 
 /**
  * Input/output contract for ${moduleName}.${camelName(name)}.
