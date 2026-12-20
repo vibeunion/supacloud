@@ -1,9 +1,8 @@
 import type { SupAuthRequestContext } from "./identity";
-import type { HttpPolicy, HttpPolicyResponseContext } from "./http-policy";
+import type { HttpPolicyFor, HttpPolicyMinimalHttpContext, HttpPolicyResponseContextFor } from "./http-policy";
 import type { HttpCacheStore } from "./http-policy-stores";
-import { ApplicationError } from "./index";
+import { ApplicationError } from "./runtime-core";
 import { policyKey, principalKey } from "./http-policy-suite";
-import { WebStandardAdapter } from "elysia/adapter/web-standard";
 
 interface CachePolicyOptions {
   store: HttpCacheStore;
@@ -22,13 +21,12 @@ const STORABLE_RESPONSE_HEADERS = new Set([
   "content-type", "x-request-id", "traceparent", "tracestate", "ratelimit-limit", "ratelimit-remaining",
 ]);
 
-function mayStore({ http, response }: HttpPolicyResponseContext): boolean {
+function mayStore({ http, response }: HttpPolicyResponseContextFor<HttpPolicyMinimalHttpContext>): boolean {
   if (response === null || typeof response !== "object" || response instanceof Response
     || (!Array.isArray(response) && Object.getPrototypeOf(response) !== Object.prototype)) return false;
   if (http.set.status !== undefined && http.set.status !== 200 && http.set.status !== "OK") return false;
   if (http.set.cookie && Object.keys(http.set.cookie).length) return false;
   const headers = new Headers(http.set.headers as HeadersInit);
-  // Do not replay cookies, per-request headers, Vary, redirects or cache prohibitions.
   for (const name of headers.keys()) {
     if (!STORABLE_RESPONSE_HEADERS.has(name)) return false;
   }
@@ -58,10 +56,10 @@ async function boundedBody(response: Response, maxBytes: number): Promise<string
   return new TextDecoder().decode(bytes);
 }
 
-export function createCachePolicy(options: CachePolicyOptions): HttpPolicy {
+export function createCachePolicy(options: CachePolicyOptions): HttpPolicyFor<HttpPolicyMinimalHttpContext> {
   const misses = new WeakMap<Request, { key: string; generation: string }>();
   const snapshots = new WeakMap<Request, { response: Response; body: Promise<string | undefined> }>();
-  const policy: HttpPolicy = async ({ http }) => {
+  const policy: HttpPolicyFor<HttpPolicyMinimalHttpContext> = async ({ http }) => {
     const context = options.requireAccess(http.request);
     if (http.request.headers.has("range") || http.request.headers.has("if-none-match")
       || http.request.headers.has("if-modified-since")
@@ -90,11 +88,43 @@ export function createCachePolicy(options: CachePolicyOptions): HttpPolicy {
   policy.terminal = true;
   policy.mapResponse = async (context) => {
     if (!misses.has(context.http.request) || !mayStore(context)) return;
-    // Elysia 2 maps before validating. Validate the value before converting it
-    // to a Response, whose body is intentionally exempt from native validation.
     const value = context.encodeResponse ? await context.encodeResponse(context.response) : context.response;
-    const response = await WebStandardAdapter.response.map(value, context.http.set, context.http.request);
-    if (!(response instanceof Response)) throw new Error("HTTP response mapping did not return a Response");
+    let response: Response;
+    if (value instanceof Response) {
+      const setHeaders = context.http.set.headers;
+      const missingEntries = Object.entries(setHeaders).filter(
+        ([key, val]) => val !== undefined && !value.headers.has(key),
+      );
+      if (missingEntries.length === 0) {
+        response = value;
+      } else {
+        try {
+          for (const [key, val] of missingEntries) {
+            value.headers.set(key, String(val));
+          }
+          response = value;
+        } catch {
+          const headers = new Headers(value.headers);
+          for (const [key, val] of missingEntries) {
+            headers.set(key, String(val));
+          }
+          response = new Response(value.body, {
+            status: value.status,
+            statusText: value.statusText,
+            headers,
+          });
+        }
+      }
+    } else {
+      const serialized = JSON.stringify(value);
+      if (serialized === undefined) throw new Error("HTTP response mapping did not produce JSON");
+      const headers = new Headers(context.http.set.headers as HeadersInit);
+      if (!headers.has("content-type")) headers.set("content-type", "application/json");
+      response = new Response(context.http.request.method === "HEAD" ? null : serialized, {
+        status: 200,
+        headers,
+      });
+    }
     const body = boundedBody(response.clone(), options.maxBodyBytes).catch(() => {
       try { options.onWriteError(); } catch {}
       return undefined;
@@ -115,7 +145,6 @@ export function createCachePolicy(options: CachePolicyOptions): HttpPolicy {
       if (body === undefined) return;
       await options.store.set(miss.key, { body, contentType: "application/json", expiresAt: Date.now() + options.ttlMs }, miss.generation);
     } catch {
-      // A cache write occurs after delivery; it cannot alter a completed business result.
       try { options.onWriteError(); } catch {}
     }
   };

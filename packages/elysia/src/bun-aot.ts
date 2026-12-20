@@ -21,7 +21,6 @@ export interface BunAotServer {
   stop(closeActiveConnections?: boolean): Promise<void>;
 }
 
-
 type BunServe = (options: {
   hostname?: string;
   port: number;
@@ -38,8 +37,6 @@ export function createBunAotApplication<const Http extends AnyElysia = Elysia, R
   options: ApplicationOptions<Http, RequestContext>,
 ): BunAotApplication {
   const app = createApplication(options);
-  // I have nothing but my burger and I want nothing more
-  // Pass Requests directly to Elysia AOT without the async handle wrapper.
   const fetch = app.fetch;
   return {
     app,
@@ -65,6 +62,7 @@ export {
   createBunNativeApplication,
   createBunNativeRouter,
   defaultBunNativeErrorResponse,
+  executeBunNativeJob,
 } from "./bun-native";
 export type {
   BunNativeApplication,
@@ -78,6 +76,7 @@ export type {
   BunNativeCompiledCommand,
   BunNativeCompiledCommandBranch,
   BunNativeCompiledController,
+  BunNativeCompiledJob,
   BunNativeCompiledModule,
   BunNativeCompiledPatternSegment,
   BunNativeCompiledRoute,
@@ -85,7 +84,11 @@ export type {
   BunNativeErrorMapper,
   BunNativeHttpContext,
   BunNativeHttpMethod,
+  BunNativeJobExecutor,
+  BunNativeJobInvocation,
   BunNativeRequestContextFactory,
+  BunNativeRouteAuthContext,
+  BunNativeRouteAuthorizer,
   BunNativeRouteHandler,
   BunNativeRouteRegistrar,
   BunNativeRouter,
@@ -94,6 +97,12 @@ export type {
   BunNativeRouterRouteOptions,
   BunNativeServeOptions,
   BunNativeServer,
+  CompiledJobValidators,
+  CompiledParamsDecoder,
+  CompiledQueryDecoder,
+  CompiledResponseSerializer,
+  CompiledRouteDecoders,
+  CompiledRouteSerializers,
   CompiledRouteValidators,
   CompiledValueValidator,
   ExtractBunNativeRouteParams,
