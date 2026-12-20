@@ -1,0 +1,253 @@
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+use supacloud_meta_db::{
+    resolve_project_route_capability, AuditSink, AuthPrincipal, ControlPlaneAuthResolver,
+    MetaDbPool, ProjectCatalogEntry,
+};
+use supacloud_runtime_core::pg_pool::TenantPgPoolRegistry;
+use supacloud_runtime_core::security::{format_iso8601_utc_ms, system_time_to_ms};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationItem {
+    pub id: String,
+    pub name: String,
+    pub slug: String,
+    pub plan: String,
+    pub owner_id: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationMemberItem {
+    pub id: String,
+    pub email: String,
+    pub role: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationTeamItem {
+    pub id: String,
+    pub name: String,
+    pub slug: String,
+    pub description: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecretMetadataItem {
+    pub name: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EdgeFunctionItem {
+    pub slug: String,
+    pub version: u32,
+    pub verify_jwt: bool,
+    pub artifact_sha256: String,
+    pub size_bytes: usize,
+    pub prebundled: bool,
+    pub status: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserDeletionFenceStatus {
+    Requested,
+    Deleting,
+    Deleted,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserDeletionFenceRecord {
+    pub project_ref: String,
+    pub user_id: String,
+    pub status: UserDeletionFenceStatus,
+    pub should_soft_delete: bool,
+    pub operation_id: String,
+    pub operation_expires_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotebookItem {
+    pub id: String,
+    pub project_ref: String,
+    pub owner_principal: String,
+    pub name: String,
+    pub content: String,
+    pub revision: i64,
+    pub updated_at: String,
+}
+
+#[derive(Default)]
+pub struct InMemoryBffStore {
+    pub organizations: BTreeMap<String, OrganizationItem>,
+    pub org_members: BTreeMap<String, Vec<OrganizationMemberItem>>,
+    pub org_teams: BTreeMap<String, Vec<OrganizationTeamItem>>,
+    pub projects: BTreeMap<String, ProjectCatalogEntry>,
+    pub project_api_keys: BTreeMap<String, (String, String)>,
+    pub project_secrets: BTreeMap<String, BTreeMap<String, (String, String)>>,
+    pub control_secrets: BTreeMap<String, BTreeMap<(String, String), String>>,
+    pub auth_configs: BTreeMap<String, serde_json::Value>,
+    pub deletion_fences: BTreeMap<(String, String), UserDeletionFenceRecord>,
+    pub functions: BTreeMap<String, BTreeMap<String, EdgeFunctionItem>>,
+    pub notebooks: BTreeMap<String, Vec<NotebookItem>>,
+    pub egress_policies: BTreeMap<String, serde_json::Value>,
+    pub capacity_policies: BTreeMap<String, serde_json::Value>,
+}
+
+pub struct ControlBffState {
+    pub auth: ControlPlaneAuthResolver,
+    pub meta_pool: Option<MetaDbPool>,
+    pub tenant_pools: TenantPgPoolRegistry,
+    pub audit: Arc<dyn AuditSink>,
+    pub secrets_encryption_key: String,
+    pub edge_runtime_bin: String,
+    pub data_gateway_url: String,
+    pub opsd_url: String,
+    pub http: reqwest::Client,
+    pub mem: Mutex<InMemoryBffStore>,
+}
+
+impl ControlBffState {
+    pub fn new(
+        auth: ControlPlaneAuthResolver,
+        meta_pool: Option<MetaDbPool>,
+        audit: Arc<dyn AuditSink>,
+        secrets_encryption_key: impl Into<String>,
+        edge_runtime_bin: impl Into<String>,
+        data_gateway_url: impl Into<String>,
+        opsd_url: impl Into<String>,
+    ) -> Self {
+        let mut store = InMemoryBffStore::default();
+        let now_iso = now_utc_iso();
+        store.organizations.insert(
+            "supacloud".to_owned(),
+            OrganizationItem {
+                id: "00000000-0000-4000-8000-000000000001".to_owned(),
+                name: "SupaCloud".to_owned(),
+                slug: "supacloud".to_owned(),
+                plan: "pro".to_owned(),
+                owner_id: Some("admin".to_owned()),
+                created_at: now_iso,
+            },
+        );
+        Self {
+            auth,
+            meta_pool,
+            tenant_pools: TenantPgPoolRegistry::new(128, 4, Duration::from_secs(120)),
+            audit,
+            secrets_encryption_key: secrets_encryption_key.into(),
+            edge_runtime_bin: edge_runtime_bin.into(),
+            data_gateway_url: data_gateway_url.into(),
+            opsd_url: opsd_url.into(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(30))
+                .build()
+                .expect("control-bff http client"),
+            mem: Mutex::new(store),
+        }
+    }
+}
+
+pub fn now_utc_iso() -> String {
+    format_iso8601_utc_ms(system_time_to_ms(std::time::SystemTime::now()))
+}
+
+pub fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    let msg = message.into();
+    (
+        status,
+        Json(serde_json::json!({
+            "error": msg,
+            "message": msg,
+            "code": code,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn authorize_admin(
+    state: &ControlBffState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Result<AuthPrincipal, Response> {
+    let principal = state
+        .auth
+        .resolve_request(
+            method,
+            uri.path(),
+            headers,
+            uri.scheme_str(),
+            uri.authority().map(|a| a.as_str()),
+        )
+        .await
+        .map_err(|f| {
+            let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::UNAUTHORIZED);
+            json_error(status, &f.status.to_string(), f.error)
+        })?;
+
+    match principal {
+        AuthPrincipal::Master | AuthPrincipal::Admin { .. } => Ok(principal),
+        AuthPrincipal::Project { .. } => Err(json_error(
+            StatusCode::FORBIDDEN,
+            "403",
+            "Admin privileges required",
+        )),
+    }
+}
+
+pub async fn authorize_project_route(
+    state: &ControlBffState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    project_ref: &str,
+) -> Result<(AuthPrincipal, &'static str), Response> {
+    let principal = state
+        .auth
+        .resolve_request(
+            method,
+            uri.path(),
+            headers,
+            uri.scheme_str(),
+            uri.authority().map(|a| a.as_str()),
+        )
+        .await
+        .map_err(|f| {
+            let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::UNAUTHORIZED);
+            json_error(status, &f.status.to_string(), f.error)
+        })?;
+
+    let capability = resolve_project_route_capability(method, uri.path(), uri.query(), project_ref)
+        .unwrap_or(if matches!(*method, Method::GET | Method::HEAD) {
+            "project.read"
+        } else {
+            "project.manage"
+        });
+
+    match &principal {
+        AuthPrincipal::Master | AuthPrincipal::Admin { .. } => Ok((principal, capability)),
+        AuthPrincipal::Project {
+            project_ref: tok_ref,
+            ..
+        } if tok_ref == project_ref => Ok((principal, capability)),
+        AuthPrincipal::Project { .. } => Err(json_error(
+            StatusCode::FORBIDDEN,
+            "403",
+            "Project service role or admin privileges required",
+        )),
+    }
+}
