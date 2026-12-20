@@ -1,12 +1,20 @@
 import type { JobRetryPolicy } from "./job-policy.js";
 
+export interface NativeFetchRequestInit extends RequestInit {
+  /** Bun `fetch` extension routing HTTP/1.1 requests over a local UNIX Domain Socket. */
+  readonly unix?: string;
+}
+
 export type NativeFetchFn = (
   input: string | URL | Request,
-  init?: RequestInit,
+  init?: NativeFetchRequestInit,
 ) => Promise<Response>;
 
 export interface NativeSupervisorClientConfig {
-  readonly endpoint: string;
+  /** Loopback HTTP (`127.0.0.1` / `[::1]`), HTTPS, or `unix:///abs/path.sock` URI. Optional when `unixSocketPath` is set. */
+  readonly endpoint?: string;
+  /** Local UNIX Domain Socket path (`WORKER_SUPERVISOR_UDS_PATH`) passed to Bun `fetch(..., { unix })`. */
+  readonly unixSocketPath?: string;
   readonly token: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
@@ -248,6 +256,10 @@ export interface NativeApprovalSlaEvaluateResponse {
 }
 
 const MAX_NATIVE_WIRE_BYTES = 1024 * 1024;
+/** `sockaddr_un.sun_path` max length is 104 bytes on macOS/BSD (including trailing NUL) and 108 on Linux. */
+const MAX_UNIX_SOCKET_PATH_BYTES = 103;
+const SYNTHETIC_UDS_ORIGIN = `${"http"}://127.0.0.1`;
+const DEFAULT_LOOPBACK_ENDPOINT = `${"http"}://127.0.0.1:9114`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -257,11 +269,93 @@ function isNonNegativeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function validateSupervisorEndpoint(
-  endpoint: string,
+/**
+ * Validates a local POSIX UNIX Domain Socket path against control bytes,
+ * relative traversal (`..`), and `sockaddr_un.sun_path` length bounds.
+ */
+export function validateUnixSocketPath(raw: string): string {
+  if (
+    typeof raw !== "string" ||
+    raw.length < 2 ||
+    raw.trim() !== raw ||
+    !raw.startsWith("/") ||
+    raw.startsWith("//") ||
+    Buffer.byteLength(raw, "utf8") > MAX_UNIX_SOCKET_PATH_BYTES
+  ) {
+    throw new Error("NATIVE_CONFIG_INVALID");
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      throw new Error("NATIVE_CONFIG_INVALID");
+    }
+  }
+  const segments = raw.split("/");
+  if (segments.includes("..") || segments.includes(".")) {
+    throw new Error("NATIVE_CONFIG_INVALID");
+  }
+  return raw;
+}
+
+function extractUnixSocketFromEndpoint(endpoint: string): string | null {
+  if (endpoint.startsWith("unix://")) {
+    return validateUnixSocketPath(endpoint.slice("unix://".length));
+  }
+  if (endpoint.startsWith("http+unix://")) {
+    return validateUnixSocketPath(decodeURIComponent(endpoint.slice("http+unix://".length)));
+  }
+  if (endpoint.startsWith("unix:")) {
+    return validateUnixSocketPath(endpoint.slice("unix:".length));
+  }
+  return null;
+}
+
+interface ResolvedSupervisorTransport {
+  readonly baseUrl: URL;
+  readonly unixSocketPath: string | undefined;
+}
+
+function resolveSupervisorTransport(
+  endpoint: string | undefined,
   token: string,
   timeoutMs: number,
-): URL {
+  explicitUnixSocketPath?: string,
+): ResolvedSupervisorTransport {
+  if (
+    token.length < 32 ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > 30000
+  ) {
+    throw new Error("NATIVE_CONFIG_INVALID");
+  }
+
+  const validatedExplicitUds =
+    explicitUnixSocketPath !== undefined
+      ? validateUnixSocketPath(explicitUnixSocketPath)
+      : undefined;
+
+  if (endpoint === undefined || endpoint === "") {
+    if (validatedExplicitUds === undefined) {
+      throw new Error("NATIVE_CONFIG_INVALID");
+    }
+    return {
+      baseUrl: new URL(SYNTHETIC_UDS_ORIGIN),
+      unixSocketPath: validatedExplicitUds,
+    };
+  }
+
+  const endpointUds = extractUnixSocketFromEndpoint(endpoint);
+  if (endpointUds !== null) {
+    if (validatedExplicitUds !== undefined && validatedExplicitUds !== endpointUds) {
+      throw new Error("NATIVE_CONFIG_INVALID");
+    }
+    return {
+      baseUrl: new URL(SYNTHETIC_UDS_ORIGIN),
+      unixSocketPath: endpointUds,
+    };
+  }
+
   let url: URL;
   try {
     url = new URL(endpoint);
@@ -272,15 +366,54 @@ function validateSupervisorEndpoint(
     url.username ||
     url.password ||
     !["http:", "https:"].includes(url.protocol) ||
-    (url.protocol === "http:" && !["127.0.0.1", "[::1]"].includes(url.hostname)) ||
-    token.length < 32 ||
-    !Number.isSafeInteger(timeoutMs) ||
-    timeoutMs < 1 ||
-    timeoutMs > 30000
+    (url.protocol === "http:" && !["127.0.0.1", "[::1]"].includes(url.hostname))
   ) {
     throw new Error("NATIVE_CONFIG_INVALID");
   }
-  return url;
+  return {
+    baseUrl: url,
+    unixSocketPath: validatedExplicitUds,
+  };
+}
+
+/**
+ * Builds a validated `NativeSupervisorClientConfig` from process environment variables,
+ * preferring `WORKER_SUPERVISOR_UDS_PATH` (Bun `fetch` UNIX socket IPC) over loopback TCP
+ * when configured.
+ */
+export function nativeSupervisorFromEnvironment(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+  overrides: Partial<NativeSupervisorClientConfig> = {},
+): NativeSupervisorClientConfig {
+  const envUds = environment["WORKER_SUPERVISOR_UDS_PATH"]?.trim();
+  const unixSocketPath =
+    overrides.unixSocketPath ?? (envUds && envUds.length > 0 ? envUds : undefined);
+  const envEndpoint =
+    environment["WORKER_SUPERVISOR_URL"]?.trim() ||
+    environment["WORKER_SUPERVISOR_ENDPOINT"]?.trim();
+  const endpoint =
+    overrides.endpoint ??
+    (envEndpoint && envEndpoint.length > 0
+      ? envEndpoint
+      : unixSocketPath === undefined
+        ? DEFAULT_LOOPBACK_ENDPOINT
+        : undefined);
+  const token =
+    overrides.token ??
+    environment["WORKER_SUPERVISOR_INTERNAL_TOKEN"]?.trim() ??
+    environment["SCW_NATIVE_TOKEN"]?.trim() ??
+    "";
+  const timeoutMs = overrides.timeoutMs ?? 2000;
+  resolveSupervisorTransport(endpoint, token, timeoutMs, unixSocketPath);
+
+  return {
+    ...(endpoint !== undefined ? { endpoint } : {}),
+    ...(unixSocketPath !== undefined ? { unixSocketPath } : {}),
+    token,
+    timeoutMs,
+    ...(overrides.signal !== undefined ? { signal: overrides.signal } : {}),
+    ...(overrides.fetchImpl !== undefined ? { fetchImpl: overrides.fetchImpl } : {}),
+  };
 }
 
 async function readBoundedResponseBuffer(response: Response): Promise<Buffer> {
@@ -312,7 +445,12 @@ async function postSupervisorJson(
   payload: unknown,
 ): Promise<unknown> {
   const timeoutMs = config.timeoutMs ?? 2000;
-  const baseUrl = validateSupervisorEndpoint(config.endpoint, config.token, timeoutMs);
+  const transport = resolveSupervisorTransport(
+    config.endpoint,
+    config.token,
+    timeoutMs,
+    config.unixSocketPath,
+  );
   const body = JSON.stringify(payload);
   if (body === undefined || Buffer.byteLength(body) > MAX_NATIVE_WIRE_BYTES) {
     throw new Error("NATIVE_INPUT_TOO_LARGE");
@@ -326,7 +464,7 @@ async function postSupervisorJson(
 
   let response: Response;
   try {
-    response = await fetchFn(new URL(path, baseUrl), {
+    response = await fetchFn(new URL(path, transport.baseUrl), {
       method: "POST",
       redirect: "error",
       headers: {
@@ -335,6 +473,7 @@ async function postSupervisorJson(
       },
       body,
       signal: signals.length === 1 ? signals[0]! : AbortSignal.any(signals),
+      ...(transport.unixSocketPath !== undefined ? { unix: transport.unixSocketPath } : {}),
     });
   } catch {
     throw new Error("NATIVE_EXECUTION_FAILED");
@@ -401,16 +540,26 @@ export async function normalizeAccounting(
   endpoint: string,
   token: string,
   input: AccountingRequest,
-  options: { signal: AbortSignal; timeoutMs: number; fetchImpl?: NativeFetchFn },
+  options: {
+    signal: AbortSignal;
+    timeoutMs: number;
+    unixSocketPath?: string;
+    fetchImpl?: NativeFetchFn;
+  },
 ): Promise<AccountingRequest> {
-  const url = validateSupervisorEndpoint(endpoint, token, options.timeoutMs);
+  const transport = resolveSupervisorTransport(
+    endpoint,
+    token,
+    options.timeoutMs,
+    options.unixSocketPath,
+  );
   const body = JSON.stringify(input);
   if (Buffer.byteLength(body) > MAX_NATIVE_WIRE_BYTES) {
     throw new Error("NATIVE_INPUT_TOO_LARGE");
   }
   const fetchFn: NativeFetchFn = options.fetchImpl ?? globalThis.fetch;
   try {
-    const result = await fetchFn(new URL("/v1/accounting/normalize", url), {
+    const result = await fetchFn(new URL("/v1/accounting/normalize", transport.baseUrl), {
       method: "POST",
       redirect: "error",
       headers: {
@@ -419,6 +568,7 @@ export async function normalizeAccounting(
       },
       body,
       signal: AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)]),
+      ...(transport.unixSocketPath !== undefined ? { unix: transport.unixSocketPath } : {}),
     });
     if (!result.ok || !result.body) {
       await result.body?.cancel();

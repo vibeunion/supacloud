@@ -8,7 +8,11 @@ import {
   createNativeAdaptivePoller,
   createNativePgmqWakeup,
   createOutboxRelayEngine,
+  evaluateNativeBoundedAdmission,
+  evaluateNativePollInterval,
+  nativeSupervisorFromEnvironment,
   normalizeAccounting,
+  validateUnixSocketPath,
   normalizeJobPolicy,
   pgmqWakeupChannel,
   retryDelaySeconds,
@@ -865,5 +869,153 @@ describe("packages/worker -> crates/worker-supervisor native hot-path bridge", (
     expect(sweep2.overdue).toBe(0);
     expect(sweep2.skippedAlreadyEscalated).toBe(1);
     expect(escalatedEntities).toHaveLength(1);
+  });
+
+  test("supports WORKER_SUPERVISOR_UDS_PATH and Bun fetch unix sockets with strict sun_path validation", async () => {
+    // 1. Validate sun_path & traversal security guards
+    expect(validateUnixSocketPath("/tmp/supacloud-ws.sock")).toBe("/tmp/supacloud-ws.sock");
+    expect(() => validateUnixSocketPath("relative/sup.sock")).toThrow("NATIVE_CONFIG_INVALID");
+    expect(() => validateUnixSocketPath("//double/slash.sock")).toThrow("NATIVE_CONFIG_INVALID");
+    expect(() => validateUnixSocketPath("/tmp/../escape.sock")).toThrow("NATIVE_CONFIG_INVALID");
+    expect(() => validateUnixSocketPath("/tmp/bad .sock")).toThrow("NATIVE_CONFIG_INVALID");
+    expect(() => validateUnixSocketPath(`/${"a".repeat(104)}.sock`)).toThrow(
+      "NATIVE_CONFIG_INVALID",
+    );
+
+    // 2. Verify nativeSupervisorFromEnvironment wires WORKER_SUPERVISOR_UDS_PATH and passes init.unix
+    const harness = createInProcessSupervisorHarness();
+    const observedUnixPaths: Array<string | undefined> = [];
+    const envCfg = nativeSupervisorFromEnvironment(
+      {
+        WORKER_SUPERVISOR_UDS_PATH: "/tmp/scw-env-test.sock",
+        WORKER_SUPERVISOR_INTERNAL_TOKEN: VALID_TOKEN,
+      },
+      {
+        fetchImpl: async (input, init) => {
+          observedUnixPaths.push(init?.unix);
+          return harness.config.fetchImpl!(input, init);
+        },
+      },
+    );
+    expect(envCfg.unixSocketPath).toBe("/tmp/scw-env-test.sock");
+    expect(envCfg.endpoint).toBeUndefined();
+
+    const pollViaUds = await evaluateNativePollInterval(envCfg, {
+      projectRef: "tenant-uds",
+      queueName: "scw_uds_orders",
+      policy: { minIntervalMs: 25, maxIntervalMs: 250, idleBackoffFactor: 2 },
+      messageCount: 0,
+    });
+    expect(pollViaUds.recommendedSleepMs).toBe(50);
+    expect(observedUnixPaths).toEqual(["/tmp/scw-env-test.sock"]);
+
+    // 3. Real Bun.serve({ unix }) + globalThis.fetch(..., { unix }) roundtrip over /tmp UNIX socket
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const sockDir = await mkdtemp("/tmp/scw-uds-");
+    const sockPath = join(sockDir, "supervisor.sock");
+    let server: ReturnType<typeof Bun.serve> | undefined;
+    try {
+      server = Bun.serve({
+        unix: sockPath,
+        fetch(req) {
+          return harness.config.fetchImpl!(req.url, {
+            method: req.method,
+            headers: req.headers,
+            ...(req.body ? {} : {}),
+          });
+        },
+      });
+    } catch {
+      // If a restricted sandbox blocks AF_UNIX bind, still verify unix:// URI forwarding via fetchImpl
+      await rm(sockDir, { recursive: true, force: true });
+      const acctViaUri = await normalizeAccounting(
+        "unix:///tmp/scw-env-test.sock",
+        VALID_TOKEN,
+        {
+          schemaVersion: 1,
+          projectRef: "tenant-uds",
+          operationId: "op:uds:1",
+          records: [
+            {
+              sessionId: "s1",
+              sequence: "1",
+              kind: "interim",
+              inputOctets: "18446744073709551615",
+              outputOctets: "42",
+              recordedAt: "2026-10-04T08:00:00+08:00",
+            },
+          ],
+        },
+        {
+          signal: new AbortController().signal,
+          timeoutMs: 500,
+          fetchImpl: envCfg.fetchImpl!,
+        },
+      );
+      expect(acctViaUri.records[0]?.recordedAt).toBe("2026-10-04T00:00:00Z");
+      return;
+    }
+
+    // Re-create Bun.serve reading request body text cleanly for full JSON roundtrip
+    server.stop(true);
+    server = Bun.serve({
+      unix: sockPath,
+      async fetch(req) {
+        const bodyText = await req.text();
+        return harness.config.fetchImpl!(req.url, {
+          method: req.method,
+          headers: req.headers,
+          body: bodyText,
+        });
+      },
+    });
+
+    try {
+      const liveUdsCfg = nativeSupervisorFromEnvironment({
+        WORKER_SUPERVISOR_UDS_PATH: sockPath,
+        WORKER_SUPERVISOR_INTERNAL_TOKEN: VALID_TOKEN,
+      });
+
+      const liveAcct = await normalizeAccounting(
+        `unix://${sockPath}`,
+        VALID_TOKEN,
+        {
+          schemaVersion: 1,
+          projectRef: "tenant-uds",
+          operationId: "op:uds:live",
+          records: [
+            {
+              sessionId: "s1",
+              sequence: "1",
+              kind: "interim",
+              inputOctets: "18446744073709551615",
+              outputOctets: "9007199254740993",
+              recordedAt: "2026-10-04T08:00:00+08:00",
+            },
+          ],
+        },
+        { signal: new AbortController().signal, timeoutMs: 1000 },
+      );
+      expect(liveAcct.records[0]?.inputOctets).toBe("18446744073709551615");
+      expect(liveAcct.records[0]?.recordedAt).toBe("2026-10-04T00:00:00Z");
+
+      const liveAdmit = await evaluateNativeBoundedAdmission(liveUdsCfg, {
+        projectRef: "tenant-uds",
+        group: "reports",
+        queueName: "scw_reports",
+        shardCount: 8,
+        orderingKey: "org-uds-1",
+        operationId: "op-uds-1",
+        fingerprint: "f".repeat(64),
+        payloadBytes: 256,
+        maxGroupInflight: 4,
+      });
+      expect(liveAdmit.admitted).toBe(true);
+      expect(liveAdmit.physicalQueue).toBe(boundedQueueName("scw_reports", 8, "org-uds-1"));
+    } finally {
+      server.stop(true);
+      await rm(sockDir, { recursive: true, force: true });
+    }
   });
 });

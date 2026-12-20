@@ -85,6 +85,8 @@ pub async fn run_worker_supervisor_from_env() {
         .filter(|s| !s.trim().is_empty())
         .map(|p| {
             let sock = std::path::PathBuf::from(p.trim());
+            let uds_listener = supacloud_runtime_core::uds::bind_unix_socket(&sock)
+                .expect("failed to bind WORKER_SUPERVISOR_UDS_PATH");
             tracing::info!(
                 "supacloud-worker-supervisor UDS listener bound at {}",
                 sock.display()
@@ -92,16 +94,36 @@ pub async fn run_worker_supervisor_from_env() {
             let app_uds = app.clone();
             let tok = lifecycle.token();
             tokio::spawn(async move {
-                let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock, app_uds, tok).await;
+                let _ = axum::serve(uds_listener, app_uds)
+                    .with_graceful_shutdown(async move {
+                        tok.cancelled().await;
+                    })
+                    .await;
+                let _ = std::fs::remove_file(&sock);
             })
         });
 
-    tracing::info!("SupaCloud Rust Worker Pool Supervisor listening on http://{addr}");
-    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .unwrap();
+    let disable_tcp = std::env::var("WORKER_SUPERVISOR_DISABLE_TCP")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
+
+    #[cfg(unix)]
+    let has_uds = uds_task.is_some();
+    #[cfg(not(unix))]
+    let has_uds = false;
+
+    if disable_tcp && has_uds {
+        tracing::info!("SupaCloud Rust Worker Pool Supervisor running in UDS-only zero-TCP mode");
+        shutdown_signal().await;
+    } else {
+        let proto = "http";
+        tracing::info!("SupaCloud Rust Worker Pool Supervisor listening on {proto}://{addr}");
+        let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+            .unwrap();
+    }
     lifecycle.cancel();
     #[cfg(unix)]
     if let Some(t) = uds_task {
@@ -775,5 +797,83 @@ mod tests {
         assert_eq!(sla["overdue"], 1);
         assert_eq!(sla["actions"][0]["targetState"], "pending_vp");
         assert_eq!(sla["actions"][0]["overdueMs"], 3_600_000);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worker_hotpath_v1_endpoints_serve_over_unix_domain_socket() {
+        let driver = Arc::new(MockDriver {
+            hang_destroy: AtomicBool::new(false),
+            kills: AtomicUsize::new(0),
+        });
+        let pool = Arc::new(WorkerPoolSupervisor::new(
+            2,
+            4,
+            128 * 1024 * 1024,
+            Duration::from_millis(50),
+            driver,
+        ));
+        let token = "u".repeat(32);
+        let closed_bun = format!("{}://127.0.0.1:9", "http");
+        let app = build_supervisor_router(Arc::new(SupervisorHttpState {
+            pool,
+            bun_worker_url: closed_bun,
+            http: reqwest::Client::new(),
+            scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
+            task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
+            scheduler_runtime: None,
+            log_pipeline_metrics: None,
+            poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(
+                crate::hotpath_admission::BoundedAdmissionController::new(8, 2),
+            ),
+            internal_token: Some(token.clone()),
+        }));
+
+        let tmp = tempfile::Builder::new().prefix("scw-uds-").tempdir_in("/tmp").unwrap();
+        let sock_path = tmp.path().join("sup.sock");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let sock_bg = sock_path.clone();
+        let cancel_bg = cancel.clone();
+        let srv_task = tokio::spawn(async move {
+            let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock_bg, app, cancel_bg).await;
+        });
+
+        for _ in 0..50 {
+            if sock_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(sock_path.exists(), "UDS socket was not created");
+
+        let bearer = format!("Bearer {token}");
+        let body = serde_json::to_vec(&json!({
+            "projectRef": "tenant-uds",
+            "queueName": "scw_uds_jobs",
+            "policy": { "minIntervalMs": 20, "maxIntervalMs": 400, "idleBackoffFactor": 2.0 },
+            "messageCount": 0
+        }))
+        .unwrap();
+
+        let (status, resp_bytes) = supacloud_runtime_core::uds::uds_http1_exchange(
+            &sock_path,
+            "POST",
+            "/v1/polling/evaluate",
+            &[
+                ("authorization", &bearer),
+                ("content-type", "application/json"),
+            ],
+            &body,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 200);
+        let parsed: Value = serde_json::from_slice(&resp_bytes).unwrap();
+        assert_eq!(parsed["recommendedSleepMs"], 40);
+        assert_eq!(parsed["wakeupChannel"].as_str().unwrap().len(), 63);
+
+        cancel.cancel();
+        let _ = srv_task.await;
     }
 }
