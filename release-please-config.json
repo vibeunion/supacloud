@@ -1,12 +1,36 @@
 {
   "bump-minor-pre-major": true,
   "changelog-sections": [
-    {"type": "feat", "section": "Features", "hidden": false},
-    {"type": "fix", "section": "Bug Fixes", "hidden": false},
-    {"type": "refactor", "section": "Elegance & Refactoring", "hidden": false},
-    {"type": "perf", "section": "Performance Improvements", "hidden": false},
-    {"type": "docs", "section": "Documentation", "hidden": false},
-    {"type": "chore", "section": "Miscellaneous Chores", "hidden": false}
+    {
+      "type": "feat",
+      "section": "Features",
+      "hidden": false
+    },
+    {
+      "type": "fix",
+      "section": "Bug Fixes",
+      "hidden": false
+    },
+    {
+      "type": "refactor",
+      "section": "Elegance & Refactoring",
+      "hidden": false
+    },
+    {
+      "type": "perf",
+      "section": "Performance Improvements",
+      "hidden": false
+    },
+    {
+      "type": "docs",
+      "section": "Documentation",
+      "hidden": false
+    },
+    {
+      "type": "chore",
+      "section": "Miscellaneous Chores",
+      "hidden": false
+    }
   ],
   "packages": {
     "packages/management-api": {
@@ -150,11 +174,6 @@
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
         {
-          "type": "json",
-          "path": "/packages/cli/src/shared/tools/starter-metadata.json",
-          "jsonpath": "$.packages.elysia.version"
-        },
-        {
           "type": "generic",
           "path": "/packages/compiler/src/migration-elysia-version.ts"
         }
@@ -216,6 +235,19 @@
       "component": "worker",
       "initial-version": "0.1.0",
       "changelog-path": "CHANGELOG.md"
+    },
+    "packages/host": {
+      "release-type": "node",
+      "component": "host",
+      "initial-version": "0.1.0",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "/packages/cli/src/shared/tools/starter-metadata.json",
+          "jsonpath": "$.packages.host.version"
+        }
+      ]
     }
   },
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json"

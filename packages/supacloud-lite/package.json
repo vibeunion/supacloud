@@ -77,21 +77,19 @@
     "@electric-sql/pglite-tools-v18": "npm:@electric-sql/pglite-tools@0.4.0",
     "@electric-sql/pglite-v18": "npm:@electric-sql/pglite@0.5.16",
     "@supacloud/db": "file:../db",
-    "exact-mirror": "1.2.8",
     "graphql": "16.14.2",
     "fast-xml-parser": "5.12.1",
     "tar": "8.1.5",
     "typebox": "1.4.9"
   },
   "devDependencies": {
-    "@supacloud/app": "file:../app",
-    "@supacloud/contracts": "file:../contracts",
-    "@supacloud/compiler": "file:../compiler",
-    "@supacloud/elysia": "file:../elysia",
     "@supabase/supabase-js": "2.118.0",
+    "@supacloud/app": "file:../app",
+    "@supacloud/compiler": "file:../compiler",
+    "@supacloud/contracts": "file:../contracts",
+    "@supacloud/host": "file:../host",
     "@types/bun": "^1.5.0",
     "effect": "4.2.1",
-    "elysia": "2.0.0-rc.9",
     "jose": "^6.2.13",
     "typescript": "7.1.1-rc"
   },
@@ -99,13 +97,13 @@
     "@supacloud/db": "file:../db",
     "@supacloud/app": "file:../app",
     "@supacloud/compiler": "file:../compiler",
-    "@supacloud/elysia": "file:../elysia",
     "@supacloud/contracts": "file:../contracts",
     "@supacloud/commands": "file:../commands",
     "@supacloud/delivery": "file:../delivery",
     "@graphql-tools/utils": "^12.0.4",
     "deepmerge-ts": "8.0.2",
-    "prisma": "6.19.3"
+    "prisma": "6.19.3",
+    "@supacloud/host": "file:../host"
   },
   "engines": {
     "bun": ">=1.5.0"
