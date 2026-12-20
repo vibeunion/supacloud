@@ -217,7 +217,7 @@ test("PostgreSQL host rejects missing or mismatched application ownership withou
 });
 
 test("PostgreSQL host never falls back to demo identity or unbound business storage", async () => {
-  const db = database([{ project_id: "review-test", tenantId: undefined, tenant_id: "review-test" }].map(r => ({ project_id: r.project_id, tenant_id: r.tenant_id })));
+  const db = database([{ project_id: "review-test", tenant_id: "review-test" }]);
   const adapters = await createReviewPostgresAdapters({ database: db, identity, tenantId: "review-test" });
   await expect(adapters.requestContext(new Request("http://localhost/reviews/health")))
     .rejects.toMatchObject({ code: "AUTHENTICATION_REQUIRED" });
@@ -227,7 +227,7 @@ test("PostgreSQL host never falls back to demo identity or unbound business stor
     .rejects.toThrow("not active");
   expect(db.queries).toHaveLength(1);
 });
-`.replace('[{ project_id: "review-test", tenantId: undefined, tenant_id: "review-test" }].map(r => ({ project_id: r.project_id, tenant_id: r.tenant_id }))', '[{ project_id: "review-test", tenant_id: "review-test" }]');
+`;
 
 export const STARTER_REVIEW_DELIVERY_HOST = `
 import { createClient } from "@supabase/supabase-js";
