@@ -361,7 +361,8 @@ async fn forward_to_bun_worker_tcp(
             }
             if let Some(w) = warning {
                 if let Ok(hv) = axum::http::HeaderValue::from_str(&w) {
-                    out.headers_mut().insert("x-supacloud-compat-deprecation", hv);
+                    out.headers_mut()
+                        .insert("x-supacloud-compat-deprecation", hv);
                 }
             }
             out
