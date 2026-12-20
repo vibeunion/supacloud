@@ -46,6 +46,8 @@ pub const WORKER_SUPERVISOR_ROUTES: &[&str] = &[
     "POST /v1/outbox/plan-batch",
     "POST /v1/outbox/evaluate-outcomes",
     "POST /v1/sla/evaluate",
+    "POST /v1/notifications/plan-batches",
+    "POST /v1/notifications/evaluate-outcome",
     "POST /dispatch/:project_ref/:slug",
     "GET /dispatch/:project_ref/:slug",
     "POST /dispatch/:project_ref/:slug/*rest",
@@ -121,6 +123,14 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
             post(evaluate_outbox_outcomes_endpoint),
         )
         .route("/v1/sla/evaluate", post(evaluate_approval_sla_endpoint))
+        .route(
+            "/v1/notifications/plan-batches",
+            post(plan_notification_batches_endpoint),
+        )
+        .route(
+            "/v1/notifications/evaluate-outcome",
+            post(evaluate_notification_outcome_endpoint),
+        )
         .route("/dispatch/{project_ref}/{slug}", any(dispatch_root))
         .route(
             "/dispatch/{project_ref}/{slug}/{*rest}",
@@ -752,4 +762,61 @@ async fn forward_to_bun_worker(
         }
         Err(err) => map_sup_err(SupervisorError::ExecutionFailed(err.to_string())),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanNotificationBatchesRequest {
+    pub candidates: Vec<crate::notification_batch::NotificationCandidate>,
+    #[serde(default = "default_notification_batch_size")]
+    pub max_batch_size: usize,
+}
+
+fn default_notification_batch_size() -> usize {
+    50
+}
+
+async fn plan_notification_batches_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<PlanNotificationBatchesRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    let (batches, duplicates) =
+        crate::notification_batch::plan_notification_batches(&req.candidates, req.max_batch_size);
+    (
+        StatusCode::OK,
+        Json(json!({ "batches": batches, "duplicates": duplicates })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvaluateNotificationOutcomeRequest {
+    pub status_code: u16,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub base_delay_ms: u64,
+    pub max_delay_ms: u64,
+}
+
+async fn evaluate_notification_outcome_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<EvaluateNotificationOutcomeRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    let decision = crate::notification_batch::evaluate_delivery_outcome(
+        req.status_code,
+        req.attempt,
+        req.max_attempts,
+        req.base_delay_ms,
+        req.max_delay_ms,
+    );
+    (StatusCode::OK, Json(decision)).into_response()
 }

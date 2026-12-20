@@ -1,4 +1,8 @@
 import { createConnection, type Socket } from "node:net";
+import {
+  storageSecurityRustService,
+  type StorageSecurityRustService,
+} from "./storage-security-rust.service";
 
 export type DetectedFileType = {
   mime: string;
@@ -150,6 +154,12 @@ function normalizeMime(mime: string | null | undefined): string {
   return base;
 }
 
+const ALLOWED_DECLARED_EXECUTABLE_MIMES = new Set([
+  "application/wasm",
+  "application/x-executable",
+  "application/x-sh",
+]);
+
 const ZIP_COMPATIBLE_MIMES = new Set([
   "application/zip",
   "application/x-zip-compressed",
@@ -216,6 +226,112 @@ export function validateUploadSecurity(
     }
   }
 
+  return { safe: true, detected };
+}
+
+const DETECTED_TYPE_BY_MIME: Readonly<Record<string, DetectedFileType>> = {
+  "application/x-elf": { mime: "application/x-elf", ext: "elf", category: "executable", dangerous: true },
+  "application/x-dosexec": { mime: "application/vnd.microsoft.portable-executable", ext: "exe", category: "executable", dangerous: true },
+  "application/vnd.microsoft.portable-executable": { mime: "application/vnd.microsoft.portable-executable", ext: "exe", category: "executable", dangerous: true },
+  "application/x-msdownload": { mime: "application/vnd.microsoft.portable-executable", ext: "exe", category: "executable", dangerous: true },
+  "application/x-mach-binary": { mime: "application/x-mach-binary", ext: "macho", category: "executable", dangerous: true },
+  "application/wasm": { mime: "application/wasm", ext: "wasm", category: "executable", dangerous: true },
+  "text/x-shellscript": { mime: "text/x-shellscript", ext: "sh", category: "script", dangerous: true },
+  "image/png": { mime: "image/png", ext: "png", category: "image", dangerous: false },
+  "image/jpeg": { mime: "image/jpeg", ext: "jpg", category: "image", dangerous: false },
+  "image/gif": { mime: "image/gif", ext: "gif", category: "image", dangerous: false },
+  "image/bmp": { mime: "image/bmp", ext: "bmp", category: "image", dangerous: false },
+  "image/tiff": { mime: "image/tiff", ext: "tiff", category: "image", dangerous: false },
+  "image/webp": { mime: "image/webp", ext: "webp", category: "image", dangerous: false },
+  "image/avif": { mime: "image/avif", ext: "avif", category: "image", dangerous: false },
+  "image/heic": { mime: "image/heic", ext: "heic", category: "image", dangerous: false },
+  "image/svg+xml": { mime: "image/svg+xml", ext: "svg", category: "image", dangerous: false },
+  "application/pdf": { mime: "application/pdf", ext: "pdf", category: "document", dangerous: false },
+  "application/zip": { mime: "application/zip", ext: "zip", category: "archive", dangerous: false },
+  "application/gzip": { mime: "application/gzip", ext: "gz", category: "archive", dangerous: false },
+  "video/mp4": { mime: "video/mp4", ext: "mp4", category: "video", dangerous: false },
+  "video/webm": { mime: "video/webm", ext: "webm", category: "video", dangerous: false },
+  "audio/wav": { mime: "audio/wav", ext: "wav", category: "audio", dangerous: false },
+  "text/plain": { mime: "text/plain", ext: "txt", category: "document", dangerous: false },
+  "text/html": { mime: "text/html", ext: "html", category: "document", dangerous: false },
+};
+
+export function detectedFileTypeFromMime(mime: string): DetectedFileType {
+  const normalized = normalizeMime(mime);
+  const known = DETECTED_TYPE_BY_MIME[normalized];
+  if (known) return known;
+  const slash = normalized.indexOf("/");
+  const ext = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+  return { mime: normalized, ext, category: "document", dangerous: false };
+}
+
+/**
+ * Runs magic-byte/MIME/SVG inspection through the Rust data-gateway kernel,
+ * falling back to the local implementation when the bridge is unconfigured or
+ * unavailable. The remote report is normalized to the same result contract as
+ * `validateUploadSecurity`.
+ */
+export async function validateUploadSecurityWithRust(
+  bytes: Uint8Array,
+  declaredMime: string | null | undefined,
+  options: { strictMagicBytes?: boolean; blockSvgScripts?: boolean } = {},
+  client: Pick<StorageSecurityRustService, "isConfigured" | "inspectMedia"> = storageSecurityRustService,
+): Promise<UploadSecurityCheckResult> {
+  if (!client.isConfigured()) {
+    return validateUploadSecurity(bytes, declaredMime, options);
+  }
+  let report;
+  try {
+    const sample = bytes.subarray(0, Math.min(bytes.length, 512 * 1024));
+    report = await client.inspectMedia(declaredMime ?? "", sample);
+  } catch {
+    return validateUploadSecurity(bytes, declaredMime, options);
+  }
+
+  const detected = report.detected_mime ? detectedFileTypeFromMime(report.detected_mime) : null;
+  const detectedMime = detected?.mime ?? null;
+  const declared = normalizeMime(declaredMime);
+  const strictMagic = options.strictMagicBytes ?? true;
+  const blockSvg = options.blockSvgScripts ?? true;
+  const reasons = new Set(report.reasons);
+  const svgBlocked = reasons.has("svg_active_content_blocked");
+  const executableBlocked = reasons.has("executable_binary_blocked");
+  const declaredExecutableAllowed = ALLOWED_DECLARED_EXECUTABLE_MIMES.has(declared);
+
+  if ((executableBlocked && !declaredExecutableAllowed) || (svgBlocked && blockSvg)) {
+    const svgOnly = svgBlocked && !executableBlocked;
+    return {
+      safe: false,
+      detected,
+      code: svgOnly ? "svg_active_script_blocked" : "dangerous_executable_upload",
+      reason: svgOnly
+        ? "SVG upload contains active script or event-handler payload"
+        : `Executable or script payload (${detected?.mime ?? "unknown"}) is not permitted`,
+    };
+  }
+  if (strictMagic && detected && declared && declared !== "application/octet-stream") {
+    const compatibleZip = detectedMime === "application/zip" && ZIP_COMPATIBLE_MIMES.has(declared);
+    if (!compatibleZip && detectedMime !== declared) {
+      return {
+        safe: false,
+        detected,
+        code: "magic_mime_mismatch",
+        reason: `Declared MIME (${declared}) does not match detected file signature (${detectedMime ?? "unknown"})`,
+      };
+    }
+  }
+  if (
+    report.risk === "blocked" &&
+    !(svgBlocked && !blockSvg) &&
+    !(executableBlocked && declaredExecutableAllowed)
+  ) {
+    return {
+      safe: false,
+      detected,
+      code: "upload_security_blocked",
+      reason: `Upload payload (${detected?.mime ?? "unknown"}) was blocked by the storage security kernel`,
+    };
+  }
   return { safe: true, detected };
 }
 

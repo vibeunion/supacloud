@@ -6,6 +6,8 @@ pub mod locks;
 pub mod pgredis;
 pub mod server;
 pub mod storage_plane;
+pub mod storage_security;
+pub mod storage_security_routes;
 
 fn build_worker_supervisor_uds_http_client() -> Option<reqwest::Client> {
     #[cfg(unix)]
