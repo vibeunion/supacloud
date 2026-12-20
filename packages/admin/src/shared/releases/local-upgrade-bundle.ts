@@ -28,7 +28,7 @@ import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SHA256,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SIZE,
     withSigstoreVerificationDirectory,
-} from "../../../../management-api/src/sigstore-trusted-root";
+} from "./platformd-sigstore";
 
 export type UpgradeArchitecture = "amd64" | "arm64";
 
@@ -500,7 +500,7 @@ function waitForProcessClose(child: ChildProcess): Promise<number> {
 function spawnGithubCli(arguments_: string[], download = false) {
     const environment = directEnvironment();
     if (download) {
-        // 仅本地下载沿用操作者的传输代理，签名校验和远端离线执行仍保持原边界。
+        // 仅本地下载沿用操作者的传输代理，签名校验和远端离线执仍保持原边界。
         for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"]) {
             if (process.env[key]) environment[key] = process.env[key];
         }
