@@ -9,7 +9,7 @@ import { denoRuntimeUsageError } from "./edge-runtime-deno-usage";
 import path from "path";
 import fs from "fs/promises";
 import type { Dirent } from "node:fs";
-import { acquireSupaCloudUpgradeLock, type SupaCloudUpgradeLock } from "../upgrade-lock";
+import { acquireSupaCloudUpgradeLock, type SupaCloudUpgradeLock } from "./rust-platformd";
 import { rustOpsdService } from "./rust-opsd.service";
 import {
   parseProjectRelease, PROJECT_RELEASE_FILE, PROJECT_RELEASE_SLUG,
