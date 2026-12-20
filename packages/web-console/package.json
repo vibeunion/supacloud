@@ -22,7 +22,7 @@
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.11",
-    "@types/papaparse": "^5.5.2",
+    "@types/papaparse": "^5.5.3",
     "@typescript/native": "npm:typescript@7.1.1-rc",
     "@vue/compiler-sfc": "^3.5.47",
     "autoprefixer": "^10.6.2",
