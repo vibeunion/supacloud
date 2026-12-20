@@ -1,5 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { basename, delimiter, dirname, resolve } from "node:path";
 import * as ts from "../packages/db/src/typescript";
 
 type ExportKind = "type" | "value" | "both";
@@ -23,6 +25,11 @@ export interface ApiTarget {
   snapshot: string;
 }
 
+interface TargetPrerequisites {
+  readonly upstream: readonly string[];
+  readonly installed: readonly string[];
+}
+
 const ROOT = resolve(import.meta.dir, "..");
 const TARGETS: ApiTarget[] = [
   {
@@ -41,6 +48,79 @@ const TARGETS: ApiTarget[] = [
     snapshot: resolve(ROOT, "packages/host/public-api.json"),
   },
 ];
+
+const TARGET_PREREQUISITES: Readonly<Record<string, TargetPrerequisites>> = {
+  "@supacloud/app": {
+    upstream: ["packages/contracts/dist/index.d.mts"],
+    installed: [
+      "packages/app/node_modules/typebox/package.json",
+      "packages/app/node_modules/@supacloud/contracts/dist/index.d.mts",
+    ],
+  },
+  "@supacloud/compiler": {
+    upstream: [
+      "packages/contracts/dist/index.d.mts",
+      "packages/db/dist/index.d.ts",
+      "packages/delivery/src/index.ts",
+    ],
+    installed: [
+      "packages/compiler/node_modules/typebox/package.json",
+      "packages/compiler/node_modules/@supacloud/db/dist/index.d.ts",
+      "packages/compiler/node_modules/@supacloud/delivery/src/index.ts",
+    ],
+  },
+  "@supacloud/host": {
+    upstream: [
+      "packages/contracts/dist/index.d.mts",
+      "packages/commands/dist/index.d.ts",
+      "packages/app/dist/index.d.ts",
+      "packages/app/dist/core.js",
+    ],
+    installed: [
+      "packages/host/node_modules/typebox/package.json",
+      "packages/host/node_modules/effect/package.json",
+      "packages/host/node_modules/jose/package.json",
+      "packages/host/node_modules/@supacloud/contracts/dist/index.d.mts",
+      "packages/host/node_modules/@supacloud/commands/dist/index.d.ts",
+      "packages/host/node_modules/@supacloud/app/dist/index.d.ts",
+      "packages/host/node_modules/@supacloud/app/dist/core.js",
+    ],
+  },
+};
+
+function ensureTargetPrepared(target: ApiTarget): void {
+  const prerequisites = TARGET_PREREQUISITES[target.packageName];
+  if (!prerequisites) return;
+  const packageDir = dirname(target.snapshot);
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${dirname(process.execPath)}${delimiter}${process.env["PATH"] ?? ""}`,
+  };
+  const needsUpstream = prerequisites.upstream.some((relPath) => !existsSync(resolve(ROOT, relPath)));
+  if (needsUpstream) {
+    const prepare = spawnSync(
+      "node",
+      [resolve(ROOT, "scripts/workspace/prepare.mjs"), basename(packageDir)],
+      { cwd: ROOT, env: childEnv, stdio: "inherit" },
+    );
+    if (prepare.error) throw prepare.error;
+    if (prepare.status !== 0) {
+      throw new Error(`Failed to prepare upstream workspace dependencies for ${target.packageName}`);
+    }
+  }
+  const needsInstall = needsUpstream || prerequisites.installed.some((relPath) => !existsSync(resolve(ROOT, relPath)));
+  if (needsInstall) {
+    const install = spawnSync(
+      process.execPath,
+      ["install", "--force", "--ignore-scripts", "--frozen-lockfile"],
+      { cwd: packageDir, env: childEnv, stdio: "inherit" },
+    );
+    if (install.error) throw install.error;
+    if (install.status !== 0) {
+      throw new Error(`Failed to install locked dependencies for ${target.packageName}`);
+    }
+  }
+}
 
 const TRANSPILE_OPTIONS: ts.TranspileOptions = {
   compilerOptions: {
@@ -197,7 +277,7 @@ export async function collectPublicApi(target: ApiTarget): Promise<PublicApiSnap
 async function readSnapshot(path: string): Promise<PublicApiSnapshot> {
   let value: unknown;
   try {
-    value = JSON.parse(await readFile(path, "utf8")) as unknown;
+    value = JSON.parse(await readFile(path, "utf8"));
   } catch {
     throw new Error(`Missing or invalid public API snapshot: ${path}`);
   }
@@ -211,6 +291,7 @@ function snapshotText(snapshot: PublicApiSnapshot): string {
 async function main(): Promise<void> {
   const update = process.argv.includes("--update");
   for (const target of TARGETS) {
+    ensureTargetPrepared(target);
     const actual = await collectPublicApi(target);
     if (update) {
       await writeFile(target.snapshot, snapshotText(actual), "utf8");

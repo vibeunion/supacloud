@@ -472,6 +472,8 @@ export interface BunNativeApplicationOptions<RequestContext = unknown> {
   /** Zero-Elysia W3C `traceparent` + `x-request-id` HTTP telemetry observer. */
   readonly telemetry?: HttpTelemetryObserver;
   readonly pendingWork?: { capacity?: number; shutdownTimeoutMs?: number };
+  /** Strip undeclared response object properties against TypeBox response schemas (default: true). */
+  readonly normalize?: boolean;
   /**
    * Fail closed at startup if any declared non-opaque route or job contract schema
    * lacks a compile-time static validator/decoder/serializer, preventing runtime fallback.
@@ -675,9 +677,22 @@ function compileResponseValidator(
 
 interface ResponseSchemaEntry {
   readonly exact: ReadonlyMap<number, RuntimeOrAsyncValidator | null>;
+  readonly exactSchemas: ReadonlyMap<number, TSchema>;
   readonly families: ReadonlyMap<number, RuntimeOrAsyncValidator | null>;
+  readonly familySchemas: ReadonlyMap<number, TSchema>;
   readonly hasDefault: boolean;
   readonly defaultValidator: RuntimeOrAsyncValidator | null | undefined;
+  readonly defaultSchema: TSchema | undefined;
+}
+
+function cleanResponseValue(schema: TSchema | undefined, value: unknown): unknown {
+  if (schema === undefined) return value;
+  if (!isRecord(value) && !Array.isArray(value)) return value;
+  try {
+    return Value.Clean(schema, structuredClone(value));
+  } catch {
+    return value;
+  }
 }
 
 interface ResponseSerializerMapEntry {
@@ -692,33 +707,42 @@ function compileResponseMap(
 ): ResponseSchemaEntry | undefined {
   if (!responses) return undefined;
   const exact = new Map<number, RuntimeOrAsyncValidator | null>();
+  const exactSchemas = new Map<number, TSchema>();
   const families = new Map<number, RuntimeOrAsyncValidator | null>();
+  const familySchemas = new Map<number, TSchema>();
   let hasDefault = false;
   let defaultValidator: RuntimeOrAsyncValidator | null | undefined;
+  let defaultSchema: TSchema | undefined;
 
   for (const [selector, schema] of Object.entries(responses)) {
     const explicit = explicitValidators?.[selector]
       ?? explicitValidators?.[selector.toUpperCase()]
       ?? explicitValidators?.[selector.toLowerCase()];
     const validator = compileResponseValidator(explicit, schema, undefined) ?? null;
+    const tbSchema = !isOpaqueRuntimeSchema(schema) && isTypeBoxSchema(schema) ? schema : undefined;
     if (RESPONSE_STATUS_PATTERN.test(selector)) {
-      exact.set(Number(selector), validator);
+      const code = Number(selector);
+      exact.set(code, validator);
+      if (tbSchema) exactSchemas.set(code, tbSchema);
       continue;
     }
     if (selector === "default") {
       hasDefault = true;
       defaultValidator = validator;
+      defaultSchema = tbSchema;
       continue;
     }
     const family = RESPONSE_FAMILY_PATTERN.exec(selector);
     if (family?.[1]) {
-      families.set(Number(family[1]), validator);
+      const fam = Number(family[1]);
+      families.set(fam, validator);
+      if (tbSchema) familySchemas.set(fam, tbSchema);
       continue;
     }
     throw new TypeError(`Unsupported response selector "${selector}"`);
   }
 
-  return { exact, families, hasDefault, defaultValidator };
+  return { exact, exactSchemas, families, familySchemas, hasDefault, defaultValidator, defaultSchema };
 }
 
 function compileResponseSerializerMap(
@@ -753,18 +777,18 @@ function compileResponseSerializerMap(
 function resolveResponseValidator(
   entry: ResponseSchemaEntry,
   status: number,
-): { declared: boolean; validator: RuntimeOrAsyncValidator | null } {
+): { declared: boolean; validator: RuntimeOrAsyncValidator | null; schema: TSchema | undefined } {
   if (entry.exact.has(status)) {
-    return { declared: true, validator: entry.exact.get(status) ?? null };
+    return { declared: true, validator: entry.exact.get(status) ?? null, schema: entry.exactSchemas.get(status) };
   }
   const family = Math.floor(status / 100);
   if (entry.families.has(family)) {
-    return { declared: true, validator: entry.families.get(family) ?? null };
+    return { declared: true, validator: entry.families.get(family) ?? null, schema: entry.familySchemas.get(family) };
   }
   if (entry.hasDefault) {
-    return { declared: true, validator: entry.defaultValidator ?? null };
+    return { declared: true, validator: entry.defaultValidator ?? null, schema: entry.defaultSchema };
   }
-  return { declared: false, validator: null };
+  return { declared: false, validator: null, schema: undefined };
 }
 
 function resolveResponseSerializer(
@@ -2015,6 +2039,13 @@ export function createBunNativeApplication<RequestContext = unknown>(
         : compileValidator(route.validators?.query, route.query, route.schemaKinds?.query, true);
       const validateHeaders = compileValidator(route.validators?.headers, route.headers, route.schemaKinds?.headers);
       const validateCookie = compileValidator(route.validators?.cookie, route.cookie, route.schemaKinds?.cookie);
+      const shouldNormalizeResponse = (options.normalize ?? true) !== false;
+      const singleResponseTypeBoxSchema = route.responses === undefined
+        && route.schemaKinds?.response !== "opaque"
+        && !isOpaqueRuntimeSchema(route.response)
+        && isTypeBoxSchema(route.response)
+        ? route.response
+        : undefined;
       const singleResponseSerializer = route.responses === undefined && typeof route.serializers?.response === "function"
         ? route.serializers.response
         : undefined;
@@ -2131,7 +2162,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
             ? resolveResponseSerializer(responseSerializerMapEntry, status)
             : undefined;
           if (fastMapSerializer !== undefined) {
-            const jsonBody = fastMapSerializer(output);
+            let jsonBody = fastMapSerializer(output);
+            if (jsonBody === undefined && shouldNormalizeResponse && resolved.schema !== undefined) {
+              jsonBody = fastMapSerializer(cleanResponseValue(resolved.schema, output));
+            }
             if (jsonBody === undefined) {
               throw new BunNativeApplicationError("Response validation failed", {
                 status: 500,
@@ -2145,7 +2179,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
             return new Response(request.method === "HEAD" ? null : jsonBody, { status, headers });
           }
           if (resolved.validator) {
-            const ok = resolved.validator(output);
+            const candidate = shouldNormalizeResponse && resolved.schema !== undefined
+              ? cleanResponseValue(resolved.schema, output)
+              : output;
+            const ok = resolved.validator(candidate);
             if (isPromiseLike(ok)) {
               return ok.then((passed) => {
                 if (!passed) {
@@ -2154,7 +2191,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
                     code: "RESPONSE_VALIDATION_ERROR",
                   });
                 }
-                return output;
+                return candidate;
               });
             }
             if (!ok) {
@@ -2163,12 +2200,16 @@ export function createBunNativeApplication<RequestContext = unknown>(
                 code: "RESPONSE_VALIDATION_ERROR",
               });
             }
+            return candidate;
           }
           return output;
         }
 
         if (singleResponseSerializer !== undefined && !isNullBodyStatus && output !== undefined) {
-          const jsonBody = singleResponseSerializer(output);
+          let jsonBody = singleResponseSerializer(output);
+          if (jsonBody === undefined && shouldNormalizeResponse && singleResponseTypeBoxSchema !== undefined) {
+            jsonBody = singleResponseSerializer(cleanResponseValue(singleResponseTypeBoxSchema, output));
+          }
           if (jsonBody === undefined) {
             throw new BunNativeApplicationError("Response validation failed", {
               status: 500,
@@ -2183,7 +2224,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
 
         if (validateSingleResponse) {
-          const ok = validateSingleResponse(output);
+          const candidate = shouldNormalizeResponse && singleResponseTypeBoxSchema !== undefined
+            ? cleanResponseValue(singleResponseTypeBoxSchema, output)
+            : output;
+          const ok = validateSingleResponse(candidate);
           if (isPromiseLike(ok)) {
             return ok.then((passed) => {
               if (!passed) {
@@ -2192,7 +2236,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
                   code: "RESPONSE_VALIDATION_ERROR",
                 });
               }
-              return output;
+              return candidate;
             });
           }
           if (!ok) {
@@ -2201,6 +2245,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
               code: "RESPONSE_VALIDATION_ERROR",
             });
           }
+          return candidate;
         }
 
         return output;
