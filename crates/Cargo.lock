@@ -7649,6 +7649,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "supacloud-control-bff"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "hex",
+ "http",
+ "jiff",
+ "parking_lot",
+ "percent-encoding",
+ "regex",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "supacloud-meta-db",
+ "supacloud-opsd",
+ "supacloud-runtime-core",
+ "supacloud-studio-host",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "supacloud-data-gateway"
 version = "0.1.0"
 dependencies = [
@@ -7813,6 +7843,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "supacloud-meta-db"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "deadpool-postgres",
+ "hex",
+ "regex",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlparser",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "supacloud-office-converter"
 version = "0.1.0"
 dependencies = [
@@ -7932,12 +7983,15 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "supacloud-contracts",
+ "supacloud-control-bff",
  "supacloud-data-gateway",
  "supacloud-fs-authority",
  "supacloud-jit-gateway",
+ "supacloud-meta-db",
  "supacloud-opsd",
  "supacloud-pingap-edge",
  "supacloud-runtime-core",
+ "supacloud-studio-host",
  "supacloud-worker-supervisor",
  "tempfile",
  "tokio",
@@ -8018,6 +8072,26 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "supacloud-studio-host"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "http",
+ "libc",
+ "parking_lot",
+ "percent-encoding",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
