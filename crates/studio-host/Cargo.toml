@@ -1,0 +1,24 @@
+[package]
+name = "supacloud-studio-host"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Native Rust axum Studio static hosting (try_files, Brotli/Gzip, weak ETag 304, strict immutable 404, SPA fallback, ACME HTTP-01, and Grafana subpath config)"
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+http.workspace = true
+libc.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true

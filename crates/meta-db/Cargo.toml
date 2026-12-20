@@ -1,0 +1,25 @@
+[package]
+name = "supacloud-meta-db"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "SupaCloud PostgreSQL 18+ control-plane metadata pool, physical identity guard, and --init-db schema bootstrap"
+
+[dependencies]
+base64.workspace = true
+deadpool-postgres.workspace = true
+hex.workspace = true
+regex.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+sqlparser.workspace = true
