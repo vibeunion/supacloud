@@ -311,6 +311,15 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
             .unwrap_or_else(|_| base_dir.display().to_string()),
     );
     let raw_args: Vec<String> = raw_args_slice.to_vec();
+    if raw_args.first().map(String::as_str) == Some("frontend-archive-cutover") {
+        if let Err(err) =
+            crate::frontend_archive_cutover::run_frontend_archive_cutover_cli(&raw_args[1..])
+        {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if raw_args.first().map(String::as_str) == Some("systemd") {
         match raw_args.get(1).map(String::as_str).unwrap_or("") {
             "validate-unit" => {

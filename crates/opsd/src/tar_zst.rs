@@ -630,3 +630,83 @@ pub fn build_deterministic_tar_zst_from_blobs(
         .finish()
         .map_err(|e| format!("zstd finish failed: {e}"))
 }
+
+/// Builds a deterministic `.tar.zst` archive directly from in-memory verified `(path, bytes)` entries.
+pub fn build_deterministic_tar_zst_from_memory(
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    if files.is_empty() || files.len() > FRONTEND_ARCHIVE_MAX_FILES {
+        return Err("Frontend archive file count exceeds release limits".to_owned());
+    }
+    let mut source_bytes: u64 = 0;
+    for (path, content) in files {
+        assert_frontend_archive_path(path)?;
+        source_bytes = source_bytes
+            .checked_add(content.len() as u64)
+            .filter(|&tot| tot <= FRONTEND_ARCHIVE_MAX_SOURCE_BYTES)
+            .ok_or_else(|| "Frontend archive exceeds source byte limits".to_owned())?;
+        let mut segments: Vec<&str> = path.split('/').collect();
+        segments.pop();
+        while !segments.is_empty() {
+            if files.contains_key(&segments.join("/")) {
+                return Err("Frontend archive contains conflicting paths".to_owned());
+            }
+            segments.pop();
+        }
+    }
+
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3)
+        .map_err(|e| format!("zstd encoder init failed: {e}"))?;
+
+    for (path, content) in files {
+        let size = content.len() as u64;
+        if path.len() > 100 || size > 0o77_777_777_777 {
+            let mut pax_payload = format_pax_record("path", path);
+            if size > 0o77_777_777_777 {
+                pax_payload.extend_from_slice(&format_pax_record("size", &size.to_string()));
+            }
+            let pax_hdr =
+                build_ustar_header("PaxHeaders/entry", b'x', pax_payload.len() as u64, 0o644);
+            encoder
+                .write_all(&pax_hdr)
+                .map_err(|e| format!("tar write failed: {e}"))?;
+            encoder
+                .write_all(&pax_payload)
+                .map_err(|e| format!("tar write failed: {e}"))?;
+            let rem = pax_payload.len() % 512;
+            if rem != 0 {
+                let pad = [0u8; 512];
+                encoder
+                    .write_all(&pad[..512 - rem])
+                    .map_err(|e| format!("tar pad failed: {e}"))?;
+            }
+        }
+
+        let hdr = build_ustar_header(path, b'0', size.min(0o77_777_777_777), 0o644);
+        encoder
+            .write_all(&hdr)
+            .map_err(|e| format!("tar write failed: {e}"))?;
+        encoder
+            .write_all(content)
+            .map_err(|e| format!("tar write failed: {e}"))?;
+        let rem = (size % 512) as usize;
+        if rem != 0 {
+            let pad = [0u8; 512];
+            encoder
+                .write_all(&pad[..512 - rem])
+                .map_err(|e| format!("tar pad failed: {e}"))?;
+        }
+    }
+
+    let eof = [0u8; 1024];
+    encoder
+        .write_all(&eof)
+        .map_err(|e| format!("tar eof failed: {e}"))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|e| format!("zstd finish failed: {e}"))?;
+    if (compressed.len() as u64) > FRONTEND_ARCHIVE_MAX_BYTES {
+        return Err("Frontend compressed archive exceeds release limits".to_owned());
+    }
+    Ok(compressed)
+}

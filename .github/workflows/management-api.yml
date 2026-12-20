@@ -793,17 +793,12 @@ jobs:
           bash scripts/lib/edge_runtime_source.test.sh
           bash scripts/lib/postgres_major_upgrade_provider.test.sh
 
-      - name: Validate Realtime slot-isolation trust root
-        run: python3 -m unittest infrastructure/realtime/test_apply_slot_isolation.py
-
-      - name: Validate self-host docker durability and env tests
-        run: python3 -m unittest docker/self-host/test_init_env.py docker/self-host/test_edge_gateway_durability.py
-
-      - name: Validate Podman single-node installation
+      - name: Validate Realtime slot-isolation, Docker & Podman self-host Rust tooling
         run: |
           bash -n podman/self-host/install.sh podman/self-host/wait-health.sh
+          bash -n infrastructure/realtime/apply-slot-isolation.sh infrastructure/realtime/verify_slot_isolation_artifact.sh infrastructure/realtime/realtime-launcher.sh infrastructure/realtime/build_realtime_slot_isolation_beam.sh
           bash scripts/lib/deployment_profile.test.sh
-          python3 -m unittest podman/self-host/test_install.py
+          SSL_CERT_FILE=/etc/ssl/cert.pem cargo test --manifest-path crates/Cargo.toml -p supacloud-platformd -p supacloud-opsd --locked
 
       - name: Validate CI scripts
         run: |

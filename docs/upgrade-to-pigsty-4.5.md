@@ -26,7 +26,7 @@ The backup command and the backup acceptance contract are separate gates. Before
 changing the host, run `backup_manager.sh verify` and then:
 
 ```bash
-bun scripts/verify-pigsty-backup-acceptance.ts --max-age-seconds 86400
+bash scripts/lib/platformd_exec.sh verify-pigsty-backup-acceptance --max-age-seconds 86400
 ```
 
 An `incomplete` result blocks the upgrade. A JSON fixture passed with `--input`

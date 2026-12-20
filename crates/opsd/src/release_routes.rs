@@ -659,6 +659,44 @@ async fn dispatch_inner(
                 .write_evidence(ev)
                 .map_err(|err| app_err(err, 409))
         }
+        "frontend.prepare_sveltekit_runtime" => {
+            let src = str_field(&payload, "sourceDir")?;
+            let bld = str_field(&payload, "buildDir")?;
+            crate::sveltekit_runtime::prepare_sveltekit_runtime(FsPath::new(src), FsPath::new(bld))
+                .map_err(|msg| {
+                    frontend_err(FrontendReleaseError::new(
+                        "SVELTEKIT_RUNTIME_INVALID",
+                        400,
+                        msg,
+                    ))
+                })?;
+            Ok(json!({ "prepared": true }))
+        }
+        "frontend.render_sveltekit_unit" => {
+            let input: crate::sveltekit_runtime::SvelteKitSystemdUnitInput =
+                serde_json::from_value(
+                    payload
+                        .get("input")
+                        .cloned()
+                        .unwrap_or_else(|| payload.clone()),
+                )
+                .map_err(|e| {
+                    frontend_err(FrontendReleaseError::new(
+                        "SVELTEKIT_UNIT_INVALID",
+                        400,
+                        e.to_string(),
+                    ))
+                })?;
+            let unit_content = crate::sveltekit_runtime::render_sveltekit_systemd_unit(&input)
+                .map_err(|msg| {
+                    frontend_err(FrontendReleaseError::new(
+                        "SVELTEKIT_UNIT_INVALID",
+                        400,
+                        msg,
+                    ))
+                })?;
+            Ok(json!({ "unitContent": unit_content }))
+        }
         other => Err(app_err(format!("UNKNOWN_RELEASE_RPC_ACTION:{other}"), 404)),
     }
 }

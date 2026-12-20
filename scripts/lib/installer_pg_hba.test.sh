@@ -93,5 +93,3 @@ if grep -Fq "SupaCloud tenant authenticator loopback" "$bad_config"; then
     echo "invalid inventory was modified before rejection" >&2
     exit 1
 fi
-
-PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/scripts/lib/patch_pigsty_tenant_hba.test.py"

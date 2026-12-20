@@ -37,10 +37,12 @@ import { FrontendDomainService } from "./frontend-domain.service";
 import { FrontendRecordService } from "./frontend-record.service";
 import {
   assertSystemdValue,
+  installManagedSystemdUnit,
   prepareSvelteKitRuntime,
+  removeManagedSystemdUnit,
   renderSvelteKitSystemdUnit,
-} from "./frontend-runtime";
-import { installManagedSystemdUnit, removeManagedSystemdUnit, tenantRuntimeService } from "./rust-opsd.service";
+  tenantRuntimeService,
+} from "./rust-opsd.service";
 import {
   withFrontendDeploymentLock,
   type FrontendDeploymentLock,

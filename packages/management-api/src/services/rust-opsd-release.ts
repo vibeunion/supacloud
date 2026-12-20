@@ -1859,3 +1859,55 @@ export class ApplicationDeploymentEvidenceObserver {
     return { ...base, status: deriveDeploymentEvidenceStatus(base) };
   }
 }
+
+export interface SvelteKitSystemdUnitInput {
+  serviceName: string;
+  runtimeUser: string;
+  description: string;
+  buildDir: string;
+  envFile: string;
+  port: number;
+}
+
+export function assertSystemdValue(value: string, label: string): string {
+  if (!value || /[\r\n]/.test(value)) {
+    throw new Error(`${label} contains unsupported systemd characters`);
+  }
+  return value;
+}
+
+export async function prepareSvelteKitRuntime(
+  sourceDir: string,
+  buildDir: string,
+): Promise<void> {
+  const env = await callOpsdReleaseRpc("frontend.prepare_sveltekit_runtime", {
+    sourceDir: resolve(sourceDir),
+    buildDir: resolve(buildDir),
+  });
+  if (!env.ok) {
+    const msg = typeof env.body["message"] === "string"
+      ? env.body["message"]
+      : typeof env.body["error"] === "string"
+        ? env.body["error"]
+        : "Failed to prepare SvelteKit SSR runtime";
+    throw new Error(msg);
+  }
+}
+
+export function renderSvelteKitSystemdUnit(input: SvelteKitSystemdUnitInput): string {
+  const env = runOpsdCliRpc("frontend.render_sveltekit_unit", { input });
+  if (!env.ok) {
+    const msg = typeof env.body["message"] === "string"
+      ? env.body["message"]
+      : typeof env.body["error"] === "string"
+        ? env.body["error"]
+        : "Failed to render SvelteKit systemd unit";
+    throw new Error(msg);
+  }
+  const result = isPlainObject(env.body["result"]) ? env.body["result"] : {};
+  const unitContent = result["unitContent"];
+  if (typeof unitContent !== "string" || !unitContent) {
+    throw new Error("Empty SvelteKit systemd unit returned by supacloud-opsd");
+  }
+  return unitContent;
+}
