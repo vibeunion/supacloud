@@ -1,8 +1,8 @@
-# SupaCloud Management API Server (HTTP API + Control Reconcilers Role)
+# SupaCloud Management API Server (HTTP API Role)
 #
-# Runs only the HTTP API and control-plane reconcilers (--role=api), allowing
+# Runs the stateless HTTP/WS/MCP control-plane API (--role=api), allowing
 # horizontal scaling behind Pingap/Nginx with shared Postgres distributed governance
-# state while delegating heavy queue/pipeline workers to supacloud-worker.service.
+# state while supacloud-opsd and supacloud-worker-supervisor execute background loops.
 
 [Unit]
 Description=SupaCloud Management API Server (API Role)
@@ -38,8 +38,8 @@ SystemCallFilter=~@mount @reboot @swap @raw-io @keyring
 SystemCallArchitectures=native
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETGID CAP_SETUID
 
-MemoryMax=4G
-MemoryHigh=3G
+MemoryMax=512M
+MemoryHigh=384M
 CPUQuota=400%
 TasksMax=4096
 

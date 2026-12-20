@@ -1,0 +1,244 @@
+use crate::config::StudioHostConfig;
+use crate::grafana_proxy::proxy_grafana_handler;
+use crate::mcp_server::{post_mcp_developer_project, post_mcp_global, post_mcp_project};
+use crate::observability::{
+    studio_observability_middleware, ObservabilityLayerState, StudioMetricsCollector,
+};
+use crate::openapi::{get_swagger_json, get_swagger_ui};
+use crate::probes::{
+    get_acme_challenge, get_bootstrap_status, get_health, get_metrics, get_version,
+};
+use crate::static_assets::fallback_static_or_bff_handler;
+use crate::studio_auth::{
+    get_cli_session, get_platform_organizations, get_platform_profile, get_platform_project_detail,
+    get_platform_projects, get_studio_session, post_cli_logout, post_studio_login,
+    post_studio_logout, post_studio_refresh,
+};
+use crate::ws_bus::{get_realtime_v1_bridge, get_ws_tasks, TaskBroadcastBus};
+use axum::middleware;
+use axum::routing::{any, get, post};
+use axum::Router;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use supacloud_control_bff::{build_control_bff_router, ControlBffState};
+use supacloud_meta_db::{
+    AuditSink, ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+    MemoryAuditSink, MetaDbPool, PostgresAuditSink, PostgresProjectCatalogStore,
+    PostgresStudioSessionStore, ProjectCatalogStore, StudioSessionManager, StudioSessionStore,
+};
+
+pub struct StudioHostState {
+    pub config: StudioHostConfig,
+    pub auth: ControlPlaneAuthResolver,
+    pub projects: Arc<dyn ProjectCatalogStore>,
+    pub audit: Arc<dyn AuditSink>,
+    pub bff_state: Arc<ControlBffState>,
+    pub metrics: Arc<StudioMetricsCollector>,
+    pub ws_bus: Arc<TaskBroadcastBus>,
+    pub draining: Arc<AtomicBool>,
+    pub http: reqwest::Client,
+}
+
+impl StudioHostState {
+    pub fn from_config(config: StudioHostConfig) -> Result<Arc<Self>, String> {
+        let meta_pool = match config.database_url.as_deref() {
+            Some(dsn) => Some(MetaDbPool::connect_lazy(dsn, 16)?),
+            None => None,
+        };
+
+        let session_store: Arc<dyn StudioSessionStore> = match &meta_pool {
+            Some(pool) => Arc::new(PostgresStudioSessionStore::new(pool.inner().clone())),
+            None => Arc::new(InMemoryStudioSessionStore::new()),
+        };
+        let projects: Arc<dyn ProjectCatalogStore> = match &meta_pool {
+            Some(pool) => Arc::new(PostgresProjectCatalogStore::new(pool.inner().clone())),
+            None => Arc::new(InMemoryProjectCatalogStore::default()),
+        };
+        let audit: Arc<dyn AuditSink> = match &meta_pool {
+            Some(pool) => Arc::new(PostgresAuditSink::new(pool.inner().clone())),
+            None => Arc::new(MemoryAuditSink::new()),
+        };
+
+        Self::with_stores(config, meta_pool, session_store, projects, audit)
+    }
+
+    pub fn with_stores(
+        config: StudioHostConfig,
+        meta_pool: Option<MetaDbPool>,
+        session_store: Arc<dyn StudioSessionStore>,
+        projects: Arc<dyn ProjectCatalogStore>,
+        audit: Arc<dyn AuditSink>,
+    ) -> Result<Arc<Self>, String> {
+        let session_mgr = StudioSessionManager::new(
+            session_store,
+            config.studio_admin_username.clone(),
+            config.studio_admin_password.clone(),
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            config.master_token.clone(),
+            session_mgr,
+            Arc::clone(&projects),
+        );
+
+        let bff_state = Arc::new(ControlBffState::new(
+            auth.clone(),
+            meta_pool,
+            Arc::clone(&audit),
+            config.secrets_encryption_key.clone(),
+            config.edge_runtime_bin.clone(),
+            config.data_gateway_url.clone(),
+            config.opsd_url.clone(),
+        ));
+
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("failed to build studio-host http client: {e}"))?;
+
+        Ok(Arc::new(Self {
+            config,
+            auth,
+            projects,
+            audit,
+            bff_state,
+            metrics: Arc::new(StudioMetricsCollector::new()),
+            ws_bus: Arc::new(TaskBroadcastBus::new()),
+            draining: Arc::new(AtomicBool::new(false)),
+            http,
+        }))
+    }
+
+    pub fn set_draining(&self, draining: bool) {
+        self.draining.store(draining, Ordering::Release);
+    }
+}
+
+pub fn build_studio_host_router(state: Arc<StudioHostState>) -> Router {
+    let obs_state = ObservabilityLayerState {
+        metrics: Arc::clone(&state.metrics),
+        rate_limit_max: state.config.rate_limit_max,
+    };
+
+    let bff_router = build_control_bff_router(Arc::clone(&state.bff_state));
+
+    let studio_routes = Router::new()
+        .route("/health", get(get_health))
+        .route("/version", get(get_version))
+        .route("/v1/version", get(get_version))
+        .route("/metrics", get(get_metrics))
+        .route(
+            "/.well-known/acme-challenge/{token}",
+            get(get_acme_challenge),
+        )
+        .route("/api/bootstrap/status", get(get_bootstrap_status))
+        .route("/grafana", any(proxy_grafana_handler))
+        .route("/grafana/{*rest}", any(proxy_grafana_handler))
+        .route("/auth/login", post(post_studio_login))
+        .route("/auth/refresh", post(post_studio_refresh))
+        .route("/auth/session", get(get_studio_session))
+        .route("/auth/logout", post(post_studio_logout))
+        .route("/auth/cli/session", get(get_cli_session))
+        .route("/auth/cli/logout", post(post_cli_logout))
+        .route("/platform/projects", get(get_platform_projects))
+        .route("/api/platform/projects", get(get_platform_projects))
+        .route(
+            "/platform/projects/{project_ref}",
+            get(get_platform_project_detail),
+        )
+        .route(
+            "/api/platform/projects/{project_ref}",
+            get(get_platform_project_detail),
+        )
+        .route("/platform/organizations", get(get_platform_organizations))
+        .route(
+            "/api/platform/organizations",
+            get(get_platform_organizations),
+        )
+        .route("/platform/profile", get(get_platform_profile))
+        .route("/api/platform/profile", get(get_platform_profile))
+        .route("/swagger/json", get(get_swagger_json))
+        .route("/swagger", get(get_swagger_ui))
+        .route("/ws/tasks", get(get_ws_tasks))
+        .route("/realtime/v1/websocket", get(get_realtime_v1_bridge))
+        .route("/mcp", post(post_mcp_global))
+        .route("/mcp/projects/{project_ref}", post(post_mcp_project))
+        .route(
+            "/mcp/developer/projects/{project_ref}",
+            post(post_mcp_developer_project),
+        )
+        .fallback(fallback_static_or_bff_handler)
+        .with_state(state);
+
+    studio_routes
+        .merge(bff_router)
+        .layer(middleware::from_fn_with_state(
+            obs_state,
+            studio_observability_middleware,
+        ))
+}
+
+pub async fn run_studio_host_with_args(args: &[String]) -> Result<(), String> {
+    let mut config = StudioHostConfig::from_env();
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--bind" => {
+                let val = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "--bind requires <host:port>".to_owned())?;
+                config.bind_addr = val.clone();
+                idx += 2;
+            }
+            "--web-console-dir" => {
+                let val = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "--web-console-dir requires <path>".to_owned())?;
+                config.web_console_dir = Some(std::path::PathBuf::from(val));
+                idx += 2;
+            }
+            other => {
+                return Err(format!("unknown studio-host flag: {other}"));
+            }
+        }
+    }
+
+    let state = StudioHostState::from_config(config.clone())?;
+    let app = build_studio_host_router(Arc::clone(&state));
+    let listener = tokio::net::TcpListener::bind(&config.bind_addr)
+        .await
+        .map_err(|e| format!("failed to bind studio-host on {}: {e}", config.bind_addr))?;
+
+    tracing::info!(
+        bind_addr = %config.bind_addr,
+        web_console_dir = ?config.web_console_dir,
+        "supacloud-studio-host listening"
+    );
+
+    let drain_state = Arc::clone(&state);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            drain_state.set_draining(true);
+            tracing::info!("supacloud-studio-host entering graceful drain");
+        })
+        .await
+        .map_err(|e| format!("studio-host server error: {e}"))
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = sigterm.recv() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
