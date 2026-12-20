@@ -455,7 +455,7 @@ async fn forward_to_bun_worker(
                             &target,
                             req_method_for(&method),
                             body,
-                            warning,
+                            warning.clone(),
                         )
                         .await;
                     }
