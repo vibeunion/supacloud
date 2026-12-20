@@ -18,10 +18,9 @@ import {
   SUPACLOUD_UPGRADE_LOCK_PATH,
   acquireSupaCloudUpgradeLock,
   type SupaCloudUpgradeLock,
-} from "../upgrade-lock";
+} from "./rust-platformd";
 import { logger } from "../utils/logger";
 import { normalizeProjectConfig } from "../utils/project-config";
-import { redactLogMessage } from "../workers/local-log-collector.worker";
 import { rustOpsdService } from "./rust-opsd.service";
 import { getCachedRuntimePlatformKnobs } from "./platform-settings.service";
 import { redactLoggedSecrets } from "./secret-log-redaction";
@@ -149,7 +148,7 @@ async function defaultRunCommand(
 }
 
 function sanitizeLogText(text: string): string {
-  return redactLoggedSecrets(redactLogMessage(text));
+  return redactLoggedSecrets(text);
 }
 
 function resolvePlatformLogUnits(unitOrService?: string): string[] {

@@ -8,7 +8,7 @@ import {
   readInstallInputValues,
   resolveInstallArtifactPolicy,
   writeInstallInputAtomic,
-} from "../../src/install";
+} from "../../src/services/rust-platformd";
 
 const repoRoot = resolve(import.meta.dir, "../../../..");
 const tempDirs: string[] = [];
@@ -70,15 +70,13 @@ describe("management install command persistence", () => {
     expect(readFileSync(trackedTemplate, "utf8")).toBe(trackedContents);
   });
 
-  test("dry-run implementation has no tracked config write or credential-printing path", () => {
-    const source = readFileSync(join(repoRoot, "packages/management-api/src/install.ts"), "utf8");
-    expect(source).not.toContain('path.join(path.dirname(installerPath), "config.env")');
-    expect(source).not.toContain("await Bun.write(configFile");
+  test("Rust installer implementation writes atomic 0600 input without tracked config write or credential-printing path", () => {
+    const source = readFileSync(join(repoRoot, "crates/platformd/src/host_install_upgrade.rs"), "utf8");
+    expect(source).toContain("pub fn write_install_input_atomic");
+    expect(source).toContain("Mode::from_raw_mode(0o600)");
     expect(source).not.toContain("Dashboard Password:");
     expect(source).not.toContain("Database Password:");
     expect(source.toLowerCase()).not.toContain("screenshot to save");
-    expect(source).not.toContain('"--password", config.postgresPass');
-    expect(source).toContain("if (!isDryRun)");
   });
 
   test("local CLI installs opt into source fallback while release installs remain fail-closed", () => {

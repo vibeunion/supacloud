@@ -54,6 +54,11 @@ pub const OPSD_ROUTES: &[&str] = &[
     "POST /v1/projects/:ref/runtime/gotrue/:action",
     "POST /v1/projects/:ref/dataplane/:action",
     "POST /v1/ops/release-rpc/:action",
+    "GET /v1/ops/privileged-helpers/digests",
+    "POST /v1/ops/privileged-helpers/ensure-systemd-broker",
+    "POST /v1/ops/privileged-helpers/cleanup-failed-units",
+    "POST /v1/ops/postrust/binary-sha256",
+    "POST /v1/ops/postrust/attest",
 ];
 
 pub struct OpsdAppState {
@@ -187,6 +192,26 @@ pub fn build_opsd_router(state: Arc<OpsdAppState>) -> Router {
         .route(
             "/v1/ops/release-rpc/{action}",
             post(release_routes::http_release_rpc),
+        )
+        .route(
+            "/v1/ops/privileged-helpers/digests",
+            get(runtime_routes::ops_privileged_helper_digests),
+        )
+        .route(
+            "/v1/ops/privileged-helpers/ensure-systemd-broker",
+            post(runtime_routes::ops_ensure_systemd_broker),
+        )
+        .route(
+            "/v1/ops/privileged-helpers/cleanup-failed-units",
+            post(runtime_routes::ops_cleanup_failed_systemd_units),
+        )
+        .route(
+            "/v1/ops/postrust/binary-sha256",
+            post(runtime_routes::ops_postrust_binary_sha256),
+        )
+        .route(
+            "/v1/ops/postrust/attest",
+            post(runtime_routes::ops_postrust_attest),
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)

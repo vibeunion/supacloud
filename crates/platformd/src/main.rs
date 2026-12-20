@@ -1,7 +1,13 @@
 #![forbid(unsafe_code)]
 
 mod backup_acceptance;
+mod branch_clone;
+mod control_plane_safety;
+mod doctor_health;
 mod fault_drill;
+mod host_install_upgrade;
+mod host_maintenance_cli;
+mod infra_cli;
 mod linux_acceptance;
 mod offline_bundle;
 mod offline_bundle_verify;
@@ -10,7 +16,9 @@ mod pigsty_hba;
 mod realtime_slot_isolation;
 mod release_manifest;
 mod self_host_env;
+mod sigstore_bundle;
 mod single_node_acceptance;
+mod upgrade_lock;
 mod worker_acceptance;
 
 use std::path::Path;
@@ -36,6 +44,20 @@ enum DaemonPersonality {
     VerifyPigstyBackupAcceptance,
     WorkerHorizontalAcceptance,
     RustOpsFaultDrill,
+    Infra,
+    UpgradeLock,
+    Sigstore,
+    ControlPlaneSafety,
+    Health,
+    Doctor,
+    BranchClone,
+    Install,
+    Upgrade,
+    TaskOutputRetention,
+    MigrateTaskOutputJournal,
+    ReconcileRealtimeSchemaPrivileges,
+    ReconcileRealtimeTenants,
+    GeoIp,
 }
 
 fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
@@ -54,6 +76,22 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         "verify-pigsty-backup-acceptance" => Some(DaemonPersonality::VerifyPigstyBackupAcceptance),
         "worker-horizontal-acceptance" => Some(DaemonPersonality::WorkerHorizontalAcceptance),
         "rust-ops-fault-drill" => Some(DaemonPersonality::RustOpsFaultDrill),
+        "infra" => Some(DaemonPersonality::Infra),
+        "upgrade-lock" => Some(DaemonPersonality::UpgradeLock),
+        "sigstore" => Some(DaemonPersonality::Sigstore),
+        "control-plane-safety" => Some(DaemonPersonality::ControlPlaneSafety),
+        "health" => Some(DaemonPersonality::Health),
+        "doctor" => Some(DaemonPersonality::Doctor),
+        "branch-clone" => Some(DaemonPersonality::BranchClone),
+        "install" => Some(DaemonPersonality::Install),
+        "upgrade" => Some(DaemonPersonality::Upgrade),
+        "task-output-retention" => Some(DaemonPersonality::TaskOutputRetention),
+        "migrate-task-output-journal" => Some(DaemonPersonality::MigrateTaskOutputJournal),
+        "reconcile-realtime-schema-privileges" => {
+            Some(DaemonPersonality::ReconcileRealtimeSchemaPrivileges)
+        }
+        "reconcile-realtime-tenants" => Some(DaemonPersonality::ReconcileRealtimeTenants),
+        "geoip" => Some(DaemonPersonality::GeoIp),
         _ => None,
     }
 }
@@ -141,6 +179,50 @@ fn exit_on_coded_err(res: Result<(), (i32, String)>) {
     if let Err((code, err)) = res {
         eprintln!("{err}");
         std::process::exit(code);
+    }
+}
+
+fn run_geoip_cli(args: &[String]) -> Result<(), String> {
+    use base64::Engine;
+    match args.first().map(String::as_str).unwrap_or("") {
+        "lookup" => {
+            let (Some(mmdb_file), Some(ip)) = (args.get(1), args.get(2)) else {
+                return Err("usage: supacloud-platformd geoip lookup <mmdb_file> <ip>".to_owned());
+            };
+            let bytes = std::fs::read(mmdb_file).map_err(|e| e.to_string())?;
+            let reader = supacloud_data_gateway::data_kernels::MmdbBinaryReader::from_bytes(bytes)?;
+            let record = reader.lookup(ip)?;
+            let out = serde_json::json!({
+                "metadata": reader.metadata,
+                "record": record,
+            });
+            println!("{}", serde_json::to_string(&out).unwrap());
+            Ok(())
+        }
+        "build-synthetic" => {
+            let (Some(spec_json), Some(out_mmdb)) = (args.get(1), args.get(2)) else {
+                return Err(
+                    "usage: supacloud-platformd geoip build-synthetic <entries.json> <out.mmdb>"
+                        .to_owned(),
+                );
+            };
+            let raw = std::fs::read_to_string(spec_json).map_err(|e| e.to_string())?;
+            let entries: Vec<supacloud_data_gateway::data_kernels::SyntheticMmdbEntry> =
+                serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let bytes = supacloud_data_gateway::data_kernels::build_synthetic_mmdb(&entries)?;
+            if out_mmdb == "-" {
+                println!(
+                    "{}",
+                    base64::engine::general_purpose::STANDARD.encode(&bytes)
+                );
+            } else {
+                std::fs::write(out_mmdb, bytes).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "usage: supacloud-platformd geoip <lookup|build-synthetic> (got '{other}')"
+        )),
     }
 }
 
@@ -232,6 +314,25 @@ fn main() {
             ));
             return;
         }
+        DaemonPersonality::Infra => {
+            std::process::exit(infra_cli::run_cli(&forwarded_args));
+        }
+        DaemonPersonality::UpgradeLock => {
+            exit_on_coded_err(upgrade_lock::run_upgrade_lock_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::Sigstore => {
+            exit_on_err(sigstore_bundle::run_sigstore_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::Install => {
+            exit_on_err(host_install_upgrade::run_install_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::GeoIp => {
+            exit_on_err(run_geoip_cli(&forwarded_args));
+            return;
+        }
         _ => {}
     }
 
@@ -272,6 +373,50 @@ fn main() {
             }
             DaemonPersonality::RustOpsFaultDrill => {
                 exit_on_err(fault_drill::run_rust_ops_fault_drill_cli(&forwarded_args).await);
+            }
+            DaemonPersonality::ControlPlaneSafety => {
+                exit_on_err(
+                    control_plane_safety::run_control_plane_safety_cli(&forwarded_args).await,
+                );
+            }
+            DaemonPersonality::Health => {
+                exit_on_err(
+                    doctor_health::run_health_or_doctor_cli("health", &forwarded_args).await,
+                );
+            }
+            DaemonPersonality::Doctor => {
+                exit_on_err(
+                    doctor_health::run_health_or_doctor_cli("doctor", &forwarded_args).await,
+                );
+            }
+            DaemonPersonality::BranchClone => {
+                exit_on_err(branch_clone::run_branch_clone_cli(&forwarded_args).await);
+            }
+            DaemonPersonality::Upgrade => {
+                exit_on_err(host_install_upgrade::run_upgrade_cli(&forwarded_args).await);
+            }
+            DaemonPersonality::TaskOutputRetention => {
+                let code =
+                    host_maintenance_cli::run_task_output_retention_cli(&forwarded_args).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+            DaemonPersonality::MigrateTaskOutputJournal => {
+                let code =
+                    host_maintenance_cli::run_migrate_task_output_journal_cli(&forwarded_args)
+                        .await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+            DaemonPersonality::ReconcileRealtimeSchemaPrivileges => {
+                exit_on_err(
+                    host_maintenance_cli::run_reconcile_realtime_schema_privileges_cli().await,
+                );
+            }
+            DaemonPersonality::ReconcileRealtimeTenants => {
+                exit_on_err(host_maintenance_cli::run_reconcile_realtime_tenants_cli().await);
             }
             _ => unreachable!(),
         }

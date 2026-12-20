@@ -4,6 +4,8 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  activatePostrustGenerationViaOpsd,
+  computePostrustBinarySha256ViaOpsd,
   computePostrustSystemdTemplateSha256,
   extractPostrustSystemdTemplateSha256,
   renderPostrustSystemdTemplateViaOpsd as renderPostrustSystemdTemplate,
@@ -14,21 +16,7 @@ import {
   postrustRuntimeSpecRevision,
   revisionHex,
 } from "../../src/services/runtime-revision";
-import {
-  collectPostrustProcessIdentity,
-  parsePostrustProcessIdentityProbeOutput,
-  type PostrustProcessIdentityCollectorOperations,
-} from "../../src/services/postrust-process-identity";
-import { activatePostrustGeneration } from "../../src/services/postrust-generation";
-import {
-  attestPostrustRuntime,
-  computePostrustBinarySha256,
-  parsePostrustSystemdShow,
-  type PostrustAttestationOperations,
-  type PostrustDesiredRuntimeSpec,
-  type PostrustProcessIdentity,
-  type SystemdProcessIdentity,
-} from "../../src/services/postrust-runtime-attestation";
+
 import {
   PostrustSpecMigrationGate,
   reconcileManagedPostrustConfig,
@@ -114,13 +102,12 @@ describe("4D Runtime Spec Fingerprint, launcher/proc attestation, and canary rol
     const launcherBytes = await readFile(launcherPath);
     const expectedLauncherSha = createHash("sha256").update(launcherBytes).digest("hex");
 
-    const activated = await activatePostrustGeneration({
+    const activated = activatePostrustGenerationViaOpsd({
       tenantDirectory: tenantDir,
       projectRef: SYNTHETIC_REF,
       content: '# Managed by SupaCloud Management API.\nserver-port = 3100\ndb-pool = 8\n',
       controlOwnerUid: currentUid(),
       runtimeGroupGid: currentGid(),
-      setControlOwnership: async () => {},
     });
     const expectedConfigDigest = revisionHex(activated.revision);
     const expectedUnitSha = "e".repeat(64);
@@ -170,248 +157,32 @@ describe("4D Runtime Spec Fingerprint, launcher/proc attestation, and canary rol
     expect(envLines.has("PARENT_SECRET_TOKEN")).toBe(false);
   });
 
-  test("extracts only allow-listed 64-hex attestation digests from /proc/<pid>/environ without leaking secrets", async () => {
-    const configDigest = "1".repeat(64);
-    const launcherDigest = "2".repeat(64);
-    const unitDigest = "3".repeat(64);
-    const secretUri = "postgres://user:top-secret-password@127.0.0.1:5432/db";
-
-    const operations: PostrustProcessIdentityCollectorOperations = {
-      currentUid: () => UID,
-      currentGid: () => GID,
-      readLink: async () => "/usr/local/bin/postrust",
-      async readFile(path) {
-        if (path === "/proc/self/status") {
-          return Buffer.from(
-            [
-              "Name:\tprobe",
-              `Uid:\t${UID}\t${UID}\t${UID}\t${UID}`,
-              `Gid:\t${GID}\t${GID}\t${GID}\t${GID}`,
-              "Groups:\t",
-              "CapInh:\t0000000000000000",
-              "CapPrm:\t0000000000000000",
-              "CapEff:\t0000000000000000",
-              "CapBnd:\t00000000000000cb",
-              "CapAmb:\t0000000000000000",
-              "",
-            ].join("\n"),
-          );
-        }
-        if (path === `/proc/${PID}/status`) {
-          return Buffer.from(
-            `Name:\tpostrust\nUid:\t${UID}\t${UID}\t${UID}\t${UID}\nGid:\t${GID}\t${GID}\t${GID}\t${GID}\n`,
-          );
-        }
-        if (path === `/proc/${PID}/stat`) {
-          return Buffer.from(`${PID} (postrust) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 999888777 20\n`);
-        }
-        if (path === `/proc/${PID}/cmdline`) {
-          return Buffer.from("/usr/local/bin/postrust\0");
-        }
-        if (path === `/proc/${PID}/environ`) {
-          return Buffer.from(
-            [
-              `PGRST_DB_URI=${secretUri}`,
-              `SUPACLOUD_ATTEST_CONFIG_DIGEST=${configDigest}`,
-              `SUPACLOUD_ATTEST_LAUNCHER_SHA256=${launcherDigest}`,
-              `SUPACLOUD_ATTEST_UNIT_SHA256=${unitDigest}`,
-              "",
-            ].join("\0"),
-          );
-        }
-        throw new Error(`Unexpected path: ${path}`);
-      },
-    };
-
-    const collected = await collectPostrustProcessIdentity(
-      [String(PID), String(UID), String(GID)],
-      operations,
-    );
-    expect(JSON.stringify(collected)).not.toContain(secretUri);
-    expect(collected.attestedDigests).toEqual({
-      configDigest,
-      launcherSha256: launcherDigest,
-      unitTemplateSha256: unitDigest,
-    });
-
-    const parsed = parsePostrustProcessIdentityProbeOutput(
-      Buffer.from(`${JSON.stringify(collected)}\n`),
-    );
-    expect(parsed.attestedDigests).toEqual({
-      configDigest,
-      launcherSha256: launcherDigest,
-      unitTemplateSha256: unitDigest,
-    });
-
-    expect(() =>
-      parsePostrustProcessIdentityProbeOutput(
-        Buffer.from(
-          `${JSON.stringify({
-            ...collected,
-            attestedDigests: { configDigest: "not-a-sha256" },
-          })}\n`,
-        ),
-      ),
-    ).toThrow("Invalid Postrust process identity probe output");
-  });
-
-  test("computes 4D runtime spec revisions and detects unit, launcher, binary, daemon-reload, and legacy drift", async () => {
+  test("computes Postrust binary SHA-256 and 4D host spec revisions via Rust opsd", async () => {
     const directory = await makeTempDir("supacloud-attest-4d-");
     const fakeBin = join(directory, "postrust-bin");
     await writeFile(fakeBin, "postrust-binary-v1");
-    const binShaV1 = await computePostrustBinarySha256(fakeBin);
+    const binShaV1 = computePostrustBinarySha256ViaOpsd(fakeBin);
     expect(binShaV1).toBe(createHash("sha256").update("postrust-binary-v1").digest("hex"));
-
-    const activated = await activatePostrustGeneration({
+    const activated = activatePostrustGenerationViaOpsd({
       tenantDirectory: directory,
       projectRef: SYNTHETIC_REF,
-      content: "db-pool = 10\n",
+      content: "# Managed by SupaCloud Management API.\ndb-pool = 10\n",
       controlOwnerUid: currentUid(),
       runtimeGroupGid: currentGid(),
-      setControlOwnership: async () => {},
     });
-
-    const unitSha = "a".repeat(64);
-    const launcherSha = "b".repeat(64);
     const hostSha = postrustHostSpecSha256({
-      unitTemplateSha256: unitSha,
-      launcherSha256: launcherSha,
+      unitTemplateSha256: "a".repeat(64),
+      launcherSha256: "b".repeat(64),
       binarySha256: binShaV1,
     });
     expect(hostSha).toMatch(/^[a-f0-9]{64}$/);
-
-    const desiredSpecRevision = postrustRuntimeSpecRevision(SYNTHETIC_REF, {
+    const specRev = postrustRuntimeSpecRevision(SYNTHETIC_REF, {
       configRevision: activated.revision,
-      unitTemplateSha256: unitSha,
-      launcherSha256: launcherSha,
+      unitTemplateSha256: "a".repeat(64),
+      launcherSha256: "b".repeat(64),
       binarySha256: binShaV1,
     });
-    const desiredRuntimeSpec: PostrustDesiredRuntimeSpec = {
-      specRevision: desiredSpecRevision,
-      unitTemplateSha256: unitSha,
-      launcherSha256: launcherSha,
-      binarySha256: binShaV1,
-    };
-
-    const parsedShow = parsePostrustSystemdShow(
-      [
-        "ActiveState=active",
-        "MainPID=4172",
-        `InvocationID=${"c".repeat(32)}`,
-        "ExecMainStartTimestampMonotonic=123456",
-        "ExecMainStartTimestamp=Tue 2026-08-11 00:00:00 UTC",
-        "NeedDaemonReload=yes",
-      ].join("\n"),
-    );
-    expect(parsedShow.needDaemonReload).toBe(true);
-
-    let needDaemonReload = false;
-    let currentBinarySha = binShaV1;
-    let attestedDigests: PostrustProcessIdentity["attestedDigests"] = {
-      configDigest: revisionHex(activated.revision),
-      launcherSha256: launcherSha,
-      unitTemplateSha256: unitSha,
-    };
-
-    const systemdState = (): SystemdProcessIdentity => ({
-      activity: "active",
-      mainPid: 4172,
-      invocationId: "c".repeat(32),
-      startMonotonic: "123456",
-      loadedAt: "2026-08-11T00:00:00.000Z",
-      ...(needDaemonReload ? { needDaemonReload: true } : {}),
-    });
-
-    const canonicalBin = await realpath(fakeBin);
-    const ops: PostrustAttestationOperations = {
-      runtimeIdentity: async () => ({ uid: currentUid(), gid: currentGid() }),
-      systemdMainProcess: async () => systemdState(),
-      processIdentity: async () => ({
-        startId: "987654321",
-        executable: canonicalBin,
-        commandLine: attestedDigests ? [canonicalBin] : [canonicalBin, activated.layout.generationPath],
-        environmentNames: [
-          ...(attestedDigests ? ["PGRST_COMPAT_MODE", "PGRST_DB_POOL"] : []),
-          ...(attestedDigests
-            ? [
-                "SUPACLOUD_ATTEST_CONFIG_DIGEST",
-                "SUPACLOUD_ATTEST_LAUNCHER_SHA256",
-                "SUPACLOUD_ATTEST_UNIT_SHA256",
-              ]
-            : []),
-        ],
-        ...(attestedDigests ? { attestedDigests } : {}),
-      }),
-      health: async () => "healthy",
-      binarySha256: async () => currentBinarySha,
-    };
-
-    const loaded = await attestPostrustRuntime(
-      {
-        projectRef: SYNTHETIC_REF,
-        desiredRevision: activated.revision,
-        desiredRuntimeSpec,
-        port: 3101,
-        unit: `supacloud-postrust@${SYNTHETIC_REF}`,
-        tenantDirectory: directory,
-        postrustBinary: canonicalBin,
-        controlOwnerUid: currentUid(),
-      },
-      ops,
-    );
-    expect(loaded.attestationState).toBe("loaded");
-    expect(loaded.matchesDesired).toBe(true);
-    expect(loaded.loadedRevision).toBe(desiredSpecRevision);
-    expect(loaded.driftReasons).toEqual([]);
-
-    // Launcher + binary drift -> stale with distinct driftReasons
-    attestedDigests = {
-      configDigest: revisionHex(activated.revision),
-      launcherSha256: "d".repeat(64),
-      unitTemplateSha256: unitSha,
-    };
-    currentBinarySha = "f".repeat(64);
-    needDaemonReload = true;
-    const stale = await attestPostrustRuntime(
-      {
-        projectRef: SYNTHETIC_REF,
-        desiredRevision: activated.revision,
-        desiredRuntimeSpec,
-        port: 3101,
-        unit: `supacloud-postrust@${SYNTHETIC_REF}`,
-        tenantDirectory: directory,
-        postrustBinary: canonicalBin,
-        controlOwnerUid: currentUid(),
-      },
-      ops,
-    );
-    expect(stale.attestationState).toBe("stale");
-    expect(stale.matchesDesired).toBe(false);
-    expect(stale.driftReasons).toEqual([
-      "binary_mismatch",
-      "systemd_daemon_reload_required",
-      "launcher_mismatch",
-    ]);
-
-    // Pre-upgrade process lacking SUPACLOUD_ATTEST_* digests -> unverified_legacy
-    attestedDigests = undefined;
-    needDaemonReload = false;
-    currentBinarySha = binShaV1;
-    const legacy = await attestPostrustRuntime(
-      {
-        projectRef: SYNTHETIC_REF,
-        desiredRevision: activated.revision,
-        desiredRuntimeSpec,
-        port: 3101,
-        unit: `supacloud-postrust@${SYNTHETIC_REF}`,
-        tenantDirectory: directory,
-        postrustBinary: canonicalBin,
-        controlOwnerUid: currentUid(),
-      },
-      ops,
-    );
-    expect(legacy.attestationState).toBe("unverified_legacy");
-    expect(legacy.driftReasons).toEqual(["legacy_unattested_process"]);
+    expect(specRev).toMatch(/^hmac-sha256:[a-f0-9]{64}$/);
   });
 
   test("PostrustSpecMigrationGate and forceRestart trigger validated restart even when db-pool config is unchanged", async () => {

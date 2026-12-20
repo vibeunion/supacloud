@@ -23,7 +23,7 @@ import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_JSONL,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SHA256,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SIZE,
-} from "../../../../management-api/src/sigstore-trusted-root";
+} from "../releases/platformd-sigstore";
 import releaseAssetsScript from "../../../../../scripts/lib/release_assets.sh" with { type: "text" };
 
 const SAFE_CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;

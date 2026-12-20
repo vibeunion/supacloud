@@ -661,8 +661,8 @@ const app = new Elysia({ strictPath: false })
 
   // Monitoring and diagnostic endpoints
   .get("/monitor/health", async () => {
-    const { HealthChecker } = await import("./infra/health");
-    return await HealthChecker.runFullCheck();
+    const { runPlatformdHealthCheck } = await import("./services/rust-platformd");
+    return await runPlatformdHealthCheck();
   });
 
 routeProjectionSource = app;
@@ -1199,17 +1199,14 @@ async function recoverDatabaseReplacementsBeforeServe(): Promise<void> {
  */
 async function bootstrap() {
   if (args.includes("--control-plane-upgrade-preflight")) {
-    const {
-      runControlPlaneUpgradePreflight,
-      upgradeFailureReceiptLine,
-    } = await import("./upgrade");
-    try {
-      await runControlPlaneUpgradePreflight();
+    const { invokePlatformdSync } = await import("./services/rust-platformd");
+    const res = invokePlatformdSync(["upgrade", "--control-plane-upgrade-preflight"]);
+    if (res.exitCode === 0) {
+      if (res.stdout) process.stdout.write(res.stdout);
       process.exit(0);
-    } catch (err: unknown) {
-      console.error(upgradeFailureReceiptLine(err));
-      process.exit(1);
     }
+    console.error(res.stderr.trim() || "SUPA_UPGRADE_PREFLIGHT_FAILED");
+    process.exit(1);
   } else if (args.includes("--init-db")) {
     const { initDatabase } = await import("./db/init");
     try {
@@ -1225,19 +1222,12 @@ async function bootstrap() {
         : 1);
     }
   } else if (args.includes("install") || args.includes("--install")) {
-    const { runInstall } = await import("./install");
+    const { invokePlatformdForeground } = await import("./services/rust-platformd");
     const forceYes = args.includes("--yes") || args.includes("-y");
-    try {
-      await runInstall({ forceYes });
-      process.exit(0);
-    } catch (err: unknown) {
-      logger.error("Installation aborted:", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      process.exit(1);
-    }
+    const exitCode = invokePlatformdForeground(["install", ...(forceYes ? ["--yes"] : [])]);
+    process.exit(exitCode);
   } else if (args.includes("upgrade") || args.includes("--upgrade")) {
-    const { runUpgrade } = await import("./upgrade");
+    const { invokePlatformdForeground } = await import("./services/rust-platformd");
     const forceYes = args.includes("--yes") || args.includes("-y");
     const targetVersion = readArgValue("--target-version", "--release", "--version");
     const edgeRuntimeVersion = readArgValue("--edge-runtime-version");
@@ -1249,13 +1239,12 @@ async function bootstrap() {
       if (args.includes("--asset-bundle-dir") && !assetBundleDir) {
         throw new Error("--asset-bundle-dir requires an absolute protected directory");
       }
-      await runUpgrade({
-        forceYes,
-        ...(targetVersion === undefined ? {} : { targetVersion }),
-        ...(edgeRuntimeVersion === undefined ? {} : { edgeRuntimeVersion }),
-        ...(assetBundleDir === undefined ? {} : { assetBundleDir }),
-      });
-      process.exit(0);
+      const subargs: string[] = ["upgrade"];
+      if (forceYes) subargs.push("--yes");
+      if (targetVersion !== undefined) subargs.push("--target-version", targetVersion);
+      if (edgeRuntimeVersion !== undefined) subargs.push("--edge-runtime-version", edgeRuntimeVersion);
+      if (assetBundleDir !== undefined) subargs.push("--asset-bundle-dir", assetBundleDir);
+      process.exit(invokePlatformdForeground(subargs));
     } catch (err: unknown) {
       logger.error("Upgrade aborted:", {
         error: err instanceof Error ? err.message : String(err),
@@ -1279,25 +1268,18 @@ async function bootstrap() {
       bundleRoot,
       configOutputPath,
       onExecuteInstall: async (plan, selectedAddons) => {
-        const { runBootstrapPlanInstall } = await import("./install");
-        await runBootstrapPlanInstall(plan, selectedAddons, { bundleRoot, configOutputPath });
+        const { runBootstrapPlanInstallViaPlatformd } = await import("./services/rust-platformd");
+        runBootstrapPlanInstallViaPlatformd(plan, selectedAddons, { bundleRoot, configOutputPath });
       },
     });
     logger.info(`[BootstrapUI] Visual Offline Setup Wizard listening at ${running.url}`);
     logger.info(`[BootstrapUI] SSH Port-Forward Tunnel: ${running.sshTunnelHint}`);
   } else if (args.includes("doctor") || args.includes("--doctor")) {
-    const { runDoctor } = await import("./doctor");
-    const skipSmokeTest = args.includes("--skip-smoke-test");
-    const forceYes = args.includes("--yes") || args.includes("-y");
-    try {
-      await runDoctor({ skipSmokeTest, forceYes });
-      process.exit(0);
-    } catch (err: unknown) {
-      logger.error("Doctor scan failed:", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      process.exit(1);
-    }
+    const { invokePlatformdForeground } = await import("./services/rust-platformd");
+    const subargs: string[] = ["doctor"];
+    if (args.includes("--skip-smoke-test")) subargs.push("--skip-smoke-test");
+    if (args.includes("--yes") || args.includes("-y")) subargs.push("--yes");
+    process.exit(invokePlatformdForeground(subargs));
   } else if (args[0] === "project") {
     const {
       handleProjectCreate,
@@ -1485,10 +1467,11 @@ async function bootstrap() {
     if (roleCaps.runHttpServer) {
       const { validateRealtimeSecretConfiguration } = await import("./services/realtime.service");
       validateRealtimeSecretConfiguration();
-      const { ensureSystemdUnitBrokerForStartup } = await import(
-        "./services/systemd-unit-broker-maintenance"
-      );
-      ensureSystemdUnitBrokerForStartup({ logger });
+      const { invokeOpsdSync } = await import("./services/rust-platformd");
+      const brokerStartup = invokeOpsdSync(["privileged-helper", "ensure-systemd-broker"]);
+      if (brokerStartup.exitCode !== 0 && process.platform === "linux" && process.geteuid?.() === 0) {
+        throw new Error(brokerStartup.stderr.trim() || "Failed to verify systemd-unit broker");
+      }
       const { sql: controlPlaneSql } = await import("./db");
       const { assertPlatformMigrationCompleted } = await import("./db/audit-chain-migration");
       const {
@@ -1735,14 +1718,11 @@ async function bootstrap() {
     }
 
     if (roleCaps.runControlReconcilers) {
-      const { cleanupFailedSystemdUnitBrokerJobs } = await import(
-        "./services/systemd-unit-broker-maintenance"
-      );
-      try {
-        await cleanupFailedSystemdUnitBrokerJobs({ logger });
-      } catch (err: unknown) {
+      const { invokeOpsdSync } = await import("./services/rust-platformd");
+      const brokerCleanup = invokeOpsdSync(["privileged-helper", "cleanup-failed-units"]);
+      if (brokerCleanup.exitCode !== 0) {
         logger.warn("[Bootstrap] Failed to clear stale systemd-unit broker jobs (non-fatal)", {
-          error: err instanceof Error ? err.message : String(err),
+          error: brokerCleanup.stderr.trim(),
         });
       }
       const { taskWorker } = await import("./services/task.worker");
@@ -1786,15 +1766,10 @@ async function bootstrap() {
       const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
       postgresMajorUpgradeService.startWorker();
 
-      if (config.pgWakeProxyEngine === "legacy-bun") {
-        const { startConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
-        startConfiguredPgWakeProxy();
-      } else {
-        logger.info(
-          "[Bootstrap] Rust supacloud-jit-gateway owns PostgreSQL scale-to-zero wake proxy (single-track default)",
-          { controlUrl: config.jitDatabaseGatewayControlUrl },
-        );
-      }
+      logger.info(
+        "[Bootstrap] Rust supacloud-jit-gateway owns PostgreSQL scale-to-zero wake proxy (single-track)",
+        { controlUrl: config.jitDatabaseGatewayControlUrl },
+      );
 
       await ensureEdgeFunctionLogsForExistingProjects();
 
@@ -1827,32 +1802,10 @@ async function bootstrap() {
       startPgflowTaskWorker();
       activeWorkerNames.push("pgflow-task");
 
-      if (config.workerSupervisorEngine === "legacy-bun") {
-        const { backgroundFunctionWorker } = await import("./services/background-function-worker");
-        backgroundFunctionWorker.start();
-        activeWorkerNames.push("background-function");
-
-        const { scheduledFunctionWorker } = await import("./workers/scheduled-function.worker");
-        scheduledFunctionWorker.start();
-        activeWorkerNames.push("scheduled-function");
-
-        const { startLogDrainForwarder } = await import("./workers/log-drain-forwarder.worker");
-        startLogDrainForwarder();
-        activeWorkerNames.push("log-drain-forwarder");
-
-        const { startLocalLogCollector } = await import("./workers/local-log-collector.worker");
-        startLocalLogCollector();
-        activeWorkerNames.push("local-log-collector");
-
-        const { startWebhookDeliveryWorker } = await import("./workers/webhook-delivery.worker");
-        startWebhookDeliveryWorker();
-        activeWorkerNames.push("webhook-delivery");
-      } else {
-        logger.info(
-          "[Bootstrap] Rust supacloud-worker-supervisor owns background-function, scheduled-function, webhook-delivery, local-log-collector, and log-drain-forwarder (single-track default)",
-          { endpoint: config.rustWorkerSupervisorInternal },
-        );
-      }
+      logger.info(
+        "[Bootstrap] Rust supacloud-worker-supervisor owns background-function, scheduled-function, webhook-delivery, local-log-collector, and log-drain-forwarder (single-track)",
+        { endpoint: config.rustWorkerSupervisorInternal },
+      );
 
       const { startStoragePostprocessWorker } = await import("./workers/storage-postprocess.worker");
       startStoragePostprocessWorker();
@@ -1946,31 +1899,10 @@ export function startManagementApi(): void {
         stopGraphqlAllowlistInvalidation();
         const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
         postgresMajorUpgradeService.stopWorker();
-        if (config.pgWakeProxyEngine === "legacy-bun") {
-          const { stopConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
-          stopConfiguredPgWakeProxy();
-        }
       }
       if (roleCaps.runHeavyWorkers) {
         const { stopPgflowTaskWorker } = await import("./workers/pgflow-task.worker");
         await stopPgflowTaskWorker();
-        if (config.workerSupervisorEngine === "legacy-bun") {
-          const { backgroundFunctionWorker } =
-            await import("./services/background-function-worker");
-          backgroundFunctionWorker.stop();
-          const { scheduledFunctionWorker } =
-            await import("./workers/scheduled-function.worker");
-          scheduledFunctionWorker.stop();
-          const { stopWebhookDeliveryWorker } =
-            await import("./workers/webhook-delivery.worker");
-          stopWebhookDeliveryWorker();
-          const { stopLogDrainForwarder } =
-            await import("./workers/log-drain-forwarder.worker");
-          stopLogDrainForwarder();
-          const { stopLocalLogCollector } =
-            await import("./workers/local-log-collector.worker");
-          stopLocalLogCollector();
-        }
         const { stopStoragePostprocessWorker } =
           await import("./workers/storage-postprocess.worker");
         stopStoragePostprocessWorker();

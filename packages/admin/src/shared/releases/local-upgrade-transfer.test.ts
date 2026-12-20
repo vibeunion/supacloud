@@ -597,8 +597,24 @@ describe("local upgrade remote runner", () => {
         const drop = join(fixtureDirectory, "drop");
         const runnerAsset = join(drop, "bundle/management-api/supacloud-linux-amd64");
         const commandDirectory = join(fixtureDirectory, "commands");
+        const opsdBinary = join(fixtureDirectory, "opsd");
         mkdirSync(join(drop, "bundle/management-api"), { recursive: true, mode: 0o700 });
         mkdirSync(commandDirectory, { mode: 0o700 });
+        writeFileSync(opsdBinary, [
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            "case \"${1:-}\" in",
+            "  --systemd-unit-helper-sha256)",
+            `    printf 'SupaCloud systemd-unit helper SHA-256: %s\\n' '${"c".repeat(64)}'`,
+            "    ;;",
+            "  --postrust-launcher-sha256)",
+            `    printf 'SupaCloud Postrust launcher SHA-256: %s\\n' '${"d".repeat(64)}'`,
+            "    ;;",
+            "  *) exit 64 ;;",
+            "esac",
+            "",
+        ].join("\n"), { mode: 0o700 });
+        chmodSync(opsdBinary, 0o700);
         writeFileSync(join(commandDirectory, "timeout"), [
             "#!/usr/bin/env bun",
             "const [duration, executable, ...args] = process.argv.slice(2);",
@@ -651,7 +667,11 @@ describe("local upgrade remote runner", () => {
                     .replaceAll("stat -c '%s'", "stat -f '%z'");
             }
             const execution = Bun.spawnSync(["bash", "-c", script], {
-                env: { ...process.env, PATH: `${commandDirectory}:${process.env.PATH ?? ""}` },
+                env: {
+                    ...process.env,
+                    PATH: `${commandDirectory}:${process.env.PATH ?? ""}`,
+                    SUPACLOUD_OPSD_BIN: opsdBinary,
+                },
             });
             expect(execution.exitCode).toBe(0);
             expect(execution.stdout.toString()).toBe("");

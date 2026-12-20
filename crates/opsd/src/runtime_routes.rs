@@ -684,3 +684,122 @@ pub async fn dataplane_action(
             .into_response(),
     }
 }
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EnsureBrokerPayload {
+    #[serde(default)]
+    pub target_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryShaPayload {
+    pub binary_path: String,
+}
+
+pub async fn ops_privileged_helper_digests(
+    State(state): State<Arc<OpsdAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authorized(&headers, state.control_token.as_deref()) {
+        return unauth();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "systemdUnitBrokerSha256": crate::privileged_helpers::embedded_systemd_unit_broker_sha256(),
+            "postrustLauncherSha256": crate::privileged_helpers::embedded_postrust_launcher_sha256(),
+        })),
+    )
+        .into_response()
+}
+
+pub async fn ops_ensure_systemd_broker(
+    State(state): State<Arc<OpsdAppState>>,
+    headers: HeaderMap,
+    payload: Option<Json<EnsureBrokerPayload>>,
+) -> Response {
+    if !authorized(&headers, state.control_token.as_deref()) {
+        return unauth();
+    }
+    let target = payload.and_then(|Json(p)| p.target_path);
+    match crate::privileged_helpers::ensure_systemd_unit_broker_for_startup(
+        target.as_deref(),
+        crate::privileged_helpers::PrivilegedHelperOwner::default(),
+        None,
+    ) {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "result": result })),
+        )
+            .into_response(),
+        Err(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "message": msg })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn ops_cleanup_failed_systemd_units(
+    State(state): State<Arc<OpsdAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authorized(&headers, state.control_token.as_deref()) {
+        return unauth();
+    }
+    match crate::privileged_helpers::cleanup_failed_systemd_unit_broker_jobs().await {
+        Ok(units) => (StatusCode::OK, Json(json!({ "ok": true, "units": units }))).into_response(),
+        Err(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "message": msg })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn ops_postrust_binary_sha256(
+    State(state): State<Arc<OpsdAppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<BinaryShaPayload>,
+) -> Response {
+    if !authorized(&headers, state.control_token.as_deref()) {
+        return unauth();
+    }
+    match crate::postrust_attestation::compute_postrust_binary_sha256(&payload.binary_path) {
+        Ok(sha256) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "sha256": sha256 })),
+        )
+            .into_response(),
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": msg })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn ops_postrust_attest(
+    State(state): State<Arc<OpsdAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<crate::postrust_attestation::PostrustAttestationRequest>,
+) -> Response {
+    if !authorized(&headers, state.control_token.as_deref()) {
+        return unauth();
+    }
+    let key = crate::postrust_attestation::resolve_secrets_encryption_key_from_env();
+    let attestation = crate::postrust_attestation::attest_postrust_runtime(
+        &key,
+        &req,
+        &crate::postrust_attestation::LiveHostPostrustAttestationOps,
+    )
+    .await;
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "attestation": attestation })),
+    )
+        .into_response()
+}

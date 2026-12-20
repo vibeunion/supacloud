@@ -637,7 +637,7 @@ pub fn render_podman_service_envs(config_dir: &Path) -> Result<(), String> {
     management_api.insert("PORT".to_owned(), "9090".to_owned());
     management_api
         .entry("SUPACLOUD_WORKER_SUPERVISOR_ENGINE".to_owned())
-        .or_insert_with(|| "legacy-bun".to_owned());
+        .or_insert_with(|| "rust".to_owned());
     management_api.insert(
         "LEGACY_SECRETS_MIGRATION_FILE".to_owned(),
         "/run/secrets/supacloud-legacy-secrets-migration".to_owned(),

@@ -41,7 +41,7 @@ import {
   SUPACLOUD_UPGRADE_LOCK_PATH,
   acquireSupaCloudUpgradeLock,
   type SupaCloudUpgradeLock,
-} from "../upgrade-lock";
+} from "./rust-platformd";
 import { redactLoggedSecrets } from "./secret-log-redaction";
 import { SystemOpsValidationError, type CommandRunner } from "./system-auto-ops.service";
 

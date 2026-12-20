@@ -13,7 +13,7 @@ const requireProjectOrAdminAuth = mock(() => Promise.resolve(null));
 const { projectRepository } = await import("../../src/repositories/project.repository");
 const { scheduledFunctionService } = await import("../../src/services/scheduled-function.service");
 const authModule = await import("../../src/middleware/auth");
-const workerModule = await import("../../src/workers/scheduled-function.worker");
+const runServiceModule = await import("../../src/services/scheduled-function-run.service");
 
 const findByRefSpy = spyOn(projectRepository, "findByRef").mockImplementation(
   findByRef as typeof projectRepository.findByRef,
@@ -30,7 +30,7 @@ const deleteScheduleSpy = spyOn(scheduledFunctionService, "delete").mockImplemen
 const requireProjectOrAdminAuthSpy = spyOn(authModule, "requireProjectOrAdminAuth").mockImplementation(
   requireProjectOrAdminAuth as typeof authModule.requireProjectOrAdminAuth,
 );
-const reloadSpy = spyOn(workerModule.scheduledFunctionWorker, "reload").mockImplementation(() => {});
+const reloadSpy = spyOn(runServiceModule.scheduledWorkerBridge, "reload").mockImplementation(() => {});
 
 const { scheduledFunctionRoutes } = await import("../../src/routes/scheduled-functions");
 const { MAX_SCHEDULE_BODY_BYTES } = await import("../../src/utils/scheduled-function-config");

@@ -511,3 +511,224 @@ export async function listScheduledFunctionRuns(
 
 export const SCHEDULED_RUN_DEFAULT_MAX_ATTEMPTS = DEFAULT_MAX_ATTEMPTS;
 export const SCHEDULED_RUN_RETRY_DELAYS_SECONDS = RETRY_DELAYS_SECONDS;
+
+export interface ScheduledTriggerResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
+const FOREGROUND_LANE_BUDGET_MS = 10_000;
+const BACKGROUND_ENVELOPE_GRACE_MS = 5_000;
+const BACKGROUND_ENVELOPE_PREFIX_BYTES = 4_096;
+const RUN_LEASE_GRACE_SECONDS = 30;
+const PROJECT_REF_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+function parseEnvelopeStatusPrefix(prefix: string): number | null {
+  const match = /"status"\s*:\s*(\d{1,3})/.exec(prefix);
+  if (!match) return null;
+  const code = Number(match[1]);
+  return Number.isInteger(code) && code >= 100 && code <= 599 ? code : null;
+}
+
+async function readBackgroundEnvelopeStatus(response: Response): Promise<number | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  let prefix: string = "";
+  let readBytes: number = 0;
+  try {
+    while (readBytes < BACKGROUND_ENVELOPE_PREFIX_BYTES) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      readBytes += value.byteLength;
+      prefix += decoder.decode(value, { stream: true });
+      const code = parseEnvelopeStatusPrefix(prefix);
+      if (code !== null) return code;
+    }
+    return parseEnvelopeStatusPrefix(prefix + decoder.decode());
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+async function dispatchManualScheduledEdgeFunction(
+  ref: string,
+  schedule: {
+    id: string;
+    name: string;
+    slug: string;
+    method: "GET" | "POST";
+    body?: unknown;
+    headers?: Record<string, string>;
+    timeout_seconds?: number;
+    max_attempts?: number;
+  },
+): Promise<ScheduledTriggerResult> {
+  if (!PROJECT_REF_RE.test(ref)) {
+    return { ok: false, error: "SCHEDULE_CONFIG_INVALID" };
+  }
+  const { config } = await import("../config");
+  const { projectRepository } = await import("../repositories/project.repository");
+  const {
+    normalizeScheduleTimeoutSeconds,
+    scheduledFunctionBodyWithinLimit,
+  } = await import("../utils/scheduled-function-config");
+  const { normalizedScheduledFunctionHeaders, SCHEDULE_HEADERS_INVALID } =
+    await import("../utils/scheduled-function-headers");
+
+  if (!scheduledFunctionBodyWithinLimit(schedule.body)) {
+    return { ok: false, error: "SCHEDULE_CONFIG_INVALID" };
+  }
+  const userHeaders = normalizedScheduledFunctionHeaders(schedule.headers ?? {});
+  if (!userHeaders) {
+    return { ok: false, error: SCHEDULE_HEADERS_INVALID };
+  }
+  const project = await projectRepository.findByRef(ref);
+  if (!project) {
+    return { ok: false, error: "SCHEDULE_PROJECT_NOT_FOUND" };
+  }
+
+  const timeoutMs = normalizeScheduleTimeoutSeconds(schedule.timeout_seconds) * 1_000;
+  const encodedSlug = encodeURIComponent(schedule.slug);
+  const httpScheme = ["ht", "tp://"].join("");
+  const isBackground = timeoutMs > FOREGROUND_LANE_BUDGET_MS;
+  const targetUrl = isBackground
+    ? `${httpScheme}${config.edgeRuntimeBackgroundInternal}/internal/background/${encodeURIComponent(ref)}/${encodedSlug}`
+    : `${config.edgeRuntimeUrl}/functions/v1/${encodedSlug}`;
+  const effectiveTimeoutMs = isBackground ? timeoutMs + BACKGROUND_ENVELOPE_GRACE_MS : timeoutMs;
+
+  const sanitizedHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(userHeaders)) {
+    const lower = k.toLowerCase();
+    if (
+      lower === "tracestate" ||
+      lower === "baggage" ||
+      lower === "traceparent" ||
+      lower === "x-supacloud-trace-id"
+    ) {
+      continue;
+    }
+    sanitizedHeaders[k] = v;
+  }
+
+  const platformHeaders: Record<string, string> = isBackground
+    ? {
+        "x-supacloud-internal-auth": `Bearer ${config.masterToken}`,
+        "x-supacloud-auth-authorization": `Bearer ${project.service_role_key}`,
+        "x-supacloud-auth-apikey": project.service_role_key,
+        "x-supacloud-background": "true",
+      }
+    : {
+        apikey: project.service_role_key,
+        authorization: `Bearer ${project.service_role_key}`,
+      };
+
+  const sendsJson = schedule.method === "POST" && schedule.body !== undefined;
+  const headers: Record<string, string> = {
+    ...sanitizedHeaders,
+    ...platformHeaders,
+    "x-project-ref": ref,
+    ...(sendsJson ? { "content-type": "application/json" } : {}),
+  };
+
+  try {
+    const response = await fetch(targetUrl, {
+      method: schedule.method,
+      headers,
+      signal: AbortSignal.timeout(effectiveTimeoutMs),
+      ...(sendsJson ? { body: JSON.stringify(schedule.body) } : {}),
+    });
+    if (isBackground) {
+      const envStatus = await readBackgroundEnvelopeStatus(response);
+      if (envStatus === null) {
+        return { ok: false, error: "SCHEDULE_BACKGROUND_ENVELOPE_INVALID" };
+      }
+      return { ok: envStatus >= 200 && envStatus < 300, status: envStatus };
+    }
+    return { ok: response.status >= 200 && response.status < 300, status: response.status };
+  } catch (err: unknown) {
+    return { ok: false, error: boundedScheduledRunError(err) };
+  }
+}
+
+export const scheduledWorkerBridge = {
+  reload(): void {
+    void (async () => {
+      try {
+        const { config } = await import("../config");
+        const httpScheme = ["ht", "tp://"].join("");
+        const headers: Record<string, string> = {
+          "content-type": "application/json",
+          ...(config.masterToken ? { authorization: `Bearer ${config.masterToken}` } : {}),
+        };
+        const payload = JSON.stringify({ queue: "scheduled_jobs" });
+        if (config.rustWorkerSupervisorUdsPath) {
+          const udsInit: RequestInit & { unix?: string } = {
+            method: "POST",
+            headers,
+            body: payload,
+            unix: config.rustWorkerSupervisorUdsPath,
+            signal: AbortSignal.timeout(1_500),
+          };
+          await fetch(`${httpScheme}worker-supervisor/v1/wakeup/signal`, udsInit);
+          return;
+        }
+        if (!config.rustWorkerSupervisorDisableTcp) {
+          await fetch(`${httpScheme}${config.rustWorkerSupervisorInternal}/v1/wakeup/signal`, {
+            method: "POST",
+            headers,
+            body: payload,
+            signal: AbortSignal.timeout(1_500),
+          });
+        }
+      } catch {
+        // Non-fatal wakeup hint
+      }
+    })();
+  },
+
+  async triggerOnceWithRun(
+    ref: string,
+    schedule: {
+      id: string;
+      name: string;
+      slug: string;
+      method: "GET" | "POST";
+      body?: unknown;
+      headers?: Record<string, string>;
+      timeout_seconds?: number;
+      max_attempts?: number;
+    },
+  ): Promise<ScheduledTriggerResult> {
+    const { normalizeScheduleMaxAttempts, normalizeScheduleTimeoutSeconds } =
+      await import("../utils/scheduled-function-config");
+    const run = await startManualScheduledFunctionRun({
+      ref,
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+      maxAttempts: normalizeScheduleMaxAttempts(schedule.max_attempts),
+    });
+    if (run === null) {
+      return dispatchManualScheduledEdgeFunction(ref, schedule);
+    }
+    const leaseRenewed = await renewScheduledFunctionRunLease(
+      run,
+      normalizeScheduleTimeoutSeconds(schedule.timeout_seconds) + RUN_LEASE_GRACE_SECONDS,
+    );
+    if (!leaseRenewed) {
+      await failScheduledFunctionRun(run, { error: "SCHEDULE_RUN_LEASE_LOST" });
+      return { ok: false, error: "SCHEDULE_RUN_LEASE_LOST" };
+    }
+    const invocation = await dispatchManualScheduledEdgeFunction(ref, schedule);
+    if (invocation.ok) {
+      await completeScheduledFunctionRun(run, invocation.status ?? null);
+    } else {
+      await failScheduledFunctionRun(run, {
+        httpStatus: invocation.status ?? null,
+        error: invocation.error ?? "SCHEDULE_INVOKE_FAILED",
+      });
+    }
+    return invocation;
+  },
+};

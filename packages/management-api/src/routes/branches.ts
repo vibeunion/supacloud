@@ -18,7 +18,7 @@ import {
   branchService,
   type BranchDataMode,
 } from "../services/branch.service";
-import type { BranchCloneStrategy } from "../services/branch-clone-backend";
+import type { BranchCloneStrategy } from "../services/rust-platformd";
 import {
   executePitrBranchPlan,
   PitrBranchUnavailableError,

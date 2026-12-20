@@ -53,12 +53,97 @@ import {
 import { authConfigChangesPostrustVerifier } from "./auth-runtime-impact";
 import { runtimeCacheService } from "./runtime-cache.service";
 import { projectControlSecretsService } from "./project-control-secrets.service";
-import {
-  attestPostrustRuntime,
-  computePostrustBinarySha256,
-  type PostrustAttestation,
-  type PostrustDesiredRuntimeSpec,
-} from "./postrust-runtime-attestation";
+export type PostrustAttestationState =
+  | "loaded"
+  | "stale"
+  | "drifted"
+  | "unverified_legacy"
+  | "stopped"
+  | "unreachable";
+
+export type PostrustDriftReason =
+  | "config_revision_mismatch"
+  | "unit_template_mismatch"
+  | "launcher_mismatch"
+  | "binary_mismatch"
+  | "systemd_daemon_reload_required"
+  | "legacy_unattested_process";
+
+export interface PostrustDesiredRuntimeSpec {
+  specRevision: string;
+  unitTemplateSha256: string;
+  launcherSha256: string;
+  binarySha256: string;
+}
+
+export interface PostrustAttestation {
+  desiredRevision: string | null;
+  loadedRevision: string | null;
+  attestationState: PostrustAttestationState;
+  matchesDesired: boolean | null;
+  actual: "running" | "stopped" | "starting" | "error";
+  health: "healthy" | "unhealthy" | "unknown";
+  loadedAt: string | null;
+  desiredSpecRevision?: string;
+  loadedSpecRevision?: string;
+  loadedConfigRevision?: string;
+  driftReasons?: PostrustDriftReason[];
+}
+
+function parseOpsdPostrustAttestation(raw: unknown): PostrustAttestation {
+  const rec = recordValue(raw);
+  const rawState = rec["attestationState"];
+  const attestationState: PostrustAttestationState =
+    rawState === "loaded"
+    || rawState === "stale"
+    || rawState === "drifted"
+    || rawState === "unverified_legacy"
+    || rawState === "stopped"
+      ? rawState
+      : "unreachable";
+  const rawActual = rec["actual"];
+  const actual: PostrustAttestation["actual"] =
+    rawActual === "running" || rawActual === "stopped" || rawActual === "starting"
+      ? rawActual
+      : "error";
+  const rawHealth = rec["health"];
+  const health: PostrustAttestation["health"] =
+    rawHealth === "healthy" || rawHealth === "unhealthy" ? rawHealth : "unknown";
+  const driftReasons: PostrustDriftReason[] = [];
+  if (Array.isArray(rec["driftReasons"])) {
+    for (const item of rec["driftReasons"]) {
+      if (
+        item === "config_revision_mismatch"
+        || item === "unit_template_mismatch"
+        || item === "launcher_mismatch"
+        || item === "binary_mismatch"
+        || item === "systemd_daemon_reload_required"
+        || item === "legacy_unattested_process"
+      ) {
+        driftReasons.push(item);
+      }
+    }
+  }
+  return {
+    desiredRevision: typeof rec["desiredRevision"] === "string" ? rec["desiredRevision"] : null,
+    loadedRevision: typeof rec["loadedRevision"] === "string" ? rec["loadedRevision"] : null,
+    attestationState,
+    matchesDesired: typeof rec["matchesDesired"] === "boolean" ? rec["matchesDesired"] : null,
+    actual,
+    health,
+    loadedAt: typeof rec["loadedAt"] === "string" ? rec["loadedAt"] : null,
+    ...(typeof rec["desiredSpecRevision"] === "string"
+      ? { desiredSpecRevision: rec["desiredSpecRevision"] }
+      : {}),
+    ...(typeof rec["loadedSpecRevision"] === "string"
+      ? { loadedSpecRevision: rec["loadedSpecRevision"] }
+      : {}),
+    ...(typeof rec["loadedConfigRevision"] === "string"
+      ? { loadedConfigRevision: rec["loadedConfigRevision"] }
+      : {}),
+    ...(Array.isArray(rec["driftReasons"]) ? { driftReasons } : {}),
+  };
+}
 import {
   postrustConfigRevision,
   postrustHostSpecSha256,
@@ -1266,7 +1351,13 @@ export class OpsdTenantRuntimeClient {
       apiUrl: material.apiUrl,
     });
     const configRevision = postrustConfigRevision(ref, content);
-    const binarySha256 = await computePostrustBinarySha256(config.postrustBin);
+    const binResp = await this.requestOpsd("/v1/ops/postrust/binary-sha256", "POST", {
+      binaryPath: config.postrustBin,
+    });
+    if (!binResp.ok || typeof binResp.body["sha256"] !== "string") {
+      throw new Error(String(binResp.body["message"] ?? "Failed to compute Postrust binary SHA-256"));
+    }
+    const binarySha256 = binResp.body["sha256"];
     const tmpl = await this.systemd.renderPostrustTemplate({
       postrustRts: config.postrustRts,
       postrustBinary: config.postrustBin,
@@ -1293,7 +1384,7 @@ export class OpsdTenantRuntimeClient {
         : projectStatus.toLowerCase() === "active"
           ? "running"
           : "stopped";
-    const attestation = await attestPostrustRuntime({
+    const attResp = await this.requestOpsd("/v1/ops/postrust/attest", "POST", {
       projectRef: ref,
       desiredRevision: configRevision,
       desiredRuntimeSpec: desiredSpec,
@@ -1302,6 +1393,10 @@ export class OpsdTenantRuntimeClient {
       tenantDirectory: config.tenantConfigDir,
       postrustBinary: config.postrustBin,
     });
+    if (!attResp.ok || !attResp.body["attestation"]) {
+      throw new Error(String(attResp.body["message"] ?? `Failed to attest Postrust runtime for ${ref}`));
+    }
+    const attestation = parseOpsdPostrustAttestation(attResp.body["attestation"]);
     return {
       ...attestation,
       desiredRevision: specRevision,

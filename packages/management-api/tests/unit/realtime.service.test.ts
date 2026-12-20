@@ -235,20 +235,16 @@ describe("RealtimeService tenant payloads", () => {
     });
   });
 
-  test("reconcile uses the shared authoritative payload builder", () => {
+  test("Rust realtime tenant reconciler builds isolated replication slot payloads", () => {
     const reconcileSource = readFileSync(
-      join(import.meta.dir, "../../scripts/reconcile-realtime-tenants.ts"),
+      join(import.meta.dir, "../../../../crates/platformd/src/host_maintenance_cli.rs"),
       "utf8",
     );
 
-    expect(reconcileSource).toContain(
-      'import { buildRealtimeTenantPayload } from "../src/services/realtime-tenant-payload"',
-    );
-    expect(reconcileSource).toContain("return buildRealtimeTenantPayload({");
-    expect(reconcileSource).toContain("revealProjectSecrets(freshRow)");
-    expect(reconcileSource).toContain("db_password_encrypted");
-    expect(reconcileSource).toContain("jwt_secret_encrypted");
-    expect(reconcileSource).not.toContain("function tenantPayload(");
+    expect(reconcileSource).toContain("pub async fn run_reconcile_realtime_tenants_cli");
+    expect(reconcileSource).toContain("supabase_realtime_replication_slot_");
+    expect(reconcileSource).toContain("postgres_cdc_rls");
+    expect(reconcileSource).toContain("/api/tenants/");
   });
 });
 
