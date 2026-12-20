@@ -143,18 +143,18 @@ pub async fn uds_http1_exchange(
 ) -> io::Result<(u16, Vec<u8>)> {
     let mut stream = UnixStream::connect(socket_path).await?;
     let mut req = format!(
-        "{method} {path_and_query} HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\nContent-Length: {}\\r\\n",
+        "{method} {path_and_query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
     );
-    for (k, v) in headers { req.push_str(&format!("{k}: {v}\\r\\n")); }
-    req.push_str("\\r\\n");
+    for (k, v) in headers { req.push_str(&format!("{k}: {v}\r\n")); }
+    req.push_str("\r\n");
     stream.write_all(req.as_bytes()).await?;
     if !body.is_empty() { stream.write_all(body).await?; }
     stream.flush().await?;
 
     let mut raw_resp = Vec::with_capacity(4096);
     stream.read_to_end(&mut raw_resp).await?;
-    let Some(hdr_end) = raw_resp.windows(4).position(|w| w == b"\\r\\n\\r\\n") else {
+    let Some(hdr_end) = raw_resp.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP/1.1 response over UDS"));
     };
     let head_str = String::from_utf8_lossy(&raw_resp[..hdr_end]);
