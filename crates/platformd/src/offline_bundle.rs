@@ -17,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const OFFLINE_BUNDLE_MANIFEST_SCHEMA: &str = "supacloud.offline-bundle-manifest.v1";
-const OFFLINE_BUNDLE_MANIFEST_FILENAME: &str = "SUPACLOUD-OFFLINE-BUNDLE.json";
-const OFFLINE_BUNDLE_SIGNATURE_FILENAME: &str = "SUPACLOUD-OFFLINE-BUNDLE.sig";
+pub(crate) const OFFLINE_BUNDLE_MANIFEST_SCHEMA: &str = "supacloud.offline-bundle-manifest.v1";
+pub(crate) const OFFLINE_BUNDLE_MANIFEST_FILENAME: &str = "SUPACLOUD-OFFLINE-BUNDLE.json";
+pub(crate) const OFFLINE_BUNDLE_SIGNATURE_FILENAME: &str = "SUPACLOUD-OFFLINE-BUNDLE.sig";
 
-const SUPPORTED_LINUX_DISTRO_FAMILIES: &[&str] = &[
+pub(crate) const SUPPORTED_LINUX_DISTRO_FAMILIES: &[&str] = &[
     "debian",
     "ubuntu",
     "rhel",
@@ -40,7 +40,7 @@ const OPTIONAL_OFFLINE_ADDONS: &[&str] = &[
 
 /// Fixed ASN.1 DER prefix for Ed25519 SubjectPublicKeyInfo (RFC 8410):
 /// SEQUENCE (42 bytes) { SEQUENCE { OID 1.3.101.112 }, BIT STRING (33 bytes, 0 unused bits) }
-const ED25519_SPKI_PREFIX: [u8; 12] = [
+pub(crate) const ED25519_SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
@@ -193,7 +193,7 @@ fn classify_upgrade_risk(component_id: &str) -> &'static str {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
@@ -233,7 +233,7 @@ fn encode_ed25519_spki_pem(pubkey_32: &[u8]) -> Result<String, String> {
     ))
 }
 
-fn canonicalize_json_value(value: &Value) -> String {
+pub(crate) fn canonicalize_json_value(value: &Value) -> String {
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
             serde_json::to_string(value).expect("primitive json")
@@ -1117,7 +1117,7 @@ pub fn build_offline_bundle(
     result
 }
 
-fn read_flag(args: &[String], flag: &str) -> Option<String> {
+pub(crate) fn read_flag(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
 
