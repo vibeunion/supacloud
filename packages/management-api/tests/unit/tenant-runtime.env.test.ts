@@ -29,11 +29,10 @@ import {
   readAuthSessionPolicy,
 } from "../../src/services/auth-session-policy";
 import { authConfigChangesPostrustVerifier } from "../../src/services/auth-runtime-impact";
-import { activatePostrustGeneration } from "../../src/services/postrust-generation";
 import { isGoTruePasskeyVersionSupported, resolveTenantAuthUrlSettings, tenantRuntimeService } from "../../src/services/rust-opsd.service";
 
 describe("TenantRuntimeService safe config serialization", () => {
-  const special = `p@:/#?% space '\"\\`;
+  const special = `p@:/#?% space '"\\`;
 
   test("percent-encodes database credentials without changing the secret passed to psql", () => {
     expect(buildPostgresUri({
@@ -62,8 +61,8 @@ describe("TenantRuntimeService safe config serialization", () => {
   });
 
   test("quotes EnvironmentFile and TOML values without assignment injection", () => {
-    expect(renderSystemdEnvLine("SECRET", special)).toBe(`SECRET="p@:/#?% space '\\\"\\\\"`);
-    expect(quoteTomlBasicString(special)).toBe(`"p@:/#?% space '\\\"\\\\"`);
+    expect(renderSystemdEnvLine("SECRET", special)).toBe(`SECRET="p@:/#?% space '\\"\\\\"`);
+    expect(quoteTomlBasicString(special)).toBe(`"p@:/#?% space '\\"\\\\"`);
   });
 
   test.each(["bad\nINJECTED=value", "bad\rINJECTED=value", "bad\0INJECTED=value"])(
@@ -92,7 +91,7 @@ describe("TenantRuntimeService safe config serialization", () => {
 
 describe("TenantRuntimeService systemd env quoting", () => {
   test("single-quotes JSON values so systemd preserves double quotes", () => {
-    expect(quoteSystemdEnvValue('[{"kty":"EC","d":"abc"}]')).toBe("'[{\"kty\":\"EC\",\"d\":\"abc\"}]'");
+    expect(quoteSystemdEnvValue('[{"kty":"EC","d":"abc"}]')).toBe(`'[{"kty":"EC","d":"abc"}]'`);
   });
 
   test("keeps non-JSON values double-quoted with systemd escapes", () => {
