@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.152.2](https://github.com/vibeunion/supacloud/compare/cli-v0.152.1...cli-v0.152.2) (2026-12-19)
+
+
+### Miscellaneous Chores
+
+* release main ([#3274](https://github.com/vibeunion/supacloud/issues/3274)) ([131d222](https://github.com/vibeunion/supacloud/commit/131d222c9c2c29d19d96bf0f2bce90b79febaad9))
+
 ## [0.152.1](https://github.com/vibeunion/supacloud/compare/cli-v0.152.0...cli-v0.152.1) (2026-12-19)
 
 
