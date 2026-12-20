@@ -1926,7 +1926,7 @@
     {
       "name": "PrecompiledTypeBoxValidator",
       "kind": "type",
-      "signature": "export interface PrecompiledTypeBoxValidator<Schema extends TSchema = TSchema> {\n    readonly schema: Schema;\n    readonly isAccelerated: boolean;\n    readonly check: (value: unknown) => value is Static<Schema>;"
+      "signature": "export interface PrecompiledTypeBoxValidator<Schema extends TSchema = TSchema> {\n    readonly schema: Schema;\n    readonly isAccelerated: boolean;\n    readonly check: (value: unknown) => value is Static<Schema>;\n}"
     },
     {
       "name": "ProgramUpdate",
