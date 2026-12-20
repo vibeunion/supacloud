@@ -7,7 +7,7 @@ import { deliveryObjectDigest, parseDeliveryBuildManifest } from "./delivery-bui
 import { requireValue, writeFixtureProject } from "./fixtures/helpers";
 import { FIXTURE_TSCONFIG, RUNTIME_SOURCE } from "./fixtures/runtime-source";
 
-const hostSource = `import { createWorker, type CompiledModule } from "@supacloud/elysia";
+const hostSource = `import { createWorker, type CompiledModule } from "@supacloud/host";
 export function createDeliveryWorker(modules: CompiledModule[]) {
   let claimed: boolean = false;
   // A deterministic test transport, not durable-queue or deployment evidence.
@@ -38,8 +38,7 @@ export function createDeliveryWorker(modules: CompiledModule[]) {
 async function fixture() {
   const project = await mkdtemp(join(tmpdir(), "delivery-worker-"));
   await mkdir(join(project, "node_modules/@supacloud"), { recursive: true });
-  await symlink(resolve(import.meta.dir, "../../elysia"), join(project, "node_modules/@supacloud/elysia"));
-  await symlink(resolve(import.meta.dir, "../../elysia/node_modules/elysia"), join(project, "node_modules/elysia"));
+  await symlink(resolve(import.meta.dir, "../../host"), join(project, "node_modules/@supacloud/host"));
   await symlink(resolve(import.meta.dir, "../node_modules/@types"), join(project, "node_modules/@types"));
   await symlink(resolve(import.meta.dir, "../node_modules/bun-types"), join(project, "node_modules/bun-types"));
   await writeFixtureProject(project, {

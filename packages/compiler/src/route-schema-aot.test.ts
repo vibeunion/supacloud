@@ -506,7 +506,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       const generatedApp = await import(`${pathToFileURL(join(project, "generated/application.ts")).href}?t=${Date.now()}`) as {
         createCompiledModules: () => readonly unknown[];
       };
-      const bunNativeMod = await import(pathToFileURL(resolve(import.meta.dir, "../../elysia/src/bun-native.ts")).href) as {
+      const bunNativeMod = await import(pathToFileURL(resolve(import.meta.dir, "../../host/src/index.ts")).href) as {
         createBunNativeApplication: (opts: {
           modules: readonly unknown[];
           requireStaticValidators?: boolean;
@@ -629,7 +629,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
     const project = await mkdtemp(join(tmpdir(), "compiler-zero-eval-delivery-"));
     try {
       await mkdir(join(project, "node_modules/@supacloud"), { recursive: true });
-      await symlink(resolve(import.meta.dir, "../../elysia"), join(project, "node_modules/@supacloud/elysia"));
+      await symlink(resolve(import.meta.dir, "../../host"), join(project, "node_modules/@supacloud/host"));
       await symlink(resolve(import.meta.dir, "../../app"), join(project, "node_modules/@supacloud/app"));
       await symlink(resolve(import.meta.dir, "../../contracts"), join(project, "node_modules/@supacloud/contracts"));
       await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
@@ -685,7 +685,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       await writeFile(
         join(project, "src/host.ts"),
         [
-          'import { createBunNativeApplication, type BunNativeCompiledModule } from "@supacloud/elysia/bun-native";',
+          'import { createBunNativeApplication, type BunNativeCompiledModule } from "@supacloud/host";',
           "export async function createDeliveryApplication(modules: BunNativeCompiledModule[]) {",
           "  const app = createBunNativeApplication({ modules, requireStaticValidators: true });",
           "  await app.initialize();",
@@ -721,7 +721,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       await writeFile(
         join(project, "src/edge-entry.ts"),
         [
-          'import { createBunNativeApplication } from "@supacloud/elysia/bun-native";',
+          'import { createBunNativeApplication } from "@supacloud/host";',
           'import { createCompiledModules } from "../generated/application";',
           "const app = createBunNativeApplication({ modules: createCompiledModules(), requireStaticValidators: true });",
           "await app.initialize();",
@@ -745,7 +745,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       await writeFile(
         standaloneEntry,
         [
-          'import { createBunNativeApplication } from "@supacloud/elysia/bun-native";',
+          'import { createBunNativeApplication } from "@supacloud/host";',
           'import { createCompiledModules } from "../generated/application";',
           "const app = createBunNativeApplication({ modules: createCompiledModules(), requireStaticValidators: true });",
           "await app.initialize();",
@@ -800,7 +800,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
     const project = await mkdtemp(join(tmpdir(), "compiler-full-6opt-aot-"));
     try {
       await mkdir(join(project, "node_modules/@supacloud"), { recursive: true });
-      await symlink(resolve(import.meta.dir, "../../elysia"), join(project, "node_modules/@supacloud/elysia"));
+      await symlink(resolve(import.meta.dir, "../../host"), join(project, "node_modules/@supacloud/host"));
       await symlink(resolve(import.meta.dir, "../../app"), join(project, "node_modules/@supacloud/app"));
       await symlink(resolve(import.meta.dir, "../../contracts"), join(project, "node_modules/@supacloud/contracts"));
       await symlink(resolve(import.meta.dir, "../node_modules/typebox"), join(project, "node_modules/typebox"));
@@ -951,7 +951,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       const generatedApp = await import(`${pathToFileURL(join(project, "generated/application.ts")).href}?t=${Date.now()}`) as {
         createCompiledModules: () => readonly unknown[];
       };
-      const bunNativeMod = await import(pathToFileURL(resolve(import.meta.dir, "../../elysia/src/bun-native.ts")).href) as {
+      const bunNativeMod = await import(pathToFileURL(resolve(import.meta.dir, "../../host/src/index.ts")).href) as {
         createBunNativeApplication: (opts: {
           modules: readonly unknown[];
           requireStaticValidators?: boolean;
@@ -995,7 +995,17 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
       await writeFile(
         binEntry,
         [
-          'import { createBunNativeApplication } from "@supacloud/elysia/bun-native";',
+          'import { createBunNativeApplication } from "@supacloud/host";',
+          'import { createCompiledModules } from "../generated/application";',
+          "const app = createBunNativeApplication({ modules: createCompiledModules(), requireStaticValidators: true });",
+          "await app.initialize();",
+          'const res = await app.fetch(new Request("http://localhost/orgs/9/items?page=2&active=true"));',
+          'const jobOut = await app.executeJob("search.reindex", { orgId: 5 });',
+          "const payload = res.status === 200 ? await res.json() : null;",
+          "await app.destroy();",
+          "console.log(JSON.stringify({ status: res.status, payload, jobOut }));",
+        ].replace ? [
+          'import { createBunNativeApplication } from "@supacloud/host";',
           'import { createCompiledModules } from "../generated/application";',
           "const app = createBunNativeApplication({ modules: createCompiledModules(), requireStaticValidators: true });",
           "await app.initialize();",
@@ -1004,7 +1014,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
           "const payload = await res.json();",
           "await app.destroy();",
           "console.log(JSON.stringify({ status: res.status, payload, jobOut }));",
-        ].join("\n"),
+        ].join("\n") : "",
         "utf8",
       );
       const artifact = await compileStandaloneBunBinary({
