@@ -17,8 +17,7 @@ on:
       - "infrastructure/restore-drill/**"
       - "infrastructure/systemd/**"
       - "scripts/ci-single-node-acceptance.ts"
-      - "scripts/build-linux-delivery-acceptance.ts"
-      - "scripts/linux-delivery-acceptance.ts"
+      - "crates/platformd/**"
       - "scripts/lib/systemd_unit_broker.sh"
       - "scripts/check_example_stability.ts"
       - "scripts/check_example_stability.test.ts"
@@ -171,8 +170,8 @@ jobs:
       - name: Run detached Linux systemd + journald + Pingap delivery acceptance on ubuntu-24.04 host
         run: |
           set -euo pipefail
-          ACCEPTANCE_DIR="$(bun run scripts/build-linux-delivery-acceptance.ts | tail -n 1)"
-          test -f "$ACCEPTANCE_DIR/linux-delivery-acceptance.js"
+          ACCEPTANCE_DIR="$(packages/management-api/dist/supacloud-edge-gateway-linux-amd64 linux-delivery-acceptance --stage | tail -n 1)"
+          test -x "$ACCEPTANCE_DIR/linux-delivery-acceptance"
           sudo systemctl stop apache2 nginx 2>/dev/null || true
           if ! id -u supacloud-delivery-linux >/dev/null 2>&1; then
             sudo useradd --system --user-group --no-create-home supacloud-delivery-linux
@@ -191,7 +190,7 @@ jobs:
             SUPACLOUD_GATEWAY_TLS_ISSUER=internal \
             SUPACLOUD_GATEWAY_BINARY_PATH=/usr/local/bin/supacloud-edge-gateway \
             BUN_PATH=/usr/local/bin/bun \
-            /usr/local/bin/bun "$ACCEPTANCE_DIR/linux-delivery-acceptance.js" \
+            "$ACCEPTANCE_DIR/linux-delivery-acceptance" \
             | tee linux-delivery-acceptance-receipt.json
           {
             echo "## Real Linux systemd + Pingap Delivery Acceptance (GitHub Actions ubuntu-24.04 Runner)"

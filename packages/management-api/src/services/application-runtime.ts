@@ -1,11 +1,11 @@
 import { Value } from "typebox/value";
 import {
-  ApplicationIdSchema, parseApplicationReleaseRecord, type ApplicationReleaseRecord,
-  type WorkerExecutionGroup, type ComputeResources,
+  ApplicationIdSchema, DEFAULT_WORKER_SUPERVISOR_UDS_PATH, parseApplicationReleaseRecord,
+  type ApplicationReleaseRecord, type WorkerExecutionGroup, type ComputeResources,
 } from "@supacloud/delivery";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { installManagedSystemdUnit } from "./systemd-unit-broker";
+import { installManagedSystemdUnit } from "./rust-opsd.service";
 
 const RUNTIME_ROOT = "/var/supacloud/application-runtime";
 const ACTIVATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -108,7 +108,7 @@ Environment="SUPACLOUD_ENVIRONMENT_ID=${input.environmentId}"
 Environment="SUPACLOUD_TARGET=${name}"
 Environment="SUPACLOUD_OBJECT_ID=${target.object_id}"
 Environment="SHUTDOWN_TIMEOUT_MS=${execution ? execution.lifecycle.shutdownGraceSeconds * 1000 : 10000}"
-${execution ? `Environment="SUPACLOUD_WORKER_EXECUTION=${Buffer.from(JSON.stringify(execution)).toString("base64")}"
+${target.kind === "worker" ? `Environment="WORKER_SUPERVISOR_UDS_PATH=${DEFAULT_WORKER_SUPERVISOR_UDS_PATH}"\n` : ""}${execution ? `Environment="SUPACLOUD_WORKER_EXECUTION=${Buffer.from(JSON.stringify(execution)).toString("base64")}"
 Environment="SUPACLOUD_WORKER_REPLICA=${replica + 1}"
 Environment="SUPACLOUD_WORKER_SHARD=${shard}"
 ` : ""}${resources ? `CPUAccounting=true

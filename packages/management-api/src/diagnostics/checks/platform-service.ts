@@ -363,7 +363,7 @@ registerCheck({
         LIMIT 20
       `;
 
-      const { tenantRuntimeService } = await import("../../services/tenant-runtime.service");
+      const { tenantRuntimeService } = await import("../../services/rust-opsd.service");
       let repaired = 0;
       for (const p of projects as unknown[]) {
         if (!isRecord(p) || typeof p["ref"] !== "string") throw new TypeError("Invalid project diagnostic SQL row");

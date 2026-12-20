@@ -27,7 +27,7 @@ import {
 } from "./tenant-hba-pairing";
 import { projectRepository } from "../repositories/project.repository";
 import { mergeProjectConfig, normalizeProjectConfig } from "../utils/project-config";
-import { tenantRuntimeService } from "./tenant-runtime.service";
+import { tenantRuntimeService } from "./rust-opsd.service";
 import { logger } from "../utils/logger";
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import {

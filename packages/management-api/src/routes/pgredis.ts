@@ -1,7 +1,7 @@
 import { Elysia, status, t } from "elysia";
 import { requireAdminAuth, requireProjectOrAdminAuth } from "../middleware/auth";
 import { projectRepository } from "../repositories/project.repository";
-import { tenantRuntimeService } from "../services/tenant-runtime.service";
+import { tenantRuntimeService } from "../services/rust-opsd.service";
 import {
   pgredisRuntimeService,
   type PgredisCacheOperationRequest,

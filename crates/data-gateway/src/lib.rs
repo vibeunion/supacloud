@@ -7,6 +7,40 @@ pub mod pgredis;
 pub mod server;
 pub mod storage_plane;
 
+fn build_worker_supervisor_uds_http_client() -> Option<reqwest::Client> {
+    #[cfg(unix)]
+    {
+        let raw_uds = std::env::var("WORKER_SUPERVISOR_UDS_PATH").ok();
+        let candidate = match raw_uds.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(v)
+                if matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "off" | "none" | "disabled" | "false" | "0"
+                ) =>
+            {
+                return None;
+            }
+            Some(v) => std::path::PathBuf::from(v),
+            None => {
+                let default_sock = std::path::PathBuf::from("/run/supacloud/worker-supervisor.sock");
+                if !default_sock.exists() {
+                    return None;
+                }
+                default_sock
+            }
+        };
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(300))
+            .unix_socket(candidate)
+            .build()
+            .ok()
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 pub async fn run_data_gateway_from_env() {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -133,6 +167,7 @@ pub async fn run_data_gateway_from_env() {
             .timeout(Duration::from_secs(300))
             .build()
             .expect("http client"),
+        worker_supervisor_http: build_worker_supervisor_uds_http_client(),
     });
 
     if let Some(compat_port) = storage_cfg.compat_bind_port {

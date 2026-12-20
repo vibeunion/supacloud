@@ -5,7 +5,7 @@ import { generateDbName, resolveBucketName, sql } from "../db";
 import { projectRepository } from "../repositories/project.repository";
 import { ApplicationActiveStorage } from "./application-active-storage";
 import type { ApplicationPreviewServiceDependencies } from "./application-preview.service";
-import { tenantRuntimeService } from "./tenant-runtime.service";
+import { tenantRuntimeService } from "./rust-opsd.service";
 import { branchService } from "./branch.service";
 import { normalizeProjectConfig } from "../utils/project-config";
 import type { ApplicationDeploymentService } from "./application-deployment";

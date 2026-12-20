@@ -7,13 +7,12 @@ import {
   type ApplicationActiveRecord, type ReconcileApplicationActivationInput,
 } from "./application-activation";
 import { ApplicationActiveStorage } from "./application-active-storage";
-import { applicationGatewayRoute, type ApplicationGatewayInput } from "./application-gateway";
 import { ApplicationMigrations } from "./application-migrations";
 import { ApplicationReadiness } from "./application-readiness";
 import { ApplicationReleaseStorage } from "./application-release-storage";
 import { applicationRuntimePlan, ApplicationSystemdRuntime, type ApplicationRuntimeInput } from "./application-runtime";
 import { ApplicationRuntimeFiles, type ApplicationTargetEnvironment } from "./application-runtime-files";
-import { rustOpsdService, type ApplicationDeploymentGatewayPort } from "./rust-opsd.service";
+import { assertValidApplicationGatewayHosts, rustOpsdService, type ApplicationDeploymentGatewayPort, type ApplicationGatewayInput } from "./rust-opsd.service";
 import { stableSha256, stableStringify } from "../utils/stable-json";
 import { ApplicationConfigurations } from "./application-configuration";
 import { ApplicationRuntimeAllocations, type ApplicationRuntimeAllocation } from "./application-runtime-allocation";
@@ -70,7 +69,7 @@ export interface ApplicationDeploymentDependencies {
 function traffic(record: ApplicationActiveRecord): ApplicationGatewayInput {
   if (record.hosts === undefined) throw new Error("APPLICATION_DEPLOYMENT_HOSTS_REQUIRED");
   const input = { runtime: record.runtime, hosts: record.hosts };
-  applicationGatewayRoute(input);
+  assertValidApplicationGatewayHosts(input);
   return input;
 }
 
@@ -186,7 +185,7 @@ export class ApplicationDeploymentService {
 
   activate(input: DeployApplicationInput) {
     if (input.hosts === undefined) throw new Error("APPLICATION_DEPLOYMENT_HOSTS_REQUIRED");
-    applicationGatewayRoute({ runtime: input.runtime, hosts: input.hosts });
+    assertValidApplicationGatewayHosts({ runtime: input.runtime, hosts: input.hosts });
     return this.withProjectLifecycle(input.runtime.release.project_ref, () => this.activation.activate(input));
   }
 
@@ -360,7 +359,7 @@ export class ApplicationDeploymentService {
         projectRef: request.projectRef, applicationId: request.applicationId, environmentId: request.environmentId,
       }, allocation.configurationId, runtime.release);
       const route = { runtime, hosts: configuration.hosts };
-      applicationGatewayRoute(route);
+      assertValidApplicationGatewayHosts(route);
       const fingerprint = stableSha256({ schema: "supacloud.application-deactivation.v1", request, runtime,
         configurationId: allocation.configurationId });
       const receipt = {

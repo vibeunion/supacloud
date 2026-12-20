@@ -257,6 +257,9 @@ export interface NativeApprovalSlaEvaluateResponse {
 
 const MAX_NATIVE_WIRE_BYTES = 1024 * 1024;
 /** `sockaddr_un.sun_path` max length is 104 bytes on macOS/BSD (including trailing NUL) and 108 on Linux. */
+/** Canonical host UNIX Domain Socket path shared with `supacloud-worker-supervisor.service`. */
+export const DEFAULT_WORKER_SUPERVISOR_UDS_PATH = "/run/supacloud/worker-supervisor.sock" as const;
+
 const MAX_UNIX_SOCKET_PATH_BYTES = 103;
 const SYNTHETIC_UDS_ORIGIN = `${"http"}://127.0.0.1`;
 const DEFAULT_LOOPBACK_ENDPOINT = `${"http"}://127.0.0.1:9114`;
@@ -385,9 +388,13 @@ export function nativeSupervisorFromEnvironment(
   environment: Readonly<Record<string, string | undefined>> = process.env,
   overrides: Partial<NativeSupervisorClientConfig> = {},
 ): NativeSupervisorClientConfig {
-  const envUds = environment["WORKER_SUPERVISOR_UDS_PATH"]?.trim();
+  const envUdsRaw = environment["WORKER_SUPERVISOR_UDS_PATH"]?.trim();
+  const envUdsDisabled =
+    envUdsRaw !== undefined &&
+    /^(?:off|none|disabled|false|0)$/i.test(envUdsRaw);
   const unixSocketPath =
-    overrides.unixSocketPath ?? (envUds && envUds.length > 0 ? envUds : undefined);
+    overrides.unixSocketPath ??
+    (!envUdsDisabled && envUdsRaw && envUdsRaw.length > 0 ? envUdsRaw : undefined);
   const envEndpoint =
     environment["WORKER_SUPERVISOR_URL"]?.trim() ||
     environment["WORKER_SUPERVISOR_ENDPOINT"]?.trim();

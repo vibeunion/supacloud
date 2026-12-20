@@ -113,6 +113,67 @@ impl EdgeReconcileCoordinator {
         &self.conf_path
     }
 
+    pub fn database_url(&self) -> Option<&str> {
+        self.database_url.as_deref()
+    }
+
+    pub async fn read_project_config_json(
+        &self,
+        project_ref: &str,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let Some(ref dsn) = self.database_url else {
+            return Err("DATABASE_URL is not configured on supacloud-edge-gateway".to_owned());
+        };
+        let (client, connection) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
+            .await
+            .map_err(|e| format!("postgres connect failed: {e}"))?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let row = client
+            .query_opt(
+                "SELECT COALESCE(config, '{}'::jsonb)::text FROM projects WHERE ref = $1 AND deleted_at IS NULL",
+                &[&project_ref],
+            )
+            .await
+            .map_err(|e| format!("postgres read project config failed: {e}"))?;
+        match row {
+            None => Ok(None),
+            Some(r) => {
+                let raw: String = r.get(0);
+                let val: serde_json::Value = serde_json::from_str(&raw)
+                    .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
+                Ok(Some(val))
+            }
+        }
+    }
+
+    pub async fn write_project_config_json(
+        &self,
+        project_ref: &str,
+        config_val: &serde_json::Value,
+    ) -> Result<bool, String> {
+        let Some(ref dsn) = self.database_url else {
+            return Err("DATABASE_URL is not configured on supacloud-edge-gateway".to_owned());
+        };
+        let serialized = serde_json::to_string(config_val)
+            .map_err(|e| format!("serialize project config failed: {e}"))?;
+        let (client, connection) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
+            .await
+            .map_err(|e| format!("postgres connect failed: {e}"))?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let updated = client
+            .execute(
+                "UPDATE projects SET config = $2::text::jsonb, updated_at = NOW() WHERE ref = $1 AND deleted_at IS NULL",
+                &[&project_ref, &serialized],
+            )
+            .await
+            .map_err(|e| format!("postgres write project config failed: {e}"))?;
+        Ok(updated > 0)
+    }
+
     pub fn load_durable_running_config(&self) -> Result<PingapConfig, String> {
         let raw = std::fs::read_to_string(&self.conf_path)
             .map_err(|e| format!("failed to read durable '{}': {e}", self.conf_path.display()))?;

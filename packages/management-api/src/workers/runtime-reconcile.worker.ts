@@ -3,7 +3,7 @@ import {
     tenantRuntimeService,
     type ReconcileTenantRuntimesOptions,
     type TenantRuntimeReconcileReport,
-} from "../services/tenant-runtime.service";
+} from "../services/rust-opsd.service";
 
 const RECONCILE_INTERVAL_MS = Number(process.env.RUNTIME_RECONCILE_INTERVAL_MS || 10 * 60 * 1000);
 const INITIAL_DELAY_MS = Number(process.env.RUNTIME_RECONCILE_INITIAL_DELAY_MS || 60 * 1000);

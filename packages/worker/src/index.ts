@@ -49,6 +49,7 @@ export {
   type PgmqWakeupTransport,
 } from "./wakeup.js";
 export {
+  DEFAULT_WORKER_SUPERVISOR_UDS_PATH,
   NativeSupervisorHttpError,
   evaluateNativeApprovalSlaSweep,
   evaluateNativeBoundedAdmission,

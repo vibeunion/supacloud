@@ -7,7 +7,7 @@ import {
   generateOfflineBundleSigningKeyPair,
   verifyOfflineBundleManifestSignature,
 } from "../packages/delivery/src/offline-bundle";
-import { buildOfflineBundle } from "./build_offline_bundle";
+import { buildOfflineBundle } from "../packages/management-api/tests/helpers/offline-bundle-cli";
 
 describe("offline bundle builder & supacloudctl CLI integration", () => {
   let tmpDir = "";

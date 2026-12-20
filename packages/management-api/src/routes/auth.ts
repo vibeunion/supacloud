@@ -5,7 +5,7 @@ import {
   ProviderLinkingDomainsValidationError,
 } from "../utils/provider-linking";
 import { projectService } from "../services";
-import { tenantRuntimeService } from "../services/tenant-runtime.service";
+import { tenantRuntimeService } from "../services/rust-opsd.service";
 import { requireProjectOrAdminAuth } from "../middleware/auth";
 import type {
   OAuthProvider,

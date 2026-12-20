@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { probePostrustHealth } from "../../src/services/postrust-health";
-import { parsePostrustActivity } from "../../src/services/tenant-runtime.service";
+import { parsePostrustActivity } from "../../src/services/rust-opsd.service";
 
 function response(status: number): Response {
   return new Response(null, { status });

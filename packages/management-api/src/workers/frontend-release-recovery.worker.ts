@@ -1,127 +1,50 @@
+import { sql } from "../db";
 import { logger } from "../utils/logger";
-import {
-  frontendReleaseActivationFingerprint,
-  frontendReleaseActivationResourceKey,
-  FrontendReleaseActivationService,
-} from "../services/frontend-release-activation";
-import {
-  assertActivationCheckpointIdentity,
-  frontendReleaseMutationPlatformSupported,
-  parseActivationCheckpoint,
-  type ActivateFrontendReleaseInput,
-} from "../services/frontend-release-contract";
 import { rustOpsdService } from "../services/rust-opsd.service";
-import {
-  claimRecoverableFrontendReleases,
-  frontendReleaseMutationStore,
-  hasUnresolvedFrontendReleaseActivations,
-} from "../services/frontend-release-mutation";
-import type { RecoverableProjectMutationClaim } from "../services/project-mutation.service";
-import { FrontendReleaseStorage } from "../services/frontend-release-storage";
 
 const POLL_INTERVAL_MS = 30_000;
 const RECOVERY_BATCH_SIZE = 16;
-const FRONTEND_RESOURCE_KEY_PATTERN = /^v1\/frontend_release\/[A-Za-z0-9_-]{2,171}$/;
-const REQUEST_FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
 let timer: ReturnType<typeof setInterval> | null = null;
 let recoveryRun: Promise<number> | null = null;
 
-function recoveryInput(
-  projectRef: string,
-  mutationId: string,
-  principal: ActivateFrontendReleaseInput["principal"],
-  checkpoint: NonNullable<ReturnType<typeof parseActivationCheckpoint>>,
-): ActivateFrontendReleaseInput {
-  return {
-    projectRef,
-    deploymentId: checkpoint.deployment_id,
-    releaseId: checkpoint.release_id,
-    expectedActiveReleaseId: checkpoint.expected_active_release_id,
-    expectedActivationId: checkpoint.expected_activation_id,
-    mutationId,
-    principal,
-  };
+export interface FrontendReleaseRecoveryPort {
+  platformSupported(): boolean;
+  recoverBatch(leaseOwner: string, limit: number): Promise<number>;
+  hasUnresolved(): Promise<boolean>;
 }
 
-function recoveryServices() {
-  const mutations = frontendReleaseMutationStore();
-  const activation = new FrontendReleaseActivationService({
-    storage: new FrontendReleaseStorage(),
-    gateway: rustOpsdService.frontendReleaseGateway,
-    mutations,
-  });
-  return { activation, mutations };
+const defaultPort: FrontendReleaseRecoveryPort = {
+  platformSupported: () => process.platform === "linux" || process.platform === "darwin",
+  recoverBatch: (leaseOwner, limit) =>
+    rustOpsdService.frontendRelease.recoverAvailableBatch(leaseOwner, limit),
+  async hasUnresolved(): Promise<boolean> {
+    const rows = await sql`
+      SELECT 1 FROM project_mutations
+      WHERE operation = 'frontend.release.activate'
+        AND status IN ('pending', 'running', 'failed_retryable', 'outcome_unknown')
+      LIMIT 1
+    `;
+    return rows.length > 0;
+  },
+};
+
+let activePort: FrontendReleaseRecoveryPort = defaultPort;
+
+export function configureFrontendReleaseRecoveryPortForTests(
+  port: Partial<FrontendReleaseRecoveryPort> | null,
+): void {
+  activePort = port ? { ...defaultPort, ...port } : defaultPort;
 }
 
-function assertRecoveryClaimEnvelope(claim: RecoverableProjectMutationClaim): void {
-  if (claim.operation !== "frontend.release.activate"
-    || claim.resourceKey === null
-    || !FRONTEND_RESOURCE_KEY_PATTERN.test(claim.resourceKey)
-    || !REQUEST_FINGERPRINT_PATTERN.test(claim.requestFingerprint)
-    || !["master", "admin", "project"].includes(claim.principal.type)
-    || !claim.principal.id
-    || claim.principal.id.trim() !== claim.principal.id) {
-    throw new Error("Frontend release recovery claim identity is invalid");
-  }
-}
-
-async function finalizeEmptyCheckpoint(
-  claim: RecoverableProjectMutationClaim,
-  mutations: ReturnType<typeof frontendReleaseMutationStore>,
-): Promise<void> {
-  const completed = await mutations.completeFailure({
-    projectRef: claim.projectRef,
-    mutationId: claim.mutationId,
-    leaseToken: claim.leaseToken,
-    fencingEpoch: claim.fencingEpoch,
-    status: "failed_terminal",
-    failureCode: "ACTIVATION_NOT_STARTED",
-    responseStatus: 409,
-    receipt: { project_ref: claim.projectRef },
-  });
-  if (completed !== "updated") throw new Error("Empty activation recovery could not be finalized");
-}
-
-async function recoverClaim(
-  claim: RecoverableProjectMutationClaim,
-  services: ReturnType<typeof recoveryServices>,
-): Promise<void> {
-  assertRecoveryClaimEnvelope(claim);
-  const checkpoint = parseActivationCheckpoint(claim.checkpoint);
-  if (!checkpoint) return finalizeEmptyCheckpoint(claim, services.mutations);
-  assertActivationCheckpointIdentity(checkpoint, {
-    projectRef: claim.projectRef,
-    mutationId: claim.mutationId,
-  });
-  const input = recoveryInput(
-    claim.projectRef,
-    claim.mutationId,
-    claim.principal,
-    checkpoint,
-  );
-  const expectedResourceKey = frontendReleaseActivationResourceKey(input.deploymentId);
-  const expectedFingerprint = frontendReleaseActivationFingerprint(input);
-  if (claim.resourceKey !== expectedResourceKey
-    || claim.requestFingerprint !== expectedFingerprint) {
-    throw new Error("Frontend release recovery claim identity is invalid");
-  }
-  await services.activation.resume(input, {
-    leaseToken: claim.leaseToken,
-    fencingEpoch: claim.fencingEpoch,
-    replayed: false,
-    preparedNow: false,
-    checkpoint,
-  });
+async function hasUnresolvedFrontendReleaseActivations(): Promise<boolean> {
+  return activePort.hasUnresolved();
 }
 
 async function recoverAvailableBatch(): Promise<number> {
-  const claims = await claimRecoverableFrontendReleases(
+  return activePort.recoverBatch(
     `management-api:frontend-release-recovery:${process.pid}`,
     RECOVERY_BATCH_SIZE,
   );
-  const services = recoveryServices();
-  for (const claim of claims) await recoverClaim(claim, services);
-  return claims.length;
 }
 
 function serializedRecoveryBatch(): Promise<number> {
@@ -144,7 +67,7 @@ async function recoverBackgroundBatch(): Promise<void> {
 }
 
 export async function recoverFrontendReleasesBeforeServe(): Promise<void> {
-  if (!frontendReleaseMutationPlatformSupported()) return;
+  if (!activePort.platformSupported()) return;
   while (await serializedRecoveryBatch() === RECOVERY_BATCH_SIZE) {
     // Drain every immediately recoverable activation before opening the listener.
   }
@@ -154,7 +77,7 @@ export async function recoverFrontendReleasesBeforeServe(): Promise<void> {
 }
 
 export function startFrontendReleaseRecoveryWorker(): void {
-  if (timer || !frontendReleaseMutationPlatformSupported()) return;
+  if (timer || !activePort.platformSupported()) return;
   timer = setInterval(() => void recoverBackgroundBatch(), POLL_INTERVAL_MS);
 }
 

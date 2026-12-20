@@ -5,7 +5,7 @@ import { Elysia } from "elysia";
 const authModule = await import("../../src/middleware/auth");
 const databaseModule = await import("../../src/db");
 const servicesModule = await import("../../src/services");
-const runtimeModule = await import("../../src/services/tenant-runtime.service");
+const runtimeModule = await import("../../src/services/rust-opsd.service");
 
 const requireProjectOrAdminAuth = mock(async () => null);
 const getProjectSettings = mock(async () => ({ postrust: { exposed_schemas: ["api"] } }));

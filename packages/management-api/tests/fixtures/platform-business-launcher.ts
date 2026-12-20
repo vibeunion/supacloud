@@ -10,7 +10,7 @@ import { ApplicationReleaseStorage } from "../../src/services/application-releas
 import { ApplicationRuntimeFiles } from "../../src/services/application-runtime-files";
 import { ApplicationSystemdRuntime, applicationRuntimePlan, type ApplicationRuntimeInput } from "../../src/services/application-runtime";
 import { ApplicationReadiness } from "../../src/services/application-readiness";
-import { removeManagedSystemdUnit } from "../../src/services/systemd-unit-broker";
+import { removeManagedSystemdUnit } from "../../src/services/rust-opsd.service";
 import { runPlatformBusinessWorkflow } from "./platform-business-workflow-smoke";
 
 const failureCodes = new Set([

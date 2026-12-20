@@ -4,7 +4,7 @@ import { createHash, createHmac, pbkdf2Sync } from "node:crypto";
 import { branchService } from "../../src/services/branch.service";
 import { sql } from "../../src/db";
 import { databaseService } from "../../src/services/database.service";
-import { tenantRuntimeService } from "../../src/services/tenant-runtime.service";
+import { tenantRuntimeService } from "../../src/services/rust-opsd.service";
 import { projectRepository } from "../../src/repositories/project.repository";
 import { branchReplacementJournal } from "../../src/services/branch-replacement-journal";
 import {

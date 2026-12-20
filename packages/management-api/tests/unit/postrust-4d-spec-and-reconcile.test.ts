@@ -6,8 +6,8 @@ import { join, resolve } from "node:path";
 import {
   computePostrustSystemdTemplateSha256,
   extractPostrustSystemdTemplateSha256,
-  renderPostrustSystemdTemplate,
-} from "../../src/services/postrust-systemd-template";
+  renderPostrustSystemdTemplateViaOpsd as renderPostrustSystemdTemplate,
+} from "../helpers/opsd-systemd-cli";
 import {
   postrustConfigRevision,
   postrustHostSpecSha256,
@@ -40,7 +40,7 @@ import {
 import * as authMiddleware from "../../src/middleware/auth";
 import { projectService } from "../../src/services";
 import * as authRuntimeModule from "../../src/services/auth-runtime.service";
-import { tenantRuntimeService } from "../../src/services/tenant-runtime.service";
+import { tenantRuntimeService } from "../../src/services/rust-opsd.service";
 import { projectServiceRoutes } from "../../src/routes/project-services";
 import { systemRoutes } from "../../src/routes/system";
 import {

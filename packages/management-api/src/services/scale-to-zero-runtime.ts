@@ -136,13 +136,13 @@ const defaultLifecycleAdapter: ScalingRuntimeLifecycleAdapter = {
   },
 
   async pauseTenantRuntime(projectRef: string): Promise<void> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     await tenantRuntimeService.setPostrustDesiredState(projectRef, "stopped");
     await tenantRuntimeService.pauseProjectRuntime(projectRef);
   },
 
   async resumeTenantRuntime(projectRef: string): Promise<void> {
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     await tenantRuntimeService.setPostrustDesiredState(projectRef, "running");
     await tenantRuntimeService.resumeProjectRuntime(projectRef);
   },

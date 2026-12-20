@@ -21,7 +21,7 @@ import { ApplicationActiveStorage } from "../../packages/management-api/src/serv
 import { RustOpsdService } from "../../packages/management-api/src/services/rust-opsd.service";
 import { config } from "../../packages/management-api/src/config";
 import { activationJournal } from "../../packages/management-api/tests/helpers/application-activation-journal";
-import { assertManagedSystemdUnitContent } from "../../packages/management-api/src/services/systemd-unit-broker";
+import { assertManagedSystemdUnitContent } from "../../packages/management-api/tests/helpers/opsd-systemd-cli";
 
 let fixture: string;
 let archive: string;

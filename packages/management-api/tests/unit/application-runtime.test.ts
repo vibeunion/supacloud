@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   applicationRuntimePlan, ApplicationSystemdRuntime, type ApplicationSystemdOperations,
 } from "../../src/services/application-runtime";
-import { assertManagedSystemdUnitContent } from "../../src/services/systemd-unit-broker";
+import { assertManagedSystemdUnitContent } from "../helpers/opsd-systemd-cli";
 import { runtimeInput } from "../helpers/application-runtime";
 import {
   applicationResourceUsage, buildApplicationCapacityReport,
@@ -82,7 +82,9 @@ test("HTTP and worker plans share immutable release identity and pass the manage
     expect(() => assertManagedSystemdUnitContent(target.unit, target.unitContent)).not.toThrow();
   }
   expect(plan.targets[0]!.unitContent).toContain('Environment="PORT=31000"');
+  expect(plan.targets[0]!.unitContent).not.toContain('Environment="WORKER_SUPERVISOR_UDS_PATH=');
   expect(plan.targets[1]!.unitContent).not.toContain('Environment="PORT=');
+  expect(plan.targets[1]!.unitContent).toContain('Environment="WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock"');
   expect(plan.targets[0]!.unitContent).toContain("TimeoutStopSec=15");
 });
 

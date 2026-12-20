@@ -9,7 +9,7 @@ import { ApplicationReleaseStorage } from "../../src/services/application-releas
 import { ApplicationActiveStorage } from "../../src/services/application-active-storage";
 import { ApplicationMigrations } from "../../src/services/application-migrations";
 import { applicationRuntimePlan } from "../../src/services/application-runtime";
-import type { ApplicationGatewayInput } from "../../src/services/application-gateway";
+import type { ApplicationGatewayInput } from "../../src/services/rust-opsd.service";
 import { runtimeInput } from "../helpers/application-runtime";
 import { activationJournal } from "../helpers/application-activation-journal";
 import type { ApplicationRuntimeAllocation } from "../../src/services/application-runtime-allocation";

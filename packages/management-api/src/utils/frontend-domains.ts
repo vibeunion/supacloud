@@ -3,7 +3,7 @@
  */
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { normalizeGatewayHost } from "./gateway-domains";
+const normalizeGatewayHost = (h: string): string => h.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\.$/, "").replace(/:\d+$/, "");
 
 const FRONTEND_BASE_DIR = "/var/supacloud/frontends";
 

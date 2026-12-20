@@ -6,7 +6,7 @@ import { requireProjectOrAdminAuth } from "../middleware/auth";
 import { getAuthRuntimeManagedError } from "../services/auth-runtime.service";
 import { redactAuditValue } from "../services/audit.service";
 import { projectControlSecretsService } from "../services/project-control-secrets.service";
-import { tenantRuntimeService } from "../services/tenant-runtime.service";
+import { tenantRuntimeService } from "../services/rust-opsd.service";
 import { validateOutboundHttpUrl } from "../utils/outbound-http";
 
 const GOTRUE_AUTH_HOOKS = [

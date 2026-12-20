@@ -96,11 +96,8 @@ mock.module("../../src/services/database.service", () => ({
   databaseService: databaseServiceMock,
 }));
 
-mock.module("../../src/services/router.service", () => ({
-  routerService: routerServiceMock,
-}));
 
-mock.module("../../src/services/tenant-runtime.service", () => ({
+mock.module("../../src/services/rust-opsd.service", () => ({
   tenantRuntimeService: tenantRuntimeServiceMock,
 }));
 

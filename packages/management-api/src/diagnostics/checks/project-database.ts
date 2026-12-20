@@ -74,7 +74,7 @@ registerCheck({
   async repair(ctx): Promise<DiagnosticRepairResult> {
     if (!ctx.projectRef) return { success: false, message: "No project ref" };
     try {
-      const { tenantRuntimeService } = await import("../../services/tenant-runtime.service");
+      const { tenantRuntimeService } = await import("../../services/rust-opsd.service");
       await tenantRuntimeService.restartRuntime(ctx.projectRef);
       return {
         success: true,
@@ -279,7 +279,7 @@ registerCheck({
   async repair(ctx): Promise<DiagnosticRepairResult> {
     if (!ctx.projectRef) return { success: false, message: "No project ref" };
     try {
-      const { tenantRuntimeService } = await import("../../services/tenant-runtime.service");
+      const { tenantRuntimeService } = await import("../../services/rust-opsd.service");
       await tenantRuntimeService.restartRuntime(ctx.projectRef);
       return {
         success: true,
@@ -453,7 +453,7 @@ registerCheck({
   async run(ctx): Promise<DiagnosticCheckResult | null> {
     if (!ctx.projectRef) return null;
     try {
-      const { tenantRuntimeService } = await import("../../services/tenant-runtime.service");
+      const { tenantRuntimeService } = await import("../../services/rust-opsd.service");
       const status = await tenantRuntimeService.statusPostrust(ctx.projectRef);
 
       if (status.health === "healthy") {
@@ -484,7 +484,7 @@ registerCheck({
   async repair(ctx): Promise<DiagnosticRepairResult> {
     if (!ctx.projectRef) return { success: false, message: "No project ref" };
     try {
-      const { tenantRuntimeService } = await import("../../services/tenant-runtime.service");
+      const { tenantRuntimeService } = await import("../../services/rust-opsd.service");
       await tenantRuntimeService.restartPostrust(ctx.projectRef);
       return {
         success: true,

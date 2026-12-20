@@ -3,7 +3,7 @@ import { config } from "../config";
 import { requireProjectOrAdminAuth } from "../middleware/auth";
 import { projectService } from "../services";
 import { projectControlSecretsService } from "../services/project-control-secrets.service";
-import { tenantRuntimeService } from "../services/tenant-runtime.service";
+import { tenantRuntimeService } from "../services/rust-opsd.service";
 import { consumeAuthHookWebhookId, releaseAuthHookWebhookId } from "../services/auth-hook-replay.service";
 import { StandardWebhookVerificationError, verifyStandardWebhook } from "../services/standard-webhooks.service";
 import {

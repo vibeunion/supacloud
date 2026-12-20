@@ -3,13 +3,14 @@ name = "supacloud-platformd"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Unified multicall binary (argv[0] / subcommand dispatcher) for SupaCloud Rust control, ops, data-gateway, worker-supervisor, jit-gateway, and edge-gateway daemons"
+description = "Unified multicall binary (argv[0] / subcommand dispatcher) for SupaCloud Rust control, ops, data-gateway, worker-supervisor, jit-gateway, edge-gateway daemons, and delivery tooling"
 
 [[bin]]
 name = "supacloud-platformd"
 path = "src/main.rs"
 
 [dependencies]
+supacloud-contracts.workspace = true
 supacloud-runtime-core.workspace = true
 supacloud-opsd.workspace = true
 supacloud-data-gateway.workspace = true
@@ -17,3 +18,15 @@ supacloud-worker-supervisor.workspace = true
 supacloud-jit-gateway.workspace = true
 supacloud-pingap-edge.workspace = true
 tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+ring.workspace = true
+jiff.workspace = true
+uuid.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

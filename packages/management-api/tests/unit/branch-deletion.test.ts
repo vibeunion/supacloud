@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { branchService } from "../../src/services/branch.service";
-import { tenantRuntimeService } from "../../src/services/tenant-runtime.service";
+import { tenantRuntimeService } from "../../src/services/rust-opsd.service";
 import { projectRepository } from "../../src/repositories/project.repository";
 import { renderTenantHbaPairingDropSql } from "../../src/services/tenant-hba-pairing";
 import { resolveAuthenticatorName, resolveRoleName, sql } from "../../src/db";

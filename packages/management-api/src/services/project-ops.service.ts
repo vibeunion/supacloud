@@ -6,7 +6,7 @@
  */
 import { projectRepository } from "../repositories/project.repository";
 import { shellService } from "./shell.service";
-import { routerService } from "./router.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import { logger } from "../utils/logger";
 import type { BackupResponse } from "./project.service";
 import { mergeProjectConfig, normalizeProjectConfig } from "../utils/project-config";
@@ -50,8 +50,8 @@ export class ProjectOpsService {
         network_restrictions: { allowed_address_ranges: allowedIps },
       }),
     );
-    const result = await routerService.updateNetworkRestrictions(ref, allowedIps);
-    if (!result.success) {
+    const result = await rustOpsdService.reconcileGateway({ projectRef: ref });
+    if (!result.ok) {
       await projectRepository.updateConfig(ref, previousConfig).catch(() => null);
       return false;
     }
@@ -82,13 +82,13 @@ export class ProjectOpsService {
       ref,
       mergeProjectConfig(project.config, { custom_domain: normalizedDomain }),
     );
-    const result = await routerService.bindCustomDomain(ref, normalizedDomain);
-    if (!result.success) {
+    const result = await rustOpsdService.reconcileGateway({ projectRef: ref });
+    if (!result.ok) {
       await projectRepository.updateConfig(ref, previousConfig).catch(() => null);
       return false;
     }
     try {
-      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      const { tenantRuntimeService } = await import("./rust-opsd.service");
       await tenantRuntimeService.restartRuntime(ref);
     } catch (err: unknown) {
       logger.warn(`Failed to restart runtime after binding custom domain for ${ref}`, { error: err });
@@ -108,13 +108,13 @@ export class ProjectOpsService {
     delete newConfig["custom_domain"];
     await projectRepository.updateConfig(ref, newConfig);
 
-    const result = await routerService.removeCustomDomain(ref, domain);
-    if (!result.success) {
+    const result = await rustOpsdService.reconcileGateway({ projectRef: ref });
+    if (!result.ok) {
       await projectRepository.updateConfig(ref, previousConfig).catch(() => null);
       return false;
     }
     try {
-      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      const { tenantRuntimeService } = await import("./rust-opsd.service");
       await tenantRuntimeService.restartRuntime(ref);
     } catch (err: unknown) {
       logger.warn(`Failed to restart runtime after deleting custom domain for ${ref}`, { error: err });

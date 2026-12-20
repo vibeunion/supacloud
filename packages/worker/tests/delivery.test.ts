@@ -37,6 +37,7 @@ describe("worker resource delivery", () => {
       "MemorySwapMax=0", "TasksMax=64", "TimeoutStopSec=30", "KillMode=control-group",
       "Restart=on-failure", "ProtectSystem=strict", "NoNewPrivileges=yes",
       "EnvironmentFile=/etc/scw/project-a.env",
+      "Environment=WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock",
       "SUPACLOUD_WORKER_CONCURRENCY=4", "SUPACLOUD_WORKER_PG_CONNECTIONS=4",
       "SUPACLOUD_PROJECT_REF=project-a",
       "/usr/local/bin/bun --no-env-file /opt/scw/project-a/releases/candidate-001/worker.ts",
@@ -58,6 +59,8 @@ describe("worker resource delivery", () => {
       { runtimePath: "/bin/bun\n" }, { user: "worker\n" },
       { projectRef: "project-a\nRestart=no" }, { connectionString: "secret" },
       { artifactDirectory: "/etc" }, { artifactDirectory: "/var/lib/scw/other" },
+      { supervisorUdsPath: "relative.sock" },
+      { supervisorUdsPath: "/run/supacloud/" + "a".repeat(100) + ".sock" },
     ]) expect(() => parseWorkerDelivery({ ...manifest, ...patch })).toThrow("WORKER_DELIVERY_INVALID");
     expect(() => parseWorkerDelivery({})).toThrow();
     expect(() => parseWorkerDelivery(null)).toThrow();
@@ -65,9 +68,14 @@ describe("worker resource delivery", () => {
   });
 
   test("a local artifact recipe grants write access only to its project directory", () => {
-    const unit = renderWorkerService({ ...manifest, artifactDirectory: "/var/lib/scw/project-a/artifacts" });
+    const unit = renderWorkerService({
+      ...manifest,
+      artifactDirectory: "/var/lib/scw/project-a/artifacts",
+      supervisorUdsPath: "/run/supacloud/custom-supervisor.sock",
+    });
     expect(unit).toContain("ReadWritePaths=/var/lib/scw/project-a/artifacts");
     expect(unit).toContain("SCW_ARTIFACT_DIRECTORY=/var/lib/scw/project-a/artifacts");
+    expect(unit).toContain("Environment=WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/custom-supervisor.sock");
     expect(unit).toContain("ProtectSystem=strict");
   });
 

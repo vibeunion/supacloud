@@ -48,6 +48,7 @@ export type {
   EdgeRuntimeHostCompatDescriptor,
 } from "./runtime-compat";
 export {
+  DEFAULT_WORKER_SUPERVISOR_UDS_PATH,
   WorkerExecutionGroupSchema, WorkerExecutionSchema, parseWorkerExecutionGroup,
   validateWorkerExecution, workerResourceUsage, assertWorkerBudget, resolveWorkerRoute,
   workerShardCount, workerShardQueue, workerShardForKey,

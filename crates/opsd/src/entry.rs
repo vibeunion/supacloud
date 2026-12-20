@@ -311,6 +311,149 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
             .unwrap_or_else(|_| base_dir.display().to_string()),
     );
     let raw_args: Vec<String> = raw_args_slice.to_vec();
+    if raw_args.first().map(String::as_str) == Some("systemd") {
+        match raw_args.get(1).map(String::as_str).unwrap_or("") {
+            "validate-unit" => {
+                let Some(unit_name) = raw_args.get(2) else {
+                    eprintln!(
+                        "usage: supacloud-opsd systemd validate-unit <unit_name> <unit_file>"
+                    );
+                    std::process::exit(2);
+                };
+                let Some(file_path) = raw_args.get(3) else {
+                    eprintln!(
+                        "usage: supacloud-opsd systemd validate-unit <unit_name> <unit_file>"
+                    );
+                    std::process::exit(2);
+                };
+                let content = std::fs::read_to_string(file_path).unwrap_or_else(|e| {
+                    eprintln!("failed to read {file_path}: {e}");
+                    std::process::exit(1);
+                });
+                if let Err(err) =
+                    crate::systemd_broker::assert_managed_systemd_unit_content(unit_name, &content)
+                {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "render-postrust-template" => {
+                let bin = raw_args
+                    .get(2)
+                    .cloned()
+                    .unwrap_or_else(|| "/opt/supacloud/postrust-v16.5/bin/postrust".to_owned());
+                let cfg_dir = raw_args
+                    .get(3)
+                    .cloned()
+                    .unwrap_or_else(|| "/etc/supabase/tenants".to_owned());
+                let mem = raw_args.get(4).cloned().unwrap_or_else(|| "64M".to_owned());
+                let cpu: u32 = raw_args.get(5).and_then(|s| s.parse().ok()).unwrap_or(20);
+                let rts = raw_args.get(6).cloned().unwrap_or_default();
+                let rendered = crate::systemd_templates::render_postrust_systemd_template(
+                    &crate::systemd_templates::PostrustSystemdTemplateOptions {
+                        postrust_rts: rts,
+                        postrust_binary: bin,
+                        tenant_config_dir: cfg_dir,
+                        memory_max: mem,
+                        cpu_weight: cpu,
+                    },
+                );
+                print!("{rendered}");
+                return;
+            }
+            "render-worker-supervisor-template" => {
+                let env_disable = std::env::var("WORKER_SUPERVISOR_DISABLE_TCP").ok();
+                let opts = match crate::systemd_templates::parse_render_worker_supervisor_cli_args(
+                    &raw_args[2..],
+                    env_disable.as_deref(),
+                ) {
+                    Ok(parsed) => parsed,
+                    Err(err) => {
+                        eprintln!("{err}");
+                        std::process::exit(2);
+                    }
+                };
+                let rendered =
+                    crate::systemd_templates::render_worker_supervisor_systemd_template(&opts);
+                println!("{rendered}");
+                return;
+            }
+            "remove-unit" => {
+                let Some(unit_name) = raw_args.get(2) else {
+                    eprintln!("usage: supacloud-opsd systemd remove-unit <unit_name>");
+                    std::process::exit(2);
+                };
+                if let Err(err) =
+                    crate::systemd_broker::remove_managed_systemd_unit(unit_name).await
+                {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            other => {
+                eprintln!("unknown systemd subcommand '{other}'");
+                std::process::exit(2);
+            }
+        }
+    }
+    if raw_args.first().map(String::as_str) == Some("host-rpc") {
+        let Some(action) = raw_args.get(1) else {
+            eprintln!("usage: supacloud-opsd host-rpc <action> [json-file]");
+            std::process::exit(2);
+        };
+        let raw_payload = if let Some(file_path) = raw_args.get(2) {
+            match std::fs::read_to_string(file_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("failed to read host-rpc payload file: {e}");
+                    std::process::exit(2);
+                }
+            }
+        } else {
+            use std::io::Read;
+            let mut s = String::new();
+            let _ = std::io::stdin().read_to_string(&mut s);
+            s
+        };
+        let payload: serde_json::Value = if raw_payload.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            match serde_json::from_str(&raw_payload) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("invalid host-rpc JSON payload: {e}");
+                    std::process::exit(2);
+                }
+            }
+        };
+        let needs_pg = action.starts_with("frontend.");
+        let mutations: Arc<dyn MutationStorePort> = if needs_pg {
+            if let Ok(dsn) = std::env::var("DATABASE_URL") {
+                match supacloud_runtime_core::pg_pool::build_pg_pool(&dsn, 2) {
+                    Ok(pool) => Arc::new(crate::mutation_store::PostgresMutationStore::new(pool)),
+                    Err(_) => Arc::new(InMemoryMutationStore::new()),
+                }
+            } else {
+                Arc::new(InMemoryMutationStore::new())
+            }
+        } else {
+            Arc::new(InMemoryMutationStore::new())
+        };
+        let fe_engine = crate::frontend_activation::FrontendReleaseHostEngine::new(
+            crate::frontend_release::FrontendReleaseStorage::new(&frontend_root),
+            mutations,
+            Arc::new(crate::frontend_activation::PingapFrontendGatewayAdapter::from_env()),
+        );
+        let (status_code, body) = crate::release_routes::dispatch_release_rpc(&fe_engine, action, payload).await;
+        let envelope = serde_json::json!({
+            "status": status_code,
+            "body": body,
+        });
+        println!("{}", serde_json::to_string(&envelope).unwrap_or_else(|_| "{}".to_owned()));
+        return;
+    }
     if raw_args.first().map(String::as_str) == Some("cutover") {
         let mut idx = 2usize;
         while idx < raw_args.len() {
@@ -369,14 +512,21 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         .unwrap_or_else(|_| "supacloud-default-local-snapshot-key".to_owned())
         .into_bytes();
 
-    let mutations: Arc<dyn MutationStorePort> = if let Ok(dsn) = std::env::var("DATABASE_URL") {
+    let pg_pool = if let Ok(dsn) = std::env::var("DATABASE_URL") {
         match supacloud_runtime_core::pg_pool::build_pg_pool(&dsn, 8) {
-            Ok(pool) => Arc::new(crate::mutation_store::PostgresMutationStore::new(pool)),
+            Ok(pool) => Some(pool),
             Err(err) => {
                 eprintln!("failed to build DATABASE_URL pool: {err}");
                 std::process::exit(1);
             }
         }
+    } else {
+        None
+    };
+    let mutations: Arc<dyn MutationStorePort> = if let Some(ref pool) = pg_pool {
+        Arc::new(crate::mutation_store::PostgresMutationStore::new(
+            pool.clone(),
+        ))
     } else {
         Arc::new(InMemoryMutationStore::new())
     };
@@ -439,6 +589,11 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
     let postrust_runtime = Arc::new(HostPostrustRuntime::new(Arc::new(|_ref| {
         Some((3101, "local-jwt-secret".to_owned()))
     })));
+    let frontend_release = Arc::new(crate::frontend_activation::FrontendReleaseHostEngine::new(
+        crate::frontend_release::FrontendReleaseStorage::new(&frontend_root),
+        Arc::clone(&mutations),
+        Arc::new(crate::frontend_activation::PingapFrontendGatewayAdapter::from_env()),
+    ));
     let orchestrator = Arc::new(ReleaseSagaOrchestrator {
         mutations,
         functions_fs: FunctionAuthorityStore::new(&functions_root),
@@ -453,9 +608,19 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
     let addr = resolve_socket_addr("OPSD_BIND_HOST", &["OPSD_PORT"], "127.0.0.1", 9110)
         .expect("invalid OPSD bind address");
 
+    let dataplane = Arc::new(crate::dataplane_runtime::DataPlaneHostEngine::from_env(
+        pg_pool.clone(),
+    ));
+    let tenant_runtime = Arc::new(crate::tenant_runtime::TenantRuntimeHostEngine::from_env(
+        pg_pool,
+        Arc::clone(&dataplane),
+    ));
     let app = build_opsd_router(Arc::new(OpsdAppState {
         orchestrator,
         cutover,
+        dataplane,
+        tenant_runtime,
+        frontend_release,
         functions_root,
         control_token: std::env::var("OPSD_CONTROL_TOKEN").ok(),
     }));

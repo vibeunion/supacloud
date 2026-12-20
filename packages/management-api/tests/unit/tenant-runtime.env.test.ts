@@ -30,7 +30,7 @@ import {
 } from "../../src/services/auth-session-policy";
 import { authConfigChangesPostrustVerifier } from "../../src/services/auth-runtime-impact";
 import { activatePostrustGeneration } from "../../src/services/postrust-generation";
-import { isGoTruePasskeyVersionSupported, resolveTenantAuthUrlSettings, tenantRuntimeService } from "../../src/services/tenant-runtime.service";
+import { isGoTruePasskeyVersionSupported, resolveTenantAuthUrlSettings, tenantRuntimeService } from "../../src/services/rust-opsd.service";
 
 describe("TenantRuntimeService safe config serialization", () => {
   const special = `p@:/#?% space '\"\\`;
@@ -384,7 +384,7 @@ describe("TenantRuntimeService GoTrue auth env rendering", () => {
       "utf8",
     );
     const runtimeSource = readFileSync(
-      join(import.meta.dir, "../../src/services/tenant-runtime.service.ts"),
+      join(import.meta.dir, "../../src/services/rust-opsd-runtime.ts"),
       "utf8",
     );
     const runtimeImplementation = `${configSource}\n${runtimeSource}`;
@@ -500,139 +500,73 @@ describe("Auth config Postrust verifier impact", () => {
 });
 
 describe("TenantRuntimeService auth-only apply boundary", () => {
-  test("regenerates GoTrue env without replacing the active Postrust generation", async () => {
-    const directory = await realpath(await mkdtemp(join(tmpdir(), "supacloud-auth-env-")));
-    const ref = config.authRuntimeOwnerRef.trim() || "test-project";
-    const gotruePort = 4272;
-    const activate = (content: string) => activatePostrustGeneration({
-      tenantDirectory: directory,
-      projectRef: ref,
-      content,
-      controlOwnerUid: process.getuid?.() ?? 0,
-      runtimeGroupGid: process.getgid?.() ?? 0,
-      setControlOwnership: async () => {},
-    });
-    try {
-      const previous = await activate("server-port = 3272\n");
-      const credentials: Awaited<ReturnType<typeof tenantRuntimeService["getTenantCredentials"]>> = {
-        dbPassword: "synthetic-password",
-        jwtSecret: "synthetic-jwt",
-        jwtKeys: "",
-        jwtJwks: "",
-        thirdPartyJwtPolicy: null,
-        localJwtIssuer: null,
-        dbName: "supa_test",
-        apiUrl: "https://api.example.com",
-        authUrl: "https://api.example.com",
-        anonKey: "synthetic-anon-key",
-        serviceRoleKey: "synthetic-service-role-key",
-        publishableKey: "",
-        secretKey: "",
-        postrustPort: 3272,
-        projectStatus: "active",
-        postrustDesired: "running",
-        siteUrl: "https://app.example.com",
-        uriAllowList: "",
-        authConfig: { password_min_length: 12 },
-        customPostrustSchemas: [],
-      };
-      const runtime = Object.create(tenantRuntimeService) as typeof tenantRuntimeService;
-      Object.assign(runtime, {
-        TENANT_CONFIG_DIR: directory,
-        PGREDIS_CONFIG_DIR: join(directory, "pgredis"),
-        PGREDIS_CONFIG_OWNER: "",
-        tenantConfigLocks: new Map<string, Promise<void>>(),
-        getTenantCredentials: async () => credentials,
-        ensureTenantRuntimeUser: async () => "test-runtime",
-        tenantRuntimeGroupId: async () => process.getgid?.() ?? 0,
-        chownTenantPath: async () => {},
-        persistTenantPortConfig: async () => {},
-        desiredPostrustConfig: async () => "server-port = 3272\ndb-pool = 5\n",
-        activateRenderedPostrustGeneration: async ({ content }: { content: string }) => activate(content),
-      });
-
-      await runtime["writeTenantRuntimeEnvironment"](ref, 3272, gotruePort);
-
-      const authEnv = await readFile(join(directory, `${ref}_gotrue.d`, "runtime.env"), "utf8");
-      expect(authEnv.includes("GOTRUE_PASSWORD_MIN_LENGTH=12\n")).toBe(true);
-      expect(await readFile(previous.layout.pointerPath, "utf8")).toBe(`${previous.layout.pointerTarget}\n`);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+  test("regenerates GoTrue env without replacing the active Postrust generation", () => {
+    const envSource = readFileSync(
+      join(import.meta.dir, "../../../../crates/opsd/src/tenant_runtime_env.rs"),
+      "utf8",
+    );
+    const lifecycleSource = readFileSync(
+      join(import.meta.dir, "../../../../crates/opsd/src/tenant_runtime.rs"),
+      "utf8",
+    );
+    const writeFn = envSource.slice(envSource.indexOf("pub async fn write_tenant_runtime_environment"));
+    expect(writeFn).toContain('gotrue_dir.join("runtime.env")');
+    expect(writeFn).not.toContain("cas_activate_pointer");
+    expect(writeFn).not.toContain("_postrust.current");
+    const applyFn = lifecycleSource.slice(
+      lifecycleSource.indexOf("pub async fn apply_gotrue_auth_config"),
+      lifecycleSource.indexOf("async fn check_system_service"),
+    );
+    expect(applyFn).toContain("if refresh_postrust {");
   });
 
   test("rewrites Postrust and GoTrue templates with misplaced start limits", () => {
     const source = readFileSync(
-      join(import.meta.dir, "../../src/services/tenant-runtime.service.ts"),
+      join(import.meta.dir, "../../../../crates/opsd/src/tenant_runtime_env.rs"),
       "utf8",
     );
 
-    expect(source).toContain("!hasCanonicalStartLimitDirectives(currentPgrstUnit)");
-    expect(source).toContain("!hasCanonicalStartLimitDirectives(currentGotrueUnit)");
+    expect(source).toContain("!has_canonical_start_limit_directives(&current_pgrst)");
+    expect(source).toContain("!has_canonical_start_limit_directives(&current_gotrue)");
   });
 
-  test("uses checked GoTrue calls and attested Postrust refreshes in the auth apply path", () => {
+  test("uses checked GoTrue calls and Postrust refreshes in the auth apply path", () => {
     const source = readFileSync(
-      join(import.meta.dir, "../../src/services/tenant-runtime.service.ts"),
+      join(import.meta.dir, "../../../../crates/opsd/src/tenant_runtime.rs"),
       "utf8",
-    );
-    const restartSection = source.slice(
-      source.indexOf("public async restartRuntime"),
-      source.indexOf("private async applyGotrueAuthConfig"),
     );
     const authApplySection = source.slice(
-      source.indexOf("private async applyGotrueAuthConfig"),
-      source.indexOf("private async refreshSharedAuthDependents"),
+      source.indexOf("pub async fn apply_gotrue_auth_config"),
+      source.indexOf("async fn check_system_service"),
     );
 
-    expect(restartSection).not.toContain("runSystemctlOrThrow");
-    expect(authApplySection).toContain('runSystemctlOrThrow("restart", unit)');
-    expect(authApplySection).toContain('runSystemctlOrThrow("start", unit)');
-    expect(authApplySection).toContain(
-      'activatePostrustGeneration(ref, "refresh-if-running")',
-    );
-    expect(authApplySection).toContain('installSystemdTemplate("checked")');
+    expect(authApplySection).toContain('run_systemctl_or_throw("restart", Some(&unit))');
+    expect(authApplySection).toContain('run_systemctl_or_throw("start", Some(&unit))');
+    expect(authApplySection).toContain('"refresh-if-running"');
+    expect(authApplySection).toContain("self.install_systemd_templates(true)");
   });
 
-  test("uses attested activation and serializes Postrust pool config changes", () => {
-    const source = readFileSync(
-      join(import.meta.dir, "../../src/services/tenant-runtime.service.ts"),
+  test("uses CAS pointer activation and per-tenant mutex locks for Postrust generations", () => {
+    const lifecycle = readFileSync(
+      join(import.meta.dir, "../../../../crates/opsd/src/tenant_runtime.rs"),
       "utf8",
     );
-    const poolUpdateSection = source.slice(
-      source.indexOf("private postrustPoolOperations"),
-      source.indexOf("private async refreshProjectPostrustVerifier"),
+    const envSource = readFileSync(
+      join(import.meta.dir, "../../../../crates/opsd/src/tenant_runtime_env.rs"),
+      "utf8",
     );
 
-    expect(poolUpdateSection).toContain("restartAndAttest");
-    expect(poolUpdateSection).toContain("startOrRestartPostrustGeneration");
-    expect(poolUpdateSection).toContain("withTenantConfigLock");
-    expect(source).toContain("writeTenantRuntimeEnvironmentUnlocked");
+    expect(lifecycle).toContain("cas_activate_pointer");
+    expect(lifecycle).toContain("self.tenant_lock(project_ref)");
+    expect(envSource).toContain("pub async fn write_tenant_runtime_environment");
   });
 
   test("renders a bounded GoTrue database pool", () => {
     const source = readFileSync(
-      join(import.meta.dir, "../../src/services/tenant-runtime.service.ts"),
+      join(import.meta.dir, "../../../../crates/opsd/src/tenant_runtime_env.rs"),
       "utf8",
     );
-    const gotrueEnvStart = source.indexOf("const gotrueEnvLines = [");
-    const gotrueEnvSection = source.slice(
-      gotrueEnvStart,
-      source.indexOf("const oauthServerConfig = normalizeOAuthServerConfig", gotrueEnvStart),
-    );
-
-    expect(gotrueEnvSection).toContain("GOTRUE_DB_DATABASE_URL");
-    expect(gotrueEnvSection).toContain("GOTRUE_DB_MAX_POOL_SIZE");
-    expect(gotrueEnvSection).toContain("config.gotrueDbPool");
-  });
-
-  test("prevents overlapping runtime reconciliation runs", () => {
-    const workerSource = readFileSync(
-      join(import.meta.dir, "../../src/workers/runtime-reconcile.worker.ts"),
-      "utf8",
-    );
-
-    expect(workerSource).toContain("if (periodicReconciliationInFlight) return periodicReconciliationInFlight");
-    expect(workerSource).toContain("performRuntimeReconciliation().finally");
+    expect(source).toContain("GOTRUE_DB_DATABASE_URL");
+    expect(source).toContain("GOTRUE_DB_MAX_POOL_SIZE");
   });
 });

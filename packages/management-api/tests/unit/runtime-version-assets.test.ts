@@ -1391,8 +1391,7 @@ describe("runtime companion version assets", () => {
       readRepoFile("infrastructure/systemd/supacloud.service"),
       readRepoFile("scripts/lib/tenant_runtime.sh"),
       readRepoFile("scripts/lib/gotrue_upgrade.sh"),
-      readRepoFile("packages/management-api/src/services/postrust-systemd-template.ts"),
-      readRepoFile("packages/management-api/src/services/tenant-runtime.service.ts"),
+      readRepoFile("crates/opsd/src/systemd_templates.rs"),
     ];
 
     for (const source of sources) {

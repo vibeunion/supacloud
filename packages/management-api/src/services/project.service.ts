@@ -219,7 +219,7 @@ export class ProjectService {
 
   private async checkProjectStorageHealth(ref: string, projectConfig: unknown): Promise<boolean> {
     try {
-      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      const { tenantRuntimeService } = await import("./rust-opsd.service");
       const services = await tenantRuntimeService.getProjectServiceStatuses(ref, projectConfig, "studio");
       const storage = services.find((service) => service.id === "storage" || service.name.toLowerCase() === "storage");
       if (storage?.healthy || storage?.status === "ACTIVE_HEALTHY") return true;
@@ -635,7 +635,7 @@ export class ProjectService {
     if (!project) return false;
 
     // Delegate to tenantRuntimeService to ensure config is regenerated properly
-    const { tenantRuntimeService } = await import("./tenant-runtime.service");
+    const { tenantRuntimeService } = await import("./rust-opsd.service");
     try {
       await tenantRuntimeService.restartRuntime(ref);
       await this.reconcileGatewayRoutes(ref, normalizeProjectConfig(project.config));
@@ -695,7 +695,7 @@ export class ProjectService {
 
     if (shouldRestartRuntime) {
       try {
-        const { tenantRuntimeService } = await import("./tenant-runtime.service");
+        const { tenantRuntimeService } = await import("./rust-opsd.service");
         await tenantRuntimeService.restartRuntime(ref);
         if (updated) {
           await this.reconcileGatewayRoutes(ref, updatedConfig);
@@ -1158,7 +1158,7 @@ export class ProjectService {
       if (!restored) throw new Error(`Project ${ref} Realtime JWT rollback failed`);
     });
     await attempt(async () => {
-      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      const { tenantRuntimeService } = await import("./rust-opsd.service");
       await tenantRuntimeService.restartRuntime(ref);
     });
 
@@ -1215,7 +1215,7 @@ export class ProjectService {
       }
 
       // 5. Restart Postrust and GoTrue to pick up new keys
-      const { tenantRuntimeService } = await import("./tenant-runtime.service");
+      const { tenantRuntimeService } = await import("./rust-opsd.service");
       await tenantRuntimeService.restartRuntime(ref);
     } catch (error: unknown) {
       try {

@@ -34,10 +34,11 @@ describe("supabase bootstrap schema", () => {
   });
 
   test("exports the extracted tenant runtime migration used by the service", () => {
-    const service = readRepoFile("src/services/tenant-runtime.service.ts");
+    const bridge = readRepoFile("src/services/rust-opsd-runtime.ts");
+    const rustSql = readRepoFile("../../crates/opsd/src/tenant_runtime_sql.rs");
 
-    expect(service).toContain('import { ALTER_TENANT_SQL } from "./tenant-runtime-migration"');
-    expect(service).toContain("Bun.write(tmpFile, ALTER_TENANT_SQL)");
+    expect(bridge).toContain('import { ALTER_TENANT_SQL } from "./tenant-runtime-migration"');
+    expect(rustSql).toContain("ensure_tenant_schema_migrations");
     expect(ALTER_TENANT_SQL.length).toBeGreaterThan(20_000);
     expect(ALTER_TENANT_SQL).not.toContain("CREATE TABLE IF NOT EXISTS auth.webauthn_credentials");
     expect(ALTER_TENANT_SQL).not.toContain("CREATE OR REPLACE FUNCTION realtime.notify_postgres_changes()");
@@ -50,7 +51,7 @@ describe("supabase bootstrap schema", () => {
       SQL_MODULES["postrust-request-context"],
       ALTER_TENANT_SQL,
       readRepoFile("src/db/schemas/supabase.sql"),
-      readRepoFile("src/services/tenant-runtime.service.ts"),
+      readRepoFile("../../crates/opsd/src/tenant_runtime_sql.rs"),
     ];
     for (const schema of functionSources) {
       const start = schema.indexOf(
@@ -208,7 +209,7 @@ describe("supabase bootstrap schema", () => {
     }
 
     for (const source of [
-      readRepoFile("src/services/tenant-runtime.service.ts"),
+      readRepoFile("../../crates/opsd/src/tenant_runtime_sql.rs"),
       readRepoFile("src/db/schemas/supabase.sql"),
     ]) {
       for (const column of tokenColumns.keys()) {
@@ -298,8 +299,8 @@ describe("supabase bootstrap schema", () => {
   });
 
   test("tenant auth bootstrap reuses the canonical JWT helper module", () => {
-    const runtimeSource = readRepoFile("src/services/tenant-runtime.service.ts");
-    expect(runtimeSource).toContain(sqlModuleInterpolation("auth-jwt-helpers"));
+    const runtimeSource = readRepoFile("../../crates/opsd/src/tenant_runtime_sql.rs");
+    expect(runtimeSource).toContain("AUTH_JWT_HELPERS_SQL");
     expect(runtimeSource).not.toContain(
       "CREATE OR REPLACE FUNCTION auth.uid() returns uuid as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;",
     );
@@ -329,61 +330,48 @@ describe("supabase bootstrap schema", () => {
   });
 
   test("tenant runtime migration stops on psql errors", () => {
-    const source = readRepoFile("src/services/tenant-runtime.service.ts");
+    const source = readRepoFile("../../crates/opsd/src/tenant_runtime_sql.rs");
 
-    expect(source).toContain("-v ON_ERROR_STOP=1");
-    expect(source).toContain("throw new Error(`psql exited with code");
+    expect(source).toContain("ON_ERROR_STOP=1");
+    expect(source).toContain("psql exited with code");
   });
 
   test("one_time_tokens runtime migration stops on psql errors", () => {
-    const source = readRepoFile("src/services/tenant-runtime.service.ts");
-    const start = source.indexOf("private async ensureOneTimeTokens");
-    const end = source.indexOf("private async ensurePostrustPrerequest", start);
+    const source = readRepoFile("../../crates/opsd/src/tenant_runtime_sql.rs");
+    const start = source.indexOf("pub async fn ensure_one_time_tokens");
+    const end = source.indexOf("pub async fn ensure_tenant_schema_migrations", start);
 
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
-
-    const migrationBody = source.slice(start, end);
-    expect(migrationBody).toContain("-v ON_ERROR_STOP=1");
-    expect(migrationBody).toContain("throw new Error(`psql exited with code");
+    expect(source.slice(start, end)).toContain("run_tenant_psql_or_throw");
   });
 
   test("Postrust repair path reapplies pre-request function", () => {
-    const source = readRepoFile("src/services/tenant-runtime.service.ts");
-    const prerequestStart = source.indexOf("private async ensurePostrustPrerequest");
-    const prerequestEnd = source.indexOf("public async startRuntime", prerequestStart);
-    const prepareStart = source.indexOf("private async preparePostrustRuntime");
-    const prepareEnd = source.indexOf("private async persistPostrustObservation", prepareStart);
+    const sqlSource = readRepoFile("../../crates/opsd/src/tenant_runtime_sql.rs");
+    const lifecycleSource = readRepoFile("../../crates/opsd/src/tenant_runtime.rs");
 
-    expect(prerequestStart).toBeGreaterThanOrEqual(0);
-    expect(prerequestEnd).toBeGreaterThan(prerequestStart);
-    expect(prepareStart).toBeGreaterThanOrEqual(0);
-    expect(prepareEnd).toBeGreaterThan(prepareStart);
-
-    const prerequestBody = source.slice(prerequestStart, prerequestEnd);
-    const prepareBody = source.slice(prepareStart, prepareEnd);
-    expect(prerequestBody).toContain("-v ON_ERROR_STOP=1");
-    expect(prerequestBody).toContain("throw new Error(`psql exited with code");
-    expect(prepareBody).toContain("await this.ensureTenantSchemaMigrations(ref);");
-    expect(prepareBody).toContain("await this.ensureOneTimeTokens(ref);");
-    expect(prepareBody).toContain("await this.ensurePostrustPrerequest(");
-    expect(prepareBody).toContain("jwtPolicy.thirdPartyJwtPolicy");
-    expect(prepareBody).toContain("jwtPolicy.localJwtIssuer");
+    expect(sqlSource).toContain("pub async fn ensure_postrust_prerequest");
+    expect(sqlSource).toContain("run_tenant_psql_or_throw");
+    expect(lifecycleSource).toContain("ensure_tenant_schema_migrations(");
+    expect(lifecycleSource).toContain("ensure_one_time_tokens(");
+    expect(lifecycleSource).toContain("ensure_postrust_prerequest(");
+    expect(lifecycleSource).toContain("mat.third_party_jwt_policy.as_ref()");
+    expect(lifecycleSource).toContain("mat.local_jwt_issuer.as_deref()");
   });
 
   test("project service status accepts the deployed Realtime container fallback", () => {
-    const source = readRepoFile("src/services/tenant-runtime.service.ts");
+    const source = readRepoFile("../../crates/opsd/src/tenant_runtime.rs");
 
-    expect(source).toContain("private async checkContainerService");
-    expect(source).toContain('config.realtimeEngine === "container" ? "supacloud-realtime" : "supacloud-realtime-gateway"');
-    expect(source).toContain('typeof containerName !== "string"');
-    expect(source).toContain("return this.checkContainerService(containerName);");
+    expect(source).toContain("async fn check_container_service");
+    expect(source).toContain('if realtime_engine == "container"');
+    expect(source).toContain("supacloud-realtime-gateway");
+    expect(source).toContain('self.check_container_service("supacloud-realtime")');
   });
 
   test("hosted GraphQL does not bootstrap a pg_graphql fallback", () => {
     for (const filePath of [
       "src/db/schemas/supabase.sql",
-      "src/services/tenant-runtime.service.ts",
+      "../../crates/opsd/src/tenant_runtime_sql.rs",
       "src/scripts/migrate-tenant-schema.ts",
     ]) {
       const source = readRepoFile(filePath);
@@ -406,12 +394,10 @@ describe("supabase bootstrap schema", () => {
       expect(source).toContain("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgmq_public TO anon, authenticated, service_role");
     }
 
-    for (const filePath of [
-      "src/services/tenant-runtime.service.ts",
-      "src/scripts/migrate-tenant-schema.ts",
-    ]) {
-      expect(readRepoFile(filePath)).toContain(sqlModuleInterpolation("pgmq-public"));
-    }
+    expect(readRepoFile("src/scripts/migrate-tenant-schema.ts")).toContain(
+      sqlModuleInterpolation("pgmq-public"),
+    );
+    expect(readRepoFile("../../crates/opsd/src/tenant_runtime_sql.rs")).toContain("PGMQ_PUBLIC_SQL");
   });
 
   test("tenant schema installs service-role-only durable workflow RPCs", () => {
@@ -431,8 +417,8 @@ describe("supabase bootstrap schema", () => {
     expect(ALTER_TENANT_SQL).toContain(workflowModule);
     expect(readRepoFile("src/scripts/migrate-tenant-schema.ts"))
       .toContain(sqlModuleInterpolation("workflows-public"));
-    expect(readRepoFile("src/services/tenant-runtime.service.ts"))
-      .not.toContain(sqlModuleInterpolation("workflows-public"));
+    expect(readRepoFile("../../crates/opsd/src/tenant_runtime_sql.rs"))
+      .not.toContain("workflows_public");
   });
 
   test("tenant auth schema stops creating WebAuthn artifacts without destructive cleanup", () => {
@@ -492,7 +478,7 @@ describe("supabase bootstrap schema", () => {
 
   test("tenant runtime only exposes pgmq_public after detecting wrapper schema", () => {
     for (const filePath of [
-      "src/services/tenant-runtime.service.ts",
+      "../../crates/opsd/src/tenant_runtime_env.rs",
       "../../scripts/lib/tenant_runtime.sh",
     ]) {
       const source = readRepoFile(filePath);

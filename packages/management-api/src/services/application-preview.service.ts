@@ -4,7 +4,7 @@ import { branchService } from "./branch.service";
 import { pgmqService } from "./pgmq.service";
 import { projectService } from "./project.service";
 import { runtimeCacheService } from "./runtime-cache.service";
-import { tenantRuntimeService } from "./tenant-runtime.service";
+import { tenantRuntimeService } from "./rust-opsd.service";
 import { projectRepository } from "../repositories/project.repository";
 import { ApplicationPreviewConflictError } from "../repositories/project-config-writes";
 import { normalizeProjectConfig } from "../utils/project-config";

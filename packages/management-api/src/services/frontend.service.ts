@@ -40,8 +40,7 @@ import {
   prepareSvelteKitRuntime,
   renderSvelteKitSystemdUnit,
 } from "./frontend-runtime";
-import { installManagedSystemdUnit, removeManagedSystemdUnit } from "./systemd-unit-broker";
-import { tenantRuntimeService } from "./tenant-runtime.service";
+import { installManagedSystemdUnit, removeManagedSystemdUnit, tenantRuntimeService } from "./rust-opsd.service";
 import {
   withFrontendDeploymentLock,
   type FrontendDeploymentLock,

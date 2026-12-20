@@ -312,7 +312,7 @@ export class TenantOAuthService {
         logger.info(message);
 
         try {
-            const { tenantRuntimeService } = await import("./tenant-runtime.service");
+            const { tenantRuntimeService } = await import("./rust-opsd.service");
             // Poll for up to 15 seconds for GoTrue to become healthy
             for (let i = 0; i < 15; i++) {
                 await Bun.sleep(1000);

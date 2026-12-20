@@ -1018,4 +1018,22 @@ describe("packages/worker -> crates/worker-supervisor native hot-path bridge", (
       await rm(sockDir, { recursive: true, force: true });
     }
   });
+
+  test("honors canonical DEFAULT_WORKER_SUPERVISOR_UDS_PATH and explicit disabled TCP fallback", () => {
+    const defaultCfg = nativeSupervisorFromEnvironment({
+      WORKER_SUPERVISOR_UDS_PATH: "/run/supacloud/worker-supervisor.sock",
+      WORKER_SUPERVISOR_INTERNAL_TOKEN: VALID_TOKEN,
+    });
+    expect(defaultCfg.unixSocketPath).toBe("/run/supacloud/worker-supervisor.sock");
+    expect(defaultCfg.endpoint).toBeUndefined();
+
+    for (const optOut of ["disabled", "OFF", "none", "false", "0"]) {
+      const tcpFallbackCfg = nativeSupervisorFromEnvironment({
+        WORKER_SUPERVISOR_UDS_PATH: optOut,
+        WORKER_SUPERVISOR_INTERNAL_TOKEN: VALID_TOKEN,
+      });
+      expect(tcpFallbackCfg.unixSocketPath).toBeUndefined();
+      expect(tcpFallbackCfg.endpoint).toContain("127.0.0.1:9114");
+    }
+  });
 });

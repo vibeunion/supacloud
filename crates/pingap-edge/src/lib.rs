@@ -6,6 +6,7 @@
 pub mod admin_plugin;
 pub mod compat_plugin;
 pub mod compiler;
+pub mod control_plane;
 pub mod invariants;
 pub mod providers;
 pub mod state_store;

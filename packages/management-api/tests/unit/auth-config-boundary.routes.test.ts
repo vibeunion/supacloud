@@ -9,7 +9,7 @@ import {
   SupAuthDependentRefreshError,
   tenantRuntimeService,
   renderManagedGoTrueSecretEnv,
-} from "../../src/services/tenant-runtime.service";
+} from "../../src/services/rust-opsd.service";
 import { projectControlSecretsService } from "../../src/services/project-control-secrets.service";
 
 const app = new Elysia().use(projectConfigRoutes);

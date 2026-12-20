@@ -10,11 +10,66 @@ import {
   type TenantServingStatus,
 } from "@supacloud/delivery/release-saga-contract";
 import { config } from "../config";
-import type { ApplicationGatewayInput } from "./application-gateway";
 import {
+  OpsdDataPlaneRuntimeClient,
+  OpsdSystemdClient,
+  OpsdTenantRuntimeClient,
+} from "./rust-opsd-runtime";
+export * from "./rust-opsd-runtime";
+import {
+  applicationRuntimePlan,
   FRONTEND_GATEWAY_DURABILITY_UNKNOWN_CODE,
+  OpsdFrontendReleaseClient,
+  type ApplicationRuntimeInput,
   type FrontendReleaseGateway,
-} from "./frontend-release-contract";
+} from "./rust-opsd-release";
+export * from "./rust-opsd-release";
+
+export interface ApplicationGatewayInput {
+  runtime: ApplicationRuntimeInput;
+  hosts: Readonly<Record<string, readonly string[]>>;
+}
+
+export function assertValidApplicationGatewayHosts(input: ApplicationGatewayInput): void {
+  const plan = applicationRuntimePlan(input.runtime);
+  const targets = plan.targets.filter((t) => t.kind === "http").sort((a, b) => a.name.localeCompare(b.name));
+  if (Object.keys(input.hosts).sort().join("\0") !== targets.map((t) => t.name).sort().join("\0")) {
+    throw new Error("APPLICATION_GATEWAY_TARGETS_INVALID");
+  }
+  const seen = new Set<string>();
+  for (const target of targets) {
+    if (target.port === null) throw new Error("APPLICATION_GATEWAY_TARGETS_INVALID");
+    const values = input.hosts[target.name];
+    if (!Array.isArray(values) || values.length === 0 || values.length > 32) {
+      throw new Error("APPLICATION_GATEWAY_HOSTS_INVALID");
+    }
+    for (const h of values) {
+      if (
+        typeof h !== "string"
+        || !h
+        || h !== h.trim()
+        || h !== h.toLowerCase()
+        || h.length > 253
+        || h.startsWith(".")
+        || h.endsWith(".")
+        || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(h)
+        || h.includes(":")
+      ) {
+        throw new Error("APPLICATION_GATEWAY_HOSTS_INVALID");
+      }
+      const labels = h.split(".");
+      if (
+        labels.length < 2
+        || /^\d+$/.test(labels[labels.length - 1] ?? "")
+        || !labels.every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l))
+      ) {
+        throw new Error("APPLICATION_GATEWAY_HOSTS_INVALID");
+      }
+      if (seen.has(h)) throw new Error("APPLICATION_GATEWAY_HOST_CONFLICT");
+      seen.add(h);
+    }
+  }
+}
 
 function resolvePostrustPort(cfg: Record<string, unknown>): number {
   for (const key of ["postrust_port", "pgrst_port", "postgrest_port", "rest_port"]) {
@@ -192,7 +247,11 @@ export class RustOpsdService {
   private readonly fetchImpl: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
   readonly frontendReleaseGateway: FrontendReleaseGateway;
+  readonly frontendRelease: OpsdFrontendReleaseClient;
   readonly applicationDeploymentGateway: ApplicationDeploymentGatewayPort;
+  readonly systemd: OpsdSystemdClient;
+  readonly dataPlaneRuntime: OpsdDataPlaneRuntimeClient;
+  readonly tenantRuntime: OpsdTenantRuntimeClient;
 
   constructor(options: RustOpsdServiceOptions = {}) {
     this.opsdBaseUrl = normalizeBaseUrl(
@@ -215,6 +274,31 @@ export class RustOpsdService {
     this.explicitGatewayAdminToken = options.gatewayAdminToken;
     this.timeoutMs = options.timeoutMs ?? 60_000;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+
+    const requestOpsd = (
+      subPath: string,
+      method: "GET" | "POST",
+      body?: unknown,
+    ) => {
+      const clean = subPath.startsWith("/") ? subPath : `/${subPath}`;
+      return this.requestJson(`${this.opsdBaseUrl}${clean}`, {
+        method,
+        headers: this.opsdHeaders(),
+        ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
+      });
+    };
+    this.systemd = new OpsdSystemdClient(requestOpsd);
+    this.dataPlaneRuntime = new OpsdDataPlaneRuntimeClient(requestOpsd);
+    this.tenantRuntime = new OpsdTenantRuntimeClient(
+      requestOpsd,
+      this.systemd,
+      this.dataPlaneRuntime,
+    );
+    this.frontendRelease = new OpsdFrontendReleaseClient({
+      requester: requestOpsd,
+      strictHttp: Boolean(options.fetchImpl || options.opsdBaseUrl),
+      onActivated: () => this.scheduleBackgroundReconcile(),
+    });
 
     this.frontendReleaseGateway = {
       configureFrontendRoute: async (route) => {
@@ -502,6 +586,49 @@ export class RustOpsdService {
         String(resp.body["error"] ?? resp.body["message"] ?? "APPLICATION_GATEWAY_STILL_ROUTED"),
       );
     }
+  }
+
+  async forwardProjectGateway(
+    projectRef: string,
+    subPath: string,
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    body?: unknown,
+  ): Promise<RustBridgeHttpResponse> {
+    const cleanSub = subPath.replace(/^\/+/, "");
+    const url = `${this.resolveGatewayBaseUrl()}/api/v1/projects/${encodeURIComponent(projectRef)}/gateway/${cleanSub}`;
+    const hasBody = body !== undefined && method !== "GET";
+    return this.requestJson(url, {
+      method,
+      headers: this.gatewayHeaders(hasBody),
+      ...(hasBody ? { body: JSON.stringify(body) } : {}),
+    });
+  }
+
+  async issueProjectCertificate(
+    projectRef: string,
+    options: Record<string, unknown> = {},
+  ): Promise<{
+    success: boolean;
+    settings?: Record<string, unknown> | undefined;
+    output?: string | undefined;
+    error?: string | undefined;
+  }> {
+    const resp = await this.forwardProjectGateway(projectRef, "certificate/issue", "POST", options);
+    if (!resp.ok || resp.body["success"] === false) {
+      return {
+        success: false,
+        output: typeof resp.body["output"] === "string" ? resp.body["output"] : undefined,
+        error: String(resp.body["message"] ?? resp.body["error"] ?? `Certificate issuance failed (${resp.status})`),
+      };
+    }
+    return {
+      success: true,
+      settings:
+        resp.body["settings"] && typeof resp.body["settings"] === "object"
+          ? (resp.body["settings"] as Record<string, unknown>)
+          : undefined,
+      output: typeof resp.body["output"] === "string" ? resp.body["output"] : undefined,
+    };
   }
 
   async deployGatewayCertificate(
@@ -864,3 +991,19 @@ export class RustOpsdService {
 }
 
 export const rustOpsdService = new RustOpsdService();
+
+export const frontendReleaseService = rustOpsdService.frontendRelease;
+export const tenantRuntimeService = rustOpsdService.tenantRuntime;
+export const dataPlaneRuntimeService = rustOpsdService.dataPlaneRuntime;
+export function installManagedSystemdUnit(
+  unitName: string,
+  content: string,
+): Promise<void> {
+  return rustOpsdService.systemd.installUnit(unitName, content);
+}
+
+export function removeManagedSystemdUnit(
+  unitName: string,
+): Promise<void> {
+  return rustOpsdService.systemd.removeUnit(unitName);
+}

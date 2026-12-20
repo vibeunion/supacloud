@@ -11,11 +11,12 @@ import {
   requireProjectOrAdminAuth,
 } from "../middleware/auth";
 import { $ } from "bun";
-import { tenantRuntimeService, postrustAdminPort } from "../services/tenant-runtime.service";
 import {
   DataPlaneUnavailableError,
   dataPlaneRuntimeService,
-} from "../services/dataplane-runtime.service";
+  postrustAdminPort,
+  tenantRuntimeService,
+} from "../services/rust-opsd.service";
 import {
   getShadowReport,
   parseDataPlaneShadowConfig,

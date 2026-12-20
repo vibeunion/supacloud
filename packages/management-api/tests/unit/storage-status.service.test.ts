@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import { config } from "../../src/config";
 import { StorageService } from "../../src/services/storage.service";
-import { tenantRuntimeService } from "../../src/services/tenant-runtime.service";
+import { tenantRuntimeService } from "../../src/services/rust-opsd.service";
 
 const originalStorageType = config.storageType;
 const originalStorageMountPoint = config.storageMountPoint;

@@ -8,6 +8,55 @@ pub mod poller_wakeup;
 pub mod pool;
 pub mod server;
 
+/// Canonical host UNIX Domain Socket path shared between `supacloud-worker-supervisor.service`
+/// (`RuntimeDirectory=supacloud`) and isolated project/application Worker units.
+pub const DEFAULT_WORKER_SUPERVISOR_UDS_PATH: &str = "/run/supacloud/worker-supervisor.sock";
+
+pub fn resolve_worker_supervisor_uds_path_from_env(
+    raw_env: Option<&str>,
+    default_runtime_dir_exists: bool,
+) -> Option<std::path::PathBuf> {
+    if let Some(trimmed) = raw_env.map(str::trim).filter(|s| !s.is_empty()) {
+        if matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "off" | "none" | "disabled" | "false" | "0"
+        ) {
+            return None;
+        }
+        return Some(std::path::PathBuf::from(trimmed));
+    }
+    if default_runtime_dir_exists {
+        Some(std::path::PathBuf::from(DEFAULT_WORKER_SUPERVISOR_UDS_PATH))
+    } else {
+        None
+    }
+}
+
+pub fn resolve_worker_supervisor_uds_mode(
+    raw_mode_env: Option<&str>,
+    has_internal_token: bool,
+) -> u32 {
+    if let Some(trimmed) = raw_mode_env.map(str::trim).filter(|s| !s.is_empty()) {
+        let stripped = trimmed.strip_prefix("0o").unwrap_or(trimmed);
+        if let Ok(parsed) = u32::from_str_radix(stripped, 8) {
+            if parsed > 0 && parsed <= 0o777 {
+                return parsed;
+            }
+        }
+    }
+    if has_internal_token {
+        0o666
+    } else {
+        0o660
+    }
+}
+
+pub fn is_worker_supervisor_tcp_disabled(raw_env: Option<&str>) -> bool {
+    raw_env
+        .map(str::trim)
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
 pub async fn run_worker_supervisor_from_env() {
     use std::sync::Arc;
     use std::time::Duration;
@@ -66,6 +115,7 @@ pub async fn run_worker_supervisor_from_env() {
     )
     .expect("invalid WORKER_SUPERVISOR bind address");
 
+    let has_auth_token = internal_token.is_some();
     let app = server::build_supervisor_router(Arc::new(server::SupervisorHttpState {
         pool,
         bun_worker_url,
@@ -79,40 +129,52 @@ pub async fn run_worker_supervisor_from_env() {
         internal_token,
     }));
 
-    #[cfg(unix)]
-    let uds_task = std::env::var("WORKER_SUPERVISOR_UDS_PATH")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(|p| {
-            let sock = std::path::PathBuf::from(p.trim());
-            let uds_listener = supacloud_runtime_core::uds::bind_unix_socket(&sock)
-                .expect("failed to bind WORKER_SUPERVISOR_UDS_PATH");
-            tracing::info!(
-                "supacloud-worker-supervisor UDS listener bound at {}",
-                sock.display()
-            );
-            let app_uds = app.clone();
-            let tok = lifecycle.token();
-            tokio::spawn(async move {
-                let _ = axum::serve(uds_listener, app_uds)
-                    .with_graceful_shutdown(async move {
-                        tok.cancelled().await;
-                    })
-                    .await;
-                let _ = std::fs::remove_file(&sock);
-            })
-        });
+    let disable_tcp = is_worker_supervisor_tcp_disabled(
+        std::env::var("WORKER_SUPERVISOR_DISABLE_TCP").ok().as_deref(),
+    );
 
-    let disable_tcp = std::env::var("WORKER_SUPERVISOR_DISABLE_TCP")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
+    #[cfg(unix)]
+    let uds_task = {
+        let env_uds = std::env::var("WORKER_SUPERVISOR_UDS_PATH").ok();
+        let default_dir_ready = std::path::Path::new("/run/supacloud").is_dir() || disable_tcp;
+        let uds_mode = resolve_worker_supervisor_uds_mode(
+            std::env::var("WORKER_SUPERVISOR_UDS_MODE").ok().as_deref(),
+            has_auth_token,
+        );
+        resolve_worker_supervisor_uds_path_from_env(env_uds.as_deref(), default_dir_ready).map(
+            |sock| {
+                let uds_listener =
+                    supacloud_runtime_core::uds::bind_unix_socket_with_mode(&sock, uds_mode)
+                        .expect("failed to bind WORKER_SUPERVISOR_UDS_PATH");
+                tracing::info!(
+                    "supacloud-worker-supervisor UDS listener bound at {} (mode {:04o})",
+                    sock.display(),
+                    uds_mode
+                );
+                let app_uds = app.clone();
+                let tok = lifecycle.token();
+                tokio::spawn(async move {
+                    let _ = axum::serve(uds_listener, app_uds)
+                        .with_graceful_shutdown(async move {
+                            tok.cancelled().await;
+                        })
+                        .await;
+                    let _ = std::fs::remove_file(&sock);
+                })
+            },
+        )
+    };
 
     #[cfg(unix)]
     let has_uds = uds_task.is_some();
     #[cfg(not(unix))]
     let has_uds = false;
 
-    if disable_tcp && has_uds {
+    if disable_tcp {
+        assert!(
+            has_uds,
+            "WORKER_SUPERVISOR_DISABLE_TCP=1 requires an active UDS socket listener"
+        );
         tracing::info!("SupaCloud Rust Worker Pool Supervisor running in UDS-only zero-TCP mode");
         shutdown_signal().await;
     } else {
@@ -824,13 +886,16 @@ mod tests {
             scheduler_runtime: None,
             log_pipeline_metrics: None,
             poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
-            bounded_admission: Arc::new(
-                crate::hotpath_admission::BoundedAdmissionController::new(8, 2),
-            ),
+            bounded_admission: Arc::new(crate::hotpath_admission::BoundedAdmissionController::new(
+                8, 2,
+            )),
             internal_token: Some(token.clone()),
         }));
 
-        let tmp = tempfile::Builder::new().prefix("scw-uds-").tempdir_in("/tmp").unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("scw-uds-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let sock_path = tmp.path().join("sup.sock");
         let cancel = tokio_util::sync::CancellationToken::new();
         let sock_bg = sock_path.clone();
@@ -875,5 +940,38 @@ mod tests {
 
         cancel.cancel();
         let _ = srv_task.await;
+    }
+
+    #[test]
+    fn default_uds_path_and_mode_resolution_handles_runtime_dir_and_explicit_overrides() {
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_path_from_env(None, true),
+            Some(std::path::PathBuf::from(
+                crate::DEFAULT_WORKER_SUPERVISOR_UDS_PATH
+            ))
+        );
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_path_from_env(None, false),
+            None
+        );
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_path_from_env(Some("disabled"), true),
+            None
+        );
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_path_from_env(Some("/tmp/custom.sock"), false),
+            Some(std::path::PathBuf::from("/tmp/custom.sock"))
+        );
+        assert_eq!(crate::resolve_worker_supervisor_uds_mode(None, true), 0o666);
+        assert_eq!(crate::resolve_worker_supervisor_uds_mode(None, false), 0o660);
+        assert_eq!(
+            crate::resolve_worker_supervisor_uds_mode(Some("0660"), true),
+            0o660
+        );
+        assert!(crate::is_worker_supervisor_tcp_disabled(Some("1")));
+        assert!(crate::is_worker_supervisor_tcp_disabled(Some("true")));
+        assert!(crate::is_worker_supervisor_tcp_disabled(Some("ON")));
+        assert!(!crate::is_worker_supervisor_tcp_disabled(Some("0")));
+        assert!(!crate::is_worker_supervisor_tcp_disabled(None));
     }
 }

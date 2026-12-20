@@ -22,7 +22,7 @@ import {
 import { logger } from "../utils/logger";
 import { normalizeProjectConfig } from "../utils/project-config";
 import { redactLogMessage } from "../workers/local-log-collector.worker";
-import { certificateService } from "./certificate.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import { getCachedRuntimePlatformKnobs } from "./platform-settings.service";
 import { redactLoggedSecrets } from "./secret-log-redaction";
 import {
@@ -1136,7 +1136,7 @@ export async function sweepAutoRenewCertificates(
     });
   const renewCert =
     deps.renewProjectCert ??
-    ((ref: string) => certificateService.issueWithLego(ref, { renew: true }));
+    ((ref: string) => rustOpsdService.issueProjectCertificate(ref, { renew: true }));
 
   const projects = await listProjects();
   let checked = 0;

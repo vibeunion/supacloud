@@ -1,8 +1,11 @@
 import { chown, lstat, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { config } from "../config";
-import { renderPostrustSystemdTemplate } from "./postrust-systemd-template";
-import { installManagedSystemdUnit, removeManagedSystemdUnit } from "./systemd-unit-broker";
+import {
+  installManagedSystemdUnit,
+  removeManagedSystemdUnit,
+  rustOpsdService,
+} from "./rust-opsd.service";
 import { logger } from "../utils/logger";
 
 const LEGACY_UNIT_TEMPLATE = "supacloud-pgrst@.service";
@@ -117,7 +120,7 @@ async function reloadSystemd(): Promise<void> {
 async function installCanonicalTemplate(): Promise<boolean> {
   const path = join(SYSTEMD_UNIT_DIRECTORY, CANONICAL_UNIT_TEMPLATE);
   if (await pathExists(path)) return false;
-  const unit = renderPostrustSystemdTemplate({
+  const { content: unit } = await rustOpsdService.systemd.renderPostrustTemplate({
     postrustRts: config.postrustRts,
     postrustBinary: config.postrustBin,
     tenantConfigDir: config.tenantConfigDir,

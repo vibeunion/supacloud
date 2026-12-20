@@ -263,7 +263,13 @@ async function requestSupervisorTaskCancellation(taskId: string): Promise<void> 
         method: "POST",
         headers: { "x-supacloud-internal-auth": `Bearer ${config.masterToken}` },
         signal: AbortSignal.timeout(2_000),
-      },
+        ...(() => {
+          const rawUds = process.env.WORKER_SUPERVISOR_UDS_PATH?.trim();
+          return rawUds && !/^(?:off|none|disabled|false|0)$/i.test(rawUds)
+            ? { unix: rawUds }
+            : {};
+        })(),
+      } as RequestInit & { unix?: string },
     );
   } catch {
     // Durable cancellation is committed in PostgreSQL and observed by worker-supervisor heartbeat.

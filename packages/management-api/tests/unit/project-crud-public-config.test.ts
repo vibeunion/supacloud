@@ -4,7 +4,7 @@ import {
   toPublicV1ProjectCreateResponse,
   toPublicV1ProjectWithDatabaseResponse,
 } from "../../src/routes/project-crud";
-import { tenantRuntimeService } from "../../src/services/tenant-runtime.service";
+import { tenantRuntimeService } from "../../src/services/rust-opsd.service";
 import { publicScheduledFunctionProjectConfig } from "../../src/utils/scheduled-function-config";
 
 function unsignedRoleKey(

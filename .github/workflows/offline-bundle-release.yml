@@ -9,7 +9,7 @@ on:
       - packages/management-api/src/routes/offline-packages.ts
       - packages/management-api/src/services/offline-package-center.service.ts
       - packages/web-console/src/routes/platform/packages/**
-      - scripts/build_offline_bundle.ts
+      - crates/platformd/**
       - scripts/build_offline_bundle.test.ts
       - scripts/build_offline_unxz.sh
       - scripts/offline_bundle_self_extract.sh.in
@@ -79,8 +79,27 @@ jobs:
         with:
           bun-version: "1.5.0"
 
-      - name: Install workspace dependencies
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+
+      - name: Restore Cargo cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/target
+          key: offline-platformd-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock') }}
+          restore-keys: |
+            offline-platformd-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build supacloud-platformd and install workspace dependencies
         run: |
+          cargo build --manifest-path crates/Cargo.toml --locked -p supacloud-platformd
           bun install --frozen-lockfile
           bash scripts/prepare_management_api_dependencies.sh
 
@@ -105,9 +124,9 @@ jobs:
           EOF
           chmod 0755 /tmp/offline-smoke-unxz
           SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM="$(cat /tmp/offline-smoke-key.pem)" \
-            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch amd64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
+            ./crates/target/debug/supacloud-platformd build-offline-bundle --kind core --version 0.159.0 --arch amd64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
           SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM="$(cat /tmp/offline-smoke-key.pem)" \
-            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch arm64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
+            ./crates/target/debug/supacloud-platformd build-offline-bundle --kind core --version 0.159.0 --arch arm64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
           dist/smoke/supacloud-offline-v0.159.0-linux-amd64.run --extract-only /tmp/supacloud-offline-smoke-extracted
           test -x /tmp/supacloud-offline-smoke-extracted/install.sh
           test -f /tmp/supacloud-offline-smoke-extracted/SUPACLOUD-OFFLINE-BUNDLE.json
@@ -312,7 +331,7 @@ jobs:
           if [[ "${{ steps.meta.outputs.kind }}" == "patch" && -n "${{ inputs.target_component }}" ]]; then
             EXTRA_ARGS+=(--target-component "${{ inputs.target_component }}")
           fi
-          bun run scripts/build_offline_bundle.ts \
+          "${{ github.workspace }}/dist/staged-${{ matrix.arch }}/core/bin/supacloud-platformd" build-offline-bundle \
             --kind "${{ steps.meta.outputs.kind }}" \
             --version "${{ steps.meta.outputs.version }}" \
             --arch "${{ matrix.arch }}" \

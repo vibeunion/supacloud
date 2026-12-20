@@ -1,7 +1,12 @@
 use crate::auto_ops::{gc_project_function_generations, PlannedDowntimeCutoverEngine};
+use crate::dataplane_runtime::DataPlaneHostEngine;
+use crate::frontend_activation::FrontendReleaseHostEngine;
 use crate::mutation_store::{MutationPrincipal, MutationStorePort};
 use crate::postrust_gate::{await_postrust_schema_convergence, ExpectedSchemaSurface};
+use crate::release_routes;
+use crate::runtime_routes;
 use crate::saga_engine::{ReleaseSagaOrchestrator, SagaError};
+use crate::tenant_runtime::TenantRuntimeHostEngine;
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -30,16 +35,38 @@ pub const OPSD_ROUTES: &[&str] = &[
     "POST /v1/ops/snapshot/publish",
     "GET /v1/ops/cutover/preflight",
     "POST /v1/ops/cutover/execute",
+    "POST /v1/ops/systemd/validate-unit",
+    "POST /v1/ops/systemd/install-unit",
+    "POST /v1/ops/systemd/remove-unit",
+    "POST /v1/ops/systemd/render-postrust-template",
+    "POST /v1/ops/systemd/render-dataplane-template",
+    "POST /v1/ops/systemd/render-worker-supervisor-template",
+    "GET /v1/ops/runtimes/managed-units",
+    "POST /v1/projects/:ref/runtime/ensure-user",
+    "POST /v1/projects/:ref/runtime/ensure-pgredis",
+    "POST /v1/projects/:ref/runtime/status",
+    "POST /v1/projects/:ref/runtime/start",
+    "POST /v1/projects/:ref/runtime/stop",
+    "POST /v1/projects/:ref/runtime/pause",
+    "POST /v1/projects/:ref/runtime/restart",
+    "POST /v1/projects/:ref/runtime/services-status",
+    "POST /v1/projects/:ref/runtime/postrust/:action",
+    "POST /v1/projects/:ref/runtime/gotrue/:action",
+    "POST /v1/projects/:ref/dataplane/:action",
+    "POST /v1/ops/release-rpc/:action",
 ];
 
 pub struct OpsdAppState {
     pub orchestrator: Arc<ReleaseSagaOrchestrator>,
     pub cutover: PlannedDowntimeCutoverEngine,
+    pub dataplane: Arc<DataPlaneHostEngine>,
+    pub tenant_runtime: Arc<TenantRuntimeHostEngine>,
+    pub frontend_release: Arc<FrontendReleaseHostEngine>,
     pub functions_root: PathBuf,
     pub control_token: Option<String>,
 }
 
-fn authorized(headers: &HeaderMap, expected: Option<&str>) -> bool {
+pub(crate) fn authorized(headers: &HeaderMap, expected: Option<&str>) -> bool {
     let Some(token) = expected.filter(|t| !t.is_empty()) else {
         return true;
     };
@@ -85,6 +112,82 @@ pub fn build_opsd_router(state: Arc<OpsdAppState>) -> Router {
         .route("/v1/ops/snapshot/publish", post(publish_snapshot))
         .route("/v1/ops/cutover/preflight", get(cutover_preflight))
         .route("/v1/ops/cutover/execute", post(cutover_execute))
+        .route(
+            "/v1/ops/systemd/validate-unit",
+            post(runtime_routes::systemd_validate_unit),
+        )
+        .route(
+            "/v1/ops/systemd/install-unit",
+            post(runtime_routes::systemd_install_unit),
+        )
+        .route(
+            "/v1/ops/systemd/remove-unit",
+            post(runtime_routes::systemd_remove_unit),
+        )
+        .route(
+            "/v1/ops/systemd/render-postrust-template",
+            post(runtime_routes::systemd_render_postrust_template),
+        )
+        .route(
+            "/v1/ops/systemd/render-dataplane-template",
+            post(runtime_routes::systemd_render_dataplane_template),
+        )
+        .route(
+            "/v1/ops/systemd/render-worker-supervisor-template",
+            post(runtime_routes::systemd_render_worker_supervisor_template),
+        )
+        .route(
+            "/v1/ops/runtimes/managed-units",
+            get(runtime_routes::ops_list_managed_unit_refs),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/ensure-user",
+            post(runtime_routes::runtime_ensure_user),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/ensure-pgredis",
+            post(runtime_routes::runtime_ensure_pgredis),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/status",
+            post(runtime_routes::runtime_check_status),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/start",
+            post(runtime_routes::runtime_start),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/stop",
+            post(runtime_routes::runtime_stop),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/pause",
+            post(runtime_routes::runtime_pause),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/restart",
+            post(runtime_routes::runtime_restart),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/services-status",
+            post(runtime_routes::runtime_services_status),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/postrust/{action}",
+            post(runtime_routes::runtime_postrust_action),
+        )
+        .route(
+            "/v1/projects/{ref}/runtime/gotrue/{action}",
+            post(runtime_routes::runtime_gotrue_action),
+        )
+        .route(
+            "/v1/projects/{ref}/dataplane/{action}",
+            post(runtime_routes::dataplane_action),
+        )
+        .route(
+            "/v1/ops/release-rpc/{action}",
+            post(release_routes::http_release_rpc),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

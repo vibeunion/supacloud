@@ -1,9 +1,24 @@
+#![forbid(unsafe_code)]
+
+pub mod application_release;
+pub mod application_runtime;
 pub mod auto_ops;
+pub mod dataplane_runtime;
 pub mod entry;
+pub mod frontend_activation;
+pub mod frontend_release;
 pub mod mutation_store;
 pub mod postrust_gate;
+pub mod release_routes;
+pub mod runtime_routes;
 pub mod saga_engine;
 pub mod server;
+pub mod systemd_broker;
+pub mod systemd_templates;
+pub mod tar_zst;
+pub mod tenant_runtime;
+pub mod tenant_runtime_env;
+pub mod tenant_runtime_sql;
 
 #[cfg(test)]
 mod tests {
@@ -49,7 +64,8 @@ mod tests {
                 if raw.starts_with('/') {
                     let normalized = raw
                         .replace("{ref}", ":ref")
-                        .replace("{mutation_id}", ":mutation_id");
+                        .replace("{mutation_id}", ":mutation_id")
+                        .replace("{action}", ":action");
                     registered.push(normalized);
                 }
             }

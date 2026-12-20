@@ -124,6 +124,7 @@ png = "0.18.1"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 tiff = "0.11"
 flate2 = "1"
+zstd = "0.14.5"
 crc32fast = "1.5"
 moxcms = "0.8"
 jpeg-encoder = "0.7"

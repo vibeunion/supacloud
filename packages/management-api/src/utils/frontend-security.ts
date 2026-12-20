@@ -1,4 +1,20 @@
-import { isValidGatewayDomain, normalizeGatewayHost } from "./gateway-domains";
+function normalizeGatewayHost(host: string): string {
+  return host
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\.$/, "")
+    .replace(/:\d+$/, "");
+}
+
+function isValidGatewayDomain(domain: string): boolean {
+  const raw = domain.trim();
+  if (!raw || raw.includes("://") || /[/?#*]/.test(raw) || raw.length > 253) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(raw) || raw.includes(":")) return false;
+  const labels = raw.toLowerCase().split(".");
+  if (labels.length < 2 || /^\d+$/.test(labels[labels.length - 1] ?? "")) return false;
+  return labels.every((l) => l.length > 0 && l.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(l));
+}
 import type { FrontendDeployment } from "../types/frontend";
 
 export const MASKED_FRONTEND_VALUE = "********";

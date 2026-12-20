@@ -21,7 +21,7 @@ import { ApplicationActiveStorage } from "../../packages/management-api/src/serv
 import { ApplicationMigrations } from "../../packages/management-api/src/services/application-migrations";
 import { applicationRuntimePlan } from "../../packages/management-api/src/services/application-runtime";
 import { createApplicationActivationMutations } from "../../packages/management-api/src/services/application-activation";
-import type { ApplicationGatewayInput } from "../../packages/management-api/src/services/application-gateway";
+import type { ApplicationGatewayInput } from "../../packages/management-api/src/services/rust-opsd.service";
 import { createApplicationRoutes } from "../../packages/management-api/src/routes/applications";
 import { HttpTransport } from "../../packages/cli/src/shared/transports/http";
 import { registerApplicationTools } from "../../packages/cli/src/shared/tools/application-tools";

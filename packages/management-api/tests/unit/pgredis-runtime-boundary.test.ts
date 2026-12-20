@@ -95,12 +95,12 @@ describe("pgredis-runtime platform boundary", () => {
   });
 
   test("keeps PostgreSQL credentials and cache state out of the Worker singleton", () => {
-    const tenantRuntime = readRepoFile("packages/management-api/src/services/tenant-runtime.service.ts");
+    const tenantRuntime = readRepoFile("crates/opsd/src/tenant_runtime_env.rs");
     const edgeManager = readRepoFile("packages/management-api/src/plugins/edge-runtime-manager.ts");
     const managementConfig = readRepoFile("packages/management-api/src/config.ts");
     const sandbox = readRepoFile("packages/edge-runtime/runtime-sandbox.ts");
 
-    expect(tenantRuntime).not.toContain('renderSystemdEnvLine("SUPABASE_DB_URL"');
+    expect(tenantRuntime).not.toContain("SUPABASE_DB_URL");
     expect(edgeManager).not.toContain("...process.env");
     expect(edgeManager).toContain("EDGE_RUNTIME_USER requires setpriv");
     expect(managementConfig).toContain('process.platform === "linux" ? "supacloud-edge" : ""');

@@ -2,9 +2,8 @@ import { taskRepository } from "../repositories/task.repository";
 import { projectRepository } from "../repositories/project.repository";
 import { databaseService } from "./database.service";
 import { storageService } from "./storage.service";
-import { routerService } from "./router.service";
 import { rustOpsdService } from "./rust-opsd.service";
-import { tenantRuntimeService } from "./tenant-runtime.service";
+import { tenantRuntimeService } from "./rust-opsd.service";
 import { logger } from "../utils/logger";
 import { createPgListener, type PgListenerHandle } from "../lib/pg-listen";
 import { config } from "../config";
@@ -297,16 +296,9 @@ export class TaskWorker {
                         routingConfig.custom_domain = payload.domain.trim();
                     }
 
-                    const domains = routingConfig.custom_domain || routingConfig.api_domain || routingConfig.studio_domain
-                        ? {
-                            apiDomain: resolveProjectApiHost(project_ref, routingConfig),
-                            studioDomain: resolveProjectStudioHost(project_ref, routingConfig),
-                        }
-                        : undefined;
-
-                    const res = await routerService.addRoute(project_ref, domains);
-                    // API driven gateway no longer requires reload
-                    return res.success;
+                    void routingConfig;
+                    const res = await rustOpsdService.reconcileGateway({ projectRef: project_ref });
+                    return res.ok;
                 }
 
                 case "provision_gateway": {
@@ -394,7 +386,7 @@ export class TaskWorker {
 
                 case "cleanup_router": {
                     if (process.env.TEST_FIXED_JWT_SECRET) return true;
-                    await routerService.removeRoute(project_ref);
+                    await rustOpsdService.reconcileGateway({ projectRef: project_ref });
                     // API driven gateway no longer requires reload
                     return true;
                 }

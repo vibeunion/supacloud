@@ -1,53 +1,15 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import {
+  configureFrontendReleaseRecoveryPortForTests,
+  recoverFrontendReleasesBeforeServe,
+  stopFrontendReleaseRecoveryWorker,
+} from "../../src/workers/frontend-release-recovery.worker";
 
-const recoveryClaims: Array<Array<Record<string, unknown>>> = [];
+const batchCounts: number[] = [];
 let unresolved = false;
-const claimRecoverableFrontendReleases = mock(async () => recoveryClaims.shift() ?? []);
-const hasUnresolvedFrontendReleaseActivations = mock(async () => unresolved);
-const completeFailure = mock(async () => "updated" as const);
-const resume = mock(async () => ({}));
-const expectedFingerprint = "f".repeat(64);
-const frontendReleaseActivationFingerprint = mock(() => expectedFingerprint);
-const frontendReleaseActivationResourceKey = mock((deploymentId: string) =>
-  `v1/frontend_release/${Buffer.from(deploymentId).toString("base64url")}`);
-const assertActivationCheckpointIdentity = mock((
-  checkpoint: Record<string, unknown>,
-  identity: { projectRef: string; mutationId: string },
-) => {
-  const previous = checkpoint.previous_authority as Record<string, unknown> | null | undefined;
-  if (checkpoint.activation_id !== identity.mutationId
-    || previous && previous.project_ref !== identity.projectRef) {
-    throw new Error("Frontend release activation checkpoint identity is invalid");
-  }
-});
-
-mock.module("../../src/services/frontend-release-contract", () => ({
-  FRONTEND_GATEWAY_DURABILITY_UNKNOWN_CODE: "GATEWAY_DURABILITY_UNKNOWN",
-  assertActivationCheckpointIdentity,
-  frontendReleaseMutationPlatformSupported: () => true,
-  parseActivationCheckpoint: (checkpoint: unknown) => checkpoint,
-}));
-mock.module("../../src/services/frontend-release-activation", () => ({
-  frontendReleaseActivationFingerprint,
-  frontendReleaseActivationResourceKey,
-  FrontendReleaseActivationService: class {
-    resume = resume;
-  },
-}));
-mock.module("../../src/services/frontend-release-mutation", () => ({
-  claimRecoverableFrontendReleases,
-  frontendReleaseMutationStore: () => ({ completeFailure }),
-  hasUnresolvedFrontendReleaseActivations,
-}));
-mock.module("../../src/services/frontend-release-storage", () => ({
-  FrontendReleaseStorage: class {},
-}));
-mock.module("../../src/utils/logger", () => ({ logger: { error: () => undefined } }));
-
-const recoveryWorker = await import(
-  new URL("../../src/workers/frontend-release-recovery.worker.ts?startup-recovery-test", import.meta.url).href
-);
+const recoverBatch = mock(async () => batchCounts.shift() ?? 0);
+const hasUnresolved = mock(async () => unresolved);
 
 const indexSource = readFileSync(new URL("../../src/index.ts", import.meta.url), "utf8");
 const workerSource = readFileSync(
@@ -59,51 +21,32 @@ const selfHostCompose = readFileSync(
   "utf8",
 );
 
-function recoveryCheckpoint(mutationId: string): Record<string, unknown> {
-  return {
-    deployment_id: "example-web",
-    release_id: "a".repeat(64),
-    expected_active_release_id: "absent",
-    activation_id: mutationId,
-    expected_activation_id: "absent",
-    previous_authority: null,
-  };
-}
-
-function recoveryClaim(
-  mutationId: string,
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
-  return {
-    projectRef: "project_ref",
-    mutationId,
-    operation: "frontend.release.activate",
-    resourceKey: frontendReleaseActivationResourceKey("example-web"),
-    requestFingerprint: expectedFingerprint,
-    principal: { type: "project", id: "project:project_ref" },
-    checkpoint: recoveryCheckpoint(mutationId),
-    leaseToken: mutationId.replace("8000", "8001"),
-    fencingEpoch: 1,
-    ...overrides,
-  };
-}
-
-describe("frontend release startup recovery", () => {
+describe("frontend release startup recovery via supacloud-opsd RPC", () => {
   beforeEach(() => {
-    recoveryClaims.length = 0;
+    batchCounts.length = 0;
     unresolved = false;
-    claimRecoverableFrontendReleases.mockClear();
-    hasUnresolvedFrontendReleaseActivations.mockClear();
-    completeFailure.mockClear();
-    resume.mockClear();
-    assertActivationCheckpointIdentity.mockClear();
-    frontendReleaseActivationFingerprint.mockClear();
-    frontendReleaseActivationResourceKey.mockClear();
+    recoverBatch.mockReset();
+    recoverBatch.mockImplementation(async () => batchCounts.shift() ?? 0);
+    hasUnresolved.mockReset();
+    hasUnresolved.mockImplementation(async () => unresolved);
+    configureFrontendReleaseRecoveryPortForTests({
+      platformSupported: () => true,
+      recoverBatch,
+      hasUnresolved,
+    });
+  });
+
+  afterEach(() => {
+    stopFrontendReleaseRecoveryWorker();
+    configureFrontendReleaseRecoveryPortForTests(null);
   });
 
   test("settles activation recovery before gateway reconciliation and HTTP listen", () => {
     const durableGateIndex = indexSource.indexOf("await waitForGatewayBeforeServe()");
-    const strictHydrateIndex = indexSource.indexOf("rustOpsdService.waitForGatewayReady", indexSource.indexOf("async function waitForGatewayBeforeServe"));
+    const strictHydrateIndex = indexSource.indexOf(
+      "rustOpsdService.waitForGatewayReady",
+      indexSource.indexOf("async function waitForGatewayBeforeServe"),
+    );
     const recoveryIndex = indexSource.indexOf("await recoverFrontendReleasesBeforeServe()");
     const gatewayIndex = indexSource.indexOf("await reconcileGatewayBeforeServe()", recoveryIndex);
     const serveIndex = indexSource.indexOf("Bun.serve({");
@@ -148,58 +91,26 @@ describe("frontend release startup recovery", () => {
     expect(gwSource).not.toContain("condition: service_healthy");
   });
 
-  test("drains every full recovery batch before accepting a settled state", async () => {
-    recoveryClaims.push(Array.from({ length: 16 }, (_, index) => recoveryClaim(
-      `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
-    )), []);
+  test("drains every full recovery batch via supacloud-opsd before accepting a settled state", async () => {
+    batchCounts.push(16, 0);
 
-    await recoveryWorker.recoverFrontendReleasesBeforeServe();
+    await recoverFrontendReleasesBeforeServe();
 
-    expect(claimRecoverableFrontendReleases).toHaveBeenCalledTimes(2);
-    expect(resume).toHaveBeenCalledTimes(16);
-    expect(hasUnresolvedFrontendReleaseActivations).toHaveBeenCalledTimes(1);
+    expect(recoverBatch).toHaveBeenCalledTimes(2);
+    expect(hasUnresolved).toHaveBeenCalledTimes(1);
   });
 
-  test("propagates a recovery failure without reading it as settled", async () => {
-    recoveryClaims.push([recoveryClaim("00000000-0000-4000-8000-000000000001")]);
-    resume.mockRejectedValueOnce(new Error("route recovery failed"));
+  test("propagates an opsd recovery failure without reading it as settled", async () => {
+    recoverBatch.mockRejectedValueOnce(new Error("route recovery failed"));
 
-    await expect(recoveryWorker.recoverFrontendReleasesBeforeServe())
-      .rejects.toThrow("route recovery failed");
-    expect(hasUnresolvedFrontendReleaseActivations).not.toHaveBeenCalled();
+    await expect(recoverFrontendReleasesBeforeServe()).rejects.toThrow("route recovery failed");
+    expect(hasUnresolved).not.toHaveBeenCalled();
   });
 
   test("fails closed while a fresh lease or unknown outcome remains unresolved", async () => {
-    recoveryClaims.push([]);
+    batchCounts.push(0);
     unresolved = true;
 
-    await expect(recoveryWorker.recoverFrontendReleasesBeforeServe())
-      .rejects.toThrow("remains unresolved");
-    expect(resume).not.toHaveBeenCalled();
-  });
-
-  test("rejects a mismatched recovery identity before activation I/O", async () => {
-    const mutationId = "00000000-0000-4000-8000-000000000001";
-    recoveryClaims.push([recoveryClaim(mutationId, {
-      requestFingerprint: "e".repeat(64),
-    })]);
-
-    await expect(recoveryWorker.recoverFrontendReleasesBeforeServe())
-      .rejects.toThrow("claim identity is invalid");
-    expect(resume).not.toHaveBeenCalled();
-    expect(completeFailure).not.toHaveBeenCalled();
-  });
-
-  test("validates an empty-checkpoint claim envelope before terminalizing it", async () => {
-    const mutationId = "00000000-0000-4000-8000-000000000001";
-    recoveryClaims.push([recoveryClaim(mutationId, {
-      operation: "frontend.release.delete",
-      checkpoint: {},
-    })]);
-
-    await expect(recoveryWorker.recoverFrontendReleasesBeforeServe())
-      .rejects.toThrow("claim identity is invalid");
-    expect(completeFailure).not.toHaveBeenCalled();
-    expect(resume).not.toHaveBeenCalled();
+    await expect(recoverFrontendReleasesBeforeServe()).rejects.toThrow("remains unresolved");
   });
 });

@@ -22,7 +22,7 @@ mock.module("../../src/services/audit.service", () => ({ redactAuditValue: (valu
 mock.module("../../src/services/project-control-secrets.service", () => ({
   projectControlSecretsService: {},
 }));
-mock.module("../../src/services/tenant-runtime.service", () => ({ tenantRuntimeService: {} }));
+mock.module("../../src/services/rust-opsd.service", () => ({ tenantRuntimeService: {} }));
 
 const { authHooksRoutes } = await import(
   new URL("../../src/routes/auth-hooks.ts?auth-hooks-routes-test", import.meta.url).href

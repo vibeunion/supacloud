@@ -11,7 +11,7 @@ import { parseDeliveryOptions } from "../packages/delivery/src/delivery-schema";
 import { createDeliveryPlan } from "../packages/compiler/src/delivery-plan";
 import type { ApplicationGraph } from "../packages/compiler/src/types";
 import { applicationRuntimePlan, ApplicationSystemdRuntime } from "../packages/management-api/src/services/application-runtime";
-import { assertManagedSystemdUnitContent } from "../packages/management-api/src/services/systemd-unit-broker";
+import { assertManagedSystemdUnitContent } from "../packages/management-api/tests/helpers/opsd-systemd-cli";
 import { runtimeInput } from "../packages/management-api/tests/helpers/application-runtime";
 import { ApplicationReadiness } from "../packages/management-api/src/services/application-readiness";
 import { executionQueueOptions, workerEnvelope, workerExecutionFromEnvironment } from "../packages/worker/src/execution-group";

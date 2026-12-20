@@ -17,7 +17,7 @@ import {
   tenantRuntimeService,
   type PostrustRuntimeStatus,
   type ProjectServiceStatus,
-} from "../../src/services/tenant-runtime.service";
+} from "../../src/services/rust-opsd.service";
 
 const app = new Elysia().use(projectServiceRoutes);
 const authHeaders = { Authorization: "Bearer dev-master-token" };

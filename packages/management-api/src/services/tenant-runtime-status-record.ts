@@ -1,5 +1,5 @@
 import { parsePostrustDesiredState } from "./tenant-runtime-desired-state";
-import type { PostrustRuntimeStatus } from "./tenant-runtime.service";
+import type { PostrustRuntimeStatus } from "./rust-opsd.service";
 
 export class InvalidPostrustRuntimeTargetError extends Error {
   constructor() {

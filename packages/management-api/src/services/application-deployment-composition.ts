@@ -35,7 +35,7 @@ import { createApplicationSmokeVerifier } from "./application-smoke";
 import { ApplicationDeployPlans } from "./application-deploy-plan";
 import { ApplicationDeploymentOrchestrator } from "./application-deployment-orchestrator";
 import { frontendReleaseService } from "./frontend-release.service";
-import { tenantRuntimeService } from "./tenant-runtime.service";
+import { tenantRuntimeService } from "./rust-opsd.service";
 import { provisionApplicationWorkerQueues } from "./application-worker-queues";
 
 type CompatibilityInput = Parameters<
@@ -71,12 +71,12 @@ export async function verifyApplicationPlatformAvailability(
     throwCompatibility("APPLICATION_RUNTIME_ENVIRONMENT_MISMATCH");
   }
 
-  const runtime = await (await import("./tenant-runtime.service")).tenantRuntimeService.checkStatus(projectRef);
+  const runtime = await (await import("./rust-opsd.service")).tenantRuntimeService.checkStatus(projectRef);
   if (runtime.status !== "running" || runtime.health !== "healthy") {
     throwCompatibility("APPLICATION_TENANT_RUNTIME_NOT_READY");
   }
 
-  const postrust = await (await import("./tenant-runtime.service"))
+  const postrust = await (await import("./rust-opsd.service"))
     .tenantRuntimeService.statusPostrust(projectRef);
   if (postrust.health !== "healthy" || postrust.actual !== "running") {
     throwCompatibility("APPLICATION_POSTRUST_NOT_READY");

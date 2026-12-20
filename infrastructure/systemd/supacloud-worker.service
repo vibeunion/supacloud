@@ -18,6 +18,7 @@ EnvironmentFile=-/etc/supabase/management-api.env
 Environment=SUPACLOUD_PROCESS_ROLE=worker
 Environment=SUPACLOUD_WORKER_HEALTH_PORT=9099
 Environment=SUPACLOUD_DISTRIBUTED_STATE=postgres
+Environment=WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock
 
 ExecStart=/usr/local/bin/supacloud --role=worker
 Restart=on-failure

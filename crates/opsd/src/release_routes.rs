@@ -1,0 +1,666 @@
+//! Unified Wave 2 HTTP + CLI host RPC dispatcher for immutable frontend releases, content-addressed
+//! blobs, 3-phase CAS frontend activation/recovery, and application release/runtime/readiness/state.
+
+use crate::application_release::{
+    ApplicationReleaseStorage, ApplicationStateStorage, APPLICATION_RELEASES_BASE_DIR,
+    APPLICATION_STATE_BASE_DIR,
+};
+use crate::application_runtime::{
+    application_runtime_plan_with_root, inspect_application_readiness,
+    inspect_application_systemd_units, install_application_systemd_units,
+    prepare_application_runtime_files, require_application_ready,
+    require_stopped_application_systemd_units, start_application_systemd_units,
+    stop_application_systemd_units, ApplicationRuntimeInput, APPLICATION_RUNTIME_ROOT,
+};
+use crate::frontend_activation::{ActivateFrontendReleaseInput, FrontendReleaseHostEngine};
+use crate::frontend_release::{FrontendReleaseError, FRONTEND_RELEASE_LIST_DEFAULT_LIMIT};
+use crate::server::{authorized, OpsdAppState};
+use crate::tar_zst::FrontendManifestFileEntry;
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use base64::Engine;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+
+fn frontend_err(err: FrontendReleaseError) -> (u16, Value) {
+    (
+        err.status_code,
+        json!({
+            "ok": false,
+            "code": err.code,
+            "error_code": err.code,
+            "error": err.message,
+            "message": err.message,
+        }),
+    )
+}
+
+fn app_err(code: impl Into<String>, status: u16) -> (u16, Value) {
+    let c = code.into();
+    (
+        status,
+        json!({
+            "ok": false,
+            "code": c,
+            "error_code": c,
+            "error": c,
+            "message": c,
+        }),
+    )
+}
+
+fn str_field<'a>(payload: &'a Value, key: &str) -> Result<&'a str, (u16, Value)> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| app_err(format!("MISSING_FIELD_{}", key.to_ascii_uppercase()), 400))
+}
+
+fn decode_b64_field(payload: &Value, key: &str) -> Result<Vec<u8>, (u16, Value)> {
+    let raw = str_field(payload, key)?;
+    base64::engine::general_purpose::STANDARD
+        .decode(raw.as_bytes())
+        .map_err(|_| app_err("INVALID_BASE64_PAYLOAD", 400))
+}
+
+fn app_storage(payload: &Value) -> ApplicationReleaseStorage {
+    let base = payload
+        .get("baseDir")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(APPLICATION_RELEASES_BASE_DIR);
+    ApplicationReleaseStorage::new(base)
+}
+
+fn app_state_storage(payload: &Value) -> ApplicationStateStorage {
+    let root = payload
+        .get("root")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(APPLICATION_STATE_BASE_DIR);
+    ApplicationStateStorage::new(root)
+}
+
+pub async fn dispatch_release_rpc(
+    frontend_engine: &FrontendReleaseHostEngine,
+    action: &str,
+    payload: Value,
+) -> (u16, Value) {
+    match dispatch_inner(frontend_engine, action, payload).await {
+        Ok(val) => (200, json!({ "ok": true, "result": val })),
+        Err(pair) => pair,
+    }
+}
+
+async fn dispatch_inner(
+    frontend_engine: &FrontendReleaseHostEngine,
+    action: &str,
+    payload: Value,
+) -> Result<Value, (u16, Value)> {
+    let custom_base = payload.get("baseDir").and_then(Value::as_str);
+    let fe_storage = frontend_engine.storage_for(custom_base);
+
+    match action {
+        // === Frontend Release Host RPCs ===
+        "frontend.assert_supported" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            fe_storage
+                .assert_mutation_supported(p, d)
+                .map_err(frontend_err)?;
+            Ok(json!({ "supported": true }))
+        }
+        "frontend.create_release" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let expected_sha = payload.get("expectedSha256").and_then(Value::as_str);
+            let bytes = if let Some(archive_path) = payload
+                .get("archivePath")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                std::fs::read(archive_path).map_err(|e| {
+                    frontend_err(FrontendReleaseError::new(
+                        "FRONTEND_RELEASE_ARCHIVE_INVALID",
+                        400,
+                        e.to_string(),
+                    ))
+                })?
+            } else {
+                decode_b64_field(&payload, "archiveBase64")?
+            };
+            let rec = fe_storage
+                .create_release_from_bytes(p, d, &bytes, expected_sha)
+                .map_err(frontend_err)?;
+            serde_json::to_value(rec).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.get_release" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let r = str_field(&payload, "releaseId")?;
+            let rec = fe_storage.release_record(p, d, r).map_err(frontend_err)?;
+            serde_json::to_value(rec).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.list_releases" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let cursor = payload.get("cursor").and_then(Value::as_str);
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(FRONTEND_RELEASE_LIST_DEFAULT_LIMIT);
+            let inv = fe_storage
+                .list_releases(p, d, cursor, limit)
+                .map_err(frontend_err)?;
+            serde_json::to_value(inv).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.active_snapshot" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let snap = frontend_engine
+                .active_release_snapshot(&fe_storage, p, d)
+                .await
+                .map_err(frontend_err)?;
+            serde_json::to_value(snap).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.rollback_snapshot" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let snap = frontend_engine
+                .rollback_snapshot(&fe_storage, p, d)
+                .await
+                .map_err(frontend_err)?;
+            serde_json::to_value(snap).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.prune_releases" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let keep = payload
+                .get("keep")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    frontend_err(FrontendReleaseError::new(
+                        "FRONTEND_RELEASE_RETENTION_INVALID",
+                        400,
+                        "Missing keep count",
+                    ))
+                })? as usize;
+            let dry_run = payload
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    frontend_err(FrontendReleaseError::new(
+                        "FRONTEND_RELEASE_RETENTION_INVALID",
+                        400,
+                        "Missing dryRun boolean",
+                    ))
+                })?;
+            let receipt = frontend_engine
+                .prune_releases(&fe_storage, p, d, keep, dry_run)
+                .await
+                .map_err(frontend_err)?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.activate_release" => {
+            let input: ActivateFrontendReleaseInput = serde_json::from_value(
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| {
+                frontend_err(FrontendReleaseError::new(
+                    "FRONTEND_RELEASE_MUTATION_INVALID",
+                    400,
+                    e.to_string(),
+                ))
+            })?;
+            let act = frontend_engine
+                .activate_release(&fe_storage, input)
+                .await
+                .map_err(frontend_err)?;
+            serde_json::to_value(act).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.status" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let active = fe_storage.active_release(p, d).map_err(frontend_err)?;
+            let build_dir = active.as_ref().map(|a| {
+                fe_storage
+                    .release_build_dir(p, d, &a.release_id)
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            let unresolved = frontend_engine
+                .has_unresolved_activation(p, d)
+                .await
+                .map_err(frontend_err)?;
+            Ok(json!({
+                "activeReleaseId": active.as_ref().map(|a| a.release_id.clone()),
+                "activeActivationId": active.as_ref().map(|a| a.activation_id.clone()),
+                "activeBuildDir": build_dir,
+                "hasActiveRelease": active.is_some(),
+                "hasUnresolvedActivation": unresolved,
+            }))
+        }
+        "frontend.plan_blobs" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let entries: Vec<FrontendManifestFileEntry> = serde_json::from_value(
+                payload.get("entries").cloned().unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| {
+                frontend_err(FrontendReleaseError::new(
+                    "FRONTEND_RELEASE_MANIFEST_INVALID",
+                    400,
+                    e.to_string(),
+                ))
+            })?;
+            let plan = fe_storage
+                .plan_blob_release(p, d, &entries)
+                .map_err(frontend_err)?;
+            serde_json::to_value(plan).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.commit_blob" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let blob_sha = str_field(&payload, "blobSha256")?;
+            let expected_sha = payload.get("expectedSha256").and_then(Value::as_str);
+            let bytes = if let Some(blob_path) = payload
+                .get("blobPath")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                std::fs::read(blob_path).map_err(|e| {
+                    frontend_err(FrontendReleaseError::new(
+                        "FRONTEND_RELEASE_BLOB_INVALID",
+                        400,
+                        e.to_string(),
+                    ))
+                })?
+            } else {
+                decode_b64_field(&payload, "blobBase64")?
+            };
+            let receipt = fe_storage
+                .commit_blob_bytes(p, d, blob_sha, &bytes, expected_sha)
+                .map_err(frontend_err)?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.assemble_blobs" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let entries: Vec<FrontendManifestFileEntry> = serde_json::from_value(
+                payload.get("entries").cloned().unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| {
+                frontend_err(FrontendReleaseError::new(
+                    "FRONTEND_RELEASE_MANIFEST_INVALID",
+                    400,
+                    e.to_string(),
+                ))
+            })?;
+            let rec = fe_storage
+                .assemble_release_from_blobs(p, d, &entries)
+                .map_err(frontend_err)?;
+            serde_json::to_value(rec).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.gc_blobs" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            if frontend_engine
+                .has_unresolved_activation(p, d)
+                .await
+                .map_err(frontend_err)?
+            {
+                return Err(frontend_err(FrontendReleaseError::new(
+                    "FRONTEND_RELEASE_BUSY",
+                    409,
+                    "Frontend release activation remains unresolved",
+                )));
+            }
+            let receipt = fe_storage
+                .gc_unreferenced_blobs(p, d)
+                .map_err(frontend_err)?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "frontend.recover_batch" => {
+            let owner = payload
+                .get("leaseOwner")
+                .and_then(Value::as_str)
+                .unwrap_or("supacloud-opsd:frontend-recovery");
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(16);
+            let recovered = frontend_engine
+                .recover_available_batch(&fe_storage, owner, limit)
+                .await
+                .map_err(frontend_err)?;
+            Ok(json!({ "recovered": recovered }))
+        }
+
+        // === Application Release, Runtime, Readiness & State Host RPCs ===
+        "application.import_release" => {
+            let storage = app_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let manifest_path = str_field(&payload, "manifestPath")?;
+            let expected_objects: BTreeMap<String, String> = serde_json::from_value(
+                payload
+                    .get("expectedObjects")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
+            )
+            .map_err(|_| app_err("APPLICATION_RELEASE_INVALID", 400))?;
+            let rec = storage
+                .import_release(p, a, FsPath::new(manifest_path), &expected_objects)
+                .map_err(|e| app_err(e.code, e.status_code))?;
+            serde_json::to_value(rec).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.list_releases" => {
+            let storage = app_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let cursor = payload.get("cursor").and_then(Value::as_str);
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(50);
+            let inv = storage
+                .list_releases(p, a, cursor, limit)
+                .map_err(|e| app_err(e.code, e.status_code))?;
+            serde_json::to_value(inv).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.read_release" => {
+            let storage = app_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let r = str_field(&payload, "releaseId")?;
+            let rec = storage
+                .read_release(p, a, r)
+                .map_err(|e| app_err(e.code, e.status_code))?;
+            serde_json::to_value(rec).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.read_archive" => {
+            let storage = app_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let r = str_field(&payload, "releaseId")?;
+            let (rec, arch) = storage
+                .read_archive(p, a, r)
+                .map_err(|e| app_err(e.code, e.status_code))?;
+            let objects_json: Vec<Value> = arch
+                .objects
+                .iter()
+                .map(|o| {
+                    let files_b64: BTreeMap<String, String> = o
+                        .files
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                base64::engine::general_purpose::STANDARD.encode(v),
+                            )
+                        })
+                        .collect();
+                    let obj_meta = arch
+                        .manifest
+                        .get("objects")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| {
+                            arr.iter()
+                                .find(|item| item.get("name").and_then(Value::as_str) == Some(&o.name))
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| json!({ "name": o.name, "objectId": o.object_id }));
+                    json!({
+                        "object": obj_meta,
+                        "filesBase64": files_b64,
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "record": rec,
+                "manifest": arch.manifest,
+                "objects": objects_json,
+            }))
+        }
+        "application.read_migrations" => {
+            let storage = app_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let r = str_field(&payload, "releaseId")?;
+            let (rec, migs) = storage
+                .read_migrations(p, a, r)
+                .map_err(|e| app_err(e.code, e.status_code))?;
+            Ok(json!({
+                "record": rec,
+                "archives": migs,
+            }))
+        }
+        "application.materialize_release" => {
+            let storage = app_storage(&payload);
+            let sp = str_field(&payload, "sourceProjectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let sr = str_field(&payload, "sourceReleaseId")?;
+            let tp = str_field(&payload, "targetProjectRef")?;
+            let exp_sha = payload.get("expectedManifestSha256").and_then(Value::as_str);
+            let rec = storage
+                .materialize_release(sp, a, sr, tp, exp_sha)
+                .map_err(|e| app_err(e.code, e.status_code))?;
+            serde_json::to_value(rec).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.runtime_plan" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let root = payload
+                .get("runtimeRoot")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(APPLICATION_RUNTIME_ROOT);
+            let plan = application_runtime_plan_with_root(&input, FsPath::new(root))
+                .map_err(|e| app_err(e, 400))?;
+            serde_json::to_value(plan).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.prepare_runtime_files" => {
+            let storage = app_storage(&payload);
+            let runtime_root = PathBuf::from(
+                payload
+                    .get("runtimeRoot")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(APPLICATION_RUNTIME_ROOT),
+            );
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload.get("input").cloned().unwrap_or_else(|| json!({})),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let env: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_value(
+                payload
+                    .get("environment")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
+            )
+            .map_err(|_| app_err("APPLICATION_RUNTIME_ENVIRONMENT_INVALID", 400))?;
+            let dir = prepare_application_runtime_files(&storage, &runtime_root, &input, &env)
+                .map_err(|e| app_err(e, 409))?;
+            Ok(json!({ "directory": dir }))
+        }
+        "application.systemd_install" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let plan = install_application_systemd_units(&input)
+                .await
+                .map_err(|e| app_err(e, 500))?;
+            serde_json::to_value(plan).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.systemd_start" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let obs = start_application_systemd_units(&input)
+                .await
+                .map_err(|e| app_err(e, 500))?;
+            serde_json::to_value(obs).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.systemd_stop" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let obs = stop_application_systemd_units(&input)
+                .await
+                .map_err(|e| app_err(e, 500))?;
+            serde_json::to_value(obs).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.systemd_require_stopped" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let obs = require_stopped_application_systemd_units(&input)
+                .await
+                .map_err(|e| app_err(e, 409))?;
+            serde_json::to_value(obs).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.systemd_inspect" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let obs = inspect_application_systemd_units(&input)
+                .await
+                .map_err(|e| app_err(e, 500))?;
+            serde_json::to_value(obs).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.readiness_inspect" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload.get("input").cloned().unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let report = inspect_application_readiness(&input)
+                .await
+                .map_err(|e| app_err(e, 500))?;
+            serde_json::to_value(report).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.readiness_require_ready" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload.get("input").cloned().unwrap_or_else(|| json!({})),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let wait_ms = payload
+                .get("waitMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(30_000);
+            match require_application_ready(&input, wait_ms).await {
+                Ok(report) => serde_json::to_value(report).map_err(|e| app_err(e.to_string(), 500)),
+                Err(report) => Err((
+                    503,
+                    json!({
+                        "ok": false,
+                        "code": "APPLICATION_NOT_READY",
+                        "error_code": "APPLICATION_NOT_READY",
+                        "report": report,
+                    }),
+                )),
+            }
+        }
+        "application.active_read" => {
+            let state_store = app_state_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let e = str_field(&payload, "environmentId")?;
+            let rec = state_store
+                .read_active(p, a, e)
+                .map_err(|err| app_err(err, 409))?;
+            Ok(rec.unwrap_or(Value::Null))
+        }
+        "application.active_write" => {
+            let state_store = app_state_storage(&payload);
+            let rec = payload
+                .get("record")
+                .ok_or_else(|| app_err("APPLICATION_ACTIVE_INVALID", 400))?;
+            let expected = payload.get("expectedActivationId").and_then(Value::as_str);
+            state_store
+                .write_active(rec, expected)
+                .map_err(|err| app_err(err, 409))?;
+            Ok(json!({ "written": true }))
+        }
+        "application.active_confirm" => {
+            let state_store = app_state_storage(&payload);
+            let rec = payload
+                .get("record")
+                .ok_or_else(|| app_err("APPLICATION_ACTIVE_INVALID", 400))?;
+            state_store
+                .confirm_active(rec)
+                .map_err(|err| app_err(err, 409))?;
+            Ok(json!({ "confirmed": true }))
+        }
+        "application.active_clear" => {
+            let state_store = app_state_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let e = str_field(&payload, "environmentId")?;
+            let exp = str_field(&payload, "expectedActivationId")?;
+            state_store
+                .clear_active(p, a, e, exp)
+                .map_err(|err| app_err(err, 409))?;
+            Ok(json!({ "cleared": true }))
+        }
+        "application.evidence_read" => {
+            let state_store = app_state_storage(&payload);
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let e = str_field(&payload, "environmentId")?;
+            let ev = state_store
+                .read_evidence(p, a, e)
+                .map_err(|err| app_err(err, 409))?;
+            Ok(ev.unwrap_or(Value::Null))
+        }
+        "application.evidence_write" => {
+            let state_store = app_state_storage(&payload);
+            let ev = payload
+                .get("evidence")
+                .ok_or_else(|| app_err("APPLICATION_DEPLOYMENT_EVIDENCE_INVALID", 400))?;
+            state_store
+                .write_evidence(ev)
+                .map_err(|err| app_err(err, 409))
+        }
+        other => Err(app_err(format!("UNKNOWN_RELEASE_RPC_ACTION:{other}"), 404)),
+    }
+}
+
+pub async fn http_release_rpc(
+    State(state): State<Arc<OpsdAppState>>,
+    headers: HeaderMap,
+    Path(action): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    if !authorized(&headers, state.control_token.as_deref()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "UNAUTHORIZED" })),
+        )
+            .into_response();
+    }
+    let (status_u16, body) = dispatch_release_rpc(&state.frontend_release, &action, payload).await;
+    let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(body)).into_response()
+}

@@ -5,7 +5,7 @@ import { sql } from "../db";
 import { stableSha256, stableStringify } from "../utils/stable-json";
 import { applicationRuntimePlan, type ApplicationRuntimeInput } from "./application-runtime";
 import type { ApplicationTargetEnvironment } from "./application-runtime-files";
-import { applicationGatewayRoute, type ApplicationGatewayInput } from "./application-gateway";
+import { assertValidApplicationGatewayHosts, type ApplicationGatewayInput } from "./rust-opsd.service";
 import {
   checkpointProjectMutation, isProjectMutationId, projectMutationResourceKey,
   type MutationLeaseInput, type MutationPrincipal, type ProjectMutationState,
@@ -102,7 +102,7 @@ function activeRecord(
   configurationId?: string, promotionMutationId?: string,
 ): ApplicationActiveRecord {
   const plan = applicationRuntimePlan(runtime);
-  if (hosts !== undefined) applicationGatewayRoute({ runtime, hosts });
+  if (hosts !== undefined) assertValidApplicationGatewayHosts({ runtime, hosts });
   if (configurationId !== undefined && !Value.Check(ApplicationConfigurationIdSchema, configurationId)) {
     throw new Error("APPLICATION_CONFIGURATION_INVALID_ID");
   }
@@ -132,7 +132,7 @@ export function parseApplicationActiveRecord(candidate: unknown, desired: {
     throw new Error("APPLICATION_ACTIVE_INVALID");
   }
   applicationRuntimePlan(value.runtime);
-  if (value.hosts !== undefined) applicationGatewayRoute({ runtime: value.runtime, hosts: value.hosts });
+  if (value.hosts !== undefined) assertValidApplicationGatewayHosts({ runtime: value.runtime, hosts: value.hosts });
   if (value.runtime.release.project_ref !== desired.release.project_ref
     || value.runtime.release.application_id !== desired.release.application_id
     || value.runtime.environmentId !== desired.environmentId) throw new Error("APPLICATION_ACTIVE_IDENTITY_MISMATCH");

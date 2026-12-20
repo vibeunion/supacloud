@@ -6,6 +6,7 @@
 use crate::compiler::{
     read_frontend_static_root, verify_application_activation, verify_application_activation_absent,
 };
+use crate::control_plane::handle_control_plane_request;
 use crate::providers::{
     certificate_provider, compute_toml_sha256, reload_from_manager, validate_and_apply_config,
 };
@@ -707,6 +708,24 @@ impl Plugin for SupacloudAdminPlugin {
             .get(header::ACCEPT)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("application/toml"));
+
+        if path.starts_with("/api/v1/projects/")
+            || path.starts_with("/api/v1/gateway/")
+            || path == "/api/v1/applications/validate-route"
+        {
+            let body = match Self::read_body_bytes(session, 4 * 1024 * 1024).await {
+                Ok(b) => b,
+                Err(err_resp) => return Ok(RequestPluginResult::Respond(err_resp)),
+            };
+            if let Some((cp_resp, maybe_hash)) =
+                handle_control_plane_request(&self.reconciler, &method, &path, &body).await
+            {
+                if let Some(h) = maybe_hash {
+                    self.set_active_hash(h);
+                }
+                return Ok(RequestPluginResult::Respond(cp_resp));
+            }
+        }
 
         let resp = match (method, path.as_str()) {
             (Method::GET, "/health") | (Method::GET, "/api/basic") => self.handle_get_basic().await,
