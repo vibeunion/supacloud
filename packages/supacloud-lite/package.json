@@ -77,7 +77,7 @@
     "@electric-sql/pglite-tools-v18": "npm:@electric-sql/pglite-tools@0.4.0",
     "@electric-sql/pglite-v18": "npm:@electric-sql/pglite@0.5.16",
     "@supacloud/db": "file:../db",
-    "graphql": "16.14.2",
+    "graphql": "17.1.0",
     "fast-xml-parser": "5.12.1",
     "tar": "8.1.5",
     "typebox": "1.4.9"
