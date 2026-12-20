@@ -25,6 +25,8 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DaemonPersonality {
+    Api,
+    InitDb,
     Opsd,
     DataGateway,
     WorkerSupervisor,
@@ -65,6 +67,7 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         "build-offline-bundle" => Some(DaemonPersonality::BuildOfflineBundle),
         "verify-offline-bundle" => Some(DaemonPersonality::VerifyOfflineBundle),
         "linux-delivery-acceptance" => Some(DaemonPersonality::LinuxDeliveryAcceptance),
+        "init-db" => Some(DaemonPersonality::InitDb),
         "init-env" => Some(DaemonPersonality::InitEnv),
         "render-podman-env" => Some(DaemonPersonality::RenderPodmanEnv),
         "podman-helper" => Some(DaemonPersonality::PodmanHelper),
@@ -110,6 +113,10 @@ fn detect_personality(
         .unwrap_or(argv0);
 
     match bin_name {
+        "supacloud" | "supacloud-api" => return Ok((DaemonPersonality::Api, false)),
+        name if name.starts_with("supacloud-linux-") || name.starts_with("supacloud-macos-") => {
+            return Ok((DaemonPersonality::Api, false))
+        }
         "supacloud-opsd" | "opsd" => return Ok((DaemonPersonality::Opsd, false)),
         "supacloud-data-gateway" | "data-gateway" => {
             return Ok((DaemonPersonality::DataGateway, false))
@@ -137,6 +144,7 @@ fn detect_personality(
     }
 
     match first_arg.unwrap_or("") {
+        "api" | "supacloud-api" | "control-bff" => Ok((DaemonPersonality::Api, true)),
         "opsd" | "supacloud-opsd" => Ok((DaemonPersonality::Opsd, true)),
         "data-gateway" | "supacloud-data-gateway" => Ok((DaemonPersonality::DataGateway, true)),
         "worker-supervisor" | "supacloud-worker-supervisor" => {
@@ -343,6 +351,21 @@ fn main() {
 
     rt.block_on(async move {
         match personality {
+            DaemonPersonality::Api => {
+                supacloud_runtime_core::init_tracing("info,supacloud_control_bff=debug");
+                let code = supacloud_control_bff::run_control_bff_cli(&forwarded_args).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+            DaemonPersonality::InitDb => {
+                supacloud_runtime_core::init_tracing("info,supacloud_meta_db=debug");
+                let code =
+                    supacloud_control_bff::run_control_bff_cli(&["--init-db".to_owned()]).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
             DaemonPersonality::Opsd => {
                 supacloud_runtime_core::init_tracing("info,supacloud_opsd=debug");
                 supacloud_opsd::entry::run_opsd_with_args(&forwarded_args).await;
@@ -476,6 +499,18 @@ mod tests {
         assert_eq!(
             detect_personality("/tmp/acceptance/linux-delivery-acceptance", None).unwrap(),
             (DaemonPersonality::LinuxDeliveryAcceptance, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud", Some("--role=api")).unwrap(),
+            (DaemonPersonality::Api, false)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("api")).unwrap(),
+            (DaemonPersonality::Api, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("init-db")).unwrap(),
+            (DaemonPersonality::InitDb, true)
         );
         assert!(detect_personality("supacloud-platformd", Some("unknown")).is_err());
     }

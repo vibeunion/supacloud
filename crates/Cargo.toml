@@ -4,6 +4,9 @@ members = [
     "contracts",
     "fs-authority",
     "runtime-core",
+    "meta-db",
+    "studio-host",
+    "control-bff",
     "realtime-core",
     "realtime-gateway",
     "jit-gateway",
@@ -21,6 +24,9 @@ default-members = [
     "contracts",
     "fs-authority",
     "runtime-core",
+    "meta-db",
+    "studio-host",
+    "control-bff",
     "realtime-core",
     "realtime-gateway",
     "jit-gateway",
@@ -43,6 +49,9 @@ license = "Apache-2.0"
 supacloud-contracts = { path = "contracts" }
 supacloud-fs-authority = { path = "fs-authority" }
 supacloud-runtime-core = { path = "runtime-core" }
+supacloud-meta-db = { path = "meta-db" }
+supacloud-studio-host = { path = "studio-host" }
+supacloud-control-bff = { path = "control-bff" }
 supacloud-realtime-core = { path = "realtime-core" }
 supacloud-image-core = { path = "image-core" }
 supacloud-pdf-helper = { path = "pdf-helper" }

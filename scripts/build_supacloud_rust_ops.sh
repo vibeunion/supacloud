@@ -7,6 +7,7 @@ TARGET="${SUPACLOUD_RUST_OPS_TARGET:-}"
 SUFFIX="${SUPACLOUD_RUST_OPS_SUFFIX:-}"
 EMIT_PLATFORMD="${SUPACLOUD_EMIT_PLATFORMD:-false}"
 EMIT_JIT_GATEWAY="${SUPACLOUD_EMIT_JIT_GATEWAY:-false}"
+EMIT_API_BINARY="${SUPACLOUD_EMIT_API_BINARY:-false}"
 LINK_MODE="${SUPACLOUD_RUST_OPS_LINK_MODE:-copy}"
 
 mkdir -p "$OUT_DIR"
@@ -47,6 +48,9 @@ SERVICES=(
 )
 if [[ "$EMIT_JIT_GATEWAY" == "true" ]]; then
     SERVICES+=("supacloud-jit-gateway")
+fi
+if [[ "$EMIT_API_BINARY" == "true" ]]; then
+    SERVICES+=("supacloud-api")
 fi
 
 BINS=()

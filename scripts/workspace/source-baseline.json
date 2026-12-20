@@ -5,22 +5,6 @@
   "entries": [
     {
       "code": "WS_PRIVATE_IMPORT",
-      "file": "packages/admin/src/shared/releases/local-upgrade-bundle.ts",
-      "specifier": "../../../../management-api/src/release-manifest",
-      "fingerprint": "4f229757c5f38a1d4b7c2e2686dfe625609a99676cf9cfa9d5762f5561c0c15f",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_UNDECLARED_IMPORT",
-      "file": "packages/admin/src/shared/releases/local-upgrade-bundle.ts",
-      "specifier": "../../../../management-api/src/release-manifest",
-      "fingerprint": "4f229757c5f38a1d4b7c2e2686dfe625609a99676cf9cfa9d5762f5561c0c15f",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_PRIVATE_IMPORT",
       "file": "packages/admin/src/shared/schema.ts",
       "specifier": "../../../cli/src/shared/schema",
       "fingerprint": "7a785c041e6fb6ec7da664036563818ae70b449c2bf9bc3b760579e045aa1481",
