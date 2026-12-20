@@ -12,7 +12,7 @@ import { config } from "../config";
 import { sql } from "../db";
 import { stableSha256, stableStringify } from "../utils/stable-json";
 import { normalizeProjectConfig } from "../utils/project-config";
-import { applicationRuntimePlan, type ApplicationRuntimeInput } from "./application-runtime";
+import { applicationRuntimePlan, type ApplicationRuntimeInput } from "./rust-opsd.service";
 
 export interface ApplicationRuntimeAllocationInput {
   runtime: Omit<ApplicationRuntimeInput, "ports">;

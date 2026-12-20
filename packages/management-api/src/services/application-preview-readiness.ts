@@ -1,5 +1,5 @@
-import type { ApplicationActiveStorage } from "./application-active-storage";
-import type { ApplicationReadiness } from "./application-readiness";
+import type { ApplicationActiveStorage } from "./rust-opsd.service";
+import type { ApplicationReadiness } from "./rust-opsd.service";
 import type { ApplicationPreviewProbeInput } from "./application-preview-contract";
 import { stableStringify } from "../utils/stable-json";
 

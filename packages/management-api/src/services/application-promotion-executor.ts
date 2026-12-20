@@ -8,14 +8,14 @@ import {
 } from "./application-promotion";
 import { ApplicationMigrations, ApplicationMigrationError } from "./application-migrations";
 import { ApplicationReleaseTransferError, type ApplicationReleaseTransfers } from "./application-release-transfer";
-import type { ApplicationReleaseStorage } from "./application-release-storage";
+import type { ApplicationReleaseStorage } from "./rust-opsd.service";
 import {
   applicationActivationMutations, type ApplicationActivationMutations, type ApplicationActiveRecord,
 } from "./application-activation";
 import { isProjectMutationId, type MutationPrincipal, type MutationLeaseInput, type ProjectMutationState } from "./project-mutation.service";
 import { stableSha256, stableStringify } from "../utils/stable-json";
-import type { ApplicationActiveStorage } from "./application-active-storage";
-import type { ApplicationDeploymentEvidenceStorage } from "./application-deployment-evidence";
+import type { ApplicationActiveStorage } from "./rust-opsd.service";
+import type { ApplicationDeploymentEvidenceStorage } from "./rust-opsd.service";
 import {
   applicationPromotionFingerprint, applicationPromotionResource, parseApplicationPromotionCheckpoint,
   applicationPromotionReceipt,

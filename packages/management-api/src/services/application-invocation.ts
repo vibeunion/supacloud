@@ -1,4 +1,4 @@
-import { ApplicationActiveStorage } from "./application-active-storage";
+import { ApplicationActiveStorage } from "./rust-opsd.service";
 import type { ApplicationActiveRecord } from "./application-activation";
 
 const MAX_RESPONSE_BYTES = 256 * 1024;

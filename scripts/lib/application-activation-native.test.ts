@@ -10,7 +10,7 @@ import {
   ApplicationActivationService, createApplicationActivationMutations,
   type ActivateApplicationInput, type ApplicationActiveRecord,
 } from "../../packages/management-api/src/services/application-activation";
-import { ApplicationActiveStorage } from "../../packages/management-api/src/services/application-active-storage";
+import { ApplicationActiveStorage } from "../../packages/management-api/src/services/rust-opsd.service";
 import { runtimeInput } from "../../packages/management-api/tests/helpers/application-runtime";
 import { MANAGEMENT_SQL_IDLE_TIMEOUT } from "../../packages/management-api/src/db";
 

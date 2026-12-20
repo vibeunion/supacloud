@@ -15,7 +15,7 @@ import {
   type ApplicationPreviewReceipt,
   type StoredApplicationPreview,
 } from "./application-preview-contract";
-import type { ApplicationReleaseStorage } from "./application-release-storage";
+import type { ApplicationReleaseStorage } from "./rust-opsd.service";
 import type { ApplicationConfigurations } from "./application-configuration";
 import { withApplicationPreviewLifecycle, withApplicationProjectLifecycle } from "./application-lifecycle-lock";
 import { StorageService } from "./storage.service";

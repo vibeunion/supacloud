@@ -6,12 +6,12 @@ import {
   ApplicationActivationService, createApplicationActivationMutations, type ActivateApplicationInput, type ApplicationActivationMutations,
   type ApplicationActiveRecord, type ReconcileApplicationActivationInput,
 } from "./application-activation";
-import { ApplicationActiveStorage } from "./application-active-storage";
+import { ApplicationActiveStorage } from "./rust-opsd.service";
 import { ApplicationMigrations } from "./application-migrations";
-import { ApplicationReadiness } from "./application-readiness";
-import { ApplicationReleaseStorage } from "./application-release-storage";
-import { applicationRuntimePlan, ApplicationSystemdRuntime, type ApplicationRuntimeInput } from "./application-runtime";
-import { ApplicationRuntimeFiles, type ApplicationTargetEnvironment } from "./application-runtime-files";
+import { ApplicationReadiness } from "./rust-opsd.service";
+import { ApplicationReleaseStorage } from "./rust-opsd.service";
+import { applicationRuntimePlan, ApplicationSystemdRuntime, type ApplicationRuntimeInput } from "./rust-opsd.service";
+import { ApplicationRuntimeFiles, type ApplicationTargetEnvironment } from "./rust-opsd.service";
 import { assertValidApplicationGatewayHosts, rustOpsdService, type ApplicationDeploymentGatewayPort, type ApplicationGatewayInput } from "./rust-opsd.service";
 import { stableSha256, stableStringify } from "../utils/stable-json";
 import { ApplicationConfigurations } from "./application-configuration";

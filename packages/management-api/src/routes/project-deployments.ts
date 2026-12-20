@@ -18,8 +18,8 @@ import {
   FRONTEND_RELEASE_BLOB_MAX_BYTES,
   FrontendReleaseError,
   frontendReleaseService,
-} from "../services/frontend-release.service";
-import type { FrontendReleaseService } from "../services/frontend-release.service";
+} from "../services/rust-opsd.service";
+import type { FrontendReleaseService } from "../services/rust-opsd.service";
 import { ApplicationDeploymentTasks } from "../services/application-deployment-task";
 import { stableSha256 } from "../utils/stable-json";
 

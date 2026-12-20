@@ -110,7 +110,7 @@ type PreparedLegacySsrBuild = PreparedLegacyBuild;
 export type FrontendImmutableReleaseStateLoader = () => Promise<FrontendImmutableReleaseState>;
 
 const loadFrontendImmutableReleaseState: FrontendImmutableReleaseStateLoader = async () => (
-  (await import("./frontend-release.service")).frontendReleaseService
+  (await import("./rust-opsd.service")).frontendReleaseService
 );
 
 function normalizeHealthCheckPath(value: string | undefined): string {

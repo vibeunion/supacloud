@@ -3,9 +3,9 @@ import {
   applicationActivationMutations, parseApplicationActiveRecord, parseSuccessfulApplicationActivation,
   type ApplicationActivationMutations, type ApplicationActiveRecord,
 } from "./application-activation";
-import { ApplicationActiveStorage } from "./application-active-storage";
+import { ApplicationActiveStorage } from "./rust-opsd.service";
 import { ApplicationConfigurations } from "./application-configuration";
-import { ApplicationReleaseStorage } from "./application-release-storage";
+import { ApplicationReleaseStorage } from "./rust-opsd.service";
 import { rustOpsdService } from "./rust-opsd.service";
 import { readActiveProjectMutationForResource } from "./project-mutation.service";
 import { stableSha256, stableStringify } from "../utils/stable-json";

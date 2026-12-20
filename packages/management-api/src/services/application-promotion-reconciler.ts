@@ -3,7 +3,7 @@ import {
   hasApplicationPromotionActivationCheckpoint, hasApplicationPromotionActivationReceipt,
   type ApplicationActivationMutations, applicationActivationMutations,
 } from "./application-activation";
-import type { ApplicationActiveStorage } from "./application-active-storage";
+import type { ApplicationActiveStorage } from "./rust-opsd.service";
 import type { ApplicationDeploymentService } from "./application-deployment";
 import {
   parseApplicationPromotionCheckpoint, applicationPromotionRecoveryFingerprint, applicationPromotionResource,

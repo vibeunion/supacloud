@@ -2,7 +2,7 @@ import { buildDeliveryMigrationPlan, type DeliveryMigrationArchive } from "@supa
 import type { SQL } from "bun";
 import { getProjectDb, resolveDbName } from "../db";
 import { stableSha256, stableStringify } from "../utils/stable-json";
-import { ApplicationReleaseStorage } from "./application-release-storage";
+import { ApplicationReleaseStorage } from "./rust-opsd.service";
 import { readMigrationInventory } from "./migration-ledger";
 import { applyRecordedMigration, deriveMigrationExecution } from "./project-migration-executor";
 import { projectRepository } from "../repositories/project.repository";

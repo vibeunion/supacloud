@@ -16,10 +16,10 @@ import { executeSqlStatements } from "../../packages/management-api/src/db/sql-s
 import { ApplicationConfigurations } from "../../packages/management-api/src/services/application-configuration";
 import { encryptSecretWithKey, decryptSecretWithKey } from "../../packages/management-api/src/utils/secret-crypto";
 import { ApplicationDeploymentService } from "../../packages/management-api/src/services/application-deployment";
-import { ApplicationReleaseStorage } from "../../packages/management-api/src/services/application-release-storage";
-import { ApplicationActiveStorage } from "../../packages/management-api/src/services/application-active-storage";
+import { ApplicationReleaseStorage } from "../../packages/management-api/src/services/rust-opsd.service";
+import { ApplicationActiveStorage } from "../../packages/management-api/src/services/rust-opsd.service";
 import { ApplicationMigrations } from "../../packages/management-api/src/services/application-migrations";
-import { applicationRuntimePlan } from "../../packages/management-api/src/services/application-runtime";
+import { applicationRuntimePlan } from "../../packages/management-api/src/services/rust-opsd.service";
 import { createApplicationActivationMutations } from "../../packages/management-api/src/services/application-activation";
 import type { ApplicationGatewayInput } from "../../packages/management-api/src/services/rust-opsd.service";
 import { createApplicationRoutes } from "../../packages/management-api/src/routes/applications";

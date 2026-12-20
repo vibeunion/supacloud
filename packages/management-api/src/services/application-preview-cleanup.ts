@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { config } from "../config";
 import { generateDbName, resolveBucketName, sql } from "../db";
 import { projectRepository } from "../repositories/project.repository";
-import { ApplicationActiveStorage } from "./application-active-storage";
+import { ApplicationActiveStorage } from "./rust-opsd.service";
 import type { ApplicationPreviewServiceDependencies } from "./application-preview.service";
 import { tenantRuntimeService } from "./rust-opsd.service";
 import { branchService } from "./branch.service";

@@ -3,7 +3,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { assertApplicationConfigurationScope, type ApplicationConfigurationScope } from "@supacloud/delivery";
 import type { ApplicationDeploymentDependencies } from "./application-deployment";
-import { applicationRuntimePlan } from "./application-runtime";
+import { applicationRuntimePlan } from "./rust-opsd.service";
 import { stableSha256 } from "../utils/stable-json";
 
 export type ApplicationCompatibilityInput = Parameters<ApplicationDeploymentDependencies["verifyCompatibility"]>[0];
