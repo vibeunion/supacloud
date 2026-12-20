@@ -23,7 +23,7 @@ import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_JSONL,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SHA256,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SIZE,
-} from "../../../../management-api/src/sigstore-trusted-root";
+} from "../releases/platformd-sigstore";
 import releaseAssetsScript from "../../../../../scripts/lib/release_assets.sh" with { type: "text" };
 
 const SAFE_CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
@@ -644,7 +644,7 @@ async function executeOfficialUpgrade(
 
 function assertSafeGithubProxy(value: string): string {
     const trimmed = value.trim();
-    if (/[\s\n\r;&|`$<>{}\[\]()*!?\\'\"]/.test(trimmed)) {
+    if (/[\s\n\r;&|`$<>{}\[\]()*!?\\'"]/.test(trimmed)) {
         throw new Error("Invalid github_proxy");
     }
     if (trimmed.toLowerCase() === "direct" || trimmed.toLowerCase() === "none") {
@@ -677,7 +677,7 @@ function assertSafeExecCommand(command: string): string {
     const reject = (): never => {
         throw new Error("Command is outside the allowed read-only diagnostic grammar");
     };
-    if (!/^[\x20-\x7e]+$/.test(trimmed) || /[\n\r;&|`$<>\\'\"()[\]{}*?!~#]/.test(trimmed)) reject();
+    if (!/^[\x20-\x7e]+$/.test(trimmed) || /[\n\r;&|`$<>\\'"()[\]{}*?!~#]/.test(trimmed)) reject();
 
     const tokens = trimmed.split(/\s+/);
     const commandName = tokens[0];
@@ -1446,7 +1446,7 @@ Actions: ping, setup, install, upgrade, upgrade_status, versions, diagnose, exec
                         "echo '=== OS ===' && uname -a",
                         "echo '=== Memory ===' && free -h",
                         "echo '=== Disk ===' && df -h /",
-                        "echo '=== Podman ===' && (podman ps --format 'table {{.Names}}\t{{.Status}}' 2>/dev/null || echo 'Not found')",
+                        "echo '=== Podman ===' && (podman ps --format 'table {{.Names}}\\t{{.Status}}' 2>/dev/null || echo 'Not found')",
                         "echo '=== Management API /health ==='",
                         "(curl --fail --silent --show-error --max-time 5 --max-filesize 4096 http://127.0.0.1:9090/health 2>&1 | head -c 4096) || echo 'Probe failed'",
                         "printf '\\n'",
@@ -1476,7 +1476,7 @@ Actions: ping, setup, install, upgrade, upgrade_status, versions, diagnose, exec
                     ];
                     if (f === "all" || f === "containers") checks.push(
                         "echo '══════ Containers ══════'",
-                        "(podman ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null || echo 'Not found')",
+                        "(podman ps -a --format 'table {{.Names}}\\t{{.Status}}\\t{{.Ports}}' 2>/dev/null || echo 'Not found')",
                     );
                     if (f === "all" || f === "database") checks.push(
                         "echo '══════ PostgreSQL ══════'",
