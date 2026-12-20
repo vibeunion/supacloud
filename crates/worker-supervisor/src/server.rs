@@ -48,6 +48,7 @@ pub const WORKER_SUPERVISOR_ROUTES: &[&str] = &[
     "POST /v1/sla/evaluate",
     "POST /v1/notifications/plan-batches",
     "POST /v1/notifications/evaluate-outcome",
+    "POST /v1/logs/redact",
     "POST /dispatch/:project_ref/:slug",
     "GET /dispatch/:project_ref/:slug",
     "POST /dispatch/:project_ref/:slug/*rest",
@@ -131,6 +132,7 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
             "/v1/notifications/evaluate-outcome",
             post(evaluate_notification_outcome_endpoint),
         )
+        .route("/v1/logs/redact", post(redact_log_message_endpoint))
         .route("/dispatch/{project_ref}/{slug}", any(dispatch_root))
         .route(
             "/dispatch/{project_ref}/{slug}/{*rest}",
@@ -719,8 +721,8 @@ async fn forward_to_bun_worker(
         }
     }
     outbound = outbound
-        .header("x-project-ref", &project_ref)
-        .header("x-supacloud-project-ref", &project_ref)
+        .header("x-project-ref", project_ref)
+        .header("x-supacloud-project-ref", project_ref)
         .body(body.to_vec());
     match outbound.send().await {
         Ok(resp) => {
@@ -819,4 +821,22 @@ async fn evaluate_notification_outcome_endpoint(
         req.max_delay_ms,
     );
     (StatusCode::OK, Json(decision)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactLogMessageRequest {
+    pub message: String,
+}
+
+async fn redact_log_message_endpoint(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Json(req): Json<RedactLogMessageRequest>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    let redacted = crate::log_pipeline::redact_log_message(&req.message);
+    (StatusCode::OK, Json(json!({ "redacted": redacted }))).into_response()
 }
