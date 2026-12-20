@@ -21,5 +21,6 @@
   "packages/db-zenstack": "0.6.1",
   "packages/model-tooling": "0.2.0",
   "packages/approval": "0.3.0",
-  "packages/worker": "0.3.0"
+  "packages/worker": "0.3.0",
+  "packages/host": "0.1.0"
 }
