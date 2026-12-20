@@ -4,7 +4,7 @@
  */
 export function resourceScaffold(name: string, className: string): Record<string, string> {
     return {
-        [`${name}.model.ts`]: `import { t } from "elysia";
+        [`${name}.model.ts`]: `import { t } from "@supacloud/host";
 import { InjectionToken, type RouteHandlerOutput } from "@supacloud/app";
 
 // HTTP contracts are the single source of field types. Services import types only.

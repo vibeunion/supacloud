@@ -29,7 +29,7 @@ test("operator checklist matches the current default app init", async () => {
     expect(row).toContain("minimal");
     expect(row).toContain("@supacloud/app");
     expect(row).toContain("@supacloud/compiler");
-    expect(row).toContain("@supacloud/elysia");
+    expect(row).toContain("@supacloud/host");
     expect(row).toContain("Effect");
     expect(row).toContain("@supabase/supabase-js");
     expect(row).toContain("--template client");
@@ -59,9 +59,10 @@ test("default initialization is the compiler/Effect stack with supabase-js as th
   const root = await fixture();
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   expect(manifest.dependencies["@supacloud/app"]).toBeDefined();
-  expect(manifest.dependencies["@supacloud/elysia"]).toBeDefined();
+  expect(manifest.dependencies["@supacloud/host"]).toBeDefined();
   expect(manifest.dependencies.effect).toBeDefined();
-  expect(manifest.dependencies.elysia).toBeDefined();
+  expect(manifest.dependencies.elysia).toBeUndefined();
+        expect(manifest.dependencies.typebox).toBeDefined();
   expect(manifest.dependencies["@supabase/supabase-js"]).toBeDefined();
   expect(manifest.dependencies["@supacloud/js"]).toBeDefined();
   expect(manifest.devDependencies["@supacloud/compiler"]).toBeDefined();
@@ -87,7 +88,7 @@ test("explicit client template is supabase-js only without the compiler stack", 
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   expect(manifest.dependencies["@supabase/supabase-js"]).toBeDefined();
   for (const name of [
-    "rxjs", "effect", "elysia", "@supacloud/js", "@supacloud/app", "@supacloud/elysia",
+    "rxjs", "effect", "typebox", "@supacloud/js", "@supacloud/app", "@supacloud/host",
     "@supacloud/commands", "@supacloud/db", "@supacloud/worker", "@supacloud/approval",
   ]) {
     expect(manifest.dependencies[name]).toBeUndefined();
@@ -207,12 +208,12 @@ test("initializeAppProject persists progressive governance tiers (starter, stand
 
     const nm = join(root, "node_modules");
     await mkdir(join(nm, "@supacloud"), { recursive: true });
-    for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "query"]) {
+    for (const pkg of ["app", "commands", "compiler", "contracts", "db", "host", "query"]) {
       await symlink(join(repo, "packages", pkg), join(nm, "@supacloud", pkg));
     }
     await symlink(join(repo, "node_modules/@supabase"), join(nm, "@supabase"));
     await symlink(join(repo, "packages/sdk"), join(nm, "@supacloud/js"));
-    for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
+    for (const pkg of ["typebox", "effect", "@types"]) {
       await symlink(join(repo, "packages/cli/node_modules", pkg), join(nm, pkg));
     }
     const cfg = compileOptionsFromConfig(await loadSupacloudConfig(root), root);
