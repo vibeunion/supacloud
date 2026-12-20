@@ -7,6 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /build
 COPY crates ./crates
 COPY scripts/lib ./scripts/lib
+COPY packages/management-api/src/db/task-output-journal.sql \
+     packages/management-api/src/db/task-output-governance.sql \
+     ./packages/management-api/src/db/
 
 RUN cargo build --manifest-path crates/Cargo.toml --locked --release -p supacloud-platformd \
     && install -D -m 0755 crates/target/release/supacloud-platformd /out/supacloud-edge-gateway
