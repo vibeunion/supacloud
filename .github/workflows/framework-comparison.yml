@@ -1,6 +1,15 @@
 name: Framework comparison benchmark
 
 on:
+  pull_request:
+    paths:
+      - "benchmarks/framework-comparison/**"
+      - ".github/workflows/framework-comparison.yml"
+      - "scripts/update-readme-benchmark.mjs"
+  workflow_run:
+    workflows: ["Release Please"]
+    types: [completed]
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -18,59 +27,111 @@ on:
         required: false
         default: "5"
       concurrency:
-        description: Concurrent fetch workers
+        description: Concurrent workers for primary go-loadgen run
         required: false
-        default: "32"
+        default: "64"
+      sync_readme:
+        description: Open or update an automated PR refreshing README benchmark tables and SVGs (main only)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: framework-comparison-${{ github.event.release.tag_name || github.ref }}
+  group: framework-comparison-${{ github.event.release.tag_name || github.event.workflow_run.head_sha || github.ref }}
   cancel-in-progress: false
 
 jobs:
   benchmark:
-    # Release Please creates component tags such as elysia-v0.26.0. The
-    # SupaCloud runtime depends on these core components, so benchmark after
-    # any of their published tags. Keep dispatch available for deliberate runs.
+    # Run automatically on:
+    # 1. Manual workflow_dispatch runs;
+    # 2. PRs modifying the benchmark suite, README benchmark renderer, or this workflow (fast smoke mode);
+    # 3. Release Please completion on main when a release commit ("chore: release main") lands;
+    # 4. Published GitHub Releases for core framework/runtime components.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      startsWith(github.event.release.tag_name, 'elysia-v') ||
-      startsWith(github.event.release.tag_name, 'app-v') ||
-      startsWith(github.event.release.tag_name, 'compiler-v') ||
-      startsWith(github.event.release.tag_name, 'supacloud-v')
+      github.event_name == 'pull_request' ||
+      (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        startsWith(github.event.workflow_run.head_commit.message, 'chore: release main')
+      ) ||
+      (
+        github.event_name == 'release' && (
+          startsWith(github.event.release.tag_name, 'elysia-v') ||
+          startsWith(github.event.release.tag_name, 'app-v') ||
+          startsWith(github.event.release.tag_name, 'compiler-v') ||
+          startsWith(github.event.release.tag_name, 'supacloud-v') ||
+          startsWith(github.event.release.tag_name, 'edge-runtime-v') ||
+          startsWith(github.event.release.tag_name, 'management-api-v')
+        )
+      )
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
+    outputs:
+      ran_full_benchmark: ${{ steps.release_scope.outputs.run == 'true' && github.event_name != 'pull_request' && 'true' || 'false' }}
     env:
       BUN_VERSION: "1.5.0"
-      REQUESTS: ${{ inputs.requests || '10000' }}
-      ROUNDS: ${{ inputs.rounds || '5' }}
-      CONCURRENCY: ${{ inputs.concurrency || '32' }}
+      IS_PR_SMOKE: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
+      REQUESTS: ${{ github.event_name == 'pull_request' && '400' || inputs.requests || '10000' }}
+      ROUNDS: ${{ github.event_name == 'pull_request' && '1' || inputs.rounds || '5' }}
+      GO_CONCURRENCY: ${{ github.event_name == 'pull_request' && '16' || inputs.concurrency || '64' }}
+      NODE_FETCH_CONCURRENCY: ${{ github.event_name == 'pull_request' && '16' || '32' }}
+      TARGET_REF: ${{ inputs.ref || github.event.release.tag_name || github.event.workflow_run.head_sha || github.sha }}
     steps:
-      - name: Check out released source
+      - name: Check out target source
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.event.release.tag_name || github.sha }}
-          fetch-depth: 1
+          ref: ${{ env.TARGET_REF }}
+          fetch-depth: 2
+
+      - name: Check whether Release Please bumped a core framework or runtime package
+        id: release_scope
+        run: |
+          if [[ "${{ github.event_name }}" != "workflow_run" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD~1 HEAD -- \
+            packages/elysia/package.json \
+            packages/compiler/package.json \
+            packages/app/package.json \
+            packages/edge-runtime/package.json \
+            packages/supacloud/package.json)"
+          if [[ -n "$changed" ]]; then
+            echo "Core release changes detected:"
+            printf '%s\n' "$changed"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release commit did not bump core HTTP runtime/framework packages; skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Node.js
+        if: steps.release_scope.outputs.run == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: "24.x"
 
       - name: Set up Bun
+        if: steps.release_scope.outputs.run == 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Set up Go
+        if: steps.release_scope.outputs.run == 'true'
         uses: actions/setup-go@v7
         with:
           go-version: "1.27.x"
-          cache-dependency-path: benchmarks/framework-comparison/gin-server/go.sum
+          cache-dependency-path: |
+            benchmarks/framework-comparison/gin-server/go.sum
+            benchmarks/framework-comparison/loadgen/go.mod
 
-      - name: Build the released SupaCloud Elysia adapter
+      - name: Build the SupaCloud compiler and runtime adapters
+        if: steps.release_scope.outputs.run == 'true'
         run: |
           for package in contracts delivery commands db compiler app elysia; do
             (cd "packages/$package" && bun install --frozen-lockfile && bun run build)
@@ -78,23 +139,141 @@ jobs:
           SUPACLOUD_CORE_VERSION=$(node -p "require('./packages/elysia/package.json').version")
           echo "SUPACLOUD_CORE_VERSION=$SUPACLOUD_CORE_VERSION" >> "$GITHUB_ENV"
 
-      - name: Install benchmark dependencies
+      - name: Install benchmark dependencies and run unit tests
+        if: steps.release_scope.outputs.run == 'true'
         working-directory: benchmarks/framework-comparison
-        run: bun install --frozen-lockfile
+        run: |
+          bun install --frozen-lockfile
+          node --test test/*.test.mjs
 
-      - name: Run framework benchmark
+      - name: Run high-throughput multi-core benchmark (Go keep-alive loadgen)
+        if: steps.release_scope.outputs.run == 'true'
         working-directory: benchmarks/framework-comparison
         env:
-          BENCHMARK_SOURCE_REF: ${{ inputs.ref || github.event.release.tag_name || github.sha }}
+          BENCHMARK_SOURCE_REF: ${{ env.TARGET_REF }}
           BENCHMARK_RELEASE_TAG: ${{ github.event.release.tag_name }}
           GITHUB_STEP_SUMMARY: ${{ github.step_summary }}
-        run: node runner.mjs --requests "$REQUESTS" --rounds "$ROUNDS" --concurrency "$CONCURRENCY" --output report.json
+        run: |
+          node runner.mjs \
+            --client go-loadgen \
+            --requests "$REQUESTS" \
+            --rounds "$ROUNDS" \
+            --concurrency "$GO_CONCURRENCY" \
+            --output report.json
 
-      - name: Upload benchmark report
+      - name: Run Node fetch loopback baseline
+        if: steps.release_scope.outputs.run == 'true' && env.IS_PR_SMOKE != 'true'
+        working-directory: benchmarks/framework-comparison
+        env:
+          BENCHMARK_SOURCE_REF: ${{ env.TARGET_REF }}
+          BENCHMARK_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GITHUB_STEP_SUMMARY: ${{ github.step_summary }}
+        run: |
+          node runner.mjs \
+            --client node-fetch \
+            --requests "$REQUESTS" \
+            --rounds "$ROUNDS" \
+            --concurrency "$NODE_FETCH_CONCURRENCY" \
+            --output report-node-fetch.json
+
+      - name: Upload benchmark report artifacts
+        if: steps.release_scope.outputs.run == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: framework-comparison-${{ github.run_id }}
           path: |
-            benchmarks/framework-comparison/report.json
-            benchmarks/framework-comparison/report.md
+            benchmarks/framework-comparison/report*.json
+            benchmarks/framework-comparison/report*.md
           if-no-files-found: error
+
+  sync-readme-benchmark:
+    needs: [benchmark]
+    if: >-
+      needs.benchmark.result == 'success' &&
+      needs.benchmark.outputs.ran_full_benchmark == 'true' &&
+      (
+        (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main') ||
+        github.event_name == 'release' ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.sync_readme == true &&
+          (inputs.ref == '' || inputs.ref == 'main' || inputs.ref == 'refs/heads/main')
+        )
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.x"
+
+      - name: Download cloud benchmark report artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: framework-comparison-${{ github.run_id }}
+          path: /tmp/framework-benchmark-artifact
+
+      - name: Refresh README benchmark tables and localized SVGs
+        run: |
+          node scripts/update-readme-benchmark.mjs \
+            --from-report /tmp/framework-benchmark-artifact/report.json \
+            --node-fetch-report /tmp/framework-benchmark-artifact/report-node-fetch.json
+          node --test scripts/readme-docs.test.mjs
+          node scripts/check-readme-docs.mjs
+          git diff --check
+
+      - name: Open or update README benchmark synchronization PR
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+        run: |
+          if git diff --quiet -- \
+            docs/benchmarks/framework-comparison-latest.json \
+            docs/assets/readme/framework-benchmark.en.svg \
+            docs/assets/readme/framework-benchmark.zh-CN.svg \
+            docs/assets/readme/framework-benchmark.es-ES.svg \
+            README.md \
+            README.zh-CN.md \
+            README.es-ES.md; then
+            echo "No README benchmark diff produced; skipping PR sync."
+            exit 0
+          fi
+
+          branch="automation/sync-framework-benchmark"
+          commit_msg="chore(docs): refresh cloud framework benchmark baseline in README"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add \
+            docs/benchmarks/framework-comparison-latest.json \
+            docs/assets/readme/framework-benchmark.en.svg \
+            docs/assets/readme/framework-benchmark.zh-CN.svg \
+            docs/assets/readme/framework-benchmark.es-ES.svg \
+            README.md \
+            README.zh-CN.md \
+            README.es-ES.md
+          git commit -m "$commit_msg"
+          git push --force-with-lease origin "HEAD:$branch"
+
+          body="Automatically refreshes \`docs/benchmarks/framework-comparison-latest.json\`, localized \`docs/assets/readme/framework-benchmark.{en,zh-CN,es-ES}.svg\` figures, and the trilingual \`README.{md,zh-CN.md,es-ES.md}\` benchmark tables from Cloud CI run \`${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\`."
+          existing_pr="$(gh pr list --base main --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [[ -z "$existing_pr" ]]; then
+            gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "$commit_msg" \
+              --body "$body"
+          else
+            gh pr edit "$existing_pr" --title "$commit_msg" --body "$body"
+            echo "Updated README benchmark synchronization PR #$existing_pr."
+          fi

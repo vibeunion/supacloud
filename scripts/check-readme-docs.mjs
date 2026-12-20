@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generate, root } from './readme-diagrams.mjs';
+import { syncReadmeBenchmarks } from './update-readme-benchmark.mjs';
 
 export const documents = [
   'README.md', 'README.zh-CN.md', 'README.es-ES.md',
@@ -45,11 +46,12 @@ export function validateLinks(text, file, repo, io = {exists: existsSync, read: 
 }
 export function checkParity(english, chinese, name) {
   if (JSON.stringify(codeBlocks(english)) !== JSON.stringify(codeBlocks(chinese))) throw new Error(`${name}: code blocks differ`);
-  if (name === 'README' && JSON.stringify(sectionIds(english)) !== JSON.stringify(sectionIds(chinese))) throw new Error('README: section order differs');
+  if ((name === 'README' || name === 'README Spanish') && JSON.stringify(sectionIds(english)) !== JSON.stringify(sectionIds(chinese))) throw new Error(`${name}: section order differs`);
 }
 export function checkDocumentation(repo = root) {
   const read = path => readFileSync(resolve(repo,path),'utf8');
   generate(true,repo);
+  syncReadmeBenchmarks({ check: true, repo });
   checkParity(read('README.md'),read('README.zh-CN.md'),'README');
   checkParity(read('README.md'),read('README.es-ES.md'),'README Spanish');
   checkParity(read('docs/platform-operations.md'),read('docs/platform-operations.zh-CN.md'),'operations');
@@ -59,5 +61,5 @@ export function checkDocumentation(repo = root) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv.length !== 2) throw new Error('Usage: node scripts/check-readme-docs.mjs');
   checkDocumentation();
-  console.log('README documentation: local links/fragments, alternatives, bilingual code and generated diagrams verified');
+  console.log('README documentation: local links/fragments, alternatives, bilingual code, benchmark tables and generated diagrams verified');
 }

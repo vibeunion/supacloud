@@ -178,6 +178,30 @@ fallos es un error, nunca un fallback al almacenamiento global. Los objetos
 existentes requieren el procedimiento de adopción documentado y una ventana de
 cambio sin tráfico.
 
+<!-- section:benchmarks -->
+## Benchmark de sobrecarga del framework
+
+![Benchmark en CI cloud comparando 10 frameworks en POST /echo con contratos de validación equivalentes durante 5 rondas rotadas de 10.000 solicitudes.](docs/assets/readme/framework-benchmark.es-ES.svg)
+
+<!-- benchmark-table:start -->
+Baseline medido en CI cloud (2026-12-19, commit `0f92a4b93`, 4 vCPU AMD EPYC 9V74 80-Core Processor en `linux/x64`, 5 rondas rotadas × 10,000 solicitudes/escenario, Go keep-alive loadgen concurrencia 64, warmup 1,000, 0 errores):
+
+| Ruta | Runtime / artefacto | `POST /echo` req/s (P95) | `GET /params/:id` req/s | `GET /json` req/s |
+| --- | --- | ---: | ---: | ---: |
+| Elysia 2 Native | `Bun 1.5 (elysia 2.0.0-rc.9)` | 53,280 (2.60 ms) | 64,200 | 66,882 |
+| **SupaCloud Native AOT Binary** | `Bun 1.5 (--compile --bytecode --trim, 86.28 MiB)` | 52,839 (2.48 ms) | 62,042 | 58,324 |
+| Hono 4 | `Bun 1.5 (hono 4.13.18)` | 49,667 (2.78 ms) | 59,483 | 64,536 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5 (@supacloud/elysia/bun-native)` | 49,572 (2.80 ms) | 63,722 | 59,159 |
+| **SupaCloud Elysia 2 Adapter** | `Bun 1.5 (@supacloud/elysia)` | 43,642 (3.28 ms) | 56,255 | 56,477 |
+| Gin | `Go 1.27.4 binary (gin 1.11.0, 28.70 MiB)` | 43,372 (3.76 ms) | 49,670 | 52,188 |
+| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 17,090 (4.36 ms) | 31,420 | 25,962 |
+| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 12,210 (6.23 ms) | 18,026 | 31,625 |
+| Express 5 | `Node 24.22.3 (express 5.3.0)` | 9,164 (7.72 ms) | 11,469 | 12,195 |
+| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 7,192 (10.35 ms) | 11,412 | 12,621 |
+<!-- benchmark-table:end -->
+
+Cada ruta valida el mismo contrato de solicitud y sondas de borde antes de medir; se excluye el transporte sin validación. Las cifras provienen de [framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json) y se actualizan automáticamente mediante un PR de sincronización en CI tras publicar paquetes principales. Consulta la [guía del benchmark](benchmarks/framework-comparison/README.md) para los comandos de reproducción y la metodología con doble generador de carga (`go-loadgen` frente a `node-fetch`). Estos valores miden únicamente la sobrecarga relativa en loopback, sin base de datos, TLS, autenticación ni I/O de producción.
+
 <!-- section:compatibility -->
 ## Garantías y evidencia
 

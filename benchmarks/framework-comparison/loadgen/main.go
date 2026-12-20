@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -33,26 +34,46 @@ func main() {
 	url := flag.String("url", "http://127.0.0.1:8080/json", "target url")
 	method := flag.String("method", "GET", "http method")
 	body := flag.String("body", "", "request body")
+	expectJSON := flag.String("expect-json", "", "exact expected JSON payload object")
 	concurrency := flag.Int("c", 64, "concurrent workers")
-	requests := flag.Int64("n", 10_000, "stop after this many successful requests")
+	requests := flag.Int64("n", 10_000, "stop after this many total requests")
 	duration := flag.Duration("d", 0, "stop after this duration (0 disables)")
-	warmup := flag.Duration("warmup", time.Second, "warmup duration")
+	warmup := flag.Duration("warmup", time.Second, "warmup duration when warmup-requests is 0")
+	warmupRequests := flag.Int64("warmup-requests", 0, "warmup request count (overrides -warmup when > 0)")
 	timeout := flag.Duration("timeout", 10*time.Second, "per-request timeout")
 	jsonOutput := flag.Bool("json", false, "emit one JSON object instead of a line")
 	requestID := flag.Bool("request-id", true, "send an x-request-id header")
 	flag.Parse()
 
+	var expectedMap map[string]interface{}
+	if *expectJSON != "" {
+		if err := json.Unmarshal([]byte(*expectJSON), &expectedMap); err != nil {
+			panic(fmt.Sprintf("invalid -expect-json: %v", err))
+		}
+	}
+
 	transport := &http.Transport{
-		MaxIdleConns:        256,
-		MaxIdleConnsPerHost: 256,
-		MaxConnsPerHost:     256,
+		MaxIdleConns:        512,
+		MaxIdleConnsPerHost: 512,
+		MaxConnsPerHost:     512,
 		IdleConnTimeout:     90 * time.Second,
 		DisableCompression:  true,
 	}
 	client := &http.Client{Transport: transport, Timeout: *timeout}
 
-	run(client, *url, *method, *body, *concurrency, 0, *warmup, *requestID, false)
-	result := run(client, *url, *method, *body, *concurrency, *requests, *duration, *requestID, true)
+	if *warmupRequests > 0 {
+		warmOut := run(client, *url, *method, *body, expectedMap, *concurrency, *warmupRequests, 0, *requestID, false)
+		if warmOut.Errors > 0 {
+			if *jsonOutput {
+				encoded, _ := json.Marshal(warmOut)
+				fmt.Println(string(encoded))
+			}
+			panic(fmt.Sprintf("warmup failed with %d errors", warmOut.Errors))
+		}
+	} else if *warmup > 0 {
+		run(client, *url, *method, *body, expectedMap, *concurrency, 0, *warmup, *requestID, false)
+	}
+	result := run(client, *url, *method, *body, expectedMap, *concurrency, *requests, *duration, *requestID, true)
 
 	if *jsonOutput {
 		encoded, err := json.Marshal(result)
@@ -66,7 +87,27 @@ func main() {
 		result.Requests, result.Errors, result.RPS, result.P50Ms, result.P95Ms, result.P99Ms, result.MaxMs, result.ClientCpuPercent)
 }
 
-func run(client *http.Client, url, method, body string, concurrency int, requests int64, duration time.Duration, requestID bool, measure bool) output {
+func matchesExpected(responseBody []byte, expectedMap map[string]interface{}) bool {
+	if expectedMap == nil {
+		return bytes.Contains(responseBody, []byte(`"ok":true`))
+	}
+	var actual map[string]interface{}
+	if err := json.Unmarshal(responseBody, &actual); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(actual, expectedMap)
+}
+
+func run(
+	client *http.Client,
+	url, method, body string,
+	expectedMap map[string]interface{},
+	concurrency int,
+	requests int64,
+	duration time.Duration,
+	requestID bool,
+	measure bool,
+) output {
 	stop := make(chan struct{})
 	if duration > 0 {
 		time.AfterFunc(duration, func() { close(stop) })
@@ -79,13 +120,22 @@ func run(client *http.Client, url, method, body string, concurrency int, request
 		_ = syscall.Getrusage(syscall.RUSAGE_SELF, &before)
 	}
 
+	workerCount := concurrency
+	if requests > 0 && int64(workerCount) > requests {
+		workerCount = int(requests)
+	}
+	if workerCount < 1 {
+		workerCount = 1
+	}
+
 	var wg sync.WaitGroup
+	var issued atomic.Int64
 	var successful atomic.Int64
 	var errors atomic.Int64
-	latencies := make([][]float64, concurrency)
+	latencies := make([][]float64, workerCount)
 	started := time.Now()
 
-	for worker := 0; worker < concurrency; worker++ {
+	for worker := 0; worker < workerCount; worker++ {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
@@ -98,10 +148,14 @@ func run(client *http.Client, url, method, body string, concurrency int, request
 					return
 				default:
 				}
-				if requests > 0 && successful.Load()+errors.Load() >= requests {
-					stopNow()
-					latencies[worker] = local
-					return
+				var seq int64
+				if requests > 0 {
+					seq = issued.Add(1)
+					if seq > requests {
+						stopNow()
+						latencies[worker] = local
+						return
+					}
 				}
 				var reader io.Reader
 				if body != "" {
@@ -116,7 +170,7 @@ func run(client *http.Client, url, method, body string, concurrency int, request
 					request.Header.Set("content-type", "application/json")
 				}
 				if requestID {
-					request.Header.Set("x-request-id", "bench")
+					request.Header.Set("x-request-id", fmt.Sprintf("bench-%d", seq))
 				}
 				start := time.Now()
 				response, err := client.Do(request)
@@ -127,7 +181,7 @@ func run(client *http.Client, url, method, body string, concurrency int, request
 				responseBody, err := io.ReadAll(response.Body)
 				response.Body.Close()
 				elapsed := time.Since(start).Seconds() * 1000
-				if err != nil || response.StatusCode != 200 || !bytes.Contains(responseBody, []byte(`"ok":true`)) {
+				if err != nil || response.StatusCode != 200 || !matchesExpected(responseBody, expectedMap) {
 					errors.Add(1)
 					continue
 				}
@@ -141,8 +195,9 @@ func run(client *http.Client, url, method, body string, concurrency int, request
 
 	wg.Wait()
 	elapsed := time.Since(started)
+	totalDone := successful.Load() + errors.Load()
 	result := output{
-		Requests:   successful.Load(),
+		Requests:   totalDone,
 		Errors:     errors.Load(),
 		RPS:        float64(successful.Load()) / elapsed.Seconds(),
 		DurationMs: float64(elapsed.Microseconds()) / 1000,
