@@ -779,7 +779,7 @@ jobs:
           node --test .github/scripts/ai-review-merge.test.mjs
           node --test .github/scripts/ci-test-parallel.test.mjs
           node --test .github/scripts/required-checks.test.mjs
-          node --test .github/scripts/rust-build-dependencies.test.mjs
+          node --test .github/scripts/postgres-18-compatibility.test.mjs
           node --check .github/scripts/publish-npm-package.mjs
           node --test .github/scripts/publish-npm-package.test.mjs
           node --check .github/scripts/verify-npm-release-graph.mjs

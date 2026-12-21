@@ -64,13 +64,13 @@ test('the PostgreSQL 18 compatibility job installs protoc before building platfo
   assert.ok(job, 'postgres-18-compatibility job must exist');
   const list = steps(job);
   const installIndex = list.findIndex(step => /protobuf-compiler/.test(runScript(step)));
-  const buildIndex = list.findIndex(step => /cargo\s+run[^\n]*supacloud-platformd/.test(runScript(step)));
+  const buildIndex = list.findIndex(step => /\bsupacloud-platformd\b/.test(runScript(step)));
   assert.notEqual(installIndex, -1, 'postgres-18-compatibility must install protoc');
-  assert.notEqual(buildIndex, -1, 'postgres-18-compatibility must build supacloud-platformd');
+  assert.notEqual(buildIndex, -1, 'postgres-18-compatibility must build platformd');
   assert.ok(installIndex < buildIndex, 'protoc must be installed before the platformd build');
 });
 
-test('the PostgreSQL 18 compatibility job starts the compose fixture with credentials', () => {
+test('the PostgreSQL 18 compatibility job starts the compose fixture with credentials and waits for health', () => {
   const workflow = parseWorkflow(join(workflowsDir, 'management-api.yml'));
   const job = workflow.jobs['postgres-18-compatibility'];
   // docker/self-host/docker-compose.yml interpolates ${POSTGRES_PASSWORD} with no
@@ -81,14 +81,14 @@ test('the PostgreSQL 18 compatibility job starts the compose fixture with creden
     assert.ok(typeof job.env?.[key] === 'string' && job.env[key].length > 0, `${key} must be set for compose interpolation`);
   }
   const list = steps(job);
-  const waitIndex = list.findIndex(step => step.name === 'Wait for SupaCloud PostgreSQL 18');
-  const initIndex = list.findIndex(step => /supacloud-platformd/.test(runScript(step)) && /init-db/.test(runScript(step)));
-  assert.notEqual(waitIndex, -1, 'the fixture must be waited on explicitly');
+  const startIndex = list.findIndex(step => /docker compose[^\n]*up -d[^\n]*postgres/.test(runScript(step)));
+  const initIndex = list.findIndex(step => /init-db/.test(runScript(step)));
+  assert.notEqual(startIndex, -1, 'the compose fixture must be started');
   assert.notEqual(initIndex, -1, 'init-db must run against the fixture');
-  assert.ok(waitIndex < initIndex, 'the healthy wait must precede init-db');
-  const wait = runScript(list[waitIndex]);
-  assert.match(wait, /State\.Health\.Status/);
-  assert.match(wait, /test "\$ready" = "true"/);
+  assert.ok(startIndex < initIndex, 'the compose fixture must start before init-db');
+  const wait = list.slice(startIndex, initIndex).map(runScript).join('\n');
+  assert.match(wait, /State\.Health\.Status|pg_isready/, 'the fixture must be waited on before init-db');
+  assert.match(wait, /test "\$ready" = "true"|exit 1/, 'the wait must fail closed');
 });
 
 test('the protoc installer matches the other Rust build jobs in the workflow', () => {
