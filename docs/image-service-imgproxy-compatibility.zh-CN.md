@@ -391,6 +391,66 @@ systemctl restart supacloud-image
 - 可在 CDN 之外启用内部结果缓存（`IMGPROXY_INTERNAL_CACHE_MAX_BYTES`），并设置 `IMGPROXY_PROMETHEUS_ENABLED=true` 仅在内网暴露 `/metrics`。
 - 对大图设置 `IMGPROXY_MAX_SRC_RESOLUTION` 和 `IMGPROXY_MAX_SRC_FILE_SIZE`。
 
+### 自建 S3 / MinIO / Garage 与媒体工具部署
+
+以自建 S3 兼容存储（Garage、MinIO 等）作为图片/视频源时，可使用 `s3://bucket/key` 原生源，不要求对象公网可读。示例 `/etc/supabase/image-service.env`：
+
+```bash
+# 源站：Garage S3 API（内网地址）
+IMGPROXY_S3_ENDPOINT="http://127.0.0.1:3900"
+# 必须与 Garage / MinIO 配置的 region 完全一致；Garage 默认 garage，imgproxy 默认 us-east-1
+IMGPROXY_S3_REGION="garage"
+IMGPROXY_S3_ACCESS_KEY_ID="GK..."
+IMGPROXY_S3_SECRET_ACCESS_KEY="..."
+IMGPROXY_S3_PATH_STYLE="true"
+IMGPROXY_S3_ALLOWED_BUCKETS="media-bucket"
+
+# 只放行需要的源，建议使用只读 S3 凭据
+IMGPROXY_ALLOWED_SOURCES="s3://media-bucket/*"
+
+# 如果 S3 endpoint 是回环或内网 IP，需要显式放行对应 SSRF 开关
+IMGPROXY_ALLOW_LOOPBACK_SOURCE_ADDRESSES="true"
+# IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES="true"  # 内网非回环地址时按需开启
+
+IMGPROXY_KEY="736563726574"
+IMGPROXY_SALT="68656C6C6F"
+```
+
+注意事项：
+
+- **region 必须一致**：Garage 的 `s3_region` 如果不是 `us-east-1`，必须同步设置 `IMGPROXY_S3_REGION`，否则上传/读取会报 `the region 'us-east-1' is wrong; expecting 'garage'` 等签名错误；MinIO 通常使用 `us-east-1`。
+- **path-style**：Garage/MinIO 默认使用 `IMGPROXY_S3_PATH_STYLE=true`；只有配置了 bucket 泛域名解析时才关闭。
+- **同域名暴露 S3 API 与图片服务**：签名上传/删除（带 `Authorization: AWS4-*`）应转发给 Garage/MinIO S3 API，匿名读取/图片处理请求才转发给图片服务；不要把 PUT/DELETE 误转发到 `127.0.0.1:9010`（会返回 405）。图片服务本身按 `/:signature/:options/:source` 接收处理请求，不会直接按 `/bucket/key` 提供原始对象路径。
+- **凭据与白名单**：优先为图片服务创建只读 S3 凭据；同时配置 `IMGPROXY_S3_ALLOWED_BUCKETS` 与 `IMGPROXY_ALLOWED_SOURCES`，避免被当作通用 S3 代理。
+
+媒体工具（`ffmpeg` / `ffprobe` / PDF 工具）安装与发现：
+
+- 推荐通过 `scripts/install_supacloud_media_tools.sh` 安装静态运行时包到 `/opt/supacloud/media-tools`（目录下包含 `bin/ffmpeg`、`bin/ffprobe` 等）；也可通过 `SUPACLOUD_MEDIA_TOOLS_DIR` 指向自定义目录。
+- 服务按“显式环境变量 `IMGPROXY_FFMPEG_PATH` / `IMGPROXY_FFPROBE_PATH` > `SUPACLOUD_MEDIA_TOOLS_DIR` / `/opt/supacloud/media-tools` > 系统 `PATH`”查找工具；如果使用系统包安装，确认运行用户可执行 `ffmpeg -version` 与 `ffprobe -version`。
+- 缺少 `ffmpeg`/`ffprobe` 时，图片缩放/转码仍可使用，但视频截帧/元数据接口会失败；可用 `IMGPROXY_VIDEO_THUMBNAIL_SECOND`、`IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES` 调整默认截帧行为。
+
+低内存主机（如 2GB 级 VPS / 容器）建议：
+
+```ini
+# systemd 覆盖（systemctl edit supacloud-image）
+[Service]
+MemoryHigh=768M
+MemoryMax=1G
+```
+
+```bash
+# 限制媒体并发与缓存，避免 ffmpeg 与大图同时挤压内存
+IMGPROXY_MEDIA_MAX_CONCURRENCY="1"
+IMGPROXY_MEDIA_QUEUE_TIMEOUT_MS="5000"
+IMGPROXY_MEDIA_PROCESS_TIMEOUT="30"
+IMGPROXY_INTERNAL_CACHE_MAX_BYTES="33554432"
+IMGPROXY_MAX_SRC_FILE_SIZE="52428800"
+IMGPROXY_MAX_SRC_RESOLUTION="64"
+IMGPROXY_PROMETHEUS_ENABLED="true"   # 仅在内网暴露 /metrics 时开启
+```
+
+`ffmpeg` 子进程与图片服务处于同一 cgroup，同样计入 `MemoryMax`；并发数较高时需相应提高内存上限并观察 `/metrics` 和 `/healthcheck`。
+
 ## 迁移示例
 
 ### 从 imgproxy 迁移
