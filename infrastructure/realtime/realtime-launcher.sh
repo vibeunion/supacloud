@@ -3,7 +3,7 @@
 # isolation module overlaid as a read-only bind mount.
 set -euo pipefail
 
-if [[ "${SUPACLOUD_REALTIME_ENGINE:-}" != "container" ]]; then
+if [[ "${1:-}" != "--validate-only" && "${SUPACLOUD_REALTIME_ENGINE:-}" != "container" ]]; then
     echo "supacloud-realtime container launcher requires explicit SUPACLOUD_REALTIME_ENGINE=container" >&2
     exit 1
 fi

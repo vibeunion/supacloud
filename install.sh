@@ -156,16 +156,19 @@ while [[ $# -gt 0 ]]; do
             echo "                      Clean old Pigsty Supabase compose residues explicitly"
             exit 0
             ;;
+        --yes|-y)
+            shift
+            ;;
         --dry-run)
             echo "ERROR: install.sh does not support --dry-run. Use 'supacloud-installer install --dry-run --etc-dir <dir>' to render a plan without host changes." >&2
             exit 2
             ;;
         -*)
-            echo "ERROR: Unknown option: $1" >&2
+            echo "ERROR: Unknown option: ${1%%=*}" >&2
             exit 2
             ;;
         *)
-            echo "ERROR: Unexpected argument: $1" >&2
+            echo "ERROR: Unexpected positional argument" >&2
             exit 2
             ;;
     esac
@@ -5122,6 +5125,7 @@ start_realtime_container() {
             REALTIME_CONTAINER_ENV_FILE="$realtime_env_file" \
             REALTIME_RUN_DETACHED=true \
             REALTIME_NETWORK_MODE=host \
+            SUPACLOUD_REALTIME_ENGINE=container \
             "$launcher"
     )
 }

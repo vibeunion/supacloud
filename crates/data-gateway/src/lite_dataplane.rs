@@ -210,6 +210,59 @@ pub struct ParsedPostgrestQuery {
     pub bind_values: Vec<String>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+    pub insert_columns: Option<Vec<String>>,
+}
+
+/// Parses a PostgREST column list such as `id,status` or `"id","status"`.
+pub fn parse_pg_column_list(raw: &str) -> Result<Vec<String>, String> {
+    let mut columns = Vec::new();
+    let mut current = String::new();
+    let mut chars = raw.chars().peekable();
+    let mut quoted = false;
+    while let Some(ch) = chars.next() {
+        if quoted {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    quoted = false;
+                }
+            } else {
+                current.push(ch);
+            }
+        } else {
+            match ch {
+                '"' => {
+                    if !current.trim().is_empty() {
+                        return Err(format!("invalid column list '{raw}'"));
+                    }
+                    current.clear();
+                    quoted = true;
+                }
+                ',' => {
+                    let trimmed = current.trim().to_owned();
+                    current.clear();
+                    if trimmed.is_empty() {
+                        return Err(format!("invalid column list '{raw}'"));
+                    }
+                    columns.push(trimmed);
+                }
+                other => current.push(other),
+            }
+        }
+    }
+    if quoted {
+        return Err(format!("unterminated quoted column list '{raw}'"));
+    }
+    let trimmed = current.trim().to_owned();
+    if !trimmed.is_empty() {
+        columns.push(trimmed);
+    }
+    if columns.is_empty() {
+        return Err(format!("invalid column list '{raw}'"));
+    }
+    Ok(columns)
 }
 
 /// Compiles query-string filters into parameterized SQL fragments.
@@ -250,12 +303,17 @@ pub fn parse_postgrest_query(
                         .map_err(|_| format!("invalid offset value '{v}'"))?,
                 );
             }
-            "columns" | "on_conflict" if allow_mutation_params => {
-                for column in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            "on_conflict" if allow_mutation_params => {
+                return Err("on_conflict/upsert is not supported by this data plane".to_owned());
+            }
+            "columns" if allow_mutation_params => {
+                let columns = parse_pg_column_list(v)?;
+                for column in &columns {
                     if !valid_cols.contains(column) {
-                        return Err(format!("unknown column '{column}' in '{k}'"));
+                        return Err(format!("unknown column '{column}' in 'columns'"));
                     }
                 }
+                parsed.insert_columns = Some(columns);
             }
             col if valid_cols.contains(col) => {
                 let op = parse_postgrest_filter_expr(v).ok_or_else(|| {
@@ -624,6 +682,23 @@ async fn dataplane_table_handler(
             }
         }
         Method::POST => {
+            if let Some(prefer) = headers.get("prefer").and_then(|v| v.to_str().ok()) {
+                let lower = prefer.to_ascii_lowercase();
+                if lower.contains("resolution=merge-duplicates")
+                    || lower.contains("resolution=ignore-duplicates")
+                {
+                    return with_postgrest_cors(
+                        (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "code": "PGRST100",
+                                "message": "Upsert resolution is not supported by this data plane"
+                            })),
+                        )
+                            .into_response(),
+                    );
+                }
+            }
             let raw_json = match std::str::from_utf8(&body) {
                 Ok(s) if !s.trim().is_empty() => s.to_owned(),
                 _ => {
@@ -642,9 +717,21 @@ async fn dataplane_table_handler(
             } else {
                 "json_populate_record"
             };
-            let sql = format!(
-                "WITH ins AS (INSERT INTO {fq_table} SELECT * FROM {populate_fn}(NULL::{fq_table}, $1::text::json) RETURNING *) SELECT coalesce(json_agg(row_to_json(ins)), '[]'::json)::text FROM ins"
-            );
+            let sql = match &parsed.insert_columns {
+                Some(columns) => {
+                    let cols = columns
+                        .iter()
+                        .map(|c| quote_ident(c))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "WITH ins AS (INSERT INTO {fq_table} ({cols}) SELECT {cols} FROM {populate_fn}(NULL::{fq_table}, $1::text::json) RETURNING *) SELECT coalesce(json_agg(row_to_json(ins)), '[]'::json)::text FROM ins"
+                    )
+                }
+                None => format!(
+                    "WITH ins AS (INSERT INTO {fq_table} SELECT * FROM {populate_fn}(NULL::{fq_table}, $1::text::json) RETURNING *) SELECT coalesce(json_agg(row_to_json(ins)), '[]'::json)::text FROM ins"
+                ),
+            };
             match tx.query_one(&sql, &[&raw_json]).await {
                 Ok(row) => {
                     let payload: String = row.get(0);
@@ -814,6 +901,15 @@ mod tests {
         assert!(parse_postgrest_query(Some("columns=id,status"), &cols, None, false).is_err());
         assert!(parse_postgrest_query(Some("columns=id,status"), &cols, None, true).is_ok());
         assert!(parse_postgrest_query(Some("columns=id,bogus"), &cols, None, true).is_err());
+        let quoted =
+            parse_postgrest_query(Some("columns=%22id%22%2C%22status%22"), &cols, None, true)
+                .unwrap();
+        assert_eq!(
+            quoted.insert_columns,
+            Some(vec!["id".to_owned(), "status".to_owned()])
+        );
+        // Upsert semantics are not implemented; reject instead of downgrading to a plain insert.
+        assert!(parse_postgrest_query(Some("on_conflict=id"), &cols, None, true).is_err());
         // Default (no filter) still works for a deliberately unfiltered request.
         assert_eq!(
             parse_postgrest_query(None, &cols, None, false).unwrap(),

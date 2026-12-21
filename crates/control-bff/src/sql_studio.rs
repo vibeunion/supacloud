@@ -233,7 +233,24 @@ pub fn replace_dsn_database_name(base_dsn: &str, target_db_name: &str) -> Option
     if target_db_name.is_empty() || target_db_name.contains('/') {
         return None;
     }
+    // tokio-postgres lets query parameters (e.g. `dbname=`) override the URL path.
+    // Drop any database-name overrides before binding the authorized project database.
+    let preserved_params: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(key, _)| !matches!(key.as_ref(), "dbname" | "database"))
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    parsed.set_query(None);
+    if !preserved_params.is_empty() {
+        let mut pairs = parsed.query_pairs_mut();
+        for (key, value) in preserved_params {
+            pairs.append_pair(&key, &value);
+        }
+    }
     parsed.set_path(&format!("/{target_db_name}"));
+    if parsed.path() != format!("/{target_db_name}") {
+        return None;
+    }
     Some(parsed.into())
 }
 
@@ -415,57 +432,60 @@ pub async fn get_pg_meta_model_candidate(
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, "INVALID_SCHEMA_FILTER", msg),
     };
 
-    let Some(meta_pool) = state.meta_pool.as_ref() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PROJECT_DATABASE_BINDING_UNAVAILABLE",
-            "control-plane database is not configured",
-        );
-    };
-    let meta_client = match meta_pool.inner().get().await {
-        Ok(client) => client,
-        Err(e) => {
+    let db_name: String = {
+        let Some(meta_pool) = state.meta_pool.as_ref() else {
             return json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "PROJECT_DATABASE_BINDING_UNAVAILABLE",
-                format!("control-plane database unavailable: {e}"),
+                "control-plane database is not configured",
             );
-        }
-    };
-    let project_row = match meta_client
-        .query_opt(
-            "SELECT COALESCE(db_name, 'supa_' || ref)
+        };
+        let meta_client = match meta_pool.inner().get().await {
+            Ok(client) => client,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PROJECT_DATABASE_BINDING_UNAVAILABLE",
+                    format!("control-plane database unavailable: {e}"),
+                );
+            }
+        };
+        let project_row = match meta_client
+            .query_opt(
+                "SELECT COALESCE(db_name, 'supa_' || ref)
              FROM public.projects
              WHERE ref = $1 AND deleted_at IS NULL
              LIMIT 1",
-            &[&project_ref],
-        )
-        .await
-    {
-        Ok(row) => row,
-        Err(e) => {
+                &[&project_ref],
+            )
+            .await
+        {
+            Ok(row) => row,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PROJECT_DATABASE_BINDING_UNAVAILABLE",
+                    format!("failed to resolve project database binding: {e}"),
+                );
+            }
+        };
+        let Some(project_row) = project_row else {
             return json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "PROJECT_DATABASE_BINDING_UNAVAILABLE",
-                format!("failed to resolve project database binding: {e}"),
+                StatusCode::NOT_FOUND,
+                "PROJECT_NOT_FOUND",
+                format!("project '{project_ref}' was not found"),
+            );
+        };
+        let db_name: String = project_row.get(0);
+        if db_name != expected_project_database_name(&project_ref) {
+            return json_error(
+                StatusCode::CONFLICT,
+                "PROJECT_DATABASE_BINDING_MISMATCH",
+                format!("project '{project_ref}' resolved to unexpected database '{db_name}'"),
             );
         }
+        db_name
     };
-    let Some(project_row) = project_row else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "PROJECT_NOT_FOUND",
-            format!("project '{project_ref}' was not found"),
-        );
-    };
-    let db_name: String = project_row.get(0);
-    if db_name != expected_project_database_name(&project_ref) {
-        return json_error(
-            StatusCode::CONFLICT,
-            "PROJECT_DATABASE_BINDING_MISMATCH",
-            format!("project '{project_ref}' resolved to unexpected database '{db_name}'"),
-        );
-    }
     let Some(base_dsn) = state.database_url.as_deref() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -498,7 +518,9 @@ pub async fn get_pg_meta_model_candidate(
                         FROM information_schema.table_constraints tc
                         JOIN information_schema.key_column_usage kcu
                           ON tc.constraint_name = kcu.constraint_name
+                         AND tc.constraint_schema = kcu.constraint_schema
                          AND tc.table_schema = kcu.table_schema
+                         AND kcu.table_name = tc.table_name
                         WHERE tc.constraint_type = 'PRIMARY KEY'
                           AND tc.table_schema = c.table_schema
                           AND tc.table_name = c.table_name
@@ -669,6 +691,15 @@ mod tests {
         )
         .unwrap();
         assert!(target.ends_with("/supa_demo"));
+        let with_query = replace_dsn_database_name(
+            "postgresql://admin:secret@127.0.0.1:5432/supacloud_meta?dbname=supacloud_meta&sslmode=disable",
+            "supa_demo",
+        )
+        .unwrap();
+        let parsed = url::Url::parse(&with_query).unwrap();
+        assert_eq!(parsed.path(), "/supa_demo");
+        assert!(!with_query.contains("dbname="));
+        assert!(with_query.contains("sslmode=disable"));
         assert!(replace_dsn_database_name("not-a-dsn", "supa_demo").is_none());
         assert!(replace_dsn_database_name(
             "postgresql://admin:secret@127.0.0.1:5432/supacloud_meta",

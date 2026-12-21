@@ -395,7 +395,11 @@ main() {
                 return 1
                 ;;
             *)
-                log_error "setup.sh does not accept arguments (got: $1)"
+                if [[ "$1" == -* ]]; then
+                    log_error "setup.sh does not accept arguments (got option: ${1%%=*})"
+                else
+                    log_error "setup.sh does not accept positional arguments"
+                fi
                 return 1
                 ;;
         esac
