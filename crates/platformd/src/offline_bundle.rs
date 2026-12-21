@@ -74,7 +74,7 @@ const CORE_ARTIFACT_SPECS: &[CoreArtifactSpec] = &[
         id: "gotrue",
         relative_path: "core/bin/gotrue",
         delivery_kind: "native-binary",
-        default_version: "2.199.0",
+        default_version: "2.200.0",
         systemd_unit: "supacloud-gotrue.service",
         follows_release_version: false,
     },

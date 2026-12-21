@@ -265,7 +265,7 @@ jobs:
           done
 
           # 6. Pinned GoTrue binary
-          GOTRUE_VERSION="v2.199.0"
+          GOTRUE_VERSION="v2.200.0"
           source scripts/lib/gotrue_upgrade.sh
           if [[ "$GOARCH" == "amd64" ]]; then GOTRUE_SHA256="$SUPACLOUD_GOTRUE_AMD64_SHA256"; else GOTRUE_SHA256="$SUPACLOUD_GOTRUE_ARM64_SHA256"; fi
           GOTRUE_ARCHIVE="$(mktemp -d)"
