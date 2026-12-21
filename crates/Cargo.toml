@@ -14,6 +14,11 @@ members = [
     "meta-db",
     "control-bff",
     "studio-host",
+    "admin-cli",
+    "edge-supervisor",
+    "db-governance",
+    "app-compiler",
+    "cli",
     "platformd",
     "image-core",
     "image-gateway",
@@ -34,6 +39,11 @@ default-members = [
     "meta-db",
     "control-bff",
     "studio-host",
+    "admin-cli",
+    "edge-supervisor",
+    "db-governance",
+    "app-compiler",
+    "cli",
     "platformd",
     "image-core",
     "image-gateway",
@@ -61,6 +71,11 @@ supacloud-pingap-edge = { path = "pingap-edge" }
 supacloud-meta-db = { path = "meta-db" }
 supacloud-control-bff = { path = "control-bff" }
 supacloud-studio-host = { path = "studio-host" }
+supacloud-admin-cli = { path = "admin-cli" }
+supacloud-edge-supervisor = { path = "edge-supervisor" }
+supacloud-db-governance = { path = "db-governance" }
+supacloud-app-compiler = { path = "app-compiler" }
+supacloud-cli = { path = "cli" }
 http = "1"
 regex = "1"
 

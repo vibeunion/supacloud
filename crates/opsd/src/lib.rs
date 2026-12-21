@@ -13,6 +13,7 @@ pub mod frontend_release;
 pub mod mutation_store;
 pub mod postrust_attestation;
 pub mod postrust_gate;
+pub mod postrust_watchdog;
 pub mod privileged_helpers;
 pub mod process_identity;
 pub mod release_routes;
