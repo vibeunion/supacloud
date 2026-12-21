@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.2](https://github.com/vibeunion/supacloud/compare/commands-v0.19.1...commands-v0.19.2) (2026-12-21)
+
+
+### Performance Improvements
+
+* **compiler,host,commands,db:** Waves A-E AOT zero-alloc dispatch + Roslyn-style contract-level incremental short-circuiting ([#3334](https://github.com/vibeunion/supacloud/issues/3334)) ([2398491](https://github.com/vibeunion/supacloud/commit/2398491ede185bdbdd2020cb38f0ba8c185c04fb))
+
 ## [0.19.1](https://github.com/vibeunion/supacloud/compare/commands-v0.19.0...commands-v0.19.1) (2026-12-20)
 
 
