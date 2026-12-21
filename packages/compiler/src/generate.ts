@@ -154,6 +154,7 @@ export interface CompiledRouteValidators {
   readonly headers?: CompiledValueValidator;
   readonly cookie?: CompiledValueValidator;
   readonly response?: CompiledValueValidator;
+  readonly sse?: CompiledValueValidator;
   readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
 }
 
@@ -166,6 +167,7 @@ export interface CompiledRouteDecoders {
 
 export interface CompiledRouteSerializers {
   readonly response?: CompiledResponseSerializer;
+  readonly sse?: CompiledResponseSerializer;
   readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
 }
 
@@ -187,6 +189,7 @@ export interface CompiledRoute {
   cookie?: unknown;
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   response?: unknown;
+  sse?: unknown;
   responses?: Record<string | number, unknown>;
   /** Optional build-time static TypeBox Code() guards for zero-eval AOT hosts. */
   validators?: CompiledRouteValidators;
@@ -217,11 +220,11 @@ export interface CompiledRoute {
   /** Compile-time ownership and transport classification for the route boundary. */
   contract?: {
     body?: "framework" | "domain";
-    response?: "framework" | "native-json" | "binary" | "stream";
+    response?: "framework" | "trusted-json" | "native-json" | "binary" | "stream";
     evidence?: string;
   };
   /** Whether each declared schema is concrete or intentionally opaque. */
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response", "opaque" | "declared">>;
+  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse", "opaque" | "declared">>;
   /** True when the handler returns a native Response rather than a framework value. */
   nativeResponse?: boolean;
   command?: string;
@@ -858,6 +861,7 @@ export function renderApplication(
         headers: r.headers,
         cookie: r.cookie,
         response: r.response,
+        sse: r.sse,
         responses: r.responses,
         schemaKinds: r.schemaKinds,
         parse: r.parse,
@@ -1845,7 +1849,7 @@ class ModuleGenerator {
           `path: ${JSON.stringify(route.path)}`,
           `handler: ${JSON.stringify(route.handler)}`,
         ];
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+        for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
           if (field === "response" && hasResponseMap) continue;
           const symbol = route[field];
           if (symbol) {
@@ -1874,7 +1878,7 @@ class ModuleGenerator {
             this.staticRouteValidators.importPath,
           );
           const validatorFields: string[] = [];
-          for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+          for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
             if (field === "response" && hasResponseMap) continue;
             const symbol = route[field];
             if (!symbol) continue;
@@ -2484,12 +2488,13 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
       }
     }
   }
-  let usesStatic = false;
-  let usesValue = false;
+  let usesStatic: boolean = false;
+  let usesValue: boolean = false;
+  let usesSse: boolean = false;
 
   const uniqueTypeName = (candidate: string): string => {
     let name = candidate || "Route";
-    let suffix = 2;
+    let suffix: number = 2;
     while (usedTypeNames.has(name)) {
       name = `${candidate}${suffix}`;
       suffix += 1;
@@ -2501,7 +2506,7 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
   const schemaRef = (
     controller: ControllerNode,
     route: ControllerNode["routes"][number],
-    field: "body" | "params" | "query" | "headers" | "cookie" | "response",
+    field: "body" | "params" | "query" | "headers" | "cookie" | "response" | "sse",
   ): { local: string; key: string } | undefined => {
     const symbol = route[field];
     if (!symbol) return undefined;
@@ -2534,10 +2539,18 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
         const headersSchema = schemaRef(controller, route, "headers");
         const cookieSchema = schemaRef(controller, route, "cookie");
         const responseSchema = hasResponseMap ? undefined : schemaRef(controller, route, "response");
-        const responseKind = route.contract?.response ?? (route.nativeResponse ? "native-response" : undefined);
+        const sseSchema = hasResponseMap ? undefined : schemaRef(controller, route, "sse");
+        const responseKind = sseSchema !== undefined || route.sse !== undefined
+          ? "sse"
+          : (route.contract?.response ?? (route.nativeResponse ? "native-response" : undefined));
+        if (responseKind === "sse") usesSse = true;
         if (responseSchema) {
           usesValue = true;
           clientResponseSchemaRefs.set(responseSchema.key, responseSchema.local);
+        }
+        if (sseSchema) {
+          usesValue = true;
+          clientResponseSchemaRefs.set(sseSchema.key, sseSchema.local);
         }
         const responseSchemas = Object.fromEntries(responseEntries.map(([status, symbol]) => {
           const ref = schemaRef(controller, { ...route, response: symbol }, "response");
@@ -2559,10 +2572,12 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
         const bodyType = route.parse === "none" ? "BodyInit" : bodySchema ? `StaticEncode<typeof ${bodySchema.local}>` : "unknown";
         const headersType = headersSchema ? `StaticEncode<typeof ${headersSchema.local}>` : "Record<string, string>";
         const cookieType = cookieSchema ? `StaticEncode<typeof ${cookieSchema.local}>` : "Record<string, string | number | boolean>";
-        const responseTypes = [
-          ...(responseSchema ? [`StaticDecode<typeof ${responseSchema.local}>`] : []),
-          ...Object.values(responseSchemas).map((ref) => `StaticDecode<typeof ${ref.local}>`),
-        ];
+        const responseTypes = sseSchema
+          ? [`AsyncIterable<StaticDecode<typeof ${sseSchema.local}>>`]
+          : [
+              ...(responseSchema ? [`StaticDecode<typeof ${responseSchema.local}>`] : []),
+              ...Object.values(responseSchemas).map((ref) => `StaticDecode<typeof ${ref.local}>`),
+            ];
         const responseType = responseTypes.length > 0 ? responseTypes.join(" | ") : "never";
         const requiredRequestFields = [
           ...(bodySchema ? [`body: ${bodyType}`] : []),
@@ -2631,6 +2646,7 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
           ["headers", headersSchema?.local],
           ["cookie", cookieSchema?.local],
           ["response", responseSchema?.local],
+          ["sse", sseSchema?.local],
         ] as const;
         const contractName = uniqueTypeName(`${baseTypeName}Contract`);
         const contractFields: string[] = [];
@@ -2648,7 +2664,9 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
         }
         const responseSchemaEntries = hasResponseMap
           ? Object.entries(responseSchemas).map(([status, ref]) => [status, ref.local] as const)
-          : (responseSchema ? [["200", responseSchema.local] as const] : []);
+          : (sseSchema
+            ? [["200", sseSchema.local] as const]
+            : (responseSchema ? [["200", responseSchema.local] as const] : []));
         const responseSchemaArgument = responseSchemaEntries.length > 0
           ? `{ ${responseSchemaEntries.map(([status, local]) => `${JSON.stringify(status)}: ${local}`).join(", ")} }`
           : "undefined";
@@ -3025,6 +3043,67 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
     "  return schemas[String(status)] ?? schemas[family] ?? schemas[family.toUpperCase()] ?? schemas[\"default\"];",
     "}",
     "",
+    ...(usesSse ? [
+      "async function* createSseAsyncIterable(",
+      "  stream: ReadableStream<Uint8Array> | null,",
+      "  decodeChunk: (rawData: string) => unknown,",
+      "): AsyncGenerator<unknown, void, undefined> {",
+      "  if (!stream) return;",
+      "  const reader = stream.getReader();",
+      "  const decoder = new TextDecoder();",
+      "  let buffer = \"\";",
+      "  let dataLines: string[] = [];",
+      "  let streamFinished = false;",
+      "  const flushFrame = (): { hasValue: boolean; value: unknown; done: boolean } => {",
+      "    if (dataLines.length === 0) return { hasValue: false, value: undefined, done: false };",
+      "    const payload = dataLines.join(\"\\n\");",
+      "    dataLines = [];",
+      "    if (payload === \"[DONE]\") return { hasValue: false, value: undefined, done: true };",
+      "    return { hasValue: true, value: decodeChunk(payload), done: false };",
+      "  };",
+      "  const consumeLine = (rawLine: string): { hasValue: boolean; value: unknown; done: boolean } => {",
+      "    const line = rawLine.endsWith(\"\\r\") ? rawLine.slice(0, -1) : rawLine;",
+      "    if (line.length === 0) return flushFrame();",
+      "    if (line.startsWith(\":\")) return { hasValue: false, value: undefined, done: false };",
+      "    const colon = line.indexOf(\":\");",
+      "    const field = colon === -1 ? line : line.slice(0, colon);",
+      "    let val = colon === -1 ? \"\" : line.slice(colon + 1);",
+      "    if (val.startsWith(\" \")) val = val.slice(1);",
+      "    if (field === \"data\") dataLines.push(val);",
+      "    return { hasValue: false, value: undefined, done: false };",
+      "  };",
+      "  try {",
+      "    while (true) {",
+      "      const step = await reader.read();",
+      "      if (step.done) { streamFinished = true; break; }",
+      "      buffer += decoder.decode(step.value, { stream: true });",
+      "      let newlineIndex = buffer.indexOf(\"\\n\");",
+      "      while (newlineIndex !== -1) {",
+      "        const rawLine = buffer.slice(0, newlineIndex);",
+      "        buffer = buffer.slice(newlineIndex + 1);",
+      "        newlineIndex = buffer.indexOf(\"\\n\");",
+      "        const frame = consumeLine(rawLine);",
+      "        if (frame.done) return;",
+      "        if (frame.hasValue) yield frame.value;",
+      "      }",
+      "    }",
+      "    buffer += decoder.decode();",
+      "    if (buffer.length > 0) {",
+      "      const tailFrame = consumeLine(buffer);",
+      "      if (tailFrame.done) return;",
+      "      if (tailFrame.hasValue) yield tailFrame.value;",
+      "    }",
+      "    const finalFrame = flushFrame();",
+      "    if (!finalFrame.done && finalFrame.hasValue) yield finalFrame.value;",
+      "  } finally {",
+      "    if (!streamFinished) {",
+      "      await reader.cancel().catch(() => undefined);",
+      "    }",
+      "    reader.releaseLock();",
+      "  }",
+      "}",
+      "",
+    ] : []),
     ...(usesValue ? [
       "function isRecord(value: unknown): value is Record<string, unknown> {",
       "  return value !== null && typeof value === \"object\" && !Array.isArray(value);",
@@ -3300,6 +3379,24 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
     "      throw failure(\"API_HTTP_ERROR\", `API request failed: ${method} ${path} -> ${response.status}`);",
     "    }",
     '    const contentType = response.headers?.get("content-type") ?? "";',
+    ...(usesSse ? [
+      "    if (response.ok && responseKind === \"sse\") {",
+      "      const decodeChunk = (rawData: string): unknown => {",
+      "        let parsed: unknown;",
+      "        try { parsed = JSON.parse(rawData); }",
+      "        catch { throw failure(\"API_RESPONSE_INVALID\", \"SSE frame is not valid JSON\"); }",
+      "        if (!responseSchemas || declaredSchema === undefined) return parsed;",
+      ...(usesValue ? [
+        "        try { return decodeResponseSchema(parsed, response.status, responseSchemas, { normalize: config.normalize ?? true }); }",
+        "        catch { throw failure(\"API_RESPONSE_INVALID\", \"SSE event chunk does not match schema\"); }",
+      ] : [
+        "        return parsed;",
+      ]),
+      "      };",
+      "      const sseStream = createSseAsyncIterable(response.body, decodeChunk);",
+      "      return decode ? decode(sseStream) : sseStream;",
+      "    }",
+    ] : []),
     "    const json = contentType.includes(\"application/json\") || contentType.includes(\"+json\");",
     "    // Do not tee a live stream: an unread sibling would buffer it without a bound.",
     "    const streaming = response.ok && responseKind === \"stream\" && !json;",
@@ -3457,7 +3554,7 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
   const schemaRef = (
     controller: ControllerNode,
     route: ControllerNode["routes"][number],
-    field: "body" | "params" | "query" | "headers" | "cookie" | "response",
+    field: "body" | "params" | "query" | "headers" | "cookie" | "response" | "sse",
   ): string | undefined => {
     const symbol = route[field];
     if (!symbol) return undefined;
@@ -3515,10 +3612,15 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
           ?? "none";
         const permission = route.permission ?? governedCommand?.permission ?? featureTransition?.permission;
         const requiresAuth = (route.guards?.length ?? 0) > 0 || permission !== undefined || governedCommand !== undefined;
-        const responseKind = route.contract?.response;
-        const responseContentType = responseKind === "binary" || responseKind === "stream"
-          ? "application/octet-stream"
-          : "application/json";
+        const sseSchemaRef = hasResponseMap ? undefined : schemaRef(controller, route, "sse");
+        const responseKind = sseSchemaRef !== undefined || route.sse !== undefined
+          ? "sse"
+          : route.contract?.response;
+        const responseContentType = responseKind === "sse"
+          ? "text/event-stream"
+          : (responseKind === "binary" || responseKind === "stream"
+            ? "application/octet-stream"
+            : "application/json");
         const definition: Record<string, unknown> = {
           method: route.method.toLowerCase(),
           path: fullPath,
@@ -3545,6 +3647,9 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
           ...(hasResponseMap || schemaRef(controller, route, "response") === undefined
             ? {}
             : { responseSchema: schemaRef(controller, route, "response") }),
+          ...(sseSchemaRef === undefined
+            ? {}
+            : { sseSchema: sseSchemaRef }),
           ...(hasResponseMap
             ? { responseSchemas: Object.fromEntries(responseEntries.map(([status, symbol]) => {
               const ref = schemaRef(controller, { ...route, response: symbol }, "response");
@@ -3641,6 +3746,7 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  cookieSchema?: string;",
     "  bodySchema?: string;",
     "  responseSchema?: string;",
+    "  sseSchema?: string;",
     "  responseSchemas?: Record<string, string>;",
     "  responseContentType: string;",
     "  responseKind?: string;",
@@ -3924,6 +4030,10 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "    for (const [status, schema] of Object.entries(definition.responseSchemas)) responses[status] = { description: `HTTP ${status} response`, ...(responseHasBody(status, definition.responseKind) ? { content: { [responseContentTypeFor(status, definition.responseKind, definition.responseContentType)]: { schema: schemaReference(schema) } } } : {}) };",
     "    if (!responseMapCoversStatus(definition.responseSchemas, 422)) responses[\"422\"] = { description: \"Request validation failed\", content: { \"application/json\": { schema: { $ref: \"#/components/schemas/SupaCloudError\" } } } };",
     "    if (!responseMapCoversStatus(definition.responseSchemas, 500)) responses[\"500\"] = { description: \"Internal server error\", content: { \"application/json\": { schema: { $ref: \"#/components/schemas/SupaCloudError\" } } } };",
+    "  } else if (definition.sseSchema) {",
+    '    responses["422"] = { description: "Request validation failed", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
+    '    responses["500"] = { description: "Internal server error", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
+    '    responses["200"] = { description: "Server-Sent Events stream", content: { "text/event-stream": { itemSchema: schemaReference(definition.sseSchema), schema: schemaReference(definition.sseSchema) } } };',
     "  } else if (definition.responseSchema) {",
     '    responses["422"] = { description: "Request validation failed", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',
     '    responses["500"] = { description: "Internal server error", content: { "application/json": { schema: { $ref: "#/components/schemas/SupaCloudError" } } } };',

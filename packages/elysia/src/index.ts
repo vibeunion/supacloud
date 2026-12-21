@@ -207,6 +207,7 @@ export interface CompiledRouteDecoders {
 
 export interface CompiledRouteSerializers {
   readonly response?: CompiledResponseSerializer;
+  readonly sse?: CompiledResponseSerializer;
   readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
 }
 
@@ -222,6 +223,7 @@ export interface CompiledRouteValidators {
   readonly headers?: CompiledValueValidator;
   readonly cookie?: CompiledValueValidator;
   readonly response?: CompiledValueValidator;
+  readonly sse?: CompiledValueValidator;
   readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
 }
 
@@ -250,16 +252,18 @@ export interface CompiledRoute {
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   /** @deprecated Use `responses` with an explicit HTTP status map. */
   response?: unknown;
+  /** Declared Server-Sent Events chunk schema. */
+  sse?: unknown;
   responses?: Record<string | number, unknown>;
   effect?: CompiledEffectDescriptor;
   /** Compile-time ownership and transport classification for the route boundary. */
   contract?: {
     body?: "framework" | "domain";
-    response?: "framework" | "native-json" | "binary" | "stream";
+    response?: "framework" | "trusted-json" | "native-json" | "binary" | "stream";
     evidence?: string;
   };
   /** Whether each declared schema is concrete or intentionally opaque. */
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response", "opaque" | "declared">>;
+  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse", "opaque" | "declared">>;
   /** True when the handler returns a native Response rather than a framework value. */
   nativeResponse?: boolean;
   /** Compiler-emitted positional invoker. */

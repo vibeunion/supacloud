@@ -227,6 +227,7 @@ function routeValue(module: ModuleNode, controller: ModuleNode["controllers"][nu
     cookie: route.cookie,
     response: route.response,
     responses: route.responses,
+    ...(route.sse === undefined ? {} : { sse: route.sse }),
     contract: route.contract,
     schemaKinds: route.schemaKinds,
     nativeResponse: route.nativeResponse,
@@ -308,7 +309,7 @@ function routeContractSchemaDigests(
 ): Record<string, unknown> | undefined {
   if (!graph.routeSchemas && !graph.routeSchemaSkips) return undefined;
   const out: Record<string, unknown> = {};
-  for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+  for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
     const symbol = route[field];
     if (!symbol) continue;
     const resolved = resolveSymbolSchemaDigest(graph, controller.schemaImports?.[symbol], symbol);
@@ -401,6 +402,7 @@ export function computeContractStageSignature(graph: ApplicationGraph): string {
         cookie: route.cookie,
         response: route.response,
         responses: route.responses,
+        ...(route.sse === undefined ? {} : { sse: route.sse }),
         schemaKinds: route.schemaKinds,
         schemaDigests: routeContractSchemaDigests(graph, controller, route),
         contract: route.contract,
@@ -505,12 +507,13 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
             effect: effectValue(route.effect), effectMode: route.effectMode,
           }, [routeId], module.name, controller.file, sourceHashes));
         }
-        if (route.contract || route.schemaKinds || route.body || route.params || route.query || route.headers || route.cookie || route.response || route.responses) {
+        if (route.contract || route.schemaKinds || route.body || route.params || route.query || route.headers || route.cookie || route.response || route.responses || route.sse) {
           const schemaDigests = routeContractSchemaDigests(graph, controller, route);
           nodes.push(node("contract", `${routeId}/contract`, `${route.method} ${path}`, {
             contract: route.contract, schemaKinds: route.schemaKinds, body: route.body,
             params: route.params, query: route.query, headers: route.headers, cookie: route.cookie,
             response: route.response, responses: route.responses,
+            ...(route.sse === undefined ? {} : { sse: route.sse }),
             ...(schemaDigests === undefined ? {} : { schemaDigests }),
           }, [routeId], module.name, controller.file, sourceHashes));
         }
@@ -602,7 +605,7 @@ function categoryFor(node: SemanticNode): SemanticChange["category"] {
 function riskFor(node: SemanticNode, reasons: string[], type: SemanticChange["type"]): SemanticChange["risk"] {
   if (type === "removed" || node.kind === "permission" || node.kind === "migration") return "breaking";
   if (node.kind === "route" || node.kind === "command" || node.kind === "contract" || node.kind === "effect" || node.kind === "job") {
-    if (reasons.some(reason => /permission|transaction|idempotency|response|body|params|query|headers|cookie|input|output|effect|rpc|migration/i.test(reason))) return "breaking";
+    if (reasons.some(reason => /permission|transaction|idempotency|response|sse|body|params|query|headers|cookie|input|output|effect|rpc|migration/i.test(reason))) return "breaking";
     return "behavioral";
   }
   return "informational";

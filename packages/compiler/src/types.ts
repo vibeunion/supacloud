@@ -359,10 +359,10 @@ export interface RouteNode {
   allowDeleteBody?: true;
   contract?: {
     body?: "framework" | "domain";
-    response?: "framework" | "native-json" | "binary" | "stream";
+    response?: "framework" | "trusted-json" | "native-json" | "binary" | "stream";
     evidence?: string;
   };
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response", "opaque" | "declared">>;
+  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse", "opaque" | "declared">>;
   nativeResponse?: boolean;
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
   path: string;
@@ -374,6 +374,8 @@ export interface RouteNode {
   cookie?: string;
   response?: string;
   responses?: Record<string, string>;
+  /** Static TypeBox schema symbol for each Server-Sent Event (`text/event-stream`) JSON frame. */
+  sse?: string;
   /** Static Effect execution contract for this route. */
   effect?: EffectRouteNode;
   /** Simple route profile: handler may return a Promise/value without Effect governance. */

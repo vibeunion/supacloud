@@ -90,6 +90,8 @@ export interface ContractManifest {
     responseSchema?: string;
     /** Status-aware response schemas; legacy responseSchema remains for compatibility. */
     responseSchemas?: Record<string, string>;
+    /** Server-Sent Events (`text/event-stream`) event chunk schema symbol. */
+    sseSchema?: string;
     evidence?: string;
     parse?: "none";
     allowDeleteBody?: true;
@@ -259,6 +261,7 @@ export function buildContractManifest(
               Object.entries(route.responses).sort(([left], [right]) => left.localeCompare(right)),
             ),
           }),
+          ...(route.sse === undefined ? {} : { sseSchema: route.sse }),
           ...(route.contract?.evidence === undefined ? {} : { evidence: route.contract.evidence }),
           ...(route.parse === undefined ? {} : { parse: route.parse }),
           ...(route.allowDeleteBody === undefined ? {} : { allowDeleteBody: route.allowDeleteBody }),
