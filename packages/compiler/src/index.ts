@@ -500,6 +500,8 @@ export type {
 export {
   HTTP_COERCE_META_KEY,
   canCompileStaticHttpDecoder,
+  compileStaticHttpCookieDecoder,
+  compileStaticHttpHeadersDecoder,
   compileStaticHttpParamsDecoder,
   compileStaticHttpQueryDecoder,
   hasHttpStringCoerceHint,
@@ -509,6 +511,7 @@ export type {
   CompiledStaticHttpDecoder,
   HttpCoerceKind,
   StaticHttpDecoderEntry,
+  StaticHttpDecoderKind,
 } from "./http-decoder-aot";
 export {
   canCompileStaticResponseSerializer,

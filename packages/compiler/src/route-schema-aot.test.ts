@@ -1053,9 +1053,144 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
         requireRouteContracts: false,
         strict: false,
       });
-      expect(failedAot.diagnostics.some((d) => d.code === "aot-schema-fallback" && d.severity === "error")).toBe(true);
+      expect(failedAot.diagnostics.some((d) => d.code === "aot-schema-fallback" && d.severity === "error" && d.errorCode === "SC4102" && Boolean(d.suggestion))).toBe(true);
+      expect(failedAot.diagnostics.some((d) => d.code === "aot-codec-unsupported" && d.severity === "error" && d.errorCode === "SC4101" && Boolean(d.suggestion))).toBe(true);
+
+      // Even without requireStaticAot, bun-native unconditionally emits SC4101 on runtime Codec/Transform
+      const defaultBunNativeCodecCheck = await compileProject({
+        rootDir: join(project, "src"),
+        outDir: join(project, "generated-default"),
+        requireRouteContracts: false,
+        strict: false,
+      });
+      expect(defaultBunNativeCodecCheck.diagnostics.some((d) => d.code === "aot-codec-unsupported" && d.errorCode === "SC4101" && d.severity === "error")).toBe(true);
     } finally {
       await rm(project, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("compiles static headers & cookie decoders, Tuple/Record/allOf schemas, and normalize single-pass response projection", async () => {
+    const project = await mkdtemp(join(tmpdir(), "supacloud-headers-cookie-aot-"));
+    try {
+      await mkdir(join(project, "src"), { recursive: true });
+      await symlink(resolve(import.meta.dir, "../node_modules"), join(project, "node_modules"));
+      await writeFile(
+        join(project, "tsconfig.json"),
+        FIXTURE_TSCONFIG.replace('"strict": true', '"strict": true, "skipLibCheck": true, "types": []'),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/runtime.ts"),
+        [
+          "export function Module(_o?: unknown): ClassDecorator { return () => {}; }",
+          "export function Controller(_p?: string, _o?: unknown): ClassDecorator { return () => {}; }",
+          "export function Get(_p?: string, _o?: unknown): MethodDecorator { return () => {}; }",
+          "export function Headers(_n?: string): ParameterDecorator { return () => {}; }",
+          "export function Cookie(_n?: string): ParameterDecorator { return () => {}; }",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/contracts.ts"),
+        [
+          'import { Type } from "typebox";',
+          "const t = {",
+          "  Numeric: (opts?: Record<string, unknown>) => Type.Number({ ...opts, 'x-supacloud-http-coerce': 'numeric' }),",
+          "  BooleanString: (opts?: Record<string, unknown>) => Type.Boolean({ ...opts, 'x-supacloud-http-coerce': 'boolean' }),",
+          "};",
+          "const BaseHeader = Type.Object({ 'X-Org-Id': t.Numeric({ minimum: 1 }) });",
+          "export const ReqHeaders = Type.Intersect([BaseHeader, Type.Object({ 'x-debug': Type.Optional(t.BooleanString({ default: false })) })]);",
+          "export const ReqCookie = Type.Object({ theme: Type.Union([Type.Literal('dark'), Type.Literal('light')]), retries: Type.Optional(t.Numeric({ default: 2 })) });",
+          "export const ProjectedRes = Type.Object({",
+          "  orgId: Type.Integer(),",
+          "  debug: Type.Boolean(),",
+          "  theme: Type.String(),",
+          "  retries: Type.Number(),",
+          "  pair: Type.Tuple([Type.String(), Type.Integer()]),",
+          "  scores: Type.Record(Type.String(), Type.Number()),",
+          "}, { additionalProperties: false });",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src/app.module.ts"),
+        [
+          'import { Controller, Cookie, Get, Headers, Module } from "./runtime";',
+          'import { ProjectedRes, ReqCookie, ReqHeaders } from "./contracts";',
+          '@Controller("/prefs")',
+          "export class PrefsController {",
+          '  @Get("/", { headers: ReqHeaders, cookie: ReqCookie, responses: { 200: ProjectedRes } })',
+          '  read(@Headers("X-Org-Id") orgId: number, @Headers("x-debug") debug: boolean, @Cookie() cookie: { theme: string; retries: number }) {',
+          '    return { orgId, debug, theme: cookie.theme, retries: cookie.retries, pair: ["ok", 7], scores: { a: 1.5 }, internalSecret: "MUST_BE_STRIPPED" };',
+          "  }",
+          "}",
+          '@Module({ name: "prefs", controllers: [PrefsController] })',
+          "export class PrefsModule {}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const compiled = await compileProject({
+        rootDir: join(project, "src"),
+        outDir: join(project, "generated"),
+        requireStaticAot: true,
+        requireRouteContracts: false,
+        typeSafety: { scanProductionSource: false, noAnyInGenerated: false },
+        strict: false,
+      });
+      expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      const appCode = await readFile(join(project, "generated/application.ts"), "utf8");
+      expect(appCode).toContain("__aotDecodeHeaders_ReqHeaders");
+      expect(appCode).toContain("__aotDecodeCookie_ReqCookie");
+      expect(appCode).toContain("__aotSerialize_ProjectedRes");
+      expect(appCode).not.toContain("../src/contracts");
+
+      const mod = (await import(join(project, "generated/application.ts"))) as {
+        createCompiledModules: () => Array<{
+          controllers: Array<{
+            routes: Array<{
+              decoders?: {
+                headers?: (h: Headers) => Record<string, unknown> | undefined;
+                cookie?: (c: string | null) => Record<string, unknown> | undefined;
+              };
+              serializers?: {
+                responses?: Record<string, (v: unknown, normalize?: boolean) => string | undefined>;
+              };
+            }>;
+          }>;
+        }>;
+      };
+      const route = mod.createCompiledModules()[0]!.controllers[0]!.routes[0]!;
+      const decodedHeaders = route.decoders?.headers?.(new Headers({ "X-Org-Id": "42", Authorization: "Bearer tok" }));
+      expect(decodedHeaders).toEqual({ "x-org-id": 42, "x-debug": false, authorization: "Bearer tok" });
+      const decodedCookie = route.decoders?.cookie?.("theme=dark");
+      expect(decodedCookie).toEqual({ theme: "dark", retries: 2 });
+
+      const serializer = route.serializers?.responses?.["200"]!;
+      const candidate = {
+        orgId: 42,
+        debug: false,
+        theme: "dark",
+        retries: 2,
+        pair: ["ok", 7],
+        scores: { a: 1.5 },
+        internalSecret: "MUST_BE_STRIPPED",
+      };
+      // normalize: false rejects extra undeclared keys on additionalProperties: false
+      expect(serializer(candidate, false)).toBeUndefined();
+      // normalize: true strips undeclared keys in single pass without runtime schemas
+      const normalizedJson = serializer(candidate, true);
+      expect(normalizedJson).toBeDefined();
+      expect(JSON.parse(normalizedJson!)).toEqual({
+        orgId: 42,
+        debug: false,
+        theme: "dark",
+        retries: 2,
+        pair: ["ok", 7],
+        scores: { a: 1.5 },
+      });
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
+  });
 });

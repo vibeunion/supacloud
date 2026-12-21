@@ -1,7 +1,7 @@
 import { analyzeProject } from "./analyze";
 import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
 import type { CheckProjectResult, CompileOptions, CompileResult, Diagnostic } from "./types";
-import { validateGraph } from "./validate";
+import { COMPILER_DIAGNOSTIC_CODES, validateGraph } from "./validate";
 import { access, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
@@ -16,43 +16,97 @@ import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
 import { resolveDefaultAspects } from "./default-aspects";
 import { runDeepGovernanceChecks } from "./deep-governance";
-import { inspectAotCoverage } from "./route-schema-aot";
+import { inspectAotCoverage, type StaticRouteSchemaSkipReason } from "./route-schema-aot";
 import type { ApplicationGraph } from "./types";
+
+function aotFallbackSuggestion(reason: StaticRouteSchemaSkipReason, boundary: string): string {
+  switch (reason) {
+    case "codec-or-transform":
+      return boundary === "params" || boundary === "query" || boundary === "headers" || boundary === "cookie"
+        ? `Replace runtime TypeBox Codec/Transform callbacks on "${boundary}" with statically compilable TypeBox/Elysia HTTP coercion primitives (t.Numeric, t.IntegerString, t.BooleanString, t.ArrayString, t.ObjectString, t.NumericEnum), or explicitly set hostTarget: "elysia" if runtime Elysia codecs are required.`
+        : `Replace runtime TypeBox Codec/Transform/File schemas on "${boundary}" with a pure JSON-Schema-representable TypeBox schema and perform value transformation inside the domain handler/command, or explicitly set hostTarget: "elysia".`;
+    case "dynamic-expression":
+      return `Export the schema as a top-level const composed of static TypeBox (Type.*) or Elysia (t.*) builders without runtime function calls or computed properties.`;
+    case "unresolved-reference":
+      return `Import the schema symbol directly from a TypeScript module inside the project or generated models.schema.ts so the compiler can analyze its declaration.`;
+    case "unsupported-json-schema":
+      return `Avoid cyclic recursive $ref, oneOf, patternProperties, or dependentSchemas when targeting static AOT validators/serializers; use flat Type.Union / Type.Object / Type.Record / Type.Tuple contracts instead.`;
+    case "opaque":
+      return `Replace Type.Any() / Type.Unknown() with a concrete Type.Object(...) contract, or mark domain body/response ownership explicitly.`;
+  }
+}
 
 function collectAotFallbackDiagnostics(
   graph: ApplicationGraph,
   options: CompileOptions,
   catalog: DataCatalogDocument | undefined,
 ): Diagnostic[] {
-  if (options.warnOnAotFallback !== true && options.requireStaticAot !== true) {
+  const effectiveHostTarget = options.hostTarget ?? "bun-native";
+  const enforceCodecOnBunNative = effectiveHostTarget === "bun-native";
+  const reportFallbacks = options.warnOnAotFallback === true || options.requireStaticAot === true;
+  if (!enforceCodecOnBunNative && !reportFallbacks) {
     return [];
   }
-  const severity: "error" | "warn" = options.requireStaticAot === true ? "error" : "warn";
+  const fallbackSeverity: "error" | "warn" = options.requireStaticAot === true ? "error" : "warn";
+  const codecMeta = COMPILER_DIAGNOSTIC_CODES["aot-codec-unsupported"];
+  const fallbackMeta = COMPILER_DIAGNOSTIC_CODES["aot-schema-fallback"];
   const coverage = inspectAotCoverage(graph, catalog ? { catalog } : {});
   const out: Diagnostic[] = [];
   for (const routeEntry of coverage.routes) {
     if (routeEntry.fallbacks.length === 0) continue;
     const mod = graph.modules.find((m) => m.name === routeEntry.module);
     const ctrl = mod?.controllers.find((c) => c.className === routeEntry.controller);
+    const file = ctrl?.file ?? mod?.file;
     for (const fb of routeEntry.fallbacks) {
-      out.push({
-        severity,
-        code: "aot-schema-fallback",
-        message: `Route ${routeEntry.method} ${routeEntry.path} (${routeEntry.controller}.${routeEntry.handler}) schema "${fb.symbol}" on "${fb.boundary}" fell back from static AOT (${fb.reason}).`,
-        ...(ctrl?.file ? { file: ctrl.file } : mod?.file ? { file: mod.file } : {}),
-      });
+      const suggestion = aotFallbackSuggestion(fb.reason, fb.boundary);
+      if (enforceCodecOnBunNative && fb.reason === "codec-or-transform") {
+        out.push({
+          severity: "error",
+          code: "aot-codec-unsupported",
+          message: `Route ${routeEntry.method} ${routeEntry.path} (${routeEntry.controller}.${routeEntry.handler}) schema "${fb.symbol}" on "${fb.boundary}" uses a runtime TypeBox Codec/Transform unsupported by the bun-native host.`,
+          suggestion,
+          ...(file ? { file } : {}),
+          ...(codecMeta ? { errorCode: codecMeta.code, docsUrl: codecMeta.docsUrl } : {}),
+        });
+      }
+      if (reportFallbacks) {
+        out.push({
+          severity: fallbackSeverity,
+          code: "aot-schema-fallback",
+          message: `Route ${routeEntry.method} ${routeEntry.path} (${routeEntry.controller}.${routeEntry.handler}) schema "${fb.symbol}" on "${fb.boundary}" fell back from static AOT (${fb.reason}).`,
+          suggestion,
+          ...(file ? { file } : {}),
+          ...(fallbackMeta ? { errorCode: fallbackMeta.code, docsUrl: fallbackMeta.docsUrl } : {}),
+        });
+      }
     }
   }
   for (const jobEntry of coverage.jobs) {
     if (jobEntry.fallbacks.length === 0) continue;
     const mod = graph.modules.find((m) => m.name === jobEntry.module);
+    const file = mod?.file;
     for (const fb of jobEntry.fallbacks) {
-      out.push({
-        severity,
-        code: "aot-schema-fallback",
-        message: `Job ${jobEntry.job} (${jobEntry.className}) schema "${fb.symbol}" on "${fb.boundary}" fell back from static AOT (${fb.reason}).`,
-        ...(mod?.file ? { file: mod.file } : {}),
-      });
+      const suggestion = aotFallbackSuggestion(fb.reason, fb.boundary);
+      if (enforceCodecOnBunNative && fb.reason === "codec-or-transform") {
+        out.push({
+          severity: "error",
+          code: "aot-codec-unsupported",
+          message: `Job ${jobEntry.job} (${jobEntry.className}) schema "${fb.symbol}" on "${fb.boundary}" uses a runtime TypeBox Codec/Transform unsupported by the bun-native host.`,
+          suggestion,
+          ...(file ? { file } : {}),
+          ...(codecMeta ? { errorCode: codecMeta.code, docsUrl: codecMeta.docsUrl } : {}),
+        });
+      }
+      if (reportFallbacks) {
+        out.push({
+          severity: fallbackSeverity,
+          code: "aot-schema-fallback",
+          message: `Job ${jobEntry.job} (${jobEntry.className}) schema "${fb.symbol}" on "${fb.boundary}" fell back from static AOT (${fb.reason}).`,
+          suggestion,
+          ...(file ? { file } : {}),
+          ...(fallbackMeta ? { errorCode: fallbackMeta.code, docsUrl: fallbackMeta.docsUrl } : {}),
+        });
+      }
     }
   }
   return out;

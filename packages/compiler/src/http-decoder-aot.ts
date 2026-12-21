@@ -1,28 +1,30 @@
 /**
- * Zero-eval static HTTP `params` and `query` string-coercing decoder codegen
- * for `@supacloud/compiler` and `@supacloud/elysia/bun-native`.
+ * Zero-eval static HTTP `params`, `query`, `headers`, and `cookie` string-coercing
+ * decoder codegen for `@supacloud/compiler`, `@supacloud/host`, and `@supacloud/elysia`.
  *
  * Compiles object schemas declared with TypeBox (`Type.*`) or Elysia (`t.Numeric`,
  * `t.IntegerString`, `t.BooleanString`, `t.ArrayString`, `t.ObjectString`,
- * `t.NumericEnum`, defaults, bounds, formats, and literal unions) into pure,
- * strict-TypeScript decoding functions (`__aotDecodeParams_*`, `__aotDecodeQuery_*`)
- * with zero runtime TypeBox imports and zero `new Function()`.
+ * `t.NumericEnum`, defaults, bounds, formats, tuples, records, `allOf`, and literal
+ * unions) into pure, strict-TypeScript decoding functions (`__aotDecodeParams_*`,
+ * `__aotDecodeQuery_*`, `__aotDecodeHeaders_*`, `__aotDecodeCookie_*`) with zero
+ * runtime TypeBox imports and zero `new Function()`.
  */
 import type { TSchema } from "typebox";
 
 export const HTTP_COERCE_META_KEY = "x-supacloud-http-coerce" as const;
 
 export type HttpCoerceKind = "numeric" | "integer" | "boolean" | "array" | "json-object";
+export type StaticHttpDecoderKind = "params" | "query" | "headers" | "cookie";
 
 export interface StaticHttpDecoderEntry {
   readonly exportName: string;
-  readonly kind: "params" | "query";
+  readonly kind: StaticHttpDecoderKind;
   readonly schema: TSchema;
 }
 
 export interface CompiledStaticHttpDecoder {
   readonly exportName: string;
-  readonly kind: "params" | "query";
+  readonly kind: StaticHttpDecoderKind;
   readonly code: string;
 }
 
@@ -31,18 +33,30 @@ const UNSUPPORTED_DECODER_KEYWORDS = new Set<string>([
   "$dynamicRef",
   "$recursiveRef",
   "oneOf",
-  "allOf",
   "not",
   "if",
   "then",
   "else",
-  "patternProperties",
   "dependencies",
   "dependentSchemas",
   "dependentRequired",
-  "prefixItems",
   "contains",
 ]);
+
+function extractCatchAllPatternRecord(schema: Record<string, unknown>): Record<string, unknown> | undefined | null {
+  const raw = schema["patternProperties"];
+  if (raw === undefined) return undefined;
+  if (!isPlainRecord(raw)) return null;
+  const entries = Object.entries(raw);
+  if (
+    entries.length === 1
+    && (entries[0]![0] === "^.*$" || entries[0]![0] === "^(.*)$")
+    && isPlainRecord(entries[0]![1])
+  ) {
+    return entries[0]![1];
+  }
+  return null;
+}
 
 const SUPPORTED_STRING_FORMATS = new Set<string>([
   "uuid",
@@ -107,15 +121,79 @@ export function hasHttpStringCoerceHint(
       if (hasHttpStringCoerceHint(val, nextSeen)) return true;
     }
   }
+  const addl = candidate["additionalProperties"];
+  if (hasHttpStringCoerceHint(addl, nextSeen)) return true;
   const items = candidate["items"];
-  if (hasHttpStringCoerceHint(items, nextSeen)) return true;
-  const anyOf = candidate["anyOf"];
-  if (isUnknownArray(anyOf)) {
-    for (const branch of anyOf) {
-      if (hasHttpStringCoerceHint(branch, nextSeen)) return true;
+  if (isUnknownArray(items)) {
+    for (const item of items) {
+      if (hasHttpStringCoerceHint(item, nextSeen)) return true;
+    }
+  } else if (hasHttpStringCoerceHint(items, nextSeen)) {
+    return true;
+  }
+  const prefixItems = candidate["prefixItems"];
+  if (isUnknownArray(prefixItems)) {
+    for (const item of prefixItems) {
+      if (hasHttpStringCoerceHint(item, nextSeen)) return true;
+    }
+  }
+  for (const listKey of ["anyOf", "allOf"] as const) {
+    const branches = candidate[listKey];
+    if (isUnknownArray(branches)) {
+      for (const branch of branches) {
+        if (hasHttpStringCoerceHint(branch, nextSeen)) return true;
+      }
     }
   }
   return false;
+}
+
+function mergeAllOfObjectSchema(schema: Record<string, unknown>): Record<string, unknown> | undefined {
+  const allOf = schema["allOf"];
+  if (!isUnknownArray(allOf)) return schema;
+  if (allOf.length === 0) return undefined;
+  const mergedProps: Record<string, unknown> = {};
+  const mergedRequired = new Set<string>();
+  let strictAdditional = schema["additionalProperties"] === false;
+  for (const rawMember of allOf) {
+    if (!isPlainRecord(rawMember)) return undefined;
+    const member = isUnknownArray(rawMember["allOf"]) ? mergeAllOfObjectSchema(rawMember) : rawMember;
+    if (!member || member["type"] !== "object" || !isPlainRecord(member["properties"])) {
+      return undefined;
+    }
+    if (member["additionalProperties"] === false) strictAdditional = true;
+    if (member["additionalProperties"] !== undefined && typeof member["additionalProperties"] !== "boolean") {
+      return undefined;
+    }
+    for (const [k, v] of Object.entries(member["properties"])) {
+      mergedProps[k] = v;
+    }
+    if (isUnknownArray(member["required"])) {
+      for (const reqKey of member["required"]) {
+        if (typeof reqKey === "string") mergedRequired.add(reqKey);
+      }
+    }
+  }
+  if (isPlainRecord(schema["properties"])) {
+    for (const [k, v] of Object.entries(schema["properties"])) {
+      mergedProps[k] = v;
+    }
+  }
+  if (isUnknownArray(schema["required"])) {
+    for (const reqKey of schema["required"]) {
+      if (typeof reqKey === "string") mergedRequired.add(reqKey);
+    }
+  }
+  const out: Record<string, unknown> = {
+    type: "object",
+    properties: mergedProps,
+    ...(mergedRequired.size > 0 ? { required: [...mergedRequired] } : {}),
+    ...(strictAdditional ? { additionalProperties: false } : {}),
+  };
+  if (typeof schema[HTTP_COERCE_META_KEY] === "string") {
+    out[HTTP_COERCE_META_KEY] = schema[HTTP_COERCE_META_KEY];
+  }
+  return out;
 }
 
 function canCompileDecoderField(
@@ -137,6 +215,11 @@ function canCompileDecoderField(
 
   const nextSeen = new Set<object>(seen);
   nextSeen.add(candidate);
+
+  if (isUnknownArray(candidate["allOf"])) {
+    const merged = mergeAllOfObjectSchema(candidate);
+    return merged !== undefined && canCompileObjectProperties(merged, depth + 1, nextSeen);
+  }
 
   if ("const" in candidate) {
     const c = candidate["const"];
@@ -165,32 +248,51 @@ function canCompileDecoderField(
     return true;
   }
   if (t === "array") {
+    const prefixItems = candidate["prefixItems"];
+    if (isUnknownArray(prefixItems)) {
+      if (prefixItems.length === 0) return false;
+      const items = candidate["items"];
+      if (items !== undefined && typeof items !== "boolean" && !isPlainRecord(items)) return false;
+      if (isPlainRecord(items) && !canCompileDecoderField(items, depth + 1, nextSeen)) return false;
+      return prefixItems.every((el: unknown) => canCompileDecoderField(el, depth + 1, nextSeen));
+    }
     const items = candidate["items"];
+    if (isUnknownArray(items)) {
+      return items.length > 0 && items.every((el: unknown) => canCompileDecoderField(el, depth + 1, nextSeen));
+    }
     return isPlainRecord(items) && canCompileDecoderField(items, depth + 1, nextSeen);
   }
   if (t === "object") {
-    const coerce = candidate[HTTP_COERCE_META_KEY];
-    if (depth > 0 && coerce !== "json-object") {
-      // Nested object inside JSON-parsed ObjectString is allowed
-      return canCompileObjectProperties(candidate, depth + 1, nextSeen);
-    }
     return canCompileObjectProperties(candidate, depth + 1, nextSeen);
   }
   return false;
 }
 
 function canCompileObjectProperties(
-  schema: Record<string, unknown>,
+  rawSchema: Record<string, unknown>,
   depth: number,
   seen: ReadonlySet<object>,
 ): boolean {
-  if (schema["type"] !== "object") return false;
-  const addl = schema["additionalProperties"];
-  if (addl !== undefined && typeof addl !== "boolean") return false;
+  const schema = isUnknownArray(rawSchema["allOf"]) ? mergeAllOfObjectSchema(rawSchema) : rawSchema;
+  if (!schema || schema["type"] !== "object") return false;
   if (typeof schema["minProperties"] === "number" || typeof schema["maxProperties"] === "number") {
     return false;
   }
+  const catchAllPattern = extractCatchAllPatternRecord(schema);
+  if (catchAllPattern === null) return false;
+  if (catchAllPattern !== undefined && !canCompileDecoderField(catchAllPattern, depth + 1, seen)) {
+    return false;
+  }
+  const addl = schema["additionalProperties"];
+  if (addl !== undefined && typeof addl !== "boolean") {
+    if (!isPlainRecord(addl) || !canCompileDecoderField(addl, depth + 1, seen)) {
+      return false;
+    }
+  }
   const props = schema["properties"];
+  if (props === undefined) {
+    return isPlainRecord(addl) || catchAllPattern !== undefined;
+  }
   if (!isPlainRecord(props)) return false;
   for (const propSchema of Object.values(props)) {
     if (!canCompileDecoderField(propSchema, depth, seen)) return false;
@@ -209,6 +311,8 @@ export function canCompileStaticHttpDecoder(candidate: unknown): boolean {
 
 interface DecoderHelperFlags {
   usesQueryParser: boolean;
+  usesHeadersParser: boolean;
+  usesCookieParser: boolean;
   usesFormatUuid: boolean;
   usesFormatEmail: boolean;
   usesFormatUri: boolean;
@@ -286,11 +390,14 @@ function renderValueDecoderLines(
   inputExpr: string,
   targetVar: string,
   okVar: string,
-  schema: Record<string, unknown>,
+  rawSchema: Record<string, unknown>,
   fromHttpString: boolean,
   uidPrefix: string,
   flags: DecoderHelperFlags,
 ): string[] {
+  const schema = isUnknownArray(rawSchema["allOf"])
+    ? (mergeAllOfObjectSchema(rawSchema) ?? rawSchema)
+    : rawSchema;
   const lines: string[] = [];
 
   if ("const" in schema) {
@@ -412,10 +519,15 @@ function renderValueDecoderLines(
   }
 
   if (t === "array") {
-    const itemSchema = isPlainRecord(schema["items"]) ? schema["items"] : { type: "string" };
     const rawArrVar = `${uidPrefix}_rawArr`;
     const outArrVar = `${uidPrefix}_arr`;
-    if (fromHttpString && coerce === "array") {
+    const tupleSchemas = isUnknownArray(schema["prefixItems"])
+      ? schema["prefixItems"].filter((el: unknown): el is Record<string, unknown> => isPlainRecord(el))
+      : (isUnknownArray(schema["items"])
+        ? schema["items"].filter((el: unknown): el is Record<string, unknown> => isPlainRecord(el))
+        : undefined);
+
+    if (fromHttpString && (coerce === "array" || tupleSchemas !== undefined)) {
       lines.push(`let ${rawArrVar}: unknown[] | undefined = undefined;`);
       lines.push(`if (Array.isArray(${inputExpr})) { ${rawArrVar} = ${inputExpr}; }`);
       lines.push(`else if (typeof ${inputExpr} === "string") {`);
@@ -432,6 +544,37 @@ function renderValueDecoderLines(
     } else {
       lines.push(`const ${rawArrVar}: unknown[] | undefined = Array.isArray(${inputExpr}) ? ${inputExpr} : undefined;`);
     }
+
+    if (tupleSchemas !== undefined) {
+      const disallowExtra = schema["items"] === false || schema["additionalItems"] === false;
+      lines.push(`if (${rawArrVar} === undefined || ${rawArrVar}.length < ${String(tupleSchemas.length)}${disallowExtra ? ` || ${rawArrVar}.length > ${String(tupleSchemas.length)}` : ""}) { ${okVar} = false; } else {`);
+      lines.push(`  const ${outArrVar}: unknown[] = [];`);
+      for (let tIdx: number = 0; tIdx < tupleSchemas.length; tIdx += 1) {
+        const tSchema = tupleSchemas[tIdx];
+        if (!tSchema) continue;
+        const tUid = `${uidPrefix}_tup${String(tIdx)}`;
+        lines.push(`  if (${okVar}) {`);
+        lines.push(`    let ${tUid}_val: unknown = undefined;`);
+        for (const sub of renderValueDecoderLines(
+          `${rawArrVar}[${String(tIdx)}]`,
+          `${tUid}_val`,
+          okVar,
+          tSchema,
+          fromHttpString,
+          tUid,
+          flags,
+        )) {
+          lines.push(`    ${sub}`);
+        }
+        lines.push(`    if (${okVar}) { ${outArrVar}.push(${tUid}_val); }`);
+        lines.push(`  }`);
+      }
+      lines.push(`  if (${okVar}) { ${targetVar} = ${outArrVar}; }`);
+      lines.push(`}`);
+      return lines;
+    }
+
+    const itemSchema = isPlainRecord(schema["items"]) ? schema["items"] : { type: "string" };
     lines.push(`if (${rawArrVar} === undefined) { ${okVar} = false; } else {`);
     const sizeChecks: string[] = [];
     if (typeof schema["minItems"] === "number") sizeChecks.push(`${rawArrVar}.length >= ${String(schema["minItems"])}`);
@@ -483,7 +626,7 @@ function renderValueDecoderLines(
     }
     lines.push(`if (${objVar} === undefined) { ${okVar} = false; } else {`);
     const outObjVar = `${uidPrefix}_out`;
-    for (const sub of renderObjectPropertiesDecode(objVar, outObjVar, okVar, schema, false, `${uidPrefix}_p`, flags)) {
+    for (const sub of renderObjectPropertiesDecode(objVar, outObjVar, okVar, schema, false, `${uidPrefix}_p`, flags, false)) {
       lines.push(`  ${sub}`);
     }
     lines.push(`  if (${okVar}) { ${targetVar} = ${outObjVar}; }`);
@@ -499,11 +642,15 @@ function renderObjectPropertiesDecode(
   rawMapVar: string,
   outVar: string,
   okVar: string,
-  schema: Record<string, unknown>,
+  rawSchema: Record<string, unknown>,
   fromHttpString: boolean,
   uidPrefix: string,
   flags: DecoderHelperFlags,
+  caseInsensitiveKeys = false,
 ): string[] {
+  const schema = isUnknownArray(rawSchema["allOf"])
+    ? (mergeAllOfObjectSchema(rawSchema) ?? rawSchema)
+    : rawSchema;
   const lines: string[] = [`const ${outVar}: Record<string, unknown> = {};`];
   const props = isPlainRecord(schema["properties"]) ? schema["properties"] : {};
   const reqArr = schema["required"];
@@ -511,16 +658,41 @@ function renderObjectPropertiesDecode(
     isUnknownArray(reqArr) ? reqArr.filter((k: unknown): k is string => typeof k === "string") : [],
   );
   const propEntries = Object.entries(props);
-  const strictAdditional = schema["additionalProperties"] === false;
+  const addl = schema["additionalProperties"];
+  const catchAllPattern = extractCatchAllPatternRecord(schema);
+  const strictAdditional = addl === false && !catchAllPattern;
+  const recordValueSchema = isPlainRecord(addl) ? addl : (catchAllPattern ?? undefined);
+  const normalizedDeclKeys = propEntries.map(([k]) => (caseInsensitiveKeys ? k.toLowerCase() : k));
 
   if (strictAdditional) {
-    const allowedSetExpr = `new Set<string>(${JSON.stringify(propEntries.map(([k]) => k))})`;
+    const allowedSetExpr = `new Set<string>(${JSON.stringify(normalizedDeclKeys)})`;
     lines.push(`const ${uidPrefix}_allowed = ${allowedSetExpr};`);
     lines.push(`for (const ${uidPrefix}_k of Object.keys(${rawMapVar})) {`);
     lines.push(`  if (!${uidPrefix}_allowed.has(${uidPrefix}_k)) { ${okVar} = false; break; }`);
     lines.push(`}`);
+  } else if (recordValueSchema) {
+    const declaredSetExpr = `new Set<string>(${JSON.stringify(normalizedDeclKeys)})`;
+    lines.push(`const ${uidPrefix}_decl = ${declaredSetExpr};`);
+    lines.push(`for (const ${uidPrefix}_k of Object.keys(${rawMapVar})) {`);
+    lines.push(`  if (!${uidPrefix}_decl.has(${uidPrefix}_k)) {`);
+    lines.push(`    let ${uidPrefix}_rval: unknown = undefined;`);
+    for (const sub of renderValueDecoderLines(
+      `${rawMapVar}[${uidPrefix}_k]`,
+      `${uidPrefix}_rval`,
+      okVar,
+      recordValueSchema,
+      fromHttpString,
+      `${uidPrefix}_rec`,
+      flags,
+    )) {
+      lines.push(`    ${sub}`);
+    }
+    lines.push(`    if (!${okVar}) break;`);
+    lines.push(`    ${outVar}[${uidPrefix}_k] = ${uidPrefix}_rval;`);
+    lines.push(`  }`);
+    lines.push(`}`);
   } else {
-    const declaredSetExpr = `new Set<string>(${JSON.stringify(propEntries.map(([k]) => k))})`;
+    const declaredSetExpr = `new Set<string>(${JSON.stringify(normalizedDeclKeys)})`;
     lines.push(`const ${uidPrefix}_decl = ${declaredSetExpr};`);
     lines.push(`for (const ${uidPrefix}_k of Object.keys(${rawMapVar})) {`);
     lines.push(`  if (!${uidPrefix}_decl.has(${uidPrefix}_k)) { ${outVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; }`);
@@ -533,16 +705,18 @@ function renderObjectPropertiesDecode(
     const [propName, rawPropSchema] = entry;
     if (!isPlainRecord(rawPropSchema)) continue;
     const pUid = `${uidPrefix}_${String(idx)}`;
-    const keyLit = JSON.stringify(propName);
+    const lookupKey = caseInsensitiveKeys ? propName.toLowerCase() : propName;
+    const lookupLit = JSON.stringify(lookupKey);
+    const outKeyLit = lookupLit;
     const hasDefault = rawPropSchema["default"] !== undefined;
     const isRequired = requiredSet.has(propName) && rawPropSchema["~kind"] !== "Optional";
 
     lines.push(`if (${okVar}) {`);
-    lines.push(`  const ${pUid}_has: boolean = Object.prototype.hasOwnProperty.call(${rawMapVar}, ${keyLit});`);
-    lines.push(`  const ${pUid}_raw: unknown = ${pUid}_has ? ${rawMapVar}[${keyLit}] : undefined;`);
+    lines.push(`  const ${pUid}_has: boolean = Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
+    lines.push(`  const ${pUid}_raw: unknown = ${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined;`);
     lines.push(`  if (${pUid}_raw === undefined) {`);
     if (hasDefault) {
-      lines.push(`    ${outVar}[${keyLit}] = ${JSON.stringify(rawPropSchema["default"])};`);
+      lines.push(`    ${outVar}[${outKeyLit}] = ${JSON.stringify(rawPropSchema["default"])};`);
     } else if (isRequired) {
       lines.push(`    ${okVar} = false;`);
     }
@@ -559,7 +733,7 @@ function renderObjectPropertiesDecode(
     )) {
       lines.push(`    ${sub}`);
     }
-    lines.push(`    if (${okVar}) { ${outVar}[${keyLit}] = ${pUid}_val; }`);
+    lines.push(`    if (${okVar}) { ${outVar}[${outKeyLit}] = ${pUid}_val; }`);
     lines.push(`  }`);
     lines.push(`}`);
   }
@@ -573,6 +747,8 @@ function assembleDecodersBlock(
 ): string {
   const flags: DecoderHelperFlags = {
     usesQueryParser: false,
+    usesHeadersParser: false,
+    usesCookieParser: false,
     usesFormatUuid: false,
     usesFormatEmail: false,
     usesFormatUri: false,
@@ -611,7 +787,7 @@ function assembleDecodersBlock(
           `}`,
         ].join("\n"),
       );
-    } else {
+    } else if (entry.kind === "query") {
       flags.usesQueryParser = true;
       const bodyLines = renderObjectPropertiesDecode(
         "rawQuery",
@@ -632,16 +808,106 @@ function assembleDecodersBlock(
           `}`,
         ].join("\n"),
       );
+    } else if (entry.kind === "headers") {
+      flags.usesHeadersParser = true;
+      const bodyLines = renderObjectPropertiesDecode(
+        "rawHeaders",
+        "decoded",
+        "ok",
+        entry.schema,
+        true,
+        "h",
+        flags,
+        true,
+      );
+      fnBlocks.push(
+        [
+          `${fnKeyword} ${entry.exportName}(headersInput: Headers | Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {`,
+          `  const rawHeaders: Record<string, string> = __scNormalizeHeaders(headersInput);`,
+          `  let ok: boolean = true;`,
+          ...bodyLines.map((l) => `  ${l}`),
+          `  return ok ? decoded : undefined;`,
+          `}`,
+        ].join("\n"),
+      );
+    } else {
+      flags.usesCookieParser = true;
+      const bodyLines = renderObjectPropertiesDecode(
+        "rawCookie",
+        "decoded",
+        "ok",
+        entry.schema,
+        true,
+        "c",
+        flags,
+      );
+      fnBlocks.push(
+        [
+          `${fnKeyword} ${entry.exportName}(cookieInput: string | null | undefined | Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {`,
+          `  const rawCookie: Record<string, unknown> = __scNormalizeCookie(cookieInput);`,
+          `  let ok: boolean = true;`,
+          ...bodyLines.map((l) => `  ${l}`),
+          `  return ok ? decoded : undefined;`,
+          `}`,
+        ].join("\n"),
+      );
     }
   }
 
   const helpers: string[] = [];
   if (options.includeHeader) {
-    helpers.push("// AUTO-GENERATED BY @supacloud/compiler (static HTTP params/query decoders) — DO NOT EDIT");
+    helpers.push("// AUTO-GENERATED BY @supacloud/compiler (static HTTP decoders) — DO NOT EDIT");
   }
   if (flags.usesRecordGuard) {
     helpers.push(
       `function __scDecIsRecord(v: unknown): v is Record<string, unknown> {\n  return typeof v === "object" && v !== null && !Array.isArray(v);\n}`,
+    );
+  }
+  if (flags.usesHeadersParser) {
+    helpers.push(
+      [
+        `function __scNormalizeHeaders(input: Headers | Readonly<Record<string, unknown>>): Record<string, string> {`,
+        `  const out: Record<string, string> = {};`,
+        `  if (input instanceof Headers) {`,
+        `    input.forEach((v, k) => { out[k.toLowerCase()] = v; });`,
+        `    return out;`,
+        `  }`,
+        `  for (const [k, v] of Object.entries(input)) {`,
+        `    const lk: string = k.toLowerCase();`,
+        `    if (lk !== "__proto__" && lk !== "constructor" && lk !== "prototype" && typeof v === "string") {`,
+        `      out[lk] = v;`,
+        `    }`,
+        `  }`,
+        `  return out;`,
+        `}`,
+      ].join("\n"),
+    );
+  }
+  if (flags.usesCookieParser) {
+    helpers.push(
+      [
+        `function __scNormalizeCookie(input: string | null | undefined | Readonly<Record<string, unknown>>): Record<string, unknown> {`,
+        `  const out: Record<string, unknown> = {};`,
+        `  if (input === null || input === undefined) return out;`,
+        `  if (typeof input === "string") {`,
+        `    for (const part of input.split(";")) {`,
+        `      const eq: number = part.indexOf("=");`,
+        `      if (eq <= 0) continue;`,
+        `      const k: string = part.slice(0, eq).trim();`,
+        `      if (!k || k === "__proto__" || k === "constructor" || k === "prototype") continue;`,
+        `      const rv: string = part.slice(eq + 1).trim();`,
+        `      try { out[k] = decodeURIComponent(rv); } catch { out[k] = rv; }`,
+        `    }`,
+        `    return out;`,
+        `  }`,
+        `  for (const [k, v] of Object.entries(input)) {`,
+        `    if (k !== "__proto__" && k !== "constructor" && k !== "prototype" && v !== undefined) {`,
+        `      out[k] = v;`,
+        `    }`,
+        `  }`,
+        `  return out;`,
+        `}`,
+      ].join("\n"),
     );
   }
   if (flags.usesQueryParser) {
@@ -740,6 +1006,30 @@ export function compileStaticHttpQueryDecoder(
     includeHeader: true,
   });
   return { exportName, kind: "query", code };
+}
+
+export function compileStaticHttpHeadersDecoder(
+  schema: TSchema,
+  options: { readonly exportName?: string } = {},
+): CompiledStaticHttpDecoder {
+  const exportName = options.exportName ?? "DecodeHttpHeaders";
+  const code = assembleDecodersBlock([{ exportName, kind: "headers", schema }], {
+    exportFunctions: true,
+    includeHeader: true,
+  });
+  return { exportName, kind: "headers", code };
+}
+
+export function compileStaticHttpCookieDecoder(
+  schema: TSchema,
+  options: { readonly exportName?: string } = {},
+): CompiledStaticHttpDecoder {
+  const exportName = options.exportName ?? "DecodeHttpCookie";
+  const code = assembleDecodersBlock([{ exportName, kind: "cookie", schema }], {
+    exportFunctions: true,
+    includeHeader: true,
+  });
+  return { exportName, kind: "cookie", code };
 }
 
 export function renderInlineHttpDecodersBlock(

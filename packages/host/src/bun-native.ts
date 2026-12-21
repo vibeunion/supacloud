@@ -194,7 +194,13 @@ export {
 export type CompiledValueValidator = (value: unknown) => boolean;
 export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;
 export type CompiledQueryDecoder = (url: string) => Record<string, unknown> | undefined;
-export type CompiledResponseSerializer = (value: unknown) => string | undefined;
+export type CompiledHeadersDecoder = (
+  headersInput: Headers | Readonly<Record<string, unknown>>,
+) => Record<string, unknown> | undefined;
+export type CompiledCookieDecoder = (
+  cookieInput: string | null | undefined | Readonly<Record<string, unknown>>,
+) => Record<string, unknown> | undefined;
+export type CompiledResponseSerializer = (value: unknown, normalize?: boolean) => string | undefined;
 
 export interface CompiledRouteValidators {
   readonly body?: CompiledValueValidator;
@@ -209,6 +215,8 @@ export interface CompiledRouteValidators {
 export interface CompiledRouteDecoders {
   readonly params?: CompiledParamsDecoder;
   readonly query?: CompiledQueryDecoder;
+  readonly headers?: CompiledHeadersDecoder;
+  readonly cookie?: CompiledCookieDecoder;
 }
 
 export interface CompiledRouteSerializers {
@@ -1952,6 +1960,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
       const staticParamsDecoder = typeof route.decoders?.params === "function" ? route.decoders.params : undefined;
       const staticQueryDecoder = typeof route.decoders?.query === "function" ? route.decoders.query : undefined;
+      const staticHeadersDecoder = typeof route.decoders?.headers === "function" ? route.decoders.headers : undefined;
+      const staticCookieDecoder = typeof route.decoders?.cookie === "function" ? route.decoders.cookie : undefined;
 
       for (const field of ["body", "params", "query", "headers", "cookie"] as const) {
         if (field === "body" && route.parse === "none") continue;
@@ -1959,7 +1969,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
         const kind = route.schemaKinds?.[field];
         const hasStaticDecoder =
           (field === "params" && staticParamsDecoder !== undefined)
-          || (field === "query" && staticQueryDecoder !== undefined);
+          || (field === "query" && staticQueryDecoder !== undefined)
+          || (field === "headers" && staticHeadersDecoder !== undefined)
+          || (field === "cookie" && staticCookieDecoder !== undefined);
         if (schema !== undefined && hasTypeBoxCodec(schema) && !hasStaticDecoder) {
           throw new BunNativeApplicationError(
             `Route ${route.method} ${path} declares a runtime codec/transform schema on "${field}" unsupported by Bun native host`,
@@ -2037,8 +2049,12 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const validateQuery = staticQueryDecoder !== undefined
         ? undefined
         : compileValidator(route.validators?.query, route.query, route.schemaKinds?.query, true);
-      const validateHeaders = compileValidator(route.validators?.headers, route.headers, route.schemaKinds?.headers);
-      const validateCookie = compileValidator(route.validators?.cookie, route.cookie, route.schemaKinds?.cookie);
+      const validateHeaders = staticHeadersDecoder !== undefined
+        ? undefined
+        : compileValidator(route.validators?.headers, route.headers, route.schemaKinds?.headers);
+      const validateCookie = staticCookieDecoder !== undefined
+        ? undefined
+        : compileValidator(route.validators?.cookie, route.cookie, route.schemaKinds?.cookie);
       const shouldNormalizeResponse = (options.normalize ?? true) !== false;
       const singleResponseTypeBoxSchema = route.responses === undefined
         && route.schemaKinds?.response !== "opaque"
@@ -2083,11 +2099,13 @@ export function createBunNativeApplication<RequestContext = unknown>(
         || effectiveQueryDefaults !== undefined
         || route.inputFields === undefined
         || route.inputFields.includes("query");
-      const needsHeaders = validateHeaders !== undefined
+      const needsHeaders = staticHeadersDecoder !== undefined
+        || validateHeaders !== undefined
         || policies.length > 0
         || route.inputFields === undefined
         || route.inputFields.includes("headers");
-      const needsCookie = validateCookie !== undefined
+      const needsCookie = staticCookieDecoder !== undefined
+        || validateCookie !== undefined
         || policies.length > 0
         || route.inputFields === undefined
         || route.inputFields.includes("cookie");
@@ -2162,9 +2180,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
             ? resolveResponseSerializer(responseSerializerMapEntry, status)
             : undefined;
           if (fastMapSerializer !== undefined) {
-            let jsonBody = fastMapSerializer(output);
+            let jsonBody = fastMapSerializer(output, shouldNormalizeResponse);
             if (jsonBody === undefined && shouldNormalizeResponse && resolved.schema !== undefined) {
-              jsonBody = fastMapSerializer(cleanResponseValue(resolved.schema, output));
+              jsonBody = fastMapSerializer(cleanResponseValue(resolved.schema, output), shouldNormalizeResponse);
             }
             if (jsonBody === undefined) {
               throw new BunNativeApplicationError("Response validation failed", {
@@ -2206,9 +2224,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
 
         if (singleResponseSerializer !== undefined && !isNullBodyStatus && output !== undefined) {
-          let jsonBody = singleResponseSerializer(output);
+          let jsonBody = singleResponseSerializer(output, shouldNormalizeResponse);
           if (jsonBody === undefined && shouldNormalizeResponse && singleResponseTypeBoxSchema !== undefined) {
-            jsonBody = singleResponseSerializer(cleanResponseValue(singleResponseTypeBoxSchema, output));
+            jsonBody = singleResponseSerializer(cleanResponseValue(singleResponseTypeBoxSchema, output), shouldNormalizeResponse);
           }
           if (jsonBody === undefined) {
             throw new BunNativeApplicationError("Response validation failed", {
@@ -2273,14 +2291,14 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
       const dispatchFastHandler = (
         request: Request,
-        ctx: BunNativeHttpContext,
+        invokerCtx: unknown,
         set: { status?: number; headers: Record<string, string | number | string[]> },
         requestContext: unknown,
       ): Response | Promise<Response> => {
         try {
           const rawResult = directController && typeof directMethod === "function" && fastInvoker
-            ? fastInvoker(directController, directMethod as (...args: unknown[]) => unknown, ctx)
-            : route.directInvoker!(services[controller.serviceKey] as BunNativeControllerInvokerTarget, ctx);
+            ? fastInvoker(directController, directMethod as (...args: unknown[]) => unknown, invokerCtx)
+            : route.directInvoker!(services[controller.serviceKey] as BunNativeControllerInvokerTarget, invokerCtx);
           if (isPromiseLike(rawResult)) {
             return rawResult.then(
               (resolved) => validateAndSerializeOutput(resolved, set, request, requestContext),
@@ -2300,6 +2318,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
         body: unknown,
         headers: Record<string, string>,
         cookie: Record<string, string>,
+        handlerHeaders: Record<string, unknown>,
+        handlerCookie: Record<string, unknown>,
       ): Response | Promise<Response> => {
         if (validateParams && !validateParams(params)) {
           return mapFailure(new Error("Invalid path parameters"), "VALIDATION", request, undefined);
@@ -2323,19 +2343,19 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
         const set: { status?: number; headers: Record<string, string | number | string[]> } = { headers: {} };
         if (!needsFastContext) {
-          const ctx: BunNativeHttpContext = { request, params, query, body, headers, cookie, set };
-          return dispatchFastHandler(request, ctx, set, undefined);
+          const invokerCtx = { request, params, query, body, headers: handlerHeaders, cookie: handlerCookie, set };
+          return dispatchFastHandler(request, invokerCtx, set, undefined);
         }
 
         const baseCtx: BunNativeHttpContext = { request, params, query, body, headers, cookie, set };
         const afterContextResolved = (resolvedReqCtx: unknown): Response | Promise<Response> => {
-          const ctxWithReqCtx: BunNativeHttpContext = {
+          const invokerCtx = {
             request,
             params,
             query,
             body,
-            headers,
-            cookie,
+            headers: handlerHeaders,
+            cookie: handlerCookie,
             context: resolvedReqCtx,
             set,
           };
@@ -2351,7 +2371,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
               });
               if (isPromiseLike(authOutcome)) {
                 return authOutcome.then(
-                  () => dispatchFastHandler(request, ctxWithReqCtx, set, resolvedReqCtx),
+                  () => dispatchFastHandler(request, invokerCtx, set, resolvedReqCtx),
                   (authErr: unknown) => mapFailure(authErr, undefined, request, resolvedReqCtx),
                 );
               }
@@ -2359,7 +2379,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
               return mapFailure(authErr, undefined, request, resolvedReqCtx);
             }
           }
-          return dispatchFastHandler(request, ctxWithReqCtx, set, resolvedReqCtx);
+          return dispatchFastHandler(request, invokerCtx, set, resolvedReqCtx);
         };
 
         try {
@@ -2397,6 +2417,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
         body: unknown,
         headers: Record<string, string>,
         cookie: Record<string, string>,
+        handlerHeaders: Record<string, unknown>,
+        handlerCookie: Record<string, unknown>,
       ): Promise<Response> => {
         if (pendingWork.closed) {
           return mapFailure(
@@ -2499,8 +2521,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
                 body: route.parse === "none" ? undefined : body,
                 params,
                 query,
-                headers,
-                cookie,
+                headers: handlerHeaders,
+                cookie: handlerCookie,
                 context: requestContext,
                 request,
                 ...(requestScope ? { scope: requestScope } : {}),
@@ -2510,8 +2532,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
                 body: route.parse === "none" ? undefined : body,
                 params,
                 query,
-                ...(route.inputFields.includes("headers") ? { headers } : {}),
-                ...(route.inputFields.includes("cookie") ? { cookie } : {}),
+                ...(route.inputFields.includes("headers") ? { headers: handlerHeaders } : {}),
+                ...(route.inputFields.includes("cookie") ? { cookie: handlerCookie } : {}),
                 ...(route.inputFields.includes("context") ? { context: requestContext } : {}),
               };
 
@@ -2697,12 +2719,29 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
 
         const headers = needsHeaders ? parseHeadersObject(request.headers) : {};
+        let handlerHeaders: Record<string, unknown> = headers;
+        if (staticHeadersDecoder !== undefined) {
+          const decoded = staticHeadersDecoder(headers);
+          if (decoded === undefined) {
+            return mapFailure(new Error("Invalid request headers"), "VALIDATION", request, undefined);
+          }
+          handlerHeaders = decoded;
+        }
+
         const cookie = needsCookie ? parseCookies(request.headers.get("cookie")) : {};
+        let handlerCookie: Record<string, unknown> = cookie;
+        if (staticCookieDecoder !== undefined) {
+          const decoded = staticCookieDecoder(cookie);
+          if (decoded === undefined) {
+            return mapFailure(new Error("Invalid request cookies"), "VALIDATION", request, undefined);
+          }
+          handlerCookie = decoded;
+        }
 
         if (!parseBodyEnabled) {
           return directEligible
-            ? executeFastSyncOrAsync(request, params, query, undefined, headers, cookie)
-            : executeGovernedPipeline(request, params, query, undefined, headers, cookie);
+            ? executeFastSyncOrAsync(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie)
+            : executeGovernedPipeline(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie);
         }
 
         const contentType = request.headers.get("content-type") ?? "";
@@ -2726,8 +2765,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
               parsedBody = rawText;
             }
             return directEligible
-              ? executeFastSyncOrAsync(request, params, query, parsedBody, headers, cookie)
-              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie);
+              ? executeFastSyncOrAsync(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
+              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie);
           },
           (readError: unknown) => mapFailure(readError, "PARSE", request, undefined),
         );
