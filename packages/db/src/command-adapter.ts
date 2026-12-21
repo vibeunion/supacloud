@@ -57,6 +57,25 @@ export const COMMAND_LEDGER_SQL = Object.freeze({
   insertAudit: `INSERT INTO supacloud_commands.execution_audit
         (tenant_id,actor_id,command,operation_key,event,details) VALUES ($1,$2,$3,$4,$5,$6::text::jsonb)`,
   completeAudit: `UPDATE supacloud_commands.execution_receipts SET audit_state='complete',updated_at=now() WHERE ${WHERE_OPERATION_KEY}`,
+  insertReceiptWithAudit: `WITH inserted_receipt AS (
+        INSERT INTO supacloud_commands.execution_receipts
+          (tenant_id,actor_id,command,operation_key,dispatch_key,kind,input_fingerprint,input_payload,status,audit_state,result)
+        VALUES ($1,$2,$3,$4,$5::uuid,$6,$7,$8,$9,$10,$11::text::jsonb)
+        RETURNING ${RECEIPT_PROJECTION}
+      ), inserted_audit AS (
+        INSERT INTO supacloud_commands.execution_audit
+          (tenant_id,actor_id,command,operation_key,event,details)
+        SELECT $1,$2,$3,$4,$12,$13::text::jsonb
+        WHERE EXISTS (SELECT 1 FROM inserted_receipt)
+      ) SELECT * FROM inserted_receipt`,
+  insertAndCompleteAudit: `WITH inserted_audit AS (
+        INSERT INTO supacloud_commands.execution_audit
+          (tenant_id,actor_id,command,operation_key,event,details)
+        VALUES ($1,$2,$3,$4,$5,$6::text::jsonb)
+      ) UPDATE supacloud_commands.execution_receipts
+        SET audit_state='complete',updated_at=now()
+        WHERE ${WHERE_OPERATION_KEY}
+        RETURNING ${RECEIPT_PROJECTION}`,
   redactCompletedPayloads: `WITH candidates AS (
         SELECT tenant_id,actor_id,command,operation_key FROM supacloud_commands.execution_receipts
         WHERE ${SELECTED_RECOVERY_SCOPE} AND status IN ('confirmed','rejected') AND audit_state='complete' AND input_payload IS NOT NULL
@@ -187,6 +206,41 @@ export function createPostgresCommandStore<Transaction extends CommandTransactio
     },
     async completeAudit(ref) {
       await tx.query(COMMAND_LEDGER_SQL.completeAudit, keys(ref));
+    },
+    ...(submission === undefined
+      ? {
+          async insertWithAudit(record, auditEntry) {
+            const receipt = record.receipt;
+            const result = receipt.status === "confirmed" ? canonicalCommandJson(receipt.result) : null;
+            const found = rows(await tx.query(
+              COMMAND_LEDGER_SQL.insertReceiptWithAudit,
+              [
+                ...keys(receipt),
+                receipt.dispatchKey,
+                record.kind,
+                record.inputFingerprint,
+                record.inputPayload,
+                receipt.status,
+                receipt.audit,
+                result,
+                commandIdentifier(auditEntry.event),
+                canonicalCommandJson(auditEntry.details),
+              ],
+            ));
+            const row = found[0];
+            if (found.length !== 1 || row === undefined) throw new CommandError("COMMAND_RECEIPT_INVALID");
+            return decodeStored(row);
+          },
+        }
+      : {}),
+    async auditAndComplete(ref, event, details) {
+      const found = rows(await tx.query(
+        COMMAND_LEDGER_SQL.insertAndCompleteAudit,
+        [...keys(ref), commandIdentifier(event), canonicalCommandJson(details)],
+      ));
+      if (found.length > 1) throw new CommandError("COMMAND_RECEIPT_INVALID");
+      const row = found[0];
+      return row === undefined ? null : decodeStored(row);
     },
   });
   const scopeKeys = (scope: RecoveryScope) => {

@@ -1742,9 +1742,6 @@ export function classifyNativeRoutePipelineReasons(
   if (route.command !== undefined) {
     reasons.push("command-bound");
   }
-  if (route.effect !== undefined) {
-    reasons.push("effect-program");
-  }
   if ((module.aspects?.length ?? 0) > 0) {
     reasons.push("module-aspects");
   }

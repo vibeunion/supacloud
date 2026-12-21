@@ -30,6 +30,17 @@ export interface CommandStoreSession<Transaction> {
   reject?(reference: OperationReference): Promise<void>;
   audit(reference: OperationReference, event: string, details: unknown): Promise<void>;
   completeAudit(reference: OperationReference): Promise<void>;
+  /** Optional single-RTT atomic insert of confirmed receipt + audit record returning the stored command. */
+  insertWithAudit?(
+    record: StoredCommand,
+    audit: { readonly event: string; readonly details: unknown },
+  ): Promise<StoredCommand>;
+  /** Optional single-RTT atomic insert of audit record + completion of receipt audit_state returning the updated stored command. */
+  auditAndComplete?(
+    reference: OperationReference,
+    event: string,
+    details: unknown,
+  ): Promise<StoredCommand | null>;
 }
 export interface CommandStore<Transaction> {
   /** One atomic connection. A failed commit must not be reported as a denial. */

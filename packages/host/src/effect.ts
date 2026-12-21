@@ -78,6 +78,8 @@ export function createDefaultEffectRuntime(): SupaCloudEffectRuntime {
   };
 }
 
+const DEFAULT_EFFECT_RUNTIME: SupaCloudEffectRuntime = Object.freeze(createDefaultEffectRuntime());
+
 export function createEffectRuntimeFromLayer<Services>(
   layer: Layer.Layer<Services, never, never>,
 ): SupaCloudEffectRuntime {
@@ -168,10 +170,60 @@ function mapEffectFailure(
   );
 }
 
+export function runCompiledEffectSyncOrAsync(
+  value: unknown,
+  descriptor?: CompiledEffectDescriptor,
+  runtime: SupaCloudEffectRuntime = DEFAULT_EFFECT_RUNTIME,
+): unknown | Promise<unknown> {
+  if (!Effect.isEffect(value)) {
+    if (descriptor?.required) {
+      throw new EffectApplicationError(
+        "Route declared an Effect contract but returned a non-Effect value",
+        500,
+        "EFFECT_PROGRAM_REQUIRED",
+      );
+    }
+    return value;
+  }
+
+  const retry = descriptor?.retry ?? DEFAULT_EFFECT_RETRY;
+  const maxAttempts = descriptor?.maxAttempts;
+  const needsRetry = retry === "explicit" && maxAttempts !== undefined && maxAttempts > 1 && descriptor !== undefined;
+
+  if (Exit.isExit(value)) {
+    if (Exit.isSuccess(value)) return value.value;
+    if (!needsRetry) {
+      throw mapEffectFailure(Cause.squash(value.cause), descriptor);
+    }
+  }
+
+  const effectOp =
+    (value as { readonly "~effect/Effect/identifier"?: unknown })["~effect/Effect/identifier"]
+    ?? (value as { readonly op?: unknown }).op;
+  if (
+    !needsRetry
+    && descriptor?.timeoutMs === undefined
+    && (descriptor?.dependencies?.length ?? 0) === 0
+    && runtime === DEFAULT_EFFECT_RUNTIME
+    && effectOp === "Sync"
+  ) {
+    const thunk = (value as { readonly "~effect/Effect/args"?: unknown })["~effect/Effect/args"];
+    if (typeof thunk === "function") {
+      try {
+        return (thunk as () => unknown)();
+      } catch (defect) {
+        throw mapEffectFailure(defect, descriptor);
+      }
+    }
+  }
+
+  return runCompiledEffect(value, descriptor, runtime);
+}
+
 export async function runCompiledEffect(
   value: unknown,
   descriptor?: CompiledEffectDescriptor,
-  runtime: SupaCloudEffectRuntime = createDefaultEffectRuntime(),
+  runtime: SupaCloudEffectRuntime = DEFAULT_EFFECT_RUNTIME,
 ): Promise<unknown> {
   if (!Effect.isEffect(value)) {
     if (descriptor?.required) {
@@ -184,13 +236,22 @@ export async function runCompiledEffect(
     return value;
   }
 
+  const retry = descriptor?.retry ?? DEFAULT_EFFECT_RETRY;
+  const maxAttempts = descriptor?.maxAttempts;
+  const needsRetry = retry === "explicit" && maxAttempts !== undefined && maxAttempts > 1 && descriptor !== undefined;
+
+  if (Exit.isExit(value)) {
+    if (Exit.isSuccess(value)) return value.value;
+    if (!needsRetry) {
+      throw mapEffectFailure(Cause.squash(value.cause), descriptor);
+    }
+  }
+
   let program = value;
   if (descriptor?.timeoutMs !== undefined) {
     program = Effect.timeout(program, Duration.millis(descriptor.timeoutMs));
   }
-  const retry = descriptor?.retry ?? DEFAULT_EFFECT_RETRY;
-  const maxAttempts = descriptor?.maxAttempts;
-  if (retry === "explicit" && maxAttempts !== undefined && maxAttempts > 1 && descriptor) {
+  if (needsRetry && descriptor) {
     program = Effect.retry(program, {
       times: maxAttempts - 1,
       while: (error) => isFrameworkRetryable(error, descriptor),

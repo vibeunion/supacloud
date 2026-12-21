@@ -246,6 +246,7 @@ export {
   EffectApplicationError,
   mergeStandardEffectErrors,
   runCompiledEffect,
+  runCompiledEffectSyncOrAsync,
   STANDARD_EFFECT_ERRORS,
 } from "./effect";
 export type {

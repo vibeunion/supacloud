@@ -40,7 +40,7 @@ import type {
   TokenKind,
 } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
-import { camelName, joinRoutePaths } from "./util";
+import { camelName, isJobContextToken, isRequestContextToken, joinRoutePaths } from "./util";
 import { scanCommandBoundaries } from "./command-boundary";
 import { scanRuntimeDi } from "./static-di";
 import { apiOrigin } from "./api-source";
@@ -943,7 +943,7 @@ async function parseModule(
 
   const controllers: ControllerNode[] = [];
   for (const el of arrayProp(options, "controllers")) {
-    const controller = (await parseController(el, ctx));
+    const controller = (await parseController(el, ctx, providers));
     if (controller) controllers.push(controller);
   }
 
@@ -2347,9 +2347,60 @@ function isUnknownOrAny(type: ts.Type): boolean {
   return (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
 }
 
+async function inferDefaultControllerScope(
+  deps: readonly string[],
+  skipSelfDeps: readonly string[],
+  hasOnDestroyFlag: boolean,
+  moduleProviders: readonly ProviderNode[],
+  ctx: AnalysisContext,
+): Promise<Scope> {
+  if (hasOnDestroyFlag || skipSelfDeps.length > 0) return "request";
+  const resolveLocalAlias = (token: string): string => {
+    let current = token;
+    const seen = new Set<string>();
+    while (!seen.has(current)) {
+      seen.add(current);
+      const alias = moduleProviders.find(
+        (candidate) => candidate.token === current && candidate.kind === "existing" && !candidate.multi && candidate.useExisting,
+      );
+      if (!alias?.useExisting) break;
+      current = alias.useExisting;
+    }
+    return current;
+  };
+
+  for (const rawDep of deps) {
+    const dep = resolveLocalAlias(rawDep);
+    const tokenInfo = ctx.tokensByName.get(dep);
+    const singleTokenMap = tokenInfo?.stringName ? { [dep]: tokenInfo.stringName } : undefined;
+    if (isRequestContextToken(dep, singleTokenMap) || isJobContextToken(dep, singleTokenMap)) {
+      return "request";
+    }
+    if (tokenInfo?.scope === "request" || tokenInfo?.scope === "job") {
+      return "request";
+    }
+    const localMatches = moduleProviders.filter((candidate) => candidate.token === dep);
+    if (localMatches.length > 0) {
+      if (localMatches.some((candidate) => candidate.scope !== "application")) {
+        return "request";
+      }
+      continue;
+    }
+    const classInfo = ctx.classesByName.get(dep);
+    if (classInfo) {
+      const depInjectable = await parseInjectableOptions(classInfo.decl, ctx);
+      if (depInjectable?.scope === "request" || depInjectable?.scope === "job") {
+        return "request";
+      }
+    }
+  }
+  return "application";
+}
+
 async function parseController(
   input: Expression | ClassDeclaration,
   ctx: AnalysisContext,
+  moduleProviders: readonly ProviderNode[] = [],
 ): Promise<ControllerNode | undefined> {
   let decl: ClassDeclaration | undefined;
   if (ts.isClassDeclaration(input)) {
@@ -2519,7 +2570,7 @@ async function parseController(
       if (Object.keys(queryTransforms).length > 0) route.queryTransforms = queryTransforms;
       if (Object.keys(queryDefaults).length > 0) route.queryDefaults = queryDefaults;
       if (hasBodyBinding) route.hasBodyBinding = true;
-      route.handlerParams = handlerParams;
+      if (handlerParams.length > 0) route.handlerParams = handlerParams;
 
       const routeGuards: string[] = [...classGuards];
       const routeCanDeactivate: string[] = [];
@@ -3019,12 +3070,16 @@ async function parseController(
     }
   }
 
+  const hasOnDestroyFlag = hasDestroyHook(decl);
+  const effectiveScope: Scope = injectable?.scope
+    ?? await inferDefaultControllerScope(deps, skipSelfDeps, hasOnDestroyFlag, moduleProviders, ctx);
+
   return {
     className: decl.name?.text ?? "<anonymous>",
     path,
-    scope: injectable?.scope ?? "request",
+    scope: effectiveScope,
     deps,
-    ...(hasDestroyHook(decl) ? { hasOnDestroy: true } : {}),
+    ...(hasOnDestroyFlag ? { hasOnDestroy: true } : {}),
     ...(hasInitHook(decl) ? { hasOnInit: true } : {}),
     ...(dependencyOptions.length > 0 ? { dependencyOptions } : {}),
     ...(optionalDeps.length > 0 ? { optionalDeps } : {}),

@@ -62,6 +62,15 @@ import {
   collectCompiledRouteValidators,
   type CollectedCompiledRouteValidators,
 } from "./route-schema-aot";
+import {
+  compileStaticResponseSerializer,
+  renderInlineResponseSerializersBlock,
+} from "./response-serializer-aot";
+import {
+  compileTypeBoxStaticValidator,
+  renderInlineTypeBoxValidatorsBlock,
+} from "./typebox-aot";
+import type { TSchema } from "typebox";
 import type { CompilerHostTarget } from "./types";
 
 function usesDirectInvoker(controller: ControllerNode, route: RouteNode): boolean {
@@ -1655,7 +1664,8 @@ class ModuleGenerator {
           if (hp.kind === "context") return "(req.context ?? req)";
           return "undefined";
         });
-        if (route.handlerParams !== undefined) {
+        const hasAnalyzedParams = route.handlerParams !== undefined || controller.file !== undefined;
+        if (hasAnalyzedParams) {
           const hasUnknownBinding = handlerParams.some((parameter) => parameter.kind === "unknown");
           if (!hasUnknownBinding) {
             const inputFields = [...new Set(handlerParams.map((parameter) => parameter.kind)
@@ -1689,9 +1699,9 @@ class ModuleGenerator {
             `directInvokerFast: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, ctx: unknown) => { ` +
             `${directContext}return handler.call(ctrl, ${directCallArgs}); }`,
           );
-          if (route.handlerParams !== undefined && handlerParams.length === 0) {
+          if (hasAnalyzedParams && handlerParams.length === 0) {
             fields.push(`directInvokerZeroArg: (ctrl: Record<string, unknown>, handler: () => unknown) => handler.call(ctrl)`);
-          } else if (route.handlerParams !== undefined && handlerParams.length > 0 && !handlerParams.some((hp) => hp.kind === "context" || hp.kind === "unknown")) {
+          } else if (hasAnalyzedParams && handlerParams.length > 0 && !handlerParams.some((hp) => hp.kind === "context" || hp.kind === "unknown")) {
             const positionalArgs = handlerParams.map((hp) => {
               if (hp.kind === "param") {
                 const accessor = `params[${JSON.stringify(hp.bindingName ?? hp.name)}]`;
@@ -2136,6 +2146,7 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
   const routeTypes: string[] = [];
   const schemaEntries: string[] = [];
   const schemaLocals = new Map<string, string>();
+  const clientResponseSchemaRefs = new Map<string, string>();
   const usedTypeNames = new Set<string>();
   const allRoutes: Array<Record<string, unknown>> = [];
   const allProcedures: Array<Record<string, unknown>> = [];
@@ -2204,9 +2215,13 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
         const cookieSchema = schemaRef(controller, route, "cookie");
         const responseSchema = hasResponseMap ? undefined : schemaRef(controller, route, "response");
         const responseKind = route.contract?.response ?? (route.nativeResponse ? "native-response" : undefined);
-        if (responseSchema) usesValue = true;
+        if (responseSchema) {
+          usesValue = true;
+          clientResponseSchemaRefs.set(responseSchema.key, responseSchema.local);
+        }
         const responseSchemas = Object.fromEntries(responseEntries.map(([status, symbol]) => {
           const ref = schemaRef(controller, { ...route, response: symbol }, "response");
+          if (ref) clientResponseSchemaRefs.set(ref.key, ref.local);
           return ref ? [status, ref] : [];
         }).filter((entry): entry is [string, { local: string; key: string }] => entry.length === 2));
         if (Object.keys(responseSchemas).length > 0) usesValue = true;
@@ -2356,6 +2371,104 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
     }
   }
 
+  const buildClientStaticDecodersBlock = (): string[] => {
+    if (!usesValue || !graph.routeSchemas) return [];
+    const closeImplicitObjects = (node: unknown, seen = new WeakSet<object>()): unknown => {
+      if (node === null || typeof node !== "object") return node;
+      if (Array.isArray(node)) return node.map((item) => closeImplicitObjects(item, seen));
+      if (seen.has(node)) throw new Error("Cyclic schema");
+      seen.add(node);
+      const rec = node as Record<string, unknown>;
+      if (
+        "$ref" in rec
+        || "oneOf" in rec
+        || "not" in rec
+        || "if" in rec
+        || "then" in rec
+        || "else" in rec
+        || "uniqueItems" in rec
+        || "multipleOf" in rec
+        || "minProperties" in rec
+        || "maxProperties" in rec
+        || "~codec" in rec
+        || rec["type"] === "void"
+        || rec["type"] === "undefined"
+      ) {
+        throw new Error("Fallback to dynamic client decoder");
+      }
+      const cloned: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(rec)) {
+        cloned[k] = closeImplicitObjects(v, seen);
+      }
+      const isObjNode =
+        cloned["type"] === "object"
+        || (cloned["type"] === undefined && (typeof cloned["properties"] === "object" || Array.isArray(cloned["required"])));
+      if (
+        isObjNode
+        && cloned["additionalProperties"] === undefined
+        && cloned["unevaluatedProperties"] === undefined
+        && cloned["patternProperties"] === undefined
+      ) {
+        cloned["additionalProperties"] = false;
+      }
+      seen.delete(node);
+      return cloned;
+    };
+
+    const validatorEntries: Array<{ exportName: string; schema: TSchema }> = [];
+    const serializerEntries: Array<{ exportName: string; schema: TSchema }> = [];
+    const mapPairs: Array<{ local: string; valName: string; serName: string }> = [];
+    const usedFnSuffix = new Set<string>();
+
+    for (const [key, local] of clientResponseSchemaRefs.entries()) {
+      const rawStatic = graph.routeSchemas[key];
+      if (!rawStatic) continue;
+      let safeSuffix = local.replace(/[^A-Za-z0-9_]/g, "_");
+      let counter = 2;
+      while (usedFnSuffix.has(safeSuffix)) {
+        safeSuffix = `${local.replace(/[^A-Za-z0-9_]/g, "_")}_${String(counter)}`;
+        counter += 1;
+      }
+      const valName = `__aotClientValidate_${safeSuffix}`;
+      const serName = `__aotClientSerialize_${safeSuffix}`;
+      try {
+        const closedSchema = closeImplicitObjects(rawStatic) as TSchema;
+        compileTypeBoxStaticValidator(closedSchema, { exportName: valName });
+        compileStaticResponseSerializer(closedSchema, { exportName: serName });
+        usedFnSuffix.add(safeSuffix);
+        validatorEntries.push({ exportName: valName, schema: closedSchema });
+        serializerEntries.push({ exportName: serName, schema: closedSchema });
+        mapPairs.push({ local, valName, serName });
+      } catch {
+        // Unsupported or dynamic construct falls back to decodeSchemaValue seamlessly.
+      }
+    }
+
+    if (mapPairs.length === 0) return [];
+    const validatorsCode = renderInlineTypeBoxValidatorsBlock(validatorEntries);
+    const serializersCode = renderInlineResponseSerializersBlock(serializerEntries);
+    return [
+      validatorsCode,
+      "",
+      serializersCode,
+      "",
+      "const CLIENT_STATIC_RESPONSE_DECODERS = new WeakMap<object, (value: unknown, normalize: boolean) => unknown>([",
+      ...mapPairs.map(
+        ({ local, valName, serName }) =>
+          `  [${local} as unknown as object, (value: unknown, normalize: boolean): unknown => { `
+          + `if (${valName}(value)) return value; `
+          + `if (!normalize) return schemaError(); `
+          + `const serialized = ${serName}(value, true); `
+          + `if (serialized === undefined) return schemaError(); `
+          + `return JSON.parse(serialized) as unknown; }],`,
+      ),
+      "]);",
+      "",
+    ];
+  };
+
+  const clientStaticDecodersLines = buildClientStaticDecodersBlock();
+  const hasClientStaticDecoders = clientStaticDecodersLines.length > 0;
   const generatedImports = imports.render(rootDir, outDir);
   const responseSchemaType = "unknown";
   return [
@@ -2599,14 +2712,23 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
       "",
       "export interface ResponseDecoderOptions { normalize?: boolean; }",
       "",
+      "function schemaError(): never {",
+      "  throw new Error(\"Response does not match schema\");",
+      "}",
+      "",
+      ...clientStaticDecodersLines,
       "export function decodeResponseSchema(value: unknown, status: number, schemas: Readonly<Record<string, unknown>>, options: ResponseDecoderOptions = {}): unknown {",
       "  const schema = selectResponseSchema(status, schemas);",
       "  if (schema === undefined) throw new Error(`No response schema declared for HTTP ${status}`);",
+      ...(hasClientStaticDecoders
+        ? [
+            "  if (typeof schema === \"object\" && schema !== null) {",
+            "    const fastDecode = CLIENT_STATIC_RESPONSE_DECODERS.get(schema);",
+            "    if (fastDecode !== undefined) return fastDecode(value, options.normalize ?? true);",
+            "  }",
+          ]
+        : []),
       "  return decodeSchemaValue(schema, value, schema, new Set<string>(), options.normalize ?? true);",
-      "}",
-      "",
-      "function schemaError(): never {",
-      "  throw new Error(\"Response does not match schema\");",
       "}",
       "",
       "function sameJsonValue(left: unknown, right: unknown): boolean {",

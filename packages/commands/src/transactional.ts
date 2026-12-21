@@ -137,10 +137,9 @@ export function createTransactionalCommand<Input, Result, Store extends CommandS
           const writeStart = Date.now();
           let writeStatus: OtlpSpanStatusCode = "ERROR";
           try {
-            await context.insert(session, request, "transactional", { result: raw });
-            await context.audit(session, request, result);
+            const directFinalized = await context.insertTransactionalWithAudit(session, request, raw, result);
             if (runSignal.aborted) throw new CommandError("COMMAND_OUTCOME_UNKNOWN");
-            const finalized = await context.find(session, request, "transactional");
+            const finalized = directFinalized ?? await context.find(session, request, "transactional");
             if (finalized === null) throw new CommandError("COMMAND_RECEIPT_INVALID");
             writeStatus = "OK";
             return finalized;

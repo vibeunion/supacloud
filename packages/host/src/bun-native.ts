@@ -61,6 +61,7 @@ import type {
 } from "./mounts";
 import {
   runCompiledEffect,
+  runCompiledEffectSyncOrAsync,
   type CompiledEffectDescriptor,
   type SupaCloudEffectRuntime,
 } from "./effect";
@@ -571,6 +572,16 @@ const RESPONSE_FAMILY_PATTERN = /^([1-5])(?:xx|XX)$/u;
 const JSON_CONTENT_TYPE_HEADERS = { "content-type": "application/json" } as const;
 const TEXT_CONTENT_TYPE_HEADERS = { "content-type": "text/plain;charset=utf-8" } as const;
 const STATIC_200_JSON_INIT: ResponseInit = Object.freeze({ status: 200, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_400_JSON_INIT: ResponseInit = Object.freeze({ status: 400, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_404_JSON_INIT: ResponseInit = Object.freeze({ status: 404, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_422_JSON_INIT: ResponseInit = Object.freeze({ status: 422, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_500_JSON_INIT: ResponseInit = Object.freeze({ status: 500, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_400_PARSE_BODY = '{"ok":false,"code":"PARSE_ERROR","message":"Request body could not be parsed"}';
+const STATIC_400_IDEMPOTENCY_BODY = '{"ok":false,"code":"IDEMPOTENCY_KEY_REQUIRED","message":"A valid Idempotency-Key header is required"}';
+const STATIC_404_NOT_FOUND_BODY = '{"ok":false,"code":"NOT_FOUND","message":"Route not found"}';
+const STATIC_422_VALIDATION_BODY = '{"ok":false,"code":"VALIDATION_ERROR","message":"Request validation failed"}';
+const STATIC_500_RESPONSE_VALIDATION_BODY = '{"ok":false,"code":"RESPONSE_VALIDATION_ERROR","message":"Response validation failed"}';
+const STATIC_500_INTERNAL_BODY = '{"ok":false,"code":"INTERNAL_ERROR","message":"Internal Server Error"}';
 const EMPTY_STRING_RECORD: Record<string, string> = Object.freeze({});
 const EMPTY_UNKNOWN_RECORD: Record<string, unknown> = Object.freeze({});
 const READONLY_EMPTY_SET_STATE: { status?: number; headers: Record<string, string | number | string[]> } =
@@ -1241,6 +1252,22 @@ export function defaultBunNativeErrorResponse(
     }, { status: commandErrorStatus(protocolCode) });
   }
   if (isPublicApplicationError(error)) {
+    if (error.details === undefined && error.metadata === undefined) {
+      if (
+        error.status === 400
+        && error.code === "IDEMPOTENCY_KEY_REQUIRED"
+        && error.message === "A valid Idempotency-Key header is required"
+      ) {
+        return new Response(STATIC_400_IDEMPOTENCY_BODY, STATIC_400_JSON_INIT);
+      }
+      if (
+        error.status === 500
+        && error.code === "RESPONSE_VALIDATION_ERROR"
+        && error.message === "Response validation failed"
+      ) {
+        return new Response(STATIC_500_RESPONSE_VALIDATION_BODY, STATIC_500_JSON_INIT);
+      }
+    }
     return Response.json({
       ok: false,
       code: error.code,
@@ -1250,31 +1277,15 @@ export function defaultBunNativeErrorResponse(
     }, { status: error.status });
   }
   if (frameworkCode === "PARSE") {
-    return Response.json({
-      ok: false,
-      code: "PARSE_ERROR",
-      message: "Request body could not be parsed",
-    }, { status: 400 });
+    return new Response(STATIC_400_PARSE_BODY, STATIC_400_JSON_INIT);
   }
   if (frameworkCode === "VALIDATION") {
-    return Response.json({
-      ok: false,
-      code: "VALIDATION_ERROR",
-      message: "Request validation failed",
-    }, { status: 422 });
+    return new Response(STATIC_422_VALIDATION_BODY, STATIC_422_JSON_INIT);
   }
   if (frameworkCode === "RESPONSE_VALIDATION") {
-    return Response.json({
-      ok: false,
-      code: "RESPONSE_VALIDATION_ERROR",
-      message: "Response validation failed",
-    }, { status: 500 });
+    return new Response(STATIC_500_RESPONSE_VALIDATION_BODY, STATIC_500_JSON_INIT);
   }
-  return Response.json({
-    ok: false,
-    code: "INTERNAL_ERROR",
-    message: "Internal Server Error",
-  }, { status: 500 });
+  return new Response(STATIC_500_INTERNAL_BODY, STATIC_500_JSON_INIT);
 }
 
 function stringifySetHeaders(setHeaders: Record<string, string | number | string[]>): Record<string, string> {
@@ -1534,8 +1545,7 @@ function canUseDirectRoute(
     && (compiled.aspects?.length ?? 0) === 0
     && route.aspectPipeline === undefined
     && (route.aspects?.length ?? 0) === 0
-    && route.command === undefined
-    && route.effect === undefined;
+    && route.command === undefined;
 }
 
 function hasDeclaredBodyContract(route: BunNativeCompiledRoute): boolean {
@@ -2123,6 +2133,13 @@ export function createBunNativeApplication<RequestContext = unknown>(
         route.validators?.responses,
       );
       const responseSerializerMapEntry = compileResponseSerializerMap(route.serializers?.responses);
+      const resolved200Entry = responseMapEntry !== undefined
+        ? resolveResponseValidator(responseMapEntry, 200)
+        : undefined;
+      const fast200ResponseSerializer = singleResponseSerializer
+        ?? (resolved200Entry?.declared ? resolveResponseSerializer(responseSerializerMapEntry, 200) : undefined);
+      const fast200ResponseSchema = singleResponseTypeBoxSchema ?? resolved200Entry?.schema;
+      const routeEffect = route.effect;
 
       const inferredParamsCoerce = inferHttpSchemaCoercePlan(route.params);
       const inferredQueryCoerce = inferHttpSchemaCoercePlan(route.query);
@@ -2352,14 +2369,25 @@ export function createBunNativeApplication<RequestContext = unknown>(
         request: Request,
       ): Response | Promise<Response> => {
         if (output instanceof Response) {
+          if (responseMapEntry !== undefined) {
+            const resolved = resolveResponseValidator(responseMapEntry, output.status);
+            const transport = route.contract?.response;
+            const exemptTransport = (transport === "binary" || transport === "stream") && output.status >= 200 && output.status < 300;
+            if (!resolved.declared && !exemptTransport) {
+              return mapFailure(new BunNativeApplicationError("Response validation failed", {
+                status: 500,
+                code: "RESPONSE_CONTRACT_UNDECLARED",
+              }), undefined, request, undefined);
+            }
+          }
           return request.method === "HEAD" && output.body !== null
             ? new Response(null, { status: output.status, headers: output.headers })
             : output;
         }
-        if (singleResponseSerializer !== undefined && output !== undefined) {
-          let jsonBody = singleResponseSerializer(output, shouldNormalizeResponse);
-          if (jsonBody === undefined && shouldNormalizeResponse && singleResponseTypeBoxSchema !== undefined) {
-            jsonBody = singleResponseSerializer(cleanResponseValue(singleResponseTypeBoxSchema, output), shouldNormalizeResponse);
+        if (fast200ResponseSerializer !== undefined && output !== undefined) {
+          let jsonBody = fast200ResponseSerializer(output, shouldNormalizeResponse);
+          if (jsonBody === undefined && shouldNormalizeResponse && fast200ResponseSchema !== undefined) {
+            jsonBody = fast200ResponseSerializer(cleanResponseValue(fast200ResponseSchema, output), shouldNormalizeResponse);
           }
           if (jsonBody === undefined) {
             return mapFailure(new BunNativeApplicationError("Response validation failed", {
@@ -2370,6 +2398,50 @@ export function createBunNativeApplication<RequestContext = unknown>(
           return new Response(request.method === "HEAD" ? null : jsonBody, STATIC_200_JSON_INIT);
         }
         return validateAndSerializeOutput(output, READONLY_EMPTY_SET_STATE, request, undefined);
+      };
+
+      const finishContextFreeDirectOutput = (
+        rawOutput: unknown,
+        request: Request,
+      ): Response | Promise<Response> => {
+        if (routeEffect === undefined) {
+          return serializeContextFreeSingleOutput(rawOutput, request);
+        }
+        try {
+          const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
+          if (isPromiseLike(evaluated)) {
+            return evaluated.then(
+              (resolved) => serializeContextFreeSingleOutput(resolved, request),
+              (error: unknown) => mapFailure(error, undefined, request, undefined),
+            );
+          }
+          return serializeContextFreeSingleOutput(evaluated, request);
+        } catch (error) {
+          return mapFailure(error, undefined, request, undefined);
+        }
+      };
+
+      const finishStatefulDirectOutput = (
+        rawOutput: unknown,
+        set: { status?: number; headers: Record<string, string | number | string[]> },
+        request: Request,
+        requestContext: unknown,
+      ): Response | Promise<Response> => {
+        if (routeEffect === undefined) {
+          return validateAndSerializeOutput(rawOutput, set, request, requestContext);
+        }
+        try {
+          const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
+          if (isPromiseLike(evaluated)) {
+            return evaluated.then(
+              (resolved) => validateAndSerializeOutput(resolved, set, request, requestContext),
+              (error: unknown) => mapFailure(error, undefined, request, requestContext),
+            );
+          }
+          return validateAndSerializeOutput(evaluated, set, request, requestContext);
+        } catch (error) {
+          return mapFailure(error, undefined, request, requestContext);
+        }
       };
 
       const dispatchFastHandler = (
@@ -2384,11 +2456,11 @@ export function createBunNativeApplication<RequestContext = unknown>(
             : route.directInvoker!(services[controller.serviceKey] as BunNativeControllerInvokerTarget, invokerCtx);
           if (isPromiseLike(rawResult)) {
             return rawResult.then(
-              (resolved) => validateAndSerializeOutput(resolved, set, request, requestContext),
+              (resolved) => finishStatefulDirectOutput(resolved, set, request, requestContext),
               (error: unknown) => mapFailure(error, undefined, request, requestContext),
             );
           }
-          return validateAndSerializeOutput(rawResult, set, request, requestContext);
+          return finishStatefulDirectOutput(rawResult, set, request, requestContext);
         } catch (error) {
           return mapFailure(error, undefined, request, requestContext);
         }
@@ -2416,11 +2488,11 @@ export function createBunNativeApplication<RequestContext = unknown>(
               );
           if (isPromiseLike(rawResult)) {
             return rawResult.then(
-              (resolved) => serializeContextFreeSingleOutput(resolved, request),
+              (resolved) => finishContextFreeDirectOutput(resolved, request),
               (error: unknown) => mapFailure(error, undefined, request, undefined),
             );
           }
-          return serializeContextFreeSingleOutput(rawResult, request);
+          return finishContextFreeDirectOutput(rawResult, request);
         } catch (error) {
           return mapFailure(error, undefined, request, undefined);
         }
@@ -2834,11 +2906,11 @@ export function createBunNativeApplication<RequestContext = unknown>(
           const rawResult = zeroArgInvoker!(directController!, directMethod as () => unknown);
           if (isPromiseLike(rawResult)) {
             return rawResult.then(
-              (resolved) => serializeContextFreeSingleOutput(resolved, request),
+              (resolved) => finishContextFreeDirectOutput(resolved, request),
               (error: unknown) => mapFailure(error, undefined, request, undefined),
             );
           }
-          return serializeContextFreeSingleOutput(rawResult, request);
+          return finishContextFreeDirectOutput(rawResult, request);
         } catch (error) {
           return mapFailure(error, undefined, request, undefined);
         }
@@ -3071,11 +3143,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
     const matched = matchPatternRoute(method, pathname)
       ?? (method === "HEAD" ? matchPatternRoute("GET", pathname) : undefined);
     if (!matched) {
-      const notFound = Response.json({
-        ok: false,
-        code: "NOT_FOUND",
-        message: "Route not found",
-      }, { status: 404 });
+      const notFound = new Response(STATIC_404_NOT_FOUND_BODY, STATIC_404_JSON_INIT);
       if (!telemetryObserver) return notFound;
       const started = beginHttpRequestTelemetry(request);
       return finalizeWithTelemetry(request, "<unmatched>", started, notFound);

@@ -157,8 +157,8 @@
       "nodeCount": 8
     },
     "host": {
-      "adapter": "elysia",
-      "api": "2.x",
+      "adapter": "bun-native",
+      "api": "1.5",
       "reflection": false,
       "proxy": false
     },

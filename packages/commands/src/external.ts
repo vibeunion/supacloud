@@ -39,9 +39,7 @@ export function createExternalCommand<Input, Result, Store extends CommandStore<
       await context.lock(session, request, principal);
       const receipt = await context.find(session, request, "external");
       if (receipt === null || receipt.status !== "confirmed" || receipt.audit === "complete") return receipt;
-      await context.audit(session, request, receipt.result);
-      await session.completeAudit(request.reference);
-      return context.find(session, request, "external");
+      return await context.auditAndComplete(session, request, receipt.result);
     });
   };
   const reconcile = async (identity: CommandIdentity, key: string, value: unknown, principal?: RecoveryPrincipal) => {
