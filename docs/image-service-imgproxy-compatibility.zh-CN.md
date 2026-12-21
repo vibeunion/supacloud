@@ -293,6 +293,8 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_LOCAL_FILESYSTEM_ROOT` | 空 | 本地源根目录，为空则禁用 |
 | `IMGPROXY_SOURCE_URL_ENCRYPTION_KEY` | 空 | `enc` 源的 AES key，16/24/32 字节 |
 | `IMGPROXY_BASE_URL` | 空 | 相对源 URL 的前缀 |
+| `IMGPROXY_LEGACY_COMPAT_PREFIX` | 空 | 旧 OSS/七牛查询参数兼容路由前缀（如 `/legacy`）；为空关闭，必须与 `_SOURCE` 同时配置 |
+| `IMGPROXY_LEGACY_COMPAT_SOURCE` | 空 | 兼容路由映射的源基础地址（如 `s3://bucket`、`https://origin/prefix`），对象 key 追加其后，仍受 `IMGPROXY_ALLOWED_SOURCES` 等源安全配置约束 |
 | `SUPACLOUD_MEDIA_TOOLS_DIR` | `/opt/supacloud/media-tools` | 静态媒体工具包根目录；未显式覆盖路径时自动探测其下 `bin/ffmpeg`、`bin/ffprobe` 与 `fonts/NotoSansCJKsc-Regular.otf` |
 | `IMGPROXY_PDFIUM_LIBRARY_PATH` | 空 | `libpdfium.so` 动态库路径；为空时默认使用内置纯 Rust `hayro` 渲染 PDF，或按需回退 `pdftocairo` / `pdfinfo` |
 | `IMGPROXY_PDF_RENDERER_PATH` | `pdftocairo` | 外部 PDF 页面栅格化程序路径 |
@@ -457,6 +459,41 @@ IMGPROXY_PROMETHEUS_ENABLED="true"   # 仅在内网暴露 /metrics 时开启
 `ffmpeg` / `pdftocairo` 子进程与图片服务处于同一 systemd cgroup，同样计入 `MemoryMax`；队列饱和超过 `IMGPROXY_MEDIA_QUEUE_TIMEOUT_MS` 时服务返回 `503` + `Retry-After: 2` 保护内存，高并发主机需同步调高 `IMGPROXY_MEDIA_MAX_CONCURRENCY` 与 `MemoryHigh` / `MemoryMax`，并结合 `/metrics` 与 `/healthcheck`（含 `media` 探针）观察水位。
 
 ## 迁移示例
+
+### 旧 OSS / 七牛 URL 查询参数兼容
+
+为迁移历史应用，可启用一个可选的查询参数兼容路由，将旧 URL 中的图片/视频处理参数转换为 SupaCloud 内部处理选项，无处理参数或无法识别的查询串则按原图/原视频流式返回：
+
+```bash
+IMGPROXY_LEGACY_COMPAT_PREFIX="/legacy"
+IMGPROXY_LEGACY_COMPAT_SOURCE="s3://my-bucket"
+IMGPROXY_ALLOWED_SOURCES="s3://my-bucket/*"
+```
+
+请求示例：
+
+```text
+# 阿里云 OSS 图片处理参数
+GET /legacy/image/a.jpg?x-oss-process=image/resize,w_300/quality,q_70
+
+# 阿里云 OSS 视频截帧（t_1000 为毫秒，输出 JPG）
+GET /legacy/video/a.mp4?x-oss-process=video/snapshot,t_1000,f_jpg,w_1024,m_fast
+
+# 旧版阿里云风格 / 七牛风格
+GET /legacy/image/a.jpg?image/auto-orient,1/interlace,1/resize,m_fill,w_200,h_200/quality,q_70
+GET /legacy/image/a.jpg?imageView2/5/w/200/h/200/format/jpg/q/75
+GET /legacy/image/a.jpg?imageMogr2/auto-orient/thumbnail/750x/format/jpg/quality/75
+
+# Supabase 风格查询参数
+GET /legacy/image/a.jpg?width=200&height=150&resize=fill&format=webp&quality=80
+```
+
+说明：
+
+- `IMGPROXY_LEGACY_COMPAT_PREFIX` 与 `IMGPROXY_LEGACY_COMPAT_SOURCE` 需同时设置才会启用；`/media`、`/health`、`/healthcheck`、`/metrics` 为保留前缀。
+- 兼容路由本身不带 imgproxy HMAC 签名，适用于前端/CDN 已有鉴权的场景；可通过 `IMGPROXY_SECRET`（Bearer Token）或外层网关限制访问。源访问仍受 `IMGPROXY_ALLOWED_SOURCES`、bucket/container 白名单和 SSRF 开关约束。
+- 支持 `x-oss-process=image/...`（`resize` 的 `m_fill` / `m_lfit`、`quality`、`format` 等）、`video/snapshot`（`t_` 毫秒、`f_`、`w_`、`h_`）、`?image/...`、`imageView2`、`imageMogr2` 及 `width/height/resize/format/quality` 查询参数；不支持的 OSS 处理动作会退回原图，避免返回 404。
+- 所有尺寸、质量、格式转换仍复用现有 `IMGPROXY_MAX_SRC_FILE_SIZE`、`IMGPROXY_MAX_RESULT_DIMENSION`、允许处理选项白名单等安全限制。
 
 ### 从 imgproxy 迁移
 

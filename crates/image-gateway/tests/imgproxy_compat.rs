@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body, Bytes};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::get;
@@ -16,6 +17,8 @@ use supacloud_image_gateway::config::ImgproxyConfig;
 use supacloud_image_gateway::engine::{decode_image, process_image};
 use supacloud_image_gateway::imgproxy::handler::{handle_imgproxy_request, GatewayState};
 use supacloud_image_gateway::imgproxy::signature::sign_path;
+use supacloud_image_gateway::legacy_query::legacy_query_handler;
+use supacloud_image_gateway::server::build_router;
 use supacloud_image_gateway::types::{TargetFormat, TransformOptions};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
@@ -187,6 +190,92 @@ async fn imgproxy_ssrf_blocks_loopback_by_default_and_allows_when_enabled() {
     );
     let decoded = decode_image(&body, None, 0).expect("decode output");
     assert_eq!((decoded.width, decoded.height), (12, 12));
+}
+
+#[tokio::test]
+async fn legacy_query_compat_route_translates_query_params_and_streams_raw() {
+    let png = make_png(40, 30);
+    let expected_png = png.clone();
+    let seen_paths = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_paths_handler = seen_paths.clone();
+    let app = Router::new().fallback(get(move |uri: Uri| {
+        let png = png.clone();
+        let seen_paths = seen_paths_handler.clone();
+        async move {
+            seen_paths
+                .lock()
+                .expect("seen paths")
+                .push(uri.path().to_string());
+            ([("content-type", "image/png")], png)
+        }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let addr = listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut config = base_config();
+    config.allow_loopback = true;
+    config.legacy_compat_prefix = "/legacy".to_string();
+    config.legacy_compat_source = format!("http://{addr}/assets");
+    assert!(build_router(config.clone()).is_ok());
+    let state = Arc::new(GatewayState::from_config(config).expect("gateway state"));
+
+    let uri: Uri =
+        "/legacy/dir/img.png?image/auto-orient,1/interlace,1/resize,m_fill,w_20,h_10/quality,q_70"
+            .parse()
+            .expect("legacy uri");
+    let resp = legacy_query_handler(State(state.clone()), Method::GET, uri, HeaderMap::new()).await;
+    let status = resp.status();
+    let body = to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .expect("read body")
+        .to_vec();
+    assert_eq!(status, StatusCode::OK);
+    let decoded = decode_image(&body, None, 0).expect("decode legacy output");
+    assert_eq!((decoded.width, decoded.height), (20, 10));
+
+    let uri: Uri = "/legacy/dir/img.png?x-oss-process=image/resize,w_12/quality,q_70"
+        .parse()
+        .expect("oss query uri");
+    let resp = legacy_query_handler(State(state.clone()), Method::GET, uri, HeaderMap::new()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .expect("read body")
+        .to_vec();
+    let decoded = decode_image(&body, None, 0).expect("decode oss output");
+    assert_eq!(decoded.width, 12);
+
+    let uri: Uri = "/legacy/dir/img.png?v=123".parse().expect("raw uri");
+    let resp = legacy_query_handler(State(state.clone()), Method::GET, uri, HeaderMap::new()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok()),
+        Some(expected_png.len())
+    );
+    let body = to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .expect("read raw body")
+        .to_vec();
+    assert_eq!(body, expected_png);
+
+    let uri: Uri = "/legacy/%2e%2e/secret".parse().expect("traversal uri");
+    let resp = legacy_query_handler(State(state), Method::GET, uri, HeaderMap::new()).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let seen = seen_paths.lock().expect("seen paths");
+    assert!(seen.iter().all(|path| path == "/assets/dir/img.png"));
 }
 
 #[tokio::test]
