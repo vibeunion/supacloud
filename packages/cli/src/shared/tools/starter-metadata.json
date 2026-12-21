@@ -3,7 +3,7 @@
   "generatedBy": "supacloud/starter-metadata-v1",
   "packages": {
     "compiler": {
-      "version": "0.86.0"
+      "version": "0.87.0"
     },
     "app": {
       "version": "0.50.1",
@@ -21,7 +21,7 @@
       "version": "0.18.1"
     },
     "db": {
-      "version": "0.38.1",
+      "version": "0.39.0",
       "dependencies": {},
       "devDependencies": {},
       "peerDependencies": {
@@ -29,7 +29,7 @@
       }
     },
     "dbZenstack": {
-      "version": "0.6.2",
+      "version": "0.7.0",
       "dependencies": {
         "@zenstackhq/orm": "3.10.0",
         "@zenstackhq/schema": "3.10.0",
@@ -40,7 +40,7 @@
       }
     },
     "modelTooling": {
-      "version": "0.2.1",
+      "version": "0.3.0",
       "dependencies": {
         "@supacloud/db-zenstack": "^0.3.0"
       }

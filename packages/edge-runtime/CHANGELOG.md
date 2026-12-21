@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.50.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.49.0...edge-runtime-v0.50.0) (2026-12-21)
+
+
+### Features
+
+* **delivery,edge-runtime:** move release-manifest to @supacloud/delivery and add bundle-function CLI ([7ca02d5](https://github.com/vibeunion/supacloud/commit/7ca02d5ae139b9b8f899235490fd187cea3403b0))
+* **rust:** complete Waves 12-17 and retire packages/management-api ([3ce8e55](https://github.com/vibeunion/supacloud/commit/3ce8e5591341878ac066d471e676565a68e7b316))
+* **rust:** implement Waves 18-24 across host ops, admin-cli, edge-supervisor, db-governance, app-compiler, cli & lite-dataplane ([8e71bf7](https://github.com/vibeunion/supacloud/commit/8e71bf74d3286334080dcdd15bc33f83d5b3aa9e))
+
+
+### Bug Fixes
+
+* **rust:** close review blockers and freeze unverified default cutovers ([a1beef4](https://github.com/vibeunion/supacloud/commit/a1beef49717dfc5b149d9767b2f8e6e25df4c34d))
+
 ## [0.49.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.48.1...edge-runtime-v0.49.0) (2026-12-20)
 
 

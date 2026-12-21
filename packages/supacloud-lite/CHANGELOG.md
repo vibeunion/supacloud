@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.59.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.58.1...supacloud-lite-v0.59.0) (2026-12-21)
+
+
+### Features
+
+* **rust:** implement Waves 18-24 across host ops, admin-cli, edge-supervisor, db-governance, app-compiler, cli & lite-dataplane ([8e71bf7](https://github.com/vibeunion/supacloud/commit/8e71bf74d3286334080dcdd15bc33f83d5b3aa9e))
+* **rust:** implement Waves 25-32 across installer, admin-cli, edge-supervisor, db-governance, lite-server, app-compiler AOT, cli & repo-doctor ([e3a46af](https://github.com/vibeunion/supacloud/commit/e3a46af374d82f28ba1207393f23e9d655fa86d0))
+
+
+### Bug Fixes
+
+* **lite,ci:** restore the supabase-js compat pin, realtime stop microtasks and apt mirror cleanup ([#3318](https://github.com/vibeunion/supacloud/issues/3318)) ([1df9fbc](https://github.com/vibeunion/supacloud/commit/1df9fbc9b1495564228f1930d93e35bc4cd74be3))
+* **rust:** close review blockers and freeze unverified default cutovers ([a1beef4](https://github.com/vibeunion/supacloud/commit/a1beef49717dfc5b149d9767b2f8e6e25df4c34d))
+
 ## [0.58.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.58.0...supacloud-lite-v0.58.1) (2026-12-20)
 
 

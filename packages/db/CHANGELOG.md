@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.39.0](https://github.com/vibeunion/supacloud/compare/db-v0.38.1...db-v0.39.0) (2026-12-21)
+
+
+### Features
+
+* **rust:** implement Waves 18-24 across host ops, admin-cli, edge-supervisor, db-governance, app-compiler, cli & lite-dataplane ([8e71bf7](https://github.com/vibeunion/supacloud/commit/8e71bf74d3286334080dcdd15bc33f83d5b3aa9e))
+* **rust:** implement Waves 33-37 default-on cutover, edge container, pg-tune, control-bff model-candidate, repo-doctor gates & realtime switch ([5b1e0e7](https://github.com/vibeunion/supacloud/commit/5b1e0e74074e5c53a4f1914ebf0ce9b80d3df207))
+
+
+### Bug Fixes
+
+* **ci:** repair the Vibecoding PG18 + pgmq + pgvector nightly smoke ([#3316](https://github.com/vibeunion/supacloud/issues/3316)) ([055c8b6](https://github.com/vibeunion/supacloud/commit/055c8b65676fbd3c39cdae00d06bbf84a9af5616))
+* **rust:** close review blockers and freeze unverified default cutovers ([a1beef4](https://github.com/vibeunion/supacloud/commit/a1beef49717dfc5b149d9767b2f8e6e25df4c34d))
+
+
+### Miscellaneous Chores
+
+* **db:** drop duplicate supacloud-model bin from @supacloud/db ([c5a804b](https://github.com/vibeunion/supacloud/commit/c5a804b1f851f46f16e9eeac17597566c0adb9cd))
+
 ## [0.38.1](https://github.com/vibeunion/supacloud/compare/db-v0.38.0...db-v0.38.1) (2026-12-20)
 
 

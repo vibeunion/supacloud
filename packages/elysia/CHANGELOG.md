@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.56.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.55.0...elysia-v0.56.0) (2026-12-21)
+
+
+### Features
+
+* **rust:** complete Waves 12-17 and retire packages/management-api ([3ce8e55](https://github.com/vibeunion/supacloud/commit/3ce8e5591341878ac066d471e676565a68e7b316))
+
+
+### Bug Fixes
+
+* **lite,ci:** restore the supabase-js compat pin, realtime stop microtasks and apt mirror cleanup ([#3318](https://github.com/vibeunion/supacloud/issues/3318)) ([1df9fbc](https://github.com/vibeunion/supacloud/commit/1df9fbc9b1495564228f1930d93e35bc4cd74be3))
+
 ## [0.55.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.54.0...elysia-v0.55.0) (2026-12-20)
 
 
