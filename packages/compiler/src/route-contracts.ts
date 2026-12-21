@@ -13,13 +13,17 @@ export function inspectRouteContracts(graph: ApplicationGraph) {
       if ((route.queryBindings?.length || route.handlerParams?.some((param) => param.kind === "query")) && !route.query) missing.push("query");
       if (route.handlerParams?.some((param) => param.kind === "headers") && !route.headers) missing.push("headers");
       if (route.handlerParams?.some((param) => param.kind === "cookie") && !route.cookie) missing.push("cookie");
-      const hasOutputSchema: boolean = Boolean(route.response || route.responses || route.sse);
-      if (!hasOutputSchema && !["binary", "stream"].includes(route.contract?.response ?? "")) missing.push("response");
+      const hasTypedStream = route.sse !== undefined || route.ndjson !== undefined;
+      const hasOutputSchema: boolean = Boolean(route.response || route.responses || hasTypedStream);
+      if (!hasOutputSchema && !["binary", "stream"].includes(route.contract?.response ?? "")) {
+        missing.push("response");
+      }
       const body = !route.body ? "missing" : route.contract?.body === "domain" ? "domain"
         : route.schemaKinds?.body === "opaque" ? "opaque" : "framework-declared";
+      const streamOpaque = route.schemaKinds?.sse === "opaque" || route.schemaKinds?.ndjson === "opaque";
       const response = route.contract?.response ?? (
-        route.sse
-          ? (route.schemaKinds?.sse === "opaque" ? "opaque" : "sse-declared")
+        hasTypedStream
+          ? (streamOpaque ? "opaque" : (route.sse ? "sse-declared" : "framework-declared"))
           : route.nativeResponse
             ? "native-response-unclassified"
             : route.schemaKinds?.response === "opaque"
@@ -34,7 +38,7 @@ export function inspectRouteContracts(graph: ApplicationGraph) {
           route.nativeResponse === true
           || !hasOutputSchema
           || route.schemaKinds?.response === "opaque"
-          || route.schemaKinds?.sse === "opaque"
+          || streamOpaque
         );
       return {
         module: module.name, controller: controller.className, handler: route.handler,

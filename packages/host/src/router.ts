@@ -939,11 +939,49 @@ export function createBunNativeRouter(options: BunNativeRouterOptions = {}): Bun
       return undefined;
     };
 
+    const collectAllowedRouterMethods = (pathname: string): string[] => {
+      const allowed = new Set<string>();
+      for (const [candidateMethod, methodMap] of exactRoutesByMethod.entries()) {
+        if (methodMap.has(pathname)) {
+          allowed.add(candidateMethod);
+        }
+      }
+      let parts: string[] | undefined;
+      for (const [candidateMethod, candidates] of patternRoutesByMethod.entries()) {
+        if (allowed.has(candidateMethod) || candidates.length === 0) continue;
+        parts ??= pathname === "/" ? [] : pathname.split("/").filter((part) => part.length > 0);
+        for (const candidate of candidates) {
+          if (candidate.segments.at(-1)?.kind === "wildcard") continue;
+          if (matchNativeRouteSegments(candidate.segments, parts) !== undefined) {
+            allowed.add(candidateMethod);
+            break;
+          }
+        }
+      }
+      if (allowed.has("GET") && !allowed.has("HEAD")) {
+        allowed.add("HEAD");
+      }
+      return [...allowed].sort();
+    };
+
     const fetchHandler = (request: Request): Response | Promise<Response> => {
       const pathname = extractRequestPathname(request.url);
       const matched = matchRoute(request.method, pathname)
         ?? (request.method === "HEAD" ? matchRoute("GET", pathname) : undefined);
       if (!matched) {
+        const allowedMethods = collectAllowedRouterMethods(pathname);
+        if (allowedMethods.length > 0) {
+          return Response.json({
+            ok: false,
+            code: "METHOD_NOT_ALLOWED",
+            message: "Method not allowed",
+          }, {
+            status: 405,
+            headers: {
+              allow: allowedMethods.join(", "),
+            },
+          });
+        }
         return Response.json({
           ok: false,
           code: "NOT_FOUND",

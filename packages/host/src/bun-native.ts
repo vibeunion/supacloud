@@ -210,8 +210,9 @@ export interface CompiledRouteValidators {
   readonly headers?: CompiledValueValidator;
   readonly cookie?: CompiledValueValidator;
   readonly response?: CompiledValueValidator;
-  readonly sse?: CompiledValueValidator;
   readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
+  readonly sse?: CompiledValueValidator | Readonly<Record<string, CompiledValueValidator>>;
+  readonly ndjson?: CompiledValueValidator;
 }
 
 export interface CompiledRouteDecoders {
@@ -223,8 +224,9 @@ export interface CompiledRouteDecoders {
 
 export interface CompiledRouteSerializers {
   readonly response?: CompiledResponseSerializer;
-  readonly sse?: CompiledResponseSerializer;
   readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
+  readonly sse?: CompiledResponseSerializer | Readonly<Record<string, CompiledResponseSerializer>>;
+  readonly ndjson?: CompiledResponseSerializer;
 }
 
 export interface CompiledJobValidators {
@@ -274,8 +276,9 @@ export interface BunNativeCompiledRoute {
   serializers?: CompiledRouteSerializers;
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   response?: unknown;
-  sse?: unknown;
   responses?: Record<string | number, unknown>;
+  sse?: unknown;
+  ndjson?: unknown;
   effect?: CompiledEffectDescriptor;
   effectMode?: "simple";
   contract?: {
@@ -283,7 +286,7 @@ export interface BunNativeCompiledRoute {
     response?: "framework" | "trusted-json" | "native-json" | "binary" | "stream";
     evidence?: string;
   };
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse", "opaque" | "declared">>;
+  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse" | "ndjson", "opaque" | "declared">>;
   nativeResponse?: boolean;
   paramTransforms?: Record<string, "number" | "boolean" | "string">;
   paramDefaults?: Record<string, unknown>;
@@ -511,6 +514,12 @@ export interface BunNativeApplicationOptions<RequestContext = unknown> {
    * Bound directly onto `Bun.serve({ routes })` when telemetry is inactive for zero-JS dispatch.
    */
   readonly staticRoutes?: Readonly<Record<string, Response>>;
+  /** Periodic SSE comment keepalive interval in milliseconds (default: 15_000; 0 disables). */
+  readonly sseHeartbeatMs?: number;
+}
+
+export interface BunServerTimeoutLike {
+  timeout?(request: Request, seconds: number): void;
 }
 
 export interface BunNativeServeOptions {
@@ -537,9 +546,9 @@ export interface BunNativeApplication {
   readonly destroyed: boolean;
   readonly pendingWork: PendingWorkRegistry;
   /** Route map compatible with `Bun.serve({ routes })` for static and `:param` paths. */
-  readonly routes: Readonly<Record<string, Readonly<Record<string, (request: Request) => Response | Promise<Response>>>>>;
-  readonly fetch: (request: Request) => Response | Promise<Response>;
-  handle(request: Request): Promise<Response>;
+  readonly routes: Readonly<Record<string, Readonly<Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>>>>;
+  readonly fetch: (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>;
+  handle(request: Request, server?: BunServerTimeoutLike): Promise<Response>;
   get(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;
   post(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;
   put(path: string, handler: BunNativeAdhocRouteHandler): BunNativeApplication;
@@ -574,86 +583,7 @@ const RESPONSE_STATUS_PATTERN = /^[1-5]\d{2}$/u;
 const RESPONSE_FAMILY_PATTERN = /^([1-5])(?:xx|XX)$/u;
 const JSON_CONTENT_TYPE_HEADERS = { "content-type": "application/json" } as const;
 const TEXT_CONTENT_TYPE_HEADERS = { "content-type": "text/plain;charset=utf-8" } as const;
-const SSE_DEFAULT_HEADERS = {
-  "content-type": "text/event-stream; charset=utf-8",
-  "cache-control": "no-cache",
-  connection: "keep-alive",
-} as const;
-const SSE_TEXT_ENCODER = new TextEncoder();
 const STATIC_200_JSON_INIT: ResponseInit = Object.freeze({ status: 200, headers: JSON_CONTENT_TYPE_HEADERS });
-
-interface ActiveSseStreamLifecycle {
-  closed: boolean;
-  readonly cleanups: Array<() => void>;
-}
-
-const activeSseLifecycles = new WeakMap<Response, ActiveSseStreamLifecycle>();
-
-interface SseAsyncIteratorLike {
-  next(): Promise<IteratorResult<unknown>> | IteratorResult<unknown>;
-  return?(value?: unknown): Promise<IteratorResult<unknown>> | IteratorResult<unknown>;
-}
-
-function isIteratorStep(value: unknown): value is IteratorResult<unknown> {
-  return isRecord(value) && typeof value["done"] === "boolean";
-}
-
-function extractSseIterator(value: unknown): SseAsyncIteratorLike | undefined {
-  if (value === null || typeof value !== "object") return undefined;
-  const asyncMethod: unknown = Reflect.get(value, Symbol.asyncIterator);
-  if (typeof asyncMethod === "function") {
-    const raw: unknown = Reflect.apply(asyncMethod, value, []);
-    if (isRecord(raw) && typeof raw["next"] === "function") {
-      const nextFn = raw["next"];
-      const returnFn = typeof raw["return"] === "function" ? raw["return"] : undefined;
-      return {
-        next: () => {
-          const res: unknown = Reflect.apply(nextFn, raw, []);
-          if (isPromiseLike(res)) {
-            return res.then((step): IteratorResult<unknown> =>
-              isIteratorStep(step) ? step : { done: true, value: undefined });
-          }
-          return isIteratorStep(res) ? res : { done: true, value: undefined };
-        },
-        ...(returnFn === undefined
-          ? {}
-          : {
-              return: () => {
-                const res: unknown = Reflect.apply(returnFn, raw, []);
-                if (isPromiseLike(res)) {
-                  return res.then((step): IteratorResult<unknown> =>
-                    isIteratorStep(step) ? step : { done: true, value: undefined });
-                }
-                return isIteratorStep(res) ? res : { done: true, value: undefined };
-              },
-            }),
-      };
-    }
-  }
-  const syncMethod: unknown = Reflect.get(value, Symbol.iterator);
-  if (typeof syncMethod === "function") {
-    const raw: unknown = Reflect.apply(syncMethod, value, []);
-    if (isRecord(raw) && typeof raw["next"] === "function") {
-      const nextFn = raw["next"];
-      const returnFn = typeof raw["return"] === "function" ? raw["return"] : undefined;
-      return {
-        next: () => {
-          const res: unknown = Reflect.apply(nextFn, raw, []);
-          return isIteratorStep(res) ? res : { done: true, value: undefined };
-        },
-        ...(returnFn === undefined
-          ? {}
-          : {
-              return: () => {
-                const res: unknown = Reflect.apply(returnFn, raw, []);
-                return isIteratorStep(res) ? res : { done: true, value: undefined };
-              },
-            }),
-      };
-    }
-  }
-  return undefined;
-}
 const STATIC_400_JSON_INIT: ResponseInit = Object.freeze({ status: 400, headers: JSON_CONTENT_TYPE_HEADERS });
 const STATIC_404_JSON_INIT: ResponseInit = Object.freeze({ status: 404, headers: JSON_CONTENT_TYPE_HEADERS });
 const STATIC_422_JSON_INIT: ResponseInit = Object.freeze({ status: 422, headers: JSON_CONTENT_TYPE_HEADERS });
@@ -661,7 +591,11 @@ const STATIC_500_JSON_INIT: ResponseInit = Object.freeze({ status: 500, headers:
 const STATIC_400_PARSE_BODY = '{"ok":false,"code":"PARSE_ERROR","message":"Request body could not be parsed"}';
 const STATIC_400_IDEMPOTENCY_BODY = '{"ok":false,"code":"IDEMPOTENCY_KEY_REQUIRED","message":"A valid Idempotency-Key header is required"}';
 const STATIC_404_NOT_FOUND_BODY = '{"ok":false,"code":"NOT_FOUND","message":"Route not found"}';
+const STATIC_405_METHOD_NOT_ALLOWED_BODY = '{"ok":false,"code":"METHOD_NOT_ALLOWED","message":"Method not allowed"}';
 const STATIC_422_VALIDATION_BODY = '{"ok":false,"code":"VALIDATION_ERROR","message":"Request validation failed"}';
+const SHARED_STREAM_ENCODER = new TextEncoder();
+const SSE_CONNECTED_BYTES = SHARED_STREAM_ENCODER.encode(": connected\n\n");
+const SSE_KEEPALIVE_BYTES = SHARED_STREAM_ENCODER.encode(": keepalive\n\n");
 const STATIC_500_RESPONSE_VALIDATION_BODY = '{"ok":false,"code":"RESPONSE_VALIDATION_ERROR","message":"Response validation failed"}';
 const STATIC_500_INTERNAL_BODY = '{"ok":false,"code":"INTERNAL_ERROR","message":"Internal Server Error"}';
 const EMPTY_STRING_RECORD: Record<string, string> = Object.freeze({});
@@ -1394,29 +1328,6 @@ function withDefaultContentType(
   return { "content-type": defaultContentType, ...normalized };
 }
 
-function withSseDefaultHeaders(
-  setHeaders: Record<string, string | number | string[]>,
-): Record<string, string> {
-  const normalized = stringifySetHeaders(setHeaders);
-  let hasContentType: boolean = false;
-  let hasCacheControl: boolean = false;
-  let hasConnection: boolean = false;
-  for (const key in normalized) {
-    if (Object.prototype.hasOwnProperty.call(normalized, key)) {
-      const lower = key.toLowerCase();
-      if (lower === "content-type") hasContentType = true;
-      else if (lower === "cache-control") hasCacheControl = true;
-      else if (lower === "connection") hasConnection = true;
-    }
-  }
-  return {
-    ...(hasContentType ? {} : { "content-type": "text/event-stream; charset=utf-8" }),
-    ...(hasCacheControl ? {} : { "cache-control": "no-cache" }),
-    ...(hasConnection ? {} : { connection: "keep-alive" }),
-    ...normalized,
-  };
-}
-
 function mergeSetHeadersOntoResponse(
   response: Response,
   setHeaders: Record<string, string | number | string[]>,
@@ -1516,7 +1427,11 @@ interface RegisteredNativeRoute {
   readonly order: number;
   readonly isBunServeNativePath: boolean;
   readonly segments: readonly CompiledPatternSegment[];
-  readonly execute: (request: Request, preExtractedParams?: Readonly<Record<string, string>>) => Response | Promise<Response>;
+  readonly execute: (
+    request: Request,
+    preExtractedParams?: Readonly<Record<string, string>>,
+    server?: BunServerTimeoutLike,
+  ) => Response | Promise<Response>;
 }
 
 function segmentSpecificityRank(segment: CompiledPatternSegment): number {
@@ -1606,8 +1521,9 @@ function matchRouteSegments(
 type BunServeFn = (options: {
   hostname?: string;
   port: number;
-  routes?: Record<string, Record<string, (request: Request) => Response | Promise<Response>>>;
-  fetch: (request: Request) => Response | Promise<Response>;
+  reusePort?: boolean;
+  routes?: Record<string, Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>>;
+  fetch: (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>;
 }) => {
   readonly url: URL | string;
   readonly port?: number;
@@ -1650,7 +1566,83 @@ function canUseDirectRoute(
     && (compiled.aspects?.length ?? 0) === 0
     && route.aspectPipeline === undefined
     && (route.aspects?.length ?? 0) === 0
-    && route.command === undefined;
+    && route.command === undefined
+    && route.sse === undefined
+    && route.ndjson === undefined;
+}
+
+function isSingleStreamSchema(candidate: unknown): boolean {
+  if (candidate === true) return true;
+  if (isStandardSchema(candidate)) return true;
+  if (!isRecord(candidate)) return false;
+  if (TYPEBOX_KIND in candidate || "~kind" in candidate) return true;
+  if (Object.keys(candidate).length === 0) return true;
+  return typeof candidate["type"] === "string"
+    || Array.isArray(candidate["type"])
+    || Array.isArray(candidate["anyOf"])
+    || Array.isArray(candidate["oneOf"])
+    || Array.isArray(candidate["allOf"])
+    || typeof candidate["$ref"] === "string"
+    || "const" in candidate
+    || Array.isArray(candidate["enum"]);
+}
+
+function isStreamIterableOutput(value: unknown): value is AsyncIterable<unknown> | Iterable<unknown> {
+  if (value === null || typeof value !== "object") return false;
+  if (
+    value instanceof Response
+    || value instanceof ReadableStream
+    || value instanceof Blob
+    || value instanceof ArrayBuffer
+    || ArrayBuffer.isView(value)
+  ) {
+    return false;
+  }
+  return typeof (value as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
+    || typeof (value as Iterable<unknown>)[Symbol.iterator] === "function";
+}
+
+function openStreamIterator(
+  value: AsyncIterable<unknown> | Iterable<unknown>,
+): AsyncIterator<unknown> | Iterator<unknown> {
+  const asyncIterFn = (value as AsyncIterable<unknown>)[Symbol.asyncIterator];
+  if (typeof asyncIterFn === "function") {
+    return asyncIterFn.call(value);
+  }
+  return (value as Iterable<unknown>)[Symbol.iterator]();
+}
+
+function sanitizeSseHeaderLineValue(raw: string): string {
+  return raw.replace(/[\r\n\0]+/gu, "");
+}
+
+function formatSanitizedSseErrorFrame(error: unknown): string {
+  const protocolCode = commandErrorCode(error);
+  if (protocolCode) {
+    return `event: __error\ndata: ${JSON.stringify({
+      ok: false,
+      code: protocolCode,
+      message: protocolCode,
+      status: commandErrorStatus(protocolCode),
+      metadata: commandFailureMetadata(protocolCode),
+    })}\n\n`;
+  }
+  if (isPublicApplicationError(error)) {
+    return `event: __error\ndata: ${JSON.stringify({
+      ok: false,
+      code: error.code,
+      message: error.message,
+      status: error.status,
+      ...(error.details === undefined ? {} : { details: error.details }),
+      ...(error.metadata === undefined ? {} : { metadata: error.metadata }),
+    })}\n\n`;
+  }
+  return `event: __error\ndata: ${JSON.stringify({
+    ok: false,
+    code: "INTERNAL_ERROR",
+    message: "Internal Server Error",
+    status: 500,
+  })}\n\n`;
 }
 
 function hasDeclaredBodyContract(route: BunNativeCompiledRoute): boolean {
@@ -1841,7 +1833,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
   const exactRoutesByMethod = new Map<string, Map<string, RegisteredNativeRoute>>();
   const patternRoutesByMethod = new Map<string, RegisteredNativeRoute[]>();
-  const bunServeRoutes: Record<string, Record<string, (request: Request) => Response | Promise<Response>>> = {};
+  const bunServeRoutes: Record<string, Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>> = {};
   let nextRouteOrder = 0;
 
   const requestContextCache = new WeakMap<Request, unknown | Promise<unknown>>();
@@ -1895,12 +1887,20 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
   const wrapRouteWithTelemetry = (
     routeTemplate: string,
-    executeFn: (request: Request, preExtractedParams?: Readonly<Record<string, string>>) => Response | Promise<Response>,
-  ): ((request: Request, preExtractedParams?: Readonly<Record<string, string>>) => Response | Promise<Response>) => {
+    executeFn: (
+      request: Request,
+      preExtractedParams?: Readonly<Record<string, string>>,
+      server?: BunServerTimeoutLike,
+    ) => Response | Promise<Response>,
+  ): ((
+    request: Request,
+    preExtractedParams?: Readonly<Record<string, string>>,
+    server?: BunServerTimeoutLike,
+  ) => Response | Promise<Response>) => {
     if (!telemetryObserver) return executeFn;
-    return (request, preExtractedParams) => {
+    return (request, preExtractedParams, server) => {
       const started = beginHttpRequestTelemetry(request);
-      const outcome = executeFn(request, preExtractedParams);
+      const outcome = executeFn(request, preExtractedParams, server);
       if (isPromiseLike(outcome)) {
         return outcome.then((resolved) => finalizeWithTelemetry(request, routeTemplate, started, resolved));
       }
@@ -1947,7 +1947,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
   const supportedFields = new Set([
     "method", "path", "handler", "body", "params", "query", "headers", "cookie",
     "validators", "decoders", "serializers",
-    "response", "sse", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
+    "response", "responses", "sse", "ndjson", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode", "effect", "directInvoker", "directInvokerFast",
     "directInvokerZeroArg", "directInvokerPositional", "executionMode",
     "command", "permission", "auth", "aspects", "aspectPipeline",
@@ -2205,27 +2205,83 @@ export function createBunNativeApplication<RequestContext = unknown>(
             { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
           );
         }
-      } else if (route.sse !== undefined || route.schemaKinds?.sse === "declared") {
-        if (route.sse !== undefined && hasTypeBoxCodec(route.sse)) {
+      }
+      if (route.ndjson !== undefined || route.schemaKinds?.ndjson === "declared") {
+        if (route.ndjson !== undefined && hasTypeBoxCodec(route.ndjson)) {
           throw new BunNativeApplicationError(
-            `Route ${route.method} ${path} declares a runtime codec/transform sse schema unsupported by Bun native host`,
+            `Route ${route.method} ${path} declares a runtime codec/transform ndjson schema unsupported by Bun native host`,
             { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
           );
         }
-        const requiresStaticSse =
+        const requiresStaticNdjson =
           options.requireStaticValidators === true
-          && route.schemaKinds?.sse !== "opaque"
-          && !isStandardSchema(route.sse)
-          && (route.schemaKinds?.sse === "declared" || (route.sse !== undefined && !isOpaqueRuntimeSchema(route.sse)));
+          && route.schemaKinds?.ndjson !== "opaque"
+          && !isStandardSchema(route.ndjson)
+          && (route.schemaKinds?.ndjson === "declared" || (route.ndjson !== undefined && !isOpaqueRuntimeSchema(route.ndjson)));
         if (
-          requiresStaticSse
-          && typeof route.validators?.sse !== "function"
-          && typeof route.serializers?.sse !== "function"
+          requiresStaticNdjson
+          && typeof route.validators?.ndjson !== "function"
+          && typeof route.serializers?.ndjson !== "function"
         ) {
           throw new BunNativeApplicationError(
-            `Route ${route.method} ${path} requires a compile-time static validator for "sse"`,
+            `Route ${route.method} ${path} requires a compile-time static validator for "ndjson"`,
             { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
           );
+        }
+      }
+      if (route.sse !== undefined || route.schemaKinds?.sse === "declared") {
+        const singleSse =
+          typeof route.serializers?.sse === "function"
+          || typeof route.validators?.sse === "function"
+          || route.sse === undefined
+          || isSingleStreamSchema(route.sse);
+        if (singleSse) {
+          if (route.sse !== undefined && hasTypeBoxCodec(route.sse)) {
+            throw new BunNativeApplicationError(
+              `Route ${route.method} ${path} declares a runtime codec/transform sse schema unsupported by Bun native host`,
+              { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
+            );
+          }
+          const requiresStaticSse =
+            options.requireStaticValidators === true
+            && route.schemaKinds?.sse !== "opaque"
+            && !isStandardSchema(route.sse)
+            && (route.schemaKinds?.sse === "declared" || (route.sse !== undefined && !isOpaqueRuntimeSchema(route.sse)));
+          if (
+            requiresStaticSse
+            && typeof route.validators?.sse !== "function"
+            && typeof route.serializers?.sse !== "function"
+          ) {
+            throw new BunNativeApplicationError(
+              `Route ${route.method} ${path} requires a compile-time static validator for "sse"`,
+              { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
+            );
+          }
+        } else if (isRecord(route.sse)) {
+          const sseValidatorsMap = isRecord(route.validators?.sse) ? route.validators.sse : undefined;
+          const sseSerializersMap = isRecord(route.serializers?.sse) ? route.serializers.sse : undefined;
+          for (const [evName, evSchema] of Object.entries(route.sse)) {
+            if (evSchema !== undefined && hasTypeBoxCodec(evSchema)) {
+              throw new BunNativeApplicationError(
+                `Route ${route.method} ${path} declares a runtime codec/transform sse schema on event "${evName}" unsupported by Bun native host`,
+                { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
+              );
+            }
+            if (
+              options.requireStaticValidators === true
+              && route.schemaKinds?.sse !== "opaque"
+              && evSchema !== undefined
+              && !isOpaqueRuntimeSchema(evSchema)
+              && !isStandardSchema(evSchema)
+              && typeof sseValidatorsMap?.[evName] !== "function"
+              && typeof sseSerializersMap?.[evName] !== "function"
+            ) {
+              throw new BunNativeApplicationError(
+                `Route ${route.method} ${path} requires a compile-time static validator for sse event "${evName}"`,
+                { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
+              );
+            }
+          }
         }
       }
 
@@ -2245,23 +2301,203 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const shouldNormalizeResponse = (options.normalize ?? true) !== false;
       const isTrustedJsonResponse = route.contract?.response === "trusted-json";
       const shouldCleanResponseFallback = shouldNormalizeResponse && !isTrustedJsonResponse;
-      const hasSseContract =
-        route.sse !== undefined
-        || route.schemaKinds?.sse !== undefined
-        || typeof route.validators?.sse === "function"
-        || typeof route.serializers?.sse === "function";
-      const sseTypeBoxSchema = hasSseContract
-        && route.schemaKinds?.sse !== "opaque"
-        && !isOpaqueRuntimeSchema(route.sse)
-        && isTypeBoxSchema(route.sse)
-        ? route.sse
-        : undefined;
-      const sseChunkSerializer = hasSseContract && typeof route.serializers?.sse === "function"
-        ? route.serializers.sse
-        : undefined;
-      const validateSseChunk = hasSseContract
-        ? compileResponseValidator(route.validators?.sse, route.sse, route.schemaKinds?.sse)
-        : undefined;
+
+      const buildChunkJsonEncoder = (
+        explicitSerializer: CompiledResponseSerializer | undefined,
+        explicitValidator: CompiledValueValidator | undefined,
+        rawSchema: unknown,
+        schemaKind: "opaque" | "declared" | undefined,
+      ): ((item: unknown) => string | Promise<string>) => {
+        const tbSchema =
+          schemaKind !== "opaque"
+          && !isOpaqueRuntimeSchema(rawSchema)
+          && isTypeBoxSchema(rawSchema)
+            ? rawSchema
+            : undefined;
+        const runtimeVal = compileResponseValidator(explicitValidator, rawSchema, schemaKind);
+        return (item: unknown): string | Promise<string> => {
+          if (explicitSerializer !== undefined) {
+            let json = explicitSerializer(item, shouldNormalizeResponse);
+            if (json === undefined && shouldCleanResponseFallback && tbSchema !== undefined) {
+              json = explicitSerializer(cleanResponseValue(tbSchema, item), shouldNormalizeResponse);
+            }
+            if (json === undefined) {
+              throw new BunNativeApplicationError("Response validation failed", {
+                status: 500,
+                code: "RESPONSE_VALIDATION_ERROR",
+              });
+            }
+            return json;
+          }
+          if (runtimeVal !== undefined) {
+            const candidate = shouldCleanResponseFallback && tbSchema !== undefined
+              ? cleanResponseValue(tbSchema, item)
+              : item;
+            const ok = runtimeVal(candidate);
+            if (isPromiseLike(ok)) {
+              return ok.then((passed) => {
+                if (!passed) {
+                  throw new BunNativeApplicationError("Response validation failed", {
+                    status: 500,
+                    code: "RESPONSE_VALIDATION_ERROR",
+                  });
+                }
+                const encoded = JSON.stringify(candidate);
+                if (encoded === undefined) {
+                  throw new BunNativeApplicationError("Response validation failed", {
+                    status: 500,
+                    code: "RESPONSE_VALIDATION_ERROR",
+                  });
+                }
+                return encoded;
+              });
+            }
+            if (!ok) {
+              throw new BunNativeApplicationError("Response validation failed", {
+                status: 500,
+                code: "RESPONSE_VALIDATION_ERROR",
+              });
+            }
+            const encoded = JSON.stringify(candidate);
+            if (encoded === undefined) {
+              throw new BunNativeApplicationError("Response validation failed", {
+                status: 500,
+                code: "RESPONSE_VALIDATION_ERROR",
+              });
+            }
+            return encoded;
+          }
+          const encoded = JSON.stringify(item);
+          if (encoded === undefined) {
+            throw new BunNativeApplicationError("Response validation failed", {
+              status: 500,
+              code: "RESPONSE_VALIDATION_ERROR",
+            });
+          }
+          return encoded;
+        };
+      };
+
+      const streamFramePlan: {
+        readonly kind: "sse" | "ndjson";
+        readonly encodeFrame: (item: unknown) => string | Promise<string>;
+      } | undefined = (() => {
+        if (route.ndjson !== undefined || route.schemaKinds?.ndjson !== undefined) {
+          const encodeJson = buildChunkJsonEncoder(
+            typeof route.serializers?.ndjson === "function" ? route.serializers.ndjson : undefined,
+            typeof route.validators?.ndjson === "function" ? route.validators.ndjson : undefined,
+            route.ndjson,
+            route.schemaKinds?.ndjson,
+          );
+          return {
+            kind: "ndjson",
+            encodeFrame: (item: unknown) => {
+              const json = encodeJson(item);
+              return isPromiseLike(json) ? json.then((s) => `${s}\n`) : `${json}\n`;
+            },
+          };
+        }
+        if (route.sse !== undefined || route.schemaKinds?.sse !== undefined) {
+          const singleSse =
+            typeof route.serializers?.sse === "function"
+            || typeof route.validators?.sse === "function"
+            || route.sse === undefined
+            || isSingleStreamSchema(route.sse);
+          const formatSseText = (
+            json: string,
+            eventName: string | undefined,
+            id: string | undefined,
+            retry: number | undefined,
+          ): string => {
+            let out = "";
+            if (id !== undefined) out += `id: ${sanitizeSseHeaderLineValue(id)}\n`;
+            if (retry !== undefined && Number.isFinite(retry) && retry >= 0) out += `retry: ${Math.trunc(retry)}\n`;
+            if (eventName !== undefined && eventName.length > 0) {
+              out += `event: ${sanitizeSseHeaderLineValue(eventName)}\n`;
+            }
+            out += `data: ${json}\n\n`;
+            return out;
+          };
+          if (singleSse) {
+            const encodeJson = buildChunkJsonEncoder(
+              typeof route.serializers?.sse === "function" ? route.serializers.sse : undefined,
+              typeof route.validators?.sse === "function" ? route.validators.sse : undefined,
+              route.sse,
+              route.schemaKinds?.sse,
+            );
+            return {
+              kind: "sse",
+              encodeFrame: (item: unknown) => {
+                let payload: unknown = item;
+                let evName: string | undefined;
+                let evId: string | undefined;
+                let evRetry: number | undefined;
+                if (isRecord(item) && item["__supacloudSse"] === true && typeof item["event"] === "string" && "data" in item) {
+                  evName = item["event"] === "message" ? undefined : item["event"];
+                  payload = item["data"];
+                  if (typeof item["id"] === "string") evId = item["id"];
+                  if (typeof item["retry"] === "number") evRetry = item["retry"];
+                }
+                const json = encodeJson(payload);
+                return isPromiseLike(json)
+                  ? json.then((s) => formatSseText(s, evName, evId, evRetry))
+                  : formatSseText(json, evName, evId, evRetry);
+              },
+            };
+          }
+          const eventEncoders = new Map<string, (item: unknown) => string | Promise<string>>();
+          const sseSchemaMap = isRecord(route.sse) ? route.sse : {};
+          const sseSerializerMap = isRecord(route.serializers?.sse)
+            ? (route.serializers.sse as Readonly<Record<string, CompiledResponseSerializer>>)
+            : undefined;
+          const sseValidatorMap = isRecord(route.validators?.sse)
+            ? (route.validators.sse as Readonly<Record<string, CompiledValueValidator>>)
+            : undefined;
+          for (const [evName, evSchema] of Object.entries(sseSchemaMap)) {
+            eventEncoders.set(
+              evName,
+              buildChunkJsonEncoder(
+                typeof sseSerializerMap?.[evName] === "function" ? sseSerializerMap[evName] : undefined,
+                typeof sseValidatorMap?.[evName] === "function" ? sseValidatorMap[evName] : undefined,
+                evSchema,
+                route.schemaKinds?.sse,
+              ),
+            );
+          }
+          return {
+            kind: "sse",
+            encodeFrame: (item: unknown) => {
+              if (!isRecord(item) || typeof item["event"] !== "string" || !("data" in item)) {
+                throw new BunNativeApplicationError("Response validation failed", {
+                  status: 500,
+                  code: "RESPONSE_VALIDATION_ERROR",
+                });
+              }
+              const evName = item["event"];
+              if (evName === "__error") {
+                throw new BunNativeApplicationError("Response validation failed", {
+                  status: 500,
+                  code: "RESPONSE_VALIDATION_ERROR",
+                });
+              }
+              const encodeJson = eventEncoders.get(evName);
+              if (!encodeJson) {
+                throw new BunNativeApplicationError("Response validation failed", {
+                  status: 500,
+                  code: "RESPONSE_VALIDATION_ERROR",
+                });
+              }
+              const evId = typeof item["id"] === "string" ? item["id"] : undefined;
+              const evRetry = typeof item["retry"] === "number" ? item["retry"] : undefined;
+              const json = encodeJson(item["data"]);
+              return isPromiseLike(json)
+                ? json.then((s) => formatSseText(s, evName, evId, evRetry))
+                : formatSseText(json, evName, evId, evRetry);
+            },
+          };
+        }
+        return undefined;
+      })();
       const singleResponseTypeBoxSchema = route.responses === undefined
         && route.schemaKinds?.response !== "opaque"
         && !isOpaqueRuntimeSchema(route.response)
@@ -2361,184 +2597,6 @@ export function createBunNativeApplication<RequestContext = unknown>(
         || command?.aspectPipeline !== undefined
         || (command?.aspects?.length ?? 0) > 0;
 
-      const encodeSseChunk = (chunk: unknown): string | Promise<string> => {
-        if (sseChunkSerializer !== undefined) {
-          let jsonChunk = sseChunkSerializer(chunk, shouldNormalizeResponse);
-          if (jsonChunk === undefined && shouldCleanResponseFallback && sseTypeBoxSchema !== undefined) {
-            jsonChunk = sseChunkSerializer(cleanResponseValue(sseTypeBoxSchema, chunk), shouldNormalizeResponse);
-          }
-          if (jsonChunk === undefined) {
-            throw new BunNativeApplicationError("Response validation failed", {
-              status: 500,
-              code: "RESPONSE_VALIDATION_ERROR",
-            });
-          }
-          return `data: ${jsonChunk}\n\n`;
-        }
-        if (validateSseChunk !== undefined) {
-          const candidate = shouldCleanResponseFallback && sseTypeBoxSchema !== undefined
-            ? cleanResponseValue(sseTypeBoxSchema, chunk)
-            : chunk;
-          const ok = validateSseChunk(candidate);
-          if (isPromiseLike(ok)) {
-            return ok.then((passed) => {
-              if (!passed) {
-                throw new BunNativeApplicationError("Response validation failed", {
-                  status: 500,
-                  code: "RESPONSE_VALIDATION_ERROR",
-                });
-              }
-              const encoded = JSON.stringify(candidate);
-              if (encoded === undefined) {
-                throw new BunNativeApplicationError("Response validation failed", {
-                  status: 500,
-                  code: "RESPONSE_VALIDATION_ERROR",
-                });
-              }
-              return `data: ${encoded}\n\n`;
-            });
-          }
-          if (!ok) {
-            throw new BunNativeApplicationError("Response validation failed", {
-              status: 500,
-              code: "RESPONSE_VALIDATION_ERROR",
-            });
-          }
-          const encoded = JSON.stringify(candidate);
-          if (encoded === undefined) {
-            throw new BunNativeApplicationError("Response validation failed", {
-              status: 500,
-              code: "RESPONSE_VALIDATION_ERROR",
-            });
-          }
-          return `data: ${encoded}\n\n`;
-        }
-        const encoded = JSON.stringify(chunk);
-        if (encoded === undefined) {
-          throw new BunNativeApplicationError("Response validation failed", {
-            status: 500,
-            code: "RESPONSE_VALIDATION_ERROR",
-          });
-        }
-        return `data: ${encoded}\n\n`;
-      };
-
-      const buildSseStreamResponse = (
-        output: unknown,
-        set: { status?: number; headers: Record<string, string | number | string[]> },
-        request: Request,
-      ): Response => {
-        const iterator = extractSseIterator(output);
-        if (!iterator) {
-          throw new BunNativeApplicationError("Response validation failed", {
-            status: 500,
-            code: "RESPONSE_VALIDATION_ERROR",
-          });
-        }
-        const status = set.status ?? 200;
-        const headers = hasAnyOwnKey(set.headers)
-          ? withSseDefaultHeaders(set.headers)
-          : SSE_DEFAULT_HEADERS;
-        if (request.method === "HEAD") {
-          if (iterator.return) {
-            try {
-              void Promise.resolve(iterator.return()).catch(() => undefined);
-            } catch {
-              // Ignore generator close failure on HEAD.
-            }
-          }
-          return new Response(null, { status, headers });
-        }
-        const lifecycle: ActiveSseStreamLifecycle = { closed: false, cleanups: [] };
-        let iteratorClosed: boolean = false;
-        let abortHandler: (() => void) | undefined;
-        const finalizeLifecycle = (): void => {
-          if (abortHandler !== undefined) {
-            request.signal.removeEventListener("abort", abortHandler);
-            abortHandler = undefined;
-          }
-          if (!lifecycle.closed) {
-            lifecycle.closed = true;
-            for (const fn of lifecycle.cleanups.splice(0)) {
-              try {
-                fn();
-              } catch {
-                // Ignore deferred cleanup error.
-              }
-            }
-          }
-        };
-        const closeIterator = async (): Promise<void> => {
-          if (iteratorClosed) {
-            finalizeLifecycle();
-            return;
-          }
-          iteratorClosed = true;
-          try {
-            if (iterator.return) {
-              await iterator.return();
-            }
-          } catch {
-            // Ignore iterator teardown failure.
-          } finally {
-            finalizeLifecycle();
-          }
-        };
-        const stream = new ReadableStream<Uint8Array>({
-          start(streamController) {
-            if (request.signal.aborted) {
-              void closeIterator();
-              try {
-                streamController.close();
-              } catch {
-                // Stream already closed.
-              }
-              return;
-            }
-            abortHandler = () => {
-              void closeIterator();
-              try {
-                streamController.close();
-              } catch {
-                // Stream already closed.
-              }
-            };
-            request.signal.addEventListener("abort", abortHandler, { once: true });
-          },
-          async pull(streamController) {
-            if (iteratorClosed || request.signal.aborted) {
-              await closeIterator();
-              try {
-                streamController.close();
-              } catch {
-                // Stream already closed.
-              }
-              return;
-            }
-            try {
-              const step = await iterator.next();
-              if (step.done) {
-                iteratorClosed = true;
-                finalizeLifecycle();
-                streamController.close();
-                return;
-              }
-              const frame = await encodeSseChunk(step.value);
-              streamController.enqueue(SSE_TEXT_ENCODER.encode(frame));
-            } catch (err) {
-              await closeIterator();
-              streamController.error(err);
-            }
-          },
-          async cancel() {
-            await closeIterator();
-          },
-        });
-        const response = new Response(stream, { status, headers });
-        activeSseLifecycles.set(response, lifecycle);
-        return response;
-      };
-
       const checkResponseOutput = (
         output: unknown,
         set: { status?: number; headers: Record<string, string | number | string[]> },
@@ -2560,9 +2618,6 @@ export function createBunNativeApplication<RequestContext = unknown>(
             return new Response(null, { status: output.status, headers: output.headers });
           }
           return mergeSetHeadersOntoResponse(output, set.headers);
-        }
-        if (hasSseContract) {
-          return buildSseStreamResponse(output, set, request);
         }
 
         const status = set.status ?? 200;
@@ -2710,13 +2765,6 @@ export function createBunNativeApplication<RequestContext = unknown>(
           return request.method === "HEAD" && output.body !== null
             ? new Response(null, { status: output.status, headers: output.headers })
             : output;
-        }
-        if (hasSseContract) {
-          try {
-            return buildSseStreamResponse(output, READONLY_EMPTY_SET_STATE, request);
-          } catch (err) {
-            return mapFailure(err, undefined, request, undefined);
-          }
         }
         if (fast200ResponseSerializer !== undefined && output !== undefined) {
           let jsonBody = fast200ResponseSerializer(output, shouldNormalizeResponse);
@@ -2949,6 +2997,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         cookie: Record<string, string>,
         handlerHeaders: Record<string, unknown>,
         handlerCookie: Record<string, unknown>,
+        server?: BunServerTimeoutLike,
       ): Promise<Response> => {
         if (pendingWork.closed) {
           return mapFailure(
@@ -2983,7 +3032,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
         let requestContext: unknown;
         let requestScope: Record<string, unknown> | undefined;
-        let deferredSseLifecycle: ActiveSseStreamLifecycle | undefined;
+        let streamOwnsLifecycle = false;
         const set: { status?: number; headers: Record<string, string | number | string[]> } = { headers: {} };
         const httpCtx: BunNativeHttpContext = { request, params, query, body, headers, cookie, set };
 
@@ -3174,7 +3223,130 @@ export function createBunNativeApplication<RequestContext = unknown>(
           const output = await executeCommandOrRoute();
 
           let finalResponse: Response;
-          if (mappingPolicies.length > 0) {
+          if (streamFramePlan !== undefined && isStreamIterableOutput(output)) {
+            const isSse = streamFramePlan.kind === "sse";
+            const defaultStreamContentType = isSse
+              ? "text/event-stream; charset=utf-8"
+              : "application/x-ndjson; charset=utf-8";
+            const customSetHeaders = stringifySetHeaders(set.headers);
+            const hasExplicitContentType = Object.keys(customSetHeaders).some((k) => k.toLowerCase() === "content-type");
+            const streamHeaders: Record<string, string> = {
+              ...(hasExplicitContentType ? {} : { "content-type": defaultStreamContentType }),
+              "cache-control": "no-cache",
+              ...(isSse ? { connection: "keep-alive" } : {}),
+              "x-accel-buffering": "no",
+              ...customSetHeaders,
+            };
+            const streamStatus = set.status ?? 200;
+            const iterator = openStreamIterator(output);
+            if (request.method === "HEAD") {
+              try {
+                await iterator.return?.();
+              } catch {}
+              finalResponse = new Response(null, { status: streamStatus, headers: streamHeaders });
+            } else {
+              server?.timeout?.(request, 0);
+              streamOwnsLifecycle = true;
+              const capturedScope = requestScope;
+              let capturedCompleteWork = completeWork;
+              const heartbeatMs = options.sseHeartbeatMs ?? 15_000;
+              let streamClosed = false;
+              let cleanupPromise: Promise<void> | undefined;
+              let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+              const onAbort = () => {
+                void cleanupStream(true);
+              };
+              const cleanupStream = (closeIterator: boolean): Promise<void> => {
+                if (cleanupPromise) return cleanupPromise;
+                streamClosed = true;
+                if (heartbeatTimer !== undefined) {
+                  clearInterval(heartbeatTimer);
+                  heartbeatTimer = undefined;
+                }
+                signal.removeEventListener("abort", onAbort);
+                cleanupPromise = (async () => {
+                  if (closeIterator && typeof iterator.return === "function") {
+                    try {
+                      await iterator.return();
+                    } catch {}
+                  }
+                  if (capturedScope && compiled.destroyRequestScope) {
+                    try {
+                      await compiled.destroyRequestScope(capturedScope);
+                    } catch (cleanupError) {
+                      console.error(`supacloud: request scope cleanup failed for "${compiled.name}"`, cleanupError);
+                    }
+                  }
+                  capturedCompleteWork?.();
+                  capturedCompleteWork = undefined;
+                })();
+                return cleanupPromise;
+              };
+              const readable = new ReadableStream<Uint8Array>({
+                start(controller) {
+                  if (signal.aborted) {
+                    void cleanupStream(true);
+                    try {
+                      controller.close();
+                    } catch {}
+                    return;
+                  }
+                  signal.addEventListener("abort", onAbort, { once: true });
+                  if (isSse) {
+                    controller.enqueue(SSE_CONNECTED_BYTES);
+                    if (heartbeatMs > 0) {
+                      heartbeatTimer = setInterval(() => {
+                        if (streamClosed) return;
+                        try {
+                          controller.enqueue(SSE_KEEPALIVE_BYTES);
+                        } catch {
+                          void cleanupStream(true);
+                        }
+                      }, heartbeatMs);
+                      (heartbeatTimer as unknown as { unref?: () => void }).unref?.();
+                    }
+                  }
+                },
+                async pull(controller) {
+                  if (streamClosed) return;
+                  try {
+                    const step = await iterator.next();
+                    if (streamClosed) return;
+                    if (step.done) {
+                      await cleanupStream(false);
+                      try {
+                        controller.close();
+                      } catch {}
+                      return;
+                    }
+                    const frameText = await streamFramePlan.encodeFrame(step.value);
+                    if (streamClosed) return;
+                    controller.enqueue(SHARED_STREAM_ENCODER.encode(frameText));
+                  } catch (streamError) {
+                    if (streamClosed) return;
+                    if (isSse) {
+                      try {
+                        controller.enqueue(SHARED_STREAM_ENCODER.encode(formatSanitizedSseErrorFrame(streamError)));
+                      } catch {}
+                      await cleanupStream(true);
+                      try {
+                        controller.close();
+                      } catch {}
+                    } else {
+                      await cleanupStream(true);
+                      try {
+                        controller.error(streamError);
+                      } catch {}
+                    }
+                  }
+                },
+                async cancel() {
+                  await cleanupStream(true);
+                },
+              });
+              finalResponse = new Response(readable, { status: streamStatus, headers: streamHeaders });
+            }
+          } else if (mappingPolicies.length > 0) {
             let currentResponseVal: unknown = output;
             let mappedResponse: Response | undefined;
             for (const policy of mappingPolicies) {
@@ -3200,7 +3372,6 @@ export function createBunNativeApplication<RequestContext = unknown>(
           if (responsePolicies.length > 0) {
             await runResponseAfterPolicies(httpCtx, requestContext, finalResponse);
           }
-          deferredSseLifecycle = activeSseLifecycles.get(finalResponse);
           return finalResponse;
         } catch (error) {
           const failureResponse = await mapFailure(error, undefined, request, requestContext);
@@ -3209,7 +3380,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
           }
           return failureResponse;
         } finally {
-          const finalizeRequestResources = async (): Promise<void> => {
+          if (!streamOwnsLifecycle) {
             if (requestScope && compiled.destroyRequestScope) {
               try {
                 await compiled.destroyRequestScope(requestScope);
@@ -3218,13 +3389,6 @@ export function createBunNativeApplication<RequestContext = unknown>(
               }
             }
             completeWork?.();
-          };
-          if (deferredSseLifecycle && !deferredSseLifecycle.closed) {
-            deferredSseLifecycle.cleanups.push(() => {
-              void finalizeRequestResources();
-            });
-          } else {
-            await finalizeRequestResources();
           }
         }
       };
@@ -3263,6 +3427,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const generalExecuteRoute = (
         request: Request,
         preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
+        server?: BunServerTimeoutLike,
       ): Response | Promise<Response> => {
         let params: Record<string, unknown>;
         if (staticParamsDecoder !== undefined) {
@@ -3317,7 +3482,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         if (!parseBodyEnabled) {
           return directEligible
             ? executeFastSyncOrAsync(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie)
-            : executeGovernedPipeline(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie);
+            : executeGovernedPipeline(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie, server);
         }
 
         const contentType = request.headers.get("content-type") ?? "";
@@ -3326,7 +3491,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
           return request.json().then(
             (parsedBody: unknown) => directEligible
               ? executeFastSyncOrAsync(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
-              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie),
+              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie, server),
             (parseError: unknown) => mapFailure(parseError, "PARSE", request, undefined),
           );
         }
@@ -3350,7 +3515,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
             }
             return directEligible
               ? executeFastSyncOrAsync(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
-              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie);
+              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie, server);
           },
           (readError: unknown) => mapFailure(readError, "PARSE", request, undefined),
         );
@@ -3359,7 +3524,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const rawExecuteRoute: (
         request: Request,
         preExtractedParams?: Readonly<Record<string, string>>,
-      ) => Response | Promise<Response> = canUseUltraZeroArgRoute ? ultraZeroArgExecuteRoute : generalExecuteRoute;
+        server?: BunServerTimeoutLike,
+      ) => Response | Promise<Response> = canUseUltraZeroArgRoute
+        ? (request) => ultraZeroArgExecuteRoute(request)
+        : generalExecuteRoute;
       const executeRoute = wrapRouteWithTelemetry(path, rawExecuteRoute);
 
       const entry: RegisteredNativeRoute = {
@@ -3384,8 +3552,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
       if (parsedPath.isBunServeNativePath) {
         const pathHandlers = bunServeRoutes[path] ?? {};
         pathHandlers[route.method] = !hasDynamicSegments
-          ? (request: Request) => executeRoute(request, EMPTY_STRING_RECORD)
-          : (request: Request) => executeRoute(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD);
+          ? (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, EMPTY_STRING_RECORD, server)
+          : (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD, server);
         bunServeRoutes[path] = pathHandlers;
       }
     };
@@ -3477,23 +3645,68 @@ export function createBunNativeApplication<RequestContext = unknown>(
     return undefined;
   };
 
-  const fetchHandler = (request: Request): Response | Promise<Response> => {
+  const collectAllowedMethods = (pathname: string): { readonly methods: string[]; readonly template?: string } => {
+    const allowed = new Set<string>();
+    let matchedTemplate: string | undefined;
+    for (const [candidateMethod, methodMap] of exactRoutesByMethod.entries()) {
+      const found = methodMap.get(pathname);
+      if (found) {
+        allowed.add(candidateMethod);
+        matchedTemplate ??= found.path;
+      }
+    }
+    let parts: string[] | undefined;
+    for (const [candidateMethod, candidates] of patternRoutesByMethod.entries()) {
+      if (allowed.has(candidateMethod) || candidates.length === 0) continue;
+      parts ??= pathname === "/" ? [] : pathname.split("/").filter((part) => part.length > 0);
+      for (const candidate of candidates) {
+        if (candidate.segments.at(-1)?.kind === "wildcard") continue;
+        if (matchRouteSegments(candidate.segments, parts) !== undefined) {
+          allowed.add(candidateMethod);
+          matchedTemplate ??= candidate.path;
+          break;
+        }
+      }
+    }
+    if (allowed.has("GET") && !allowed.has("HEAD")) {
+      allowed.add("HEAD");
+    }
+    return {
+      methods: [...allowed].sort(),
+      ...(matchedTemplate === undefined ? {} : { template: matchedTemplate }),
+    };
+  };
+
+  const fetchHandler = (request: Request, server?: BunServerTimeoutLike): Response | Promise<Response> => {
     const pathname = extractPathname(request.url);
     const method = request.method;
     const exact = exactRoutesByMethod.get(method)?.get(pathname)
       ?? (method === "HEAD" ? exactRoutesByMethod.get("GET")?.get(pathname) : undefined);
     if (exact !== undefined) {
-      return exact.execute(request, EMPTY_STRING_RECORD);
+      return exact.execute(request, EMPTY_STRING_RECORD, server);
     }
     const matched = matchPatternRoute(method, pathname)
       ?? (method === "HEAD" ? matchPatternRoute("GET", pathname) : undefined);
     if (!matched) {
+      const allowed = collectAllowedMethods(pathname);
+      if (allowed.methods.length > 0) {
+        const methodNotAllowed = new Response(STATIC_405_METHOD_NOT_ALLOWED_BODY, {
+          status: 405,
+          headers: {
+            "content-type": "application/json",
+            allow: allowed.methods.join(", "),
+          },
+        });
+        if (!telemetryObserver) return methodNotAllowed;
+        const started = beginHttpRequestTelemetry(request);
+        return finalizeWithTelemetry(request, allowed.template ?? "<unmatched>", started, methodNotAllowed);
+      }
       const notFound = new Response(STATIC_404_NOT_FOUND_BODY, STATIC_404_JSON_INIT);
       if (!telemetryObserver) return notFound;
       const started = beginHttpRequestTelemetry(request);
       return finalizeWithTelemetry(request, "<unmatched>", started, notFound);
     }
-    return matched.route.execute(request, matched.params);
+    return matched.route.execute(request, matched.params, server);
   };
 
   const executeJobByName = async (
@@ -3520,14 +3733,14 @@ export function createBunNativeApplication<RequestContext = unknown>(
     );
   };
 
-  const frozenRoutes: Record<string, Readonly<Record<string, (request: Request) => Response | Promise<Response>>>> = {};
-  const bunServeDispatchTable: Record<string, Record<string, (request: Request) => Response | Promise<Response>>> = {};
+  const frozenRoutes: Record<string, Readonly<Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>>> = {};
+  const bunServeDispatchTable: Record<string, Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>> = {};
   for (const [routePath, handlers] of Object.entries(bunServeRoutes)) {
     const publicHandlers = handlers["GET"] !== undefined && handlers["HEAD"] === undefined
       ? { ...handlers, HEAD: handlers["GET"] }
       : { ...handlers };
     frozenRoutes[routePath] = Object.freeze(publicHandlers);
-    const withFallback: Record<string, (request: Request) => Response | Promise<Response>> = { ...publicHandlers };
+    const withFallback: Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>> = { ...publicHandlers };
     for (const method of ALL_BUN_HTTP_METHODS) {
       withFallback[method] ??= fetchHandler;
     }
@@ -3588,9 +3801,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
       list.sort(comparePatternRouteSpecificity);
     }
     const existingDispatch = bunServeDispatchTable[cleanPath] ?? {};
-    existingDispatch[method] = (req: Request) => fetchHandler(req);
+    existingDispatch[method] = (req: Request, srv?: BunServerTimeoutLike) => fetchHandler(req, srv);
     if (method === "GET" && existingDispatch["HEAD"] === undefined) {
-      existingDispatch["HEAD"] = (req: Request) => fetchHandler(req);
+      existingDispatch["HEAD"] = (req: Request, srv?: BunServerTimeoutLike) => fetchHandler(req, srv);
     }
     for (const m of ALL_BUN_HTTP_METHODS) {
       existingDispatch[m] ??= fetchHandler;
@@ -3628,7 +3841,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
     pendingWork,
     routes: Object.freeze(frozenRoutes),
     fetch: fetchHandler,
-    handle: (request: Request) => Promise.resolve(fetchHandler(request)),
+    handle: (request: Request, server?: BunServerTimeoutLike) => Promise.resolve(fetchHandler(request, server)),
     get(p, h) { registerAdhocRoute("GET", p, h); return appInstance; },
     post(p, h) { registerAdhocRoute("POST", p, h); return appInstance; },
     put(p, h) { registerAdhocRoute("PUT", p, h); return appInstance; },

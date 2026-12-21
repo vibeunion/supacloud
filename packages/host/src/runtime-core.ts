@@ -266,7 +266,7 @@ import { executionTrace, observeExecution, type ExecutionObserver } from "./exec
 export type CompiledValueValidator = (value: unknown) => boolean;
 export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;
 export type CompiledQueryDecoder = (url: string) => Record<string, unknown> | undefined;
-export type CompiledResponseSerializer = (value: unknown, normalize?: boolean) => string | undefined;
+export type CompiledResponseSerializer = (value: unknown) => string | undefined;
 
 export interface CompiledRouteDecoders {
   readonly params?: CompiledParamsDecoder;
@@ -275,8 +275,9 @@ export interface CompiledRouteDecoders {
 
 export interface CompiledRouteSerializers {
   readonly response?: CompiledResponseSerializer;
-  readonly sse?: CompiledResponseSerializer;
   readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
+  readonly sse?: CompiledResponseSerializer | Readonly<Record<string, CompiledResponseSerializer>>;
+  readonly ndjson?: CompiledResponseSerializer;
 }
 
 export interface CompiledJobValidators {
@@ -291,8 +292,9 @@ export interface CompiledRouteValidators {
   readonly headers?: CompiledValueValidator;
   readonly cookie?: CompiledValueValidator;
   readonly response?: CompiledValueValidator;
-  readonly sse?: CompiledValueValidator;
   readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
+  readonly sse?: CompiledValueValidator | Readonly<Record<string, CompiledValueValidator>>;
+  readonly ndjson?: CompiledValueValidator;
 }
 
 export type CompiledControllerInvokerTarget = Record<string, (...args: unknown[]) => unknown> & object;
@@ -337,15 +339,16 @@ export interface CompiledRoute {
   serializers?: CompiledRouteSerializers;
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   response?: unknown;
-  sse?: unknown;
   responses?: Record<string | number, unknown>;
+  sse?: unknown;
+  ndjson?: unknown;
   effect?: CompiledEffectDescriptor;
   contract?: {
     body?: "framework" | "domain";
     response?: "framework" | "trusted-json" | "native-json" | "binary" | "stream";
     evidence?: string;
   };
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse", "opaque" | "declared">>;
+  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse" | "ndjson", "opaque" | "declared">>;
   nativeResponse?: boolean;
   invoker?: <Controller extends CompiledControllerInvokerTarget>(
     controller: Controller,

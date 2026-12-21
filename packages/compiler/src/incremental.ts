@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { access, readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { compileProject } from "./compile";
 import { graphqlInputPaths } from "./graphql-inputs";
 import type {
@@ -10,6 +12,125 @@ import type {
   DependencyGraphCache,
   ModuleNode,
 } from "./types";
+
+/**
+ * Bumped whenever generated AOT runtime templates, validators, serializers,
+ * or public contract emitters change semantics without source edits.
+ */
+export const COMPILER_CODEGEN_TEMPLATE_EPOCH = "supacloud-compiler-aot-v2-2026-12";
+
+export interface CompilerEnvDescriptor {
+  readonly bunVersion: string;
+  readonly nodeVersion: string;
+  readonly typeboxVersion: string;
+  readonly compilerVersion: string;
+  readonly semanticPolicyVersion: string;
+  readonly codegenTemplateEpoch: string;
+}
+
+function readJsonVersionSafe(pkgJsonPath: string): string | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as { version?: unknown };
+    return typeof parsed.version === "string" && parsed.version.trim().length > 0
+      ? parsed.version.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+let cachedDefaultEnvDescriptor: CompilerEnvDescriptor | undefined;
+
+function detectDefaultCompilerEnvDescriptor(): CompilerEnvDescriptor {
+  if (cachedDefaultEnvDescriptor) return cachedDefaultEnvDescriptor;
+  let compilerVersion = "0.0.0-embedded";
+  let typeboxVersion = "1.x-embedded";
+  try {
+    const selfDir = dirname(fileURLToPath(import.meta.url));
+    compilerVersion =
+      readJsonVersionSafe(resolve(selfDir, "../package.json"))
+      ?? readJsonVersionSafe(resolve(selfDir, "../../package.json"))
+      ?? compilerVersion;
+    typeboxVersion =
+      readJsonVersionSafe(resolve(selfDir, "../node_modules/typebox/package.json"))
+      ?? readJsonVersionSafe(resolve(selfDir, "../../../node_modules/typebox/package.json"))
+      ?? typeboxVersion;
+  } catch {
+    // Standalone compiled single-file binaries run from `$bunfs` virtual paths.
+  }
+  cachedDefaultEnvDescriptor = Object.freeze({
+    bunVersion: typeof Bun !== "undefined" && typeof Bun.version === "string" ? Bun.version : "no-bun",
+    nodeVersion: typeof process !== "undefined" && typeof process.version === "string" ? process.version : "no-node",
+    typeboxVersion,
+    compilerVersion,
+    semanticPolicyVersion: "semantic-governance-v1",
+    codegenTemplateEpoch: COMPILER_CODEGEN_TEMPLATE_EPOCH,
+  });
+  return cachedDefaultEnvDescriptor;
+}
+
+let cachedDefaultEnvDigest: string | undefined;
+
+/**
+ * Computes a deterministic SHA-256 environment salt across Bun runtime,
+ * TypeBox AOT codegen version, `@supacloud/compiler` version, semantic governance
+ * policy version, and codegen template epoch.
+ */
+export function computeCompilerEnvDigest(overrides?: Partial<CompilerEnvDescriptor>): string {
+  if (!overrides && cachedDefaultEnvDigest) return cachedDefaultEnvDigest;
+  const base = detectDefaultCompilerEnvDescriptor();
+  const effective: CompilerEnvDescriptor = overrides ? { ...base, ...overrides } : base;
+  const digest = createHash("sha256")
+    .update(JSON.stringify([
+      effective.bunVersion,
+      effective.nodeVersion,
+      effective.typeboxVersion,
+      effective.compilerVersion,
+      effective.semanticPolicyVersion,
+      effective.codegenTemplateEpoch,
+    ]))
+    .digest("hex");
+  if (!overrides) cachedDefaultEnvDigest = digest;
+  return digest;
+}
+
+/**
+ * Verifies that `cache` was populated under `expectedEnvDigest`; if a toolchain
+ * or template epoch upgrade occurred (or an un-salted pre-populated cache is
+ * passed in), clears all cached maps in-place and stamps `expectedEnvDigest`.
+ * Returns `true` when the cache salt matched and entries were preserved.
+ */
+export function ensureCompilerEnvCache(
+  cache: DependencyGraphCache | undefined,
+  expectedEnvDigest = computeCompilerEnvDigest(),
+): boolean {
+  if (!cache) return true;
+  if (cache.compilerEnvDigest === expectedEnvDigest) {
+    return true;
+  }
+  const hasExistingEntries =
+    cache.modules.size > 0
+    || cache.fileHashes.size > 0
+    || (cache.generatedHashes?.size ?? 0) > 0
+    || cache.stageCache !== undefined;
+  if (cache.compilerEnvDigest !== undefined || hasExistingEntries) {
+    cache.modules.clear();
+    cache.fileHashes.clear();
+    cache.generatedHashes?.clear();
+    cache.fileAnalysisByFile?.clear();
+    cache.fileImportsByFile?.clear();
+    cache.commandBoundaryByFile?.clear();
+    cache.strictFileImportsByFile?.clear();
+    cache.productionSafetyByFile?.clear();
+    cache.generatedSafetyByFile?.clear();
+    delete cache.stageCache;
+    delete cache.dependencyGraph;
+    cache.compilerEnvDigest = expectedEnvDigest;
+    return false;
+  }
+  cache.compilerEnvDigest = expectedEnvDigest;
+  return true;
+}
 
 export interface IncrementalCompileResult extends CompileResult {
   stats: CompileStats;
@@ -21,8 +142,9 @@ export interface IncrementalCompiler {
   getCache?(): DependencyGraphCache;
 }
 
-export function createDependencyGraphCache(): DependencyGraphCache {
+export function createDependencyGraphCache(envDigest = computeCompilerEnvDigest()): DependencyGraphCache {
   return {
+    compilerEnvDigest: envDigest,
     modules: new Map(),
     fileHashes: new Map(),
     generatedHashes: new Map(),
@@ -59,9 +181,11 @@ export function createIncrementalCompiler(): IncrementalCompiler {
         ? diffFiles(previousSnapshot.files, snapshot.files)
         : diffFiles(previousSnapshot?.files, snapshot.files);
       const activeCache = options.cache ?? cache;
+      const envFresh = ensureCompilerEnvCache(activeCache);
       // Record unchanged graph inputs, but always rerun the mandatory type gates.
       const cacheHit = Boolean(
-        previousSnapshot
+        envFresh
+        && previousSnapshot
         && previousSnapshot.optionsKey === snapshot.optionsKey
         && previousCache === activeCache
         && changedFiles.length === 0,
@@ -306,6 +430,7 @@ async function createSnapshot(options: CompileOptions): Promise<Snapshot> {
 
 function optionsKeyOf(options: CompileOptions): string {
   return JSON.stringify({
+    compilerEnvDigest: computeCompilerEnvDigest(),
     rootDir: resolve(options.rootDir),
     outDir: resolve(options.outDir),
     include: options.include,
@@ -326,6 +451,9 @@ function optionsKeyOf(options: CompileOptions): string {
     requireRouteContracts: options.requireRouteContracts,
     detectOrphanModules: options.detectOrphanModules,
     generateClient: options.generateClient,
+    standaloneClientTypes: options.standaloneClientTypes,
+    generateWebMcp: options.generateWebMcp,
+    webMcp: options.webMcp,
     generateOpenApi: options.generateOpenApi,
     openApi: options.openApi,
     generatePermissions: options.generatePermissions,

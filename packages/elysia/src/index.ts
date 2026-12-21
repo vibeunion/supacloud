@@ -207,8 +207,9 @@ export interface CompiledRouteDecoders {
 
 export interface CompiledRouteSerializers {
   readonly response?: CompiledResponseSerializer;
-  readonly sse?: CompiledResponseSerializer;
   readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
+  readonly sse?: CompiledResponseSerializer | Readonly<Record<string, CompiledResponseSerializer>>;
+  readonly ndjson?: CompiledResponseSerializer;
 }
 
 export interface CompiledJobValidators {
@@ -223,8 +224,9 @@ export interface CompiledRouteValidators {
   readonly headers?: CompiledValueValidator;
   readonly cookie?: CompiledValueValidator;
   readonly response?: CompiledValueValidator;
-  readonly sse?: CompiledValueValidator;
   readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
+  readonly sse?: CompiledValueValidator | Readonly<Record<string, CompiledValueValidator>>;
+  readonly ndjson?: CompiledValueValidator;
 }
 
 export interface CompiledRoute {
@@ -252,9 +254,9 @@ export interface CompiledRoute {
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   /** @deprecated Use `responses` with an explicit HTTP status map. */
   response?: unknown;
-  /** Declared Server-Sent Events chunk schema. */
-  sse?: unknown;
   responses?: Record<string | number, unknown>;
+  sse?: unknown;
+  ndjson?: unknown;
   effect?: CompiledEffectDescriptor;
   /** Compile-time ownership and transport classification for the route boundary. */
   contract?: {
@@ -263,7 +265,7 @@ export interface CompiledRoute {
     evidence?: string;
   };
   /** Whether each declared schema is concrete or intentionally opaque. */
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse", "opaque" | "declared">>;
+  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse" | "ndjson", "opaque" | "declared">>;
   /** True when the handler returns a native Response rather than a framework value. */
   nativeResponse?: boolean;
   /** Compiler-emitted positional invoker. */
@@ -747,6 +749,8 @@ export interface ApplicationOptions<Http extends AnyElysia = Elysia, RequestCont
   documentation?: ApplicationDocumentationOptions;
   /** Bounded lifecycle work accounting; registries remain owned by each host. */
   pendingWork?: { capacity?: number; shutdownTimeoutMs?: number };
+  /** Periodic SSE comment keepalive interval in milliseconds (default: 15_000; 0 disables). */
+  sseHeartbeatMs?: number;
 }
 
 /** Lifecycle controls exposed by createApplication for explicit host startup/shutdown. */
@@ -1254,6 +1258,7 @@ interface HttpContext {
   request: Request;
   set: {
     status?: number | keyof StatusMap;
+    headers?: Record<string, string | number | string[]>;
   };
   scope?: Record<string, unknown>;
   requestContext?: unknown;
@@ -1351,7 +1356,74 @@ function canUseDirectRoute(compiled: CompiledModule, controller: CompiledControl
     && compiled.aspectPipeline === undefined && (compiled.aspects?.length ?? 0) === 0
     && route.aspectPipeline === undefined && (route.aspects?.length ?? 0) === 0
     && route.command === undefined && route.effect === undefined && route.responses === undefined
+    && route.sse === undefined && route.ndjson === undefined
     && !hasOmittedStaticInputSchemas(route) && !hasOmittedStaticResponseSchema(route);
+}
+
+const ELYSIA_STREAM_ENCODER = new TextEncoder();
+const ELYSIA_SSE_CONNECTED_BYTES = ELYSIA_STREAM_ENCODER.encode(": connected\n\n");
+const ELYSIA_SSE_KEEPALIVE_BYTES = ELYSIA_STREAM_ENCODER.encode(": keepalive\n\n");
+const ELYSIA_TYPEBOX_KIND = Symbol.for("TypeBox.Kind");
+
+function isElysiaSingleStreamSchema(candidate: unknown): boolean {
+  if (candidate === true) return true;
+  if (!isRecord(candidate)) return false;
+  if ("~standard" in candidate && isRecord(candidate["~standard"])) return true;
+  if (ELYSIA_TYPEBOX_KIND in candidate || "~kind" in candidate) return true;
+  if (Object.keys(candidate).length === 0) return true;
+  return typeof candidate["type"] === "string"
+    || Array.isArray(candidate["type"])
+    || Array.isArray(candidate["anyOf"])
+    || Array.isArray(candidate["oneOf"])
+    || Array.isArray(candidate["allOf"])
+    || typeof candidate["$ref"] === "string"
+    || "const" in candidate
+    || Array.isArray(candidate["enum"]);
+}
+
+function isElysiaStreamIterable(value: unknown): value is AsyncIterable<unknown> | Iterable<unknown> {
+  if (value === null || typeof value !== "object") return false;
+  if (
+    value instanceof Response
+    || value instanceof ElysiaStatus
+    || value instanceof ReadableStream
+    || value instanceof Blob
+    || value instanceof ArrayBuffer
+    || ArrayBuffer.isView(value)
+  ) {
+    return false;
+  }
+  return typeof (value as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
+    || typeof (value as Iterable<unknown>)[Symbol.iterator] === "function";
+}
+
+function formatElysiaSanitizedSseError(error: unknown): string {
+  const protocolCode = commandErrorCode(error);
+  if (protocolCode) {
+    return `event: __error\ndata: ${JSON.stringify({
+      ok: false,
+      code: protocolCode,
+      message: protocolCode,
+      status: commandErrorStatus(protocolCode),
+      metadata: commandFailureMetadata(protocolCode),
+    })}\n\n`;
+  }
+  if (isPublicApplicationError(error)) {
+    return `event: __error\ndata: ${JSON.stringify({
+      ok: false,
+      code: error.code,
+      message: error.message,
+      status: error.status,
+      ...(error.details === undefined ? {} : { details: error.details }),
+      ...(error.metadata === undefined ? {} : { metadata: error.metadata }),
+    })}\n\n`;
+  }
+  return `event: __error\ndata: ${JSON.stringify({
+    ok: false,
+    code: "INTERNAL_ERROR",
+    message: "Internal Server Error",
+    status: 500,
+  })}\n\n`;
 }
 
 function cookieValues(value: unknown): Record<string, unknown> | undefined {
@@ -1374,7 +1446,7 @@ function assertDeclaredResponseStatus(
   // Binary/stream routes may intentionally declare only JSON error responses.
   // Their successful transport is validated by bytes/headers at the host boundary.
   const transport = route.contract?.response;
-  if ((transport === "binary" || transport === "stream") && status >= 200 && status < 300) return;
+  if ((transport === "binary" || transport === "stream" || route.sse !== undefined || route.ndjson !== undefined) && status >= 200 && status < 300) return;
   throw new ApplicationError(
     "Response validation failed",
     { status: 500, code: "RESPONSE_CONTRACT_UNDECLARED" },
@@ -1396,7 +1468,7 @@ export function createModulePlugin<
   compiled: CompiledModule,
   services: Services,
   ctxFactory: HttpRequestContextFactory<Http> = defaultRequestContext,
-  options: Pick<ApplicationOptions<Http>, "http" | "httpPolicies" | "commandGovernance" | "commandExecutor" | "errorMapper" | "effectRuntime" | "onExecution" | "normalize"> = {},
+  options: Pick<ApplicationOptions<Http>, "http" | "httpPolicies" | "commandGovernance" | "commandExecutor" | "errorMapper" | "effectRuntime" | "onExecution" | "normalize" | "sseHeartbeatMs"> = {},
   imported: Record<string, Record<string, unknown>> = {},
   pendingWork?: PendingWorkRegistry,
 ) {
@@ -1405,7 +1477,7 @@ export function createModulePlugin<
   const supportedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
   const supportedFields = new Set([
     "method", "path", "handler", "body", "params", "query", "headers", "cookie", "validators", "decoders", "serializers",
-    "response", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
+    "response", "responses", "sse", "ndjson", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode",
     "effect",
     "directInvoker", "directInvokerFast",
@@ -1554,7 +1626,9 @@ export function createModulePlugin<
 
   const createRequestScope = compiled.createRequestScope;
   const requestScopes = new WeakMap<Request, Record<string, unknown>>();
+  const streamingDeferredRequests = new WeakSet<Request>();
   if (needsRequestState) plugin.onAfterResponse(async ({ request }) => {
+    if (streamingDeferredRequests.has(request)) return;
     const scope = requestScopes.get(request);
     requestScopes.delete(request);
     try {
@@ -1917,6 +1991,223 @@ export function createModulePlugin<
           return invokeCommand();
         };
         const result = await execute();
+        if ((route.sse !== undefined || route.ndjson !== undefined || route.schemaKinds?.sse !== undefined || route.schemaKinds?.ndjson !== undefined) && isElysiaStreamIterable(result)) {
+          const isSse = route.sse !== undefined || route.schemaKinds?.sse !== undefined;
+          const encodeChunkJson = (
+            serializer: CompiledResponseSerializer | undefined,
+            validator: CompiledValueValidator | undefined,
+            schemaVal: unknown,
+            schemaKind: "opaque" | "declared" | undefined,
+            payload: unknown,
+          ): string => {
+            if (schemaKind === "opaque") {
+              const s = JSON.stringify(payload);
+              if (s === undefined) throw new ApplicationError("Response validation failed", { status: 500, code: "RESPONSE_VALIDATION_ERROR" });
+              return s;
+            }
+            if (typeof serializer === "function") {
+              const s = serializer(payload, shouldNormalize);
+              if (s === undefined) {
+                throw new ApplicationError("Response validation failed", { status: 500, code: "RESPONSE_VALIDATION_ERROR" });
+              }
+              return s;
+            }
+            if (schemaVal !== undefined && schemaVal !== true && isRecord(schemaVal) && Object.keys(schemaVal).length > 0) {
+              try {
+                const decoded = createSchemaDecoder(schemaVal as TSchema, { normalize: shouldNormalize })(payload);
+                const s = JSON.stringify(decoded);
+                if (s === undefined) throw new Error("unserializable");
+                return s;
+              } catch {
+                throw new ApplicationError("Response validation failed", { status: 500, code: "RESPONSE_VALIDATION_ERROR" });
+              }
+            }
+            if (typeof validator === "function" && !validator(payload)) {
+              throw new ApplicationError("Response validation failed", { status: 500, code: "RESPONSE_VALIDATION_ERROR" });
+            }
+            const s = JSON.stringify(payload);
+            if (s === undefined) throw new ApplicationError("Response validation failed", { status: 500, code: "RESPONSE_VALIDATION_ERROR" });
+            return s;
+          };
+          const formatSseFrame = (json: string, evName?: string, id?: string, retry?: number): string => {
+            let out = "";
+            if (id !== undefined) out += `id: ${id.replace(/[\r\n\0]+/g, "")}\n`;
+            if (retry !== undefined && Number.isFinite(retry) && retry >= 0) out += `retry: ${Math.trunc(retry)}\n`;
+            if (evName !== undefined && evName.length > 0) out += `event: ${evName.replace(/[\r\n\0]+/g, "")}\n`;
+            out += `data: ${json}\n\n`;
+            return out;
+          };
+          const encodeStreamItem = (item: unknown): string => {
+            if (!isSse) {
+              const json = encodeChunkJson(
+                typeof route.serializers?.ndjson === "function" ? route.serializers.ndjson : undefined,
+                typeof route.validators?.ndjson === "function" ? route.validators.ndjson : undefined,
+                route.ndjson,
+                route.schemaKinds?.ndjson,
+                item,
+              );
+              return `${json}\n`;
+            }
+            const singleSse =
+              typeof route.serializers?.sse === "function"
+              || typeof route.validators?.sse === "function"
+              || route.sse === undefined
+              || isElysiaSingleStreamSchema(route.sse);
+            if (singleSse) {
+              let payload: unknown = item;
+              let evName: string | undefined;
+              let evId: string | undefined;
+              let evRetry: number | undefined;
+              if (isRecord(item) && item["__supacloudSse"] === true && typeof item["event"] === "string" && "data" in item) {
+                evName = item["event"] === "message" ? undefined : item["event"];
+                payload = item["data"];
+                if (typeof item["id"] === "string") evId = item["id"];
+                if (typeof item["retry"] === "number") evRetry = item["retry"];
+              }
+              const json = encodeChunkJson(
+                typeof route.serializers?.sse === "function" ? route.serializers.sse : undefined,
+                typeof route.validators?.sse === "function" ? route.validators.sse : undefined,
+                route.sse,
+                route.schemaKinds?.sse,
+                payload,
+              );
+              return formatSseFrame(json, evName, evId, evRetry);
+            }
+            if (!isRecord(item) || typeof item["event"] !== "string" || !("data" in item)) {
+              throw new ApplicationError("Response validation failed", { status: 500, code: "RESPONSE_VALIDATION_ERROR" });
+            }
+            const evName = item["event"];
+            const sseSchemas = isRecord(route.sse) ? route.sse : {};
+            if (evName === "__error" || !Object.hasOwn(sseSchemas, evName)) {
+              throw new ApplicationError("Response validation failed", { status: 500, code: "RESPONSE_VALIDATION_ERROR" });
+            }
+            const sseSerMap = isRecord(route.serializers?.sse)
+              ? (route.serializers.sse as Readonly<Record<string, CompiledResponseSerializer>>)
+              : undefined;
+            const sseValMap = isRecord(route.validators?.sse)
+              ? (route.validators.sse as Readonly<Record<string, CompiledValueValidator>>)
+              : undefined;
+            const json = encodeChunkJson(
+              typeof sseSerMap?.[evName] === "function" ? sseSerMap[evName] : undefined,
+              typeof sseValMap?.[evName] === "function" ? sseValMap[evName] : undefined,
+              sseSchemas[evName],
+              route.schemaKinds?.sse,
+              item["data"],
+            );
+            const evId = typeof item["id"] === "string" ? item["id"] : undefined;
+            const evRetry = typeof item["retry"] === "number" ? item["retry"] : undefined;
+            return formatSseFrame(json, evName, evId, evRetry);
+          };
+          const customHeaders: Record<string, string> = {};
+          if (isRecord(ctx.set.headers)) {
+            for (const [k, v] of Object.entries(ctx.set.headers)) {
+              if (v !== undefined) customHeaders[k] = Array.isArray(v) ? v.join(", ") : String(v);
+            }
+          }
+          const hasExplicitCt = Object.keys(customHeaders).some((k) => k.toLowerCase() === "content-type");
+          const streamHeaders: Record<string, string> = {
+            ...(hasExplicitCt ? {} : { "content-type": isSse ? "text/event-stream; charset=utf-8" : "application/x-ndjson; charset=utf-8" }),
+            "cache-control": "no-cache",
+            ...(isSse ? { connection: "keep-alive" } : {}),
+            "x-accel-buffering": "no",
+            ...customHeaders,
+          };
+          const streamStatus = typeof ctx.set.status === "number" ? ctx.set.status : 200;
+          const asyncIterFn = (result as AsyncIterable<unknown>)[Symbol.asyncIterator];
+          const iterator: AsyncIterator<unknown> | Iterator<unknown> = typeof asyncIterFn === "function"
+            ? asyncIterFn.call(result)
+            : (result as Iterable<unknown>)[Symbol.iterator]();
+          if (ctx.request.method === "HEAD") {
+            try { await iterator.return?.(); } catch {}
+            return new Response(null, { status: streamStatus, headers: streamHeaders });
+          }
+          (routeRegistrar as unknown as { server?: { timeout?: (req: Request, sec: number) => void } }).server?.timeout?.(ctx.request, 0);
+          streamingDeferredRequests.add(ctx.request);
+          const signal = pendingWork !== undefined
+            ? AbortSignal.any([ctx.request.signal, pendingWork.signal])
+            : ctx.request.signal;
+          const heartbeatMs = options.sseHeartbeatMs ?? 15_000;
+          let streamClosed = false;
+          let cleanupPromise: Promise<void> | undefined;
+          let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+          const onAbort = () => { void cleanupStream(true); };
+          const cleanupStream = (closeIterator: boolean): Promise<void> => {
+            if (cleanupPromise) return cleanupPromise;
+            streamClosed = true;
+            if (heartbeatTimer !== undefined) {
+              clearInterval(heartbeatTimer);
+              heartbeatTimer = undefined;
+            }
+            signal.removeEventListener("abort", onAbort);
+            cleanupPromise = (async () => {
+              if (closeIterator && typeof iterator.return === "function") {
+                try { await iterator.return(); } catch {}
+              }
+              const scope = requestScopes.get(ctx.request);
+              requestScopes.delete(ctx.request);
+              try {
+                if (scope) await compiled.destroyRequestScope?.(scope);
+              } catch (err) {
+                console.error(`supacloud: request scope cleanup failed for "${compiled.name}"`, err);
+              } finally {
+                requestCompletions.get(ctx.request)?.();
+                requestCompletions.delete(ctx.request);
+                streamingDeferredRequests.delete(ctx.request);
+              }
+            })();
+            return cleanupPromise;
+          };
+          const readable = new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (signal.aborted) {
+                void cleanupStream(true);
+                try { controller.close(); } catch {}
+                return;
+              }
+              signal.addEventListener("abort", onAbort, { once: true });
+              if (isSse) {
+                controller.enqueue(ELYSIA_SSE_CONNECTED_BYTES);
+                if (heartbeatMs > 0) {
+                  heartbeatTimer = setInterval(() => {
+                    if (streamClosed) return;
+                    try { controller.enqueue(ELYSIA_SSE_KEEPALIVE_BYTES); }
+                    catch { void cleanupStream(true); }
+                  }, heartbeatMs);
+                  (heartbeatTimer as unknown as { unref?: () => void }).unref?.();
+                }
+              }
+            },
+            async pull(controller) {
+              if (streamClosed) return;
+              try {
+                const step = await iterator.next();
+                if (streamClosed) return;
+                if (step.done) {
+                  await cleanupStream(false);
+                  try { controller.close(); } catch {}
+                  return;
+                }
+                const frame = encodeStreamItem(step.value);
+                if (streamClosed) return;
+                controller.enqueue(ELYSIA_STREAM_ENCODER.encode(frame));
+              } catch (streamError) {
+                if (streamClosed) return;
+                if (isSse) {
+                  try { controller.enqueue(ELYSIA_STREAM_ENCODER.encode(formatElysiaSanitizedSseError(streamError))); } catch {}
+                  await cleanupStream(true);
+                  try { controller.close(); } catch {}
+                } else {
+                  await cleanupStream(true);
+                  try { controller.error(streamError); } catch {}
+                }
+              }
+            },
+            async cancel() {
+              await cleanupStream(true);
+            },
+          });
+          return new Response(readable, { status: streamStatus, headers: streamHeaders });
+        }
         assertDeclaredResponseStatus(route, result, ctx.set.status);
         return validateOmittedStaticResponseValue(route, result, ctx.set.status, shouldNormalize);
       };

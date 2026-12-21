@@ -150,6 +150,7 @@ export type {
   BunNativeRouteRegistrar,
   BunNativeServeOptions,
   BunNativeServer,
+  BunServerTimeoutLike,
 } from "./bun-native";
 
 export {
