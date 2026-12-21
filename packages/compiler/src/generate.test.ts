@@ -667,7 +667,14 @@ describe("generate：application.ts 可被 bun 直接执行", () => {
       path: string;
       serviceKey: string;
       scope: string;
-      routes: Array<{ body?: unknown; params?: unknown; response?: unknown }>;
+      routes: Array<{
+        body?: unknown;
+        params?: unknown;
+        response?: unknown;
+        validators?: { body?: unknown; params?: unknown; query?: unknown; response?: unknown };
+        decoders?: { params?: unknown; query?: unknown };
+        serializers?: { response?: unknown };
+      }>;
     }>;
     createServices: (deps: Record<string, unknown>, imported: Record<string, Partial<RuntimeServices>>) => RuntimeServices;
     createRequestScope?: (

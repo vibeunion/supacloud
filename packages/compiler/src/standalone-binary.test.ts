@@ -99,7 +99,7 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       ),
     ).not.toThrow();
 
-    const cases: Array<{ code: string; expectedCode: string }> = [
+    const cases: Array<{ code: string; expectedCode: ZeroEvalBundleVerificationError["code"] }> = [
       { code: 'export const fn = new Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
       { code: 'export const v = eval("1 + 1");', expectedCode: "DIRECT_EVAL_CALL" },
       { code: 'import vm from "node:vm";\nexport { vm };', expectedCode: "VM_CODEGEN_IMPORT" },
