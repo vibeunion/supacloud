@@ -449,7 +449,7 @@ function __aotValidate_WebhookLookupSchema(value: unknown): boolean {
 
 function __aotDecodeHeaders_WebhookHeadersSchema(headersInput: Headers | Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {
   const __scIsHeaders: boolean = typeof (headersInput as Headers).get === "function";
-  const rawHeaders: Headers | Readonly<Record<string, unknown>> = headersInput;
+  const rawHeaders: Headers & Readonly<Record<string, unknown>> = headersInput as Headers & Readonly<Record<string, unknown>>;
   let ok: boolean = true;
   const decoded: Record<string, unknown> = {};
   const h_decl = new Set<string>(["idempotency-key"]);

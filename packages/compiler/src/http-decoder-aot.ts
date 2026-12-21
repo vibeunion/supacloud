@@ -886,7 +886,7 @@ function assembleDecodersBlock(
         [
           `${fnKeyword} ${entry.exportName}(headersInput: Headers | Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {`,
           `  const __scIsHeaders: boolean = typeof (headersInput as Headers).get === "function";`,
-          `  const rawHeaders: Headers | Readonly<Record<string, unknown>> = headersInput;`,
+          `  const rawHeaders: Headers & Readonly<Record<string, unknown>> = headersInput as Headers & Readonly<Record<string, unknown>>;`,
           `  let ok: boolean = true;`,
           ...bodyLines.map((l) => `  ${l}`),
           `  return ok ? decoded : undefined;`,
@@ -920,7 +920,7 @@ function assembleDecodersBlock(
           [
             `${fnKeyword} ${entry.exportName}(cookieInput: string | null | undefined | Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {`,
             `  const __scIsCookieString: boolean = typeof cookieInput === "string";`,
-            `  const rawCookie: string | Readonly<Record<string, unknown>> = cookieInput ?? {};`,
+            `  const rawCookie: string & Readonly<Record<string, unknown>> = (cookieInput ?? {}) as string & Readonly<Record<string, unknown>>;`,
             `  let ok: boolean = true;`,
             ...bodyLines.map((l) => `  ${l}`),
             `  return ok ? decoded : undefined;`,

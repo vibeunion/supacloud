@@ -3,7 +3,7 @@
   "semantic": {
     "version": 1,
     "policyVersion": "semantic-governance-v1",
-    "hash": "1d84605c814ce0e7c94d977a97487c35f361b93320080dbcc42d54dddc65c4dc",
+    "hash": "5c8ea1f60790976504be40ce156df297e0e03df89c2879936afc08373debd97a",
     "nodeCount": 8
   },
   "modules": [
@@ -153,7 +153,7 @@
     "semantic": {
       "version": 1,
       "policyVersion": "semantic-governance-v1",
-      "hash": "1d84605c814ce0e7c94d977a97487c35f361b93320080dbcc42d54dddc65c4dc",
+      "hash": "5c8ea1f60790976504be40ce156df297e0e03df89c2879936afc08373debd97a",
       "nodeCount": 8
     },
     "host": {
