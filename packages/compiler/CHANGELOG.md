@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.90.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.89.0...compiler-v0.90.0) (2026-12-21)
+
+
+### Features
+
+* **compiler,db:** upgrade workspace to TypeScript 7.1.2 GA, add offline Content Mapper and Snapshot layer LSP ([#3341](https://github.com/vibeunion/supacloud/issues/3341)) ([a2a242d](https://github.com/vibeunion/supacloud/commit/a2a242dcd0696c2f5e42862b135128ade067e309))
+
 ## [0.89.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.88.0...compiler-v0.89.0) (2026-12-21)
 
 

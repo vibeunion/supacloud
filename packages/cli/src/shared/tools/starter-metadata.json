@@ -3,25 +3,25 @@
   "generatedBy": "supacloud/starter-metadata-v1",
   "packages": {
     "compiler": {
-      "version": "0.89.0"
+      "version": "0.90.0"
     },
     "app": {
-      "version": "0.52.0",
+      "version": "0.53.0",
       "dependencies": {
         "rxjs": "7.8.2"
       }
     },
     "host": {
-      "version": "0.4.0"
+      "version": "0.5.0"
     },
     "commands": {
-      "version": "0.19.2"
+      "version": "0.20.0"
     },
     "contracts": {
-      "version": "0.18.2"
+      "version": "0.19.0"
     },
     "db": {
-      "version": "0.40.1",
+      "version": "0.41.0",
       "dependencies": {},
       "devDependencies": {},
       "peerDependencies": {
@@ -29,7 +29,7 @@
       }
     },
     "dbZenstack": {
-      "version": "0.8.1",
+      "version": "0.9.0",
       "dependencies": {
         "@zenstackhq/orm": "3.10.0",
         "@zenstackhq/schema": "3.10.0",
@@ -40,13 +40,13 @@
       }
     },
     "modelTooling": {
-      "version": "0.3.0",
+      "version": "0.4.0",
       "dependencies": {
         "@supacloud/db-zenstack": "^0.3.0"
       }
     },
     "sdk": {
-      "version": "0.54.1",
+      "version": "0.55.0",
       "peerDependencies": {
         "@supabase/supabase-js": "^2.118.0"
       }

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/vibeunion/supacloud/compare/app-svelte-v0.14.1...app-svelte-v0.15.0) (2026-12-21)
+
+
+### Features
+
+* **compiler,db:** upgrade workspace to TypeScript 7.1.2 GA, add offline Content Mapper and Snapshot layer LSP ([#3341](https://github.com/vibeunion/supacloud/issues/3341)) ([a2a242d](https://github.com/vibeunion/supacloud/commit/a2a242dcd0696c2f5e42862b135128ade067e309))
+
 ## [0.14.1](https://github.com/vibeunion/supacloud/compare/app-svelte-v0.14.0...app-svelte-v0.14.1) (2026-12-20)
 
 

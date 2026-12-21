@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.155.0](https://github.com/vibeunion/supacloud/compare/cli-v0.154.2...cli-v0.155.0) (2026-12-21)
+
+
+### Features
+
+* **compiler,db:** upgrade workspace to TypeScript 7.1.2 GA, add offline Content Mapper and Snapshot layer LSP ([#3341](https://github.com/vibeunion/supacloud/issues/3341)) ([a2a242d](https://github.com/vibeunion/supacloud/commit/a2a242dcd0696c2f5e42862b135128ade067e309))
+
 ## [0.154.2](https://github.com/vibeunion/supacloud/compare/cli-v0.154.1...cli-v0.154.2) (2026-12-21)
 
 
