@@ -70,6 +70,27 @@ test('the PostgreSQL 18 compatibility job installs protoc before building platfo
   assert.ok(installIndex < buildIndex, 'protoc must be installed before the platformd build');
 });
 
+test('the PostgreSQL 18 compatibility job starts the compose fixture with credentials', () => {
+  const workflow = parseWorkflow(join(workflowsDir, 'management-api.yml'));
+  const job = workflow.jobs['postgres-18-compatibility'];
+  // docker/self-host/docker-compose.yml interpolates ${POSTGRES_PASSWORD} with no
+  // default; an empty value makes the postgres entrypoint exit and init-db fail
+  // with "error connecting to server".
+  assert.equal(job.env?.POSTGRES_PASSWORD, 'postgres');
+  for (const key of ['JWT_SECRET', 'MASTER_TOKEN', 'SECRETS_ENCRYPTION_KEY', 'DASHBOARD_PASSWORD']) {
+    assert.ok(typeof job.env?.[key] === 'string' && job.env[key].length > 0, `${key} must be set for compose interpolation`);
+  }
+  const list = steps(job);
+  const waitIndex = list.findIndex(step => step.name === 'Wait for SupaCloud PostgreSQL 18');
+  const initIndex = list.findIndex(step => /supacloud-platformd/.test(runScript(step)) && /init-db/.test(runScript(step)));
+  assert.notEqual(waitIndex, -1, 'the fixture must be waited on explicitly');
+  assert.notEqual(initIndex, -1, 'init-db must run against the fixture');
+  assert.ok(waitIndex < initIndex, 'the healthy wait must precede init-db');
+  const wait = runScript(list[waitIndex]);
+  assert.match(wait, /State\.Health\.Status/);
+  assert.match(wait, /test "\$ready" = "true"/);
+});
+
 test('the protoc installer matches the other Rust build jobs in the workflow', () => {
   const workflow = parseWorkflow(join(workflowsDir, 'management-api.yml'));
   const installer = steps(workflow.jobs['postgres-18-compatibility'])

@@ -817,6 +817,14 @@ jobs:
     name: SupaCloud PostgreSQL 18 Compatibility
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The self-host compose file interpolates these without defaults; an empty
+    # POSTGRES_PASSWORD makes the postgres entrypoint exit immediately.
+    env:
+      POSTGRES_PASSWORD: postgres
+      JWT_SECRET: ci-jwt-secret-with-at-least-32-characters
+      MASTER_TOKEN: ci-master-token-with-at-least-32-characters
+      SECRETS_ENCRYPTION_KEY: ci-encryption-key-with-at-least-32-characters
+      DASHBOARD_PASSWORD: ci-dashboard-password
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -832,14 +840,21 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build and start SupaCloud PostgreSQL 18
+        run: docker compose -f docker/self-host/docker-compose.yml up -d --build postgres
+      - name: Wait for SupaCloud PostgreSQL 18
         run: |
-          docker compose -f docker/self-host/docker-compose.yml up -d --build postgres
+          ready=false
+          container="$(docker compose -f docker/self-host/docker-compose.yml ps -q postgres)"
+          test -n "$container"
           for _ in $(seq 1 60); do
-            if docker compose -f docker/self-host/docker-compose.yml exec -T postgres pg_isready -U postgres >/dev/null 2>&1; then
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null || echo unknown)"
+            if [ "$status" = "healthy" ]; then
+              ready=true
               break
             fi
             sleep 2
           done
+          test "$ready" = "true"
       - name: Initialize supacloud_meta schema with supacloud-platformd init-db
         env:
           DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@127.0.0.1:5432/postgres
