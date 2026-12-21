@@ -103,6 +103,12 @@ export const BUN_SESSION_SQL = Object.freeze({
   setJwtClaims: "SELECT set_config('request.jwt.claims', $1, true)",
   setTraceparent: "SELECT set_config('supacloud.traceparent', $1, true)",
   setStatementTimeout: "SELECT set_config('statement_timeout', $1, true)",
+  setReadSessionContext:
+    "SELECT set_config('statement_timeout', $1, true) AS timeout_cfg, set_config('supacloud.traceparent', $2, true) AS trace_cfg",
+  setSessionContext:
+    "SELECT CASE WHEN $1::text IS NOT NULL THEN set_config('statement_timeout', $1::text, true) END AS timeout_cfg, " +
+    "CASE WHEN $2::text IS NOT NULL THEN set_config('request.jwt.claims', $2::text, true) END AS claims_cfg, " +
+    "CASE WHEN $3::text IS NOT NULL THEN set_config('supacloud.traceparent', $3::text, true) END AS trace_cfg",
 });
 
 const VALID_PG_ROLE_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
@@ -205,19 +211,27 @@ export function createBunCommandDatabase(sql: SQL, options?: BunCommandDatabaseO
   const serializedClaims = options?.jwtClaims === undefined ? undefined : serializeJwtClaims(options.jwtClaims);
   const boundTraceparent = normalizeSqlTraceparent(options?.traceparent);
   const observer = options?.onSqlSpan;
+  const gucCount =
+    (timeoutValue !== undefined ? 1 : 0) +
+    (serializedClaims !== undefined ? 1 : 0) +
+    (boundTraceparent !== undefined ? 1 : 0);
   return {
     async transaction(run) {
       const result = await sql.begin(async (connection) => {
         if (localRoleSql !== undefined) {
           await connection.unsafe(localRoleSql);
         }
-        if (timeoutValue !== undefined) {
+        if (gucCount >= 2) {
+          await connection.unsafe(BUN_SESSION_SQL.setSessionContext, [
+            timeoutValue ?? null,
+            serializedClaims ?? null,
+            boundTraceparent ?? null,
+          ]);
+        } else if (timeoutValue !== undefined) {
           await connection.unsafe(BUN_SESSION_SQL.setStatementTimeout, [timeoutValue]);
-        }
-        if (serializedClaims !== undefined) {
+        } else if (serializedClaims !== undefined) {
           await connection.unsafe(BUN_SESSION_SQL.setJwtClaims, [serializedClaims]);
-        }
-        if (boundTraceparent !== undefined) {
+        } else if (boundTraceparent !== undefined) {
           await connection.unsafe(BUN_SESSION_SQL.setTraceparent, [boundTraceparent]);
         }
         return {
@@ -285,9 +299,10 @@ export function createBunReadDatabase(
         if (localRoleSql !== undefined) {
           await connection.unsafe(localRoleSql);
         }
-        await connection.unsafe(BUN_SESSION_SQL.setStatementTimeout, [timeoutValue]);
         if (boundTraceparent !== undefined) {
-          await connection.unsafe(BUN_SESSION_SQL.setTraceparent, [boundTraceparent]);
+          await connection.unsafe(BUN_SESSION_SQL.setReadSessionContext, [timeoutValue, boundTraceparent]);
+        } else {
+          await connection.unsafe(BUN_SESSION_SQL.setStatementTimeout, [timeoutValue]);
         }
         if (signal?.aborted) throw new Error("Read aborted");
         const startMs = Date.now();
@@ -316,6 +331,81 @@ export function createBunReadDatabase(
           });
         }
       });
+    },
+  });
+}
+
+export interface BunReadDatabasePort {
+  query(
+    text: string,
+    parameters?: readonly (string | number | boolean | null)[],
+    signal?: AbortSignal,
+  ): Promise<unknown>;
+}
+
+export interface CompiledReadQueryOptions<
+  TParams extends readonly (string | number | boolean | null)[] = readonly (string | number | boolean | null)[],
+> {
+  readonly sql: string;
+  /** Optional static AOT response serializer converting raw `Bun.sql` rows straight to JSON without ORM hydration. */
+  readonly serializeRows?: (rows: readonly Record<string, unknown>[], normalize?: boolean) => string | undefined;
+  readonly normalize?: boolean;
+  readonly _phantomParams?: TParams;
+}
+
+export interface CompiledReadQueryHandle<
+  TParams extends readonly (string | number | boolean | null)[] = readonly (string | number | boolean | null)[],
+> {
+  readonly sql: string;
+  warmup(): Promise<void>;
+  execute(parameters?: TParams, signal?: AbortSignal): Promise<readonly Record<string, unknown>[]>;
+  executeJson(parameters?: TParams, signal?: AbortSignal): Promise<string>;
+}
+
+/**
+ * Pre-validates a static read SQL statement once and optionally pipes `Bun.sql`
+ * result rows straight through a compile-time AOT JSON serializer without ORM hydration.
+ */
+export function createCompiledReadQuery<
+  TParams extends readonly (string | number | boolean | null)[] = readonly (string | number | boolean | null)[],
+>(
+  readDb: BunReadDatabasePort,
+  options: CompiledReadQueryOptions<TParams>,
+): CompiledReadQueryHandle<TParams> {
+  const frozenSql = options.sql.trim();
+  if (!frozenSql) {
+    throw new TypeError("CompiledReadQuery sql cannot be empty");
+  }
+  const shouldNormalize = options.normalize ?? true;
+  let warmupPromise: Promise<void> | undefined;
+  const ensureAdmitted = () => {
+    warmupPromise ??= (async () => {
+      const { assertReadSql } = await import("./sql-analysis");
+      await assertReadSql(frozenSql);
+    })();
+    return warmupPromise;
+  };
+  return Object.freeze({
+    sql: frozenSql,
+    warmup: () => ensureAdmitted(),
+    async execute(parameters?: TParams, signal?: AbortSignal) {
+      await ensureAdmitted();
+      const rows = await readDb.query(frozenSql, parameters ?? [], signal);
+      if (!Array.isArray(rows)) {
+        throw new Error("CompiledReadQuery expected row array result");
+      }
+      return rows as readonly Record<string, unknown>[];
+    },
+    async executeJson(parameters?: TParams, signal?: AbortSignal): Promise<string> {
+      const rows = await this.execute(parameters, signal);
+      if (options.serializeRows) {
+        const serialized = options.serializeRows(rows, shouldNormalize);
+        if (serialized === undefined) {
+          throw new Error("CompiledReadQuery response serialization failed schema check");
+        }
+        return serialized;
+      }
+      return JSON.stringify(rows);
     },
   });
 }

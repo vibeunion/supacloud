@@ -73,6 +73,11 @@ export interface StandaloneBunBinaryOptions {
   readonly target?: string;
   /** Optional compile-time constant replacements (`--define KEY=VALUE`). */
   readonly define?: Readonly<Record<string, string>>;
+  /**
+   * Inject `--define __SUPACLOUD_PURE_AOT__=true` so `@supacloud/host` dead-code-eliminates
+   * runtime TypeBox `Value.Check` / `Value.Clean` fallback branches (default: `false`).
+   */
+  readonly pureAot?: boolean;
   /** Optional `bun` executable path (defaults to `process.execPath`). */
   readonly bunExecutable?: string;
   /**
@@ -107,6 +112,8 @@ export interface Stage2DerivedBinaryOptions {
   readonly trim?: boolean;
   /** Enable `--minify` (default: `true`). */
   readonly minify?: boolean;
+  /** Inject `--define __SUPACLOUD_PURE_AOT__=true` to strip runtime TypeBox fallback code (default: `false`). */
+  readonly pureAot?: boolean;
   /** Require zero `ElysiaAdapter` in the Stage-1 bundle (default: `true`). */
   readonly disallowElysiaAdapter?: boolean;
   /** Optional `bun` executable path (defaults to `process.execPath`). */
@@ -419,7 +426,11 @@ export async function compileStandaloneBunBinary(
     ...(options.target ? [`--target=${options.target}`] : []),
   ];
 
-  for (const [key, value] of Object.entries(options.define ?? {})) {
+  const effectiveDefines: Record<string, string> = {
+    ...(options.pureAot === true ? { __SUPACLOUD_PURE_AOT__: "true" } : {}),
+    ...(options.define ?? {}),
+  };
+  for (const [key, value] of Object.entries(effectiveDefines)) {
     args.push("--define", `${key}=${value}`);
   }
   args.push("--outfile", outfile);
@@ -564,6 +575,7 @@ export async function compileDerivedDeliveryBinary(
       ...(mode === "bytecode" ? ["--format=esm"] : []),
       ...(options.trim !== false ? ["--trim"] : []),
       ...(options.minify !== false ? ["--minify"] : []),
+      ...(options.pureAot === true ? ["--define", "__SUPACLOUD_PURE_AOT__=true"] : []),
       "--outfile",
       sandboxOutBin,
     ];
@@ -666,4 +678,40 @@ export async function compileDerivedDeliveryBinary(
   } finally {
     await rm(sandboxRoot, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+export interface SupacloudCompilerBinaryOptions {
+  /** Destination path for the compiled `supacloudc` executable. */
+  readonly outfile: string;
+  /** Optional override for the compiler CLI entrypoint (defaults to `@supacloud/compiler`'s own `cli.ts`/`cli.js`). */
+  readonly cliEntrypoint?: string;
+  /** Compilation profile (defaults to `"bytecode"` for `--compile --bytecode --trim --format=esm`). */
+  readonly mode?: StandaloneBunCompileMode;
+  readonly target?: string;
+  readonly trim?: boolean;
+  readonly minify?: boolean;
+  readonly bunExecutable?: string;
+}
+
+/**
+ * Compile `@supacloud/compiler`'s CLI into a standalone `supacloudc` native Bun binary
+ * (`--compile --bytecode --trim --format=esm`) for sub-20ms cold-start CLI invocations.
+ */
+export function compileSupacloudCompilerBinary(
+  options: SupacloudCompilerBinaryOptions,
+): Promise<StandaloneBunBinaryArtifact> {
+  const defaultEntry = existsSync(resolve(import.meta.dir, "cli.ts"))
+    ? resolve(import.meta.dir, "cli.ts")
+    : resolve(import.meta.dir, "cli.js");
+  const entrypoint = options.cliEntrypoint ? resolve(options.cliEntrypoint) : defaultEntry;
+  return compileStandaloneBunBinary({
+    entrypoint,
+    outfile: options.outfile,
+    cwd: dirname(entrypoint),
+    mode: options.mode ?? "bytecode",
+    ...(options.target !== undefined ? { target: options.target } : {}),
+    ...(options.trim !== undefined ? { trim: options.trim } : {}),
+    ...(options.minify !== undefined ? { minify: options.minify } : {}),
+    ...(options.bunExecutable !== undefined ? { bunExecutable: options.bunExecutable } : {}),
+  });
 }

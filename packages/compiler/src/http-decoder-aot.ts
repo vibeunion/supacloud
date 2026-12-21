@@ -313,6 +313,7 @@ interface DecoderHelperFlags {
   usesQueryParser: boolean;
   usesHeadersParser: boolean;
   usesCookieParser: boolean;
+  usesCookieDirect: boolean;
   usesFormatUuid: boolean;
   usesFormatEmail: boolean;
   usesFormatUri: boolean;
@@ -647,6 +648,7 @@ function renderObjectPropertiesDecode(
   uidPrefix: string,
   flags: DecoderHelperFlags,
   caseInsensitiveKeys = false,
+  fieldInput?: "headers" | "cookie",
 ): string[] {
   const schema = isUnknownArray(rawSchema["allOf"])
     ? (mergeAllOfObjectSchema(rawSchema) ?? rawSchema)
@@ -664,7 +666,55 @@ function renderObjectPropertiesDecode(
   const recordValueSchema = isPlainRecord(addl) ? addl : (catchAllPattern ?? undefined);
   const normalizedDeclKeys = propEntries.map(([k]) => (caseInsensitiveKeys ? k.toLowerCase() : k));
 
-  if (strictAdditional) {
+  if (fieldInput === "headers") {
+    if (strictAdditional) {
+      lines.push(`const ${uidPrefix}_allowed = new Set<string>(${JSON.stringify(normalizedDeclKeys)});`);
+      lines.push(`if (__scIsHeaders) {`);
+      lines.push(`  (${rawMapVar} as Headers).forEach((__scHv, __scHk) => { if (!${uidPrefix}_allowed.has(__scHk.toLowerCase())) { ${okVar} = false; } });`);
+      lines.push(`} else {`);
+      lines.push(`  for (const ${uidPrefix}_k of Object.keys(${rawMapVar})) { if (!${uidPrefix}_allowed.has(${uidPrefix}_k)) { ${okVar} = false; break; } }`);
+      lines.push(`}`);
+    } else if (recordValueSchema) {
+      const extraVar = `${uidPrefix}_extra`;
+      lines.push(`const ${uidPrefix}_decl = new Set<string>(${JSON.stringify(normalizedDeclKeys)});`);
+      lines.push(`const ${extraVar}: Record<string, unknown> = {};`);
+      lines.push(`if (__scIsHeaders) {`);
+      lines.push(`  (${rawMapVar} as Headers).forEach((__scHv, __scHk) => { const __scLk: string = __scHk.toLowerCase(); if (!${uidPrefix}_decl.has(__scLk)) { ${extraVar}[__scLk] = __scHv; } });`);
+      lines.push(`} else {`);
+      lines.push(`  for (const ${uidPrefix}_k of Object.keys(${rawMapVar})) { if (!${uidPrefix}_decl.has(${uidPrefix}_k)) { ${extraVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; } }`);
+      lines.push(`}`);
+      lines.push(`for (const ${uidPrefix}_k of Object.keys(${extraVar})) {`);
+      lines.push(`  let ${uidPrefix}_rval: unknown = undefined;`);
+      for (const sub of renderValueDecoderLines(
+        `${extraVar}[${uidPrefix}_k]`,
+        `${uidPrefix}_rval`,
+        okVar,
+        recordValueSchema,
+        fromHttpString,
+        `${uidPrefix}_rec`,
+        flags,
+      )) {
+        lines.push(`  ${sub}`);
+      }
+      lines.push(`  if (!${okVar}) break;`);
+      lines.push(`  ${outVar}[${uidPrefix}_k] = ${uidPrefix}_rval;`);
+      lines.push(`}`);
+    } else {
+      lines.push(`const ${uidPrefix}_decl = new Set<string>(${JSON.stringify(normalizedDeclKeys)});`);
+      lines.push(`if (__scIsHeaders) {`);
+      lines.push(`  (${rawMapVar} as Headers).forEach((__scHv, __scHk) => { const __scLk: string = __scHk.toLowerCase(); if (!${uidPrefix}_decl.has(__scLk) && __scLk !== "__proto__" && __scLk !== "constructor" && __scLk !== "prototype") { ${outVar}[__scLk] = __scHv; } });`);
+      lines.push(`} else {`);
+      lines.push(`  for (const ${uidPrefix}_k of Object.keys(${rawMapVar})) { if (!${uidPrefix}_decl.has(${uidPrefix}_k) && ${uidPrefix}_k !== "__proto__" && ${uidPrefix}_k !== "constructor" && ${uidPrefix}_k !== "prototype") { ${outVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; } }`);
+      lines.push(`}`);
+    }
+  } else if (fieldInput === "cookie") {
+    // Optimized raw-cookie-header path: only declared cookie keys are extracted from string
+    // headers (no full-cookie map allocation); record inputs still pass through extra keys.
+    lines.push(`if (!__scIsCookieString) {`);
+    lines.push(`  const ${uidPrefix}_decl = new Set<string>(${JSON.stringify(normalizedDeclKeys)});`);
+    lines.push(`  for (const ${uidPrefix}_k of Object.keys(${rawMapVar})) { if (!${uidPrefix}_decl.has(${uidPrefix}_k) && ${uidPrefix}_k !== "__proto__" && ${uidPrefix}_k !== "constructor" && ${uidPrefix}_k !== "prototype") { ${outVar}[${uidPrefix}_k] = ${rawMapVar}[${uidPrefix}_k]; } }`);
+    lines.push(`}`);
+  } else if (strictAdditional) {
     const allowedSetExpr = `new Set<string>(${JSON.stringify(normalizedDeclKeys)})`;
     lines.push(`const ${uidPrefix}_allowed = ${allowedSetExpr};`);
     lines.push(`for (const ${uidPrefix}_k of Object.keys(${rawMapVar})) {`);
@@ -691,7 +741,7 @@ function renderObjectPropertiesDecode(
     lines.push(`    ${outVar}[${uidPrefix}_k] = ${uidPrefix}_rval;`);
     lines.push(`  }`);
     lines.push(`}`);
-  } else {
+  } else if (fieldInput !== "cookie") {
     const declaredSetExpr = `new Set<string>(${JSON.stringify(normalizedDeclKeys)})`;
     lines.push(`const ${uidPrefix}_decl = ${declaredSetExpr};`);
     lines.push(`for (const ${uidPrefix}_k of Object.keys(${rawMapVar})) {`);
@@ -712,8 +762,18 @@ function renderObjectPropertiesDecode(
     const isRequired = requiredSet.has(propName) && rawPropSchema["~kind"] !== "Optional";
 
     lines.push(`if (${okVar}) {`);
-    lines.push(`  const ${pUid}_has: boolean = Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
-    lines.push(`  const ${pUid}_raw: unknown = ${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined;`);
+    if (fieldInput === "headers") {
+      lines.push(`  const ${pUid}_hval: string | null = __scIsHeaders ? (${rawMapVar} as Headers).get(${lookupLit}) : null;`);
+      lines.push(`  const ${pUid}_has: boolean = __scIsHeaders ? ${pUid}_hval !== null : Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
+      lines.push(`  const ${pUid}_raw: unknown = __scIsHeaders ? (${pUid}_hval ?? undefined) : (${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined);`);
+    } else if (fieldInput === "cookie") {
+      lines.push(`  const ${pUid}_cval: string | undefined = __scIsCookieString ? __scCookieGet(${rawMapVar} as string, ${lookupLit}) : undefined;`);
+      lines.push(`  const ${pUid}_has: boolean = __scIsCookieString ? ${pUid}_cval !== undefined : Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
+      lines.push(`  const ${pUid}_raw: unknown = __scIsCookieString ? ${pUid}_cval : (${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined);`);
+    } else {
+      lines.push(`  const ${pUid}_has: boolean = Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
+      lines.push(`  const ${pUid}_raw: unknown = ${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined;`);
+    }
     lines.push(`  if (${pUid}_raw === undefined) {`);
     if (hasDefault) {
       lines.push(`    ${outVar}[${outKeyLit}] = ${JSON.stringify(rawPropSchema["default"])};`);
@@ -749,6 +809,7 @@ function assembleDecodersBlock(
     usesQueryParser: false,
     usesHeadersParser: false,
     usesCookieParser: false,
+    usesCookieDirect: false,
     usesFormatUuid: false,
     usesFormatEmail: false,
     usesFormatUri: false,
@@ -819,11 +880,13 @@ function assembleDecodersBlock(
         "h",
         flags,
         true,
+        "headers",
       );
       fnBlocks.push(
         [
           `${fnKeyword} ${entry.exportName}(headersInput: Headers | Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {`,
-          `  const rawHeaders: Record<string, string> = __scNormalizeHeaders(headersInput);`,
+          `  const __scIsHeaders: boolean = typeof (headersInput as Headers).get === "function";`,
+          `  const rawHeaders: Headers | Readonly<Record<string, unknown>> = headersInput;`,
           `  let ok: boolean = true;`,
           ...bodyLines.map((l) => `  ${l}`),
           `  return ok ? decoded : undefined;`,
@@ -832,25 +895,59 @@ function assembleDecodersBlock(
       );
     } else {
       flags.usesCookieParser = true;
-      const bodyLines = renderObjectPropertiesDecode(
-        "rawCookie",
-        "decoded",
-        "ok",
-        entry.schema,
-        true,
-        "c",
-        flags,
-      );
-      fnBlocks.push(
-        [
-          `${fnKeyword} ${entry.exportName}(cookieInput: string | null | undefined | Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {`,
-          `  const rawCookie: Record<string, unknown> = __scNormalizeCookie(cookieInput);`,
-          `  let ok: boolean = true;`,
-          ...bodyLines.map((l) => `  ${l}`),
-          `  return ok ? decoded : undefined;`,
-          `}`,
-        ].join("\n"),
-      );
+      const cookieSchema = isUnknownArray(entry.schema["allOf"])
+        ? (mergeAllOfObjectSchema(entry.schema) ?? entry.schema)
+        : entry.schema;
+      const cookieCatchAll = extractCatchAllPatternRecord(cookieSchema);
+      const cookieStrict = cookieSchema["additionalProperties"] === false && !cookieCatchAll;
+      const cookieRecordValue = isPlainRecord(cookieSchema["additionalProperties"])
+        ? cookieSchema["additionalProperties"]
+        : (cookieCatchAll ?? undefined);
+      if (!cookieStrict && cookieRecordValue === undefined) {
+        flags.usesCookieDirect = true;
+        const bodyLines = renderObjectPropertiesDecode(
+          "rawCookie",
+          "decoded",
+          "ok",
+          entry.schema,
+          true,
+          "c",
+          flags,
+          false,
+          "cookie",
+        );
+        fnBlocks.push(
+          [
+            `${fnKeyword} ${entry.exportName}(cookieInput: string | null | undefined | Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {`,
+            `  const __scIsCookieString: boolean = typeof cookieInput === "string";`,
+            `  const rawCookie: string | Readonly<Record<string, unknown>> = cookieInput ?? {};`,
+            `  let ok: boolean = true;`,
+            ...bodyLines.map((l) => `  ${l}`),
+            `  return ok ? decoded : undefined;`,
+            `}`,
+          ].join("\n"),
+        );
+      } else {
+        const bodyLines = renderObjectPropertiesDecode(
+          "rawCookie",
+          "decoded",
+          "ok",
+          entry.schema,
+          true,
+          "c",
+          flags,
+        );
+        fnBlocks.push(
+          [
+            `${fnKeyword} ${entry.exportName}(cookieInput: string | null | undefined | Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {`,
+            `  const rawCookie: Record<string, unknown> = __scNormalizeCookie(cookieInput);`,
+            `  let ok: boolean = true;`,
+            ...bodyLines.map((l) => `  ${l}`),
+            `  return ok ? decoded : undefined;`,
+            `}`,
+          ].join("\n"),
+        );
+      }
     }
   }
 
@@ -863,22 +960,34 @@ function assembleDecodersBlock(
       `function __scDecIsRecord(v: unknown): v is Record<string, unknown> {\n  return typeof v === "object" && v !== null && !Array.isArray(v);\n}`,
     );
   }
-  if (flags.usesHeadersParser) {
+  if (flags.usesCookieDirect) {
     helpers.push(
       [
-        `function __scNormalizeHeaders(input: Headers | Readonly<Record<string, unknown>>): Record<string, string> {`,
-        `  const out: Record<string, string> = {};`,
-        `  if (input instanceof Headers) {`,
-        `    input.forEach((v, k) => { out[k.toLowerCase()] = v; });`,
-        `    return out;`,
-        `  }`,
-        `  for (const [k, v] of Object.entries(input)) {`,
-        `    const lk: string = k.toLowerCase();`,
-        `    if (lk !== "__proto__" && lk !== "constructor" && lk !== "prototype" && typeof v === "string") {`,
-        `      out[lk] = v;`,
+        `function __scCookieGet(header: string, name: string): string | undefined {`,
+        `  const len: number = header.length;`,
+        `  const nameLen: number = name.length;`,
+        `  let pos: number = 0;`,
+        `  while (pos < len) {`,
+        `    let semi: number = header.indexOf(";", pos);`,
+        `    if (semi === -1) semi = len;`,
+        `    let start: number = pos;`,
+        `    while (start < semi && header.charCodeAt(start) === 32) start += 1;`,
+        `    const eq: number = header.indexOf("=", start);`,
+        `    if (eq !== -1 && eq < semi) {`,
+        `      let kEnd: number = eq;`,
+        `      while (kEnd > start && header.charCodeAt(kEnd - 1) === 32) kEnd -= 1;`,
+        `      if (kEnd - start === nameLen && header.startsWith(name, start)) {`,
+        `        let vStart: number = eq + 1;`,
+        `        let vEnd: number = semi;`,
+        `        while (vStart < vEnd && header.charCodeAt(vStart) === 32) vStart += 1;`,
+        `        while (vEnd > vStart && header.charCodeAt(vEnd - 1) === 32) vEnd -= 1;`,
+        `        const rv: string = header.slice(vStart, vEnd);`,
+        `        try { return decodeURIComponent(rv); } catch { return rv; }`,
+        `      }`,
         `    }`,
+        `    pos = semi + 1;`,
         `  }`,
-        `  return out;`,
+        `  return undefined;`,
         `}`,
       ].join("\n"),
     );

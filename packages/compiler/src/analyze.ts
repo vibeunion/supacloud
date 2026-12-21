@@ -2519,7 +2519,7 @@ async function parseController(
       if (Object.keys(queryTransforms).length > 0) route.queryTransforms = queryTransforms;
       if (Object.keys(queryDefaults).length > 0) route.queryDefaults = queryDefaults;
       if (hasBodyBinding) route.hasBodyBinding = true;
-      if (handlerParams.length > 0) route.handlerParams = handlerParams;
+      route.handlerParams = handlerParams;
 
       const routeGuards: string[] = [...classGuards];
       const routeCanDeactivate: string[] = [];

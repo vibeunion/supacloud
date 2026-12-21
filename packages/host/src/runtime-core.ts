@@ -361,6 +361,16 @@ export interface CompiledRoute {
     handler: (...args: unknown[]) => unknown,
     context: unknown,
   ) => unknown | Promise<unknown>;
+  directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => unknown | Promise<unknown>;
+  directInvokerPositional?: (
+    controller: Record<string, unknown>,
+    handler: (...args: unknown[]) => unknown,
+    params: Record<string, unknown>,
+    query: Record<string, unknown>,
+    headers: Record<string, unknown>,
+    cookie: Record<string, unknown>,
+    body: unknown,
+  ) => unknown | Promise<unknown>;
   executionMode?: "direct" | "pipeline";
   command?: string;
   permission?: string;

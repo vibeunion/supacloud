@@ -474,6 +474,11 @@
       "signature": "export interface CompileStats {\n    cacheHit: boolean;\n    changedFiles: string[];\n    affectedModules: string[];\n    reanalyzedModules?: string[];\n    reusedModules?: string[];\n}"
     },
     {
+      "name": "compileSupacloudCompilerBinary",
+      "kind": "value",
+      "signature": "export declare function compileSupacloudCompilerBinary(options: SupacloudCompilerBinaryOptions): Promise<StandaloneBunBinaryArtifact>;"
+    },
+    {
       "name": "compileTraits",
       "kind": "value",
       "signature": "export declare function compileTraits(program: ts.Program, previous: TraitCompilation | undefined, changedFiles: Set<string>): TraitCompilation;"
@@ -2451,7 +2456,7 @@
     {
       "name": "Stage2DerivedBinaryOptions",
       "kind": "type",
-      "signature": "export interface Stage2DerivedBinaryOptions {\n    readonly bundlePath: string;\n    readonly expectedSha256: string;\n    readonly outfile: string;\n    readonly objectId?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly disallowElysiaAdapter?: boolean;\n    readonly bunExecutable?: string;\n    readonly expectedBunVersion?: string;\n    readonly expectedBunRevision?: string;\n    readonly expectedRuntimeAbi?: BunRuntimeAbiDescriptor;\n    readonly timeoutMs?: number;\n    readonly maxOutputBytes?: number;\n}"
+      "signature": "export interface Stage2DerivedBinaryOptions {\n    readonly bundlePath: string;\n    readonly expectedSha256: string;\n    readonly outfile: string;\n    readonly objectId?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly pureAot?: boolean;\n    readonly disallowElysiaAdapter?: boolean;\n    readonly bunExecutable?: string;\n    readonly expectedBunVersion?: string;\n    readonly expectedBunRevision?: string;\n    readonly expectedRuntimeAbi?: BunRuntimeAbiDescriptor;\n    readonly timeoutMs?: number;\n    readonly maxOutputBytes?: number;\n}"
     },
     {
       "name": "StandaloneBunBinaryArtifact",
@@ -2471,7 +2476,7 @@
     {
       "name": "StandaloneBunBinaryOptions",
       "kind": "type",
-      "signature": "export interface StandaloneBunBinaryOptions {\n    readonly entrypoint: string;\n    readonly outfile: string;\n    readonly cwd?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly target?: string;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly bunExecutable?: string;\n    readonly verifyZeroEval?: boolean;\n}"
+      "signature": "export interface StandaloneBunBinaryOptions {\n    readonly entrypoint: string;\n    readonly outfile: string;\n    readonly cwd?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly target?: string;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly pureAot?: boolean;\n    readonly bunExecutable?: string;\n    readonly verifyZeroEval?: boolean;\n}"
     },
     {
       "name": "StandaloneBunCompileMode",
@@ -2522,6 +2527,11 @@
       "name": "SUPACLOUD_MIGRATIONS",
       "kind": "value",
       "signature": "export declare const SUPACLOUD_MIGRATIONS: SupaCloudMigration[];"
+    },
+    {
+      "name": "SupacloudCompilerBinaryOptions",
+      "kind": "type",
+      "signature": "export interface SupacloudCompilerBinaryOptions {\n    readonly outfile: string;\n    readonly cliEntrypoint?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly target?: string;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly bunExecutable?: string;\n}"
     },
     {
       "name": "SupaCloudConfig",

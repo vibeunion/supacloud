@@ -527,6 +527,7 @@ export {
   assertCompatibleRuntimeAbi,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
+  compileSupacloudCompilerBinary,
   detectHostLibc,
   detectHostRuntimeAbi,
   probeBunToolchainAbi,
@@ -541,6 +542,7 @@ export type {
   StandaloneBunBinaryErrorCode,
   StandaloneBunBinaryOptions,
   StandaloneBunCompileMode,
+  SupacloudCompilerBinaryOptions,
 } from "./standalone-binary";
 export {
   ZeroEvalBundleVerificationError,

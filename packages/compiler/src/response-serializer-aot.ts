@@ -63,6 +63,13 @@ const SUPPORTED_STRING_FORMATS = new Set<string>([
   "ipv4",
 ]);
 
+/**
+ * Conservative pattern whitelist: matches `^[charclass]+$` (or `*` / `{n,m}`) where the
+ * character class only contains JSON-safe ASCII characters (no quotes, backslashes or
+ * control characters), so matched strings never require JSON escaping.
+ */
+const SAFE_REGEX_CHARCLASS_PATTERN = /^\^\[[A-Za-z0-9._:/@+-]+\](?:\+|\*|\{\d+(?:,\d*)?\})\$$/;
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto: unknown = Object.getPrototypeOf(value);
@@ -247,6 +254,7 @@ interface SerializerHelperFlags {
   usesFormatDateTime: boolean;
   usesFormatIpv4: boolean;
   regexDecls: Map<string, string>;
+  setDecls: Map<string, string>;
 }
 
 function registerSerializerRegex(flags: SerializerHelperFlags, pattern: string): string {
@@ -255,6 +263,27 @@ function registerSerializerRegex(flags: SerializerHelperFlags, pattern: string):
   const name = `__scSerRe${String(flags.regexDecls.size)}`;
   flags.regexDecls.set(pattern, name);
   return name;
+}
+
+function registerSerializerKeySet(flags: SerializerHelperFlags, keys: readonly string[]): string {
+  const signature = JSON.stringify(keys);
+  const existing = flags.setDecls.get(signature);
+  if (existing) return existing;
+  const name = `__scSerSet${String(flags.setDecls.size)}`;
+  flags.setDecls.set(signature, name);
+  return name;
+}
+
+function isGuaranteedJsonSafeStringSchema(schema: Record<string, unknown>): boolean {
+  const format = schema["format"];
+  if (format === "uuid" || format === "date" || format === "ipv4") {
+    return true;
+  }
+  const pattern = schema["pattern"];
+  if (typeof pattern === "string" && SAFE_REGEX_CHARCLASS_PATTERN.test(pattern)) {
+    return true;
+  }
+  return false;
 }
 
 function renderStringValidationExpr(
@@ -399,15 +428,19 @@ function renderNodeSerializerLines(
   }
 
   if (t === "string") {
-    flags.usesJsonStr = true;
     const sVar = `${uid}_s`;
     const checkExpr = renderStringValidationExpr(sVar, schema, flags);
+    const zeroEscape = checkExpr !== "true" && isGuaranteedJsonSafeStringSchema(schema);
+    if (!zeroEscape) {
+      flags.usesJsonStr = true;
+    }
+    const encodeExpr = zeroEscape ? `'"' + ${sVar} + '"'` : `__scSerJsonStr(${sVar})`;
     lines.push(`if (typeof ${inputExpr} === "string") {`);
     lines.push(`  const ${sVar}: string = ${inputExpr};`);
     if (checkExpr === "true") {
-      lines.push(`  ${outJsonVar} = __scSerJsonStr(${sVar});`);
+      lines.push(`  ${outJsonVar} = ${encodeExpr};`);
     } else {
-      lines.push(`  if (${checkExpr}) { ${outJsonVar} = __scSerJsonStr(${sVar}); }`);
+      lines.push(`  if (${checkExpr}) { ${outJsonVar} = ${encodeExpr}; }`);
     }
     lines.push(`}`);
     return lines;
@@ -569,11 +602,10 @@ function renderNodeSerializerLines(
       lines.push(`  if (${uid}_ok && !normalize && Object.keys(${objVar}).length !== ${uid}_knownKeys) { ${uid}_ok = false; }`);
     } else if (recordValueSchema) {
       flags.usesJsonStr = true;
-      const declaredKeysExpr = `new Set<string>(${JSON.stringify(propEntries.map(([k]) => k))})`;
+      const setIdent = registerSerializerKeySet(flags, propEntries.map(([k]) => k));
       lines.push(`  if (${uid}_ok) {`);
-      lines.push(`    const ${uid}_decl = ${declaredKeysExpr};`);
       lines.push(`    for (const ${uid}_ek of Object.keys(${objVar})) {`);
-      lines.push(`      if (!${uid}_decl.has(${uid}_ek)) {`);
+      lines.push(`      if (!${setIdent}.has(${uid}_ek)) {`);
       lines.push(`        const ${uid}_ev: unknown = ${objVar}[${uid}_ek];`);
       lines.push(`        if (${uid}_ev !== undefined) {`);
       lines.push(`          let ${uid}_es: string | undefined = undefined;`);
@@ -589,12 +621,11 @@ function renderNodeSerializerLines(
       lines.push(`  }`);
     } else {
       flags.usesJsonStr = true;
-      const declaredKeysExpr = `new Set<string>(${JSON.stringify(propEntries.map(([k]) => k))})`;
+      const setIdent = registerSerializerKeySet(flags, propEntries.map(([k]) => k));
       const condExpr = passthroughAdditional ? `${uid}_ok` : `${uid}_ok && !normalize`;
       lines.push(`  if (${condExpr}) {`);
-      lines.push(`    const ${uid}_decl = ${declaredKeysExpr};`);
       lines.push(`    for (const ${uid}_ek of Object.keys(${objVar})) {`);
-      lines.push(`      if (!${uid}_decl.has(${uid}_ek)) {`);
+      lines.push(`      if (!${setIdent}.has(${uid}_ek)) {`);
       lines.push(`        const ${uid}_ev: unknown = ${objVar}[${uid}_ek];`);
       lines.push(`        if (${uid}_ev !== undefined) {`);
       lines.push(`          const ${uid}_es: string | undefined = JSON.stringify(${uid}_ev);`);
@@ -630,6 +661,7 @@ function assembleSerializersBlock(
     usesFormatDateTime: false,
     usesFormatIpv4: false,
     regexDecls: new Map<string, string>(),
+    setDecls: new Map<string, string>(),
   };
 
   const fnKeyword = options.exportFunctions ? "export function" : "function";
@@ -666,7 +698,9 @@ function assembleSerializersBlock(
     helpers.push(
       [
         `function __scSerJsonStr(s: string): string {`,
-        `  for (let i: number = 0; i < s.length; i += 1) {`,
+        `  const len: number = s.length;`,
+        `  if (len > 48) return JSON.stringify(s);`,
+        `  for (let i: number = 0; i < len; i += 1) {`,
         `    const c: number = s.charCodeAt(i);`,
         `    if (c === 34 || c === 92 || c < 32) return JSON.stringify(s);`,
         `  }`,
@@ -703,6 +737,9 @@ function assembleSerializersBlock(
   }
   for (const [pattern, reName] of flags.regexDecls.entries()) {
     helpers.push(`const ${reName}: RegExp = new RegExp(${JSON.stringify(pattern)}, "u");`);
+  }
+  for (const [keysJson, setName] of flags.setDecls.entries()) {
+    helpers.push(`const ${setName}: ReadonlySet<string> = new Set<string>(${keysJson});`);
   }
 
   return [...helpers, ...fnBlocks].join("\n\n") + "\n";

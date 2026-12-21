@@ -384,3 +384,15 @@ export type {
   TxCommandSlicePort,
   TxCommandSlicePortOptions,
 } from "./model-host";
+
+export {
+  isReusePortSupportedPlatform,
+  resolveClusterWorkerCount,
+  startBunNativeCluster,
+} from "./cluster";
+export type {
+  BunNativeClusterHandle,
+  BunNativeClusterOptions,
+  BunNativeClusterWorkerReadyMessage,
+  BunNativeClusterWorkerStartupMessage,
+} from "./cluster";

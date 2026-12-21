@@ -243,6 +243,16 @@ export interface CompiledRoute {
   ) => Promise<unknown> | unknown;
   directInvoker?: (controller: unknown, context: unknown) => Promise<unknown> | unknown;
   directInvokerFast?: (controller: Record<string, unknown>, handler: (...args: unknown[]) => unknown, context: unknown) => Promise<unknown> | unknown;
+  directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => Promise<unknown> | unknown;
+  directInvokerPositional?: (
+    controller: Record<string, unknown>,
+    handler: (...args: unknown[]) => unknown,
+    params: Record<string, unknown>,
+    query: Record<string, unknown>,
+    headers: Record<string, unknown>,
+    cookie: Record<string, unknown>,
+    body: unknown,
+  ) => Promise<unknown> | unknown;
   executionMode?: "direct" | "pipeline";
 }
 
@@ -1645,11 +1655,14 @@ class ModuleGenerator {
           if (hp.kind === "context") return "(req.context ?? req)";
           return "undefined";
         });
-        if (handlerParams.length > 0) {
-          const inputFields = [...new Set(handlerParams.map((parameter) => parameter.kind)
-            .filter((kind): kind is "body" | "param" | "query" | "headers" | "cookie" | "context" => kind !== "unknown")
-            .map((kind) => kind === "param" ? "params" : kind))];
-          fields.push(`inputFields: ${JSON.stringify(inputFields)}`);
+        if (route.handlerParams !== undefined) {
+          const hasUnknownBinding = handlerParams.some((parameter) => parameter.kind === "unknown");
+          if (!hasUnknownBinding) {
+            const inputFields = [...new Set(handlerParams.map((parameter) => parameter.kind)
+              .filter((kind) => kind !== "unknown")
+              .map((kind) => kind === "param" ? "params" : kind))];
+            fields.push(`inputFields: ${JSON.stringify(inputFields)}`);
+          }
         }
         const callArgs = invokerArgs.length > 0 ? invokerArgs.join(", ") : "req";
         fields.push(
@@ -1676,6 +1689,38 @@ class ModuleGenerator {
             `directInvokerFast: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, ctx: unknown) => { ` +
             `${directContext}return handler.call(ctrl, ${directCallArgs}); }`,
           );
+          if (route.handlerParams !== undefined && handlerParams.length === 0) {
+            fields.push(`directInvokerZeroArg: (ctrl: Record<string, unknown>, handler: () => unknown) => handler.call(ctrl)`);
+          } else if (route.handlerParams !== undefined && handlerParams.length > 0 && !handlerParams.some((hp) => hp.kind === "context" || hp.kind === "unknown")) {
+            const positionalArgs = handlerParams.map((hp) => {
+              if (hp.kind === "param") {
+                const accessor = `params[${JSON.stringify(hp.bindingName ?? hp.name)}]`;
+                const fallback = hp.default !== undefined ? JSON.stringify(hp.default) : "undefined";
+                if (hp.transform === "number") return `(${accessor} !== undefined ? Number(${accessor}) : ${fallback})`;
+                if (hp.transform === "boolean") return `(${accessor} !== undefined ? Boolean(${accessor}) : ${fallback})`;
+                if (hp.transform === "string") return `(${accessor} !== undefined ? String(${accessor}) : ${fallback})`;
+                return `(${accessor} !== undefined ? ${accessor} : ${fallback})`;
+              }
+              if (hp.kind === "query") {
+                if (hp.bindingName === undefined) return "query";
+                const accessor = `query[${JSON.stringify(hp.bindingName)}]`;
+                const fallback = hp.default !== undefined ? JSON.stringify(hp.default) : "undefined";
+                if (hp.transform === "number") return `(${accessor} !== undefined ? Number(${accessor}) : ${fallback})`;
+                if (hp.transform === "boolean") return `(${accessor} !== undefined ? Boolean(${accessor}) : ${fallback})`;
+                if (hp.transform === "string") return `(${accessor} !== undefined ? String(${accessor}) : ${fallback})`;
+                return `(${accessor} !== undefined ? ${accessor} : ${fallback})`;
+              }
+              if (hp.kind === "body") return "body";
+              if (hp.kind === "headers") {
+                return hp.bindingName === undefined ? "headers" : `headers[${JSON.stringify(hp.bindingName.toLowerCase())}]`;
+              }
+              if (hp.kind === "cookie") {
+                return hp.bindingName === undefined ? "cookie" : `cookie[${JSON.stringify(hp.bindingName)}]`;
+              }
+              return "undefined";
+            });
+            fields.push(`directInvokerPositional: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => handler.call(ctrl, ${positionalArgs.join(", ")})`);
+          }
         }
         fields.push(executionModeDirect ? 'executionMode: "direct"' : 'executionMode: "pipeline"');
         if (route.contract !== undefined) {
