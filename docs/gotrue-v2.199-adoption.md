@@ -1,6 +1,8 @@
 # GoTrue v2.199.0 adoption review
 
-SupaCloud pins the stock GoTrue release **v2.199.0**. That tag is a stable official release (`prerelease=false`), published 2026-11-25, commit `0725a1d90cd9fbbb2a26f3baf18afd400a436f66`. The previous pin is recorded in [GoTrue v2.198.0 adoption review](./gotrue-v2.198-adoption.md). Newer `v2.199.1` artifacts are release candidates and are not adopted.
+This document preserves the 2026-12-06 acceptance baseline for GoTrue v2.199.0. SupaCloud no longer uses v2.199.0 as its current pin. The current pin is v2.200.0; see the [GoTrue v2.200.0 adoption review](./gotrue-v2.200-adoption.md).
+
+On 2026-12-06, the stock GoTrue release **v2.199.0** was the pin. That tag is a stable official release (`prerelease=false`), published 2026-11-25, commit `0725a1d90cd9fbbb2a26f3baf18afd400a436f66`. The previous pin is recorded in [GoTrue v2.198.0 adoption review](./gotrue-v2.198-adoption.md). Newer `v2.199.1` artifacts are release candidates and are not adopted.
 
 ## Why v2.199.0 is the target
 
