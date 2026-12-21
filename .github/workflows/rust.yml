@@ -1,6 +1,6 @@
 name: Rust Services
 
-# All 15 platform crates under crates/ share a single Cargo workspace
+# All 18 platform crates under crates/ share a single Cargo workspace
 # (crates/Cargo.toml) and a single lock file (crates/Cargo.lock). This workflow
 # gates format, lints, tests, release builds, and lock-file consistency across
 # every workspace member.
@@ -57,6 +57,9 @@ jobs:
           - data-gateway
           - worker-supervisor
           - pingap-edge
+          - meta-db
+          - control-bff
+          - studio-host
           - platformd
           - pdf-helper
           - office-converter
