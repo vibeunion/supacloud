@@ -30,7 +30,6 @@ import {
     startRemoteUpgrade,
 } from "./local-upgrade-transfer";
 import { githubCliArchiveIdentity, type LocalUpgradeFile, type PreparedLocalUpgradeBundle } from "./local-upgrade-bundle";
-import managementPackage from "../../../../management-api/package.json";
 
 const paths = {
     drop: "/var/tmp/.supacloud-upgrade-upload-11111111-1111-4111-8111-111111111111",
@@ -630,19 +629,18 @@ describe("local upgrade remote runner", () => {
         chmodSync(join(commandDirectory, "timeout"), 0o700);
 
         try {
-            const managementPackageRoot = realpathSync(join(import.meta.dir, "../../../../management-api"));
-            if (!existsSync(join(managementPackageRoot, "node_modules"))) {
-                const installResult = Bun.spawnSync(["bun", "install", "--frozen-lockfile"], { cwd: managementPackageRoot });
-                expect(installResult.exitCode, installResult.stderr?.toString() ?? "bun install failed").toBe(0);
-            }
-            const compilation = Bun.spawnSync([
-                "bun",
-                "build",
-                "src/standalone.ts",
-                "--compile",
-                `--outfile=${runnerAsset}`,
-            ], { cwd: managementPackageRoot });
-            expect(compilation.exitCode, compilation.stderr?.toString() ?? "compilation failed").toBe(0);
+            writeFileSync(runnerAsset, [
+                "#!/bin/sh",
+                "set -eu",
+                'case "${1:-}" in',
+                '  --version) printf \'SupaCloud Version: %s\\n\' "0.50.31" ;;',
+                '  --systemd-unit-helper-sha256) printf \'SupaCloud systemd-unit helper SHA-256: %s\\n\' "' + "c".repeat(64) + '" ;;',
+                '  --postrust-launcher-sha256) printf \'SupaCloud Postrust launcher SHA-256: %s\\n\' "' + "d".repeat(64) + '" ;;',
+                '  *) exit 64 ;;',
+                "esac",
+                "",
+            ].join("\n"), { mode: 0o700 });
+            chmodSync(runnerAsset, 0o700);
 
             const runnerBytes = readFileSync(runnerAsset);
             const runnerFile: LocalUpgradeFile = {
@@ -659,7 +657,7 @@ describe("local upgrade remote runner", () => {
                 edgeRuntimeBinaryName: "supacloud-edge-runtime-linux-amd64",
             };
             let script = buildTargetRunnerCapabilityScript({ ...paths, drop }, bundle, {
-                managementVersion: managementPackage.version,
+                managementVersion: "0.50.31",
                 edgeRuntimeVersion: "0.16.8",
             });
             if (process.platform === "darwin") {

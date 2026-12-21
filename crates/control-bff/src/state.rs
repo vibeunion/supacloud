@@ -1,3 +1,4 @@
+use crate::platform_ops::{NoopPlatformOps, PlatformOps};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -6,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use supacloud_meta_db::vertical_configs::VerticalResource;
 use supacloud_meta_db::{
     resolve_project_route_capability, AuditSink, AuthPrincipal, ControlPlaneAuthResolver,
     MetaDbPool, ProjectCatalogEntry,
@@ -67,6 +69,17 @@ pub enum UserDeletionFenceStatus {
     Failed,
 }
 
+impl UserDeletionFenceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::Deleting => "deleting",
+            Self::Deleted => "deleted",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserDeletionFenceRecord {
     pub project_ref: String,
@@ -104,6 +117,7 @@ pub struct InMemoryBffStore {
     pub notebooks: BTreeMap<String, Vec<NotebookItem>>,
     pub egress_policies: BTreeMap<String, serde_json::Value>,
     pub capacity_policies: BTreeMap<String, serde_json::Value>,
+    pub vertical_configs: BTreeMap<(String, String), BTreeMap<String, VerticalResource>>,
 }
 
 pub struct ControlBffState {
@@ -116,6 +130,7 @@ pub struct ControlBffState {
     pub data_gateway_url: String,
     pub opsd_url: String,
     pub http: reqwest::Client,
+    pub ops: Arc<dyn PlatformOps>,
     pub mem: Mutex<InMemoryBffStore>,
 }
 
@@ -156,8 +171,14 @@ impl ControlBffState {
                 .timeout(Duration::from_secs(30))
                 .build()
                 .expect("control-bff http client"),
+            ops: Arc::new(NoopPlatformOps),
             mem: Mutex::new(store),
         }
+    }
+
+    pub fn with_platform_ops(mut self, ops: Arc<dyn PlatformOps>) -> Self {
+        self.ops = ops;
+        self
     }
 }
 

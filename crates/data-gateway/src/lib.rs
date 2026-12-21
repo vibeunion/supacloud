@@ -5,7 +5,9 @@ pub mod frontend_plane;
 pub mod gateway;
 pub mod locks;
 pub mod pgredis;
+pub mod sdk_proxy;
 pub mod server;
+pub mod storage_compat;
 pub mod storage_plane;
 pub mod storage_security;
 pub mod storage_security_routes;
@@ -165,6 +167,18 @@ pub async fn run_data_gateway_from_env() {
             .unwrap_or_else(|_| "http://127.0.0.1:9114".to_owned()),
         storage_upstream_url,
         storage_cfg: storage_cfg.clone(),
+        auth_upstream_url: std::env::var("AUTH_UPSTREAM_URL")
+            .or_else(|_| std::env::var("GOTRUE_UPSTREAM_URL"))
+            .unwrap_or_else(|_| "http://127.0.0.1:9999".to_owned()),
+        rest_upstream_url: std::env::var("REST_UPSTREAM_URL")
+            .or_else(|_| std::env::var("POSTRUST_UPSTREAM_URL"))
+            .unwrap_or_else(|_| "http://127.0.0.1:3001".to_owned()),
+        realtime_upstream_url: std::env::var("REALTIME_UPSTREAM_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:4000".to_owned()),
+        graphql_upstream_url: std::env::var("GRAPHQL_UPSTREAM_URL")
+            .or_else(|_| std::env::var("POSTRUST_GRAPHQL_UPSTREAM_URL"))
+            .unwrap_or_else(|_| "http://127.0.0.1:3001".to_owned()),
+        storage_compat: Arc::new(storage_compat::StorageCompatState::from_env()),
         control_db,
         jwt_secret_fallback: jwt_secret_str.map(String::into_bytes),
         internal_token,

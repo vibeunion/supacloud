@@ -129,9 +129,6 @@ docker/self-host/pg-upgrade-backups/
 docker/self-host/postgres-major-upgrade-evidence.json
 
 # SupaCloud build artifacts
-packages/management-api/*.exe
-packages/management-api/supacloud-*
-packages/management-api/*.log
 packages/web-console/*.log
 *.bundle
 

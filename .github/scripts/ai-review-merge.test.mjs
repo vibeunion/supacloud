@@ -97,7 +97,7 @@ describe('trusted review workflow', () => {
       { filename: '.github/workflows/release-please.yml' },
       { filename: '.github/workflows/future-privileged-workflow.yml' },
       { filename: '.github/scripts/ai-review-merge.test.mjs' },
-      { filename: 'packages/management-api/src/index.ts' },
+      { filename: 'crates/control-bff/src/lib.rs' },
     ]);
 
     assert.deepEqual(modified, [
@@ -129,8 +129,6 @@ describe('trusted review workflow', () => {
   test('secretless CI covers every published CLI, full unit isolation, audit, and SBOM', () => {
     const workflow = readFileSync(new URL('../workflows/management-api.yml', import.meta.url), 'utf8');
     const releaseWorkflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
-    const managementPackage = readFileSync(new URL('../../packages/management-api/package.json', import.meta.url), 'utf8');
-    const unitRunner = readFileSync(new URL('../../packages/management-api/scripts/run-unit-tests.ts', import.meta.url), 'utf8');
     for (const packagePath of ['packages/admin/**', 'packages/cli/**', 'packages/supacloud/**', 'packages/function-adapter/**']) {
       assert.match(workflow, new RegExp(packagePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
@@ -146,12 +144,7 @@ describe('trusted review workflow', () => {
       );
     }
     assert.match(workflow, /working-directory: packages\/supacloud\n\s+script: \|\n\s+bun install --frozen-lockfile[\s\S]*?bun run typecheck[\s\S]*?bun test[\s\S]*?bun run build/);
-    assert.match(workflow, /working-directory: packages\/management-api[\s\S]*?run: bun run test:unit/);
-    assert.match(managementPackage, /"test:unit": "bun run scripts\/run-unit-tests\.ts"/);
-    assert.match(unitRunner, /mock\\\.module/);
-    assert.match(unitRunner, /await runTestBatch\(sharedFiles/);
-    assert.match(unitRunner, /await runTestBatch\(\[file\]/);
-    assert.match(unitRunner, /await runTestBatch\(\[apiTest\]/);
+    assert.match(workflow, /cargo test --locked --manifest-path crates\/Cargo\.toml/);
     assert.match(workflow, /audit_dependencies\.ts/);
     assert.match(readFileSync(new URL('../../scripts/audit_dependencies.ts', import.meta.url), 'utf8'), /\["audit", "--audit-level", "high"\]/);
     assert.match(workflow, /bun run \.\.\/\.\.\/scripts\/audit_dependencies\.ts/);
@@ -183,7 +176,7 @@ describe('trusted review workflow', () => {
       'all npm packages must use the retry-safe publisher',
     );
     assert.doesNotMatch(releaseWorkflow, /^\s+npm publish/m);
-    for (const packageName of ['management-api', 'web-console', 'supacloud-js', 'edge-runtime', 'admin', 'cli', 'supacloud', 'function-adapter']) {
+    for (const packageName of ['web-console', 'supacloud-js', 'edge-runtime', 'admin', 'cli', 'supacloud', 'function-adapter']) {
       assert.equal(
         existsSync(new URL(`../../packages/${packageName}/bun.lock`, import.meta.url)),
         true,

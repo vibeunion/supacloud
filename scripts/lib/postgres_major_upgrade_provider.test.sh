@@ -430,7 +430,6 @@ assert_unmeasured
 grep -q '/opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh' "$ROOT/install.sh"
 grep -q 'postgres_major_upgrade_provider.sh' "$ROOT/docker/dev/docker-compose.yml"
 grep -q 'postgres_major_upgrade_provider.sh' "$ROOT/docker/self-host/docker-compose.yml"
-grep -q 'scripts/lib/postgres_major_upgrade_provider.sh' "$ROOT/packages/management-api/Dockerfile"
 grep -q 'scripts/lib/postgres_major_upgrade_provider.sh' "$ROOT/docker/self-host/management-api.Dockerfile"
 
 printf 'ok\n'

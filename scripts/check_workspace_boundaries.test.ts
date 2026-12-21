@@ -20,18 +20,18 @@ describe("Workspace Boundaries Check", () => {
 
   test("enforces API, runtime, app, database, and distribution directions", () => {
     const projects = new Map<string, ProjectConfig>([
-      ["@supacloud/management-api", project("@supacloud/management-api", ["scope:cloud", "type:api"], ["web-console"])],
+      ["@supacloud/control-bff", project("@supacloud/control-bff", ["scope:cloud", "type:api"], ["web-console"])],
       ["@supacloud/edge-runtime", project("@supacloud/edge-runtime", ["scope:runtime", "type:runtime"], ["@supacloud/compiler"])],
       ["web-console", project("web-console", ["scope:cloud", "type:app"], ["@supacloud/db"])],
       ["@supacloud/db", project("@supacloud/db", ["scope:core", "type:database"])],
       ["@supacloud/compiler", project("@supacloud/compiler", ["scope:tooling", "type:compiler"])],
-      ["supacloud", project("supacloud", ["scope:meta", "type:distribution"], ["@supacloud/management-api"])],
+      ["supacloud", project("supacloud", ["scope:meta", "type:distribution"], ["@supacloud/control-bff"])],
     ]);
 
     const result = checkBoundaries(projects);
     const violations = result.errors.filter((error) => error.startsWith("[Boundary Violation]"));
     expect(violations).toHaveLength(4);
-    expect(violations.join("\n")).toContain("@supacloud/management-api");
+    expect(violations.join("\n")).toContain("@supacloud/control-bff");
     expect(violations.join("\n")).toContain("@supacloud/edge-runtime");
     expect(violations.join("\n")).toContain("web-console");
     expect(violations.join("\n")).toContain("supacloud");

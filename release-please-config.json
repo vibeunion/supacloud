@@ -33,11 +33,6 @@
     }
   ],
   "packages": {
-    "packages/management-api": {
-      "release-type": "node",
-      "component": "management-api",
-      "changelog-path": "CHANGELOG.md"
-    },
     "packages/web-console": {
       "release-type": "node",
       "component": "web-console",
@@ -246,6 +241,16 @@
           "type": "json",
           "path": "/packages/cli/src/shared/tools/starter-metadata.json",
           "jsonpath": "$.packages.host.version"
+        }
+      ]
+    },
+    "crates/platformd": {
+      "release-type": "rust",
+      "component": "management-api",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "package.json"
         }
       ]
     }

@@ -36,7 +36,7 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true
   },
-  "include": ["scripts/**/*.ts", "packages/management-api/src/types/**/*.d.ts"],
+  "include": ["scripts/**/*.ts"],
   "exclude": [
     "node_modules",
     "dist",

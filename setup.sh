@@ -127,7 +127,7 @@ verify_setup_checkout() {
         for helper in \
             scripts/lib/install_config.sh \
             scripts/lib/release_assets.sh \
-            packages/management-api/src/assets/sigstore-public-good-trusted-root.jsonl \
+            scripts/lib/assets/sigstore-public-good-trusted-root.jsonl \
             install.sh; do
             if ! git -C "$install_dir" ls-files --error-unmatch "$helper" >/dev/null 2>&1 \
                 || [[ ! -f "$install_dir/$helper" ]]; then

@@ -17,9 +17,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /build
 COPY crates ./crates
 COPY scripts/lib ./scripts/lib
-COPY packages/management-api/src/db/task-output-journal.sql \
-     packages/management-api/src/db/task-output-governance.sql \
-     ./packages/management-api/src/db/
+COPY crates/meta-db/sql/task-output-journal.sql \
+     crates/meta-db/sql/task-output-governance.sql \
+     ./crates/meta-db/sql/
 
 RUN cargo build --manifest-path crates/Cargo.toml --locked --release -p supacloud-platformd \
     && install -D -m 0755 crates/target/release/supacloud-platformd /out/supacloud-edge-gateway
@@ -53,37 +53,22 @@ RUN chmod 0755 /usr/local/bin/build_supacloud_postrust.sh \
        done \
     && test "$ok" = 1
 
-FROM oven/bun:${BUN_VERSION} AS management
+FROM rust:1.100.1-bookworm AS management
 
-WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      pkg-config protobuf-compiler cmake clang \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY package.json bun.lock* ./
-COPY packages/management-api/package.json ./packages/management-api/
-COPY packages/delivery/package.json ./packages/delivery/
-COPY packages/db/package.json ./packages/db/
-COPY packages/contracts/package.json ./packages/contracts/
+WORKDIR /build
+COPY crates ./crates
+RUN cargo build --release --locked --manifest-path crates/Cargo.toml -p supacloud-platformd
 
-RUN bun pm fetch && bun install --offline --frozen-lockfile
-
-RUN mkdir -p /etc/supabase/pgredis-tenants \
-    && chown bun:bun /etc/supabase/pgredis-tenants
-
-COPY packages/management-api ./packages/management-api
-COPY packages/delivery ./packages/delivery
-COPY packages/db ./packages/db
-COPY packages/contracts ./packages/contracts
-COPY scripts/copy-dual-declarations.mjs /app/scripts/copy-dual-declarations.mjs
+RUN mkdir -p /out /opt/supacloud/scripts/lib \
+    && cp /build/crates/target/release/supacloud-platformd /out/supacloud-platformd
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_executor.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_executor.sh
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_provider.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh
 COPY --chmod=0644 scripts/lib/postgres_major_upgrade_evidence.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_evidence.sh
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_docker_provider.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_docker_provider.sh
-
-WORKDIR /app/packages/management-api
-
-RUN cd /app/packages/contracts && bun install --frozen-lockfile && bun run build
-RUN cd /app/packages/db && bun install --frozen-lockfile && bun run build
-# The dev container runs this package from source. `bun run build` also runs prebuild and the web console.
-RUN bun install --frozen-lockfile
 
 FROM oven/bun:${BUN_VERSION} AS edge
 
@@ -171,8 +156,9 @@ COPY --from=gotrue-src /usr/local/etc/auth /usr/local/etc/auth
 COPY --from=vlogs-src /victoria-logs-prod /usr/local/bin/victoria-logs-prod
 COPY --from=edge-gateway-builder /out/supacloud-edge-gateway /usr/local/bin/supacloud-edge-gateway
 COPY --from=postrust-builder /out/postrust /usr/local/bin/postrust
-COPY --from=management /usr/local/bin/bun /usr/local/bin/bun
-COPY --from=management /app /opt/supacloud/app
+COPY --from=edge /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=management /out/supacloud-platformd /usr/local/bin/supacloud-platformd
+RUN ln -sf /usr/local/bin/supacloud-platformd /usr/local/bin/supacloud
 COPY --from=management /opt/supacloud/scripts /opt/supacloud/scripts
 COPY --from=edge /app /opt/supacloud/edge-app
 COPY --from=data-gateway-builder /app/crates/target/release/supacloud-data-gateway /usr/local/bin/supacloud-data-gateway

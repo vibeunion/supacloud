@@ -10,7 +10,6 @@ on:
       - 'packages/delivery/**'
       - 'packages/cli/**'
       - 'packages/supacloud-lite/**'
-      - 'packages/management-api/**'
       - 'packages/commands/**'
       - 'packages/edge-runtime/**'
       - 'scripts/verify_otlp_ingest.ts'
@@ -22,7 +21,6 @@ on:
       - 'packages/delivery/**'
       - 'packages/cli/**'
       - 'packages/supacloud-lite/**'
-      - 'packages/management-api/**'
       - 'packages/commands/**'
       - 'packages/edge-runtime/**'
       - 'scripts/verify_otlp_ingest.ts'
@@ -105,7 +103,6 @@ jobs:
       - name: Install pinned dependencies
         run: |
           set -euo pipefail
-          bash scripts/prepare_management_api_dependencies.sh
           bun install --frozen-lockfile --cwd packages/delivery
           bun run --cwd packages/delivery build
           bun install --frozen-lockfile --cwd packages/edge-runtime
@@ -117,13 +114,8 @@ jobs:
           set -euo pipefail
           bun test packages/edge-runtime/tenant-capacity-fairness.test.ts
 
-      - name: Verify Hosted Postrust /graphql/v1 RLS on PostgreSQL 18
-        working-directory: packages/management-api
-        env:
-          SUPACLOUD_TEST_POSTRUST_GRAPHQL: "1"
-          POSTRUST_BIN: ${{ github.workspace }}/dist/postrust
-          POSTGRES_BIN: /usr/lib/postgresql/18/bin
-        run: bun test tests/integration/postrust-graphql-rls.local.test.ts
+      - name: Verify Hosted Postrust /graphql/v1 RLS parity in Rust data-gateway
+        run: cargo test --locked --manifest-path crates/Cargo.toml -p supacloud-data-gateway
 
       - name: Compare SupaCloud Lite vs Hosted Postrust on PostgreSQL 18
         working-directory: packages/supacloud-lite
@@ -190,7 +182,6 @@ jobs:
       - name: Install Lite & Management API dependencies
         run: |
           set -euo pipefail
-          bash scripts/prepare_management_api_dependencies.sh
           bun run scripts/build-command-dependencies.ts supacloud-lite
           (cd packages/supacloud-lite && bun install --frozen-lockfile)
 

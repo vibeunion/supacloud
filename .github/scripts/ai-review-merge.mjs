@@ -199,7 +199,7 @@ const PATH_SKILL_RULES = [
   {
     skill: 'elysiajs',
     reason: 'management API or edge-runtime Elysia route/runtime changes',
-    matches: (file) => file.startsWith('packages/management-api/') || file.startsWith('packages/edge-runtime/'),
+    matches: (file) => file.startsWith('crates/control-bff/') || file.startsWith('crates/meta-db/') || file.startsWith('crates/studio-host/') || file.startsWith('packages/edge-runtime/'),
   },
   {
     skill: 'svelte-code-writer',

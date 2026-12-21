@@ -5,16 +5,14 @@ on:
     branches: [main]
     paths:
       - packages/delivery/**
-      - packages/management-api/src/bootstrap-ui.ts
-      - packages/management-api/src/routes/offline-packages.ts
-      - packages/management-api/src/services/offline-package-center.service.ts
+      - crates/control-bff/**
+      - crates/meta-db/**
+      - crates/studio-host/**
       - packages/web-console/src/routes/platform/packages/**
       - crates/platformd/**
-      - scripts/build_offline_bundle.test.ts
       - scripts/build_offline_unxz.sh
       - scripts/offline_bundle_self_extract.sh.in
       - OFFLINE-UNXZ-NOTICE.txt
-      - packages/management-api/tests/unit/offline-bundle-pipeline.test.ts
       - scripts/supacloudctl.sh
       - .github/workflows/offline-bundle-release.yml
   release:
@@ -100,19 +98,14 @@ jobs:
       - name: Build supacloud-platformd and install workspace dependencies
         run: |
           cargo build --manifest-path crates/Cargo.toml --locked -p supacloud-platformd
-          bun install --frozen-lockfile
-          bash scripts/prepare_management_api_dependencies.sh
+          bun install --frozen-lockfile --cwd packages/delivery
 
       - name: Run offline delivery contract, API, UI, and builder tests
         run: |
           bash -n scripts/supacloudctl.sh
           bash -n scripts/build_offline_unxz.sh
           bun test packages/delivery/src/offline-bundle.test.ts \
-            packages/management-api/tests/unit/offline-packages.routes.test.ts \
-            packages/management-api/tests/unit/offline-bundle-pipeline.test.ts \
-            packages/management-api/tests/unit/bootstrap-ui.test.ts \
-            packages/web-console/src/routes/platform/packages/page.test.ts \
-            scripts/build_offline_bundle.test.ts
+            packages/web-console/src/routes/platform/packages/page.test.ts
 
       - name: Dry-run dual-arch offline bundle assembly smoke
         run: |
@@ -196,7 +189,7 @@ jobs:
             RAW_VER="${RAW_VER#v}"
           fi
           if [[ ! "$RAW_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            RAW_VER="$(bun -e 'const m = await Bun.file(".release-please-manifest.json").json(); console.log(m["packages/management-api"]);')"
+            RAW_VER="$(bun -e 'const m = await Bun.file(".release-please-manifest.json").json(); console.log(m["crates/platformd"] ?? "0.0.0");')"
           fi
           echo "kind=$KIND" >> "$GITHUB_OUTPUT"
           echo "version=$RAW_VER" >> "$GITHUB_OUTPUT"
@@ -204,8 +197,7 @@ jobs:
       - name: Install dependencies and build web-console + delivery
         run: |
           sudo apt-get update && sudo apt-get install -y musl-tools podman patch xz-utils protobuf-compiler
-          bun install --frozen-lockfile
-          bash scripts/prepare_management_api_dependencies.sh
+          bun install --frozen-lockfile --cwd packages/delivery
           (cd packages/edge-runtime && bun install --frozen-lockfile)
           (cd packages/web-console && bun install --frozen-lockfile)
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
@@ -235,8 +227,7 @@ jobs:
           # 1. Web Console static bundle
           tar -cf "$STAGE_DIR/core/web-console/dist.tar" -C packages/web-console/build .
 
-          # 2. Bun compiled control-plane & runtime binaries
-          (cd packages/management-api && bun run scripts/build-standalone.ts --target="$BUN_TARGET" --outfile="$STAGE_DIR/core/bin/supacloud")
+          # 2. Single-binary Rust control plane + compiled Bun runtime
           (cd packages/edge-runtime && bun run scripts/build-compiled.ts --target "$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud-edge-runtime")
 
           # 3. Postrust pinned release build
@@ -264,11 +255,12 @@ jobs:
           OUT_DIR="$RUST_OPS_OUT" \
             SUPACLOUD_EMIT_PLATFORMD=true \
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
+            SUPACLOUD_EMIT_API=true \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             SUPACLOUD_RUST_OPS_TARGET="$RUST_TARGET" \
             bash scripts/build_supacloud_rust_ops.sh
           install -m 0755 "$RUST_OPS_OUT/supacloud-platformd" "$STAGE_DIR/core/bin/supacloud-platformd"
-          for rust_bin in supacloud-jit-gateway supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
+          for rust_bin in supacloud supacloud-jit-gateway supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
             ln -f "$STAGE_DIR/core/bin/supacloud-platformd" "$STAGE_DIR/core/bin/$rust_bin"
           done
 

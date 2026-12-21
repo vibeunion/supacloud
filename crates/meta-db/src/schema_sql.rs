@@ -19,6 +19,7 @@ pub const CORE_PUBLIC_TABLES: &[&str] = &[
     "cli_sessions",
     "cli_login_codes",
     "cli_device_codes",
+    "project_vertical_configs",
 ];
 
 pub const AUDIT_CHAIN_SEQUENCE_MIGRATION_KEY: &str = "20260720_audit_chain_sequences_v1";
@@ -366,6 +367,18 @@ CREATE TABLE IF NOT EXISTS cli_device_codes (
 );
 CREATE INDEX IF NOT EXISTS idx_cli_device_codes_expires_at ON cli_device_codes(expires_at);
 CREATE INDEX IF NOT EXISTS idx_cli_device_codes_user_code ON cli_device_codes(user_code);
+
+CREATE TABLE IF NOT EXISTS project_vertical_configs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_ref VARCHAR(20) NOT NULL REFERENCES projects(ref) ON DELETE CASCADE,
+  domain VARCHAR(64) NOT NULL,
+  name VARCHAR(160) NOT NULL DEFAULT '',
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_project_vertical_configs_domain
+  ON project_vertical_configs(project_ref, domain, created_at DESC);
 "#;
 
 pub struct MigrationStep {
@@ -1329,6 +1342,6 @@ mod tests {
         assert!(scoped_sql.contains("'supaoauth_hub'"));
 
         assert!(render_platform_v2_sql(Some("bad ref with spaces!")).is_err());
-        assert_eq!(CORE_PUBLIC_TABLES.len(), 15);
+        assert_eq!(CORE_PUBLIC_TABLES.len(), 16);
     }
 }

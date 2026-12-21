@@ -1,6 +1,0 @@
-{
-  "name": "@supacloud/management-api",
-  "tags": ["scope:cloud", "type:api"],
-  "projectType": "application",
-  "sourceRoot": "packages/management-api/src"
-}

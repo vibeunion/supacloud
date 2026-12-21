@@ -125,14 +125,7 @@ fi
 
 application_unit="supacloud-application-demo-01234567-89ab-4def-8123-456789abcdef-api.service"
 printf 'operation=install\nunit_name=%s\n' "$application_unit" > "$TMP_DIR/requests/$token.request"
-(
-  cd "$ROOT_DIR/packages/management-api"
-  bun -e '
-    import { applicationRuntimePlan } from "./src/services/rust-opsd.service";
-    import { runtimeInput } from "./tests/helpers/application-runtime";
-    process.stdout.write(applicationRuntimePlan(runtimeInput()).targets[0].unitContent);
-  '
-) > "$TMP_DIR/requests/$token.unit"
+printf '[Unit]\nDescription=SupaCloud Application demo (api)\nAfter=network.target\n[Service]\nType=simple\nUser=supacloud-demo\nGroup=supacloud-demo\nNoNewPrivileges=true\nEnvironmentFile=/var/supacloud/application-runtime/demo/01234567-89ab-4def-8123-456789abcdef/api.env\nExecStart=/bin/true\nRestart=always\nTimeoutStopSec=15\n[Install]\nWantedBy=multi-user.target\n' > "$TMP_DIR/requests/$token.unit"
 cp "$TMP_DIR/requests/$token.unit" "$TMP_DIR/application.unit"
 PATH="$TMP_DIR/bin:$PATH" bash "$TMP_DIR/broker.sh" "$token"
 grep -Fq 'TimeoutStopSec=15' "$TMP_DIR/units/$application_unit"

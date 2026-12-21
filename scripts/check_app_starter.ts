@@ -200,7 +200,7 @@ if (typeof bindCompiledCommand !== "function" || typeof createDiagnosticRepairPl
       await native.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;");
       await native.exec(sqlModules.PGMQ_SQL);
       for (const name of ["workflows-public", "commands-public"]) {
-        await native.exec(await readFile(join(repo, `packages/management-api/src/db/sql-modules/${name}.sql`), "utf8"));
+        await native.exec(await readFile(join(repo, `crates/meta-db/sql/sql-modules/${name}.sql`), "utf8"));
       }
       console.log("Starter persistence: " + JSON.stringify({
         database: "native-postgresql", queue: "lite-sql-compatibility",

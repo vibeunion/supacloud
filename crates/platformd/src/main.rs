@@ -2,6 +2,7 @@
 
 mod backup_acceptance;
 mod branch_clone;
+mod control_plane_ops;
 mod control_plane_safety;
 mod doctor_health;
 mod fault_drill;
@@ -22,6 +23,7 @@ mod upgrade_lock;
 mod worker_acceptance;
 
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DaemonPersonality {
@@ -395,7 +397,13 @@ fn main() {
                     "info,supacloud_studio_host=debug,supacloud_control_bff=debug",
                 );
                 let api_args = strip_legacy_role_flags(&forwarded_args);
-                exit_on_err(supacloud_studio_host::run_studio_host_with_args(&api_args).await);
+                exit_on_err(
+                    supacloud_studio_host::run_studio_host_with_ops(
+                        &api_args,
+                        Arc::new(control_plane_ops::PlatformdOps::new()),
+                    )
+                    .await,
+                );
             }
             DaemonPersonality::InitDb => {
                 supacloud_runtime_core::init_tracing("info,supacloud_meta_db=debug");

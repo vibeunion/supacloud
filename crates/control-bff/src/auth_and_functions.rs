@@ -131,7 +131,85 @@ pub async fn list_auth_users(
     {
         return resp;
     }
+    if let Some(users) = fetch_gotrue_users(&state, &project_ref).await {
+        return Json(users).into_response();
+    }
     Json(serde_json::json!({ "users": [], "aud": "authenticated" })).into_response()
+}
+
+fn gotrue_admin_base_url() -> Option<String> {
+    let raw = std::env::var("SUPACLOUD_GOTRUE_URL")
+        .or_else(|_| std::env::var("GOTRUE_URL"))
+        .or_else(|_| std::env::var("SUPACLOUD_GOTRUE_ADMIN_URL"))
+        .ok()?;
+    let trimmed = raw.trim().trim_end_matches('/').to_owned();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.ends_with("/auth/v1") {
+        Some(trimmed)
+    } else {
+        Some(format!("{trimmed}/auth/v1"))
+    }
+}
+
+fn gotrue_service_key() -> Option<String> {
+    std::env::var("SUPACLOUD_GOTRUE_SERVICE_KEY")
+        .or_else(|_| std::env::var("GOTRUE_SERVICE_KEY"))
+        .or_else(|_| std::env::var("SERVICE_ROLE_KEY"))
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+async fn fetch_gotrue_users(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Option<serde_json::Value> {
+    let base = gotrue_admin_base_url()?;
+    let key = gotrue_service_key()?;
+    let url = format!("{base}/admin/users?page=1&per_page=200");
+    let (status, value) = gotrue_request(
+        state,
+        reqwest::Method::GET,
+        &url,
+        &key,
+        Some(project_ref),
+        None,
+    )
+    .await?;
+    if !status.is_success() {
+        return None;
+    }
+    Some(value)
+}
+
+async fn gotrue_request(
+    state: &ControlBffState,
+    method: reqwest::Method,
+    url: &str,
+    key: &str,
+    project_ref: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> Option<(reqwest::StatusCode, serde_json::Value)> {
+    let mut req = state
+        .http
+        .request(method, url)
+        .header("Authorization", format!("Bearer {key}"))
+        .header("apikey", key);
+    if let Some(project_ref) = project_ref {
+        req = req.header("x-supacloud-project-ref", project_ref);
+    }
+    if let Some(body) = body {
+        req = req.json(&body);
+    }
+    let resp = req.send().await.ok()?;
+    let status = resp.status();
+    let value = resp
+        .json::<serde_json::Value>()
+        .await
+        .unwrap_or(serde_json::json!({}));
+    Some((status, value))
 }
 
 /// Two-phase GoTrue user deletion fence (`requested -> deleting -> deleted`):
@@ -168,7 +246,7 @@ pub async fn delete_auth_user_fenced(
         user_id: user_id.clone(),
         status: UserDeletionFenceStatus::Deleting,
         should_soft_delete: query.should_soft_delete,
-        operation_id: op_id,
+        operation_id: op_id.clone(),
         operation_expires_at: exp_iso,
         updated_at: now_iso.clone(),
     };
@@ -177,10 +255,49 @@ pub async fn delete_auth_user_fenced(
         .lock()
         .deletion_fences
         .insert((project_ref.clone(), user_id.clone()), record.clone());
+    persist_deletion_fence(&state, &record, &op_id).await;
 
-    // Phase 2: Complete fence transition to `deleted`
+    // Phase 2: Issue GoTrue admin deletion (when configured), then complete fence transition.
+    let mut failure: Option<String> = None;
+    if let (Some(base), Some(key)) = (gotrue_admin_base_url(), gotrue_service_key()) {
+        let url = format!(
+            "{base}/admin/users/{}?should_soft_delete={}",
+            user_id, query.should_soft_delete
+        );
+        match gotrue_request(
+            &state,
+            reqwest::Method::DELETE,
+            &url,
+            &key,
+            Some(&project_ref),
+            None,
+        )
+        .await
+        {
+            Some((status, _))
+                if status.is_success() || status == reqwest::StatusCode::NOT_FOUND => {}
+            Some((status, body)) => {
+                failure = Some(format!("GoTrue admin delete returned {status}: {body}"));
+            }
+            None => failure = Some("GoTrue admin delete request failed".to_owned()),
+        }
+    }
+
+    if let Some(err) = failure {
+        record.status = UserDeletionFenceStatus::Failed;
+        record.updated_at = now_utc_iso();
+        persist_deletion_fence(&state, &record, &op_id).await;
+        let mut guard = state.mem.lock();
+        guard
+            .deletion_fences
+            .insert((project_ref, user_id), record.clone());
+        drop(guard);
+        return json_error(StatusCode::BAD_GATEWAY, "GOTRUE_DELETE_FAILED", err);
+    }
+
     record.status = UserDeletionFenceStatus::Deleted;
     record.updated_at = now_utc_iso();
+    persist_deletion_fence(&state, &record, &op_id).await;
     state
         .mem
         .lock()
@@ -192,6 +309,46 @@ pub async fn delete_auth_user_fenced(
         "fence": record,
     }))
     .into_response()
+}
+
+async fn persist_deletion_fence(
+    state: &ControlBffState,
+    record: &UserDeletionFenceRecord,
+    request_id: &str,
+) {
+    let Some(pool) = state.meta_pool.as_ref() else {
+        return;
+    };
+    let Ok(client) = pool.inner().get().await else {
+        return;
+    };
+    let op_uuid =
+        uuid::Uuid::parse_str(&record.operation_id).unwrap_or_else(|_| uuid::Uuid::new_v4());
+    let Ok(user_uuid) = uuid::Uuid::parse_str(&record.user_id) else {
+        return;
+    };
+    let _ = client
+        .execute(
+            "INSERT INTO project_user_deletion_fences
+               (project_ref, user_id, status, should_soft_delete, request_id, operation_id, operation_expires_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, NOW() + INTERVAL '5 minutes', NOW())
+             ON CONFLICT (project_ref, user_id)
+             DO UPDATE SET status = EXCLUDED.status,
+                           should_soft_delete = EXCLUDED.should_soft_delete,
+                           request_id = EXCLUDED.request_id,
+                           operation_id = EXCLUDED.operation_id,
+                           operation_expires_at = EXCLUDED.operation_expires_at,
+                           updated_at = NOW()",
+            &[
+                &record.project_ref,
+                &user_uuid,
+                &record.status.as_str(),
+                &record.should_soft_delete,
+                &request_id,
+                &op_uuid,
+            ],
+        )
+        .await;
 }
 
 fn is_canonical_sha256(candidate: &str) -> bool {

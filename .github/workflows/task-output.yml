@@ -1,58 +1,40 @@
 name: Task Output Contract
+
 on:
   pull_request:
     paths:
-      - "packages/management-api/**"
-      - "packages/supacloud-js/**"
-      - "infrastructure/systemd/supacloud-task-output-retention.*"
-      - "docs/task-output*.md"
+      - "crates/meta-db/**"
+      - "crates/control-bff/**"
+      - "crates/opsd/**"
+      - "crates/platformd/**"
+      - "packages/supacloud-js/src/task-events.test.ts"
       - ".github/workflows/task-output.yml"
-  workflow_dispatch:
+  push:
+    branches: ["main"]
+
 permissions:
   contents: read
+
 jobs:
   task-output:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: task-output (${{ matrix.postgres }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         postgres: ["postgres:16-alpine", "postgres:18-alpine"]
-    services:
-      postgres:
-        image: ${{ matrix.postgres }}
-        env:
-          POSTGRES_DB: task_output_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: local-test-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d task_output_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.5.0"
-      - name: Transport, authorization boundaries and SDK recovery
-        run: bun test packages/management-api/tests/unit/task-output.test.ts packages/supacloud-js/src/task-events.test.ts
-      - name: Install existing Management API dependencies
-        run: bash scripts/prepare_management_api_dependencies.sh
-      - name: Elysia raw-body and authorization integration
-        run: bun test packages/management-api/tests/unit/task-output-route.test.ts packages/management-api/tests/unit/task-output-maintenance.test.ts
-      - name: Worker ownership, cancellation and heartbeat regressions
-        run: |
-          bun test packages/management-api/tests/unit/background-lease-heartbeat.test.ts
-      - name: PostgreSQL journal, concurrency, leases and retention
-        env:
-          SUPACLOUD_TEST_TASK_OUTPUT_DATABASE_URL: postgres://postgres:local-test-only@127.0.0.1:5432/task_output_test
-        run: bun run packages/management-api/tests/integration/task-output.postgres.ts
-      - name: Shared project quotas and fingerprint-pinned retention
-        env:
-          SUPACLOUD_TEST_TASK_OUTPUT_DATABASE_URL: postgres://postgres:local-test-only@127.0.0.1:5432/task_output_test
-        run: bun run packages/management-api/tests/integration/task-output-governance.postgres.ts
-      - name: Atomic attempts, stale workers and real HTTP SDK recovery
-        env:
-          SUPACLOUD_TEST_TASK_OUTPUT_DATABASE_URL: postgres://postgres:local-test-only@127.0.0.1:5432/task_output_test
-        run: bun run packages/management-api/tests/integration/background-attempt.postgres.ts
+      - name: Run Rust task-output governance and journal tests
+        run: cargo test --locked --manifest-path crates/Cargo.toml -p supacloud-meta-db -p supacloud-control-bff
+      - name: Run task events client tests
+        working-directory: packages/supacloud-js
+        run: bun install --frozen-lockfile && bun test src/task-events.test.ts

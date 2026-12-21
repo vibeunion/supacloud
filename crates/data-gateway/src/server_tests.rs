@@ -114,6 +114,14 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
             compat_bind_port: None,
             compat_bind_host: "127.0.0.1".to_owned(),
         },
+        auth_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        rest_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        realtime_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        graphql_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        storage_compat: Arc::new(crate::storage_compat::StorageCompatState::new(
+            b"test-storage-secret".to_vec(),
+            1024 * 1024,
+        )),
         control_db: None,
         jwt_secret_fallback: None,
         internal_token: Some(TEST_PGREDIS_SECRET.to_owned()),
@@ -1029,6 +1037,14 @@ async fn storage_security_endpoints_work_over_uds() {
         worker_supervisor_url: format!("{}://127.0.0.1:9", "http"),
         storage_upstream_url: format!("{}://127.0.0.1:9", "http"),
         storage_cfg: crate::storage_plane::StorageDataPlaneConfig::from_env(),
+        auth_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        rest_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        realtime_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        graphql_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        storage_compat: Arc::new(crate::storage_compat::StorageCompatState::new(
+            b"test-storage-secret".to_vec(),
+            1024 * 1024,
+        )),
         control_db: None,
         jwt_secret_fallback: None,
         internal_token: Some(token.clone()),
@@ -1182,4 +1198,103 @@ async fn storage_security_endpoints_work_over_uds() {
     assert_eq!(inspect_json["detected_mime"], "application/x-elf");
 
     cancel.cancel();
+}
+
+#[tokio::test]
+async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
+    let tmp = TempDir::new().unwrap();
+    let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    let upstream = Router::new().route(
+        "/auth/v1/admin/users",
+        get(|| async { Json(json!({"users": [], "aud": "authenticated"})) }),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(upstream_listener, upstream).await;
+    });
+    let mut state = test_gateway_state(&tmp, format!("http://{upstream_addr}"));
+    Arc::get_mut(&mut state).unwrap().auth_upstream_url = format!("http://{upstream_addr}");
+
+    let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_listener.local_addr().unwrap();
+    let app = build_data_gateway_router(state);
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_listener, app).await;
+    });
+    let base = format!("http://{gw_addr}");
+    let client = reqwest::Client::new();
+
+    // TUS create
+    let created = client
+        .post(format!("{base}/storage/v1/upload/resumable"))
+        .header("upload-length", "5")
+        .header(
+            "upload-metadata",
+            "bucketName YXZhdGFycw==,objectName ZmlsZS50eHQ=",
+        )
+        .header("x-project-ref", "projref")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 201);
+    assert_eq!(created.headers()["tus-resumable"], "1.0.0");
+    let location = created.headers()["location"].to_str().unwrap().to_owned();
+
+    let patched = client
+        .patch(format!("{base}{location}"))
+        .header("upload-offset", "0")
+        .header("x-project-ref", "projref")
+        .body("hello")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patched.status(), 204);
+    assert_eq!(patched.headers()["upload-offset"], "5");
+
+    let head = client
+        .head(format!("{base}{location}"))
+        .header("x-project-ref", "projref")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), 200);
+    assert_eq!(head.headers()["upload-length"], "5");
+
+    // Signed URL creation + unauthenticated download rejection
+    let signed = client
+        .post(format!("{base}/storage/v1/object/sign/avatars/file.txt"))
+        .header("x-project-ref", "projref")
+        .json(&json!({"expiresIn": 60}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed.status(), 200);
+    let signed_json: Value = signed.json().await.unwrap();
+    let signed_url = signed_json["signedURL"].as_str().unwrap();
+    assert!(signed_url.contains("token="));
+
+    let unauth = client
+        .get(format!("{base}/storage/v1/object/sign/avatars/file.txt"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    // sdk-proxy /auth/v1 upstream forwarding
+    let proxied = client
+        .get(format!("{base}/auth/v1/admin/users"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(proxied.status(), 200);
+    let proxied_json: Value = proxied.json().await.unwrap();
+    assert_eq!(proxied_json["aud"], "authenticated");
+
+    // S3 credentials endpoint
+    let s3 = client
+        .get(format!("{base}/v1/storage/projref/s3/credentials"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(s3.status(), 200);
 }
