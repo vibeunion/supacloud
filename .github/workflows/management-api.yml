@@ -810,8 +810,16 @@ jobs:
     name: SupaCloud PostgreSQL 18 Compatibility
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      POSTGRES_PASSWORD: postgres
+      JWT_SECRET: ci-jwt-secret-with-at-least-32-characters
+      MASTER_TOKEN: ci-master-token-with-at-least-32-characters
+      SECRETS_ENCRYPTION_KEY: ci-encryption-key-with-at-least-32-characters
+      DASHBOARD_PASSWORD: ci-dashboard-password
     steps:
       - uses: actions/checkout@v7
+      - name: Install Rust build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -825,12 +833,17 @@ jobs:
       - name: Build and start SupaCloud PostgreSQL 18
         run: |
           docker compose -f docker/self-host/docker-compose.yml up -d --build postgres
+          ready=false
+          container="$(docker compose -f docker/self-host/docker-compose.yml ps -q postgres)"
+          test -n "$container"
           for _ in $(seq 1 60); do
-            if docker compose -f docker/self-host/docker-compose.yml exec -T postgres pg_isready -U postgres >/dev/null 2>&1; then
+            if [ "$(docker inspect --format '{{.State.Health.Status}}' "$container")" = "healthy" ]; then
+              ready=true
               break
             fi
             sleep 2
           done
+          test "$ready" = "true"
       - name: Initialize supacloud_meta schema with supacloud-platformd init-db
         env:
           DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@127.0.0.1:5432/postgres
@@ -1302,6 +1315,11 @@ jobs:
 
       - name: Run public /graphql/v1 RLS contract checks
         run: echo "GraphQL RLS parity is verified by supacloud-data-gateway and supacloud-runtime-core tests"
+
+      - name: Build database governance dependencies
+        run: |
+          (cd packages/contracts && bun install --frozen-lockfile && bun run build)
+          (cd packages/db && bun install --frozen-lockfile && bun run build)
 
       - name: Compare Lite and Postrust on the shared read contract
         working-directory: packages/supacloud-lite
