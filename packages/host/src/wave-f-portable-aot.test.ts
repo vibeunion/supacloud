@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   COMPILER_CODEGEN_TEMPLATE_EPOCH,
@@ -20,7 +20,20 @@ import {
 } from "./index";
 
 const LOCAL_ORIGIN = ["http", "://", "127.0.0.1"].join("");
-const REPO_NODE_MODULES = resolve(import.meta.dir, "../../../node_modules");
+function linkProjectDependencies(projectDir: string): void {
+  const dependencies = resolve(import.meta.dir, "../node_modules");
+  const nodeModules = join(projectDir, "node_modules");
+  mkdirSync(join(nodeModules, "@supacloud"), { recursive: true });
+  for (const name of readdirSync(dependencies)) {
+    if (name === "@supacloud") continue;
+    symlinkSync(join(dependencies, name), join(nodeModules, name), "dir");
+  }
+  for (const name of readdirSync(join(dependencies, "@supacloud"))) {
+    if (name === "host") continue;
+    symlinkSync(join(dependencies, "@supacloud", name), join(nodeModules, "@supacloud", name), "dir");
+  }
+  symlinkSync(resolve(import.meta.dir, ".."), join(nodeModules, "@supacloud", "host"), "dir");
+}
 
 describe("Wave F Portable AOT Architecture Suite (F.1 - F.5)", () => {
   test("Wave F.1 & F.3 & F.4: Typed Single/Discriminated SSE + NDJSON AOT, Dual-Host Parity, Standalone Client, WebMCP & 405 Allow", async () => {
@@ -32,7 +45,7 @@ describe("Wave F Portable AOT Architecture Suite (F.1 - F.5)", () => {
 
     try {
       mkdirSync(srcDir, { recursive: true });
-      symlinkSync(REPO_NODE_MODULES, join(projectDir, "node_modules"), "dir");
+      linkProjectDependencies(projectDir);
 
       writeFileSync(
         join(srcDir, "contracts.ts"),
@@ -577,7 +590,7 @@ export class StreamModule {}
 
     try {
       mkdirSync(srcDir, { recursive: true });
-      symlinkSync(REPO_NODE_MODULES, join(projectDir, "node_modules"), "dir");
+      linkProjectDependencies(projectDir);
       writeFileSync(
         join(srcDir, "bad.module.ts"),
         `import { Body, Command, Controller, Get, Module, Param, Post } from "@supacloud/app";
