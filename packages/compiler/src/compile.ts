@@ -1,23 +1,49 @@
+import { createHash } from "node:crypto";
+import { access, readdir, readFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { analyzeProject } from "./analyze";
-import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
-import type { CheckProjectResult, CompileOptions, CompileResult, Diagnostic } from "./types";
-import { COMPILER_DIAGNOSTIC_CODES, validateGraph } from "./validate";
-import { access, readFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
-import { scanGeneratedArtifacts, scanProductionSource } from "./type-safety";
-import { blocksStaticCompilation } from "./di-resolution";
-import { validateRouteContracts } from "./route-contracts";
-import type { GraphqlArtifacts } from "./graphql";
 import { validateClientSchemaBoundaries } from "./client-schema-boundaries";
+import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
+import { assertDatabaseGovernance, checkDatabaseGovernance } from "./database-governance";
+import { runDeepGovernanceChecks } from "./deep-governance";
+import { resolveDefaultAspects } from "./default-aspects";
+import { canonical, digest } from "./delivery-files";
+import { blocksStaticCompilation } from "./di-resolution";
 import { validateEffectPolicies, validateJobPolicies } from "./effect-governance";
-import { checkDatabaseGovernance } from "./database-governance";
+import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
+import type { GraphqlArtifacts } from "./graphql";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
-import { resolveDefaultAspects } from "./default-aspects";
-import { runDeepGovernanceChecks } from "./deep-governance";
+import { validateRouteContracts } from "./route-contracts";
 import { inspectAotCoverage, type StaticRouteSchemaSkipReason } from "./route-schema-aot";
-import type { ApplicationGraph } from "./types";
+import { scanGeneratedArtifacts, scanProductionSource } from "./type-safety";
+import type {
+  ApplicationGraph,
+  CheckProjectResult,
+  CompileOptions,
+  CompilerStageCache,
+  CompileResult,
+  DependencyGraphCache,
+  Diagnostic,
+} from "./types";
+import { COMPILER_DIAGNOSTIC_CODES, validateGraph } from "./validate";
+
+function cloneDiagnostics(diagnostics: readonly Diagnostic[]): Diagnostic[] {
+  return diagnostics.map((diagnostic) => ({
+    ...diagnostic,
+    ...(diagnostic.evidence
+      ? { evidence: diagnostic.evidence.map((entry) => ({ ...entry, ...(entry.candidates ? { candidates: [...entry.candidates] } : {}) })) }
+      : {}),
+  }));
+}
+
+function ensureStageCache(cache: DependencyGraphCache | undefined): CompilerStageCache | undefined {
+  if (!cache) return undefined;
+  if (!cache.stageCache) {
+    cache.stageCache = {};
+  }
+  return cache.stageCache;
+}
 
 function aotFallbackSuggestion(reason: StaticRouteSchemaSkipReason, boundary: string): string {
   switch (reason) {
@@ -134,9 +160,140 @@ async function renderOptionalGraphql(options: CompileOptions): Promise<GraphqlAr
     : { diagnostics: [], files: {} };
 }
 
+async function hashDirectoryTree(
+  dirPath: string,
+  baseRoot: string,
+  outDir: string,
+  acc: Map<string, string>,
+): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = resolve(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name === ".git" || full === outDir) continue;
+      await hashDirectoryTree(full, baseRoot, outDir, acc);
+    } else if (entry.isFile()) {
+      try {
+        const bytes = typeof Bun !== "undefined" && typeof Bun.file === "function"
+          ? await Bun.file(full).bytes()
+          : await readFile(full);
+        const rel = relative(baseRoot, full).split(sep).join("/");
+        acc.set(rel, createHash("sha256").update(bytes).digest("hex"));
+      } catch {
+        // Ignore transient disappearance during hashing; worker verification will surface errors if missing.
+      }
+    }
+  }
+}
+
+async function hashSingleFileIfPresent(
+  filePath: string,
+  baseRoot: string,
+  acc: Map<string, string>,
+): Promise<void> {
+  try {
+    const bytes = typeof Bun !== "undefined" && typeof Bun.file === "function"
+      ? await Bun.file(filePath).bytes()
+      : await readFile(filePath);
+    const rel = relative(baseRoot, filePath).split(sep).join("/");
+    acc.set(rel, createHash("sha256").update(bytes).digest("hex"));
+  } catch {
+    const rel = relative(baseRoot, filePath).split(sep).join("/");
+    acc.set(rel, "missing");
+  }
+}
+
+async function runCachedDatabaseGovernance(
+  options: CompileOptions,
+  rpcCapabilities: readonly string[],
+  stageCache: CompilerStageCache | undefined,
+): Promise<Diagnostic[]> {
+  const dbGov = options.databaseGovernance;
+  if (!dbGov) return [];
+  // Only cache offline `mode: "check"` runs; `mode: "enforce"` reconciles against live/remote Catalog state.
+  if (!stageCache || dbGov.mode !== "check") {
+    return checkDatabaseGovernance(options.rootDir, dbGov, rpcCapabilities);
+  }
+  try {
+    assertDatabaseGovernance(dbGov);
+  } catch {
+    return checkDatabaseGovernance(options.rootDir, dbGov, rpcCapabilities);
+  }
+
+  const dbProjectRoot = resolve(options.rootDir, dbGov.projectRoot ?? ".");
+  const outDir = resolve(options.outDir);
+  const fileHashes = new Map<string, string>();
+  for (const dirName of ["db", "migrations", "supabase", "zenstack", "prisma", "tests"]) {
+    await hashDirectoryTree(resolve(dbProjectRoot, dirName), dbProjectRoot, outDir, fileHashes);
+  }
+  await hashSingleFileIfPresent(resolve(dbProjectRoot, "database.sources.json"), dbProjectRoot, fileHashes);
+  const moduleRel = dbGov.moduleFile ?? "db/modules.ts";
+  const moduleAbs = resolve(dbProjectRoot, moduleRel);
+  await hashSingleFileIfPresent(moduleAbs, dbProjectRoot, fileHashes);
+  // If moduleFile lives outside `db/`, also include its transitive TS import closure (or directory tree).
+  const rootAbs = resolve(options.rootDir);
+  const relToAnalyzeRoot = relative(rootAbs, moduleAbs).split(sep).join("/");
+  if (!relToAnalyzeRoot.startsWith("..") && options.cache?.fileImportsByFile?.has(relToAnalyzeRoot)) {
+    const visited = new Set<string>();
+    const queue = [relToAnalyzeRoot];
+    while (queue.length > 0) {
+      const current = queue.pop()!;
+      if (visited.has(current)) continue;
+      visited.add(current);
+      const h = options.cache.fileHashes.get(current);
+      if (h) fileHashes.set(`ts:${current}`, h);
+      const impEntry = options.cache.fileImportsByFile.get(current);
+      for (const next of impEntry?.imports ?? []) {
+        if (!visited.has(next)) queue.push(next);
+      }
+    }
+  } else if (!moduleRel.startsWith("db/")) {
+    await hashDirectoryTree(dirname(moduleAbs), dbProjectRoot, outDir, fileHashes);
+  }
+
+  if (dbGov.rpcBoundary) {
+    for (const rpcFile of [dbGov.rpcBoundary.registry, dbGov.rpcBoundary.catalog, dbGov.rpcBoundary.legacy]) {
+      if (rpcFile) {
+        await hashSingleFileIfPresent(resolve(dbProjectRoot, rpcFile), dbProjectRoot, fileHashes);
+      }
+    }
+  }
+  await hashSingleFileIfPresent(resolve(dbProjectRoot, "package.json"), dbProjectRoot, fileHashes);
+
+  const sortedEntries = [...fileHashes.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const inputHash = digest(canonical({
+    config: dbGov,
+    rpcCapabilities: [...rpcCapabilities].sort(),
+    files: sortedEntries,
+  }));
+  if (stageCache.databaseGovernance?.inputHash === inputHash) {
+    return cloneDiagnostics(stageCache.databaseGovernance.diagnostics);
+  }
+  const diagnostics = await checkDatabaseGovernance(options.rootDir, dbGov, rpcCapabilities);
+  stageCache.databaseGovernance = {
+    inputHash,
+    diagnostics: cloneDiagnostics(diagnostics),
+  };
+  return cloneDiagnostics(diagnostics);
+}
+
+interface LoadedZModelCatalog {
+  readonly catalog?: DataCatalogDocument;
+  readonly zmodelSource?: string;
+  readonly catalogHash?: string;
+  readonly reused?: boolean;
+  readonly diagnostics: Diagnostic[];
+}
+
 async function loadCatalogFromZModel(
   options: CompileOptions,
-): Promise<{ catalog?: DataCatalogDocument; zmodelSource?: string; diagnostics: Diagnostic[] }> {
+  stageCache: CompilerStageCache | undefined,
+): Promise<LoadedZModelCatalog> {
   if (!options.zmodel) return { diagnostics: [] };
   const projectRoot = dirname(options.outDir) === options.rootDir ? options.rootDir : dirname(options.rootDir);
   const candidate = isAbsolute(options.zmodel)
@@ -145,15 +302,42 @@ async function loadCatalogFromZModel(
   try {
     const source = await readFile(candidate, "utf8");
     const relPath = relative(projectRoot, candidate).replaceAll("\\", "/") || "schema.zmodel";
+    const normalizedSchemaPath = relPath.startsWith("..") ? "schema.zmodel" : relPath;
+    const inputHash = createHash("sha256")
+      .update(JSON.stringify({ candidate, schemaPath: normalizedSchemaPath, source }))
+      .digest("hex");
+    if (stageCache?.zmodel?.inputHash === inputHash) {
+      return {
+        ...(stageCache.zmodel.catalog === undefined ? {} : { catalog: stageCache.zmodel.catalog }),
+        ...(stageCache.zmodel.zmodelSource === undefined ? {} : { zmodelSource: stageCache.zmodel.zmodelSource }),
+        catalogHash: stageCache.zmodel.catalogHash,
+        reused: true,
+        diagnostics: cloneDiagnostics(stageCache.zmodel.diagnostics),
+      };
+    }
     const catalog = await compileDataCatalog({
       source,
-      schemaPath: relPath.startsWith("..") ? "schema.zmodel" : relPath,
+      schemaPath: normalizedSchemaPath,
       restExecution: "postrust",
       emitRestTypes: true,
     });
-    return { catalog, zmodelSource: source, diagnostics: [] };
+    const catalogHash = digest(canonical(catalog));
+    if (stageCache) {
+      stageCache.zmodel = {
+        inputHash,
+        catalogHash,
+        catalog,
+        zmodelSource: source,
+        diagnostics: [],
+      };
+    }
+    return { catalog, zmodelSource: source, catalogHash, reused: false, diagnostics: [] };
   } catch (error) {
+    if (stageCache) {
+      delete stageCache.zmodel;
+    }
     return {
+      reused: false,
       diagnostics: [{
         severity: "error",
         code: "zmodel-catalog-error",
@@ -174,21 +358,24 @@ export async function compileProject(options: CompileOptions): Promise<CompileRe
 
 async function compileProjectNow(options: CompileOptions): Promise<CompileResult> {
   options = withDefaultGovernance(options);
-  const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect);
+  const stageCache = ensureStageCache(options.cache);
+  const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
   const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir);
   const graph = woven.graph;
-  const aspectErrors = woven.diagnostics.filter((d) => d.severity === "error");
-  const aspectWarnings = woven.diagnostics.filter((d) => d.severity !== "error");
+  const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
+  const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
   const diagnostics: Diagnostic[] = [
-    ...(graph.diagnostics ?? []),
+    ...cloneDiagnostics(graph.diagnostics ?? []),
     ...aspectErrors,
     ...validateGraph(graph, options),
     ...validateClientSchemaBoundaries(graph, options),
     ...validateEffectPolicies(graph, options.effect),
     ...validateJobPolicies(graph),
   ];
-  const databaseDiagnostics = await checkDatabaseGovernance(
-    options.rootDir, options.databaseGovernance, Object.keys(options.commandCapabilities?.rpc ?? {}),
+  const databaseDiagnostics = await runCachedDatabaseGovernance(
+    options,
+    Object.keys(options.commandCapabilities?.rpc ?? {}),
+    stageCache,
   );
   diagnostics.push(...databaseDiagnostics);
   const catalogWarningsPolicy = options.databaseGovernance?.catalogWarnings;
@@ -219,19 +406,19 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   if (graphql.contract) graph.graphql = graphql.contract;
   diagnostics.push(...graphql.diagnostics);
   if (options.requireRouteContracts) diagnostics.push(...validateRouteContracts(graph));
-  const zmodelLoaded = await loadCatalogFromZModel(options);
+  const zmodelLoaded = await loadCatalogFromZModel(options, stageCache);
   diagnostics.push(...zmodelLoaded.diagnostics);
   if (zmodelLoaded.diagnostics.length > 0) {
     return { diagnostics, graph, written: [] };
   }
-  const deepDiagnostics = [
+  const deepDiagnostics = cloneDiagnostics([
     ...aspectWarnings,
     ...(await runDeepGovernanceChecks({
       graph,
       options,
       ...(zmodelLoaded.catalog === undefined ? {} : { catalog: zmodelLoaded.catalog }),
     })),
-  ];
+  ]);
   if (options.governance === "enterprise") {
     for (const diagnostic of deepDiagnostics) {
       if (diagnostic.severity === "warn") diagnostic.severity = "error";
@@ -241,8 +428,11 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelLoaded.catalog));
   const rendered = renderApplication(graph, {
     ...options,
+    ...(stageCache === undefined ? {} : { stageCache }),
     ...(zmodelLoaded.catalog === undefined ? {} : { catalog: zmodelLoaded.catalog }),
     ...(zmodelLoaded.zmodelSource === undefined ? {} : { zmodelSource: zmodelLoaded.zmodelSource }),
+    ...(zmodelLoaded.catalogHash === undefined ? {} : { catalogHash: zmodelLoaded.catalogHash }),
+    ...(zmodelLoaded.reused === undefined ? {} : { zmodelCatalogReused: zmodelLoaded.reused }),
   });
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
@@ -287,7 +477,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "contracts.manifest.json": rendered.contractsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
-    }, options.strict ?? false)));
+    }, options.strict ?? false, options.cache)));
   }
   const hasErrors = diagnostics.some((diagnostic) => diagnostic.severity === "error");
   const hasTypeErrors = diagnostics.some(({ severity, code }) =>
@@ -305,6 +495,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       if (await writeFileIfChanged(path, content, options.cache?.generatedHashes)) written.push(path);
     }
   }
+  const stageStats = stageCache?.lastStageStats;
   const stats = graph.cacheStats
     ? {
         cacheHit: graph.cacheStats.reanalyzedModules.length === 0,
@@ -312,11 +503,18 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
         affectedModules: graph.cacheStats.reanalyzedModules,
         reanalyzedModules: graph.cacheStats.reanalyzedModules,
         reusedModules: graph.cacheStats.reusedModules,
+        ...(stageStats
+          ? {
+              reusedStages: [...stageStats.reusedStages],
+              regeneratedStages: [...stageStats.regeneratedStages],
+              semanticHash: stageStats.semanticHash,
+              contractStageHash: stageStats.contractStageHash,
+            }
+          : {}),
       }
     : undefined;
   return { diagnostics, graph, written, ...(stats ? { stats } : {}) };
 }
-
 
 /**
  * Check generated artifacts without writing files to disk.
@@ -328,21 +526,24 @@ export async function checkProject(options: CompileOptions): Promise<CheckProjec
 
 async function checkProjectNow(options: CompileOptions): Promise<CheckProjectResult> {
   options = withDefaultGovernance(options);
-  const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect);
+  const stageCache = ensureStageCache(options.cache);
+  const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
   const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir);
   const graph = woven.graph;
-  const aspectErrors = woven.diagnostics.filter((d) => d.severity === "error");
-  const aspectWarnings = woven.diagnostics.filter((d) => d.severity !== "error");
+  const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
+  const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
   const diagnostics: Diagnostic[] = [
-    ...(graph.diagnostics ?? []),
+    ...cloneDiagnostics(graph.diagnostics ?? []),
     ...aspectErrors,
     ...validateGraph(graph, options),
     ...validateClientSchemaBoundaries(graph, options),
     ...validateEffectPolicies(graph, options.effect),
     ...validateJobPolicies(graph),
   ];
-  const databaseDiagnostics = await checkDatabaseGovernance(
-    options.rootDir, options.databaseGovernance, Object.keys(options.commandCapabilities?.rpc ?? {}),
+  const databaseDiagnostics = await runCachedDatabaseGovernance(
+    options,
+    Object.keys(options.commandCapabilities?.rpc ?? {}),
+    stageCache,
   );
   diagnostics.push(...databaseDiagnostics);
   const catalogWarningsPolicy = options.databaseGovernance?.catalogWarnings;
@@ -373,19 +574,19 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   if (graphql.contract) graph.graphql = graphql.contract;
   diagnostics.push(...graphql.diagnostics);
   if (options.requireRouteContracts) diagnostics.push(...validateRouteContracts(graph));
-  const zmodelCheckLoaded = await loadCatalogFromZModel(options);
+  const zmodelCheckLoaded = await loadCatalogFromZModel(options, stageCache);
   diagnostics.push(...zmodelCheckLoaded.diagnostics);
   if (zmodelCheckLoaded.diagnostics.length > 0) {
     return { diagnostics, graph, upToDate: false, mismatches: ["ZModel catalog loading failed."] };
   }
-  const deepDiagnostics = [
+  const deepDiagnostics = cloneDiagnostics([
     ...aspectWarnings,
     ...(await runDeepGovernanceChecks({
       graph,
       options,
       ...(zmodelCheckLoaded.catalog === undefined ? {} : { catalog: zmodelCheckLoaded.catalog }),
     })),
-  ];
+  ]);
   if (options.governance === "enterprise") {
     for (const diagnostic of deepDiagnostics) {
       if (diagnostic.severity === "warn") diagnostic.severity = "error";
@@ -395,8 +596,11 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelCheckLoaded.catalog));
   const rendered = renderApplication(graph, {
     ...options,
+    ...(stageCache === undefined ? {} : { stageCache }),
     ...(zmodelCheckLoaded.catalog === undefined ? {} : { catalog: zmodelCheckLoaded.catalog }),
     ...(zmodelCheckLoaded.zmodelSource === undefined ? {} : { zmodelSource: zmodelCheckLoaded.zmodelSource }),
+    ...(zmodelCheckLoaded.catalogHash === undefined ? {} : { catalogHash: zmodelCheckLoaded.catalogHash }),
+    ...(zmodelCheckLoaded.reused === undefined ? {} : { zmodelCatalogReused: zmodelCheckLoaded.reused }),
   });
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
@@ -433,7 +637,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "dev-personas.ts": rendered.devPersonasCode,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
-    }, options.strict ?? false)));
+    }, options.strict ?? false, options.cache)));
   }
 
   const expectedFiles: Record<string, string> = {

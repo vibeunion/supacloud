@@ -6,6 +6,7 @@ import type {
   ApplicationGraph,
   AspectRefNode,
   AspectSkipNode,
+  CachedFileImportsEntry,
   CachedModuleEntry,
   CommandNode,
   CommandBranchNode,
@@ -40,7 +41,7 @@ import type {
   TokenKind,
 } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
-import { camelName, joinRoutePaths } from "./util";
+import { camelName, isJobContextToken, isRequestContextToken, joinRoutePaths } from "./util";
 import { scanCommandBoundaries } from "./command-boundary";
 import { scanRuntimeDi } from "./static-di";
 import { apiOrigin } from "./api-source";
@@ -240,8 +241,137 @@ export async function analyzeProject(
   cache?: DependencyGraphCache,
   changedPaths?: string[],
   effectOptions: EffectCompilerOptions = {},
+  outDir?: string,
 ): Promise<ApplicationGraph> {
-  return retainTypeServers(() => analyzeProjectNow(rootDir, include, cache, changedPaths, effectOptions));
+  return retainTypeServers(() => analyzeProjectNow(rootDir, include, cache, changedPaths, effectOptions, outDir));
+}
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function cloneDiagnostics(items: readonly Diagnostic[]): Diagnostic[] {
+  return items.map((item) => ({ ...item }));
+}
+
+function hasTopLevelExportModifier(statement: ts.Statement): boolean {
+  if (!ts.canHaveModifiers(statement)) return false;
+  return statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+}
+
+function isAmbientOrGlobalSourceFile(sf: SourceFile): boolean {
+  if (sf.isDeclarationFile) return true;
+  const isModule = sf.statements.some((statement) =>
+    ts.isImportDeclaration(statement)
+    || ts.isExportDeclaration(statement)
+    || ts.isExportAssignment(statement)
+    || ts.isImportEqualsDeclaration(statement)
+    || hasTopLevelExportModifier(statement),
+  );
+  if (!isModule) return true;
+  const text = sf.getFullText();
+  if (!text.includes("declare")) return false;
+  return descendantsOfKind(sf, ts.isModuleDeclaration).some((decl) =>
+    (ts.isIdentifier(decl.name) && decl.name.text === "global")
+    || ts.isStringLiteral(decl.name),
+  );
+}
+
+function extractModuleSpecifiers(sf: SourceFile): string[] {
+  const specifiers: string[] = [];
+  for (const statement of sf.statements) {
+    let moduleName: string | undefined;
+    if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+      moduleName = statement.moduleSpecifier.text;
+    } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
+      moduleName = statement.moduleSpecifier.text;
+    } else if (
+      ts.isImportEqualsDeclaration(statement)
+      && ts.isExternalModuleReference(statement.moduleReference)
+      && ts.isStringLiteral(statement.moduleReference.expression)
+    ) {
+      moduleName = statement.moduleReference.expression.text;
+    }
+    if (moduleName && !moduleName.startsWith("node:")) {
+      specifiers.push(moduleName);
+    }
+  }
+  return specifiers;
+}
+
+async function buildProjectFileImportGraph(
+  sourceFiles: readonly SourceFile[],
+  currentFileHashes: ReadonlyMap<string, string>,
+  ctx: AnalysisContext,
+  fileImportsCache: Map<string, CachedFileImportsEntry> | undefined,
+): Promise<Map<string, CachedFileImportsEntry>> {
+  const graph = new Map<string, CachedFileImportsEntry>();
+  for (const sf of sourceFiles) {
+    const rel = sourcePath(ctx.rootDir, sf.fileName);
+    const hash = currentFileHashes.get(rel) ?? sha256Hex(sf.getFullText());
+    const cached = fileImportsCache?.get(rel);
+    if (cached && cached.hash === hash) {
+      graph.set(rel, cached);
+      continue;
+    }
+    const resolvedImports = new Set<string>();
+    for (const moduleName of extractModuleSpecifiers(sf)) {
+      const resolved = (await ctx.program.resolveModuleName(moduleName, sf.fileName)).resolvedModule?.resolvedFileName;
+      if (!resolved || !isProjectSourcePath(resolved, ctx.rootDir)) continue;
+      const targetSf = ctx.program.getSourceFile(resolved);
+      if (targetSf && !targetSf.isDeclarationFile && isProjectSourceFile(targetSf, ctx.rootDir)) {
+        resolvedImports.add(sourcePath(ctx.rootDir, targetSf.fileName));
+      }
+    }
+    const entry: CachedFileImportsEntry = {
+      hash,
+      imports: [...resolvedImports].sort(),
+      isAmbientOrGlobal: isAmbientOrGlobalSourceFile(sf),
+    };
+    fileImportsCache?.set(rel, entry);
+    graph.set(rel, entry);
+  }
+  if (fileImportsCache) {
+    for (const key of [...fileImportsCache.keys()]) {
+      if (!graph.has(key)) fileImportsCache.delete(key);
+    }
+  }
+  return graph;
+}
+
+function computeFileClosureHashes(
+  importGraph: ReadonlyMap<string, CachedFileImportsEntry>,
+): Map<string, string> {
+  const ambientPairs: Array<readonly [string, string]> = [];
+  for (const [file, entry] of importGraph.entries()) {
+    if (entry.isAmbientOrGlobal) ambientPairs.push([file, entry.hash]);
+  }
+  ambientPairs.sort(([a], [b]) => a.localeCompare(b));
+  const globalAmbientHash = sha256Hex(JSON.stringify(ambientPairs));
+
+  const closureHashes = new Map<string, string>();
+  for (const startFile of importGraph.keys()) {
+    const visited = new Set<string>([startFile]);
+    const queue: string[] = [startFile];
+    let head = 0;
+    while (head < queue.length) {
+      const current = queue[head++];
+      if (!current) continue;
+      const node = importGraph.get(current);
+      if (!node) continue;
+      for (const dep of node.imports) {
+        if (!visited.has(dep) && importGraph.has(dep)) {
+          visited.add(dep);
+          queue.push(dep);
+        }
+      }
+    }
+    const pairs = [...visited]
+      .sort()
+      .map((file) => [file, importGraph.get(file)?.hash ?? ""] as const);
+    closureHashes.set(startFile, sha256Hex(JSON.stringify({ globalAmbientHash, pairs })));
+  }
+  return closureHashes;
 }
 
 async function analyzeProjectNow(
@@ -250,16 +380,30 @@ async function analyzeProjectNow(
   cache?: DependencyGraphCache,
   changedPaths?: string[],
   effectOptions: EffectCompilerOptions = {},
+  outDir?: string,
 ): Promise<ApplicationGraph> {
+  const resolvedRootDir = resolvePath(rootDir);
+  const resolvedOutDir = outDir ? resolvePath(outDir) : undefined;
+  const isExcludedOutPath = (filePath: string): boolean => {
+    if (!resolvedOutDir) return false;
+    const abs = resolvePath(filePath);
+    return abs === resolvedOutDir || abs.startsWith(`${resolvedOutDir}${sep}`);
+  };
+  const outRel = resolvedOutDir ? relative(resolvedRootDir, resolvedOutDir).split(sep).join("/") : undefined;
+  const dirExcludes = ["node_modules", "dist"];
+  if (outRel && outRel !== "" && !outRel.startsWith("..")) {
+    dirExcludes.push(outRel);
+  }
   const session = cache?.programSession ?? await acquireIncrementalProgramSession(rootDir, "project");
   if (cache) cache.programSession = session;
   const rootNames = (await ts.sys.readDirectory(
     rootDir,
     [".ts", ".tsx"],
-    ["node_modules", "dist"],
+    dirExcludes,
     include ?? DEFAULT_INCLUDE,
-  ));
-  const update = await session.update(rootNames, changedPaths);
+  )).filter((filePath) => !isExcludedOutPath(filePath));
+  const tsChangedPaths = changedPaths?.filter((path) => /\.(?:tsx?|mts|cts)$/.test(path));
+  const update = await session.update(rootNames, tsChangedPaths);
   const program = update.program;
   const checker = program.getTypeChecker();
   const sourceFiles = program.getSourceFiles()
@@ -267,9 +411,33 @@ async function analyzeProjectNow(
       !sf.isDeclarationFile &&
       !sf.fileName.includes("/node_modules/") &&
       !sf.fileName.includes("/dist/") &&
+      !isExcludedOutPath(sf.fileName) &&
       isProjectSourceFile(sf, rootDir),
     )
     .sort((a, b) => a.fileName.localeCompare(b.fileName));
+
+  const currentFileHashes = new Map<string, string>();
+  for (const sf of sourceFiles) {
+    currentFileHashes.set(sourcePath(rootDir, sf.fileName), sha256Hex(sf.getFullText()));
+  }
+  const changedFiles = new Set<string>();
+  let hasStructuralFileSetChange = false;
+  if (cache) {
+    const hadPreviousFiles = cache.fileHashes.size > 0;
+    for (const [file, hash] of currentFileHashes.entries()) {
+      const prev = cache.fileHashes.get(file);
+      if (prev !== hash) {
+        changedFiles.add(file);
+        if (hadPreviousFiles && prev === undefined) hasStructuralFileSetChange = true;
+      }
+    }
+    for (const file of cache.fileHashes.keys()) {
+      if (!currentFileHashes.has(file)) {
+        changedFiles.add(file);
+        hasStructuralFileSetChange = true;
+      }
+    }
+  }
 
   const ctx: AnalysisContext = {
     rootDir,
@@ -297,11 +465,7 @@ async function analyzeProjectNow(
       requireRetryPolicy: effectOptions.requireRetryPolicy ?? DEFAULT_EFFECT_ANALYSIS_OPTIONS.requireRetryPolicy,
     },
   };
-  if (ctx.effectOptions.forbidDirectRuntimeExecution) {
-    for (const sourceFile of sourceFiles) {
-      scanEffectRuntimeEscapes(sourceFile, ctx);
-    }
-  }
+
   const nativeTraitFiles = new Map<string, Set<string>>();
   for (const diagnostic of (await session.getDiagnostics())) {
     ctx.diagnostics.push(toCompilerDiagnostic(diagnostic, rootDir));
@@ -311,12 +475,50 @@ async function analyzeProjectNow(
     kinds.add(trait.kind);
     nativeTraitFiles.set(trait.file, kinds);
   }
+
+  const fileAnalysisCache = cache ? (cache.fileAnalysisByFile ??= new Map()) : undefined;
   for (const sf of sourceFiles) {
-    if (!/\.(?:test|spec)\.[cm]?tsx?$/.test(sf.fileName)) {
-      ctx.diagnostics.push(...(await scanRuntimeDi(sf, sourcePath(rootDir, sf.fileName))));
+    const rel = sourcePath(rootDir, sf.fileName);
+    const fileHash = currentFileHashes.get(rel)!;
+    const cachedFile = fileAnalysisCache?.get(rel);
+    if (
+      cachedFile
+      && cachedFile.hash === fileHash
+      && cachedFile.forbidDirectRuntimeExecution === ctx.effectOptions.forbidDirectRuntimeExecution
+    ) {
+      ctx.diagnostics.push(...cloneDiagnostics(cachedFile.diagnostics));
+    } else {
+      const diagStart = ctx.diagnostics.length;
+      if (ctx.effectOptions.forbidDirectRuntimeExecution) {
+        scanEffectRuntimeEscapes(sf, ctx);
+      }
+      if (!/\.(?:test|spec)\.[cm]?tsx?$/.test(sf.fileName)) {
+        ctx.diagnostics.push(...(await scanRuntimeDi(sf, rel)));
+      }
+      fileAnalysisCache?.set(rel, {
+        hash: fileHash,
+        forbidDirectRuntimeExecution: ctx.effectOptions.forbidDirectRuntimeExecution,
+        diagnostics: cloneDiagnostics(ctx.diagnostics.slice(diagStart)),
+      });
     }
     indexFile(sf, ctx);
   }
+  if (fileAnalysisCache) {
+    for (const file of [...fileAnalysisCache.keys()]) {
+      if (!currentFileHashes.has(file)) fileAnalysisCache.delete(file);
+    }
+  }
+
+  const fileImportsCache = cache ? (cache.fileImportsByFile ??= new Map()) : undefined;
+  if (hasStructuralFileSetChange) {
+    fileImportsCache?.clear();
+  }
+  const localImportsByFile = await buildProjectFileImportGraph(
+    sourceFiles,
+    currentFileHashes,
+    ctx,
+    fileImportsCache,
+  );
 
   // First pass: Discover all module candidates (@Module class / defineModule calls), register names first
   // so that imports can resolve module class references to module names.
@@ -372,25 +574,6 @@ async function analyzeProjectNow(
   let reanalyzedModules: string[] = [];
 
   if (cache) {
-    const currentFileHashes = new Map<string, string>();
-    for (const sf of sourceFiles) {
-      const rel = sourcePath(rootDir, sf.fileName);
-      const hash = createHash("sha256").update(sf.getFullText()).digest("hex");
-      currentFileHashes.set(rel, hash);
-    }
-
-    const changedFiles = new Set<string>();
-    for (const [file, hash] of currentFileHashes.entries()) {
-      if (cache.fileHashes.get(file) !== hash) {
-        changedFiles.add(file);
-      }
-    }
-    for (const file of cache.fileHashes.keys()) {
-      if (!currentFileHashes.has(file)) {
-        changedFiles.add(file);
-      }
-    }
-
     const modulesToKeep = new Map<string, CachedModuleEntry>();
     const finalModules: ModuleNode[] = [];
     const finalDiagnostics: Diagnostic[] = [...ctx.diagnostics];
@@ -398,11 +581,28 @@ async function analyzeProjectNow(
       ? new Set<string>(cache.dependencyGraph.getAffectedModules(Array.from(changedFiles)))
       : new Set<string>();
 
+    const dirtyModules = new Set<string>(affectedModuleNames);
     for (const [modName, entry] of cache.modules.entries()) {
       const hasChangedFile = entry.ownedFiles.some((f) => changedFiles.has(f));
       const moduleFileExists = currentFileHashes.has(entry.module.file);
-      const isAffectedByDep = affectedModuleNames.has(modName);
-      if (!hasChangedFile && !isAffectedByDep && moduleFileExists && entry.handlerFiles !== undefined && entry.routeSchemas !== undefined) {
+      if (hasChangedFile || !moduleFileExists || entry.handlerFiles === undefined || entry.routeSchemas === undefined) {
+        dirtyModules.add(modName);
+      }
+    }
+    let propagated = true;
+    while (propagated) {
+      propagated = false;
+      for (const [modName, entry] of cache.modules.entries()) {
+        if (dirtyModules.has(modName)) continue;
+        if (entry.module.imports.some((imp) => dirtyModules.has(imp))) {
+          dirtyModules.add(modName);
+          propagated = true;
+        }
+      }
+    }
+
+    for (const [modName, entry] of cache.modules.entries()) {
+      if (!dirtyModules.has(modName) && entry.handlerFiles !== undefined && entry.routeSchemas !== undefined) {
         modulesToKeep.set(modName, entry);
         reusedModules.push(modName);
         finalModules.push(entry.module);
@@ -413,7 +613,7 @@ async function analyzeProjectNow(
         for (const [skipKey, skipReason] of Object.entries(entry.routeSchemaSkips ?? {})) {
           ctx.routeSchemaSkips.set(skipKey, skipReason);
         }
-        if (entry.diagnostics) finalDiagnostics.push(...entry.diagnostics);
+        if (entry.diagnostics) finalDiagnostics.push(...cloneDiagnostics(entry.diagnostics));
       }
     }
 
@@ -424,9 +624,9 @@ async function analyzeProjectNow(
       }
       const diagBefore = ctx.diagnostics.length;
       const parsed = (await parseModule(c, nameByNode, ctx));
-      const moduleDiagnostics = ctx.diagnostics.slice(diagBefore);
+      const moduleDiagnostics = cloneDiagnostics(ctx.diagnostics.slice(diagBefore));
 
-      const ownedFiles = (await collectModuleSourceClosure(parsed, ctx));
+      const ownedFiles = await collectModuleSourceClosure(parsed, ctx, localImportsByFile);
 
       const fileHashes: Record<string, string> = {};
       for (const f of ownedFiles) {
@@ -444,7 +644,7 @@ async function analyzeProjectNow(
       });
       reanalyzedModules.push(parsed.name);
       finalModules.push(parsed);
-      finalDiagnostics.push(...moduleDiagnostics);
+      finalDiagnostics.push(...cloneDiagnostics(moduleDiagnostics));
     }
 
     for (const modName of [...cache.modules.keys()]) {
@@ -641,18 +841,64 @@ async function analyzeProjectNow(
     }];
   }));
   const boundRoutes = new Map<ts.MethodDeclaration, string>();
+  const boundRouteSignatureItems: string[] = [];
   for (const module of modules) for (const controller of module.controllers) {
     const declaration = ctx.classesByName.get(controller.className)?.decl;
     for (const route of controller.routes) {
       const command = module.commands.find((item) => item.className === route.command || item.name === route.command);
       const method = declaration?.members.find((item): item is ts.MethodDeclaration =>
         ts.isMethodDeclaration(item) && propertyName(item.name) === route.handler);
-      if (command && method) boundRoutes.set(method, command.name);
+      if (command && method) {
+        boundRoutes.set(method, command.name);
+        boundRouteSignatureItems.push(
+          `${module.name}:${controller.file}:${controller.className}:${route.method}:${route.path}:${route.handler}:${command.name}`,
+        );
+      }
     }
   }
+  const commandBoundarySignature = sha256Hex(JSON.stringify({
+    commands: governedClasses
+      .map((item) => {
+        const declFile = sourcePath(rootDir, item.declaration.getSourceFile().fileName);
+        return [
+          declFile,
+          currentFileHashes.get(declFile) ?? "",
+          item.name,
+          item.declaration.name?.text ?? "",
+          item.rpc ?? "",
+          Boolean(item.rpcGoverned),
+        ] as const;
+      })
+      .sort(([aFile, , aName], [bFile, , bName]) => aFile.localeCompare(bFile) || aName.localeCompare(bName)),
+    boundRoutes: boundRouteSignatureItems.sort(),
+  }));
+  const closureHashes = computeFileClosureHashes(localImportsByFile);
+  const commandBoundaryCache = cache ? (cache.commandBoundaryByFile ??= new Map()) : undefined;
   for (const source of sourceFiles) {
     if (!/\.(?:test|spec)\.[cm]?tsx?$/.test(source.fileName)) {
-      ctx.diagnostics.push(...await scanCommandBoundaries(source, sourcePath(rootDir, source.fileName), checker, governedClasses, boundRoutes));
+      const rel = sourcePath(rootDir, source.fileName);
+      const closureHash = closureHashes.get(rel) ?? "";
+      const cachedBoundary = commandBoundaryCache?.get(rel);
+      if (
+        cachedBoundary
+        && cachedBoundary.closureHash === closureHash
+        && cachedBoundary.signature === commandBoundarySignature
+      ) {
+        ctx.diagnostics.push(...cloneDiagnostics(cachedBoundary.diagnostics));
+      } else {
+        const boundaryDiagnostics = await scanCommandBoundaries(source, rel, checker, governedClasses, boundRoutes);
+        commandBoundaryCache?.set(rel, {
+          closureHash,
+          signature: commandBoundarySignature,
+          diagnostics: cloneDiagnostics(boundaryDiagnostics),
+        });
+        ctx.diagnostics.push(...boundaryDiagnostics);
+      }
+    }
+  }
+  if (commandBoundaryCache) {
+    for (const file of [...commandBoundaryCache.keys()]) {
+      if (!currentFileHashes.has(file)) commandBoundaryCache.delete(file);
     }
   }
 
@@ -727,7 +973,11 @@ async function analyzeProjectNow(
  * Keeping this closure in the cache prevents shared source edits from being
  * incorrectly treated as cache hits.
  */
-async function collectModuleSourceClosure(module: ModuleNode, ctx: AnalysisContext): Promise<Set<string>> {
+async function collectModuleSourceClosure(
+  module: ModuleNode,
+  ctx: AnalysisContext,
+  localImportsByFile?: ReadonlyMap<string, CachedFileImportsEntry>,
+): Promise<Set<string>> {
   const seeds = new Set<string>();
   const addRelativeModule = (path: string | undefined): void => {
     if (!path) return;
@@ -736,12 +986,31 @@ async function collectModuleSourceClosure(module: ModuleNode, ctx: AnalysisConte
   };
 
   addRelativeModule(module.file);
-  for (const provider of module.providers) addRelativeModule(provider.importPath);
+  if (module.featureSpec?.file) addRelativeModule(module.featureSpec.file);
+  for (const aspect of module.aspects ?? []) addRelativeModule(aspect.file ?? aspect.importPath);
+  for (const provider of module.providers) {
+    addRelativeModule(provider.importPath);
+    addRelativeModule(provider.file);
+  }
   for (const controller of module.controllers) {
     addRelativeModule(controller.importPath);
+    addRelativeModule(controller.file);
     for (const schemaImport of Object.values(controller.schemaImports ?? {})) {
       addRelativeModule(schemaImport);
     }
+    for (const route of controller.routes) {
+      for (const aspect of route.aspects ?? []) addRelativeModule(aspect.file ?? aspect.importPath);
+    }
+  }
+  for (const command of module.commands) {
+    addRelativeModule(command.file);
+    for (const aspect of command.aspects ?? []) addRelativeModule(aspect.file ?? aspect.importPath);
+  }
+  for (const job of module.jobs ?? []) {
+    for (const schemaImport of Object.values(job.schemaImports ?? {})) {
+      addRelativeModule(schemaImport);
+    }
+    for (const aspect of job.aspects ?? []) addRelativeModule(aspect.file ?? aspect.importPath);
   }
 
   const ownedFiles = new Set<string>();
@@ -757,18 +1026,19 @@ async function collectModuleSourceClosure(module: ModuleNode, ctx: AnalysisConte
     if (ownedFiles.has(relativeFile)) continue;
     ownedFiles.add(relativeFile);
 
-    for (const statement of sourceFile.statements) {
-      let moduleName: string | undefined;
-      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
-        moduleName = statement.moduleSpecifier.text;
-      } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
-        moduleName = statement.moduleSpecifier.text;
-      } else if (ts.isImportEqualsDeclaration(statement)
-        && ts.isExternalModuleReference(statement.moduleReference)
-        && ts.isStringLiteral(statement.moduleReference.expression)) {
-        moduleName = statement.moduleReference.expression.text;
+    const cachedEntry = localImportsByFile?.get(relativeFile);
+    if (cachedEntry) {
+      for (const importedRel of cachedEntry.imports) {
+        const absImported = resolveSourcePath(ctx.rootDir, importedRel);
+        if (!enqueued.has(absImported)) {
+          enqueued.add(absImported);
+          queue.push(absImported);
+        }
       }
-      if (!moduleName || moduleName.startsWith("node:")) continue;
+      continue;
+    }
+
+    for (const moduleName of extractModuleSpecifiers(sourceFile)) {
       const resolved = (await ctx.program.resolveModuleName(moduleName, sourceFile.fileName)).resolvedModule?.resolvedFileName;
       if (resolved && isProjectSourcePath(resolved, ctx.rootDir) && !enqueued.has(resolved)) {
         enqueued.add(resolved);
@@ -943,7 +1213,7 @@ async function parseModule(
 
   const controllers: ControllerNode[] = [];
   for (const el of arrayProp(options, "controllers")) {
-    const controller = (await parseController(el, ctx));
+    const controller = (await parseController(el, ctx, providers));
     if (controller) controllers.push(controller);
   }
 
@@ -2347,9 +2617,60 @@ function isUnknownOrAny(type: ts.Type): boolean {
   return (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
 }
 
+async function inferDefaultControllerScope(
+  deps: readonly string[],
+  skipSelfDeps: readonly string[],
+  hasOnDestroyFlag: boolean,
+  moduleProviders: readonly ProviderNode[],
+  ctx: AnalysisContext,
+): Promise<Scope> {
+  if (hasOnDestroyFlag || skipSelfDeps.length > 0) return "request";
+  const resolveLocalAlias = (token: string): string => {
+    let current = token;
+    const seen = new Set<string>();
+    while (!seen.has(current)) {
+      seen.add(current);
+      const alias = moduleProviders.find(
+        (candidate) => candidate.token === current && candidate.kind === "existing" && !candidate.multi && candidate.useExisting,
+      );
+      if (!alias?.useExisting) break;
+      current = alias.useExisting;
+    }
+    return current;
+  };
+
+  for (const rawDep of deps) {
+    const dep = resolveLocalAlias(rawDep);
+    const tokenInfo = ctx.tokensByName.get(dep);
+    const singleTokenMap = tokenInfo?.stringName ? { [dep]: tokenInfo.stringName } : undefined;
+    if (isRequestContextToken(dep, singleTokenMap) || isJobContextToken(dep, singleTokenMap)) {
+      return "request";
+    }
+    if (tokenInfo?.scope === "request" || tokenInfo?.scope === "job") {
+      return "request";
+    }
+    const localMatches = moduleProviders.filter((candidate) => candidate.token === dep);
+    if (localMatches.length > 0) {
+      if (localMatches.some((candidate) => candidate.scope !== "application")) {
+        return "request";
+      }
+      continue;
+    }
+    const classInfo = ctx.classesByName.get(dep);
+    if (classInfo) {
+      const depInjectable = await parseInjectableOptions(classInfo.decl, ctx);
+      if (depInjectable?.scope === "request" || depInjectable?.scope === "job") {
+        return "request";
+      }
+    }
+  }
+  return "application";
+}
+
 async function parseController(
   input: Expression | ClassDeclaration,
   ctx: AnalysisContext,
+  moduleProviders: readonly ProviderNode[] = [],
 ): Promise<ControllerNode | undefined> {
   let decl: ClassDeclaration | undefined;
   if (ts.isClassDeclaration(input)) {
@@ -3019,12 +3340,16 @@ async function parseController(
     }
   }
 
+  const hasOnDestroyFlag = hasDestroyHook(decl);
+  const effectiveScope: Scope = injectable?.scope
+    ?? await inferDefaultControllerScope(deps, skipSelfDeps, hasOnDestroyFlag, moduleProviders, ctx);
+
   return {
     className: decl.name?.text ?? "<anonymous>",
     path,
-    scope: injectable?.scope ?? "request",
+    scope: effectiveScope,
     deps,
-    ...(hasDestroyHook(decl) ? { hasOnDestroy: true } : {}),
+    ...(hasOnDestroyFlag ? { hasOnDestroy: true } : {}),
     ...(hasInitHook(decl) ? { hasOnInit: true } : {}),
     ...(dependencyOptions.length > 0 ? { dependencyOptions } : {}),
     ...(optionalDeps.length > 0 ? { optionalDeps } : {}),

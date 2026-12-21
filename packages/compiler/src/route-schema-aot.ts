@@ -1742,9 +1742,6 @@ export function classifyNativeRoutePipelineReasons(
   if (route.command !== undefined) {
     reasons.push("command-bound");
   }
-  if (route.effect !== undefined) {
-    reasons.push("effect-program");
-  }
   if ((module.aspects?.length ?? 0) > 0) {
     reasons.push("module-aspects");
   }
@@ -1936,17 +1933,23 @@ export function collectCompiledRouteValidators(
     return fnName;
   };
 
-  const routeValidatorsMap = new WeakMap<RouteNode, string>();
-  const routeDecodersMap = new WeakMap<RouteNode, string>();
-  const routeSerializersMap = new WeakMap<RouteNode, string>();
-  const routeCoveredMap = new WeakMap<RouteNode, Set<RouteContractBoundary>>();
-  const routeResponseSelectorCoverageMap = new WeakMap<RouteNode, Map<string, "static" | "opaque" | "runtime">>();
-  const jobValidatorsMap = new WeakMap<JobNode, string>();
-  const jobCoveredMap = new WeakMap<JobNode, Set<JobContractBoundary>>();
+  const routeLookupKey = (controller: ControllerNode, route: RouteNode): string =>
+    `${controller.file ?? ""}\0${controller.importPath ?? ""}\0${controller.className}\0${controller.path}\0${route.method}\0${route.path}\0${route.handler}`;
+  const jobLookupKey = (job: JobNode): string =>
+    `${job.className}\0${job.name}\0${job.serviceKey}\0${job.input ?? ""}\0${job.output ?? ""}`;
+
+  const routeValidatorsMap = new Map<string, string>();
+  const routeDecodersMap = new Map<string, string>();
+  const routeSerializersMap = new Map<string, string>();
+  const routeCoveredMap = new Map<string, Set<RouteContractBoundary>>();
+  const routeResponseSelectorCoverageMap = new Map<string, Map<string, "static" | "opaque" | "runtime">>();
+  const jobValidatorsMap = new Map<string, string>();
+  const jobCoveredMap = new Map<string, Set<JobContractBoundary>>();
 
   for (const mod of modules) {
     for (const controller of mod.controllers) {
       for (const route of controller.routes) {
+        const rKey = routeLookupKey(controller, route);
         const responseEntries = normalizedResponsePairs(route.responses);
         const hasResponseMap = responseEntries.length > 0;
         const validatorProps: string[] = [];
@@ -2023,7 +2026,7 @@ export function collectCompiledRouteValidators(
               allResponsesCovered = false;
             }
           }
-          routeResponseSelectorCoverageMap.set(route, selectorCoverage);
+          routeResponseSelectorCoverageMap.set(rKey, selectorCoverage);
           if (responseValProps.length > 0) {
             validatorProps.push(`responses: { ${responseValProps.join(", ")} }`);
           }
@@ -2036,19 +2039,20 @@ export function collectCompiledRouteValidators(
         }
 
         if (validatorProps.length > 0 && enableInlineValidators) {
-          routeValidatorsMap.set(route, `validators: { ${validatorProps.join(", ")} }`);
+          routeValidatorsMap.set(rKey, `validators: { ${validatorProps.join(", ")} }`);
         }
         if (decoderProps.length > 0) {
-          routeDecodersMap.set(route, `decoders: { ${decoderProps.join(", ")} }`);
+          routeDecodersMap.set(rKey, `decoders: { ${decoderProps.join(", ")} }`);
         }
         if (serializerProps.length > 0) {
-          routeSerializersMap.set(route, `serializers: { ${serializerProps.join(", ")} }`);
+          routeSerializersMap.set(rKey, `serializers: { ${serializerProps.join(", ")} }`);
         }
-        routeCoveredMap.set(route, covered);
+        routeCoveredMap.set(rKey, covered);
       }
     }
 
     for (const job of mod.jobs ?? []) {
+      const jKey = jobLookupKey(job);
       const jobValProps: string[] = [];
       const covered = new Set<JobContractBoundary>();
       for (const boundary of ["input", "output"] as const) {
@@ -2066,9 +2070,9 @@ export function collectCompiledRouteValidators(
         }
       }
       if (jobValProps.length > 0 && enableInlineValidators) {
-        jobValidatorsMap.set(job, `validators: { ${jobValProps.join(", ")} }`);
+        jobValidatorsMap.set(jKey, `validators: { ${jobValProps.join(", ")} }`);
       }
-      jobCoveredMap.set(job, covered);
+      jobCoveredMap.set(jKey, covered);
     }
   }
 
@@ -2098,16 +2102,16 @@ export function collectCompiledRouteValidators(
     validatorCount: inlineEntries.length > 0 ? inlineEntries.length : moduleEntries.length,
     decoderCount: decoderEntries.length,
     serializerCount: serializerEntries.length,
-    renderRouteValidatorsProperty: (_controller, route) => routeValidatorsMap.get(route),
-    renderRouteDecodersProperty: (_controller, route) => routeDecodersMap.get(route),
-    renderRouteSerializersProperty: (_controller, route) => routeSerializersMap.get(route),
-    renderJobValidatorsProperty: (job) => jobValidatorsMap.get(job),
-    isRouteBoundaryStaticallyCovered: (_controller, route, field) =>
-      routeCoveredMap.get(route)?.has(field) === true,
-    classifyRouteResponseSelectorCoverage: (_controller, route, selector, _symbol) =>
-      routeResponseSelectorCoverageMap.get(route)?.get(selector) ?? "runtime",
+    renderRouteValidatorsProperty: (controller, route) => routeValidatorsMap.get(routeLookupKey(controller, route)),
+    renderRouteDecodersProperty: (controller, route) => routeDecodersMap.get(routeLookupKey(controller, route)),
+    renderRouteSerializersProperty: (controller, route) => routeSerializersMap.get(routeLookupKey(controller, route)),
+    renderJobValidatorsProperty: (job) => jobValidatorsMap.get(jobLookupKey(job)),
+    isRouteBoundaryStaticallyCovered: (controller, route, field) =>
+      routeCoveredMap.get(routeLookupKey(controller, route))?.has(field) === true,
+    classifyRouteResponseSelectorCoverage: (controller, route, selector, _symbol) =>
+      routeResponseSelectorCoverageMap.get(routeLookupKey(controller, route))?.get(selector) ?? "runtime",
     isJobBoundaryStaticallyCovered: (job, field) =>
-      jobCoveredMap.get(job)?.has(field) === true,
+      jobCoveredMap.get(jobLookupKey(job))?.has(field) === true,
   };
 }
 

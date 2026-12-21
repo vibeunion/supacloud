@@ -86,6 +86,8 @@ export interface ZenStackIdentityTransactionOptions {
 export const ZENSTACK_SESSION_SQL = Object.freeze({
   setJwtClaims: "SELECT set_config('request.jwt.claims', $1, true)",
   setStatementTimeout: "SELECT set_config('statement_timeout', $1, true)",
+  setSessionContext:
+    "SELECT set_config('statement_timeout', $1, true) AS timeout_cfg, set_config('request.jwt.claims', $2, true) AS claims_cfg",
   advisoryXactLock: "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
 });
 
@@ -157,10 +159,11 @@ export function createZenStackDatabase<S extends SchemaDef>(schema: S, pool: Bun
             if (localRoleSql !== undefined) {
               await tx.$queryRawUnsafe<unknown>(localRoleSql);
             }
-            if (timeoutValue !== undefined) {
+            if (timeoutValue !== undefined && serializedClaims !== undefined) {
+              await tx.$queryRawUnsafe<unknown>(ZENSTACK_SESSION_SQL.setSessionContext, timeoutValue, serializedClaims);
+            } else if (timeoutValue !== undefined) {
               await tx.$queryRawUnsafe<unknown>(ZENSTACK_SESSION_SQL.setStatementTimeout, timeoutValue);
-            }
-            if (serializedClaims !== undefined) {
+            } else if (serializedClaims !== undefined) {
               await tx.$queryRawUnsafe<unknown>(ZENSTACK_SESSION_SQL.setJwtClaims, serializedClaims);
             }
             const assertActive = () => { assertOpen(); if (!active) throw new Error("Command transaction is closed"); };

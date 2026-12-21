@@ -39,6 +39,7 @@ test("fixed legacy fixture upgrades, compiles, types, serves and restores from a
       await symlink(join(dependencies, name), join(root, "node_modules", name), "dir");
     }
     for (const name of await readdir(join(dependencies, "@supacloud"))) {
+      if (name === "elysia") continue;
       await symlink(join(dependencies, "@supacloud", name), join(root, "node_modules/@supacloud", name), "dir");
     }
     await symlink(resolve(import.meta.dir, ".."), join(root, "node_modules/@supacloud/elysia"), "dir");

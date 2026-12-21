@@ -4,8 +4,10 @@
  */
 
 import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
+import type { DataCatalogDocument } from "./data-catalog";
 import type { IncrementalProgramSession } from "./program";
 import type { PiiFieldRule } from "./pii-codegen";
+import type { CollectedCompiledRouteValidators } from "./route-schema-aot";
 
 export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 
@@ -1103,12 +1105,23 @@ export interface CompileResult {
   stats?: CompileStats;
 }
 
+export type CompilerIncrementalStage =
+  | "zmodel-catalog"
+  | "validators"
+  | "public-contracts"
+  | "permissions"
+  | "application-di";
+
 export interface CompileStats {
   cacheHit: boolean;
   changedFiles: string[];
   affectedModules: string[];
   reanalyzedModules?: string[];
   reusedModules?: string[];
+  reusedStages?: CompilerIncrementalStage[];
+  regeneratedStages?: CompilerIncrementalStage[];
+  semanticHash?: string;
+  contractStageHash?: string;
 }
 
 export interface CheckProjectResult {
@@ -1157,6 +1170,118 @@ export interface CachedModuleEntry {
   diagnostics?: Diagnostic[];
 }
 
+export interface CachedFileAnalysisEntry {
+  readonly hash: string;
+  readonly forbidDirectRuntimeExecution: boolean;
+  readonly diagnostics: Diagnostic[];
+}
+
+export interface CachedFileImportsEntry {
+  readonly hash: string;
+  /** Normalized project-relative paths of resolved local module imports. */
+  readonly imports: string[];
+  /** True when the file declares global/module augmentations or is a non-module script. */
+  readonly isAmbientOrGlobal: boolean;
+}
+
+export interface CachedCommandBoundaryEntry {
+  readonly closureHash: string;
+  readonly signature: string;
+  readonly diagnostics: Diagnostic[];
+}
+
+export interface CachedProductionSafetyEntry {
+  readonly configHash: string;
+  readonly closureHash: string;
+  readonly diagnostics: Diagnostic[];
+}
+
+export interface CachedGeneratedArtifactSafetyEntry {
+  readonly hash: string;
+  readonly strict: boolean;
+  readonly diagnostics: Diagnostic[];
+}
+
+export interface CachedSqlCatalogLintEntry {
+  readonly catalogHash: string;
+  readonly contentHash: string;
+  readonly diagnostics: Diagnostic[];
+}
+
+export interface CompilerStageCache {
+  zmodel?: {
+    readonly inputHash: string;
+    readonly catalogHash: string;
+    readonly catalog?: DataCatalogDocument;
+    readonly zmodelSource?: string;
+    readonly diagnostics: Diagnostic[];
+  };
+  databaseGovernance?: {
+    readonly inputHash: string;
+    readonly diagnostics: Diagnostic[];
+  };
+  rlsIndexLint?: {
+    readonly inputHash: string;
+    readonly diagnostics: Diagnostic[];
+  };
+  sqlCatalogLintByFile?: Map<string, CachedSqlCatalogLintEntry>;
+  catalogArtifacts?: {
+    readonly stageHash: string;
+    readonly piiCode?: string;
+    readonly modelsSchemaCode?: string;
+    readonly txCode?: string;
+    readonly factoriesCode?: string;
+    readonly uiCatalogCode?: string;
+    readonly rlsMatrixCode?: string;
+    readonly fsmCode?: string;
+    readonly hybridSearchCode?: string;
+    readonly devPersonasCode?: string;
+    readonly outboxEventsCode?: string;
+    readonly approvalsCode?: string;
+    readonly officeContractsCode?: string;
+    readonly contractSnapshotJson?: string;
+  };
+  validators?: {
+    readonly stageHash: string;
+    readonly compiled: CollectedCompiledRouteValidators;
+  };
+  publicContracts?: {
+    readonly stageHash: string;
+    readonly contractsManifestJson: string;
+    readonly clientCode?: string;
+    readonly openApiCode?: string;
+    readonly llmsTxt?: string;
+    readonly modelContextManifestJson?: string;
+    readonly commandsCode?: string;
+    readonly cacheTagsCode?: string;
+    readonly apiSmokeCode?: string;
+  };
+  permissions?: {
+    readonly stageHash: string;
+    readonly permissionsCode?: string;
+    readonly permissionsManifestJson?: string;
+  };
+  application?: {
+    readonly stageHash: string;
+    readonly applicationCode: string;
+    readonly manifestJson: string;
+    readonly executionPlan: CompiledExecutionManifest;
+    readonly healthCode?: string;
+    readonly envCode?: string;
+    readonly featureManifestCode?: string;
+    readonly slicesCode?: string;
+    readonly queryBridgeCode?: string;
+    readonly i18nCode?: string;
+    readonly aiDigestMarkdown?: string;
+  };
+  lastStageStats?: {
+    readonly reusedStages: CompilerIncrementalStage[];
+    readonly regeneratedStages: CompilerIncrementalStage[];
+    readonly semanticHash: string;
+    readonly contractStageHash: string;
+  };
+}
+
 export interface DependencyGraphCache {
   /** Cached modules by module name. */
   modules: Map<string, CachedModuleEntry>;
@@ -1168,6 +1293,20 @@ export interface DependencyGraphCache {
   dependencyGraph?: DependencyGraphIndex;
   /** Content hashes for generated artifacts, used by the incremental emitter. */
   generatedHashes?: Map<string, string>;
+  /** Per-file single-file AST diagnostics (scanRuntimeDi & scanEffectRuntimeEscapes). */
+  fileAnalysisByFile?: Map<string, CachedFileAnalysisEntry>;
+  /** Per-file resolved local imports in the analysis program. */
+  fileImportsByFile?: Map<string, CachedFileImportsEntry>;
+  /** Per-file command boundary diagnostics keyed by transitive import closure + command boundary signature. */
+  commandBoundaryByFile?: Map<string, CachedCommandBoundaryEntry>;
+  /** Per-file resolved local imports in the strict production safety program. */
+  strictFileImportsByFile?: Map<string, CachedFileImportsEntry>;
+  /** Per-file production source type-safety diagnostics keyed by transitive import closure. */
+  productionSafetyByFile?: Map<string, CachedProductionSafetyEntry>;
+  /** Per-artifact generated type-safety diagnostics keyed by artifact content SHA-256. */
+  generatedSafetyByFile?: Map<string, CachedGeneratedArtifactSafetyEntry>;
+  /** Roslyn-style fine-grained semantic stage caches. */
+  stageCache?: CompilerStageCache;
   lastStats?: {
     reusedModules: string[];
     reanalyzedModules: string[];

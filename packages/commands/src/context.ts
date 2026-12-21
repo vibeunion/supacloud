@@ -98,20 +98,33 @@ export function commandContext<Input, Result, Transaction>(definition: Persisten
     await session.lock(request.reference);
     await authorize(session, request, principal);
   };
-  const find = async (
-    session: CommandStoreSession<Transaction>, request: Prepared<Input>, kind: StoredCommand["kind"],
-  ): Promise<DurableCommandReceipt<Result> | null> => {
-    const stored = await session.read(request.reference);
-    if (stored === null) return null;
-    if (stored.inputFingerprint !== request.fingerprint || stored.kind !== kind) throw new CommandError("COMMAND_IDEMPOTENCY_CONFLICT");
+  const decodeStoredReceipt = (
+    stored: StoredCommand,
+    request: Prepared<Input>,
+    kind: StoredCommand["kind"],
+  ): DurableCommandReceipt<Result> => {
+    if (stored.inputFingerprint !== request.fingerprint || stored.kind !== kind) {
+      throw new CommandError("COMMAND_IDEMPOTENCY_CONFLICT");
+    }
     try {
       const receipt = decodeDurableCommandReceipt(stored.receipt, definition.result);
       for (const key of ["tenantId", "actorId", "command", "operationId"] as const) {
         if (receipt[key] !== request.reference[key]) throw new Error("Mismatched receipt");
       }
-      if (kind === "transactional" && (receipt.status !== "confirmed" || receipt.audit !== "complete")) throw new Error("Invalid receipt state");
+      if (kind === "transactional" && (receipt.status !== "confirmed" || receipt.audit !== "complete")) {
+        throw new Error("Invalid receipt state");
+      }
       return receipt;
-    } catch { throw new CommandError("COMMAND_RECEIPT_INVALID"); }
+    } catch {
+      throw new CommandError("COMMAND_RECEIPT_INVALID");
+    }
+  };
+  const find = async (
+    session: CommandStoreSession<Transaction>, request: Prepared<Input>, kind: StoredCommand["kind"],
+  ): Promise<DurableCommandReceipt<Result> | null> => {
+    const stored = await session.read(request.reference);
+    if (stored === null) return null;
+    return decodeStoredReceipt(stored, request, kind);
   };
   const transaction = async <T>(run: (session: CommandStoreSession<Transaction>) => Promise<T>): Promise<T> => {
     try { return await definition.store.transaction(run); }
@@ -144,6 +157,21 @@ export function commandContext<Input, Result, Transaction>(definition: Persisten
     await definition.audit.write?.(session.transaction, request.input, result);
     await session.audit(request.reference, event, details);
   };
+  const auditAndComplete = async (
+    session: CommandStoreSession<Transaction>,
+    request: Prepared<Input>,
+    result: Result,
+  ): Promise<DurableCommandReceipt<Result> | null> => {
+    const details: unknown = JSON.parse(canonicalCommandJson(definition.audit.details(request.input, result)));
+    await definition.audit.write?.(session.transaction, request.input, result);
+    if (typeof session.auditAndComplete === "function") {
+      const stored = await session.auditAndComplete(request.reference, event, details);
+      return stored === null ? null : decodeStoredReceipt(stored, request, "external");
+    }
+    await session.audit(request.reference, event, details);
+    await session.completeAudit(request.reference);
+    return find(session, request, "external");
+  };
   const insert = async (
     session: CommandStoreSession<Transaction>, request: Prepared<Input>,
     kind: StoredCommand["kind"], raw?: { result: unknown },
@@ -154,5 +182,31 @@ export function commandContext<Input, Result, Transaction>(definition: Persisten
       : { ...reference, status: "confirmed", audit: "complete", result: raw.result };
     await session.insert({ receipt, kind, inputFingerprint: request.fingerprint, inputPayload: request.payload });
   };
-  return { prepare, lock, find, restore, transaction, audit, insert };
+  const insertTransactionalWithAudit = async (
+    session: CommandStoreSession<Transaction>,
+    request: Prepared<Input>,
+    rawResult: unknown,
+    typedResult: Result,
+  ): Promise<DurableCommandReceipt<Result> | null> => {
+    if (typeof session.insertWithAudit !== "function") {
+      await insert(session, request, "transactional", { result: rawResult });
+      await audit(session, request, typedResult);
+      return null;
+    }
+    const details: unknown = JSON.parse(canonicalCommandJson(definition.audit.details(request.input, typedResult)));
+    await definition.audit.write?.(session.transaction, request.input, typedResult);
+    const reference = { ...request.reference, dispatchKey: crypto.randomUUID() };
+    const receipt: DurableCommandReceipt<unknown> = {
+      ...reference,
+      status: "confirmed",
+      audit: "complete",
+      result: rawResult,
+    };
+    const stored = await session.insertWithAudit(
+      { receipt, kind: "transactional", inputFingerprint: request.fingerprint, inputPayload: request.payload },
+      { event, details },
+    );
+    return decodeStoredReceipt(stored, request, "transactional");
+  };
+  return { prepare, lock, find, restore, transaction, audit, auditAndComplete, insert, insertTransactionalWithAudit };
 }

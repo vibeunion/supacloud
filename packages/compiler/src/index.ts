@@ -119,7 +119,7 @@ export type {
   AspectOperationInspection,
   GovernanceUpgradeAssessment,
 } from "./inspect";
-export { createSemanticSnapshot, createProjectSemanticSnapshot, diffSemanticSnapshots, diagnoseSemanticConflicts, createSemanticLens, parseSemanticSnapshot } from "./semantic";
+export { computeContractStageSignature, createSemanticSnapshot, createProjectSemanticSnapshot, diffSemanticSnapshots, diagnoseSemanticConflicts, createSemanticLens, parseSemanticSnapshot } from "./semantic";
 export type {
   SemanticChange, SemanticConflict, SemanticDeliveryInput, SemanticDiff, SemanticLens, SemanticLensOptions,
   SemanticNode, SemanticNodeKind,
@@ -211,6 +211,8 @@ export type {
   CommandNode,
   CompileOptions,
   CompilerHostTarget,
+  CompilerIncrementalStage,
+  CompilerStageCache,
   DatabaseGovernanceOptions,
   DefaultAspectsConfig,
   CompileResult,
@@ -527,6 +529,7 @@ export {
   assertCompatibleRuntimeAbi,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
+  compileSupacloudCompilerBinary,
   detectHostLibc,
   detectHostRuntimeAbi,
   probeBunToolchainAbi,
@@ -541,6 +544,7 @@ export type {
   StandaloneBunBinaryErrorCode,
   StandaloneBunBinaryOptions,
   StandaloneBunCompileMode,
+  SupacloudCompilerBinaryOptions,
 } from "./standalone-binary";
 export {
   ZeroEvalBundleVerificationError,

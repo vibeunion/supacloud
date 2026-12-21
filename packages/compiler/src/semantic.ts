@@ -4,11 +4,13 @@ import type {
   CommandNode,
   ControllerNode,
   EffectRouteNode,
+  JobNode,
   ModuleNode,
   RouteNode,
 } from "./types";
 import { canonical, digest, sourceInventory } from "./delivery-files";
 import { validateEffectPolicies } from "./effect-governance";
+import { routeSchemaGraphKey } from "./route-schema-aot";
 import { joinRoutePaths, publicRouteKey } from "./util";
 
 /** The version of the semantic projection, independent from generated artifact versions. */
@@ -271,6 +273,172 @@ function migrationEntries(delivery: SemanticDeliveryInput | undefined): Array<{ 
   });
 }
 
+function resolveSymbolSchemaDigest(
+  graph: ApplicationGraph,
+  importPath: string | undefined,
+  symbol: string | undefined,
+): string | undefined {
+  if (!symbol) return undefined;
+  const strippedPath = importPath?.replace(/^(?:\.\/)+/, "");
+  const candidateKeys = [
+    routeSchemaGraphKey(importPath, symbol),
+    ...(strippedPath && strippedPath !== importPath ? [routeSchemaGraphKey(strippedPath, symbol)] : []),
+    ...(strippedPath ? [routeSchemaGraphKey(`./${strippedPath}`, symbol)] : []),
+    routeSchemaGraphKey(undefined, symbol),
+  ];
+  for (const key of candidateKeys) {
+    const resolved = graph.routeSchemas?.[key];
+    if (resolved !== undefined) {
+      return `schema:${digest(canonical(resolved))}`;
+    }
+  }
+  for (const key of candidateKeys) {
+    const skipped = graph.routeSchemaSkips?.[key];
+    if (skipped !== undefined) {
+      return `skip:${skipped}`;
+    }
+  }
+  return undefined;
+}
+
+function routeContractSchemaDigests(
+  graph: ApplicationGraph,
+  controller: ControllerNode,
+  route: RouteNode,
+): Record<string, unknown> | undefined {
+  if (!graph.routeSchemas && !graph.routeSchemaSkips) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+    const symbol = route[field];
+    if (!symbol) continue;
+    const resolved = resolveSymbolSchemaDigest(graph, controller.schemaImports?.[symbol], symbol);
+    if (resolved !== undefined) out[field] = resolved;
+  }
+  if (route.responses) {
+    const responseMap: Record<string, string> = {};
+    for (const [selector, symbol] of Object.entries(route.responses).sort(([a], [b]) => compare(a, b))) {
+      const resolved = resolveSymbolSchemaDigest(graph, controller.schemaImports?.[symbol], symbol);
+      if (resolved !== undefined) responseMap[selector] = resolved;
+    }
+    if (Object.keys(responseMap).length > 0) out["responses"] = responseMap;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function jobContractSchemaDigests(
+  graph: ApplicationGraph,
+  job: JobNode,
+): Record<string, string> | undefined {
+  if (!graph.routeSchemas && !graph.routeSchemaSkips) return undefined;
+  const out: Record<string, string> = {};
+  for (const field of ["input", "output"] as const) {
+    const symbol = job[field];
+    if (!symbol) continue;
+    const resolved = resolveSymbolSchemaDigest(graph, job.schemaImports?.[symbol], symbol);
+    if (resolved !== undefined) out[field] = resolved;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Deterministic contract-level semantic signature covering public HTTP routes,
+ * resolved static JSON Schema / TypeBox digests, governed commands, jobs, queries,
+ * permissions, feature transitions, and GraphQL contracts — independent of method
+ * bodies and internal DI provider/constructor wiring.
+ */
+export function computeContractStageSignature(graph: ApplicationGraph): string {
+  const modulesProjection = graph.modules.map((module) => ({
+    name: module.name,
+    featureSpec: module.featureSpec ? safeValue(module.featureSpec) : undefined,
+    commands: module.commands.map((cmd) => ({
+      name: cmd.name,
+      className: cmd.className,
+      permission: cmd.permission,
+      transaction: cmd.transaction,
+      audit: cmd.audit,
+      idempotency: cmd.idempotency,
+      tenantScope: cmd.tenantScope,
+      rpc: cmd.rpc,
+      branches: cmd.branches,
+      branchesFallback: cmd.branchesFallback,
+      standalone: cmd.standalone,
+    })),
+    queries: module.queries.map((q) => ({
+      name: q.name,
+      className: q.className,
+      permission: q.permission,
+      tenantScope: q.tenantScope,
+    })),
+    jobs: (module.jobs ?? []).map((job) => ({
+      name: job.name,
+      className: job.className,
+      serviceKey: job.serviceKey,
+      input: job.input,
+      output: job.output,
+      schemaKinds: job.schemaKinds,
+      schemaImports: job.schemaImports,
+      schemaDigests: jobContractSchemaDigests(graph, job),
+      mode: job.mode,
+      timeoutSec: job.timeoutSec,
+      maxAttempts: job.maxAttempts,
+      idempotency: job.idempotency,
+      tenantScope: job.tenantScope,
+      schedule: job.schedule,
+    })),
+    controllers: module.controllers.map((controller) => ({
+      className: controller.className,
+      path: controller.path,
+      importPath: controller.importPath,
+      schemaImports: controller.schemaImports,
+      routes: controller.routes.map((route) => ({
+        method: route.method,
+        path: route.path,
+        handler: route.handler,
+        body: route.body,
+        params: route.params,
+        query: route.query,
+        headers: route.headers,
+        cookie: route.cookie,
+        response: route.response,
+        responses: route.responses,
+        schemaKinds: route.schemaKinds,
+        schemaDigests: routeContractSchemaDigests(graph, controller, route),
+        contract: route.contract,
+        nativeResponse: route.nativeResponse,
+        parse: route.parse,
+        allowDeleteBody: route.allowDeleteBody,
+        permission: route.permission,
+        auth: route.auth,
+        idempotency: route.idempotency,
+        command: route.command,
+        tags: route.tags,
+        invalidateTags: route.invalidateTags,
+        guards: route.guards,
+        canMatch: route.canMatch,
+        canDeactivate: route.canDeactivate,
+        resolvers: route.resolvers,
+        redirectTo: route.redirectTo,
+        pathMatch: route.pathMatch,
+        pathParams: route.pathParams,
+        paramBindings: route.paramBindings,
+        queryBindings: route.queryBindings,
+        hasBodyBinding: route.hasBodyBinding,
+        handlerParams: route.handlerParams,
+        paramTransforms: route.paramTransforms,
+        paramDefaults: route.paramDefaults,
+        queryTransforms: route.queryTransforms,
+        queryDefaults: route.queryDefaults,
+        title: route.title,
+        data: route.data,
+      })),
+    })),
+  }));
+  return digest(canonical({
+    modules: modulesProjection,
+    graphql: graph.graphql ? safeValue(graph.graphql) : undefined,
+  }));
+}
+
 /** Build a deterministic, source-location-free semantic projection of the static graph. */
 export function createSemanticSnapshot(graph: ApplicationGraph, options: SemanticSnapshotOptions = {}): SemanticSnapshot {
   const sourceHashes = Object.fromEntries(Object.entries(options.sourceHashes ?? {}).sort(([left], [right]) => compare(left, right)));
@@ -285,6 +453,20 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
 
   for (const module of [...graph.modules].sort((left, right) => compare(left.name, right.name))) {
     const moduleId = `module:${module.name}`;
+    const controllerDi = [...module.controllers]
+      .sort((left, right) => compare(left.className, right.className))
+      .map((controller) => ({
+        className: controller.className,
+        scope: controller.scope,
+        deps: sorted(controller.deps),
+        ...(controller.dependencyOptions ? { dependencyOptions: controller.dependencyOptions } : {}),
+        ...(controller.optionalDeps ? { optionalDeps: sorted(controller.optionalDeps) } : {}),
+        ...(controller.selfDeps ? { selfDeps: sorted(controller.selfDeps) } : {}),
+        ...(controller.skipSelfDeps ? { skipSelfDeps: sorted(controller.skipSelfDeps) } : {}),
+        ...(controller.hostDeps ? { hostDeps: sorted(controller.hostDeps) } : {}),
+        ...(controller.hasOnInit ? { hasOnInit: controller.hasOnInit } : {}),
+        ...(controller.hasOnDestroy ? { hasOnDestroy: controller.hasOnDestroy } : {}),
+      }));
     nodes.push(node("module", moduleId, module.name, {
       name: module.name,
       imports: sorted(module.imports),
@@ -293,6 +475,7 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
       resources: sorted(module.resources ?? []),
       aspects: aspectNames(module.aspects),
       featureSpec: module.featureSpec,
+      ...(controllerDi.length > 0 ? { controllers: controllerDi } : {}),
     }, module.imports.map(imported => `module:${imported}`), module.name, module.file, sourceHashes));
 
     for (const provider of [...module.providers].sort((left, right) => compare(left.token, right.token))) {
@@ -322,11 +505,13 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
             effect: effectValue(route.effect), effectMode: route.effectMode,
           }, [routeId], module.name, controller.file, sourceHashes));
         }
-        if (route.contract || route.schemaKinds || route.body || route.params || route.query || route.response || route.responses) {
+        if (route.contract || route.schemaKinds || route.body || route.params || route.query || route.headers || route.cookie || route.response || route.responses) {
+          const schemaDigests = routeContractSchemaDigests(graph, controller, route);
           nodes.push(node("contract", `${routeId}/contract`, `${route.method} ${path}`, {
             contract: route.contract, schemaKinds: route.schemaKinds, body: route.body,
             params: route.params, query: route.query, headers: route.headers, cookie: route.cookie,
             response: route.response, responses: route.responses,
+            ...(schemaDigests === undefined ? {} : { schemaDigests }),
           }, [routeId], module.name, controller.file, sourceHashes));
         }
       }
@@ -339,11 +524,13 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
       addPermission(command.permission, commandId);
     }
     for (const job of [...(module.jobs ?? [])].sort((left, right) => compare(left.name, right.name))) {
+      const schemaDigests = jobContractSchemaDigests(graph, job);
       nodes.push(node("job", `${moduleId}/job:${job.name}`, job.name, {
         name: job.name, className: job.className, serviceKey: job.serviceKey, scope: job.scope,
         input: job.input, output: job.output, schemaKinds: job.schemaKinds, mode: job.mode,
         timeoutSec: job.timeoutSec, maxAttempts: job.maxAttempts, idempotency: job.idempotency,
         tenantScope: job.tenantScope, uses: sortedValues(job.uses), aspects: aspectNames(job.aspects),
+        ...(schemaDigests === undefined ? {} : { schemaDigests }),
       }, [moduleId, ...(job.uses ?? []).map(use => `resource:${use.resource}`)], module.name, module.file, sourceHashes));
     }
     for (const query of [...module.queries].sort((left, right) => compare(left.name, right.name))) {
@@ -414,8 +601,8 @@ function categoryFor(node: SemanticNode): SemanticChange["category"] {
 
 function riskFor(node: SemanticNode, reasons: string[], type: SemanticChange["type"]): SemanticChange["risk"] {
   if (type === "removed" || node.kind === "permission" || node.kind === "migration") return "breaking";
-  if (node.kind === "route" || node.kind === "command" || node.kind === "contract" || node.kind === "effect") {
-    if (reasons.some(reason => /permission|transaction|idempotency|response|body|params|query|effect|rpc|migration/i.test(reason))) return "breaking";
+  if (node.kind === "route" || node.kind === "command" || node.kind === "contract" || node.kind === "effect" || node.kind === "job") {
+    if (reasons.some(reason => /permission|transaction|idempotency|response|body|params|query|headers|cookie|input|output|effect|rpc|migration/i.test(reason))) return "breaking";
     return "behavioral";
   }
   return "informational";

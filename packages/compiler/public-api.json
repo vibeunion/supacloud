@@ -21,7 +21,7 @@
     {
       "name": "analyzeProject",
       "kind": "value",
-      "signature": "export declare function analyzeProject(rootDir: string, include?: readonly string[], cache?: DependencyGraphCache, changedPaths?: string[], effectOptions?: EffectCompilerOptions): Promise<ApplicationGraph>;"
+      "signature": "export declare function analyzeProject(rootDir: string, include?: readonly string[], cache?: DependencyGraphCache, changedPaths?: string[], effectOptions?: EffectCompilerOptions, outDir?: string): Promise<ApplicationGraph>;"
     },
     {
       "name": "ANGULAR_ENTERPRISE_RULES",
@@ -439,6 +439,16 @@
       "signature": "export type CompilerHostTarget = \"elysia\" | \"bun-native\";"
     },
     {
+      "name": "CompilerIncrementalStage",
+      "kind": "type",
+      "signature": "export type CompilerIncrementalStage = \"zmodel-catalog\" | \"validators\" | \"public-contracts\" | \"permissions\" | \"application-di\";"
+    },
+    {
+      "name": "CompilerStageCache",
+      "kind": "type",
+      "signature": "export interface CompilerStageCache {\n    zmodel?: {\n        readonly inputHash: string;\n        readonly catalogHash: string;\n        readonly catalog?: DataCatalogDocument;\n        readonly zmodelSource?: string;\n        readonly diagnostics: Diagnostic[];\n    };\n    databaseGovernance?: {\n        readonly inputHash: string;\n        readonly diagnostics: Diagnostic[];\n    };\n    rlsIndexLint?: {\n        readonly inputHash: string;\n        readonly diagnostics: Diagnostic[];\n    };\n    sqlCatalogLintByFile?: Map<string, CachedSqlCatalogLintEntry>;\n    catalogArtifacts?: {\n        readonly stageHash: string;\n        readonly piiCode?: string;\n        readonly modelsSchemaCode?: string;\n        readonly txCode?: string;\n        readonly factoriesCode?: string;\n        readonly uiCatalogCode?: string;\n        readonly rlsMatrixCode?: string;\n        readonly fsmCode?: string;\n        readonly hybridSearchCode?: string;\n        readonly devPersonasCode?: string;\n        readonly outboxEventsCode?: string;\n        readonly approvalsCode?: string;\n        readonly officeContractsCode?: string;\n        readonly contractSnapshotJson?: string;\n    };\n    validators?: {\n        readonly stageHash: string;\n        readonly compiled: CollectedCompiledRouteValidators;\n    };\n    publicContracts?: {\n        readonly stageHash: string;\n        readonly contractsManifestJson: string;\n        readonly clientCode?: string;\n        readonly openApiCode?: string;\n        readonly llmsTxt?: string;\n        readonly modelContextManifestJson?: string;\n        readonly commandsCode?: string;\n        readonly cacheTagsCode?: string;\n        readonly apiSmokeCode?: string;\n    };\n    permissions?: {\n        readonly stageHash: string;\n        readonly permissionsCode?: string;\n        readonly permissionsManifestJson?: string;\n    };\n    application?: {\n        readonly stageHash: string;\n        readonly applicationCode: string;\n        readonly manifestJson: string;\n        readonly executionPlan: CompiledExecutionManifest;\n        readonly healthCode?: string;\n        readonly envCode?: string;\n        readonly featureManifestCode?: string;\n        readonly slicesCode?: string;\n        readonly queryBridgeCode?: string;\n        readonly i18nCode?: string;\n        readonly aiDigestMarkdown?: string;\n    };\n    lastStageStats?: {\n        readonly reusedStages: CompilerIncrementalStage[];\n        readonly regeneratedStages: CompilerIncrementalStage[];\n        readonly semanticHash: string;\n        readonly contractStageHash: string;\n    };\n}"
+    },
+    {
       "name": "compileStandaloneBunBinary",
       "kind": "value",
       "signature": "export declare function compileStandaloneBunBinary(options: StandaloneBunBinaryOptions): Promise<StandaloneBunBinaryArtifact>;"
@@ -471,7 +481,12 @@
     {
       "name": "CompileStats",
       "kind": "type",
-      "signature": "export interface CompileStats {\n    cacheHit: boolean;\n    changedFiles: string[];\n    affectedModules: string[];\n    reanalyzedModules?: string[];\n    reusedModules?: string[];\n}"
+      "signature": "export interface CompileStats {\n    cacheHit: boolean;\n    changedFiles: string[];\n    affectedModules: string[];\n    reanalyzedModules?: string[];\n    reusedModules?: string[];\n    reusedStages?: CompilerIncrementalStage[];\n    regeneratedStages?: CompilerIncrementalStage[];\n    semanticHash?: string;\n    contractStageHash?: string;\n}"
+    },
+    {
+      "name": "compileSupacloudCompilerBinary",
+      "kind": "value",
+      "signature": "export declare function compileSupacloudCompilerBinary(options: SupacloudCompilerBinaryOptions): Promise<StandaloneBunBinaryArtifact>;"
     },
     {
       "name": "compileTraits",
@@ -487,6 +502,11 @@
       "name": "CompileTypeBoxStaticValidatorOptions",
       "kind": "type",
       "signature": "export interface CompileTypeBoxStaticValidatorOptions {\n    readonly context?: TProperties;\n    readonly exportName?: string;\n    readonly typeImport?: TypeBoxStaticTypeImport;\n    readonly selfContained?: boolean;\n}"
+    },
+    {
+      "name": "computeContractStageSignature",
+      "kind": "value",
+      "signature": "export declare function computeContractStageSignature(graph: ApplicationGraph): string;"
     },
     {
       "name": "ContextGovernanceSkippedAspect",
@@ -786,7 +806,7 @@
     {
       "name": "DependencyGraphCache",
       "kind": "type",
-      "signature": "export interface DependencyGraphCache {\n    modules: Map<string, CachedModuleEntry>;\n    fileHashes: Map<string, string>;\n    programSession?: IncrementalProgramSession;\n    dependencyGraph?: DependencyGraphIndex;\n    generatedHashes?: Map<string, string>;\n    lastStats?: {\n        reusedModules: string[];\n        reanalyzedModules: string[];\n    };\n}"
+      "signature": "export interface DependencyGraphCache {\n    modules: Map<string, CachedModuleEntry>;\n    fileHashes: Map<string, string>;\n    programSession?: IncrementalProgramSession;\n    dependencyGraph?: DependencyGraphIndex;\n    generatedHashes?: Map<string, string>;\n    fileAnalysisByFile?: Map<string, CachedFileAnalysisEntry>;\n    fileImportsByFile?: Map<string, CachedFileImportsEntry>;\n    commandBoundaryByFile?: Map<string, CachedCommandBoundaryEntry>;\n    strictFileImportsByFile?: Map<string, CachedFileImportsEntry>;\n    productionSafetyByFile?: Map<string, CachedProductionSafetyEntry>;\n    generatedSafetyByFile?: Map<string, CachedGeneratedArtifactSafetyEntry>;\n    stageCache?: CompilerStageCache;\n    lastStats?: {\n        reusedModules: string[];\n        reanalyzedModules: string[];\n    };\n}"
     },
     {
       "name": "DependencyGraphIndex",
@@ -1361,7 +1381,7 @@
     {
       "name": "GenerateOptions",
       "kind": "type",
-      "signature": "export interface GenerateOptions extends Pick<ValidateOptions, \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"commandCapabilities\"> {\n    rootDir: string;\n    outDir: string;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    catalog?: DataCatalogDocument;\n    zmodelSource?: string;\n    envSchema?: EnvSchemaConfig;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    treeShakeUnusedProviders?: boolean;\n    staticRouteValidators?: {\n        readonly importPath: string;\n        readonly exportName: string;\n    };\n    artifactHashes?: Map<string, string>;\n}"
+      "signature": "export interface GenerateOptions extends Pick<ValidateOptions, \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"commandCapabilities\"> {\n    rootDir: string;\n    outDir: string;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    catalog?: DataCatalogDocument;\n    zmodelSource?: string;\n    envSchema?: EnvSchemaConfig;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    treeShakeUnusedProviders?: boolean;\n    staticRouteValidators?: {\n        readonly importPath: string;\n        readonly exportName: string;\n    };\n    artifactHashes?: Map<string, string>;\n    stageCache?: CompilerStageCache;\n    catalogHash?: string;\n    zmodelCatalogReused?: boolean;\n}"
     },
     {
       "name": "generateOutboxEventSchemasFromCatalog",
@@ -1801,7 +1821,7 @@
     {
       "name": "ModuleDependencyGraph",
       "kind": "both",
-      "signature": "export declare class ModuleDependencyGraph {\n    private readonly imports;\n    private readonly dependents;\n    private readonly fileOwners;\n    private readonly moduleMap;\n    constructor(modules?: ModuleNode[]);\n    rebuild(modules: ModuleNode[]): void;\n    private indexFile;\n    getModulesOwningFile(filePath: string): string[];\n    getAffectedModules(changedFiles: string[]): string[];\n    getDirectImports(moduleName: string): string[];\n    getDirectDependents(moduleName: string): string[];\n}"
+      "signature": "export declare class ModuleDependencyGraph {\n    private readonly imports;\n    private readonly dependents;\n    private readonly fileOwners;\n    private readonly moduleMap;\n    constructor(modules?: ModuleNode[], ownedFilesByModule?: ReadonlyMap<string, readonly string[]>);\n    rebuild(modules: ModuleNode[], ownedFilesByModule?: ReadonlyMap<string, readonly string[]>): void;\n    private indexFile;\n    getModulesOwningFile(filePath: string): string[];\n    getAffectedModules(changedFiles: string[]): string[];\n    getDirectImports(moduleName: string): string[];\n    getDirectDependents(moduleName: string): string[];\n}"
     },
     {
       "name": "ModuleNode",
@@ -2296,7 +2316,7 @@
     {
       "name": "scanGeneratedArtifacts",
       "kind": "value",
-      "signature": "export declare function scanGeneratedArtifacts(artifacts: Record<string, string | undefined>, strict?: boolean): Promise<Diagnostic[]>;"
+      "signature": "export declare function scanGeneratedArtifacts(artifacts: Record<string, string | undefined>, strict?: boolean, cache?: DependencyGraphCache): Promise<Diagnostic[]>;"
     },
     {
       "name": "scanProductionSource",
@@ -2451,7 +2471,7 @@
     {
       "name": "Stage2DerivedBinaryOptions",
       "kind": "type",
-      "signature": "export interface Stage2DerivedBinaryOptions {\n    readonly bundlePath: string;\n    readonly expectedSha256: string;\n    readonly outfile: string;\n    readonly objectId?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly disallowElysiaAdapter?: boolean;\n    readonly bunExecutable?: string;\n    readonly expectedBunVersion?: string;\n    readonly expectedBunRevision?: string;\n    readonly expectedRuntimeAbi?: BunRuntimeAbiDescriptor;\n    readonly timeoutMs?: number;\n    readonly maxOutputBytes?: number;\n}"
+      "signature": "export interface Stage2DerivedBinaryOptions {\n    readonly bundlePath: string;\n    readonly expectedSha256: string;\n    readonly outfile: string;\n    readonly objectId?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly pureAot?: boolean;\n    readonly disallowElysiaAdapter?: boolean;\n    readonly bunExecutable?: string;\n    readonly expectedBunVersion?: string;\n    readonly expectedBunRevision?: string;\n    readonly expectedRuntimeAbi?: BunRuntimeAbiDescriptor;\n    readonly timeoutMs?: number;\n    readonly maxOutputBytes?: number;\n}"
     },
     {
       "name": "StandaloneBunBinaryArtifact",
@@ -2471,7 +2491,7 @@
     {
       "name": "StandaloneBunBinaryOptions",
       "kind": "type",
-      "signature": "export interface StandaloneBunBinaryOptions {\n    readonly entrypoint: string;\n    readonly outfile: string;\n    readonly cwd?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly target?: string;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly bunExecutable?: string;\n    readonly verifyZeroEval?: boolean;\n}"
+      "signature": "export interface StandaloneBunBinaryOptions {\n    readonly entrypoint: string;\n    readonly outfile: string;\n    readonly cwd?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly target?: string;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly pureAot?: boolean;\n    readonly bunExecutable?: string;\n    readonly verifyZeroEval?: boolean;\n}"
     },
     {
       "name": "StandaloneBunCompileMode",
@@ -2522,6 +2542,11 @@
       "name": "SUPACLOUD_MIGRATIONS",
       "kind": "value",
       "signature": "export declare const SUPACLOUD_MIGRATIONS: SupaCloudMigration[];"
+    },
+    {
+      "name": "SupacloudCompilerBinaryOptions",
+      "kind": "type",
+      "signature": "export interface SupacloudCompilerBinaryOptions {\n    readonly outfile: string;\n    readonly cliEntrypoint?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly target?: string;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly bunExecutable?: string;\n}"
     },
     {
       "name": "SupaCloudConfig",
@@ -2606,7 +2631,7 @@
     {
       "name": "TypeSafetyScanOptions",
       "kind": "type",
-      "signature": "export interface TypeSafetyScanOptions extends TypeSafetyOptions {\n    rootDir: string;\n    include?: readonly string[];\n    outDir?: string;\n    strict?: boolean;\n}"
+      "signature": "export interface TypeSafetyScanOptions extends TypeSafetyOptions {\n    rootDir: string;\n    include?: readonly string[];\n    outDir?: string;\n    strict?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: readonly string[];\n}"
     },
     {
       "name": "validateEffectPolicies",

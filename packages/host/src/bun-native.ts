@@ -61,6 +61,7 @@ import type {
 } from "./mounts";
 import {
   runCompiledEffect,
+  runCompiledEffectSyncOrAsync,
   type CompiledEffectDescriptor,
   type SupaCloudEffectRuntime,
 } from "./effect";
@@ -305,6 +306,16 @@ export interface BunNativeCompiledRoute {
     handler: (...args: unknown[]) => unknown,
     context: unknown,
   ) => unknown | Promise<unknown>;
+  directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => unknown | Promise<unknown>;
+  directInvokerPositional?: (
+    controller: Record<string, unknown>,
+    handler: (...args: unknown[]) => unknown,
+    params: Record<string, unknown>,
+    query: Record<string, unknown>,
+    headers: Record<string, unknown>,
+    cookie: Record<string, unknown>,
+    body: unknown,
+  ) => unknown | Promise<unknown>;
   executionMode?: "direct" | "pipeline";
   command?: string;
   permission?: string;
@@ -487,11 +498,23 @@ export interface BunNativeApplicationOptions<RequestContext = unknown> {
    * lacks a compile-time static validator/decoder/serializer, preventing runtime fallback.
    */
   readonly requireStaticValidators?: boolean;
+  /**
+   * Deep-freeze aspect-wrapped HTTP handler return values before response serialization.
+   * Defaults to `false` to avoid recursive `Object.freeze` traversal on ephemeral JSON payloads.
+   */
+  readonly freezeAspectResults?: boolean;
+  /**
+   * Pre-built immutable static `Response` entries keyed by exact pathname (e.g. `"/robots.txt"`).
+   * Bound directly onto `Bun.serve({ routes })` when telemetry is inactive for zero-JS dispatch.
+   */
+  readonly staticRoutes?: Readonly<Record<string, Response>>;
 }
 
 export interface BunNativeServeOptions {
   readonly hostname?: string;
   readonly port: number;
+  /** Enable kernel `SO_REUSEPORT` multi-worker socket sharing (supported on Linux). */
+  readonly reusePort?: boolean;
 }
 
 export interface BunNativeServer {
@@ -536,12 +559,33 @@ export class BunNativeApplicationError extends ApplicationError {
   }
 }
 
+// Replaced at compile time by `--define __SUPACLOUD_PURE_AOT__=true` (or `pureAot: true`).
+// When true, Bun's bundler dead-code-eliminates `typebox/value` `HasCodec`, `Value.Check`,
+// and `Value.Clean` fallbacks entirely from standalone binaries.
+declare const __SUPACLOUD_PURE_AOT__: boolean | undefined;
+const IS_PURE_AOT: boolean = typeof __SUPACLOUD_PURE_AOT__ !== "undefined" && __SUPACLOUD_PURE_AOT__ === true;
+
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,512}$/u;
 const TYPEBOX_KIND = Symbol.for("TypeBox.Kind");
 const RESPONSE_STATUS_PATTERN = /^[1-5]\d{2}$/u;
 const RESPONSE_FAMILY_PATTERN = /^([1-5])(?:xx|XX)$/u;
 const JSON_CONTENT_TYPE_HEADERS = { "content-type": "application/json" } as const;
 const TEXT_CONTENT_TYPE_HEADERS = { "content-type": "text/plain;charset=utf-8" } as const;
+const STATIC_200_JSON_INIT: ResponseInit = Object.freeze({ status: 200, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_400_JSON_INIT: ResponseInit = Object.freeze({ status: 400, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_404_JSON_INIT: ResponseInit = Object.freeze({ status: 404, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_422_JSON_INIT: ResponseInit = Object.freeze({ status: 422, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_500_JSON_INIT: ResponseInit = Object.freeze({ status: 500, headers: JSON_CONTENT_TYPE_HEADERS });
+const STATIC_400_PARSE_BODY = '{"ok":false,"code":"PARSE_ERROR","message":"Request body could not be parsed"}';
+const STATIC_400_IDEMPOTENCY_BODY = '{"ok":false,"code":"IDEMPOTENCY_KEY_REQUIRED","message":"A valid Idempotency-Key header is required"}';
+const STATIC_404_NOT_FOUND_BODY = '{"ok":false,"code":"NOT_FOUND","message":"Route not found"}';
+const STATIC_422_VALIDATION_BODY = '{"ok":false,"code":"VALIDATION_ERROR","message":"Request validation failed"}';
+const STATIC_500_RESPONSE_VALIDATION_BODY = '{"ok":false,"code":"RESPONSE_VALIDATION_ERROR","message":"Response validation failed"}';
+const STATIC_500_INTERNAL_BODY = '{"ok":false,"code":"INTERNAL_ERROR","message":"Internal Server Error"}';
+const EMPTY_STRING_RECORD: Record<string, string> = Object.freeze({});
+const EMPTY_UNKNOWN_RECORD: Record<string, unknown> = Object.freeze({});
+const READONLY_EMPTY_SET_STATE: { status?: number; headers: Record<string, string | number | string[]> } =
+  Object.freeze({ headers: EMPTY_STRING_RECORD });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -661,13 +705,19 @@ function compileValidator(
   if (allowCodecWhenExplicit && typeof explicit === "function") {
     return explicit;
   }
-  if (HasCodec(schema) || hasTypeBoxCodec(schema)) {
+  if ((!IS_PURE_AOT && HasCodec(schema)) || hasTypeBoxCodec(schema)) {
     throw new BunNativeApplicationError(
       "TypeBox codec/transform schemas are not supported by the Bun native host",
       { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
     );
   }
   if (explicit !== undefined) return explicit;
+  if (IS_PURE_AOT) {
+    throw new BunNativeApplicationError(
+      "Pure AOT build (__SUPACLOUD_PURE_AOT__) requires compile-time static validators",
+      { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
+    );
+  }
   return (value: unknown) => Value.Check(schema, value);
 }
 
@@ -694,7 +744,7 @@ interface ResponseSchemaEntry {
 }
 
 function cleanResponseValue(schema: TSchema | undefined, value: unknown): unknown {
-  if (schema === undefined) return value;
+  if (IS_PURE_AOT || schema === undefined) return value;
   if (!isRecord(value) && !Array.isArray(value)) return value;
   try {
     return Value.Clean(schema, structuredClone(value));
@@ -1202,6 +1252,22 @@ export function defaultBunNativeErrorResponse(
     }, { status: commandErrorStatus(protocolCode) });
   }
   if (isPublicApplicationError(error)) {
+    if (error.details === undefined && error.metadata === undefined) {
+      if (
+        error.status === 400
+        && error.code === "IDEMPOTENCY_KEY_REQUIRED"
+        && error.message === "A valid Idempotency-Key header is required"
+      ) {
+        return new Response(STATIC_400_IDEMPOTENCY_BODY, STATIC_400_JSON_INIT);
+      }
+      if (
+        error.status === 500
+        && error.code === "RESPONSE_VALIDATION_ERROR"
+        && error.message === "Response validation failed"
+      ) {
+        return new Response(STATIC_500_RESPONSE_VALIDATION_BODY, STATIC_500_JSON_INIT);
+      }
+    }
     return Response.json({
       ok: false,
       code: error.code,
@@ -1211,31 +1277,15 @@ export function defaultBunNativeErrorResponse(
     }, { status: error.status });
   }
   if (frameworkCode === "PARSE") {
-    return Response.json({
-      ok: false,
-      code: "PARSE_ERROR",
-      message: "Request body could not be parsed",
-    }, { status: 400 });
+    return new Response(STATIC_400_PARSE_BODY, STATIC_400_JSON_INIT);
   }
   if (frameworkCode === "VALIDATION") {
-    return Response.json({
-      ok: false,
-      code: "VALIDATION_ERROR",
-      message: "Request validation failed",
-    }, { status: 422 });
+    return new Response(STATIC_422_VALIDATION_BODY, STATIC_422_JSON_INIT);
   }
   if (frameworkCode === "RESPONSE_VALIDATION") {
-    return Response.json({
-      ok: false,
-      code: "RESPONSE_VALIDATION_ERROR",
-      message: "Response validation failed",
-    }, { status: 500 });
+    return new Response(STATIC_500_RESPONSE_VALIDATION_BODY, STATIC_500_JSON_INIT);
   }
-  return Response.json({
-    ok: false,
-    code: "INTERNAL_ERROR",
-    message: "Internal Server Error",
-  }, { status: 500 });
+  return new Response(STATIC_500_INTERNAL_BODY, STATIC_500_JSON_INIT);
 }
 
 function stringifySetHeaders(setHeaders: Record<string, string | number | string[]>): Record<string, string> {
@@ -1495,8 +1545,7 @@ function canUseDirectRoute(
     && (compiled.aspects?.length ?? 0) === 0
     && route.aspectPipeline === undefined
     && (route.aspects?.length ?? 0) === 0
-    && route.command === undefined
-    && route.effect === undefined;
+    && route.command === undefined;
 }
 
 function hasDeclaredBodyContract(route: BunNativeCompiledRoute): boolean {
@@ -1794,7 +1843,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
     "method", "path", "handler", "body", "params", "query", "headers", "cookie",
     "validators", "decoders", "serializers",
     "response", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
-    "effectMode", "effect", "directInvoker", "directInvokerFast", "executionMode",
+    "effectMode", "effect", "directInvoker", "directInvokerFast",
+    "directInvokerZeroArg", "directInvokerPositional", "executionMode",
     "command", "permission", "auth", "aspects", "aspectPipeline",
     "paramTransforms", "paramDefaults", "queryTransforms", "queryDefaults", "title", "data",
     "idempotency", "input", "result", "request", "parse", "allowDeleteBody",
@@ -1831,6 +1881,16 @@ export function createBunNativeApplication<RequestContext = unknown>(
   if (options.healthProbes) {
     for (const probeRoute of buildBunNativeHealthProbeRoutes(options.healthProbes, () => pendingWork.closed)) {
       registerAuxiliaryGetRoute(probeRoute.path, probeRoute.handle);
+    }
+  }
+  if (options.staticRoutes) {
+    for (const [rawStaticPath, templateResponse] of Object.entries(options.staticRoutes)) {
+      const normalizedStaticPath = rawStaticPath.startsWith("/")
+        ? (rawStaticPath.length > 1 ? rawStaticPath.replace(/\/+$/u, "") : "/")
+        : `/${rawStaticPath}`;
+      const headInit = { status: templateResponse.status, headers: templateResponse.headers };
+      registerAuxiliaryGetRoute(normalizedStaticPath, (req) =>
+        req.method === "HEAD" ? new Response(null, headInit) : templateResponse.clone());
     }
   }
 
@@ -2073,6 +2133,13 @@ export function createBunNativeApplication<RequestContext = unknown>(
         route.validators?.responses,
       );
       const responseSerializerMapEntry = compileResponseSerializerMap(route.serializers?.responses);
+      const resolved200Entry = responseMapEntry !== undefined
+        ? resolveResponseValidator(responseMapEntry, 200)
+        : undefined;
+      const fast200ResponseSerializer = singleResponseSerializer
+        ?? (resolved200Entry?.declared ? resolveResponseSerializer(responseSerializerMapEntry, 200) : undefined);
+      const fast200ResponseSchema = singleResponseTypeBoxSchema ?? resolved200Entry?.schema;
+      const routeEffect = route.effect;
 
       const inferredParamsCoerce = inferHttpSchemaCoercePlan(route.params);
       const inferredQueryCoerce = inferHttpSchemaCoercePlan(route.query);
@@ -2093,22 +2160,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
           ? { ...(inferredQueryCoerce.defaults ?? {}), ...(route.queryDefaults ?? {}) }
           : undefined;
       const parseBodyEnabled = shouldParseRequestBody(route);
-      const needsQuery = staticQueryDecoder !== undefined
-        || validateQuery !== undefined
-        || effectiveQueryTransforms !== undefined
-        || effectiveQueryDefaults !== undefined
-        || route.inputFields === undefined
-        || route.inputFields.includes("query");
-      const needsHeaders = staticHeadersDecoder !== undefined
-        || validateHeaders !== undefined
-        || policies.length > 0
-        || route.inputFields === undefined
-        || route.inputFields.includes("headers");
-      const needsCookie = staticCookieDecoder !== undefined
-        || validateCookie !== undefined
-        || policies.length > 0
-        || route.inputFields === undefined
-        || route.inputFields.includes("cookie");
+      const parsedPath = parseRouteSegments(path);
+      const hasDynamicSegments = parsedPath.segments.some((seg) => seg.kind !== "static");
       const routeRequiresAuthHook =
         options.authorizeRoute !== undefined
         && (route.auth === "authenticated" || route.auth === "permission");
@@ -2121,12 +2174,34 @@ export function createBunNativeApplication<RequestContext = unknown>(
         && policies.length === 0
         && options.onExecution === undefined
         && options.pendingWork === undefined;
+      const needsQuery = staticQueryDecoder !== undefined
+        || validateQuery !== undefined
+        || effectiveQueryTransforms !== undefined
+        || effectiveQueryDefaults !== undefined
+        || route.inputFields === undefined
+        || route.inputFields.includes("query");
+      const handlerReadsHeaders = route.inputFields === undefined || route.inputFields.includes("headers");
+      const needsRawHeadersObject =
+        validateHeaders !== undefined
+        || policies.length > 0
+        || needsFastContext
+        || !directEligible
+        || (handlerReadsHeaders && staticHeadersDecoder === undefined);
+      const handlerReadsCookie = route.inputFields === undefined || route.inputFields.includes("cookie");
+      const needsRawCookieObject =
+        validateCookie !== undefined
+        || policies.length > 0
+        || needsFastContext
+        || !directEligible
+        || (handlerReadsCookie && staticCookieDecoder === undefined);
 
       const rawDirectController: unknown = services[controller.serviceKey];
       const directController: Record<string, unknown> | undefined =
         directEligible && isRecord(rawDirectController) ? rawDirectController : undefined;
       const directMethod: unknown = directController?.[route.handler];
       const fastInvoker = route.directInvokerFast;
+      const zeroArgInvoker = route.directInvokerZeroArg;
+      const positionalInvoker = route.directInvokerPositional;
 
       const routePipeline = descriptorPipeline(route, "route", options.onExecution);
       const emptyDescriptor: { aspects?: BunNativeAspect[]; aspectPipeline?: BunNativeAspectPipeline } = {};
@@ -2289,6 +2364,86 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
       };
 
+      const serializeContextFreeSingleOutput = (
+        output: unknown,
+        request: Request,
+      ): Response | Promise<Response> => {
+        if (output instanceof Response) {
+          if (responseMapEntry !== undefined) {
+            const resolved = resolveResponseValidator(responseMapEntry, output.status);
+            const transport = route.contract?.response;
+            const exemptTransport = (transport === "binary" || transport === "stream") && output.status >= 200 && output.status < 300;
+            if (!resolved.declared && !exemptTransport) {
+              return mapFailure(new BunNativeApplicationError("Response validation failed", {
+                status: 500,
+                code: "RESPONSE_CONTRACT_UNDECLARED",
+              }), undefined, request, undefined);
+            }
+          }
+          return request.method === "HEAD" && output.body !== null
+            ? new Response(null, { status: output.status, headers: output.headers })
+            : output;
+        }
+        if (fast200ResponseSerializer !== undefined && output !== undefined) {
+          let jsonBody = fast200ResponseSerializer(output, shouldNormalizeResponse);
+          if (jsonBody === undefined && shouldNormalizeResponse && fast200ResponseSchema !== undefined) {
+            jsonBody = fast200ResponseSerializer(cleanResponseValue(fast200ResponseSchema, output), shouldNormalizeResponse);
+          }
+          if (jsonBody === undefined) {
+            return mapFailure(new BunNativeApplicationError("Response validation failed", {
+              status: 500,
+              code: "RESPONSE_VALIDATION_ERROR",
+            }), undefined, request, undefined);
+          }
+          return new Response(request.method === "HEAD" ? null : jsonBody, STATIC_200_JSON_INIT);
+        }
+        return validateAndSerializeOutput(output, READONLY_EMPTY_SET_STATE, request, undefined);
+      };
+
+      const finishContextFreeDirectOutput = (
+        rawOutput: unknown,
+        request: Request,
+      ): Response | Promise<Response> => {
+        if (routeEffect === undefined) {
+          return serializeContextFreeSingleOutput(rawOutput, request);
+        }
+        try {
+          const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
+          if (isPromiseLike(evaluated)) {
+            return evaluated.then(
+              (resolved) => serializeContextFreeSingleOutput(resolved, request),
+              (error: unknown) => mapFailure(error, undefined, request, undefined),
+            );
+          }
+          return serializeContextFreeSingleOutput(evaluated, request);
+        } catch (error) {
+          return mapFailure(error, undefined, request, undefined);
+        }
+      };
+
+      const finishStatefulDirectOutput = (
+        rawOutput: unknown,
+        set: { status?: number; headers: Record<string, string | number | string[]> },
+        request: Request,
+        requestContext: unknown,
+      ): Response | Promise<Response> => {
+        if (routeEffect === undefined) {
+          return validateAndSerializeOutput(rawOutput, set, request, requestContext);
+        }
+        try {
+          const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
+          if (isPromiseLike(evaluated)) {
+            return evaluated.then(
+              (resolved) => validateAndSerializeOutput(resolved, set, request, requestContext),
+              (error: unknown) => mapFailure(error, undefined, request, requestContext),
+            );
+          }
+          return validateAndSerializeOutput(evaluated, set, request, requestContext);
+        } catch (error) {
+          return mapFailure(error, undefined, request, requestContext);
+        }
+      };
+
       const dispatchFastHandler = (
         request: Request,
         invokerCtx: unknown,
@@ -2301,15 +2456,52 @@ export function createBunNativeApplication<RequestContext = unknown>(
             : route.directInvoker!(services[controller.serviceKey] as BunNativeControllerInvokerTarget, invokerCtx);
           if (isPromiseLike(rawResult)) {
             return rawResult.then(
-              (resolved) => validateAndSerializeOutput(resolved, set, request, requestContext),
+              (resolved) => finishStatefulDirectOutput(resolved, set, request, requestContext),
               (error: unknown) => mapFailure(error, undefined, request, requestContext),
             );
           }
-          return validateAndSerializeOutput(rawResult, set, request, requestContext);
+          return finishStatefulDirectOutput(rawResult, set, request, requestContext);
         } catch (error) {
           return mapFailure(error, undefined, request, requestContext);
         }
       };
+
+      const dispatchPositionalFastHandler = (
+        request: Request,
+        params: Record<string, unknown>,
+        query: Record<string, unknown>,
+        handlerHeaders: Record<string, unknown>,
+        handlerCookie: Record<string, unknown>,
+        body: unknown,
+      ): Response | Promise<Response> => {
+        try {
+          const rawResult = zeroArgInvoker !== undefined
+            ? zeroArgInvoker(directController!, directMethod as () => unknown)
+            : positionalInvoker!(
+                directController!,
+                directMethod as (...args: unknown[]) => unknown,
+                params,
+                query,
+                handlerHeaders,
+                handlerCookie,
+                body,
+              );
+          if (isPromiseLike(rawResult)) {
+            return rawResult.then(
+              (resolved) => finishContextFreeDirectOutput(resolved, request),
+              (error: unknown) => mapFailure(error, undefined, request, undefined),
+            );
+          }
+          return finishContextFreeDirectOutput(rawResult, request);
+        } catch (error) {
+          return mapFailure(error, undefined, request, undefined);
+        }
+      };
+      const canUsePositionalFastDispatch =
+        !needsFastContext
+        && directController !== undefined
+        && typeof directMethod === "function"
+        && (zeroArgInvoker !== undefined || positionalInvoker !== undefined);
 
       const executeFastSyncOrAsync = (
         request: Request,
@@ -2339,6 +2531,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
         if (route.idempotency === "required") {
           const idemError = validateNativeIdempotencyHeader(request);
           if (idemError) return mapFailure(idemError, undefined, request, undefined);
+        }
+
+        if (canUsePositionalFastDispatch) {
+          return dispatchPositionalFastHandler(request, params, query, handlerHeaders, handlerCookie, body);
         }
 
         const set: { status?: number; headers: Record<string, string | number | string[]> } = { headers: {} };
@@ -2593,9 +2789,11 @@ export function createBunNativeApplication<RequestContext = unknown>(
                       () => routePipeline(routeContext, () => commandPipeline!(commandContext, next)),
                     ),
                   invoke,
-                  (result) => {
-                    if (!(result instanceof Response)) freezeAspectData(result);
-                  },
+                  options.freezeAspectResults === true
+                    ? (result: unknown) => {
+                        if (!(result instanceof Response)) freezeAspectData(result);
+                      }
+                    : () => {},
                 )
               : modulePipeline(
                   route.command ? commandContext : routeContext,
@@ -2686,9 +2884,40 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
       };
 
-      const rawExecuteRoute = (
+      const canUseUltraZeroArgRoute =
+        directEligible
+        && canUsePositionalFastDispatch
+        && zeroArgInvoker !== undefined
+        && !parseBodyEnabled
+        && !hasDynamicSegments
+        && staticParamsDecoder === undefined
+        && validateParams === undefined
+        && effectiveParamTransforms === undefined
+        && effectiveParamDefaults === undefined
+        && staticQueryDecoder === undefined
+        && !needsQuery
+        && staticHeadersDecoder === undefined
+        && !needsRawHeadersObject
+        && staticCookieDecoder === undefined
+        && !needsRawCookieObject
+        && route.idempotency !== "required";
+      const ultraZeroArgExecuteRoute = (request: Request): Response | Promise<Response> => {
+        try {
+          const rawResult = zeroArgInvoker!(directController!, directMethod as () => unknown);
+          if (isPromiseLike(rawResult)) {
+            return rawResult.then(
+              (resolved) => finishContextFreeDirectOutput(resolved, request),
+              (error: unknown) => mapFailure(error, undefined, request, undefined),
+            );
+          }
+          return finishContextFreeDirectOutput(rawResult, request);
+        } catch (error) {
+          return mapFailure(error, undefined, request, undefined);
+        }
+      };
+      const generalExecuteRoute = (
         request: Request,
-        preExtractedParams: Readonly<Record<string, string>> = {},
+        preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
       ): Response | Promise<Response> => {
         let params: Record<string, unknown>;
         if (staticParamsDecoder !== undefined) {
@@ -2697,6 +2926,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
             return mapFailure(new Error("Invalid path parameters"), "VALIDATION", request, undefined);
           }
           params = decoded;
+        } else if (!hasDynamicSegments && effectiveParamTransforms === undefined && effectiveParamDefaults === undefined) {
+          params = EMPTY_UNKNOWN_RECORD;
         } else {
           params = applyParamTransforms(
             preExtractedParams,
@@ -2715,23 +2946,23 @@ export function createBunNativeApplication<RequestContext = unknown>(
         } else {
           query = needsQuery
             ? parseQueryParams(request.url, effectiveQueryTransforms, effectiveQueryDefaults)
-            : {};
+            : EMPTY_UNKNOWN_RECORD;
         }
 
-        const headers = needsHeaders ? parseHeadersObject(request.headers) : {};
+        const headers: Record<string, string> = needsRawHeadersObject ? parseHeadersObject(request.headers) : EMPTY_STRING_RECORD;
         let handlerHeaders: Record<string, unknown> = headers;
         if (staticHeadersDecoder !== undefined) {
-          const decoded = staticHeadersDecoder(headers);
+          const decoded = staticHeadersDecoder(needsRawHeadersObject ? headers : request.headers);
           if (decoded === undefined) {
             return mapFailure(new Error("Invalid request headers"), "VALIDATION", request, undefined);
           }
           handlerHeaders = decoded;
         }
 
-        const cookie = needsCookie ? parseCookies(request.headers.get("cookie")) : {};
+        const cookie: Record<string, string> = needsRawCookieObject ? parseCookies(request.headers.get("cookie")) : EMPTY_STRING_RECORD;
         let handlerCookie: Record<string, unknown> = cookie;
         if (staticCookieDecoder !== undefined) {
-          const decoded = staticCookieDecoder(cookie);
+          const decoded = staticCookieDecoder(needsRawCookieObject ? cookie : request.headers.get("cookie"));
           if (decoded === undefined) {
             return mapFailure(new Error("Invalid request cookies"), "VALIDATION", request, undefined);
           }
@@ -2746,6 +2977,14 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
         const contentType = request.headers.get("content-type") ?? "";
         const isJson = contentType.includes("application/json") || contentType.includes("+json");
+        if (isJson && validateBody !== undefined) {
+          return request.json().then(
+            (parsedBody: unknown) => directEligible
+              ? executeFastSyncOrAsync(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
+              : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie),
+            (parseError: unknown) => mapFailure(parseError, "PARSE", request, undefined),
+          );
+        }
         const expectsJsonBody = hasDeclaredBodyContract(route);
         return request.text().then(
           (rawText) => {
@@ -2772,9 +3011,12 @@ export function createBunNativeApplication<RequestContext = unknown>(
         );
       };
 
+      const rawExecuteRoute: (
+        request: Request,
+        preExtractedParams?: Readonly<Record<string, string>>,
+      ) => Response | Promise<Response> = canUseUltraZeroArgRoute ? ultraZeroArgExecuteRoute : generalExecuteRoute;
       const executeRoute = wrapRouteWithTelemetry(path, rawExecuteRoute);
 
-      const parsedPath = parseRouteSegments(path);
       const entry: RegisteredNativeRoute = {
         method: route.method,
         path,
@@ -2784,7 +3026,6 @@ export function createBunNativeApplication<RequestContext = unknown>(
         execute: executeRoute,
       };
 
-      const hasDynamicSegments = parsedPath.segments.some((seg) => seg.kind !== "static");
       if (!hasDynamicSegments) {
         const methodMap = exactRoutesByMethod.get(route.method) ?? new Map<string, RegisteredNativeRoute>();
         methodMap.set(path, entry);
@@ -2797,8 +3038,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
       if (parsedPath.isBunServeNativePath) {
         const pathHandlers = bunServeRoutes[path] ?? {};
-        pathHandlers[route.method] = (request: Request) =>
-          executeRoute(request, readBunNativeParams(request) ?? {});
+        pathHandlers[route.method] = !hasDynamicSegments
+          ? (request: Request) => executeRoute(request, EMPTY_STRING_RECORD)
+          : (request: Request) => executeRoute(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD);
         bunServeRoutes[path] = pathHandlers;
       }
     };
@@ -2874,12 +3116,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
     return destructionPromise;
   };
 
-  const matchRoute = (method: string, pathname: string): {
+  const matchPatternRoute = (method: string, pathname: string): {
     readonly route: RegisteredNativeRoute;
     readonly params: Record<string, string>;
   } | undefined => {
-    const exact = exactRoutesByMethod.get(method)?.get(pathname);
-    if (exact) return { route: exact, params: {} };
     const candidates = patternRoutesByMethod.get(method);
     if (!candidates || candidates.length === 0) return undefined;
     const parts = pathname === "/" ? [] : pathname.split("/").filter((part) => part.length > 0);
@@ -2894,14 +3134,16 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
   const fetchHandler = (request: Request): Response | Promise<Response> => {
     const pathname = extractPathname(request.url);
-    const matched = matchRoute(request.method, pathname)
-      ?? (request.method === "HEAD" ? matchRoute("GET", pathname) : undefined);
+    const method = request.method;
+    const exact = exactRoutesByMethod.get(method)?.get(pathname)
+      ?? (method === "HEAD" ? exactRoutesByMethod.get("GET")?.get(pathname) : undefined);
+    if (exact !== undefined) {
+      return exact.execute(request, EMPTY_STRING_RECORD);
+    }
+    const matched = matchPatternRoute(method, pathname)
+      ?? (method === "HEAD" ? matchPatternRoute("GET", pathname) : undefined);
     if (!matched) {
-      const notFound = Response.json({
-        ok: false,
-        code: "NOT_FOUND",
-        message: "Route not found",
-      }, { status: 404 });
+      const notFound = new Response(STATIC_404_NOT_FOUND_BODY, STATIC_404_JSON_INIT);
       if (!telemetryObserver) return notFound;
       const started = beginHttpRequestTelemetry(request);
       return finalizeWithTelemetry(request, "<unmatched>", started, notFound);
@@ -3011,10 +3253,11 @@ export function createBunNativeApplication<RequestContext = unknown>(
     bunServeDispatchTable[cleanPath] = existingDispatch;
   };
 
-  const startServer = ({ hostname = "127.0.0.1", port }: BunNativeServeOptions): BunNativeServer => {
+  const startServer = ({ hostname = "127.0.0.1", port, reusePort }: BunNativeServeOptions): BunNativeServer => {
     const server = resolveBunServe()({
       hostname,
       port,
+      ...(reusePort !== undefined ? { reusePort } : {}),
       routes: bunServeDispatchTable,
       fetch: fetchHandler,
     });

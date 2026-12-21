@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
 import {
+  BUN_SESSION_SQL,
   bindTransactionJwtClaims,
   createBunCommandDatabase,
   createBunReadDatabase,
@@ -92,7 +93,12 @@ test("createBunCommandDatabase and createBunReadDatabase emit sanitized SQL span
   });
   await readDb.query("SELECT id FROM orders WHERE id = $1", ["ord-1"]);
 
-  expect(executed.some((c) => c.text.includes("supacloud.traceparent") && c.params[0] === traceparent)).toBe(true);
+  const sessionContext = executed.find((c) => c.text === BUN_SESSION_SQL.setSessionContext);
+  expect(sessionContext?.params[0]).toBeNull();
+  expect(sessionContext?.params[1]).toBe('{"sub":"user-1","role":"authenticated"}');
+  expect(sessionContext?.params[2]).toBe(traceparent);
+  const readSessionContext = executed.find((c) => c.text === BUN_SESSION_SQL.setReadSessionContext);
+  expect(readSessionContext?.params).toEqual(["3000", traceparent]);
   expect(spans).toHaveLength(2);
   expect(spans[0]).toMatchObject({ operation: "INSERT", ok: true, parameterCount: 2, inTransaction: true, traceparent });
   expect(spans[1]).toMatchObject({ operation: "SELECT", ok: true, parameterCount: 1, inTransaction: true, traceparent });

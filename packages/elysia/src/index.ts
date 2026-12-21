@@ -282,6 +282,18 @@ export interface CompiledRoute {
     handler: (...args: unknown[]) => unknown,
     context: unknown,
   ) => unknown | Promise<unknown>;
+  /** Zero-argument fast invoker for handlers without request parameters. */
+  directInvokerZeroArg?: (controller: Record<string, unknown>, handler: () => unknown) => unknown | Promise<unknown>;
+  /** Positional fast invoker avoiding intermediate request context allocation. */
+  directInvokerPositional?: (
+    controller: Record<string, unknown>,
+    handler: (...args: unknown[]) => unknown,
+    params: Record<string, unknown>,
+    query: Record<string, unknown>,
+    headers: Record<string, unknown>,
+    cookie: Record<string, unknown>,
+    body: unknown,
+  ) => unknown | Promise<unknown>;
   /** Compiler-selected execution plan. Older artifacts default to the full pipeline. */
   executionMode?: "direct" | "pipeline";
   /** Class name of the @Command explicitly bound to this route. */
@@ -1392,7 +1404,8 @@ export function createModulePlugin<
     "response", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode",
     "effect",
-    "directInvoker", "directInvokerFast", "executionMode",
+    "directInvoker", "directInvokerFast",
+    "directInvokerZeroArg", "directInvokerPositional", "executionMode",
     "command", "permission", "auth", "aspects", "aspectPipeline",
     "paramTransforms", "paramDefaults", "queryTransforms", "queryDefaults", "title", "data",
     "idempotency",

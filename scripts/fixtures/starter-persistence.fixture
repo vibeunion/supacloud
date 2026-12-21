@@ -55,11 +55,13 @@ export async function verifyPersistentStarter(
     transaction: run => database.transaction(tx => run({
       async query(text, parameters) {
         const value = await tx.query(text, parameters);
-        if (text.startsWith("UPDATE public.starter_reviews SET state=")) {
+        if (text.includes("UPDATE public.starter_reviews SET state=")) {
           executions++;
           if (failWrite) throw new Error("Synthetic failure after asynchronous write");
         }
-        if (text.startsWith("INSERT INTO supacloud_commands.execution_audit") && failAudit) {
+        // The ledger may combine receipt/audit inserts into one CTE statement,
+        // so match the audit insert anywhere in the SQL rather than only at the start.
+        if (text.includes("INSERT INTO supacloud_commands.execution_audit") && failAudit) {
           throw new Error("Synthetic audit failure");
         }
         return value;

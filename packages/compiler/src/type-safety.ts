@@ -1,8 +1,14 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import { acquireIncrementalProgramSession, retainTypeServers } from "./program";
-import type { Diagnostic, TypeSafetyOptions } from "./types";
+import type {
+  CachedFileImportsEntry,
+  DependencyGraphCache,
+  Diagnostic,
+  TypeSafetyOptions,
+} from "./types";
 import { scanQuerySql, SQL_SAFETY_DIAGNOSTIC_CODES } from "./sql-safety";
 import { scanSourceSemantics, SOURCE_SEMANTIC_DIAGNOSTIC_CODES } from "./source-semantics";
 
@@ -34,15 +40,159 @@ export interface TypeSafetyScanOptions extends TypeSafetyOptions {
   include?: readonly string[];
   outDir?: string;
   strict?: boolean;
+  cache?: DependencyGraphCache;
+  changedPaths?: readonly string[];
+}
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function cloneDiagnostics(items: readonly Diagnostic[]): Diagnostic[] {
+  return items.map((item) => ({ ...item }));
+}
+
+function hasTopLevelExportModifier(statement: ts.Statement): boolean {
+  if (!ts.canHaveModifiers(statement)) return false;
+  return statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+}
+
+function isAmbientOrGlobalFile(sf: ts.SourceFile): boolean {
+  if (sf.isDeclarationFile) return true;
+  const isModule = sf.statements.some((statement) =>
+    ts.isImportDeclaration(statement)
+    || ts.isExportDeclaration(statement)
+    || ts.isExportAssignment(statement)
+    || ts.isImportEqualsDeclaration(statement)
+    || hasTopLevelExportModifier(statement),
+  );
+  if (!isModule) return true;
+  if (!sf.text.includes("declare")) return false;
+  return descendantsOfKind(sf, ts.isModuleDeclaration).some((decl) =>
+    (ts.isIdentifier(decl.name) && decl.name.text === "global")
+    || ts.isStringLiteral(decl.name),
+  );
+}
+
+function extractImportSpecifiers(sf: ts.SourceFile): string[] {
+  const out: string[] = [];
+  for (const statement of sf.statements) {
+    let spec: string | undefined;
+    if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+      spec = statement.moduleSpecifier.text;
+    } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
+      spec = statement.moduleSpecifier.text;
+    } else if (
+      ts.isImportEqualsDeclaration(statement)
+      && ts.isExternalModuleReference(statement.moduleReference)
+      && ts.isStringLiteral(statement.moduleReference.expression)
+    ) {
+      spec = statement.moduleReference.expression.text;
+    }
+    if (spec && !spec.startsWith("node:")) out.push(spec);
+  }
+  return out;
+}
+
+async function computeProgramClosureHashes(
+  rootDir: string,
+  program: ts.Program,
+  importsCache: Map<string, CachedFileImportsEntry> | undefined,
+): Promise<Map<string, string>> {
+  const trackedFiles = program
+    .getSourceFiles()
+    .filter((sf) => !sf.fileName.includes("/node_modules/"));
+  const trackedByRel = new Map<string, ts.SourceFile>();
+  for (const sf of trackedFiles) {
+    trackedByRel.set(normalizeRelative(rootDir, sf.fileName), sf);
+  }
+
+  if (importsCache && importsCache.size > 0) {
+    let setChanged = importsCache.size !== trackedByRel.size;
+    if (!setChanged) {
+      for (const rel of trackedByRel.keys()) {
+        if (!importsCache.has(rel)) {
+          setChanged = true;
+          break;
+        }
+      }
+    }
+    if (setChanged) importsCache.clear();
+  }
+
+  const graph = new Map<string, CachedFileImportsEntry>();
+  for (const [rel, sf] of trackedByRel.entries()) {
+    const hash = sha256Hex(sf.text);
+    const cached = importsCache?.get(rel);
+    if (cached && cached.hash === hash) {
+      graph.set(rel, cached);
+      continue;
+    }
+    const resolvedImports = new Set<string>();
+    for (const moduleName of extractImportSpecifiers(sf)) {
+      const resolved = (await program.resolveModuleName(moduleName, sf.fileName)).resolvedModule?.resolvedFileName;
+      if (!resolved || resolved.includes("/node_modules/")) continue;
+      const targetSf = program.getSourceFile(resolved);
+      if (targetSf && !targetSf.fileName.includes("/node_modules/")) {
+        resolvedImports.add(normalizeRelative(rootDir, targetSf.fileName));
+      }
+    }
+    const entry: CachedFileImportsEntry = {
+      hash,
+      imports: [...resolvedImports].sort(),
+      isAmbientOrGlobal: isAmbientOrGlobalFile(sf),
+    };
+    importsCache?.set(rel, entry);
+    graph.set(rel, entry);
+  }
+
+  const ambientPairs: Array<readonly [string, string]> = [];
+  for (const [file, entry] of graph.entries()) {
+    if (entry.isAmbientOrGlobal) ambientPairs.push([file, entry.hash]);
+  }
+  ambientPairs.sort(([a], [b]) => a.localeCompare(b));
+  const globalAmbientHash = sha256Hex(JSON.stringify(ambientPairs));
+
+  const closureHashes = new Map<string, string>();
+  for (const startFile of graph.keys()) {
+    const visited = new Set<string>([startFile]);
+    const queue: string[] = [startFile];
+    let head = 0;
+    while (head < queue.length) {
+      const current = queue[head++];
+      if (!current) continue;
+      const node = graph.get(current);
+      if (!node) continue;
+      for (const dep of node.imports) {
+        if (!visited.has(dep) && graph.has(dep)) {
+          visited.add(dep);
+          queue.push(dep);
+        }
+      }
+    }
+    const pairs = [...visited]
+      .sort()
+      .map((file) => [file, graph.get(file)?.hash ?? ""] as const);
+    closureHashes.set(startFile, sha256Hex(JSON.stringify({ globalAmbientHash, pairs })));
+  }
+  return closureHashes;
 }
 
 export async function scanGeneratedArtifacts(
   artifacts: Record<string, string | undefined>,
   strict = true,
+  cache?: DependencyGraphCache,
 ): Promise<Diagnostic[]> {
+  const generatedCache = cache ? (cache.generatedSafetyByFile ??= new Map()) : undefined;
   const diagnostics: Diagnostic[] = [];
   for (const [file, content] of Object.entries(artifacts)) {
     if (content === undefined) continue;
+    const contentHash = sha256Hex(content);
+    const cached = generatedCache?.get(file);
+    if (cached && cached.hash === contentHash && cached.strict === strict) {
+      diagnostics.push(...cloneDiagnostics(cached.diagnostics));
+      continue;
+    }
     const sourceFile = (await ts.createSourceFile(
       file,
       content,
@@ -50,8 +200,9 @@ export async function scanGeneratedArtifacts(
       true,
       ts.ScriptKind.TS,
     ));
+    const fileDiagnostics: Diagnostic[] = [];
     for (const node of descendantsOfKind(sourceFile, isAnyKeyword)) {
-      diagnostics.push({ ...makeDiagnostic(
+      fileDiagnostics.push({ ...makeDiagnostic(
         "generated-any",
         `生成产物 ${file} 包含 any；严格生成模式要求使用 unknown、具体接口或泛型约束。`,
         sourceFile,
@@ -59,6 +210,12 @@ export async function scanGeneratedArtifacts(
         strict,
       ), file });
     }
+    generatedCache?.set(file, {
+      hash: contentHash,
+      strict,
+      diagnostics: cloneDiagnostics(fileDiagnostics),
+    });
+    diagnostics.push(...fileDiagnostics);
   }
   return diagnostics;
 }
@@ -118,12 +275,12 @@ async function scanProductionSourceNow(options: TypeSafetyScanOptions): Promise<
   };
   // Reuse the strict server for this project. Creating one per compile copies
   // every default library, including lib.dom.d.ts, and that stalls under CI load.
-  // Empty hints still recheck: the session hashes files it already loaded.
   const session = await acquireIncrementalProgramSession(rootDir, "strict", {
     cwd: dirname(configPath),
     compilerOptions,
   });
-  const program = (await session.update(rootNames, [])).program;
+  const tsChangedPaths = (options.changedPaths ?? []).filter((path) => /\.(?:tsx?|mts|cts)$/.test(path));
+  const program = (await session.update(rootNames, tsChangedPaths)).program;
   const outDir = options.outDir ? normalizeRelative(rootDir, options.outDir) : undefined;
   const excludes = [...DEFAULT_EXCLUDES, ...(options.exclude ?? [])];
   const sourceFiles = program
@@ -144,13 +301,7 @@ async function scanProductionSourceNow(options: TypeSafetyScanOptions): Promise<
   const checker = program.getTypeChecker();
   // Resolution failures are configuration errors, but must still block emission.
   const moduleResolutionCodes = new Set([2307, 2688, 2792]);
-  for (const diagnostic of [
-    ...(await program.getGlobalDiagnostics()),
-    ...(await ts.asyncFlatMap(sourceFiles, async (sourceFile) => [
-      ...(await program.getSyntacticDiagnostics(sourceFile)),
-      ...(await program.getSemanticDiagnostics(sourceFile)),
-    ])),
-  ]) {
+  for (const diagnostic of await program.getGlobalDiagnostics()) {
     diagnostics.push({
       severity: "error",
       code: moduleResolutionCodes.has(diagnostic.code) ? "source-config" : "source-typescript",
@@ -161,14 +312,54 @@ async function scanProductionSourceNow(options: TypeSafetyScanOptions): Promise<
       errorCode: `TS${diagnostic.code}`,
     });
   }
+
+  const strictFlag = options.strict ?? false;
+  const configHash = sha256Hex(JSON.stringify({
+    compilerOptions,
+    strict: strictFlag,
+    allowAlternativeLibraries: options.allowAlternativeLibraries ?? [],
+    excludes,
+    outDir: outDir ?? "",
+  }));
+  const strictImportsCache = options.cache ? (options.cache.strictFileImportsByFile ??= new Map()) : undefined;
+  const productionCache = options.cache ? (options.cache.productionSafetyByFile ??= new Map()) : undefined;
+  const closureHashes = options.cache
+    ? await computeProgramClosureHashes(rootDir, program, strictImportsCache)
+    : undefined;
+  const activeProductionFiles = new Set<string>();
+
   for (const sourceFile of sourceFiles) {
-    (await scanSourceFile(sourceFile, checker, rootDir, diagnostics, options.strict ?? false));
-    diagnostics.push(...(await scanSourceSemantics(
-      sourceFile, checker, normalizeRelative(rootDir, sourceFile.fileName), rootDir,
+    const relFile = normalizeRelative(rootDir, sourceFile.fileName);
+    activeProductionFiles.add(relFile);
+    const closureHash = closureHashes?.get(relFile) ?? sha256Hex(sourceFile.text);
+    const cached = productionCache?.get(relFile);
+    if (cached && cached.configHash === configHash && cached.closureHash === closureHash) {
+      diagnostics.push(...cloneDiagnostics(cached.diagnostics));
+      continue;
+    }
+
+    const fileDiagnostics: Diagnostic[] = [];
+    for (const diagnostic of [
+      ...(await program.getSyntacticDiagnostics(sourceFile)),
+      ...(await program.getSemanticDiagnostics(sourceFile)),
+    ]) {
+      fileDiagnostics.push({
+        severity: "error",
+        code: moduleResolutionCodes.has(diagnostic.code) ? "source-config" : "source-typescript",
+        message: ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
+        ...(diagnostic.file ? { file: normalizeRelative(rootDir, diagnostic.file.fileName) } : {}),
+        ...(diagnostic.file && diagnostic.start !== undefined
+          ? { line: diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line + 1 } : {}),
+        errorCode: `TS${diagnostic.code}`,
+      });
+    }
+    await scanSourceFile(sourceFile, checker, rootDir, fileDiagnostics, strictFlag);
+    fileDiagnostics.push(...(await scanSourceSemantics(
+      sourceFile, checker, relFile, rootDir,
       options.allowAlternativeLibraries === undefined ? {} : { allowAlternativeLibraries: options.allowAlternativeLibraries },
     )));
-    diagnostics.push(...(await scanQuerySql(
-      sourceFile, checker, normalizeRelative(rootDir, sourceFile.fileName), options.strict ?? false,
+    fileDiagnostics.push(...(await scanQuerySql(
+      sourceFile, checker, relFile, strictFlag,
     )));
     const scanner = ts.createScanner(false, sourceFile.languageVariant, sourceFile.text);
     let previousTokenStart = -1;
@@ -181,16 +372,27 @@ async function scanProductionSourceNow(options: TypeSafetyScanOptions): Promise<
       previousTokenStart = tokenStart;
       if ((kind === ts.SyntaxKind.SingleLineCommentTrivia || kind === ts.SyntaxKind.MultiLineCommentTrivia)
         && /@ts-(?:ignore|nocheck|expect-error)\b/.test(scanner.getTokenText())) {
-        diagnostics.push({
+        fileDiagnostics.push({
           severity: "error",
           code: "source-type-suppression",
           message: "Production source must not suppress TypeScript checking; keep negative type fixtures in tests.",
-          file: normalizeRelative(rootDir, sourceFile.fileName),
+          file: relFile,
           line: sourceFile.getLineAndCharacterOfPosition(scanner.getTokenStart()).line + 1,
           errorCode: TYPE_SAFETY_DIAGNOSTIC_CODES["source-type-suppression"].errorCode,
           docsUrl: TYPE_SAFETY_DIAGNOSTIC_CODES["source-type-suppression"].docsUrl,
         });
       }
+    }
+    productionCache?.set(relFile, {
+      configHash,
+      closureHash,
+      diagnostics: cloneDiagnostics(fileDiagnostics),
+    });
+    diagnostics.push(...fileDiagnostics);
+  }
+  if (productionCache) {
+    for (const key of [...productionCache.keys()]) {
+      if (!activeProductionFiles.has(key)) productionCache.delete(key);
     }
   }
   return diagnostics;
