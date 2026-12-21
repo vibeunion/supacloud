@@ -5109,6 +5109,10 @@ start_realtime_container() {
     local image="$2"
     local container_name="$3"
     local launcher="$REALTIME_SLOT_ISOLATION_LAUNCHER_FILE"
+    if [[ "${SUPACLOUD_REALTIME_ENGINE:-rust}" != "container" ]]; then
+        log_error "start_realtime_container requires SUPACLOUD_REALTIME_ENGINE=container"
+        return 1
+    fi
     if [[ ! -x "$launcher" ]]; then
         log_error "Realtime slot-isolation launcher is missing or not executable: $launcher"
         return 1
@@ -5125,7 +5129,7 @@ start_realtime_container() {
             REALTIME_CONTAINER_ENV_FILE="$realtime_env_file" \
             REALTIME_RUN_DETACHED=true \
             REALTIME_NETWORK_MODE=host \
-            SUPACLOUD_REALTIME_ENGINE=container \
+            SUPACLOUD_REALTIME_ENGINE="$SUPACLOUD_REALTIME_ENGINE" \
             "$launcher"
     )
 }

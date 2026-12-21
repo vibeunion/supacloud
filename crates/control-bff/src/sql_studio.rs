@@ -234,17 +234,43 @@ pub fn replace_dsn_database_name(base_dsn: &str, target_db_name: &str) -> Option
         return None;
     }
     // tokio-postgres lets query parameters (e.g. `dbname=`) override the URL path.
-    // Drop any database-name overrides before binding the authorized project database.
-    let preserved_params: Vec<(String, String)> = parsed
-        .query_pairs()
-        .filter(|(key, _)| !matches!(key.as_ref(), "dbname" | "database"))
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+    // Drop any database-name overrides while preserving the raw encoding of retained
+    // parameters (form re-encoding would turn %20 into `+`).
+    let raw_query = parsed.query().unwrap_or("").to_owned();
+    let segments: Vec<&str> = raw_query
+        .split('&')
+        .filter(|segment| !segment.is_empty())
         .collect();
-    parsed.set_query(None);
-    if !preserved_params.is_empty() {
-        let mut pairs = parsed.query_pairs_mut();
-        for (key, value) in preserved_params {
-            pairs.append_pair(&key, &value);
+    let has_database_override = segments.iter().any(|segment| {
+        let raw_key = segment
+            .split_once('=')
+            .map(|(key, _)| key)
+            .unwrap_or(segment);
+        let decoded_key = url::form_urlencoded::parse(format!("{raw_key}=").as_bytes())
+            .next()
+            .map(|(key, _)| key.into_owned())
+            .unwrap_or_default();
+        matches!(decoded_key.as_str(), "dbname" | "database")
+    });
+    if has_database_override {
+        let filtered: Vec<&str> = segments
+            .into_iter()
+            .filter(|segment| {
+                let raw_key = segment
+                    .split_once('=')
+                    .map(|(key, _)| key)
+                    .unwrap_or(segment);
+                let decoded_key = url::form_urlencoded::parse(format!("{raw_key}=").as_bytes())
+                    .next()
+                    .map(|(key, _)| key.into_owned())
+                    .unwrap_or_default();
+                !matches!(decoded_key.as_str(), "dbname" | "database")
+            })
+            .collect();
+        if filtered.is_empty() {
+            parsed.set_query(None);
+        } else {
+            parsed.set_query(Some(&filtered.join("&")));
         }
     }
     parsed.set_path(&format!("/{target_db_name}"));
@@ -700,6 +726,13 @@ mod tests {
         assert_eq!(parsed.path(), "/supa_demo");
         assert!(!with_query.contains("dbname="));
         assert!(with_query.contains("sslmode=disable"));
+        let encoded = replace_dsn_database_name(
+            "postgresql://admin:secret@127.0.0.1:5432/supacloud_meta?options=-c%20statement_timeout%3D5000",
+            "supa_demo",
+        )
+        .unwrap();
+        assert!(encoded.contains("options=-c%20statement_timeout%3D5000"));
+        assert!(!encoded.contains('+'));
         assert!(replace_dsn_database_name("not-a-dsn", "supa_demo").is_none());
         assert!(replace_dsn_database_name(
             "postgresql://admin:secret@127.0.0.1:5432/supacloud_meta",

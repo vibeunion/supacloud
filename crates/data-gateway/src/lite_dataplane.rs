@@ -214,55 +214,108 @@ pub struct ParsedPostgrestQuery {
 }
 
 /// Parses a PostgREST column list such as `id,status` or `"id","status"`.
+/// Quoted identifiers keep their interior whitespace.
 pub fn parse_pg_column_list(raw: &str) -> Result<Vec<String>, String> {
+    fn finish_token(
+        current: &str,
+        quoted: bool,
+        started: bool,
+        raw: &str,
+    ) -> Result<Option<String>, String> {
+        if !started {
+            return Ok(None);
+        }
+        let token = if quoted {
+            current.to_owned()
+        } else {
+            current.trim().to_owned()
+        };
+        if token.is_empty() {
+            return Err(format!("invalid column list '{raw}'"));
+        }
+        Ok(Some(token))
+    }
     let mut columns = Vec::new();
     let mut current = String::new();
-    let mut chars = raw.chars().peekable();
     let mut quoted = false;
+    let mut started = false;
+    let mut in_quotes = false;
+    let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
-        if quoted {
+        if in_quotes {
             if ch == '"' {
                 if chars.peek() == Some(&'"') {
                     chars.next();
                     current.push('"');
                 } else {
-                    quoted = false;
+                    in_quotes = false;
                 }
             } else {
                 current.push(ch);
             }
-        } else {
-            match ch {
-                '"' => {
-                    if !current.trim().is_empty() {
-                        return Err(format!("invalid column list '{raw}'"));
-                    }
-                    current.clear();
-                    quoted = true;
+            continue;
+        }
+        match ch {
+            '"' => {
+                if started {
+                    return Err(format!("invalid column list '{raw}'"));
                 }
-                ',' => {
-                    let trimmed = current.trim().to_owned();
-                    current.clear();
-                    if trimmed.is_empty() {
-                        return Err(format!("invalid column list '{raw}'"));
-                    }
-                    columns.push(trimmed);
+                started = true;
+                quoted = true;
+                in_quotes = true;
+            }
+            ',' => {
+                match finish_token(&current, quoted, started, raw)? {
+                    Some(token) => columns.push(token),
+                    None => return Err(format!("invalid column list '{raw}'")),
                 }
-                other => current.push(other),
+                current.clear();
+                quoted = false;
+                started = false;
+            }
+            c if c.is_whitespace() => {
+                if started && !quoted {
+                    current.push(c);
+                }
+            }
+            c => {
+                if quoted {
+                    return Err(format!("invalid column list '{raw}'"));
+                }
+                started = true;
+                current.push(c);
             }
         }
     }
-    if quoted {
+    if in_quotes {
         return Err(format!("unterminated quoted column list '{raw}'"));
     }
-    let trimmed = current.trim().to_owned();
-    if !trimmed.is_empty() {
-        columns.push(trimmed);
+    if let Some(token) = finish_token(&current, quoted, started, raw)? {
+        columns.push(token);
     }
     if columns.is_empty() {
         return Err(format!("invalid column list '{raw}'"));
     }
     Ok(columns)
+}
+
+/// Returns the first unsupported PostgREST preference directive in any `Prefer` header.
+pub fn unsupported_insert_preference(headers: &HeaderMap) -> Option<String> {
+    for value in headers.get_all("prefer") {
+        let Ok(text) = value.to_str() else {
+            continue;
+        };
+        for directive in text.split(',') {
+            let normalized = directive.trim().to_ascii_lowercase();
+            if normalized == "resolution=merge-duplicates"
+                || normalized == "resolution=ignore-duplicates"
+                || normalized == "missing=default"
+            {
+                return Some(normalized);
+            }
+        }
+    }
+    None
 }
 
 /// Compiles query-string filters into parameterized SQL fragments.
@@ -682,22 +735,17 @@ async fn dataplane_table_handler(
             }
         }
         Method::POST => {
-            if let Some(prefer) = headers.get("prefer").and_then(|v| v.to_str().ok()) {
-                let lower = prefer.to_ascii_lowercase();
-                if lower.contains("resolution=merge-duplicates")
-                    || lower.contains("resolution=ignore-duplicates")
-                {
-                    return with_postgrest_cors(
-                        (
-                            StatusCode::BAD_REQUEST,
-                            Json(json!({
-                                "code": "PGRST100",
-                                "message": "Upsert resolution is not supported by this data plane"
-                            })),
-                        )
-                            .into_response(),
-                    );
-                }
+            if let Some(directive) = unsupported_insert_preference(&headers) {
+                return with_postgrest_cors(
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "code": "PGRST100",
+                            "message": format!("PostgREST preference '{directive}' is not supported by this data plane")
+                        })),
+                    )
+                        .into_response(),
+                );
             }
             let raw_json = match std::str::from_utf8(&body) {
                 Ok(s) if !s.trim().is_empty() => s.to_owned(),
@@ -910,6 +958,28 @@ mod tests {
         );
         // Upsert semantics are not implemented; reject instead of downgrading to a plain insert.
         assert!(parse_postgrest_query(Some("on_conflict=id"), &cols, None, true).is_err());
+        assert_eq!(
+            parse_pg_column_list("\"status \"").unwrap(),
+            vec!["status ".to_owned()]
+        );
+        assert!(parse_pg_column_list("").is_err());
+        let mut headers = HeaderMap::new();
+        headers.append("prefer", HeaderValue::from_static("return=representation"));
+        assert!(unsupported_insert_preference(&headers).is_none());
+        headers.append(
+            "prefer",
+            HeaderValue::from_static("resolution=merge-duplicates"),
+        );
+        assert_eq!(
+            unsupported_insert_preference(&headers).as_deref(),
+            Some("resolution=merge-duplicates")
+        );
+        let mut missing = HeaderMap::new();
+        missing.append("prefer", HeaderValue::from_static("missing=default"));
+        assert_eq!(
+            unsupported_insert_preference(&missing).as_deref(),
+            Some("missing=default")
+        );
         // Default (no filter) still works for a deliberately unfiltered request.
         assert_eq!(
             parse_postgrest_query(None, &cols, None, false).unwrap(),
