@@ -1019,7 +1019,7 @@ export function isCanonicalEdgeFunctionSha256(candidate: string): boolean {
 
 // Build and final artifact policy failures must escape before a version can be written or preheated.
 async function buildFunctionCode(request: BundleFunctionRequest): Promise<string> {
-  const edgeRuntimeBin = process.env.SUPACLOUD_EDGE_RUNTIME_BIN?.trim();
+  const edgeRuntimeBin = process.env["SUPACLOUD_EDGE_RUNTIME_BIN"]?.trim();
   if (edgeRuntimeBin) {
     const cliArgs = [
       "bundle-function",
