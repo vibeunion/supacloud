@@ -102,6 +102,7 @@ Usage:
   supacloud-compiler database-contracts <config.json> [--check]
   supacloud-compiler client-sdk --lang <python|go|dart> [--catalog <data-catalog.json>] [--openapi <openapi.json>] [--out <dir>] [--package <name>]
   supacloud-compiler lsp [--root <dir>]
+  supacloud-compiler content-mapper
 
 Commands:
   compile             Compile application modules and generate artifacts
@@ -329,6 +330,11 @@ async function run(): Promise<void> {
     }
     const { startStdioLanguageServer } = await import("./lsp");
     startStdioLanguageServer({ rootDir: lspRoot });
+    await new Promise<never>(() => {});
+  }
+  if (command === "content-mapper") {
+    const { startStdioContentMapperServer } = await import("./content-mapper");
+    startStdioContentMapperServer();
     await new Promise<never>(() => {});
   }
   if (command === "client-sdk") {

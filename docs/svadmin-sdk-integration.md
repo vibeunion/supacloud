@@ -305,7 +305,7 @@ Scenario: Scope changes and unmount
 `@supacloud/app` is the source package in this repository, currently `0.34.1`.
 Its `file:../contracts` dependency stays linked to the local contracts package;
 upgrading its Angular development pair does not replace it with a registry copy.
-The Svelte binding runs TypeScript `7.1.1-rc` and checks `.svelte` files through
+The Svelte binding runs TypeScript `7.1.2` and checks `.svelte` files through
 `svelte-check@4.8.0` with the `@sveltejs/ts-content-mapper` content mapper. The
 Console keeps TypeScript 6 as its primary `typescript` (SvelteKit's TypeScript 7
 sync API needs a real Node child process, which `bun --bun vite build/dev` does

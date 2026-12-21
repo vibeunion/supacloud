@@ -21,7 +21,7 @@
     {
       "name": "analyzeProject",
       "kind": "value",
-      "signature": "export declare function analyzeProject(rootDir: string, include?: readonly string[], cache?: DependencyGraphCache, changedPaths?: string[], effectOptions?: EffectCompilerOptions, outDir?: string): Promise<ApplicationGraph>;"
+      "signature": "export declare function analyzeProject(rootDir: string, include?: readonly string[], cache?: DependencyGraphCache, changedPaths?: string[], effectOptions?: EffectCompilerOptions, outDir?: string, virtualFiles?: ReadonlyMap<string, string>): Promise<ApplicationGraph>;"
     },
     {
       "name": "ANGULAR_ENTERPRISE_RULES",
@@ -394,6 +394,11 @@
       "signature": "export interface CompiledStaticResponseSerializer {\n    readonly exportName: string;\n    readonly code: string;\n}"
     },
     {
+      "name": "CompiledSupaCloudMappedArtifact",
+      "kind": "type",
+      "signature": "export interface CompiledSupaCloudMappedArtifact {\n    readonly kind: SupaCloudMappedArtifactKind;\n    readonly virtualTypeScript: string;\n    readonly runtimeJavaScript: string;\n    readonly mappings: readonly SpanMapSegment[];\n    readonly diagnostics: readonly ContentMapperDiagnostic[];\n}"
+    },
+    {
       "name": "CompiledTypeBoxStaticValidator",
       "kind": "type",
       "signature": "export interface CompiledTypeBoxStaticValidator {\n    readonly exportName: string;\n    readonly code: string;\n    readonly usesCheckContext: boolean;\n    readonly usesFormat: boolean;\n    readonly usesGuard: boolean;\n    readonly usesHashing: boolean;\n    readonly externalCount: number;\n}"
@@ -489,6 +494,16 @@
       "signature": "export declare function compileSupacloudCompilerBinary(options: SupacloudCompilerBinaryOptions): Promise<StandaloneBunBinaryArtifact>;"
     },
     {
+      "name": "compileSupaCloudMappedArtifact",
+      "kind": "value",
+      "signature": "export declare function compileSupaCloudMappedArtifact(input: CompileSupaCloudMappedArtifactInput): Promise<CompiledSupaCloudMappedArtifact>;"
+    },
+    {
+      "name": "CompileSupaCloudMappedArtifactInput",
+      "kind": "type",
+      "signature": "export interface CompileSupaCloudMappedArtifactInput {\n    readonly fileName: string;\n    readonly content: string;\n    readonly projectRoot?: string;\n    readonly options?: SupaCloudContentMapperOptions;\n    readonly positionEncoding?: ContentMapperPositionEncoding;\n}"
+    },
+    {
       "name": "compileTraits",
       "kind": "value",
       "signature": "export declare function compileTraits(program: ts.Program, previous: TraitCompilation | undefined, changedFiles: Set<string>): TraitCompilation;"
@@ -507,6 +522,56 @@
       "name": "computeContractStageSignature",
       "kind": "value",
       "signature": "export declare function computeContractStageSignature(graph: ApplicationGraph): string;"
+    },
+    {
+      "name": "ContentMapperCloseProjectParams",
+      "kind": "type",
+      "signature": "export interface ContentMapperCloseProjectParams {\n    readonly projectHandle: string;\n}"
+    },
+    {
+      "name": "ContentMapperDiagnostic",
+      "kind": "type",
+      "signature": "export interface ContentMapperDiagnostic {\n    readonly messageText: string;\n    readonly start: number;\n    readonly length: number;\n    readonly code: number;\n}"
+    },
+    {
+      "name": "ContentMapperInitializeParams",
+      "kind": "type",
+      "signature": "export interface ContentMapperInitializeParams {\n    readonly locale?: string;\n    readonly positionEncodings: readonly ContentMapperPositionEncoding[];\n}"
+    },
+    {
+      "name": "ContentMapperInitializeResult",
+      "kind": "type",
+      "signature": "export interface ContentMapperInitializeResult {\n    readonly positionEncoding: ContentMapperPositionEncoding;\n    readonly diagnosticSource: string;\n}"
+    },
+    {
+      "name": "ContentMapperOpenProjectParams",
+      "kind": "type",
+      "signature": "export interface ContentMapperOpenProjectParams {\n    readonly configFileName: string;\n    readonly projectHandle: string;\n    readonly options?: unknown;\n    readonly compilerOptions: Readonly<Record<string, unknown>>;\n}"
+    },
+    {
+      "name": "ContentMapperOpenProjectResult",
+      "kind": "type",
+      "signature": "export interface ContentMapperOpenProjectResult {\n    readonly configIdentity: string;\n    readonly watchedFiles?: readonly string[];\n    readonly optionDiagnostics?: readonly ContentMapperOptionDiagnostic[];\n}"
+    },
+    {
+      "name": "ContentMapperOptionDiagnostic",
+      "kind": "type",
+      "signature": "export interface ContentMapperOptionDiagnostic {\n    readonly path: ReadonlyArray<string | number>;\n    readonly messageText: string;\n    readonly code: number;\n}"
+    },
+    {
+      "name": "ContentMapperPositionEncoding",
+      "kind": "type",
+      "signature": "export type ContentMapperPositionEncoding = \"utf-8\" | \"utf-16\";"
+    },
+    {
+      "name": "ContentMapperTransformParams",
+      "kind": "type",
+      "signature": "export interface ContentMapperTransformParams {\n    readonly fileName: string;\n    readonly content: string;\n    readonly projectHandle: string;\n}"
+    },
+    {
+      "name": "ContentMapperTransformResult",
+      "kind": "type",
+      "signature": "export interface ContentMapperTransformResult {\n    readonly text: string;\n    readonly extension: \".ts\";\n    readonly mappings: readonly SpanMapSegment[];\n    readonly diagnostics: readonly ContentMapperDiagnostic[];\n}"
     },
     {
       "name": "ContextGovernanceSkippedAspect",
@@ -637,6 +702,11 @@
       "name": "createSemanticSnapshot",
       "kind": "value",
       "signature": "export declare function createSemanticSnapshot(graph: ApplicationGraph, options?: SemanticSnapshotOptions): SemanticSnapshot;"
+    },
+    {
+      "name": "createSupaCloudContentLoaderPlugin",
+      "kind": "value",
+      "signature": "export declare function createSupaCloudContentLoaderPlugin(options?: SupaCloudContentLoaderPluginOptions): SupaCloudBundlerPlugin;"
     },
     {
       "name": "DATA_CATALOG_GAPS",
@@ -1561,7 +1631,7 @@
     {
       "name": "IncrementalProgramSession",
       "kind": "type",
-      "signature": "export interface IncrementalProgramSession extends AsyncDisposable {\n    getProgram(): ts.Program;\n    getTypeChecker(): ts.TypeChecker;\n    update(rootNames: string[], changedPaths?: string[]): Promise<ProgramUpdate>;\n    getTraits(): readonly TraitRecord[];\n    getDiagnostics(): Promise<readonly ts.Diagnostic[]>;\n    emit(): Promise<ts.EmitOutput>;\n    reset(): Promise<void>;\n}"
+      "signature": "export interface IncrementalProgramSession extends AsyncDisposable {\n    getProgram(): ts.Program;\n    getTypeChecker(): ts.TypeChecker;\n    update(rootNames: string[], changedPaths?: string[], virtualFiles?: ReadonlyMap<string, string>): Promise<ProgramUpdate>;\n    getTraits(): readonly TraitRecord[];\n    getDiagnostics(): Promise<readonly ts.Diagnostic[]>;\n    emit(): Promise<ts.EmitOutput>;\n    reset(): Promise<void>;\n}"
     },
     {
       "name": "InferenceItem",
@@ -1696,7 +1766,7 @@
     {
       "name": "LspAnalysisResult",
       "kind": "type",
-      "signature": "export interface LspAnalysisResult {\n    readonly graph: ApplicationGraph;\n    readonly diagnostics: Diagnostic[];\n}"
+      "signature": "export interface LspAnalysisResult {\n    readonly rootDir?: string;\n    readonly graph: ApplicationGraph;\n    readonly diagnostics: Diagnostic[];\n}"
     },
     {
       "name": "mergeDeployManifestIntoSupacloudJson",
@@ -2424,6 +2494,21 @@
       "signature": "export interface SourceTextFile {\n    readonly file: string;\n    readonly content: string;\n}"
     },
     {
+      "name": "SPAN_MAP_KIND",
+      "kind": "value",
+      "signature": "export declare const SPAN_MAP_KIND: {\n    readonly Verbatim: 0;\n    readonly Atom: 1;\n    readonly Alias: 2;\n};"
+    },
+    {
+      "name": "SpanMapKindValue",
+      "kind": "type",
+      "signature": "export type SpanMapKindValue = (typeof SPAN_MAP_KIND)[keyof typeof SPAN_MAP_KIND];"
+    },
+    {
+      "name": "SpanMapSegment",
+      "kind": "type",
+      "signature": "export type SpanMapSegment = readonly [\n    virtualStart: number,\n    virtualLength: number,\n    originalStart: number,\n    originalLength: number,\n    kind: SpanMapKindValue\n] | readonly [\n    virtualStart: number,\n    virtualLength: number,\n    originalStart: number,\n    originalLength: number,\n    kind: SpanMapKindValue,\n    features: number\n];"
+    },
+    {
       "name": "SQL_PREPARE_DIAGNOSTIC_CODES",
       "kind": "value",
       "signature": "export declare const SQL_PREPARE_DIAGNOSTIC_CODES: {\n    readonly \"sql-prepare-invalid\": {\n        readonly errorCode: \"SC6009\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6009\";\n    };\n    readonly \"sql-prepare-cache-miss\": {\n        readonly errorCode: \"SC6010\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6010\";\n    };\n    readonly \"sql-prepare-schema-drift\": {\n        readonly errorCode: \"SC6011\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6011\";\n    };\n};"
@@ -2499,6 +2584,11 @@
       "signature": "export type StandaloneBunCompileMode = \"bytecode\" | \"aot\";"
     },
     {
+      "name": "startStdioContentMapperServer",
+      "kind": "value",
+      "signature": "export declare function startStdioContentMapperServer(): void;"
+    },
+    {
       "name": "startStdioLanguageServer",
       "kind": "value",
       "signature": "export declare function startStdioLanguageServer(options?: SupaCloudLanguageServerOptions): void;"
@@ -2544,6 +2634,11 @@
       "signature": "export declare const SUPACLOUD_MIGRATIONS: SupaCloudMigration[];"
     },
     {
+      "name": "SupaCloudBundlerPlugin",
+      "kind": "type",
+      "signature": "export interface SupaCloudBundlerPlugin {\n    readonly name: string;\n    setup(build: {\n        onLoad(options: {\n            filter: RegExp;\n        }, callback: (args: {\n            path: string;\n        }) => Promise<{\n            contents: string;\n            loader: \"js\";\n        }>): void;\n    }): void;\n}"
+    },
+    {
       "name": "SupacloudCompilerBinaryOptions",
       "kind": "type",
       "signature": "export interface SupacloudCompilerBinaryOptions {\n    readonly outfile: string;\n    readonly cliEntrypoint?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly target?: string;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly bunExecutable?: string;\n}"
@@ -2554,14 +2649,34 @@
       "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: readonly string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n}"
     },
     {
+      "name": "SupaCloudContentLoaderPluginOptions",
+      "kind": "type",
+      "signature": "export interface SupaCloudContentLoaderPluginOptions extends SupaCloudContentMapperOptions {\n    readonly projectRoot?: string;\n    readonly includePlainSql?: boolean;\n}"
+    },
+    {
+      "name": "SupaCloudContentMapperOptions",
+      "kind": "type",
+      "signature": "export interface SupaCloudContentMapperOptions {\n    readonly catalogPath?: string;\n    readonly zmodelPath?: string;\n    readonly graphqlSchema?: string;\n    readonly allowGraphqlMutations?: boolean;\n    readonly scalars?: Readonly<Record<string, string>>;\n}"
+    },
+    {
+      "name": "SupaCloudContentMapperSession",
+      "kind": "both",
+      "signature": "export declare class SupaCloudContentMapperSession {\n    private positionEncoding;\n    private readonly projects;\n    handleMessage(message: JsonRpcRequest): Promise<JsonRpcResponse | null>;\n    private dispatch;\n}"
+    },
+    {
       "name": "SupaCloudLanguageServer",
       "kind": "both",
-      "signature": "export declare class SupaCloudLanguageServer {\n    private readonly options;\n    private rootDir;\n    private readonly openDocuments;\n    private cachedAnalysis;\n    private shutdownRequested;\n    constructor(options?: SupaCloudLanguageServerOptions);\n    private emit;\n    private remapGraphPaths;\n    private loadOptionalCatalog;\n    private runDeepDiagnostics;\n    private runAnalysis;\n    private publishDiagnosticsForUri;\n    private getDocumentText;\n    handleMessage(message: JsonRpcRequest): Promise<JsonRpcResponse | null>;\n    private dispatch;\n}"
+      "signature": "export declare class SupaCloudLanguageServer {\n    private readonly options;\n    private rootDir;\n    private readonly openDocuments;\n    private readonly analysisCaches;\n    private readonly pendingChangedPaths;\n    private cachedAnalysis;\n    private shutdownRequested;\n    constructor(options?: SupaCloudLanguageServerOptions);\n    dispose(): Promise<void>;\n    private emit;\n    private loadOptionalCatalog;\n    private runDeepDiagnostics;\n    private runAnalysis;\n    private publishDiagnosticsForUri;\n    private getDocumentText;\n    handleMessage(message: JsonRpcRequest): Promise<JsonRpcResponse | null>;\n    private dispatch;\n}"
     },
     {
       "name": "SupaCloudLanguageServerOptions",
       "kind": "type",
       "signature": "export interface SupaCloudLanguageServerOptions {\n    readonly rootDir?: string;\n    readonly onNotification?: (notification: JsonRpcNotification) => void;\n    readonly analyze?: (rootDir: string, unsavedBuffers?: ReadonlyMap<string, string>) => Promise<LspAnalysisResult>;\n}"
+    },
+    {
+      "name": "SupaCloudMappedArtifactKind",
+      "kind": "type",
+      "signature": "export type SupaCloudMappedArtifactKind = \"zmodel\" | \"graphql\" | \"sql\";"
     },
     {
       "name": "SupaCloudMigration",

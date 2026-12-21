@@ -579,3 +579,30 @@ export type {
   StaticRouteSchemaSkipReason,
   StaticSchemaDeclarationResolver,
 } from "./route-schema-aot";
+export {
+  SPAN_MAP_KIND,
+  SupaCloudContentMapperSession,
+  compileSupaCloudMappedArtifact,
+  createSupaCloudContentLoaderPlugin,
+  startStdioContentMapperServer,
+} from "./content-mapper";
+export type {
+  CompileSupaCloudMappedArtifactInput,
+  CompiledSupaCloudMappedArtifact,
+  ContentMapperCloseProjectParams,
+  ContentMapperDiagnostic,
+  ContentMapperInitializeParams,
+  ContentMapperInitializeResult,
+  ContentMapperOpenProjectParams,
+  ContentMapperOpenProjectResult,
+  ContentMapperOptionDiagnostic,
+  ContentMapperPositionEncoding,
+  ContentMapperTransformParams,
+  ContentMapperTransformResult,
+  SpanMapKindValue,
+  SpanMapSegment,
+  SupaCloudBundlerPlugin,
+  SupaCloudContentLoaderPluginOptions,
+  SupaCloudContentMapperOptions,
+  SupaCloudMappedArtifactKind,
+} from "./content-mapper";

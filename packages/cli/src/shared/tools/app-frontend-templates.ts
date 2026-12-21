@@ -752,7 +752,7 @@ export function webDirectoryFiles(
         "@tailwindcss/vite": "^4.0.0",
         tailwindcss: "^4.0.0",
         // vue-tsc drives the classic TypeScript compiler API (typescript/lib/tsc), which TypeScript 7 no longer ships.
-        typescript: framework === "vue" ? "~6.0.3" : "7.1.1-rc",
+        typescript: framework === "vue" ? "~6.0.3" : "7.1.2",
         vite: "^6.0.0",
         ...frameworkDevDeps,
       },
