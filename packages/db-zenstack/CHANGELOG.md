@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.8.0...db-zenstack-v0.8.1) (2026-12-21)
+
+
+### Performance Improvements
+
+* **compiler,host,commands,db:** Waves A-E AOT zero-alloc dispatch + Roslyn-style contract-level incremental short-circuiting ([#3334](https://github.com/vibeunion/supacloud/issues/3334)) ([2398491](https://github.com/vibeunion/supacloud/commit/2398491ede185bdbdd2020cb38f0ba8c185c04fb))
+
 ## [0.8.0](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.7.0...db-zenstack-v0.8.0) (2026-12-21)
 
 

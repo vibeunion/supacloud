@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/commands",
-  "version": "0.19.1",
+  "version": "0.19.2",
   "description": "Storage-independent durable command execution and recovery",
   "type": "module",
   "main": "./dist/index.js",
