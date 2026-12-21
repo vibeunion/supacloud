@@ -62,6 +62,7 @@ test('schema diff utilities close a live engine when shadow creation fails', asy
 })
 
 test('shares CDC LISTEN and awaits the final asynchronous unsubscribe', async () => {
+  const unsubscribeEntered = Promise.withResolvers<void>()
   const unsubscribeGate = Promise.withResolvers<void>()
   let listenCalls = 0
   let unsubscribeCalls = 0
@@ -70,6 +71,7 @@ test('shares CDC LISTEN and awaits the final asynchronous unsubscribe', async ()
     return async () => {
       expect(channel).toBe('supacloud_lite_cdc')
       unsubscribeCalls += 1
+      unsubscribeEntered.resolve()
       await unsubscribeGate.promise
     }
   })
@@ -85,12 +87,12 @@ test('shares CDC LISTEN and awaits the final asynchronous unsubscribe', async ()
   const stopPromise = secondStop().then(() => {
     stopped = true
   })
-  await flushMicrotasks()
+  await unsubscribeEntered.promise
   expect(unsubscribeCalls).toBe(1)
   expect(stopped).toBeFalse()
 
   const restartPromise = database.onCdcEvent(() => {})
-  await flushMicrotasks()
+  await nextEventLoopTurn()
   expect(listenCalls).toBe(1)
   unsubscribeGate.resolve()
   await stopPromise
@@ -101,6 +103,8 @@ test('shares CDC LISTEN and awaits the final asynchronous unsubscribe', async ()
 })
 
 test('Realtime stop waits for both unsubscriptions and propagates the first error', async () => {
+  const cdcEntered = Promise.withResolvers<void>()
+  const broadcastEntered = Promise.withResolvers<void>()
   const cdcGate = Promise.withResolvers<void>()
   const broadcastGate = Promise.withResolvers<void>()
   const cdcError = new Error('cdc unsubscribe failed')
@@ -110,11 +114,13 @@ test('Realtime stop waits for both unsubscriptions and propagates the first erro
     if (channel === 'supacloud_lite_cdc') {
       return async () => {
         unsubscribeCalls.push(channel)
+        cdcEntered.resolve()
         await cdcGate.promise
       }
     }
     return async () => {
       unsubscribeCalls.push(channel)
+      broadcastEntered.resolve()
       await broadcastGate.promise
     }
   })
@@ -126,12 +132,17 @@ test('Realtime stop waits for both unsubscriptions and propagates the first erro
   const stopPromise = realtime.stop().finally(() => {
     settled = true
   })
-  await flushMicrotasks()
+  // Fail promptly if stop settles before starting both unsubscriptions.
+  const entered = await Promise.race([
+    Promise.all([cdcEntered.promise, broadcastEntered.promise]).then(() => true),
+    stopPromise.then(() => false),
+  ])
+  expect(entered).toBeTrue()
   expect(unsubscribeCalls.toSorted()).toEqual(['supacloud_lite_cdc', 'supacloud_lite_realtime_broadcast'])
   expect(settled).toBeFalse()
 
   cdcGate.reject(cdcError)
-  await flushMicrotasks()
+  await nextEventLoopTurn()
   expect(settled).toBeFalse()
   broadcastGate.reject(broadcastError)
   await expect(stopPromise).rejects.toBe(cdcError)
@@ -158,11 +169,8 @@ function createListenerEngine(onListen: (channel: string) => Promise<EngineUnsub
   }
 }
 
-// `stop()` awaits snapshot flushing and shape timers before it detaches the
-// CDC and broadcast listeners, so flush enough microtask turns for the
-// unsubscriptions to be issued without resolving their gates.
-async function flushMicrotasks(rounds = 10): Promise<void> {
-  for (let index = 0; index < rounds; index += 1) {
-    await Promise.resolve()
-  }
+// Observe pending operations after promise continuations have run, without
+// assuming a fixed number of internal awaits.
+function nextEventLoopTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
 }
