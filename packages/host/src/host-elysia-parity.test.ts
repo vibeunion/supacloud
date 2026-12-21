@@ -197,11 +197,14 @@ export class AppModule {}
 
   test("executes the exact same default AOT artifact identically on @supacloud/host and @supacloud/elysia", async () => {
     const mod = (await import(pathToFileURL(generatedAppPath).href)) as {
-      createCompiledModules: () => Parameters<typeof createBunNativeApp>[0]["modules"];
+      createCompiledModules: () => NonNullable<Parameters<typeof createBunNativeApp>[0]>["modules"];
     };
 
-    const nativeApp = createBunNativeApp({ modules: mod.createCompiledModules() });
-    const elysiaApp = createElysiaApp({ modules: mod.createCompiledModules() });
+    const modules = mod.createCompiledModules();
+    const nativeApp = createBunNativeApp({ modules });
+    const elysiaApp = createElysiaApp({
+      modules: modules as unknown as NonNullable<Parameters<typeof createElysiaApp>[0]>["modules"],
+    });
 
     // 1. Valid request: headers coercion, cookie decoding, Tuple+Record validation, and response normalize stripping undeclared secret
     const buildValidReq = () =>
