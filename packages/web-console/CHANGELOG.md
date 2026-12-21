@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.74.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.73.0...web-console-v0.74.0) (2026-12-21)
+
+
+### Features
+
+* **rust:** complete Waves 12-17 and retire packages/management-api ([3ce8e55](https://github.com/vibeunion/supacloud/commit/3ce8e5591341878ac066d471e676565a68e7b316))
+
 ## [0.73.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.72.0...web-console-v0.73.0) (2026-12-20)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.2.1...model-tooling-v0.3.0) (2026-12-21)
+
+
+### Features
+
+* **rust:** implement Waves 33-37 default-on cutover, edge container, pg-tune, control-bff model-candidate, repo-doctor gates & realtime switch ([5b1e0e7](https://github.com/vibeunion/supacloud/commit/5b1e0e74074e5c53a4f1914ebf0ce9b80d3df207))
+
 ## [0.2.1](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.2.0...model-tooling-v0.2.1) (2026-12-20)
 
 

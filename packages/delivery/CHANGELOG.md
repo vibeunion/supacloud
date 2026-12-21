@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.38.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.37.0...delivery-v0.38.0) (2026-12-21)
+
+
+### Features
+
+* **delivery,edge-runtime:** move release-manifest to @supacloud/delivery and add bundle-function CLI ([7ca02d5](https://github.com/vibeunion/supacloud/commit/7ca02d5ae139b9b8f899235490fd187cea3403b0))
+
+
+### Bug Fixes
+
+* **ci:** repair Rust control-plane workflows after management-api removal ([056ac00](https://github.com/vibeunion/supacloud/commit/056ac001557595d719d587cebb26760bf527abbe))
+
 ## [0.37.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.36.1...delivery-v0.37.0) (2026-12-20)
 
 

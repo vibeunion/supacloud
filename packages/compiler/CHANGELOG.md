@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.87.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.86.0...compiler-v0.87.0) (2026-12-21)
+
+
+### Features
+
+* **rust:** implement Waves 18-24 across host ops, admin-cli, edge-supervisor, db-governance, app-compiler, cli & lite-dataplane ([8e71bf7](https://github.com/vibeunion/supacloud/commit/8e71bf74d3286334080dcdd15bc33f83d5b3aa9e))
+
+
+### Bug Fixes
+
+* **rust:** close review blockers and freeze unverified default cutovers ([a1beef4](https://github.com/vibeunion/supacloud/commit/a1beef49717dfc5b149d9767b2f8e6e25df4c34d))
+
 ## [0.86.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.85.0...compiler-v0.86.0) (2026-12-20)
 
 

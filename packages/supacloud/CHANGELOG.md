@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.23.0](https://github.com/vibeunion/supacloud/compare/supacloud-v0.22.2...supacloud-v0.23.0) (2026-12-21)
+
+
+### Features
+
+* **rust:** implement Waves 33-37 default-on cutover, edge container, pg-tune, control-bff model-candidate, repo-doctor gates & realtime switch ([5b1e0e7](https://github.com/vibeunion/supacloud/commit/5b1e0e74074e5c53a4f1914ebf0ce9b80d3df207))
+
+
+### Bug Fixes
+
+* **rust:** close review blockers and freeze unverified default cutovers ([a1beef4](https://github.com/vibeunion/supacloud/commit/a1beef49717dfc5b149d9767b2f8e6e25df4c34d))
+
 ## [0.22.2](https://github.com/vibeunion/supacloud/compare/supacloud-v0.22.1...supacloud-v0.22.2) (2026-12-20)
 
 
