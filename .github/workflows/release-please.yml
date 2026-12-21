@@ -342,6 +342,14 @@ jobs:
         working-directory: packages/edge-runtime/dist
         run: sha256sum * > SHA256SUMS
 
+      - name: Install protobuf compiler for release manifest
+        run: |
+          # This job does not need the Microsoft repository, which may return HTTP 403.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+
       - name: Generate strict Edge Runtime release manifest
         working-directory: packages/edge-runtime
         env:
