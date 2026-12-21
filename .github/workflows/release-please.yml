@@ -72,6 +72,7 @@ jobs:
       commands_released: ${{ steps.release.outputs['packages/commands--release_created'] }}
       app_svelte_released: ${{ steps.release.outputs['packages/app-svelte--release_created'] }}
       compiler_released: ${{ steps.release.outputs['packages/compiler--release_created'] }}
+      host_released: ${{ steps.release.outputs['packages/host--release_created'] }}
       elysia_released: ${{ steps.release.outputs['packages/elysia--release_created'] }}
       db_released: ${{ steps.release.outputs['packages/db--release_created'] }}
       db_zenstack_released: ${{ steps.release.outputs['packages/db-zenstack--release_created'] }}
@@ -713,46 +714,6 @@ jobs:
           bun run build
           node "$GITHUB_WORKSPACE/.github/scripts/publish-npm-package.mjs"
 
-      - name: Download Realtime cores for the npm package
-        if: ${{ !cancelled() && needs.stage-supacloud-lite-realtime-cores.result == 'success' && (needs.release-please.outputs.supacloud_lite_released == 'true' || inputs.recover_npm == true) }}
-        uses: actions/download-artifact@v8
-        with:
-          pattern: supacloud-lite-realtime-core-*
-          path: packages/supacloud-lite/native-staging
-          merge-multiple: true
-
-      - name: Publish SupaCloud Lite to NPM
-        if: ${{ always() && (needs.release-please.outputs.supacloud_lite_released == 'true' || inputs.recover_npm == true) }}
-        working-directory: packages/supacloud-lite
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
-          npm_config_ignore_scripts: "true"
-        run: |
-          # Build-only workspace references must not observe sibling manifests
-          # already rewritten by earlier publication steps.
-          build_root="$(mktemp -d)"
-          trap 'rm -rf "$build_root"' EXIT
-          git -C "$GITHUB_WORKSPACE" archive HEAD | tar -x -C "$build_root"
-          cd "$build_root/packages/supacloud-lite"
-          bun run ../../scripts/build-command-dependencies.ts supacloud-lite
-          bun install --frozen-lockfile
-          # The compatibility test imports the adapter source directly, so
-          # install its source package dependencies in the isolated build root.
-          (cd ../db-zenstack && bun install --force --frozen-lockfile)
-          staged_core="$GITHUB_WORKSPACE/packages/supacloud-lite/native-staging/libsupacloud_realtime_core.so"
-          if [ -f "$staged_core" ]; then
-            export SUPACLOUD_LITE_REALTIME_CORE="$staged_core"
-          else
-            bun run build:realtime-core
-          fi
-          bun run check
-          if [ -d "$GITHUB_WORKSPACE/packages/supacloud-lite/native-staging" ]; then
-            mkdir -p dist/native
-            cp -R "$GITHUB_WORKSPACE/packages/supacloud-lite/native-staging/." dist/native/
-          fi
-          node ../../.github/scripts/prepare-command-package.mjs
-          node ../../.github/scripts/publish-npm-package.mjs
-
       - name: Publish app framework metadata to NPM
         if: ${{ always() && (needs.release-please.outputs.app_released == 'true' || inputs.recover_npm == true) }}
         working-directory: packages/app
@@ -801,11 +762,70 @@ jobs:
           # not the published sibling rewritten for this package tarball.
           git -C "$GITHUB_WORKSPACE" checkout -- packages/compiler/package.json packages/compiler/bun.lock
 
+      - name: Publish native host to NPM
+        id: publish_host
+        if: ${{ !cancelled() && (needs.release-please.outputs.host_released == 'true' || inputs.recover_npm == true) }}
+        working-directory: packages/host
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+          SUPACLOUD_NPM_PUBLISH_IGNORE_SCRIPTS: "1"
+        run: |
+          # Build against checked-out siblings before pinning npm dependencies.
+          build_root="$(mktemp -d)"
+          trap 'rm -rf "$build_root"' EXIT
+          git -C "$GITHUB_WORKSPACE" archive HEAD | tar -x -C "$build_root"
+          cd "$build_root/packages/host"
+          bun run ../../scripts/build-command-dependencies.ts host
+          bun install --frozen-lockfile
+          bun run build
+          node ../../.github/scripts/prepare-command-package.mjs
+          node ../../.github/scripts/publish-npm-package.mjs
+
+      - name: Download Realtime cores for the npm package
+        if: ${{ !cancelled() && needs.stage-supacloud-lite-realtime-cores.result == 'success' && (needs.release-please.outputs.supacloud_lite_released == 'true' || inputs.recover_npm == true) }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: supacloud-lite-realtime-core-*
+          path: packages/supacloud-lite/native-staging
+          merge-multiple: true
+
+      - name: Publish SupaCloud Lite to NPM
+        if: ${{ !cancelled() && steps.publish_host.outcome != 'failure' && steps.publish_compiler.outcome != 'failure' && (needs.release-please.outputs.supacloud_lite_released == 'true' || inputs.recover_npm == true) }}
+        working-directory: packages/supacloud-lite
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+          npm_config_ignore_scripts: "true"
+        run: |
+          # Build-only workspace references must not observe sibling manifests
+          # already rewritten by earlier publication steps.
+          build_root="$(mktemp -d)"
+          trap 'rm -rf "$build_root"' EXIT
+          git -C "$GITHUB_WORKSPACE" archive HEAD | tar -x -C "$build_root"
+          cd "$build_root/packages/supacloud-lite"
+          bun run ../../scripts/build-command-dependencies.ts supacloud-lite
+          bun install --frozen-lockfile
+          # The compatibility test imports the adapter source directly, so
+          # install its source package dependencies in the isolated build root.
+          (cd ../db-zenstack && bun install --force --frozen-lockfile)
+          staged_core="$GITHUB_WORKSPACE/packages/supacloud-lite/native-staging/libsupacloud_realtime_core.so"
+          if [ -f "$staged_core" ]; then
+            export SUPACLOUD_LITE_REALTIME_CORE="$staged_core"
+          else
+            bun run build:realtime-core
+          fi
+          bun run check
+          if [ -d "$GITHUB_WORKSPACE/packages/supacloud-lite/native-staging" ]; then
+            mkdir -p dist/native
+            cp -R "$GITHUB_WORKSPACE/packages/supacloud-lite/native-staging/." dist/native/
+          fi
+          node ../../.github/scripts/prepare-command-package.mjs
+          node ../../.github/scripts/publish-npm-package.mjs
+
       # The CLI starter consumes the published Elysia adapter. Publish it
       # before the CLI install resolves the generated command dependency graph.
       - name: Publish elysia adapter to NPM
         id: publish_elysia
-        if: ${{ always() && (needs.release-please.outputs.elysia_released == 'true' || inputs.recover_npm == true || inputs.recover_elysia == true) }}
+        if: ${{ !cancelled() && steps.publish_host.outcome != 'failure' && (needs.release-please.outputs.elysia_released == 'true' || inputs.recover_npm == true || inputs.recover_elysia == true) }}
         working-directory: packages/elysia
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
@@ -824,7 +844,7 @@ jobs:
 
       - name: Publish cli to NPM
         id: publish_cli
-        if: ${{ !cancelled() && steps.publish_delivery.outcome == 'success' && steps.publish_compiler.outcome != 'failure' && steps.publish_elysia.outcome != 'failure' && (needs.release-please.outputs.cli_released == 'true' || inputs.recover_npm == true) }}
+        if: ${{ !cancelled() && steps.publish_delivery.outcome == 'success' && steps.publish_compiler.outcome != 'failure' && steps.publish_elysia.outcome != 'failure' && steps.publish_host.outcome != 'failure' && (needs.release-please.outputs.cli_released == 'true' || inputs.recover_npm == true) }}
         working-directory: packages/cli
         run: |
           # Sync the compiler range, then check that its tarball is actually
