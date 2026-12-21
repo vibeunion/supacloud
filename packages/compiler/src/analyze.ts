@@ -242,8 +242,11 @@ export async function analyzeProject(
   changedPaths?: string[],
   effectOptions: EffectCompilerOptions = {},
   outDir?: string,
+  virtualFiles?: ReadonlyMap<string, string>,
 ): Promise<ApplicationGraph> {
-  return retainTypeServers(() => analyzeProjectNow(rootDir, include, cache, changedPaths, effectOptions, outDir));
+  return retainTypeServers(() =>
+    analyzeProjectNow(rootDir, include, cache, changedPaths, effectOptions, outDir, virtualFiles),
+  );
 }
 
 function sha256Hex(text: string): string {
@@ -381,6 +384,7 @@ async function analyzeProjectNow(
   changedPaths?: string[],
   effectOptions: EffectCompilerOptions = {},
   outDir?: string,
+  virtualFiles?: ReadonlyMap<string, string>,
 ): Promise<ApplicationGraph> {
   const resolvedRootDir = resolvePath(rootDir);
   const resolvedOutDir = outDir ? resolvePath(outDir) : undefined;
@@ -396,14 +400,32 @@ async function analyzeProjectNow(
   }
   const session = cache?.programSession ?? await acquireIncrementalProgramSession(rootDir, "project");
   if (cache) cache.programSession = session;
-  const rootNames = (await ts.sys.readDirectory(
+  const diskRootNames = (await ts.sys.readDirectory(
     rootDir,
     [".ts", ".tsx"],
     dirExcludes,
     include ?? DEFAULT_INCLUDE,
   )).filter((filePath) => !isExcludedOutPath(filePath));
+  const virtualRootNames: string[] = [];
+  if (virtualFiles && virtualFiles.size > 0) {
+    for (const rawPath of virtualFiles.keys()) {
+      const absPath = resolvePath(resolvedRootDir, rawPath);
+      if (
+        isProjectSourcePath(absPath, resolvedRootDir)
+        && /\.(?:tsx?|mts|cts)$/.test(absPath)
+        && !absPath.includes("/node_modules/")
+        && !absPath.includes("/dist/")
+        && !isExcludedOutPath(absPath)
+      ) {
+        virtualRootNames.push(absPath);
+      }
+    }
+  }
+  const rootNames = virtualRootNames.length > 0
+    ? [...new Set([...diskRootNames, ...virtualRootNames])].sort()
+    : diskRootNames;
   const tsChangedPaths = changedPaths?.filter((path) => /\.(?:tsx?|mts|cts)$/.test(path));
-  const update = await session.update(rootNames, tsChangedPaths);
+  const update = await session.update(rootNames, tsChangedPaths, virtualFiles);
   const program = update.program;
   const checker = program.getTypeChecker();
   const sourceFiles = program.getSourceFiles()

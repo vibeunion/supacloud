@@ -86,7 +86,7 @@ export function appStarterFiles(name: string): Record<string, string> {
                 "@supacloud/compiler": `^${compilerMetadata.version}`,
                 "@supacloud/model-tooling": `^${modelToolingMetadata.version}`,
                 "@types/bun": "^1.5.0",
-                typescript: "7.1.1-rc",
+                typescript: "7.1.2",
             },
         }),
         "tsconfig.json": json({

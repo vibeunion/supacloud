@@ -284,3 +284,74 @@ test("SupaCloudLanguageServer provides .zmodel live SC4101 diagnostics, @@meta/@
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("SupaCloudLanguageServer analyzes unsaved TypeScript buffers directly in memory via TS 7.1 Snapshot layers without disk shadow copies", async () => {
+  const root = await mkdtemp(join(tmpdir(), "supacloud-lsp-inmem-"));
+  const notifications: JsonRpcNotification[] = [];
+  const server = new SupaCloudLanguageServer({
+    rootDir: join(root, "src"),
+    onNotification: (n) => notifications.push(n),
+  });
+  try {
+    const srcDir = join(root, "src");
+    await writeFile(
+      join(root, "package.json"),
+      JSON.stringify({ name: "lsp-inmem-fixture", private: true, type: "module" }),
+      "utf8",
+    );
+    await (await import("node:fs/promises")).mkdir(srcDir, { recursive: true });
+    const moduleFile = join(srcDir, "orders.module.ts");
+    const diskSource = [
+      "function Command(_opts: unknown) { return (_target: unknown) => {}; }",
+      "function Module(_opts: unknown) { return (_target: unknown) => {}; }",
+      "",
+      '@Command({ name: "orders.create", permission: "orders:create", transaction: "required", idempotency: "required" })',
+      "export class CreateOrderCommand {",
+      "  execute() { return { ok: true }; }",
+      "}",
+      "",
+      '@Module({ name: "orders", commands: [CreateOrderCommand] })',
+      "export class OrdersModule {}",
+      "",
+    ].join("\n");
+    await writeFile(moduleFile, diskSource, "utf8");
+
+    const uri = pathToFileURL(moduleFile).toString();
+    await server.handleMessage({
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri, languageId: "typescript", version: 1, text: diskSource } },
+    });
+    const openDiags = (notifications.at(-1)?.params as { diagnostics: Array<{ code: string }> }).diagnostics;
+    expect(openDiags).toEqual([]);
+
+    const unsavedBroken = diskSource.replace('transaction: "required"', 'transaction: "invalid_mode"');
+    await server.handleMessage({
+      method: "textDocument/didChange",
+      params: {
+        textDocument: { uri, version: 2 },
+        contentChanges: [{ text: unsavedBroken }],
+      },
+    });
+    const brokenDiags = (notifications.at(-1)?.params as {
+      diagnostics: Array<{ code: string; data?: { diagnostic?: { code?: string } } }>;
+    }).diagnostics;
+    expect(
+      brokenDiags.some((d) => d.code === "SC4012" && d.data?.diagnostic?.code === "invalid-command-mode"),
+    ).toBe(true);
+    expect(await readFile(moduleFile, "utf8")).toBe(diskSource);
+
+    await server.handleMessage({
+      method: "textDocument/didClose",
+      params: { textDocument: { uri } },
+    });
+    await server.handleMessage({
+      method: "textDocument/didSave",
+      params: { textDocument: { uri } },
+    });
+    const revertedDiags = (notifications.at(-1)?.params as { diagnostics: Array<{ code: string }> }).diagnostics;
+    expect(revertedDiags).toEqual([]);
+  } finally {
+    await server.handleMessage({ id: 99, method: "shutdown" });
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -7,7 +7,11 @@ import { compileTraits, type TraitCompilation, type TraitRecord } from "./traits
 export interface IncrementalProgramSession extends AsyncDisposable {
   getProgram(): ts.Program;
   getTypeChecker(): ts.TypeChecker;
-  update(rootNames: string[], changedPaths?: string[]): Promise<ProgramUpdate>;
+  update(
+    rootNames: string[],
+    changedPaths?: string[],
+    virtualFiles?: ReadonlyMap<string, string>,
+  ): Promise<ProgramUpdate>;
   getTraits(): readonly TraitRecord[];
   getDiagnostics(): Promise<readonly ts.Diagnostic[]>;
   emit(): Promise<ts.EmitOutput>;
@@ -40,12 +44,17 @@ function openIncrementalProgramSession(
     ? canonicalizeOptions(sessionOptions.compilerOptions)
     : undefined;
   let api: ts.API | undefined;
-  let snapshot: ts.Snapshot | undefined;
+  let diskSnapshot: ts.Snapshot | undefined;
+  let overlaySnapshot: ts.Snapshot | undefined;
   let program: ts.Program | undefined;
+  let syntheticProgramId: ts.SyntheticProjectId | undefined;
   let traits: TraitCompilation | undefined;
   let configuration = "";
+  let diskRootSignature = "";
   let errors: readonly ts.Diagnostic[] = [];
+  let diskVersions = new Map<string, string>();
   let versions = new Map<string, string>();
+  let activeVirtualFiles = new Map<string, string>();
   const emitted = new Map<string, string>();
   let pending: Promise<unknown> = Promise.resolve();
   const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -54,11 +63,18 @@ function openIncrementalProgramSession(
     return result;
   };
   async function release(): Promise<void> {
-    const oldSnapshot = snapshot;
+    const oldOverlaySnapshot = overlaySnapshot;
+    const oldDiskSnapshot = diskSnapshot;
     const oldApi = api;
-    snapshot = undefined; api = undefined; program = undefined; traits = undefined;
-    versions.clear(); emitted.clear(); configuration = ""; errors = [];
-    try { await oldSnapshot?.dispose(); } finally { await oldApi?.close(); }
+    overlaySnapshot = undefined; diskSnapshot = undefined; api = undefined;
+    program = undefined; syntheticProgramId = undefined; traits = undefined;
+    diskVersions.clear(); versions.clear(); activeVirtualFiles.clear(); emitted.clear();
+    configuration = ""; diskRootSignature = ""; errors = [];
+    try { await oldOverlaySnapshot?.dispose(); }
+    finally {
+      try { await oldDiskSnapshot?.dispose(); }
+      finally { await oldApi?.close(); }
+    }
   }
   const session: IncrementalProgramSession = {
     getProgram() {
@@ -68,7 +84,7 @@ function openIncrementalProgramSession(
     getTypeChecker() { return session.getProgram().getTypeChecker(); },
     // Omitted hints still notice edits: loaded files are hashed below.
     // Marking every root changed would drop the retained library ASTs.
-    update(rootNames, changedPaths = []) {
+    update(rootNames, changedPaths = [], virtualFiles) {
       return serialize(async () => {
         api ??= new ts.API({ cwd });
         const configPath = join(rootDir, "tsconfig.json");
@@ -80,36 +96,103 @@ function openIncrementalProgramSession(
               allowJs: false, skipLibCheck: true }, errors: [], projectReferences: undefined,
           };
         const options = canonicalizeOptions(config.options);
-        const roots = [...new Set(rootNames.map(path => resolve(rootDir, path)))].sort();
-        const nextConfiguration = JSON.stringify([roots, options, config.projectReferences, config.errors]);
-        const configChanged = configuration !== nextConfiguration;
-        const changed = new Set(changedPaths.map(path => resolve(rootDir, path)));
-        for (const [path, previous] of versions) if (version(path) !== previous) changed.add(path);
-        const previousSnapshot = snapshot;
-        let next: ts.Snapshot;
-        if (!snapshot || configChanged) {
-          next = await api.createSnapshot({ createPrograms: [{ rootFiles: roots, compilerOptions: options,
-            options: { projectReferences: config.projectReferences, configFileParsingDiagnostics: config.errors } }] });
-        } else {
-          const notifications: ts.FileNotifications = { changed: [], created: [], deleted: [] };
-          for (const path of changed) {
-            if (!existsSync(path)) notifications.deleted!.push(path);
-            else if (!versions.has(path)) notifications.created!.push(path);
-            else notifications.changed!.push(path);
+        const nextVirtual = new Map<string, string>();
+        if (virtualFiles) {
+          for (const [rawPath, content] of virtualFiles.entries()) {
+            nextVirtual.set(resolve(rootDir, rawPath), content);
           }
-          next = await snapshot.update({ fileNotifications: notifications, ensurePrograms: [session.getProgram().native.id] });
         }
+        const roots = [...new Set(rootNames.map(path => resolve(rootDir, path)))].sort();
+        const diskRoots = roots.filter(path => existsSync(path));
+        const nextConfiguration = JSON.stringify([options, config.projectReferences, config.errors]);
+        const nextDiskRootSignature = JSON.stringify(diskRoots);
+        const configChanged = configuration !== nextConfiguration;
+        const diskRootsChanged = diskRootSignature !== nextDiskRootSignature;
+
+        const diskChanged = new Set(
+          changedPaths
+            .map(path => resolve(rootDir, path))
+            .filter(path => existsSync(path) || diskVersions.has(path)),
+        );
+        for (const [path, previousDiskHash] of diskVersions) {
+          if (version(path) !== previousDiskHash) diskChanged.add(path);
+        }
+        for (const path of diskRoots) {
+          if (!diskVersions.has(path)) diskChanged.add(path);
+        }
+
+        const previousDiskSnapshot = diskSnapshot;
+        const previousOverlaySnapshot = overlaySnapshot;
+        let nextDiskSnapshot = diskSnapshot;
+        let nextOverlaySnapshot: ts.Snapshot | undefined;
+        let nextProgramId: ts.SyntheticProjectId | undefined = syntheticProgramId;
         try {
-          const native = configChanged || !program ? next.operation.createdPrograms?.[0]
-            : next.getProgram(program.native.id);
+          if (!diskSnapshot || configChanged || !syntheticProgramId) {
+            const created = await api.createSnapshot({
+              createPrograms: [{ rootFiles: diskRoots, compilerOptions: options,
+                options: { projectReferences: config.projectReferences, configFileParsingDiagnostics: config.errors } }],
+            });
+            nextDiskSnapshot = created;
+            nextProgramId = created.operation.createdPrograms[0].id;
+          } else if (diskChanged.size > 0 || diskRootsChanged) {
+            const notifications: ts.FileNotifications = { changed: [], created: [], deleted: [] };
+            for (const path of diskChanged) {
+              if (!existsSync(path)) notifications.deleted!.push(path);
+              else if (!diskVersions.has(path)) notifications.created!.push(path);
+              else notifications.changed!.push(path);
+            }
+            nextDiskSnapshot = await diskSnapshot.update({
+              fileNotifications: notifications,
+              ...(diskRootsChanged
+                ? {
+                    reconfigurePrograms: [{
+                      id: syntheticProgramId,
+                      rootFiles: diskRoots,
+                      compilerOptions: options,
+                      options: { projectReferences: config.projectReferences, configFileParsingDiagnostics: config.errors },
+                    }],
+                  }
+                : { ensurePrograms: [syntheticProgramId] }),
+            });
+          }
+
+          if (!nextDiskSnapshot || !nextProgramId) {
+            throw new Error("Updated TypeScript base snapshot is missing");
+          }
+
+          if (nextVirtual.size > 0) {
+            const overlayRootsChanged = JSON.stringify(roots) !== nextDiskRootSignature;
+            nextOverlaySnapshot = await nextDiskSnapshot.update({
+              fileSystem: ts.createFileSystemLayer([...nextVirtual.entries()]),
+              ...(overlayRootsChanged
+                ? {
+                    reconfigurePrograms: [{
+                      id: nextProgramId,
+                      rootFiles: roots,
+                      compilerOptions: options,
+                      options: { projectReferences: config.projectReferences, configFileParsingDiagnostics: config.errors },
+                    }],
+                  }
+                : { ensurePrograms: [nextProgramId] }),
+            });
+          }
+
+          const activeSnapshot = nextOverlaySnapshot ?? nextDiskSnapshot;
+          const native = activeSnapshot.getProgram(nextProgramId);
           if (!native) throw new Error("Updated TypeScript program is missing");
           const loaded = await ts.Program.load(native, api);
           const changedFiles: string[] = [];
           const reusedFiles: string[] = [];
           const nextVersions = new Map<string, string>();
+          const nextDiskVersions = new Map<string, string>();
           for (const source of loaded.getSourceFiles()) {
             const hash = digest(source.text);
             nextVersions.set(source.fileName, hash);
+            if (!nextVirtual.has(source.fileName)) {
+              nextDiskVersions.set(source.fileName, hash);
+            } else if (existsSync(source.fileName)) {
+              nextDiskVersions.set(source.fileName, version(source.fileName));
+            }
             if (source.isDeclarationFile) continue;
             if (!configChanged && versions.get(source.fileName) === hash) reusedFiles.push(source.fileName);
             else changedFiles.push(source.fileName);
@@ -118,16 +201,44 @@ function openIncrementalProgramSession(
             if (!source.isDeclarationFile && !nextVersions.has(source.fileName)) changedFiles.push(source.fileName);
           }
           const nextTraits = compileTraits(loaded, configChanged ? undefined : traits, new Set(changedFiles));
-          snapshot = next; program = loaded; versions = nextVersions; traits = nextTraits;
-          configuration = nextConfiguration; errors = ts.diagnostics(config.errors);
+          diskSnapshot = nextDiskSnapshot;
+          overlaySnapshot = nextOverlaySnapshot;
+          program = loaded;
+          syntheticProgramId = nextProgramId;
+          diskVersions = nextDiskVersions;
+          versions = nextVersions;
+          traits = nextTraits;
+          activeVirtualFiles = nextVirtual;
+          configuration = nextConfiguration;
+          diskRootSignature = nextDiskRootSignature;
+          errors = ts.diagnostics(config.errors, nextVirtual);
           if (configChanged) emitted.clear();
           return { changedFiles, reusedFiles, program: loaded };
-        } catch (error) { await next.dispose(); throw error; }
-        finally { if (snapshot === next) await previousSnapshot?.dispose(); }
+        } catch (error) {
+          if (nextOverlaySnapshot && nextOverlaySnapshot !== previousOverlaySnapshot) {
+            await nextOverlaySnapshot.dispose();
+          }
+          if (nextDiskSnapshot && nextDiskSnapshot !== previousDiskSnapshot) {
+            await nextDiskSnapshot.dispose();
+          }
+          throw error;
+        } finally {
+          if (overlaySnapshot === nextOverlaySnapshot && previousOverlaySnapshot && previousOverlaySnapshot !== nextOverlaySnapshot) {
+            await previousOverlaySnapshot.dispose();
+          }
+          if (diskSnapshot === nextDiskSnapshot && previousDiskSnapshot && previousDiskSnapshot !== nextDiskSnapshot) {
+            await previousDiskSnapshot.dispose();
+          }
+        }
       });
     },
     getTraits() { return traits?.all ?? []; },
-    getDiagnostics() { return serialize(async () => [...errors, ...(program ? await program.getSyntacticDiagnostics() : [])]); },
+    getDiagnostics() {
+      return serialize(async () => [
+        ...errors,
+        ...(program ? ts.diagnostics((await program.native.getSyntacticDiagnostics()), activeVirtualFiles) : []),
+      ]);
+    },
     emit() {
       return serialize(async () => {
         const result = await session.getProgram().native.emitToString();
@@ -239,7 +350,8 @@ function trackRetainedSession(
     getProgram: () => rawSession.getProgram(),
     getTypeChecker: () => rawSession.getTypeChecker(),
     getTraits: () => rawSession.getTraits(),
-    update: (rootNames, changedPaths) => retainTypeServers(() => runTracked(() => rawSession.update(rootNames, changedPaths))),
+    update: (rootNames, changedPaths, virtualFiles) =>
+      retainTypeServers(() => runTracked(() => rawSession.update(rootNames, changedPaths, virtualFiles))),
     getDiagnostics: () => retainTypeServers(() => runTracked(() => rawSession.getDiagnostics())),
     emit: () => retainTypeServers(() => runTracked(() => rawSession.emit())),
     reset: () => rawSession.reset(),

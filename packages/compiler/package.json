@@ -7,7 +7,8 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "supacloud-compiler": "./dist/cli.js"
+    "supacloud-compiler": "./dist/cli.js",
+    "supacloud-content-mapper": "./dist/content-mapper-cli.js"
   },
   "exports": {
     ".": {
@@ -19,6 +20,26 @@
       "types": "./dist/diagnostics.d.ts",
       "import": "./dist/diagnostics.js",
       "default": "./dist/diagnostics.js"
+    },
+    "./content-mapper": {
+      "types": "./dist/content-mapper.d.ts",
+      "import": "./dist/content-mapper.js",
+      "default": "./dist/content-mapper.js"
+    }
+  },
+  "typescript": {
+    "contentMapper": {
+      "exec": [
+        "node",
+        "dist/content-mapper-cli.js"
+      ],
+      "extensions": [
+        ".zmodel",
+        ".graphql",
+        ".gql",
+        ".read.sql"
+      ],
+      "dynamicConfig": true
     }
   },
   "files": [
@@ -33,7 +54,7 @@
     "prepare:db": "bun install --cwd ../contracts --frozen-lockfile && bun run --cwd ../contracts build && bun install --cwd ../db --force --frozen-lockfile && bun run --cwd ../db build && bun install --force --frozen-lockfile",
     "prebuild": "bun run prepare:db",
     "pretypecheck": "bun run prepare:db",
-    "build:js": "bun build src/index.ts src/diagnostics.ts src/cli.ts src/delivery-bundle-worker.ts src/database-governance-worker.ts --outdir dist --target node --conditions=supacloud-source --external typescript --external 'typescript/*' --external @supacloud/db --external @supacloud/db/source-contracts --external graphql --external '@graphql-codegen/*'",
+    "build:js": "bun build src/index.ts src/diagnostics.ts src/cli.ts src/content-mapper.ts src/content-mapper-cli.ts src/delivery-bundle-worker.ts src/database-governance-worker.ts --outdir dist --target node --conditions=supacloud-source --external typescript --external 'typescript/*' --external @supacloud/db --external @supacloud/db/source-contracts --external graphql --external '@graphql-codegen/*'",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "prepublishOnly": "bun run build && bun run test:package",
@@ -65,7 +86,7 @@
     "@graphql-codegen/typescript-operations": "^6.1.10",
     "@graphql-typed-document-node/core": "^3.2.0",
     "graphql": "^16",
-    "typescript": "7.1.1-rc"
+    "typescript": "7.1.2"
   },
   "overrides": {
     "@supacloud/contracts": "file:../contracts",

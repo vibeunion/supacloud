@@ -4,13 +4,29 @@ import { dirname, resolve, join, relative, isAbsolute } from "node:path";
 import { API, type Program as NativeProgram, type Snapshot, type Diagnostic as NativeDiagnostic,
   type RawCompilerOptions, type ProjectReference, type TranspileOptions,
   type Symbol as NativeSymbol, type ParsedCommandLine as NativeParsedCommandLine } from "typescript/async";
-import { createFileSystemLayer, serverFS, type FileSystemCallbacks } from "typescript/fs";
+import {
+  createFileSystem,
+  createFileSystemFromSnapshot,
+  createFileSystemLayer,
+  createFileSystemWithLib,
+  serverFS,
+  type CreateFileSystemOptions,
+  type FileSystemCallbacks,
+  type RequestFileEntries,
+} from "typescript/fs";
 import { isDecorator, type SourceFile, type Node, type Declaration } from "typescript/ast";
 import { forEachChild } from "./typescript-source.ts";
 export * from "typescript/ast";
 export * from "typescript/async";
 export * as factory from "typescript/ast/factory";
-export { createFileSystemLayer, createFileSystemWithLib } from "typescript/fs";
+export {
+  createFileSystem,
+  createFileSystemFromSnapshot,
+  createFileSystemLayer,
+  createFileSystemWithLib,
+  type CreateFileSystemOptions,
+  type RequestFileEntries,
+};
 export type { Checker as TypeChecker, RawCompilerOptions as CompilerOptions } from "typescript/async";
 
 export interface Diagnostic {
@@ -25,13 +41,17 @@ export interface Diagnostic {
 export function diagnosticMessage(diagnostic: NativeDiagnostic): string {
   return [diagnostic.text, ...(diagnostic.messageChain ?? []).map(diagnosticMessage)].join("\n");
 }
-export function diagnostics(items: readonly NativeDiagnostic[]): Diagnostic[] {
+export function diagnostics(
+  items: readonly NativeDiagnostic[],
+  virtualSources?: ReadonlyMap<string, string>,
+): Diagnostic[] {
   return items.map(native => ({
     native, category: native.category, code: native.code, messageText: diagnosticMessage(native), start: native.pos,
     ...(native.fileName ? { file: { fileName: native.fileName,
       getLineAndCharacterOfPosition: (position: number) => {
         if (position === native.pos && native.startPosition) return native.startPosition;
-        const lines = (sys.readFile(native.fileName!) ?? "").slice(0, position).split(/\r\n|\r|\n/);
+        const text = virtualSources?.get(resolve(native.fileName!)) ?? sys.readFile(native.fileName!) ?? "";
+        const lines = text.slice(0, position).split(/\r\n|\r|\n/);
         return { line: lines.length - 1, character: lines.at(-1)?.length ?? 0 };
       } } } : {}),
   }));

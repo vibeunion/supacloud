@@ -298,14 +298,23 @@ export function activate(context: VsCodeExtensionContext): void {
   bridge.start();
 
   const classifySupportedDoc = (doc: VsCodeTextDocument): { supported: boolean; languageId: string } => {
+    const uri = doc.uri.toString();
     if (doc.languageId === "typescript") return { supported: true, languageId: "typescript" };
-    if (doc.languageId === "zmodel" || doc.languageId === "prisma" || doc.uri.toString().endsWith(".zmodel")) {
+    if (doc.languageId === "zmodel" || doc.languageId === "prisma" || uri.endsWith(".zmodel")) {
       return { supported: true, languageId: "zmodel" };
+    }
+    if (uri.endsWith(".read.sql")) {
+      return { supported: true, languageId: "sql" };
     }
     return { supported: false, languageId: doc.languageId };
   };
 
-  const tsAndZmodelSelector = [{ language: "typescript" }, { language: "zmodel" }, { pattern: "**/*.zmodel" }] as const;
+  const tsAndZmodelSelector = [
+    { language: "typescript" },
+    { language: "zmodel" },
+    { pattern: "**/*.zmodel" },
+    { pattern: "**/*.read.sql" },
+  ] as const;
 
   for (const doc of vscode.workspace.textDocuments ?? []) {
     const info = classifySupportedDoc(doc);

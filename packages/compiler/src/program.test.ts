@@ -276,4 +276,39 @@ const { execute } = command;`]]),
     expect(results.map((r) => r.diagsCount)).toEqual([0, 0, 0]);
   });
 
+  test("applies and clears in-memory TS 7.1 createFileSystemLayer Snapshot overlays without touching disk", async () => {
+    const root = await fixture({
+      "src/stable.ts": "export const stable = 100;\n",
+      "src/editable.ts": "export const current = 1;\n",
+    });
+    await using session = createIncrementalProgramSession(root);
+    const stableFile = join(root, "src/stable.ts");
+    const editableFile = join(root, "src/editable.ts");
+    const unsavedOnlyFile = join(root, "src/unsaved-only.ts");
+
+    const initial = await session.update([stableFile, editableFile]);
+    const stableBefore = initial.program.getSourceFile(stableFile);
+    expect(initial.program.getSourceFile(editableFile)?.text).toContain("current = 1");
+
+    // 1. Apply in-memory overlay on existing file + brand-new unsaved file without writing to disk
+    const overlaid = await session.update(
+      [stableFile, editableFile, unsavedOnlyFile],
+      [editableFile, unsavedOnlyFile],
+      new Map([
+        [editableFile, "export const current = 42;\n"],
+        [unsavedOnlyFile, "export const draft = true;\n"],
+      ]),
+    );
+    expect(overlaid.reusedFiles).toContain(stableFile);
+    expect(overlaid.program.getSourceFile(stableFile)).toBe(stableBefore);
+    expect(overlaid.program.getSourceFile(editableFile)?.text).toContain("current = 42");
+    expect(overlaid.program.getSourceFile(unsavedOnlyFile)?.text).toContain("draft = true");
+    expect(await readFile(editableFile, "utf8")).toBe("export const current = 1;\n");
+
+    // 2. Clear overlays -> Snapshot layer falls back to disk and removes unsaved-only file
+    const reverted = await session.update([stableFile, editableFile], [editableFile, unsavedOnlyFile], new Map());
+    expect(reverted.program.getSourceFile(editableFile)?.text).toContain("current = 1");
+    expect(reverted.program.getSourceFile(unsavedOnlyFile)).toBeUndefined();
+  });
+
 });

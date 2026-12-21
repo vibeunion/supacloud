@@ -33,7 +33,7 @@ export function migrationDependencies(): Readonly<Record<string, string>> {
     "@supacloud/compiler": compilerVersion(),
     "@supacloud/elysia": MIGRATION_ELYSIA_VERSION,
     elysia: "2.0.0-rc.9",
-    typescript: "7.1.1-rc",
+    typescript: "7.1.2",
   };
 }
 

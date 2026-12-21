@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, emitPolicyRls, emitSoftDeleteProjection, PolicyRlsError } from "@supacloud/db";
 import { analyzeProject } from "./analyze";
@@ -9,9 +8,10 @@ import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catal
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { createEditorCodeActions, toEditorDiagnostics } from "./diagnostics";
 import { applyDiagnosticFix } from "./fixes";
+import { createDependencyGraphCache } from "./incremental";
 import { createExecutionPlans, explainGraph } from "./inspect";
 import { lintRlsIndexes } from "./rls-index-lint";
-import type { ApplicationGraph, Diagnostic } from "./types";
+import type { ApplicationGraph, DependencyGraphCache, Diagnostic } from "./types";
 import { validateGraph } from "./validate";
 
 const ZMODEL_META_COMPLETIONS: ReadonlyArray<{ readonly label: string; readonly detail: string; readonly insertText: string }> = [
@@ -123,6 +123,7 @@ export interface JsonRpcNotification {
 }
 
 export interface LspAnalysisResult {
+  readonly rootDir?: string;
   readonly graph: ApplicationGraph;
   readonly diagnostics: Diagnostic[];
 }
@@ -283,6 +284,8 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
 export class SupaCloudLanguageServer {
   private rootDir: string;
   private readonly openDocuments = new Map<string, string>();
+  private readonly analysisCaches = new Map<string, DependencyGraphCache>();
+  private readonly pendingChangedPaths = new Set<string>();
   private cachedAnalysis: LspAnalysisResult | null = null;
   private shutdownRequested = false;
 
@@ -290,35 +293,17 @@ export class SupaCloudLanguageServer {
     this.rootDir = resolve(options.rootDir ?? process.cwd());
   }
 
-  private emit(method: string, params: unknown): void {
-    this.options.onNotification?.({ jsonrpc: "2.0", method, params });
+  async dispose(): Promise<void> {
+    const caches = [...this.analysisCaches.values()];
+    this.analysisCaches.clear();
+    this.pendingChangedPaths.clear();
+    await Promise.all(caches.map(async (cache) => {
+      await cache.programSession?.reset();
+    }));
   }
 
-  private remapGraphPaths(graph: ApplicationGraph, fromRoot: string, toRoot: string): ApplicationGraph {
-    const remapPath = (file: string): string => {
-      const rel = relative(fromRoot, file);
-      return rel.startsWith("..") ? file : resolve(toRoot, rel);
-    };
-    return {
-      ...graph,
-      modules: graph.modules.map((mod) => ({
-        ...mod,
-        file: remapPath(mod.file),
-        providers: mod.providers.map((p) => ({ ...p, file: remapPath(p.file) })),
-        controllers: mod.controllers.map((c) => ({ ...c, file: remapPath(c.file) })),
-        ...(mod.aspects !== undefined
-          ? { aspects: mod.aspects.map((a) => (a.file ? { ...a, file: remapPath(a.file) } : a)) }
-          : {}),
-      })),
-      ...(graph.resources !== undefined
-        ? { resources: graph.resources.map((r) => ({ ...r, file: remapPath(r.file) })) }
-        : {}),
-      diagnostics: (graph.diagnostics ?? []).map((d) => ({
-        ...d,
-        ...(d.file ? { file: remapPath(d.file) } : {}),
-        ...(d.fix && "targetFile" in d.fix ? { fix: { ...d.fix, targetFile: remapPath(d.fix.targetFile) } } : {}),
-      })),
-    };
+  private emit(method: string, params: unknown): void {
+    this.options.onNotification?.({ jsonrpc: "2.0", method, params });
   }
 
   private async loadOptionalCatalog(analyzeRoot: string): Promise<DataCatalogDocument | null> {
@@ -364,44 +349,47 @@ export class SupaCloudLanguageServer {
       buffers.set(uriToPath(uri), text);
     }
     if (this.options.analyze) {
-      this.cachedAnalysis = await this.options.analyze(analyzeRoot, buffers);
+      const custom = await this.options.analyze(analyzeRoot, buffers);
+      this.cachedAnalysis = {
+        rootDir: custom.rootDir ?? analyzeRoot,
+        graph: custom.graph,
+        diagnostics: custom.diagnostics,
+      };
       return this.cachedAnalysis;
     }
 
-    const overlaidDocs = [...buffers.entries()].filter(([file]) => {
+    const overlaidMap = new Map<string, string>();
+    for (const [file, content] of buffers.entries()) {
       const rel = relative(analyzeRoot, file);
-      return rel !== "" && !rel.startsWith("..");
-    });
-
-    if (overlaidDocs.length > 0 && existsSync(analyzeRoot)) {
-      const shadowRoot = await mkdtemp(join(tmpdir(), "supacloud-lsp-shadow-"));
-      try {
-        await cp(analyzeRoot, shadowRoot, {
-          recursive: true,
-          filter: (src) => !src.includes("node_modules") && !src.includes(".git"),
-        });
-        for (const [file, content] of overlaidDocs) {
-          const dest = resolve(shadowRoot, relative(analyzeRoot, file));
-          await mkdir(dirname(dest), { recursive: true });
-          await writeFile(dest, content, "utf8");
-        }
-        const shadowGraph = await analyzeProject(shadowRoot);
-        const remappedGraph = this.remapGraphPaths(shadowGraph, shadowRoot, analyzeRoot);
-        const validationDiagnostics = validateGraph(remappedGraph, { strict: true });
-        const deepDiagnostics = await this.runDeepDiagnostics(remappedGraph, analyzeRoot, buffers);
-        const combined = [...(remappedGraph.diagnostics ?? []), ...validationDiagnostics, ...deepDiagnostics];
-        this.cachedAnalysis = { graph: remappedGraph, diagnostics: combined };
-        return this.cachedAnalysis;
-      } finally {
-        await rm(shadowRoot, { recursive: true, force: true });
+      if (rel !== "" && !rel.startsWith("..")) {
+        overlaidMap.set(file, content);
       }
     }
 
-    const graph = await analyzeProject(analyzeRoot);
+    let cache = this.analysisCaches.get(analyzeRoot);
+    if (!cache) {
+      cache = createDependencyGraphCache();
+      this.analysisCaches.set(analyzeRoot, cache);
+    }
+    const changedPaths = [...this.pendingChangedPaths].filter((file) => {
+      const rel = relative(analyzeRoot, file);
+      return rel !== "" && !rel.startsWith("..");
+    });
+    for (const file of changedPaths) this.pendingChangedPaths.delete(file);
+
+    const graph = await analyzeProject(
+      analyzeRoot,
+      undefined,
+      cache,
+      changedPaths.length > 0 ? changedPaths : undefined,
+      {},
+      undefined,
+      overlaidMap,
+    );
     const validationDiagnostics = validateGraph(graph, { strict: true });
     const deepDiagnostics = await this.runDeepDiagnostics(graph, analyzeRoot, buffers);
     const combined = [...(graph.diagnostics ?? []), ...validationDiagnostics, ...deepDiagnostics];
-    this.cachedAnalysis = { graph, diagnostics: combined };
+    this.cachedAnalysis = { rootDir: analyzeRoot, graph, diagnostics: combined };
     return this.cachedAnalysis;
   }
 
@@ -444,7 +432,8 @@ export class SupaCloudLanguageServer {
       return;
     }
     const analysis = await this.runAnalysis(filePath);
-    const matching = analysis.diagnostics.filter((diag) => !diag.file || resolve(diag.file) === resolve(filePath));
+    const baseRoot = analysis.rootDir ?? inferProjectRoot(filePath, this.rootDir);
+    const matching = analysis.diagnostics.filter((diag) => !diag.file || resolve(baseRoot, diag.file) === resolve(filePath));
     this.emit("textDocument/publishDiagnostics", {
       uri,
       diagnostics: toEditorDiagnostics(matching),
@@ -519,15 +508,18 @@ export class SupaCloudLanguageServer {
 
       case "shutdown":
         this.shutdownRequested = true;
+        await this.dispose();
         return null;
 
       case "exit":
+        await this.dispose();
         return { exited: this.shutdownRequested };
 
       case "textDocument/didOpen": {
         const td = (p["textDocument"] ?? {}) as { uri?: string; text?: string };
         if (td.uri && typeof td.text === "string") {
           this.openDocuments.set(td.uri, td.text);
+          this.pendingChangedPaths.add(uriToPath(td.uri));
           await this.publishDiagnosticsForUri(td.uri);
         }
         return null;
@@ -539,6 +531,7 @@ export class SupaCloudLanguageServer {
         const nextText = changes.at(-1)?.text;
         if (td.uri && typeof nextText === "string") {
           this.openDocuments.set(td.uri, nextText);
+          this.pendingChangedPaths.add(uriToPath(td.uri));
           await this.publishDiagnosticsForUri(td.uri);
         }
         return null;
@@ -547,6 +540,7 @@ export class SupaCloudLanguageServer {
       case "textDocument/didSave": {
         const td = (p["textDocument"] ?? {}) as { uri?: string };
         if (td.uri) {
+          this.pendingChangedPaths.add(uriToPath(td.uri));
           await this.publishDiagnosticsForUri(td.uri);
         }
         return null;
@@ -554,7 +548,11 @@ export class SupaCloudLanguageServer {
 
       case "textDocument/didClose": {
         const td = (p["textDocument"] ?? {}) as { uri?: string };
-        if (td.uri) this.openDocuments.delete(td.uri);
+        if (td.uri) {
+          this.openDocuments.delete(td.uri);
+          this.pendingChangedPaths.add(uriToPath(td.uri));
+          this.cachedAnalysis = null;
+        }
         return null;
       }
 
@@ -724,13 +722,14 @@ export class SupaCloudLanguageServer {
         if (!word) return [];
 
         const analysis = this.cachedAnalysis ?? (await this.runAnalysis(filePath));
+        const baseRoot = analysis.rootDir ?? inferProjectRoot(filePath, this.rootDir);
         const filesToScan = new Set<string>([resolve(filePath)]);
         for (const mod of analysis.graph.modules) {
-          filesToScan.add(resolve(mod.file));
-          for (const provider of mod.providers) filesToScan.add(resolve(provider.file));
-          for (const ctrl of mod.controllers) filesToScan.add(resolve(ctrl.file));
+          filesToScan.add(resolve(baseRoot, mod.file));
+          for (const provider of mod.providers) filesToScan.add(resolve(baseRoot, provider.file));
+          for (const ctrl of mod.controllers) filesToScan.add(resolve(baseRoot, ctrl.file));
           for (const asp of mod.aspects ?? []) {
-            if (asp.file) filesToScan.add(resolve(asp.file));
+            if (asp.file) filesToScan.add(resolve(baseRoot, asp.file));
           }
         }
 
@@ -910,9 +909,11 @@ export class SupaCloudLanguageServer {
         const word = extractWordAt(text, pos.line, pos.character);
         if (!word) return null;
 
-        const analysis = this.cachedAnalysis ?? (await this.runAnalysis(uriToPath(td.uri)));
+        const targetPath = uriToPath(td.uri);
+        const analysis = this.cachedAnalysis ?? (await this.runAnalysis(targetPath));
+        const baseRoot = analysis.rootDir ?? inferProjectRoot(targetPath, this.rootDir);
         const makeLoc = (file: string, line = 1) => ({
-          uri: pathToUri(file),
+          uri: pathToUri(resolve(baseRoot, file)),
           range: {
             start: { line: Math.max(0, line - 1), character: 0 },
             end: { line: Math.max(0, line - 1), character: 1 },
@@ -938,8 +939,9 @@ export class SupaCloudLanguageServer {
         if (!td.uri) return [];
         const filePath = uriToPath(td.uri);
         const analysis = this.cachedAnalysis ?? (await this.runAnalysis(filePath));
-        const matching = analysis.diagnostics.filter((diag) => !diag.file || resolve(diag.file) === resolve(filePath));
-        return await createEditorCodeActions(matching, { rootDir: inferProjectRoot(filePath, this.rootDir) });
+        const baseRoot = analysis.rootDir ?? inferProjectRoot(filePath, this.rootDir);
+        const matching = analysis.diagnostics.filter((diag) => !diag.file || resolve(baseRoot, diag.file) === resolve(filePath));
+        return await createEditorCodeActions(matching, { rootDir: baseRoot });
       }
 
       case "workspace/executeCommand": {
@@ -949,7 +951,7 @@ export class SupaCloudLanguageServer {
           const arg = (args[0] ?? {}) as { fix?: NonNullable<Diagnostic["fix"]>; expectedSourceHash?: string };
           if (!arg.fix) throw new Error("Missing diagnostic fix payload");
           const applied = await applyDiagnosticFix(arg.fix, {
-            rootDir: this.rootDir,
+            rootDir: this.cachedAnalysis?.rootDir ?? this.rootDir,
             dryRun: false,
             ...(arg.expectedSourceHash !== undefined ? { expectedSourceHash: arg.expectedSourceHash } : {}),
           });

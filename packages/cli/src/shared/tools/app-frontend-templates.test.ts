@@ -172,7 +172,7 @@ describe("multi-framework frontend templates (React, Vue 3, Svelte 5, none)", ()
                     devDependencies?: Record<string, string>;
                 };
                 // vue-tsc needs typescript/lib/tsc, which TypeScript 7 no longer ships.
-                expect(manifest.devDependencies?.["typescript"]).toBe(fw === "vue" ? "~6.0.3" : "7.1.1-rc");
+                expect(manifest.devDependencies?.["typescript"]).toBe(fw === "vue" ? "~6.0.3" : "7.1.2");
                 const tsconfig = JSON.parse(await readFile(join(webDir, "tsconfig.json"), "utf8")) as {
                     compilerOptions?: { types?: string[] };
                     contentMappers?: unknown;
