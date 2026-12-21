@@ -816,6 +816,12 @@ jobs:
     name: SupaCloud PostgreSQL 18 Compatibility
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      POSTGRES_PASSWORD: postgres
+      JWT_SECRET: ci-jwt-secret-with-at-least-32-characters
+      MASTER_TOKEN: ci-master-token-with-at-least-32-characters
+      SECRETS_ENCRYPTION_KEY: ci-encryption-key-with-at-least-32-characters
+      DASHBOARD_PASSWORD: ci-dashboard-password
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
