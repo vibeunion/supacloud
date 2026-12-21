@@ -6,6 +6,8 @@ export {
   type ModelReadClient,
   type PostgresModelDatabaseOptions,
   type ReadFunctionScalar,
+  type ZenStackIdentityTransactionOptions,
+  ZENSTACK_SESSION_SQL,
 } from "./zenstack";
 export type {
   CallFunctionOptions,
@@ -15,4 +17,10 @@ export type {
   ReadFunctionArg,
   ReadFunctionRow,
 } from "@supacloud/db/model-contract";
-export { BunPostgresDialect, type BunSqlPool } from "./bun-dialect";
+export {
+  BUN_POSTGRES_DIALECT_CAPABILITIES,
+  BunPostgresDialect,
+  BunSqlCursorStreamingUnsupportedError,
+  type BunPostgresDialectCapabilities,
+  type BunSqlPool,
+} from "./bun-dialect";
