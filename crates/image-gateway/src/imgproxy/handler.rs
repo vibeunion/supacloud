@@ -1,5 +1,7 @@
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::header::{
@@ -10,6 +12,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -23,8 +26,8 @@ use crate::imgproxy::info::build_info_json;
 use crate::imgproxy::options::{create_info_request, parse_info_options, parse_processing_options};
 use crate::imgproxy::signature::verify_signature;
 use crate::imgproxy::source::{
-    fetch_fallback_image, fetch_raw_stream, fetch_source, fetch_watermark, FetchedSource,
-    RawSourceStream,
+    build_stream_http_client, fetch_fallback_image, fetch_raw_stream, fetch_source,
+    fetch_watermark, resolve_source_url, FetchedSource, RawSourceStream,
 };
 use crate::imgproxy::url::parse_imgproxy_path;
 use crate::media::{
@@ -49,6 +52,7 @@ const ENCODE_URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
 pub struct GatewayState {
     pub config: ImgproxyConfig,
     pub http_client: reqwest::Client,
+    pub stream_http_client: reqwest::Client,
     pub media_semaphore: Arc<Semaphore>,
     pub cache: Arc<ResultCache>,
 }
@@ -56,6 +60,7 @@ pub struct GatewayState {
 impl GatewayState {
     pub fn from_config(config: ImgproxyConfig) -> Result<Self, GatewayError> {
         let http_client = crate::imgproxy::source::build_http_client(&config)?;
+        let stream_http_client = build_stream_http_client(&config)?;
         let media_semaphore = Arc::new(Semaphore::new(config.media_max_concurrency.max(1)));
         let cache = Arc::new(ResultCache::new(
             config.internal_cache_max_bytes,
@@ -65,6 +70,7 @@ impl GatewayState {
         Ok(Self {
             config,
             http_client,
+            stream_http_client,
             media_semaphore,
             cache,
         })
@@ -219,6 +225,25 @@ fn detect_format_from_magic(
         }
     }
     "unknown".to_string()
+}
+
+fn has_conclusive_binary_image_signature(bytes: &[u8]) -> bool {
+    if bytes.len() < 2 {
+        return false;
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.len() >= 3 && bytes.starts_with(&[0xff, 0xd8, 0xff]))
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+    {
+        return true;
+    }
+    if image::guess_format(bytes).is_ok() {
+        return true;
+    }
+    let format = detect_format_from_magic(bytes, None, None);
+    format != "unknown" && format != "svg"
 }
 
 fn content_type_for_format_name(format: &str) -> &'static str {
@@ -557,6 +582,134 @@ fn finalize_image_response(
     }
 }
 
+type RawByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>;
+
+#[derive(Clone, Copy)]
+struct StreamedBodyMarker;
+
+struct RequestCompletionGuard {
+    status: u16,
+    bytes_out: u64,
+    started: Instant,
+}
+
+impl RequestCompletionGuard {
+    fn new(started: Instant) -> Self {
+        Self {
+            status: 499,
+            bytes_out: 0,
+            started,
+        }
+    }
+}
+
+impl Drop for RequestCompletionGuard {
+    fn drop(&mut self) {
+        metrics::request_finished(self.status, self.started.elapsed(), self.bytes_out);
+    }
+}
+
+struct CompletionStream {
+    inner: Pin<Box<dyn Stream<Item = Result<Bytes, axum::Error>> + Send>>,
+    guard: Option<RequestCompletionGuard>,
+}
+
+impl Stream for CompletionStream {
+    type Item = Result<Bytes, axum::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.as_mut().get_mut();
+        match this.inner.as_mut().poll_next(cx) {
+            Poll::Ready(Some(Err(err))) => {
+                this.guard.take();
+                Poll::Ready(Some(Err(err)))
+            }
+            Poll::Ready(None) => {
+                this.guard.take();
+                Poll::Ready(None)
+            }
+            other => other,
+        }
+    }
+}
+
+fn stream_io_error(err: std::io::Error) -> GatewayError {
+    if err.to_string().contains("maximum allowed size") {
+        GatewayError::payload_too_large("Source file exceeds maximum allowed size")
+    } else if err.kind() == std::io::ErrorKind::TimedOut {
+        GatewayError::unprocessable("Timed out reading source stream")
+    } else {
+        GatewayError::unprocessable(format!("Failed reading source: {err}"))
+    }
+}
+
+async fn read_stream_prefix(
+    mut stream: RawByteStream,
+    prefix_limit: usize,
+    idle_timeout: Duration,
+    deadline: tokio::time::Instant,
+) -> Result<(Bytes, RawByteStream), GatewayError> {
+    let mut sample = Vec::with_capacity(prefix_limit.min(1024));
+    let mut consumed: Vec<Bytes> = Vec::new();
+    while sample.len() < prefix_limit {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(GatewayError::unprocessable(
+                "Timed out reading source stream",
+            ));
+        }
+        match tokio::time::timeout(idle_timeout.min(remaining), stream.next()).await {
+            Err(_) => {
+                return Err(GatewayError::unprocessable(
+                    "Timed out reading source stream",
+                ))
+            }
+            Ok(None) => break,
+            Ok(Some(Err(err))) => return Err(stream_io_error(err)),
+            Ok(Some(Ok(chunk))) => {
+                if sample.len() < prefix_limit {
+                    let take = (prefix_limit - sample.len()).min(chunk.len());
+                    sample.extend_from_slice(&chunk[..take]);
+                }
+                consumed.push(chunk);
+                if has_conclusive_binary_image_signature(&sample) {
+                    break;
+                }
+            }
+        }
+    }
+    let replay = futures_util::stream::iter(consumed.into_iter().map(Ok::<Bytes, std::io::Error>))
+        .chain(stream)
+        .fuse();
+    Ok((Bytes::from(sample), Box::pin(replay)))
+}
+
+async fn drain_stream_len(
+    mut stream: RawByteStream,
+    idle_timeout: Duration,
+    deadline: tokio::time::Instant,
+) -> Result<u64, GatewayError> {
+    let mut len = 0u64;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(GatewayError::unprocessable(
+                "Timed out reading source stream",
+            ));
+        }
+        match tokio::time::timeout(idle_timeout.min(remaining), stream.next()).await {
+            Err(_) => {
+                return Err(GatewayError::unprocessable(
+                    "Timed out reading source stream",
+                ))
+            }
+            Ok(None) => return Ok(len),
+            Ok(Some(Err(err))) => return Err(stream_io_error(err)),
+            Ok(Some(Ok(chunk))) => len = len.saturating_add(chunk.len() as u64),
+        }
+    }
+}
+
 pub async fn handle_imgproxy_request(
     state: Arc<GatewayState>,
     method: Method,
@@ -565,9 +718,21 @@ pub async fn handle_imgproxy_request(
 ) -> Response {
     metrics::request_started();
     let started = Instant::now();
+    let mut completion_guard = RequestCompletionGuard::new(started);
     let is_head = method == Method::HEAD;
     let response = handle_imgproxy_request_inner(state, method, uri, req_headers).await;
-    let bytes_out = if is_head {
+    completion_guard.status = response.status().as_u16();
+    let is_streamed = response.extensions().get::<StreamedBodyMarker>().is_some();
+    if is_streamed {
+        let (mut parts, body) = response.into_parts();
+        parts.extensions.remove::<StreamedBodyMarker>();
+        let completion = CompletionStream {
+            inner: Box::pin(body.into_data_stream()),
+            guard: Some(completion_guard),
+        };
+        return Response::from_parts(parts, Body::from_stream(completion));
+    }
+    completion_guard.bytes_out = if is_head {
         0
     } else {
         response
@@ -577,7 +742,7 @@ pub async fn handle_imgproxy_request(
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0)
     };
-    metrics::request_finished(response.status().as_u16(), started.elapsed(), bytes_out);
+    drop(completion_guard);
     response
 }
 
@@ -694,21 +859,38 @@ async fn handle_imgproxy_request_inner(
             &req.source,
             &state.config,
             &state.http_client,
+            &state.stream_http_client,
             effective_max_size,
             req.hashsum.as_ref(),
+            fallback_url.is_some(),
         )
         .await
         {
             Ok(RawSourceStream::Buffered(fetched)) => {
-                let fmt = detect_format_from_magic(
-                    &fetched.bytes,
-                    fetched.extension.as_deref(),
-                    fetched.content_type.as_deref(),
+                let http_source = matches!(
+                    resolve_source_url(&req.source, &state.config),
+                    Ok(url) if url
+                        .split_once("://")
+                        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http")
+                            || scheme.eq_ignore_ascii_case("https"))
                 );
-                let ct = fetched
-                    .content_type
-                    .as_deref()
-                    .unwrap_or_else(|| content_type_for_format_name(&fmt));
+                let ct = if http_source {
+                    let ext = fetched.extension.as_deref().unwrap_or("bin");
+                    fetched
+                        .content_type
+                        .as_deref()
+                        .unwrap_or_else(|| content_type_for_format_name(ext))
+                } else {
+                    let fmt = detect_format_from_magic(
+                        &fetched.bytes,
+                        fetched.extension.as_deref(),
+                        fetched.content_type.as_deref(),
+                    );
+                    fetched
+                        .content_type
+                        .as_deref()
+                        .unwrap_or_else(|| content_type_for_format_name(&fmt))
+                };
                 let headers = build_success_headers(&req, &state.config, &req_headers, ct, false);
                 return finalize_bytes_response(&method, StatusCode::OK, headers, fetched.bytes);
             }
@@ -717,22 +899,82 @@ async fn handle_imgproxy_request_inner(
                 content_type,
                 content_length,
                 extension,
+                allow_magic_mime_detection,
+                pre_response_deadline,
             }) => {
-                let ext = extension.unwrap_or_else(|| "bin".to_string());
-                let ct = content_type
-                    .as_deref()
-                    .unwrap_or_else(|| content_type_for_format_name(&ext));
+                let idle_timeout = Duration::from_millis(state.config.timeout_ms.max(100));
+                let mut stream = stream;
+                let mut content_type = content_type;
+                if content_type.is_none() && allow_magic_mime_detection {
+                    match read_stream_prefix(stream, 1024, idle_timeout, pre_response_deadline)
+                        .await
+                    {
+                        Ok((prefix, replay)) => {
+                            let fmt = detect_format_from_magic(&prefix, extension.as_deref(), None);
+                            content_type = Some(content_type_for_format_name(&fmt).to_string());
+                            stream = replay;
+                        }
+                        Err(err) => {
+                            return fallback_or_error_response(
+                                err,
+                                &state,
+                                &method,
+                                &req_headers,
+                                cors,
+                                fallback_url.as_deref(),
+                                effective_max_size,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                let ct = content_type.as_deref().unwrap_or_else(|| {
+                    let ext = extension.as_deref().unwrap_or("bin");
+                    content_type_for_format_name(ext)
+                });
                 let mut headers =
                     build_success_headers(&req, &state.config, &req_headers, ct, false);
+                let mut content_length = content_length;
+                if method == Method::HEAD {
+                    if content_length.is_none() {
+                        match drain_stream_len(stream, idle_timeout, pre_response_deadline).await {
+                            Ok(len) => content_length = Some(len),
+                            Err(err) => {
+                                return fallback_or_error_response(
+                                    err,
+                                    &state,
+                                    &method,
+                                    &req_headers,
+                                    cors,
+                                    fallback_url.as_deref(),
+                                    effective_max_size,
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                    if let Some(len) = content_length {
+                        if let Ok(val) = HeaderValue::from_str(&len.to_string()) {
+                            headers.insert(CONTENT_LENGTH, val);
+                        }
+                    }
+                    return (StatusCode::OK, headers, Body::empty()).into_response();
+                }
                 if let Some(len) = content_length {
                     if let Ok(val) = HeaderValue::from_str(&len.to_string()) {
                         headers.insert(CONTENT_LENGTH, val);
                     }
                 }
-                if method == Method::HEAD {
-                    return (StatusCode::OK, headers, Body::empty()).into_response();
-                }
-                return (StatusCode::OK, headers, Body::from_stream(stream)).into_response();
+                let counting = stream.map(|item| {
+                    if let Ok(chunk) = &item {
+                        metrics::bytes_out_add(chunk.len() as u64);
+                    }
+                    item
+                });
+                let mut response =
+                    (StatusCode::OK, headers, Body::from_stream(counting)).into_response();
+                response.extensions_mut().insert(StreamedBodyMarker);
+                return response;
             }
             Err(err) => {
                 return fallback_or_error_response(

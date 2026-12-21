@@ -57,6 +57,14 @@ pub fn request_finished(status: u16, duration: Duration, bytes_out: u64) {
         .record(duration.as_secs_f64());
 }
 
+pub fn bytes_out_add(bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+    state().bytes_out.fetch_add(bytes, Ordering::Relaxed);
+    metrics::counter!("supacloud_image_bytes_out_total").increment(bytes);
+}
+
 pub fn cache_hit() {
     state().cache_hits.fetch_add(1, Ordering::Relaxed);
     metrics::counter!("supacloud_image_cache_hits_total").increment(1);

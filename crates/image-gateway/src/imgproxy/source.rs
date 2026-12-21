@@ -54,6 +54,8 @@ pub enum RawSourceStream {
         content_type: Option<String>,
         content_length: Option<u64>,
         extension: Option<String>,
+        allow_magic_mime_detection: bool,
+        pre_response_deadline: tokio::time::Instant,
     },
 }
 
@@ -112,16 +114,106 @@ impl Resolve for SsrfSafeResolver {
 }
 
 pub fn build_http_client(config: &ImgproxyConfig) -> Result<Client, GatewayError> {
+    build_http_client_with_timeout(
+        config,
+        Some(Duration::from_millis(config.timeout_ms.max(100))),
+    )
+}
+
+pub fn build_stream_http_client(config: &ImgproxyConfig) -> Result<Client, GatewayError> {
+    build_http_client_with_timeout(config, None)
+}
+
+fn build_http_client_with_timeout(
+    config: &ImgproxyConfig,
+    total_timeout: Option<Duration>,
+) -> Result<Client, GatewayError> {
     let resolver = Arc::new(SsrfSafeResolver {
         policy: SsrfPolicy::from(config),
     });
-    Client::builder()
+    let mut builder = Client::builder()
         .redirect(Policy::none())
-        .timeout(Duration::from_millis(config.timeout_ms.max(100)))
+        .connect_timeout(Duration::from_millis(config.timeout_ms.max(100)))
         .dns_resolver(resolver)
-        .user_agent(concat!("supacloud-image/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("supacloud-image/", env!("CARGO_PKG_VERSION")));
+    if let Some(timeout) = total_timeout {
+        builder = builder.timeout(timeout);
+    }
+    builder
         .build()
         .map_err(|err| GatewayError::internal(format!("Failed to initialize HTTP client: {err}")))
+}
+
+fn stream_idle_timeout(config: &ImgproxyConfig) -> Duration {
+    Duration::from_millis(config.timeout_ms.max(100))
+}
+
+fn bounded_stream<S, E>(
+    stream: S,
+    max_bytes: usize,
+    idle_timeout: Duration,
+    total_timeout: Duration,
+    error_context: &'static str,
+) -> Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>
+where
+    S: Stream<Item = Result<Bytes, E>> + Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    Box::pin(
+        futures_util::stream::unfold(
+            (Box::pin(stream), 0usize, Duration::ZERO, false),
+            move |(mut stream, mut seen, mut waited, finished)| async move {
+                if finished {
+                    return None;
+                }
+                let remaining_total = total_timeout.saturating_sub(waited);
+                if remaining_total.is_zero() {
+                    return Some((
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Timed out reading source stream",
+                        )),
+                        (stream, seen, waited, true),
+                    ));
+                }
+                // Only time actually spent awaiting upstream counts against the
+                // total budget. Downstream backpressure does not poll this
+                // future and therefore cannot consume the budget.
+                let wait_start = tokio::time::Instant::now();
+                let wait_limit = idle_timeout.min(remaining_total);
+                let result = tokio::time::timeout(wait_limit, stream.next()).await;
+                waited = waited.saturating_add(wait_start.elapsed());
+                match result {
+                    Err(_) => Some((
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Timed out reading source stream",
+                        )),
+                        (stream, seen, waited, true),
+                    )),
+                    Ok(None) => None,
+                    Ok(Some(Err(err))) => Some((
+                        Err(std::io::Error::other(format!("{error_context}: {err}"))),
+                        (stream, seen, waited, true),
+                    )),
+                    Ok(Some(Ok(chunk))) => {
+                        seen = seen.saturating_add(chunk.len());
+                        if seen > max_bytes {
+                            Some((
+                                Err(std::io::Error::other(
+                                    "Source file exceeds maximum allowed size",
+                                )),
+                                (stream, seen, waited, true),
+                            ))
+                        } else {
+                            Some((Ok(chunk), (stream, seen, waited, false)))
+                        }
+                    }
+                }
+            },
+        )
+        .fuse(),
+    )
 }
 
 fn is_ipv4_private_or_cgnat(v4: Ipv4Addr) -> bool {
@@ -532,12 +624,14 @@ async fn read_bounded_object_store(
 async fn read_object_store_raw_stream(
     opened: OpenedObjectStore,
     max_bytes: usize,
+    idle_timeout: Duration,
 ) -> Result<RawSourceStream, GatewayError> {
-    let get_result = opened
-        .store
-        .get(&opened.obj_path)
-        .await
-        .map_err(|err| map_object_store_error(err, opened.not_found_msg))?;
+    let pre_response_deadline = tokio::time::Instant::now() + idle_timeout;
+    let get_result =
+        tokio::time::timeout_at(pre_response_deadline, opened.store.get(&opened.obj_path))
+            .await
+            .map_err(|_| GatewayError::unprocessable("Timed out fetching object storage source"))?
+            .map_err(|err| map_object_store_error(err, opened.not_found_msg))?;
 
     if get_result.meta.size > max_bytes as u64 {
         return Err(GatewayError::payload_too_large(
@@ -555,25 +649,28 @@ async fn read_object_store_raw_stream(
             .and_then(extension_from_content_type)
     });
     let content_length = Some(get_result.meta.size);
-    let mut seen = 0usize;
-    let stream = get_result.into_stream().map(move |item| {
-        let chunk = item.map_err(|err| {
-            std::io::Error::other(format!("Failed reading object storage source: {err}"))
-        })?;
-        seen = seen.saturating_add(chunk.len());
-        if seen > max_bytes {
-            return Err(std::io::Error::other(
-                "Source file exceeds maximum allowed size",
-            ));
-        }
-        Ok(chunk)
-    });
+    let upstream_budget =
+        pre_response_deadline.saturating_duration_since(tokio::time::Instant::now());
+    if upstream_budget.is_zero() {
+        return Err(GatewayError::unprocessable(
+            "Timed out fetching object storage source",
+        ));
+    }
+    let stream = bounded_stream(
+        get_result.into_stream(),
+        max_bytes,
+        idle_timeout,
+        upstream_budget,
+        "Failed reading object storage source",
+    );
 
     Ok(RawSourceStream::Stream {
-        stream: Box::pin(stream),
+        stream,
         content_type,
         content_length,
         extension,
+        allow_magic_mime_detection: true,
+        pre_response_deadline,
     })
 }
 
@@ -733,10 +830,10 @@ async fn open_http_response(
             return Err(GatewayError::forbidden("Source URL is not allowed"));
         }
 
-        let response = client
-            .get(current_url.clone())
-            .send()
+        let timeout = Duration::from_millis(config.timeout_ms.max(100));
+        let response = tokio::time::timeout(timeout, client.get(current_url.clone()).send())
             .await
+            .map_err(|_| GatewayError::unprocessable("Timed out fetching source image"))?
             .map_err(|err| {
                 let msg = err.to_string();
                 if msg.contains("Blocked source IP address") {
@@ -903,11 +1000,17 @@ fn parse_object_source(url_str: &str, schemes: &[&str]) -> Result<(String, Strin
     Ok((bucket.to_string(), decoded_key.into_owned()))
 }
 
-fn build_object_store_client_options(config: &ImgproxyConfig) -> ClientOptions {
-    ClientOptions::new()
+fn build_object_store_client_options(config: &ImgproxyConfig, streaming: bool) -> ClientOptions {
+    let timeout = Duration::from_millis(config.timeout_ms.max(100));
+    let options = ClientOptions::new()
         .with_allow_http(true)
-        .with_timeout(Duration::from_millis(config.timeout_ms.max(100)))
-        .with_user_agent(req_user_agent())
+        .with_connect_timeout(timeout)
+        .with_user_agent(req_user_agent());
+    if streaming {
+        options.with_timeout_disabled()
+    } else {
+        options.with_timeout(timeout)
+    }
 }
 
 fn req_user_agent() -> axum::http::HeaderValue {
@@ -918,6 +1021,7 @@ async fn open_s3_store(
     url_str: &str,
     config: &ImgproxyConfig,
     client: &Client,
+    streaming: bool,
 ) -> Result<OpenedObjectStore, GatewayError> {
     let (bucket, key) = parse_object_source(url_str, &["s3://"])?;
     if !config.s3_allowed_buckets.is_empty()
@@ -958,7 +1062,7 @@ async fn open_s3_store(
             max_retries: 0,
             ..RetryConfig::default()
         })
-        .with_client_options(build_object_store_client_options(config))
+        .with_client_options(build_object_store_client_options(config, streaming))
         .with_http_connector(SsrfObjectStoreConnector {
             client: client.clone(),
         });
@@ -992,7 +1096,7 @@ async fn fetch_s3_source(
         obj_path,
         key,
         not_found_msg,
-    } = open_s3_store(url_str, config, client).await?;
+    } = open_s3_store(url_str, config, client, false).await?;
     read_bounded_object_store(store.as_ref(), &obj_path, &key, max_bytes, not_found_msg).await
 }
 
@@ -1050,16 +1154,20 @@ async fn send_flat_object_request(
     if let Some((name, token)) = token_header {
         request = request.header(name, token);
     }
-    let response = request.send().await.map_err(|err| {
-        let msg = err.to_string();
-        if msg.contains("Blocked source IP address") {
-            GatewayError::forbidden("Blocked source IP address")
-        } else if err.is_timeout() {
-            GatewayError::unprocessable("Timed out fetching object storage source")
-        } else {
-            GatewayError::not_found("Failed to fetch object storage source")
-        }
-    })?;
+    let timeout = Duration::from_millis(config.timeout_ms.max(100));
+    let response = tokio::time::timeout(timeout, request.send())
+        .await
+        .map_err(|_| GatewayError::unprocessable("Timed out fetching object storage source"))?
+        .map_err(|err| {
+            let msg = err.to_string();
+            if msg.contains("Blocked source IP address") {
+                GatewayError::forbidden("Blocked source IP address")
+            } else if err.is_timeout() {
+                GatewayError::unprocessable("Timed out fetching object storage source")
+            } else {
+                GatewayError::not_found("Failed to fetch object storage source")
+            }
+        })?;
     if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
         return Err(GatewayError::not_found(
             "Object storage source returned 404",
@@ -1115,19 +1223,60 @@ async fn fetch_flat_object_raw_stream(
     endpoint_missing_error: &str,
     token_missing_error: &str,
 ) -> Result<RawSourceStream, GatewayError> {
-    let (response, object_url) = send_flat_object_request(
-        url_str,
-        schemes,
-        config,
-        client,
-        endpoint,
-        token_header,
-        allowed,
-        endpoint_missing_error,
-        token_missing_error,
+    let timeout = stream_idle_timeout(config);
+    let pre_response_deadline = tokio::time::Instant::now() + timeout;
+    let (response, object_url) = tokio::time::timeout_at(
+        pre_response_deadline,
+        send_flat_object_request(
+            url_str,
+            schemes,
+            config,
+            client,
+            endpoint,
+            token_header,
+            allowed,
+            endpoint_missing_error,
+            token_missing_error,
+        ),
     )
-    .await?;
-    bounded_response_stream(response, &object_url, max_bytes)
+    .await
+    .map_err(|_| GatewayError::unprocessable("Timed out fetching object storage source"))??;
+    // Flat object responses without Content-Length cannot enforce the size
+    // limit before committing HTTP 200. Stage them bounded so oversized
+    // responses still return 413, matching the previous buffered behavior.
+    // Reuse the header-fetch deadline across both stages.
+    if response.content_length().is_none() {
+        let remaining =
+            pre_response_deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(GatewayError::unprocessable(
+                "Timed out fetching object storage source",
+            ));
+        }
+        let fetched = tokio::time::timeout(
+            remaining,
+            read_bounded_response(response, &object_url, max_bytes),
+        )
+        .await
+        .map_err(|_| GatewayError::unprocessable("Timed out fetching object storage source"))??;
+        return Ok(RawSourceStream::Buffered(fetched));
+    }
+    let upstream_budget =
+        pre_response_deadline.saturating_duration_since(tokio::time::Instant::now());
+    if upstream_budget.is_zero() {
+        return Err(GatewayError::unprocessable(
+            "Timed out fetching object storage source",
+        ));
+    }
+    bounded_response_stream(
+        response,
+        &object_url,
+        max_bytes,
+        timeout,
+        upstream_budget,
+        pre_response_deadline,
+        true,
+    )
 }
 
 async fn fetch_gcs_source(
@@ -1222,6 +1371,7 @@ async fn open_azure_store(
     url_str: &str,
     config: &ImgproxyConfig,
     client: &Client,
+    streaming: bool,
 ) -> Result<OpenedObjectStore, GatewayError> {
     let (container, key) = parse_object_source(url_str, &["az://", "azure://"])?;
     if !config.azure_allowed_containers.is_empty()
@@ -1265,7 +1415,7 @@ async fn open_azure_store(
             max_retries: 0,
             ..RetryConfig::default()
         })
-        .with_client_options(build_object_store_client_options(config))
+        .with_client_options(build_object_store_client_options(config, streaming))
         .with_http_connector(SsrfObjectStoreConnector {
             client: client.clone(),
         });
@@ -1313,7 +1463,7 @@ async fn fetch_azure_source(
         obj_path,
         key,
         not_found_msg,
-    } = open_azure_store(url_str, config, client).await?;
+    } = open_azure_store(url_str, config, client, false).await?;
     read_bounded_object_store(store.as_ref(), &obj_path, &key, max_bytes, not_found_msg).await
 }
 
@@ -1358,13 +1508,15 @@ pub async fn fetch_raw_stream(
     source: &SourceRef,
     config: &ImgproxyConfig,
     client: &Client,
+    stream_client: &Client,
     max_file_size: usize,
     hashsum: Option<&Hashsum>,
+    has_fallback: bool,
 ) -> Result<RawSourceStream, GatewayError> {
     let needs_hash = hashsum
         .map(|h| !h.kind.trim().is_empty() && !h.kind.trim().eq_ignore_ascii_case("none"))
         .unwrap_or(false);
-    if needs_hash {
+    if needs_hash || has_fallback {
         let fetched = fetch_source(source, config, client, max_file_size, hashsum).await?;
         return Ok(RawSourceStream::Buffered(fetched));
     }
@@ -1375,20 +1527,21 @@ pub async fn fetch_raw_stream(
     }
 
     let max_bytes = effective_max_bytes(max_file_size);
+    let idle_timeout = stream_idle_timeout(config);
 
     if resolved.starts_with("s3://") {
-        let opened = open_s3_store(&resolved, config, client).await?;
-        return read_object_store_raw_stream(opened, max_bytes).await;
+        let opened = open_s3_store(&resolved, config, stream_client, true).await?;
+        return read_object_store_raw_stream(opened, max_bytes, idle_timeout).await;
     }
     if resolved.starts_with("gs://") {
-        return fetch_gcs_raw_stream(&resolved, config, client, max_bytes).await;
+        return fetch_gcs_raw_stream(&resolved, config, stream_client, max_bytes).await;
     }
     if resolved.starts_with("az://") || resolved.starts_with("azure://") {
-        let opened = open_azure_store(&resolved, config, client).await?;
-        return read_object_store_raw_stream(opened, max_bytes).await;
+        let opened = open_azure_store(&resolved, config, stream_client, true).await?;
+        return read_object_store_raw_stream(opened, max_bytes, idle_timeout).await;
     }
     if resolved.starts_with("swift://") {
-        return fetch_swift_raw_stream(&resolved, config, client, max_bytes).await;
+        return fetch_swift_raw_stream(&resolved, config, stream_client, max_bytes).await;
     }
 
     if resolved.starts_with("data:") {
@@ -1402,14 +1555,39 @@ pub async fn fetch_raw_stream(
         ));
     }
 
-    let (response, final_url) = open_http_response(&resolved, config, client, true).await?;
-    bounded_response_stream(response, &final_url, max_bytes)
+    let pre_response_deadline = tokio::time::Instant::now() + idle_timeout;
+    let (response, final_url) = tokio::time::timeout_at(
+        pre_response_deadline,
+        open_http_response(&resolved, config, stream_client, true),
+    )
+    .await
+    .map_err(|_| GatewayError::unprocessable("Timed out fetching source image"))??;
+    let upstream_budget =
+        pre_response_deadline.saturating_duration_since(tokio::time::Instant::now());
+    if upstream_budget.is_zero() {
+        return Err(GatewayError::unprocessable(
+            "Timed out fetching source image",
+        ));
+    }
+    bounded_response_stream(
+        response,
+        &final_url,
+        max_bytes,
+        idle_timeout,
+        upstream_budget,
+        pre_response_deadline,
+        false,
+    )
 }
 
 fn bounded_response_stream(
     response: Response,
     final_url: &Url,
     max_bytes: usize,
+    idle_timeout: Duration,
+    upstream_budget: Duration,
+    pre_response_deadline: tokio::time::Instant,
+    allow_magic_mime_detection: bool,
 ) -> Result<RawSourceStream, GatewayError> {
     let content_length = response.content_length();
     if let Some(len) = content_length {
@@ -1429,24 +1607,21 @@ fn bounded_response_stream(
             .as_deref()
             .and_then(extension_from_content_type)
     });
-
-    let mut seen = 0usize;
-    let stream = response.bytes_stream().map(move |item| {
-        let chunk = item.map_err(std::io::Error::other)?;
-        seen = seen.saturating_add(chunk.len());
-        if seen > max_bytes {
-            return Err(std::io::Error::other(
-                "Source file exceeds maximum allowed size",
-            ));
-        }
-        Ok(chunk)
-    });
+    let stream = bounded_stream(
+        response.bytes_stream(),
+        max_bytes,
+        idle_timeout,
+        upstream_budget,
+        "Failed reading source",
+    );
 
     Ok(RawSourceStream::Stream {
-        stream: Box::pin(stream),
+        stream,
         content_type,
         content_length,
         extension,
+        allow_magic_mime_detection,
+        pre_response_deadline,
     })
 }
 
@@ -1550,7 +1725,7 @@ mod tests {
             key: "dir/sample.bin".to_string(),
             not_found_msg: "Object not found",
         };
-        let raw = read_object_store_raw_stream(opened, 1024)
+        let raw = read_object_store_raw_stream(opened, 1024, Duration::from_secs(1))
             .await
             .expect("raw stream");
         match raw {
@@ -1559,6 +1734,7 @@ mod tests {
                 content_type,
                 content_length,
                 extension,
+                ..
             } => {
                 assert_eq!(content_length, Some(payload.len() as u64));
                 assert_eq!(content_type, None);
@@ -1589,10 +1765,64 @@ mod tests {
             key: "dir/too-big.bin".to_string(),
             not_found_msg: "Object not found",
         };
-        let err = match read_object_store_raw_stream(opened, 4).await {
+        let err = match read_object_store_raw_stream(opened, 4, Duration::from_secs(1)).await {
             Ok(_) => panic!("oversized object should be rejected"),
             Err(err) => err,
         };
         assert!(err.to_string().contains("maximum allowed size"));
+    }
+
+    #[tokio::test]
+    async fn bounded_stream_excludes_downstream_backpressure_from_total_budget() {
+        let upstream = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok::<Bytes, std::io::Error>(Bytes::from_static(b"late"))
+        });
+        let mut stream = bounded_stream(
+            upstream,
+            1024,
+            Duration::from_millis(100),
+            Duration::from_millis(150),
+            "test",
+        );
+        // Pause longer than the total upstream budget before polling. This
+        // models downstream backpressure and must not consume the budget.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let chunk = stream.next().await.expect("chunk").expect("chunk ok");
+        assert_eq!(chunk.as_ref(), b"late");
+    }
+
+    #[tokio::test]
+    async fn bounded_stream_bounds_cumulative_upstream_wait() {
+        let upstream = futures_util::stream::unfold(0u8, |i| async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            if i < 10 {
+                Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b"x")), i + 1))
+            } else {
+                None
+            }
+        });
+        let mut stream = bounded_stream(
+            upstream,
+            1024,
+            Duration::from_millis(100),
+            Duration::from_millis(150),
+            "test",
+        );
+        let mut saw_timeout = false;
+        for _ in 0..10 {
+            match stream.next().await {
+                Some(Ok(_)) => continue,
+                Some(Err(err)) => {
+                    saw_timeout = err.kind() == std::io::ErrorKind::TimedOut;
+                    break;
+                }
+                None => break,
+            }
+        }
+        assert!(
+            saw_timeout,
+            "trickling upstream must exhaust cumulative total wait budget"
+        );
     }
 }
