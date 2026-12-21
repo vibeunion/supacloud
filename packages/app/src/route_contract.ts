@@ -19,6 +19,8 @@ export interface RouteContractSchemas {
   /** @deprecated Use `responses` with an explicit HTTP status map. */
   response?: unknown | undefined;
   responses?: Readonly<Partial<Record<ResponseMapSelector, unknown>>> | undefined;
+  /** Static TypeBox schema for each Server-Sent Event (`text/event-stream`) JSON chunk. */
+  sse?: unknown | undefined;
 }
 
 type DecodeSchema<Schema> = Schema extends TSchema ? StaticDecode<Schema> : unknown;
@@ -40,11 +42,13 @@ export interface RouteHandlerInput<Schemas extends RouteContractSchemas = RouteC
   context: unknown;
 }
 
-/** The decoded result type for a single response schema or a status-code map. */
+/** The decoded result type for a single response schema, status-code map, or SSE stream. */
 export type RouteHandlerOutput<Schemas extends RouteContractSchemas = RouteContractSchemas> =
-  Schemas["responses"] extends Readonly<Record<string | number, unknown>>
-    ? RouteResponseMap<Schemas>[keyof RouteResponseMap<Schemas>]
-    : DecodeSchema<Schemas["response"]>;
+  Schemas["sse"] extends TSchema
+    ? AsyncIterable<DecodeSchema<Schemas["sse"]>> | Iterable<DecodeSchema<Schemas["sse"]>>
+    : Schemas["responses"] extends Readonly<Record<string | number, unknown>>
+      ? RouteResponseMap<Schemas>[keyof RouteResponseMap<Schemas>]
+      : DecodeSchema<Schemas["response"]>;
 
 /** Function shape for handlers that consume the complete decoded route envelope. */
 export type RouteHandler<Schemas extends RouteContractSchemas = RouteContractSchemas> = (

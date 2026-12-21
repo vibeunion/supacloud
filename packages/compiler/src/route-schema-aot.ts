@@ -60,7 +60,7 @@ export type StaticSchemaDeclarationResolver = (
   identifier: ts.Identifier,
 ) => Promise<ts.Declaration | undefined>;
 
-export type RouteContractBoundary = "body" | "params" | "query" | "headers" | "cookie" | "response";
+export type RouteContractBoundary = "body" | "params" | "query" | "headers" | "cookie" | "response" | "sse";
 export type JobContractBoundary = "input" | "output";
 
 export interface CollectedCompiledRouteValidators {
@@ -1914,9 +1914,10 @@ export function collectCompiledRouteValidators(
   const registerResponseSerializer = (
     importPath: string | undefined,
     symbol: string,
+    trusted: boolean = false,
   ): string | undefined => {
     if (!enableInlineSerializers) return undefined;
-    const key = routeSchemaGraphKey(importPath, symbol);
+    const key = `${trusted ? "trusted:" : "strict:"}${routeSchemaGraphKey(importPath, symbol)}`;
     const existing = serializerNameBySchemaKey.get(key);
     if (existing !== undefined) {
       return existing.length > 0 ? existing : undefined;
@@ -1927,9 +1928,14 @@ export function collectCompiledRouteValidators(
       return undefined;
     }
     const pascal = sanitizeIdentifierPart(symbol);
-    const fnName = uniqueName(`__aotSerialize_${pascal}`, usedInlineNames);
+    const prefix = trusted ? "__aotSerializeTrusted_" : "__aotSerialize_";
+    const fnName = uniqueName(`${prefix}${pascal}`, usedInlineNames);
     serializerNameBySchemaKey.set(key, fnName);
-    serializerEntries.push({ exportName: fnName, schema });
+    serializerEntries.push({
+      exportName: fnName,
+      schema,
+      ...(trusted ? { trusted: true } : {}),
+    });
     return fnName;
   };
 
@@ -1952,12 +1958,13 @@ export function collectCompiledRouteValidators(
         const rKey = routeLookupKey(controller, route);
         const responseEntries = normalizedResponsePairs(route.responses);
         const hasResponseMap = responseEntries.length > 0;
+        const isTrustedResponse: boolean = route.contract?.response === "trusted-json";
         const validatorProps: string[] = [];
         const decoderProps: string[] = [];
         const serializerProps: string[] = [];
         const covered = new Set<RouteContractBoundary>();
 
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+        for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
           if (field === "response" && hasResponseMap) continue;
           if (field === "body" && route.parse === "none") {
             covered.add("body");
@@ -1979,10 +1986,10 @@ export function collectCompiledRouteValidators(
               fieldCovered = true;
             }
           }
-          if (field === "response" && route.nativeResponse !== true) {
-            const serName = registerResponseSerializer(importPath, symbol);
+          if ((field === "response" || field === "sse") && route.nativeResponse !== true) {
+            const serName = registerResponseSerializer(importPath, symbol, isTrustedResponse);
             if (serName) {
-              serializerProps.push(`response: ${serName}`);
+              serializerProps.push(`${field}: ${serName}`);
               fieldCovered = true;
             }
           }
@@ -2015,7 +2022,7 @@ export function collectCompiledRouteValidators(
             }
             const serName = route.nativeResponse === true
               ? undefined
-              : registerResponseSerializer(importPath, symbol);
+              : registerResponseSerializer(importPath, symbol, isTrustedResponse);
             if (serName) {
               responseSerProps.push(`${JSON.stringify(selector)}: ${serName}`);
             }
@@ -2206,7 +2213,7 @@ export function inspectAotCoverage(
         const staticSerializers: string[] = [];
         const fallbacks: AotFallbackEntry[] = [];
 
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+        for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
           if (field === "response" && hasResponseMap) continue;
           if (field === "body" && route.parse === "none") continue;
           if (route.schemaKinds?.[field] === "opaque") continue;
@@ -2235,15 +2242,15 @@ export function inspectAotCoverage(
             continue;
           }
 
-          if (field === "response") {
+          if (field === "response" || field === "sse") {
             const valCheck = classifySymbol(importPath, symbol, "validator");
-            if (valCheck.ok) staticValidators.push("response");
+            if (valCheck.ok) staticValidators.push(field);
             const serCheck = route.nativeResponse === true
               ? { ok: false as const, reason: "unsupported-json-schema" as const }
               : classifySymbol(importPath, symbol, "response-serializer");
-            if (serCheck.ok) staticSerializers.push("response");
+            if (serCheck.ok) staticSerializers.push(field);
             if (!valCheck.ok && !serCheck.ok) {
-              fallbacks.push({ boundary: "response", symbol, reason: valCheck.reason });
+              fallbacks.push({ boundary: field, symbol, reason: valCheck.reason });
             }
             continue;
           }

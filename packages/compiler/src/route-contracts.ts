@@ -13,15 +13,34 @@ export function inspectRouteContracts(graph: ApplicationGraph) {
       if ((route.queryBindings?.length || route.handlerParams?.some((param) => param.kind === "query")) && !route.query) missing.push("query");
       if (route.handlerParams?.some((param) => param.kind === "headers") && !route.headers) missing.push("headers");
       if (route.handlerParams?.some((param) => param.kind === "cookie") && !route.cookie) missing.push("cookie");
-      if (!route.response && !route.responses && !["binary", "stream"].includes(route.contract?.response ?? "")) missing.push("response");
+      const hasOutputSchema: boolean = Boolean(route.response || route.responses || route.sse);
+      if (!hasOutputSchema && !["binary", "stream"].includes(route.contract?.response ?? "")) missing.push("response");
       const body = !route.body ? "missing" : route.contract?.body === "domain" ? "domain"
         : route.schemaKinds?.body === "opaque" ? "opaque" : "framework-declared";
-      const response = route.contract?.response ?? (route.nativeResponse ? "native-response-unclassified"
-        : route.schemaKinds?.response === "opaque" ? "opaque" : !route.response && !route.responses ? "missing" : "framework-declared");
+      const response = route.contract?.response ?? (
+        route.sse
+          ? (route.schemaKinds?.sse === "opaque" ? "opaque" : "sse-declared")
+          : route.nativeResponse
+            ? "native-response-unclassified"
+            : route.schemaKinds?.response === "opaque"
+              ? "opaque"
+              : !route.response && !route.responses
+                ? "missing"
+                : "framework-declared"
+      );
+      const trustedJsonUnbacked: boolean =
+        route.contract?.response === "trusted-json"
+        && (
+          route.nativeResponse === true
+          || !hasOutputSchema
+          || route.schemaKinds?.response === "opaque"
+          || route.schemaKinds?.sse === "opaque"
+        );
       return {
         module: module.name, controller: controller.className, handler: route.handler,
         method: route.method, path: `${controller.path}${route.path}`, file: controller.file,
         missing,
+        trustedJsonUnbacked,
         validation: {
           body,
           response,
@@ -34,6 +53,10 @@ export function inspectRouteContracts(graph: ApplicationGraph) {
             ...(body === "domain" || body === "opaque" ? ["Prove invalid input is rejected by the domain before writes."] : []),
             ...(response === "native-json" || response === "native-response-unclassified"
               ? ["Validate serialized JSON explicitly; native Response bypasses framework response schemas."] : []),
+            ...(response === "trusted-json"
+              ? ["Ensure handler output originates from strongly-typed trusted domain/SQL models matching the declared schema."] : []),
+            ...(response === "sse-declared"
+              ? ["Verify text/event-stream chunk framing, schema decoding, and stream cancellation cleanup."] : []),
             ...(["binary", "stream"].includes(response) ? ["Test transport headers, access and bytes without JSON decoding."] : []),
           ],
         },
@@ -57,12 +80,16 @@ export function validateRouteContracts(graph: ApplicationGraph): Diagnostic[] {
     const opaque = Object.entries(schemas).filter(([field, kind]) =>
       kind === "opaque" && !(field === "body" && body === "domain"),
     ).map(([field]) => field);
-    if (opaque.length || response === "native-response-unclassified") diagnostics.push({
+    if (opaque.length || response === "native-response-unclassified" || (route.trustedJsonUnbacked && route.missing.length === 0 && opaque.length === 0)) diagnostics.push({
       severity: "error",
       code: "route-contract-unverified",
       file: route.file,
-      message: `${subject} has unchecked boundaries: ${[...opaque, ...(response === "native-response-unclassified" ? ["native Response"] : [])].join(", ")}.`,
-      suggestion: "Use concrete schemas. Explicitly classify native JSON, binary or stream output and test the actual boundary.",
+      message: `${subject} has unchecked boundaries: ${[
+        ...opaque,
+        ...(response === "native-response-unclassified" ? ["native Response"] : []),
+        ...(route.trustedJsonUnbacked && opaque.length === 0 ? ["trusted-json without concrete schema"] : []),
+      ].join(", ")}.`,
+      suggestion: "Use concrete non-opaque schemas. Explicitly classify native JSON, binary or stream output and test the actual boundary.",
     });
     if ((body === "domain" || ["native-json", "binary", "stream"].includes(response))
       && !evidence?.trim()) diagnostics.push({

@@ -2918,6 +2918,7 @@ async function parseController(
         }
         const legacyResponseExpr = getProp(optionsObject, "response");
         const responsesExpr = getProp(optionsObject, "responses");
+        const sseExpr = getProp(optionsObject, "sse");
         if (legacyResponseExpr !== undefined && responsesExpr !== undefined) {
           ctx.diagnostics.push({
             severity: "error",
@@ -2930,13 +2931,25 @@ async function parseController(
             suggestion: "Remove response and represent the successful response as responses: { 200: Schema }.",
           });
         }
+        if (sseExpr !== undefined && (legacyResponseExpr !== undefined || responsesExpr !== undefined)) {
+          ctx.diagnostics.push({
+            severity: "error",
+            code: "conflicting-route-response-schema",
+            errorCode: "SC3026",
+            docsUrl: "https://supacloud.dev/errors/SC3026",
+            file,
+            line: lineOf(optionsObject),
+            message: `Route ${route.handler} declares sse together with response or responses; SSE routes stream typed event chunks instead of a unary JSON payload.`,
+            suggestion: "Keep only sse: EventChunkSchema for Server-Sent Events routes, or remove sse for unary HTTP responses.",
+          });
+        }
         const contract = getProp(optionsObject, "contract");
         if (contract && ts.isObjectLiteralExpression(contract)) {
           route.contract = {};
           for (const field of ["body", "response", "evidence"] as const) {
             const value = stringLiteralProp(contract, field);
             const allowed = field === "body" ? ["framework", "domain"]
-              : field === "response" ? ["framework", "native-json", "binary", "stream"] : undefined;
+              : field === "response" ? ["framework", "trusted-json", "native-json", "binary", "stream"] : undefined;
             if (getProp(contract, field) && (!value || (allowed && !allowed.includes(value)))) {
               ctx.diagnostics.push({ severity: "error", code: "invalid-route-contract", file,
                 message: `Invalid contract.${field} on ${route.handler}; use an explicit supported string literal.` });
@@ -3179,7 +3192,7 @@ async function parseController(
           }
           }
         }
-        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+        for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
           const schemaExpr = getProp(optionsObject, field);
           if (schemaExpr && ts.isIdentifier(schemaExpr)) {
             route[field] = nodeText(schemaExpr);
@@ -3560,7 +3573,7 @@ function collectModuleSchemaKeys(module: ModuleNode): string[] {
   const keys: string[] = [];
   for (const controller of module.controllers) {
     for (const route of controller.routes) {
-      for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
+      for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
         const symbol = route[field];
         if (!symbol) continue;
         keys.push(routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol));
