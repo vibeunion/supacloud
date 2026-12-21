@@ -51,8 +51,15 @@ test('Required Checks waits for every PR acceptance job, including standalone na
   assert.doesNotMatch(aggregate, /continue-on-error/);
   // Only this explicitly push-only publisher is excluded; new PR jobs must be gated.
   assert.match(job('build-binaries'), /^ {4}if: github\.event_name == 'push' &&/m);
-  const acceptance = [...jobs.keys()].filter(id => id !== 'required-checks' && id !== 'build-binaries');
-  assert.ok(acceptance.includes('supacloud-lite-standalone-native'));
+  // Paused Lite jobs carry `if: ${{ false }}` and stay out of the aggregate until
+  // the unified update migration lands. Restore this list with the aggregate.
+  const pausedLiteJobs = ['supacloud-lite-fast', 'supacloud-lite-windows', 'supacloud-lite-standalone-native'];
+  for (const id of pausedLiteJobs) {
+    assert.match(job(id), /^ {4}if: \$\{\{ false \}\}$/m, `${id} must stay explicitly paused`);
+  }
+  const acceptance = [...jobs.keys()]
+    .filter(id => id !== 'required-checks' && id !== 'build-binaries' && !pausedLiteJobs.includes(id));
+  assert.ok(acceptance.includes('unit-test'));
   assert.deepEqual(sorted(needs), sorted(acceptance));
 });
 
