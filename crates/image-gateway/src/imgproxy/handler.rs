@@ -27,7 +27,7 @@ use crate::imgproxy::options::{create_info_request, parse_info_options, parse_pr
 use crate::imgproxy::signature::verify_signature;
 use crate::imgproxy::source::{
     build_stream_http_client, fetch_fallback_image, fetch_raw_stream, fetch_source,
-    fetch_watermark, resolve_source_url, FetchedSource, RawSourceStream,
+    fetch_watermark, resolve_source_url, AllowedSources, FetchedSource, RawSourceStream,
 };
 use crate::imgproxy::url::parse_imgproxy_path;
 use crate::media::{
@@ -55,6 +55,7 @@ pub struct GatewayState {
     pub stream_http_client: reqwest::Client,
     pub media_semaphore: Arc<Semaphore>,
     pub cache: Arc<ResultCache>,
+    pub allowed_sources: Arc<AllowedSources>,
 }
 
 impl GatewayState {
@@ -67,12 +68,14 @@ impl GatewayState {
             config.internal_cache_max_entry_bytes,
             config.internal_cache_ttl_secs,
         ));
+        let allowed_sources = Arc::new(AllowedSources::new(&config.allowed_sources));
         Ok(Self {
             config,
             http_client,
             stream_http_client,
             media_semaphore,
             cache,
+            allowed_sources,
         })
     }
 }
@@ -860,6 +863,7 @@ async fn handle_imgproxy_request_inner(
             &state.config,
             &state.http_client,
             &state.stream_http_client,
+            &state.allowed_sources,
             effective_max_size,
             req.hashsum.as_ref(),
             fallback_url.is_some(),
@@ -995,6 +999,7 @@ async fn handle_imgproxy_request_inner(
         &req.source,
         &state.config,
         &state.http_client,
+        &state.allowed_sources,
         effective_max_size,
         req.hashsum.as_ref(),
     )

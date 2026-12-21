@@ -12,7 +12,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use futures_util::{Stream, StreamExt};
-use globset::{GlobBuilder, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use md5::{Digest as Md5Digest, Md5};
 use object_store::aws::AmazonS3Builder;
 use object_store::azure::MicrosoftAzureBuilder;
@@ -408,29 +408,70 @@ fn has_scheme(value: &str) -> bool {
         || value.contains("://")
 }
 
-/// Compiled DFA glob matching via `globset` (linear-time, immune to wildcard backtracking).
-pub fn is_source_allowed(url_str: &str, allowed_sources: &[String]) -> bool {
-    if allowed_sources.is_empty() {
-        return true;
-    }
-    let mut builder = GlobSetBuilder::new();
-    let mut any_valid = false;
-    for pattern in allowed_sources {
-        let escaped = escape_glob_brackets(pattern);
-        if let Ok(glob) = GlobBuilder::new(&escaped).literal_separator(false).build() {
-            builder.add(glob);
-            any_valid = true;
-        } else if pattern == url_str {
-            return true;
+/// Precompiled DFA glob matcher for `IMGPROXY_ALLOWED_SOURCES`.
+///
+/// The allowlist is static for the lifetime of a gateway instance, so compiling it
+/// once avoids rebuilding a `GlobSet` for every request and every redirect hop.
+pub struct AllowedSources {
+    unrestricted: bool,
+    globset: Option<GlobSet>,
+    exact_fallbacks: Vec<String>,
+}
+
+impl AllowedSources {
+    pub fn new(patterns: &[String]) -> Self {
+        if patterns.is_empty() {
+            return Self {
+                unrestricted: true,
+                globset: None,
+                exact_fallbacks: Vec::new(),
+            };
+        }
+        let mut builder = GlobSetBuilder::new();
+        let mut any_valid = false;
+        let mut exact_fallbacks = Vec::new();
+        for pattern in patterns {
+            let escaped = escape_glob_brackets(pattern);
+            if let Ok(glob) = GlobBuilder::new(&escaped).literal_separator(false).build() {
+                builder.add(glob);
+                any_valid = true;
+            } else {
+                exact_fallbacks.push(pattern.clone());
+            }
+        }
+        let globset = if any_valid {
+            builder.build().ok()
+        } else {
+            None
+        };
+        Self {
+            unrestricted: false,
+            globset,
+            exact_fallbacks,
         }
     }
-    if !any_valid {
-        return false;
+
+    pub fn is_allowed(&self, url_str: &str) -> bool {
+        if self.unrestricted {
+            return true;
+        }
+        if self
+            .exact_fallbacks
+            .iter()
+            .any(|pattern| pattern == url_str)
+        {
+            return true;
+        }
+        self.globset
+            .as_ref()
+            .is_some_and(|set| set.is_match(url_str))
     }
-    builder
-        .build()
-        .map(|set| set.is_match(url_str))
-        .unwrap_or(false)
+}
+
+/// Convenience wrapper that compiles `allowed_sources` on each call.
+/// Long-lived callers should construct `AllowedSources` once and reuse it.
+pub fn is_source_allowed(url_str: &str, allowed_sources: &[String]) -> bool {
+    AllowedSources::new(allowed_sources).is_allowed(url_str)
 }
 
 /// Preserves imgproxy's `*` and `?` wildcard semantics while treating literal IPv6 `[` / `]`
@@ -819,14 +860,12 @@ async fn open_http_response(
     url_str: &str,
     config: &ImgproxyConfig,
     client: &Client,
-    check_allowed_sources: bool,
+    allowed_sources: Option<&AllowedSources>,
 ) -> Result<(Response, Url), GatewayError> {
     let mut current_url = validate_http_url(url_str, config).await?;
 
     for _hop in 0..=config.max_redirects {
-        if check_allowed_sources
-            && !is_source_allowed(current_url.as_str(), &config.allowed_sources)
-        {
+        if allowed_sources.is_some_and(|allowed| !allowed.is_allowed(current_url.as_str())) {
             return Err(GatewayError::forbidden("Source URL is not allowed"));
         }
 
@@ -1471,11 +1510,12 @@ pub async fn fetch_source(
     source: &SourceRef,
     config: &ImgproxyConfig,
     client: &Client,
+    allowed_sources: &AllowedSources,
     max_file_size: usize,
     hashsum: Option<&Hashsum>,
 ) -> Result<FetchedSource, GatewayError> {
     let resolved = resolve_source_url(source, config)?;
-    if !is_source_allowed(&resolved, &config.allowed_sources) {
+    if !allowed_sources.is_allowed(&resolved) {
         return Err(GatewayError::forbidden("Source URL is not allowed"));
     }
 
@@ -1493,7 +1533,8 @@ pub async fn fetch_source(
     } else if resolved.starts_with("swift://") {
         fetch_swift_source(&resolved, config, client, max_bytes).await?
     } else {
-        let (response, final_url) = open_http_response(&resolved, config, client, true).await?;
+        let (response, final_url) =
+            open_http_response(&resolved, config, client, Some(allowed_sources)).await?;
         read_bounded_response(response, &final_url, max_bytes).await?
     };
 
@@ -1504,11 +1545,13 @@ pub async fn fetch_source(
     Ok(fetched)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn fetch_raw_stream(
     source: &SourceRef,
     config: &ImgproxyConfig,
     client: &Client,
     stream_client: &Client,
+    allowed_sources: &AllowedSources,
     max_file_size: usize,
     hashsum: Option<&Hashsum>,
     has_fallback: bool,
@@ -1517,12 +1560,20 @@ pub async fn fetch_raw_stream(
         .map(|h| !h.kind.trim().is_empty() && !h.kind.trim().eq_ignore_ascii_case("none"))
         .unwrap_or(false);
     if needs_hash || has_fallback {
-        let fetched = fetch_source(source, config, client, max_file_size, hashsum).await?;
+        let fetched = fetch_source(
+            source,
+            config,
+            client,
+            allowed_sources,
+            max_file_size,
+            hashsum,
+        )
+        .await?;
         return Ok(RawSourceStream::Buffered(fetched));
     }
 
     let resolved = resolve_source_url(source, config)?;
-    if !is_source_allowed(&resolved, &config.allowed_sources) {
+    if !allowed_sources.is_allowed(&resolved) {
         return Err(GatewayError::forbidden("Source URL is not allowed"));
     }
 
@@ -1558,7 +1609,7 @@ pub async fn fetch_raw_stream(
     let pre_response_deadline = tokio::time::Instant::now() + idle_timeout;
     let (response, final_url) = tokio::time::timeout_at(
         pre_response_deadline,
-        open_http_response(&resolved, config, stream_client, true),
+        open_http_response(&resolved, config, stream_client, Some(allowed_sources)),
     )
     .await
     .map_err(|_| GatewayError::unprocessable("Timed out fetching source image"))??;
@@ -1652,7 +1703,7 @@ pub async fn fetch_auxiliary_image(
     if resolved.starts_with("local://") {
         return read_local_file(&resolved, config, max_bytes).await;
     }
-    let (response, final_url) = open_http_response(&resolved, config, client, false).await?;
+    let (response, final_url) = open_http_response(&resolved, config, client, None).await?;
     read_bounded_response(response, &final_url, max_bytes).await
 }
 
@@ -1698,6 +1749,27 @@ mod tests {
             "https://untrusted.invalid/a.png",
             &allowed
         ));
+    }
+
+    #[test]
+    fn precompiled_allowed_sources_matches_without_rebuilding_globset() {
+        let unrestricted = AllowedSources::new(&[]);
+        assert!(unrestricted.is_allowed("https://any.example.com/image.png"));
+
+        let allowed = AllowedSources::new(&[
+            "https://cdn.supacloud.local/*".to_string(),
+            "s3://tenant-*/images/*.png".to_string(),
+            "http://[::1]:9000/*".to_string(),
+        ]);
+        for url in [
+            "https://cdn.supacloud.local/a/b/c.webp",
+            "s3://tenant-alpha/images/logo.png",
+            "http://[::1]:9000/test.png",
+        ] {
+            assert!(allowed.is_allowed(url), "expected allowed: {url}");
+        }
+        assert!(!allowed.is_allowed("https://untrusted.invalid/a.png"));
+        assert!(!allowed.is_allowed("s3://tenant-alpha/videos/clip.mp4"));
     }
 
     #[test]
