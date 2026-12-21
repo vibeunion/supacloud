@@ -192,6 +192,9 @@ describe("data-plane-codegen (@supacloud/db)", () => {
     expect(hybridSql).toContain(`CREATE EXTENSION IF NOT EXISTS "vector";`);
     expect(hybridSql).toContain(`USING hnsw ("embedding" vector_cosine_ops)`);
     expect(hybridSql).toContain(`SECURITY INVOKER`);
+    // A single-quoted value becomes one schema name containing a comma and breaks operator lookup.
+    expect(hybridSql).toContain(`SET search_path = public, extensions`);
+    expect(hybridSql).not.toContain(`SET search_path = 'public, extensions'`);
     expect(hybridSql).toContain(`FULL OUTER JOIN vec ON fts."id" = vec."id"`);
 
     const dClean = diffDataPlaneDdlArtifacts(hybrid.ddlArtifacts, [hybridSql]);
