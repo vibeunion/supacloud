@@ -299,19 +299,53 @@ pub fn parse_pg_column_list(raw: &str) -> Result<Vec<String>, String> {
     Ok(columns)
 }
 
+/// Splits a header value on `delimiter` only outside quoted strings.
+fn split_unquoted(raw: &str, delimiter: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            c if c == delimiter && !in_quotes => {
+                parts.push(&raw[start..idx]);
+                start = idx + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&raw[start..]);
+    parts
+}
+
 /// Returns the first unsupported PostgREST preference directive in any `Prefer` header.
 pub fn unsupported_insert_preference(headers: &HeaderMap) -> Option<String> {
     for value in headers.get_all("prefer") {
         let Ok(text) = value.to_str() else {
             continue;
         };
-        for directive in text.split(',') {
-            let normalized = directive.trim().to_ascii_lowercase();
-            if normalized == "resolution=merge-duplicates"
-                || normalized == "resolution=ignore-duplicates"
-                || normalized == "missing=default"
-            {
-                return Some(normalized);
+        for directive in split_unquoted(text, ',') {
+            let head_raw = split_unquoted(directive, ';')
+                .into_iter()
+                .next()
+                .unwrap_or("");
+            let head = head_raw.trim().to_ascii_lowercase();
+            let (name, value) = head
+                .split_once('=')
+                .map(|(name, value)| (name.trim(), value.trim()))
+                .unwrap_or((head.as_str(), ""));
+            match (name, value) {
+                ("resolution", "merge-duplicates" | "ignore-duplicates") => {
+                    return Some(format!("{name}={value}"));
+                }
+                ("missing", "default") => return Some(format!("{name}={value}")),
+                _ => {}
             }
         }
     }
@@ -968,7 +1002,7 @@ mod tests {
         assert!(unsupported_insert_preference(&headers).is_none());
         headers.append(
             "prefer",
-            HeaderValue::from_static("resolution=merge-duplicates"),
+            HeaderValue::from_static("resolution=merge-duplicates;foo=bar"),
         );
         assert_eq!(
             unsupported_insert_preference(&headers).as_deref(),
@@ -980,6 +1014,12 @@ mod tests {
             unsupported_insert_preference(&missing).as_deref(),
             Some("missing=default")
         );
+        let mut quoted_param = HeaderMap::new();
+        quoted_param.append(
+            "prefer",
+            HeaderValue::from_static("return=representation;note=\"id,missing=default;ok\""),
+        );
+        assert!(unsupported_insert_preference(&quoted_param).is_none());
         // Default (no filter) still works for a deliberately unfiltered request.
         assert_eq!(
             parse_postgrest_query(None, &cols, None, false).unwrap(),

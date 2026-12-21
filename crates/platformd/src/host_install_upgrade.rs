@@ -273,12 +273,7 @@ pub fn run_install_cli(args: &[String]) -> Result<(), String> {
         .unwrap_or_else(|_| DEFAULT_INSTALL_CONFIG_FILE.to_owned());
     for arg in args {
         if !matches!(arg.as_str(), "--yes" | "-y") {
-            let safe = if arg.starts_with('-') {
-                arg.split('=').next().unwrap_or(arg)
-            } else {
-                "<positional>"
-            };
-            return Err(format!("unsupported install option '{safe}'"));
+            return Err("unsupported install argument; only --yes/-y is accepted".to_owned());
         }
     }
     let Some(installer) = resolve_installer_script(None) else {
