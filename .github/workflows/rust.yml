@@ -89,7 +89,7 @@ jobs:
       - name: Install protobuf compiler for Pingap/etcd builds
         if: matrix.crate == 'pingap-edge' || matrix.crate == 'platformd'
         run: |
-          sudo apt-get update -qq
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update -qq
           sudo apt-get install -y protobuf-compiler
 
       - name: Check the lock file matches the manifest
@@ -110,7 +110,7 @@ jobs:
           bindir=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)
           test -x "$bindir/initdb"
           version=$(basename "$(dirname "$bindir")")
-          sudo apt-get update -qq
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update -qq
           sudo apt-get install -y "postgresql-${version}-wal2json"
           test -f "/usr/lib/postgresql/${version}/lib/wal2json.so"
           echo "POSTGRES_BIN=$bindir" >> "$GITHUB_ENV"

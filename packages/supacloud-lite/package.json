@@ -83,7 +83,7 @@
     "typebox": "1.4.10"
   },
   "devDependencies": {
-    "@supabase/supabase-js": "2.120.1",
+    "@supabase/supabase-js": "2.118.0",
     "@supacloud/app": "file:../app",
     "@supacloud/compiler": "file:../compiler",
     "@supacloud/contracts": "file:../contracts",
