@@ -16,6 +16,7 @@ use crate::config::ImgproxyConfig;
 use crate::engine::{process_image, MAX_PAYLOAD_BYTES};
 use crate::error::{engine_headers, GatewayError, ENGINE_NAME, ENGINE_VERSION};
 use crate::imgproxy::handler::{handle_imgproxy_request, GatewayState};
+use crate::legacy_query::legacy_query_handler;
 use crate::media::{
     detect_media_kind, fetch_internal_source_bytes, inspect_pdf, inspect_video, inspect_video_url,
     parse_pdf_pages_spec, parse_video_seconds_spec, probe_media_environment,
@@ -51,8 +52,9 @@ pub struct VideoFramesQuery {
 pub fn build_router(config: ImgproxyConfig) -> Result<Router, GatewayError> {
     let state = Arc::new(GatewayState::from_config(config)?);
     let max_body = MAX_PAYLOAD_BYTES + 1024 * 1024;
+    let legacy_prefix = state.config.legacy_compat_prefix.clone();
 
-    Ok(Router::new()
+    let mut router = Router::new()
         .route("/healthcheck", get(health_handler).post(health_handler))
         .route("/health", get(health_handler).post(health_handler))
         .route("/metrics", get(metrics_handler))
@@ -61,7 +63,15 @@ pub fn build_router(config: ImgproxyConfig) -> Result<Router, GatewayError> {
         .route("/media/pdf/pages", post(media_pdf_pages_handler))
         .route("/media/video/meta", post(media_video_meta_handler))
         .route("/media/video/frame", post(media_video_frame_handler))
-        .route("/media/video/frames", post(media_video_frames_handler))
+        .route("/media/video/frames", post(media_video_frames_handler));
+    if !legacy_prefix.is_empty() {
+        router = router.route(
+            &format!("{legacy_prefix}/{{*key}}"),
+            get(legacy_query_handler).head(legacy_query_handler),
+        );
+    }
+
+    Ok(router
         .route("/", post(thumbor_root_handler).fallback(imgproxy_fallback))
         .route(
             "/{*rest}",
