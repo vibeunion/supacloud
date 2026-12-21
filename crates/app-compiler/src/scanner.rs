@@ -278,7 +278,7 @@ pub fn run_app_compiler_cli(args: &[String]) -> i32 {
     match cmd {
         "help" | "--help" | "-h" => {
             println!(
-                "supacloud-compiler (pure Rust)\n\nUsage:\n  supacloud-compiler check [rootDir] [--preset <preset>] [--json]\n  supacloud-compiler graph [rootDir] [--json]\n  supacloud-compiler diagnostics [rootDir] [--json]\n  supacloud-compiler openapi-diff <base.json> <current.json> [--json]\n  supacloud-compiler lsp"
+                "supacloud-compiler (pure Rust)\n\nUsage:\n  supacloud-compiler check [rootDir] [--preset <preset>] [--json]\n  supacloud-compiler graph [rootDir] [--json]\n  supacloud-compiler diagnostics [rootDir] [--json]\n  supacloud-compiler compile [rootDir] [--out-dir .supacloud/generated] [--preset <preset>]\n  supacloud-compiler openapi-diff <base.json> <current.json> [--json]\n  supacloud-compiler lsp"
             );
             0
         }
@@ -329,6 +329,68 @@ pub fn run_app_compiler_cli(args: &[String]) -> i32 {
                 1
             } else {
                 0
+            }
+        }
+        "compile" | "emit-aot" => {
+            let mut root = PathBuf::from(".");
+            let mut out_dir = PathBuf::from(".supacloud/generated");
+            let mut preset: Option<BoundaryPreset> = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--out-dir" => {
+                        if let Some(v) = args.get(i + 1) {
+                            out_dir = PathBuf::from(v);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    "--preset" => {
+                        if let Some(v) = args.get(i + 1) {
+                            preset = BoundaryPreset::parse(v);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    "--json" => {}
+                    arg if !arg.starts_with('-') => root = PathBuf::from(arg),
+                    _ => {}
+                }
+                i += 1;
+            }
+            let graph = scan_project_graph(&root, preset);
+            let ir = crate::aot_codegen::analyze_semantic_ir(&graph);
+            let has_errors = ir.diagnostics.iter().any(|d| d.severity == "error");
+            if has_errors {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &json!({ "ok": false, "diagnostics": ir.diagnostics })
+                    )
+                    .unwrap_or_default()
+                );
+                return 1;
+            }
+            let bundle = crate::aot_codegen::emit_aot_bundle(&ir);
+            match crate::aot_codegen::write_aot_bundle_to_dir(&bundle, &out_dir) {
+                Ok(files) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "bundleSha256": bundle.bundle_sha256,
+                            "models": ir.models.len(),
+                            "routes": ir.routes.len(),
+                            "files": files,
+                        }))
+                        .unwrap_or_default()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
             }
         }
         "openapi-diff" => {

@@ -251,6 +251,16 @@ class StdioLspBridge {
 
 function resolveCompilerBinary(extensionRoot: string, workspaceRoot: string, configuredPath: string): string {
   if (configuredPath.trim()) return resolve(workspaceRoot, configuredPath.trim());
+  const envBin = process.env["SUPACLOUD_APP_COMPILER_BIN"]?.trim();
+  if (envBin && existsSync(envBin)) return envBin;
+  for (const nativeCandidate of [
+    join(workspaceRoot, "crates", "target", "release", "supacloud-compiler"),
+    join(workspaceRoot, "crates", "target", "debug", "supacloud-compiler"),
+    "/usr/local/bin/supacloud-compiler",
+    "/opt/supacloud/current/core/bin/supacloud-compiler",
+  ]) {
+    if (existsSync(nativeCandidate)) return nativeCandidate;
+  }
   const localBin = join(workspaceRoot, "node_modules", ".bin", "supacloud-compiler");
   if (existsSync(localBin)) return localBin;
   const bundledLsp = join(extensionRoot, "dist", "lsp-server.mjs");

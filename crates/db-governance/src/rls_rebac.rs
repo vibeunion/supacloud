@@ -1,5 +1,9 @@
 //! Pure-Rust Declarative RLS Policy Emitter, ReBAC v1.2 SQL Projection, and `supacloud-db` CLI.
 
+use crate::codegen_reconcile::{
+    convert_pg_sql_to_zmodel, emit_data_plane_ts_contracts, emit_rebac_v12_graph_bundle,
+    parse_pg_tables_from_sql, reconcile_table_catalogs, CatalogTableSpec, RebacNamespaceSpec,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
@@ -114,6 +118,26 @@ $$;
     Ok(out)
 }
 
+fn collect_migration_sql(project_root: &Path) -> String {
+    let mut combined = String::new();
+    let migrations_dir = project_root.join("supabase").join("migrations");
+    if let Ok(entries) = fs::read_dir(&migrations_dir) {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("sql"))
+            .collect();
+        files.sort();
+        for file in files {
+            if let Ok(sql) = fs::read_to_string(&file) {
+                combined.push_str(&sql);
+                combined.push('\n');
+            }
+        }
+    }
+    combined
+}
+
 fn discover_project_tables(project_root: &Path) -> Vec<DeclarativeTableRlsSpec> {
     let mut specs = Vec::new();
     let migrations_dir = project_root.join("supabase").join("migrations");
@@ -157,15 +181,21 @@ fn discover_project_tables(project_root: &Path) -> Vec<DeclarativeTableRlsSpec> 
 
 pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
     let Some(action) = args.first().map(String::as_str) else {
-        eprintln!("Usage: supacloud-db <assess|check|generate|emit-rls> [--root project] [--out file.sql]");
+        eprintln!(
+            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|sql-to-zmodel|reconcile> [--root project] [--in file] [--out file]"
+        );
         return 1;
     };
     if action == "--help" || action == "-h" {
-        println!("Usage: supacloud-db <assess|check|generate|emit-rls> [--root project] [--out file.sql]");
+        println!(
+            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|sql-to-zmodel|reconcile> [--root project] [--in file] [--out file]"
+        );
         return 0;
     }
 
     let mut root = PathBuf::from(".");
+    let mut in_file: Option<PathBuf> = None;
+    let mut observed_file: Option<PathBuf> = None;
     let mut out_file: Option<PathBuf> = None;
     let mut i = 1;
     while i < args.len() {
@@ -173,6 +203,20 @@ pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
             "--root" => {
                 if let Some(v) = args.get(i + 1) {
                     root = PathBuf::from(v);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--in" => {
+                if let Some(v) = args.get(i + 1) {
+                    in_file = Some(PathBuf::from(v));
+                    i += 2;
+                    continue;
+                }
+            }
+            "--observed" => {
+                if let Some(v) = args.get(i + 1) {
+                    observed_file = Some(PathBuf::from(v));
                     i += 2;
                     continue;
                 }
@@ -193,34 +237,144 @@ pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
         i += 1;
     }
 
-    let tables = discover_project_tables(&root);
     match action {
-        "emit-rls" => match emit_declarative_rls_and_rebac_sql(&tables, false) {
-            Ok(sql) => {
-                if let Some(path) = &out_file {
-                    if let Err(e) = fs::write(path, &sql) {
-                        eprintln!("failed to write {}: {e}", path.display());
+        "emit-rls" => {
+            let tables = discover_project_tables(&root);
+            match emit_declarative_rls_and_rebac_sql(&tables, false) {
+                Ok(sql) => {
+                    if let Some(path) = &out_file {
+                        if let Err(e) = fs::write(path, &sql) {
+                            eprintln!("failed to write {}: {e}", path.display());
+                            return 1;
+                        }
+                    }
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "tables": tables.len(),
+                            "sql": sql,
+                            "outFile": out_file,
+                        }))
+                        .unwrap_or_default()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "sql-to-zmodel" => {
+            let sql = match &in_file {
+                Some(p) => match fs::read_to_string(p) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("failed to read {}: {e}", p.display());
                         return 1;
                     }
+                },
+                None => collect_migration_sql(&root),
+            };
+            match convert_pg_sql_to_zmodel(&sql) {
+                Ok(zmodel) => {
+                    if let Some(path) = &out_file {
+                        if let Err(e) = fs::write(path, &zmodel) {
+                            eprintln!("failed to write {}: {e}", path.display());
+                            return 1;
+                        }
+                    }
+                    println!("{zmodel}");
+                    0
                 }
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "ok": true,
-                        "tables": tables.len(),
-                        "sql": sql,
-                        "outFile": out_file,
-                    }))
-                    .unwrap_or_default()
-                );
-                0
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
             }
-            Err(e) => {
-                eprintln!("{e}");
-                1
+        }
+        "emit-ts-contracts" => {
+            let sql = match &in_file {
+                Some(p) => fs::read_to_string(p).unwrap_or_default(),
+                None => collect_migration_sql(&root),
+            };
+            match parse_pg_tables_from_sql(&sql) {
+                Ok(parsed) => {
+                    let ts = emit_data_plane_ts_contracts(&parsed);
+                    if let Some(path) = &out_file {
+                        if let Err(e) = fs::write(path, &ts) {
+                            eprintln!("failed to write {}: {e}", path.display());
+                            return 1;
+                        }
+                    }
+                    println!("{ts}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
             }
-        },
+        }
+        "emit-rebac" => {
+            let spec_path = in_file.unwrap_or_else(|| root.join("rebac.json"));
+            let raw = match fs::read_to_string(&spec_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("failed to read {}: {e}", spec_path.display());
+                    return 1;
+                }
+            };
+            let specs: Vec<RebacNamespaceSpec> = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("invalid ReBAC JSON spec: {e}");
+                    return 1;
+                }
+            };
+            match emit_rebac_v12_graph_bundle(&specs) {
+                Ok(bundle) => {
+                    if let Some(path) = &out_file {
+                        let _ = fs::write(path, &bundle.pg18_sql);
+                    }
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&bundle).unwrap_or_default()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "reconcile" => {
+            let sql = match &in_file {
+                Some(p) => fs::read_to_string(p).unwrap_or_default(),
+                None => collect_migration_sql(&root),
+            };
+            let desired = match parse_pg_tables_from_sql(&sql) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            let observed: Vec<CatalogTableSpec> = observed_file
+                .and_then(|p| fs::read_to_string(p).ok())
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let report = reconcile_table_catalogs(&desired, &observed);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).unwrap_or_default()
+            );
+            0
+        }
         "assess" | "check" | "generate" => {
+            let tables = discover_project_tables(&root);
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
@@ -234,7 +388,9 @@ pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
             0
         }
         _ => {
-            eprintln!("Usage: supacloud-db <assess|check|generate|emit-rls> [--root project]");
+            eprintln!(
+                "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|sql-to-zmodel|reconcile> [--root project]"
+            );
             1
         }
     }

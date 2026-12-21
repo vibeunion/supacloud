@@ -64,6 +64,9 @@ if [[ "$EMIT_EXTENDED_CLIS" == "true" ]]; then
         "supacloud-compiler"
         "supacloud-cli"
         "supacloud-dataplane"
+        "supacloud-installer"
+        "supacloud-lite"
+        "supacloud-doctor"
     )
 fi
 

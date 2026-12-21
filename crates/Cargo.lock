@@ -7636,9 +7636,11 @@ name = "supacloud-admin-cli"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "hex",
  "jiff",
  "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7679,6 +7681,7 @@ dependencies = [
  "supacloud-app-compiler",
  "supacloud-contracts",
  "supacloud-db-governance",
+ "supacloud-lite-server",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -7802,6 +7805,7 @@ dependencies = [
  "jsonwebtoken 12.0.0",
  "parking_lot",
  "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7910,6 +7914,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "supacloud-installer"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "ipnet",
+ "jiff",
+ "jsonwebtoken 12.0.0",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "supacloud-jit-gateway"
 version = "0.1.0"
 dependencies = [
@@ -7933,6 +7956,32 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "supacloud-lite-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "hex",
+ "http",
+ "jiff",
+ "jsonwebtoken 12.0.0",
+ "parking_lot",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "supacloud-contracts",
+ "supacloud-runtime-core",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -8090,10 +8139,13 @@ dependencies = [
  "supacloud-db-governance",
  "supacloud-edge-supervisor",
  "supacloud-fs-authority",
+ "supacloud-installer",
  "supacloud-jit-gateway",
+ "supacloud-lite-server",
  "supacloud-meta-db",
  "supacloud-opsd",
  "supacloud-pingap-edge",
+ "supacloud-repo-doctor",
  "supacloud-runtime-core",
  "supacloud-studio-host",
  "supacloud-worker-supervisor",
@@ -8143,6 +8195,21 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "supacloud-repo-doctor"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]

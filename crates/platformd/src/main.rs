@@ -46,6 +46,9 @@ enum DaemonPersonality {
     AppCompiler,
     ProjectCli,
     LiteDataplane,
+    HostInstaller,
+    LiteServer,
+    RepoDoctor,
     BuildOfflineBundle,
     VerifyOfflineBundle,
     LinuxDeliveryAcceptance,
@@ -92,6 +95,9 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         "app-compiler" | "supacloud-compiler" => Some(DaemonPersonality::AppCompiler),
         "project-cli" | "supacloud-cli" => Some(DaemonPersonality::ProjectCli),
         "lite-dataplane" | "supacloud-dataplane" => Some(DaemonPersonality::LiteDataplane),
+        "host-installer" | "supacloud-installer" => Some(DaemonPersonality::HostInstaller),
+        "lite-server" | "supacloud-lite" => Some(DaemonPersonality::LiteServer),
+        "repo-doctor" | "supacloud-doctor" => Some(DaemonPersonality::RepoDoctor),
         "build-offline-bundle" => Some(DaemonPersonality::BuildOfflineBundle),
         "verify-offline-bundle" => Some(DaemonPersonality::VerifyOfflineBundle),
         "linux-delivery-acceptance" => Some(DaemonPersonality::LinuxDeliveryAcceptance),
@@ -150,6 +156,9 @@ fn detect_personality(
         "supacloud-compiler" => return Ok((DaemonPersonality::AppCompiler, false)),
         "supacloud-cli" => return Ok((DaemonPersonality::ProjectCli, false)),
         "supacloud-dataplane" => return Ok((DaemonPersonality::LiteDataplane, false)),
+        "supacloud-installer" => return Ok((DaemonPersonality::HostInstaller, false)),
+        "supacloud-lite" => return Ok((DaemonPersonality::LiteServer, false)),
+        "supacloud-doctor" => return Ok((DaemonPersonality::RepoDoctor, false)),
         _ => {}
     }
 
@@ -351,6 +360,15 @@ fn main() {
         DaemonPersonality::AppCompiler => {
             let code = supacloud_app_compiler::run_app_compiler_cli(&forwarded_args);
             std::process::exit(code);
+        }
+        DaemonPersonality::HostInstaller => {
+            match supacloud_installer::run_installer_cli(&forwarded_args) {
+                Ok(code) => std::process::exit(code),
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+            }
         }
         DaemonPersonality::BuildOfflineBundle => {
             exit_on_err(offline_bundle::run_build_offline_bundle_cli(
@@ -579,6 +597,18 @@ fn main() {
             DaemonPersonality::ReconcileRealtimeTenants => {
                 exit_on_err(host_maintenance_cli::run_reconcile_realtime_tenants_cli().await);
             }
+            DaemonPersonality::LiteServer => {
+                let code = supacloud_lite_server::run_lite_server_cli(&forwarded_args).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+            DaemonPersonality::RepoDoctor => {
+                let code = supacloud_repo_doctor::run_repo_doctor_cli(&forwarded_args).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
             _ => unreachable!(),
         }
     });
@@ -661,6 +691,18 @@ mod tests {
         assert_eq!(
             detect_personality("/usr/local/bin/supacloud-dataplane", None).unwrap(),
             (DaemonPersonality::LiteDataplane, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-installer", Some("status")).unwrap(),
+            (DaemonPersonality::HostInstaller, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-lite", Some("serve")).unwrap(),
+            (DaemonPersonality::LiteServer, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-doctor", Some("all")).unwrap(),
+            (DaemonPersonality::RepoDoctor, false)
         );
         assert_eq!(
             detect_personality("supacloud-platformd", Some("postrust-watchdog")).unwrap(),
