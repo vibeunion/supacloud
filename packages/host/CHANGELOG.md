@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/vibeunion/supacloud/compare/host-v0.3.0...host-v0.4.0) (2026-12-21)
+
+
+### Features
+
+* **app,compiler,host:** add strongly-typed SSE contracts and trusted-json AOT response serialization ([#3335](https://github.com/vibeunion/supacloud/issues/3335)) ([208acd3](https://github.com/vibeunion/supacloud/commit/208acd37112453976798e60922edb493eec8db38))
+
+
+### Performance Improvements
+
+* **compiler,host,commands,db:** Waves A-E AOT zero-alloc dispatch + Roslyn-style contract-level incremental short-circuiting ([#3334](https://github.com/vibeunion/supacloud/issues/3334)) ([2398491](https://github.com/vibeunion/supacloud/commit/2398491ede185bdbdd2020cb38f0ba8c185c04fb))
+
 ## [0.3.0](https://github.com/vibeunion/supacloud/compare/host-v0.2.0...host-v0.3.0) (2026-12-21)
 
 
