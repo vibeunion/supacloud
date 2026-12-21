@@ -12,7 +12,7 @@ import {
   lintSplinterRules,
   verifySelfContainedZeroEvalBundle,
 } from "@supacloud/compiler";
-import { createApplication as createElysiaApplication } from "@supacloud/elysia";
+import { createApplication as createElysiaApplication } from "../../elysia/src/index";
 import {
   createApplication as createHostApplication,
   createBunNativeRouter,
