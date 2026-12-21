@@ -1545,6 +1545,7 @@ pub async fn fetch_source(
     Ok(fetched)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn fetch_raw_stream(
     source: &SourceRef,
     config: &ImgproxyConfig,
