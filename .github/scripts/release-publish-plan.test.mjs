@@ -126,7 +126,7 @@ test('the plan keeps the consumer order: contracts, compiler, elysia, then cli, 
   assert.ok(admin < umbrella, 'the umbrella package consumes the published CLI and admin packages');
 
   const cliStep = plan.steps[cli];
-  assert.deepEqual(cliStep.requires, ['publish_delivery', 'publish_compiler', 'publish_elysia']);
+  assert.deepEqual(cliStep.requires, ['publish_delivery', 'publish_compiler', 'publish_elysia', 'publish_host']);
   const umbrellaStep = plan.steps[umbrella];
   assert.deepEqual(umbrellaStep.requires, ['publish_delivery', 'publish_compiler', 'publish_cli', 'publish_admin']);
 });

@@ -7632,6 +7632,61 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "supacloud-admin-cli"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "jiff",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "supacloud-contracts",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "supacloud-app-compiler"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "supacloud-contracts",
+ "supacloud-db-governance",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "supacloud-cli"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "jiff",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "supacloud-app-compiler",
+ "supacloud-contracts",
+ "supacloud-db-governance",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "supacloud-contracts"
 version = "0.1.0"
 dependencies = [
@@ -7714,6 +7769,48 @@ dependencies = [
  "tokio-postgres",
  "tokio-util",
  "tower-http",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "supacloud-db-governance"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlparser",
+ "supacloud-contracts",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "supacloud-edge-supervisor"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "hex",
+ "http",
+ "ipnet",
+ "jsonwebtoken 12.0.0",
+ "parking_lot",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "supacloud-contracts",
+ "supacloud-runtime-core",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "url",
  "uuid",
@@ -7984,9 +8081,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "supacloud-admin-cli",
+ "supacloud-app-compiler",
+ "supacloud-cli",
  "supacloud-contracts",
  "supacloud-control-bff",
  "supacloud-data-gateway",
+ "supacloud-db-governance",
+ "supacloud-edge-supervisor",
  "supacloud-fs-authority",
  "supacloud-jit-gateway",
  "supacloud-meta-db",

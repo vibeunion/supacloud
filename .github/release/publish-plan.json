@@ -93,14 +93,6 @@
       "requires": []
     },
     {
-      "name": "Publish SupaCloud Lite to NPM",
-      "packageDir": "packages/supacloud-lite",
-      "gate": "supacloud_lite_released",
-      "auth": "bootstrap-token",
-      "provenance": true,
-      "requires": []
-    },
-    {
       "name": "Publish app framework metadata to NPM",
       "packageDir": "packages/app",
       "gate": "app_released",
@@ -125,12 +117,28 @@
       "requires": ["publish_delivery"]
     },
     {
+      "name": "Publish native host to NPM",
+      "packageDir": "packages/host",
+      "gate": "host_released",
+      "auth": "bootstrap-token",
+      "provenance": true,
+      "requires": []
+    },
+    {
+      "name": "Publish SupaCloud Lite to NPM",
+      "packageDir": "packages/supacloud-lite",
+      "gate": "supacloud_lite_released",
+      "auth": "bootstrap-token",
+      "provenance": true,
+      "requires": ["publish_host", "publish_compiler"]
+    },
+    {
       "name": "Publish elysia adapter to NPM",
       "packageDir": "packages/elysia",
       "gate": "elysia_released",
       "auth": "bootstrap-token",
       "provenance": true,
-      "requires": []
+      "requires": ["publish_host"]
     },
     {
       "name": "Publish cli to NPM",
@@ -138,7 +146,7 @@
       "gate": "cli_released",
       "auth": "oidc",
       "provenance": true,
-      "requires": ["publish_delivery", "publish_compiler", "publish_elysia"]
+      "requires": ["publish_delivery", "publish_compiler", "publish_elysia", "publish_host"]
     },
     {
       "name": "Publish admin to NPM",

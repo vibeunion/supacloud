@@ -4,8 +4,6 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - crates/Cargo.toml
-      - crates/Cargo.lock
       - crates/office-converter/**
       - scripts/build_supacloud_office.sh
       - scripts/install_supacloud_office.sh
@@ -47,6 +45,14 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: office-converter-${{ matrix.rid }}
 
       - name: Check formatting and clippy
         working-directory: crates/office-converter

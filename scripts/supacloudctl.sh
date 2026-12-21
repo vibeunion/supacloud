@@ -8,6 +8,14 @@
 
 set -euo pipefail
 
+if [[ "${SUPACLOUD_PREFER_RUST_OPS:-false}" == "true" ]]; then
+  for _sc_bin in "${SUPACLOUD_PLATFORMD_BIN:-}" "/usr/local/bin/supacloud-platformd" "/opt/supacloud/current/core/bin/supacloud-platformd"; do
+    if [[ -n "$_sc_bin" && -x "$_sc_bin" ]]; then
+      exec "$_sc_bin" supacloudctl "$@"
+    fi
+  done
+fi
+
 SC_RELEASES_ROOT="${SUPACLOUD_RELEASES_ROOT:-/opt/supacloud}"
 SC_OFFLINE_CENTER_ROOT="${SUPACLOUD_OFFLINE_ROOT:-/var/lib/supacloud/offline-center}"
 SC_CONFIG_DIR="${SUPACLOUD_CONFIG_DIR:-/etc/supabase}"

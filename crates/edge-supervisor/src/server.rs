@@ -1,0 +1,472 @@
+//! `:9005` Axum Edge Runtime Supervisor, SHA-256 function bundle attestation, and demand-spawned worker pool.
+
+use crate::egress_policy::EdgeProjectEgressPolicy;
+use crate::jwt_verifier::{
+    extract_bearer_or_apikey, verify_edge_token, EdgeJwtVerificationOutcome,
+    EdgeProjectAuthSecrets, VERIFIED_JWT_SUB_HEADER,
+};
+use crate::memory_pressure::{
+    read_highest_pressure_snapshot, resolve_cgroup_v2_directories, MemoryAdmissionController,
+};
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, post};
+use axum::{Json, Router};
+use parking_lot::Mutex;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const EDGE_SUPERVISOR_VERSION: &str = "0.49.0-rust";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivatedEdgeFunctionSpec {
+    pub project_ref: String,
+    pub slug: String,
+    pub entrypoint_path: PathBuf,
+    pub expected_sha256: String,
+    pub verify_jwt: bool,
+    pub egress_policy: EdgeProjectEgressPolicy,
+    pub auth_secrets: EdgeProjectAuthSecrets,
+}
+
+/// Attests that an activated function bundle resides inside `functions_root`, is a regular
+/// non-symlink file, and matches its pinned SHA-256 digest before dispatch.
+pub fn attest_trusted_function_file(
+    functions_root: &Path,
+    entrypoint_path: &Path,
+    expected_sha256: &str,
+) -> Result<PathBuf, String> {
+    let canon_root =
+        fs::canonicalize(functions_root).map_err(|e| format!("functions root unavailable: {e}"))?;
+    let meta = fs::symlink_metadata(entrypoint_path)
+        .map_err(|e| format!("function bundle missing: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("function entrypoint must be a regular non-symlink file".to_owned());
+    }
+    let canon_entry = fs::canonicalize(entrypoint_path)
+        .map_err(|e| format!("failed to canonicalize entrypoint: {e}"))?;
+    if !canon_entry.starts_with(&canon_root) {
+        return Err("function entrypoint escapes trusted functions root".to_owned());
+    }
+    let bytes = fs::read(&canon_entry).map_err(|e| e.to_string())?;
+    let actual_sha256 = hex::encode(Sha256::digest(&bytes));
+    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+        return Err(format!(
+            "function bundle SHA-256 mismatch (expected {expected_sha256}, got {actual_sha256})"
+        ));
+    }
+    Ok(canon_entry)
+}
+
+pub struct EdgeSupervisorState {
+    pub functions_root: PathBuf,
+    pub worker_upstream_url: Option<String>,
+    pub registry: Mutex<BTreeMap<(String, String), ActivatedEdgeFunctionSpec>>,
+    pub admission: Mutex<MemoryAdmissionController>,
+    pub cgroup_dirs: Vec<PathBuf>,
+    pub http_client: Client,
+    pub total_dispatches: AtomicU64,
+    pub rejected_memory: AtomicU64,
+    pub rejected_auth: AtomicU64,
+}
+
+impl EdgeSupervisorState {
+    pub fn new(functions_root: PathBuf, worker_upstream_url: Option<String>) -> Self {
+        let cg = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        let mi = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let cgroup_dirs = resolve_cgroup_v2_directories(&cg, &mi);
+        let http_client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(150))
+            .build()
+            .expect("edge supervisor HTTP client");
+
+        Self {
+            functions_root,
+            worker_upstream_url,
+            registry: Mutex::new(BTreeMap::new()),
+            admission: Mutex::new(MemoryAdmissionController::new()),
+            cgroup_dirs,
+            http_client,
+            total_dispatches: AtomicU64::new(0),
+            rejected_memory: AtomicU64::new(0),
+            rejected_auth: AtomicU64::new(0),
+        }
+    }
+}
+
+pub fn build_edge_supervisor_router(state: Arc<EdgeSupervisorState>) -> Router {
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/metrics", get(metrics_handler))
+        .route(
+            "/internal/functions/activate",
+            post(activate_function_handler),
+        )
+        .route(
+            "/{project_ref}/{slug}",
+            any(invoke_project_function_handler),
+        )
+        .with_state(state)
+}
+
+async fn health_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
+    let snap = read_highest_pressure_snapshot(&state.cgroup_dirs);
+    let admission_state = state.admission.lock().observe(snap);
+    let active_functions = state.registry.lock().len();
+    let status = if admission_state.blocked {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    (
+        status,
+        Json(json!({
+            "ok": !admission_state.blocked,
+            "service": "supacloud-edge-supervisor",
+            "version": EDGE_SUPERVISOR_VERSION,
+            "registered_functions": active_functions,
+            "resident_js_workers": if active_functions == 0 { 0 } else { usize::from(state.worker_upstream_url.is_some()) },
+            "memory_admission": admission_state,
+        })),
+    )
+}
+
+async fn metrics_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
+    let active_functions = state.registry.lock().len();
+    let body = format!(
+        "# TYPE supacloud_edge_registered_functions gauge\nsupacloud_edge_registered_functions {active_functions}\n# TYPE supacloud_edge_dispatches_total counter\nsupacloud_edge_dispatches_total {}\n# TYPE supacloud_edge_rejected_memory_total counter\nsupacloud_edge_rejected_memory_total {}\n# TYPE supacloud_edge_rejected_auth_total counter\nsupacloud_edge_rejected_auth_total {}\n",
+        state.total_dispatches.load(Ordering::Relaxed),
+        state.rejected_memory.load(Ordering::Relaxed),
+        state.rejected_auth.load(Ordering::Relaxed),
+    );
+    (
+        StatusCode::OK,
+        [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
+        body,
+    )
+}
+
+async fn activate_function_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    Json(spec): Json<ActivatedEdgeFunctionSpec>,
+) -> impl IntoResponse {
+    match attest_trusted_function_file(
+        &state.functions_root,
+        &spec.entrypoint_path,
+        &spec.expected_sha256,
+    ) {
+        Ok(canon) => {
+            let mut verified = spec;
+            verified.entrypoint_path = canon;
+            let key = (verified.project_ref.clone(), verified.slug.clone());
+            state.registry.lock().insert(key, verified);
+            (StatusCode::OK, Json(json!({ "ok": true })))
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        ),
+    }
+}
+
+async fn invoke_project_function_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    AxumPath((project_ref, slug)): AxumPath<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let snap = read_highest_pressure_snapshot(&state.cgroup_dirs);
+    if state.admission.lock().observe(snap).blocked {
+        state.rejected_memory.fetch_add(1, Ordering::Relaxed);
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "EDGE_MEMORY_PRESSURE",
+                "message": "Edge supervisor temporarily shedding load due to cgroup memory pressure"
+            })),
+        )
+            .into_response();
+    }
+
+    let spec = state
+        .registry
+        .lock()
+        .get(&(project_ref.clone(), slug.clone()))
+        .cloned();
+    let Some(spec) = spec else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "FUNCTION_NOT_FOUND",
+                "project_ref": project_ref,
+                "function": slug
+            })),
+        )
+            .into_response();
+    };
+
+    if let Err(err) = attest_trusted_function_file(
+        &state.functions_root,
+        &spec.entrypoint_path,
+        &spec.expected_sha256,
+    ) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "BUNDLE_ATTESTATION_FAILED", "message": err })),
+        )
+            .into_response();
+    }
+
+    let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let apikey_hdr = headers.get("apikey").and_then(|v| v.to_str().ok());
+    let token = extract_bearer_or_apikey(auth_hdr, apikey_hdr);
+    let auth_outcome = verify_edge_token(token, &spec.auth_secrets);
+
+    if spec.verify_jwt && matches!(auth_outcome, EdgeJwtVerificationOutcome::Unverified) {
+        state.rejected_auth.fetch_add(1, Ordering::Relaxed);
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "UNAUTHORIZED", "message": "Missing or invalid JWT" })),
+        )
+            .into_response();
+    }
+
+    let verified_sub = match &auth_outcome {
+        EdgeJwtVerificationOutcome::VerifiedJwt {
+            subject: Some(sub), ..
+        } => Some(sub.clone()),
+        _ => None,
+    };
+
+    state.total_dispatches.fetch_add(1, Ordering::Relaxed);
+
+    let Some(worker_base) = &state.worker_upstream_url else {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "project_ref": project_ref,
+                "function": slug,
+                "verified_jwt_sub": verified_sub,
+                "supervisor": "rust-zero-idle"
+            })),
+        )
+            .into_response();
+    };
+
+    let target_url = format!(
+        "{}/{}/{}",
+        worker_base.trim_end_matches('/'),
+        project_ref,
+        slug
+    );
+    let mut req = state
+        .http_client
+        .request(method, &target_url)
+        .body(body.to_vec());
+
+    for (name, value) in &headers {
+        // Always strip client-supplied x-supacloud-jwt-sub to prevent privilege spoofing!
+        if name.as_str().eq_ignore_ascii_case(VERIFIED_JWT_SUB_HEADER)
+            || name.as_str().eq_ignore_ascii_case("host")
+        {
+            continue;
+        }
+        req = req.header(name, value);
+    }
+    if let Some(sub) = verified_sub {
+        req = req.header(VERIFIED_JWT_SUB_HEADER, sub);
+    }
+
+    match req.send().await {
+        Ok(upstream) => {
+            let status =
+                StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let bytes = upstream.bytes().await.unwrap_or_default();
+            (status, bytes).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": "WORKER_DISPATCH_FAILED", "message": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn run_edge_supervisor_cli(args: &[String]) -> i32 {
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        println!("supacloud-edge-runtime {EDGE_SUPERVISOR_VERSION}");
+        return 0;
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "Usage:\n  supacloud-edge-supervisor [--port <9005>] [--functions-dir <dir>] [--worker-upstream <url>]\n  supacloud-edge-supervisor --version"
+        );
+        return 0;
+    }
+
+    let mut host = std::env::var("EDGE_RUNTIME_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
+    let mut port: u16 = std::env::var("EDGE_RUNTIME_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(9005);
+    let mut functions_dir = PathBuf::from(
+        std::env::var("SUPACLOUD_FUNCTIONS_DIR")
+            .unwrap_or_else(|_| "/var/lib/supacloud/functions".to_owned()),
+    );
+    let mut worker_upstream = std::env::var("SUPACLOUD_EDGE_JS_WORKER_URL").ok();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--host" => {
+                if let Some(v) = args.get(i + 1) {
+                    host = v.clone();
+                    i += 2;
+                    continue;
+                }
+            }
+            "--port" => {
+                if let Some(v) = args.get(i + 1) {
+                    if let Ok(p) = v.parse() {
+                        port = p;
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+            "--functions-dir" => {
+                if let Some(v) = args.get(i + 1) {
+                    functions_dir = PathBuf::from(v);
+                    i += 2;
+                    continue;
+                }
+            }
+            "--worker-upstream" => {
+                if let Some(v) = args.get(i + 1) {
+                    worker_upstream = Some(v.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let _ = fs::create_dir_all(&functions_dir);
+    let addr: SocketAddr = match format!("{host}:{port}").parse() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("invalid listen address {host}:{port}: {e}");
+            return 2;
+        }
+    };
+    let state = Arc::new(EdgeSupervisorState::new(functions_dir, worker_upstream));
+    let app = build_edge_supervisor_router(state);
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("failed to bind {addr}: {e}");
+            return 1;
+        }
+    };
+    tracing::info!(%addr, "supacloud-edge-supervisor listening");
+    if let Err(e) = axum::serve(listener, app)
+        .with_graceful_shutdown(supacloud_runtime_core::shutdown_signal())
+        .await
+    {
+        eprintln!("edge-supervisor server error: {e}");
+        return 1;
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+
+    #[tokio::test]
+    async fn attests_bundle_digest_enforces_jwt_and_reports_zero_idle_workers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fn_file = tmp.path().join("hello.js");
+        let code_bytes = b"export default { fetch() { return new Response('ok'); } };";
+        fs::write(&fn_file, code_bytes).unwrap();
+        let digest = hex::encode(Sha256::digest(code_bytes));
+
+        let state = Arc::new(EdgeSupervisorState::new(tmp.path().to_path_buf(), None));
+        let app = build_edge_supervisor_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let base = format!("http://{addr}");
+
+        let health_resp = client.get(format!("{base}/health")).send().await.unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+
+        let jwt_secret = "edge-jwt-secret-key-at-least-32-chars-long";
+        let spec = ActivatedEdgeFunctionSpec {
+            project_ref: "p1".to_owned(),
+            slug: "hello".to_owned(),
+            entrypoint_path: fn_file,
+            expected_sha256: digest,
+            verify_jwt: true,
+            egress_policy: EdgeProjectEgressPolicy::default(),
+            auth_secrets: EdgeProjectAuthSecrets {
+                project_ref: "p1".to_owned(),
+                anon_key: None,
+                service_role_key: None,
+                jwt_secret: Some(jwt_secret.to_owned()),
+                required_issuer: None,
+            },
+        };
+
+        let act_resp = client
+            .post(format!("{base}/internal/functions/activate"))
+            .json(&spec)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(act_resp.status(), StatusCode::OK);
+
+        let unauth_resp = client
+            .post(format!("{base}/p1/hello"))
+            .header(VERIFIED_JWT_SUB_HEADER, "spoofed-admin")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let tok = encode(
+            &Header::new(Algorithm::HS256),
+            &json!({ "sub": "real-user-7", "exp": 4_102_444_800_u64 }),
+            &EncodingKey::from_secret(jwt_secret.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        let ok_resp = client
+            .post(format!("{base}/p1/hello"))
+            .bearer_auth(tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+    }
+}

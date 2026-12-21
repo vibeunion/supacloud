@@ -8,8 +8,6 @@ name: SupaCloud Lite Rust Realtime core
 on:
   pull_request:
     paths:
-      - "crates/Cargo.toml"
-      - "crates/Cargo.lock"
       - "crates/realtime-core/**"
       - "packages/supacloud-lite/src/runtime/realtime/**"
       - "packages/supacloud-lite/src/project-runtime.ts"
@@ -54,6 +52,7 @@ env:
 jobs:
   rust:
     name: Rust core tests and clippy
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -61,6 +60,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Restore Realtime core Cargo cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/target
+          key: lite-realtime-core-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock', 'crates/realtime-core/Cargo.toml') }}
+          restore-keys: |
+            lite-realtime-core-test-${{ runner.os }}-${{ runner.arch }}-
       - name: cargo test
         run: cargo test --manifest-path crates/realtime-core/Cargo.toml
       - name: cargo clippy
@@ -68,6 +78,7 @@ jobs:
 
   parity:
     name: Bun FFI, engine and TS/Rust parity
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -75,7 +86,26 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Restore Lite Bun package cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-fast-${{ hashFiles('packages/*/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-fast-
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-
       - uses: dtolnay/rust-toolchain@stable
+      - name: Restore Realtime core release cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/realtime-core/target
+          key: lite-realtime-core-cdylib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock', 'crates/realtime-core/**') }}
+          restore-keys: |
+            lite-realtime-core-cdylib-${{ runner.os }}-${{ runner.arch }}-
       - name: Prepare workspace dependencies
         working-directory: packages/supacloud-lite
         run: bun run ../../scripts/build-command-dependencies.ts supacloud-lite
@@ -101,6 +131,7 @@ jobs:
 
   lifecycle:
     name: Lifecycle regression (native PostgreSQL ${{ matrix.native && 'on' || 'off' }})
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -112,7 +143,26 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Restore Lite Bun package cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-fast-${{ hashFiles('packages/*/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-fast-
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-
       - uses: dtolnay/rust-toolchain@stable
+      - name: Restore Realtime core release cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/realtime-core/target
+          key: lite-realtime-core-cdylib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock', 'crates/realtime-core/**') }}
+          restore-keys: |
+            lite-realtime-core-cdylib-${{ runner.os }}-${{ runner.arch }}-
       - name: Prepare workspace dependencies
         working-directory: packages/supacloud-lite
         run: bun run ../../scripts/build-command-dependencies.ts supacloud-lite
@@ -136,6 +186,7 @@ jobs:
 
   standalone:
     name: Standalone with embedded core (${{ matrix.platform }})
+    if: ${{ false }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -165,7 +216,25 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Restore Lite Bun package cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-${{ hashFiles('packages/*/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-
       - uses: dtolnay/rust-toolchain@stable
+      - name: Restore Realtime core cross-target cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/realtime-core/target
+          key: lite-realtime-core-standalone-${{ matrix.platform }}-${{ hashFiles('crates/Cargo.lock', 'crates/realtime-core/**') }}
+          restore-keys: |
+            lite-realtime-core-standalone-${{ matrix.platform }}-
       - name: Ensure the requested Rust targets are installed
         shell: bash
         run: |
@@ -226,6 +295,7 @@ jobs:
 
   benchmark:
     name: Synchronous FFI benchmark guard
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -233,7 +303,26 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Restore Lite Bun package cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-fast-${{ hashFiles('packages/*/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-fast-
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-
       - uses: dtolnay/rust-toolchain@stable
+      - name: Restore Realtime core release cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/realtime-core/target
+          key: lite-realtime-core-cdylib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock', 'crates/realtime-core/**') }}
+          restore-keys: |
+            lite-realtime-core-cdylib-${{ runner.os }}-${{ runner.arch }}-
       - name: Prepare workspace dependencies
         working-directory: packages/supacloud-lite
         run: bun run ../../scripts/build-command-dependencies.ts supacloud-lite

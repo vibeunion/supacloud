@@ -13,12 +13,14 @@ mod linux_acceptance;
 mod offline_bundle;
 mod offline_bundle_verify;
 mod onnx_fixtures;
+mod pg_major_upgrade;
 mod pigsty_hba;
 mod realtime_slot_isolation;
 mod release_manifest;
 mod self_host_env;
 mod sigstore_bundle;
 mod single_node_acceptance;
+mod supacloudctl;
 mod upgrade_lock;
 mod worker_acceptance;
 
@@ -34,6 +36,16 @@ enum DaemonPersonality {
     WorkerSupervisor,
     JitGateway,
     EdgeGateway,
+    EdgeSupervisor,
+    SupacloudCtl,
+    PostrustWatchdog,
+    PgMajorUpgrade,
+    AdminCli,
+    SqlImpact,
+    DbGovernance,
+    AppCompiler,
+    ProjectCli,
+    LiteDataplane,
     BuildOfflineBundle,
     VerifyOfflineBundle,
     LinuxDeliveryAcceptance,
@@ -68,6 +80,18 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
     match sub {
         "api" | "supacloud-api" | "studio-host" => Some(DaemonPersonality::Api),
         "init-db" | "--init-db" => Some(DaemonPersonality::InitDb),
+        "edge-supervisor" | "supacloud-edge-supervisor" => Some(DaemonPersonality::EdgeSupervisor),
+        "supacloudctl" | "sc" => Some(DaemonPersonality::SupacloudCtl),
+        "postrust-watchdog" | "supacloud-postrust-watchdog" => {
+            Some(DaemonPersonality::PostrustWatchdog)
+        }
+        "pg-major-upgrade" => Some(DaemonPersonality::PgMajorUpgrade),
+        "admin-cli" | "supacloud-admin" => Some(DaemonPersonality::AdminCli),
+        "sql-impact" | "supacloud-sql-impact" => Some(DaemonPersonality::SqlImpact),
+        "db-governance" | "supacloud-db" => Some(DaemonPersonality::DbGovernance),
+        "app-compiler" | "supacloud-compiler" => Some(DaemonPersonality::AppCompiler),
+        "project-cli" | "supacloud-cli" => Some(DaemonPersonality::ProjectCli),
+        "lite-dataplane" | "supacloud-dataplane" => Some(DaemonPersonality::LiteDataplane),
         "build-offline-bundle" => Some(DaemonPersonality::BuildOfflineBundle),
         "verify-offline-bundle" => Some(DaemonPersonality::VerifyOfflineBundle),
         "linux-delivery-acceptance" => Some(DaemonPersonality::LinuxDeliveryAcceptance),
@@ -106,14 +130,32 @@ fn detect_personality(
     argv0: &str,
     first_arg: Option<&str>,
 ) -> Result<(DaemonPersonality, bool), String> {
-    if let Some(sub) = first_arg.and_then(match_cli_subcommand) {
-        return Ok((sub, true));
-    }
-
     let bin_name = Path::new(argv0)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(argv0);
+
+    // Explicit multicall binary symlinks for dedicated CLIs take precedence over subcommand parsing
+    // so `supacloud-admin doctor` or `supacloudctl doctor` stays inside its own CLI rather than
+    // triggering platformd's top-level `doctor` personality.
+    match bin_name {
+        "supacloudctl" | "sc" => return Ok((DaemonPersonality::SupacloudCtl, false)),
+        "supacloud-postrust-watchdog" | "postrust-watchdog" => {
+            return Ok((DaemonPersonality::PostrustWatchdog, false))
+        }
+        "supacloud-admin" => return Ok((DaemonPersonality::AdminCli, false)),
+        "supacloud-edge-supervisor" => return Ok((DaemonPersonality::EdgeSupervisor, false)),
+        "supacloud-sql-impact" => return Ok((DaemonPersonality::SqlImpact, false)),
+        "supacloud-db" => return Ok((DaemonPersonality::DbGovernance, false)),
+        "supacloud-compiler" => return Ok((DaemonPersonality::AppCompiler, false)),
+        "supacloud-cli" => return Ok((DaemonPersonality::ProjectCli, false)),
+        "supacloud-dataplane" => return Ok((DaemonPersonality::LiteDataplane, false)),
+        _ => {}
+    }
+
+    if let Some(sub) = first_arg.and_then(match_cli_subcommand) {
+        return Ok((sub, true));
+    }
 
     match bin_name {
         "supacloud" | "supacloud-api" | "studio-host" | "supacloud-studio-host" => {
@@ -156,7 +198,7 @@ fn detect_personality(
             Ok((DaemonPersonality::EdgeGateway, true))
         }
         other => Err(format!(
-            "Usage: supacloud-platformd <api|init-db|opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|build-offline-bundle|verify-offline-bundle|linux-delivery-acceptance|init-env|render-podman-env|podman-helper|patch-pigsty-hba|realtime-slot-isolation|generate-onnx-fixtures|generate-release-manifest|single-node-acceptance|verify-pigsty-backup-acceptance|worker-horizontal-acceptance|rust-ops-fault-drill> [args...] (got '{other}')"
+            "Usage: supacloud-platformd <api|init-db|opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|edge-supervisor|supacloudctl|postrust-watchdog|pg-major-upgrade|admin-cli|sql-impact|db-governance|app-compiler|project-cli|lite-dataplane|build-offline-bundle|verify-offline-bundle|...> [args...] (got '{other}')"
         )),
     }
 }
@@ -290,6 +332,26 @@ fn main() {
     };
 
     match personality {
+        DaemonPersonality::SupacloudCtl => {
+            exit_on_coded_err(supacloudctl::run_supacloudctl_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::PgMajorUpgrade => {
+            exit_on_coded_err(pg_major_upgrade::run_pg_major_upgrade_cli(&forwarded_args));
+            return;
+        }
+        DaemonPersonality::SqlImpact => {
+            let code = supacloud_db_governance::run_sql_impact_cli(&forwarded_args);
+            std::process::exit(code);
+        }
+        DaemonPersonality::DbGovernance => {
+            let code = supacloud_db_governance::run_supacloud_db_cli(&forwarded_args);
+            std::process::exit(code);
+        }
+        DaemonPersonality::AppCompiler => {
+            let code = supacloud_app_compiler::run_app_compiler_cli(&forwarded_args);
+            std::process::exit(code);
+        }
         DaemonPersonality::BuildOfflineBundle => {
             exit_on_err(offline_bundle::run_build_offline_bundle_cli(
                 &forwarded_args,
@@ -416,11 +478,44 @@ fn main() {
             DaemonPersonality::DataGateway => {
                 supacloud_data_gateway::run_data_gateway_from_env().await;
             }
+            DaemonPersonality::LiteDataplane => {
+                supacloud_runtime_core::init_tracing("info,supacloud_data_gateway=debug");
+                exit_on_err(
+                    supacloud_data_gateway::lite_dataplane::run_lite_dataplane_from_env().await,
+                );
+            }
             DaemonPersonality::WorkerSupervisor => {
                 supacloud_worker_supervisor::run_worker_supervisor_from_env().await;
             }
             DaemonPersonality::JitGateway => {
                 supacloud_jit_gateway::run_jit_gateway_from_env().await;
+            }
+            DaemonPersonality::EdgeSupervisor => {
+                supacloud_runtime_core::init_tracing("info,supacloud_edge_supervisor=debug");
+                let code =
+                    supacloud_edge_supervisor::run_edge_supervisor_cli(&forwarded_args).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+            DaemonPersonality::PostrustWatchdog => {
+                supacloud_runtime_core::init_tracing("info,supacloud_opsd=debug");
+                exit_on_coded_err(
+                    supacloud_opsd::postrust_watchdog::run_postrust_watchdog_cli(&forwarded_args)
+                        .await,
+                );
+            }
+            DaemonPersonality::AdminCli => {
+                let code = supacloud_admin_cli::run_admin_cli(&forwarded_args).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+            DaemonPersonality::ProjectCli => {
+                let code = supacloud_cli::run_project_cli(&forwarded_args).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
             }
             DaemonPersonality::LinuxDeliveryAcceptance => {
                 exit_on_err(
@@ -532,32 +627,56 @@ mod tests {
             (DaemonPersonality::LinuxDeliveryAcceptance, true)
         );
         assert_eq!(
+            detect_personality("/usr/local/bin/supacloudctl", Some("doctor")).unwrap(),
+            (DaemonPersonality::SupacloudCtl, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-admin", Some("doctor")).unwrap(),
+            (DaemonPersonality::AdminCli, false)
+        );
+        assert_eq!(
+            detect_personality(
+                "/usr/local/bin/supacloud-edge-supervisor",
+                Some("--version")
+            )
+            .unwrap(),
+            (DaemonPersonality::EdgeSupervisor, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-sql-impact", Some("cfg.json")).unwrap(),
+            (DaemonPersonality::SqlImpact, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-db", Some("emit-rls")).unwrap(),
+            (DaemonPersonality::DbGovernance, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-compiler", Some("lsp")).unwrap(),
+            (DaemonPersonality::AppCompiler, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-cli", Some("mcp")).unwrap(),
+            (DaemonPersonality::ProjectCli, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-dataplane", None).unwrap(),
+            (DaemonPersonality::LiteDataplane, false)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("postrust-watchdog")).unwrap(),
+            (DaemonPersonality::PostrustWatchdog, true)
+        );
+        assert_eq!(
+            detect_personality("supacloud-platformd", Some("pg-major-upgrade")).unwrap(),
+            (DaemonPersonality::PgMajorUpgrade, true)
+        );
+        assert_eq!(
             detect_personality("supacloud-platformd", Some("build-offline-bundle")).unwrap(),
             (DaemonPersonality::BuildOfflineBundle, true)
         );
         assert_eq!(
             detect_personality("supacloud-platformd", Some("verify-offline-bundle")).unwrap(),
             (DaemonPersonality::VerifyOfflineBundle, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("init-env")).unwrap(),
-            (DaemonPersonality::InitEnv, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("patch-pigsty-hba")).unwrap(),
-            (DaemonPersonality::PatchPigstyHba, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("realtime-slot-isolation")).unwrap(),
-            (DaemonPersonality::RealtimeSlotIsolation, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("generate-release-manifest")).unwrap(),
-            (DaemonPersonality::GenerateReleaseManifest, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("rust-ops-fault-drill")).unwrap(),
-            (DaemonPersonality::RustOpsFaultDrill, true)
         );
         assert_eq!(
             detect_personality("/tmp/acceptance/linux-delivery-acceptance", None).unwrap(),

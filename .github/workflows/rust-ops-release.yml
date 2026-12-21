@@ -9,8 +9,6 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "crates/Cargo.toml"
-      - "crates/Cargo.lock"
       - "crates/runtime-core/**"
       - "crates/contracts/**"
       - "crates/fs-authority/**"
@@ -21,6 +19,14 @@ on:
       - "crates/meta-db/**"
       - "crates/control-bff/**"
       - "crates/studio-host/**"
+      - "crates/admin-cli/**"
+      - "crates/edge-supervisor/**"
+      - "crates/db-governance/**"
+      - "crates/app-compiler/**"
+      - "crates/cli/**"
+      - "crates/installer/**"
+      - "crates/lite-server/**"
+      - "crates/repo-doctor/**"
       - "crates/platformd/**"
       - "infrastructure/systemd/supacloud-opsd.service"
       - "infrastructure/systemd/supacloud-data-gateway.service"
@@ -71,6 +77,13 @@ jobs:
           sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
           sudo apt-get update -qq
           sudo apt-get install -y gcc-aarch64-linux-gnu zstd protobuf-compiler
+
+      - name: Restore dual-arch Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-ops-dual-arch
+          cache-targets: false
 
       - name: Build dual-arch Linux multicall release binaries (amd64 + arm64)
         run: |

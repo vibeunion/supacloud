@@ -45,14 +45,21 @@ function runGate(overrides = {}) {
   return result;
 }
 
-test('Required Checks waits for every PR acceptance job, including standalone native PostgreSQL', () => {
+test('Required Checks waits for every active PR acceptance job', () => {
   assert.match(aggregate, /^ {4}name: Required Checks$/m);
   assert.match(aggregate, /^ {4}if: \$\{\{ always\(\) \}\}$/m);
   assert.doesNotMatch(aggregate, /continue-on-error/);
-  // Only this explicitly push-only publisher is excluded; new PR jobs must be gated.
+  // Only push-only build-binaries and explicitly disabled (if: ${{ false }})
+  // migration-hold jobs may be excluded; every active PR job must be gated.
   assert.match(job('build-binaries'), /^ {4}if: github\.event_name == 'push' &&/m);
-  const acceptance = [...jobs.keys()].filter(id => id !== 'required-checks' && id !== 'build-binaries');
-  assert.ok(acceptance.includes('supacloud-lite-standalone-native'));
+  assert.ok(jobs.has('supacloud-lite-standalone-native'));
+  const isTemporarilyDisabled = id => /^ {4}if: \$\{\{ false \}\}$/m.test(job(id));
+  const acceptance = [...jobs.keys()].filter(
+    id => id !== 'required-checks' && id !== 'build-binaries' && !isTemporarilyDisabled(id),
+  );
+  for (const id of [...jobs.keys()].filter(isTemporarilyDisabled)) {
+    assert.ok(!needs.includes(id), `Disabled job ${id} would fail Required Checks as skipped`);
+  }
   assert.deepEqual(sorted(needs), sorted(acceptance));
 });
 

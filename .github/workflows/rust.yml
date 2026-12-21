@@ -1,9 +1,9 @@
 name: Rust Services
 
 # All 18 platform crates under crates/ share a single Cargo workspace
-# (crates/Cargo.toml) and a single lock file (crates/Cargo.lock). This workflow
-# gates format, lints, tests, release builds, and lock-file consistency across
-# every workspace member.
+# (crates/Cargo.toml) and a single lock file (crates/Cargo.lock). Consolidating
+# lint/test and release binary compilation into two shared-cache workspace jobs
+# avoids spawning 18 separate VMs and 18 duplicate Cargo caches on every PR.
 
 on:
   pull_request:
@@ -37,90 +37,78 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
-  crate:
-    name: ${{ matrix.crate }}
+  workspace-test:
+    name: Workspace Lint & Tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        crate:
-          - image-core
-          - image-gateway
-          - runtime-core
-          - realtime-core
-          - jit-gateway
-          - realtime-gateway
-          - contracts
-          - fs-authority
-          - opsd
-          - data-gateway
-          - worker-supervisor
-          - pingap-edge
-          - meta-db
-          - control-bff
-          - studio-host
-          - platformd
-          - pdf-helper
-          - office-converter
-
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Install the pinned toolchain
-        run: |
-          rustup show active-toolchain
-          cargo --version
-          rustc --version
-
-      - name: Restore the cargo cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates -> target
-          key: workspace-${{ matrix.crate }}
-
-      - name: Install protobuf compiler for Pingap/etcd builds
-        if: matrix.crate == 'pingap-edge' || matrix.crate == 'platformd'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y protobuf-compiler
-
-      - name: Check the lock file matches the manifest
-        working-directory: crates
-        run: cargo metadata --locked --format-version 1 > /dev/null
-
-      - name: Check formatting
-        working-directory: crates
-        run: cargo fmt --all --check
-
-      - name: Lint
-        working-directory: crates/${{ matrix.crate }}
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Locate the PostgreSQL server binaries and the wal2json plugin
-        if: matrix.crate == 'realtime-gateway'
+      - name: Install system build dependencies and PostgreSQL wal2json
         run: |
           bindir=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)
           test -x "$bindir/initdb"
           version=$(basename "$(dirname "$bindir")")
           sudo apt-get update -qq
-          sudo apt-get install -y "postgresql-${version}-wal2json"
+          sudo apt-get install -y pkg-config protobuf-compiler cmake clang "postgresql-${version}-wal2json"
           test -f "/usr/lib/postgresql/${version}/lib/wal2json.so"
           echo "POSTGRES_BIN=$bindir" >> "$GITHUB_ENV"
 
-      - name: Test
-        working-directory: crates/${{ matrix.crate }}
-        run: cargo test --locked
+      - name: Install the pinned toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
-      - name: Build the release binary the deploy scripts ship
-        if: matrix.crate != 'runtime-core' && matrix.crate != 'contracts' && matrix.crate != 'fs-authority'
-        working-directory: crates/${{ matrix.crate }}
-        run: cargo build --release --locked
+      - name: Restore workspace Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-workspace-test
 
-      - name: Lint and test ONNX variant
-        if: matrix.crate == 'image-core' || matrix.crate == 'image-gateway'
-        working-directory: crates/${{ matrix.crate }}
+      - name: Check lock file and formatting
+        working-directory: crates
         run: |
-          cargo clippy --all-targets --locked --features onnx -- -D warnings
-          cargo test --locked --features onnx
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo fmt --all --check
+
+      - name: Lint entire workspace (including ONNX variant)
+        working-directory: crates
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p supacloud-image-core -p supacloud-image-gateway --all-targets --locked --features onnx -- -D warnings
+
+      - name: Test entire workspace (including ONNX variant)
+        working-directory: crates
+        run: |
+          cargo test --workspace --locked
+          cargo test -p supacloud-image-core -p supacloud-image-gateway --locked --features onnx
+
+  workspace-release-bins:
+    name: Workspace Release Binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+
+      - name: Install the pinned toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore workspace release Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-workspace-release
+          cache-targets: false
+
+      - name: Build all deployable workspace release binaries and FFI cdylib in one pass
+        working-directory: crates
+        run: |
+          cargo build --workspace --bins --release --locked
+          cargo build -p supacloud-realtime-core --release --locked

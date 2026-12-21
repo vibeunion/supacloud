@@ -77,6 +77,14 @@ jobs:
         with:
           bun-version: "1.5.0"
 
+      - name: Restore Bun package cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-1.5.0-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-1.5.0-
+
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -84,21 +92,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
 
       - name: Restore Cargo cache
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            crates/target
-          key: offline-platformd-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.lock') }}
-          restore-keys: |
-            offline-platformd-${{ runner.os }}-${{ runner.arch }}-
+          workspaces: crates -> target
+          shared-key: rust-control-tests
 
       - name: Build supacloud-platformd and install workspace dependencies
         run: |
-          cargo build --manifest-path crates/Cargo.toml --locked -p supacloud-platformd
+          cargo build --manifest-path crates/Cargo.toml --locked -p supacloud-platformd --bin supacloud-platformd
           bun install --frozen-lockfile --cwd packages/delivery
+          bun install --frozen-lockfile --cwd packages/web-console
 
       - name: Run offline delivery contract, API, UI, and builder tests
         run: |
