@@ -158,7 +158,11 @@ function createListenerEngine(onListen: (channel: string) => Promise<EngineUnsub
   }
 }
 
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve()
-  await Promise.resolve()
+// `stop()` awaits snapshot flushing and shape timers before it detaches the
+// CDC and broadcast listeners, so flush enough microtask turns for the
+// unsubscriptions to be issued without resolving their gates.
+async function flushMicrotasks(rounds = 10): Promise<void> {
+  for (let index = 0; index < rounds; index += 1) {
+    await Promise.resolve()
+  }
 }
