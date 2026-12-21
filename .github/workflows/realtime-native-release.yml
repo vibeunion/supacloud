@@ -1,7 +1,7 @@
 name: Native Realtime Release
 
 on:
-  pull_request:
+  push:
     branches: [main]
     paths:
       - .github/workflows/realtime-native-release.yml

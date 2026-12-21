@@ -2,7 +2,7 @@ name: AI Review & Auto-Merge PR
 
 on:
   workflow_run:
-    workflows: ["Management API CI"]
+    workflows: ["Management API CI", "Rust Services"]
     types: [completed]
   workflow_dispatch:
     inputs:

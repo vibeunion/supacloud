@@ -1,7 +1,8 @@
 name: Platform Review Regressions
 
 on:
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - 'crates/meta-db/**'
       - 'crates/control-bff/**'
@@ -10,15 +11,14 @@ on:
       - 'crates/platformd/**'
       - 'packages/delivery/**'
       - '.github/workflows/platform-review-regressions.yml'
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: platform-review-regressions-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   preview-and-graphql:

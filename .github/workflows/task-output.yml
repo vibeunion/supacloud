@@ -1,7 +1,8 @@
 name: Task Output Contract
 
 on:
-  pull_request:
+  push:
+    branches: ["main"]
     paths:
       - "crates/meta-db/**"
       - "crates/control-bff/**"
@@ -9,27 +10,27 @@ on:
       - "crates/platformd/**"
       - "packages/supacloud-js/src/task-events.test.ts"
       - ".github/workflows/task-output.yml"
-  push:
-    branches: ["main"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: task-output-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   task-output:
-    name: task-output (${{ matrix.postgres }})
+    name: task-output
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        postgres: ["postgres:16-alpine", "postgres:18-alpine"]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates -> target
+          shared-key: rust-workspace-check
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.5.0"

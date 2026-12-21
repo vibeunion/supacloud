@@ -213,17 +213,17 @@ jobs:
           cp dist/realtime-arm64/supacloud-realtime-gateway-linux-arm64 dist/
           rm -rf dist/realtime-amd64 dist/realtime-arm64
           OUT_DIR=dist/rust-ops-amd64 \
-            EMIT_PLATFORMD=true \
-            EMIT_API=true \
-            EMIT_JIT_GATEWAY=true \
+            SUPACLOUD_EMIT_PLATFORMD=true \
+            SUPACLOUD_EMIT_API=true \
+            SUPACLOUD_EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
           OUT_DIR=dist/rust-ops-arm64 \
-            EMIT_PLATFORMD=true \
-            EMIT_API=true \
-            EMIT_JIT_GATEWAY=true \
+            SUPACLOUD_EMIT_PLATFORMD=true \
+            SUPACLOUD_EMIT_API=true \
+            SUPACLOUD_EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-g++ \

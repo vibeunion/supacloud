@@ -1,20 +1,6 @@
 name: Offline Air-Gap Bundle Release
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - packages/delivery/**
-      - crates/control-bff/**
-      - crates/meta-db/**
-      - crates/studio-host/**
-      - packages/web-console/src/routes/platform/packages/**
-      - crates/platformd/**
-      - scripts/build_offline_unxz.sh
-      - scripts/offline_bundle_self_extract.sh.in
-      - OFFLINE-UNXZ-NOTICE.txt
-      - scripts/supacloudctl.sh
-      - .github/workflows/offline-bundle-release.yml
   release:
     types: [published]
   push:
