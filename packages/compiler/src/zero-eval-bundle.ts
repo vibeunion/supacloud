@@ -185,7 +185,13 @@ function isAllowedRuntimeBuiltin(specifier: string): boolean {
   return isBuiltin(specifier) || specifier === "bun" || specifier.startsWith("bun:");
 }
 
-const jsImportScanner = new Bun.Transpiler({ loader: "js" });
+let jsImportScanner: { scanImports(code: string): Iterable<{ kind: string; path: string }> } | undefined;
+
+function scanJsImports(code: string): Iterable<{ kind: string; path: string }> {
+  if (typeof Bun === "undefined" || typeof Bun.Transpiler !== "function") return [];
+  jsImportScanner ??= new Bun.Transpiler({ loader: "js" });
+  return jsImportScanner.scanImports(code);
+}
 
 /**
  * Synchronously verifies that a JavaScript bundle is self-contained, free of
@@ -289,7 +295,7 @@ export function verifySelfContainedZeroEvalBundle(
     }
   };
 
-  for (const imported of jsImportScanner.scanImports(code)) {
+  for (const imported of scanJsImports(code)) {
     if (disallowDynamicImport && imported.kind === "dynamic-import") {
       throw new ZeroEvalBundleVerificationError(
         "DYNAMIC_IMPORT",

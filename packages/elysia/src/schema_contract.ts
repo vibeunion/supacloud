@@ -389,6 +389,7 @@ function toElysiaResponseMap(
   }
 
   if (!requiresExpansion) {
+    if (Object.values(responses).every((schema) => schema !== true)) return responses;
     const filtered: Record<string | number, unknown> = {};
     for (const [selector, schema] of Object.entries(responses)) {
       if (schema !== true) filtered[selector] = schema;
