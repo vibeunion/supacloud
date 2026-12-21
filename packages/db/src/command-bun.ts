@@ -7,10 +7,18 @@ export interface BunSqlHostOptions {
   max?: number;
   connectionTimeout?: number;
   closeTimeout?: number;
+  /**
+   * Controls Bun PostgreSQL named prepared statement caching (Bun caches up to
+   * 1,024 prepared statements per connection when `true`, the Bun default).
+   * Set `false` (or `DATABASE_PREPARE=false`) when connecting through PgBouncer
+   * transaction pooling with `max_prepared_statements = 0`.
+   */
+  prepare?: boolean;
 }
 
 export interface BunSqlHost {
   readonly pool: SQLType;
+  readonly prepare: boolean;
   close(): Promise<void>;
 }
 
@@ -18,6 +26,18 @@ function requiredEnvironment(env: Record<string, string | undefined>, name: stri
   const value = env[name]?.trim();
   if (!value) throw new Error(`Missing required database setting: ${name}`);
   return value;
+}
+
+function resolvePrepareOption(
+  explicit: boolean | undefined,
+  env: Record<string, string | undefined>,
+): boolean {
+  if (explicit !== undefined) return explicit;
+  const raw = env["DATABASE_PREPARE"]?.trim().toLowerCase();
+  if (!raw) return true;
+  if (raw === "true" || raw === "1" || raw === "yes") return true;
+  if (raw === "false" || raw === "0" || raw === "no") return false;
+  throw new Error("Invalid DATABASE_PREPARE value: expected boolean");
 }
 
 function databaseConnection(env: Record<string, string | undefined>): SQLType.Options {
@@ -57,16 +77,50 @@ function databaseConnection(env: Record<string, string | undefined>): SQLType.Op
 export function createBunSqlHost(options: BunSqlHostOptions = {}): BunSqlHost {
   const env = options.env ?? (typeof process === "undefined" ? {} : process.env);
   const connection = databaseConnection(env);
+  const prepare = resolvePrepareOption(options.prepare, env);
   const pool = new SQL({
     ...connection,
     max: options.max ?? 12,
     connectionTimeout: options.connectionTimeout ?? 5,
+    prepare,
   });
   let closing: Promise<void> | undefined;
   return {
     pool,
+    prepare,
     close: () => closing ??= pool.close({ timeout: options.closeTimeout ?? 5 }),
   };
+}
+
+/**
+ * Frozen constant SQL templates for transaction-local PostgreSQL session state.
+ * Keeping identical query strings guarantees deterministic hits in Bun's
+ * per-connection prepared statement cache while scoping all GUCs strictly to
+ * the enclosing `BEGIN ... COMMIT/ROLLBACK` block (`is_local = true`).
+ */
+export const BUN_SESSION_SQL = Object.freeze({
+  setReadOnlyTransaction: "SET TRANSACTION READ ONLY",
+  setJwtClaims: "SELECT set_config('request.jwt.claims', $1, true)",
+  setTraceparent: "SELECT set_config('supacloud.traceparent', $1, true)",
+  setStatementTimeout: "SELECT set_config('statement_timeout', $1, true)",
+});
+
+const VALID_PG_ROLE_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
+
+/** Validate a PostgreSQL role identifier and render a transaction-local `SET LOCAL ROLE` statement. */
+export function renderSetLocalRoleSql(role: string): string {
+  if (typeof role !== "string" || !VALID_PG_ROLE_IDENTIFIER_RE.test(role)) {
+    throw new TypeError("Invalid PostgreSQL local role identifier");
+  }
+  return `SET LOCAL ROLE "${role}"`;
+}
+
+function normalizeStatementTimeoutMs(timeoutMs: number | undefined): string | undefined {
+  if (timeoutMs === undefined) return undefined;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+    throw new TypeError("Invalid statement timeout: expected integer milliseconds between 1 and 2147483647");
+  }
+  return String(timeoutMs);
 }
 
 export interface SqlSpanRecord {
@@ -83,6 +137,10 @@ export interface SqlSpanRecord {
 export type SqlSpanObserver = (span: SqlSpanRecord) => void;
 
 export interface BunCommandDatabaseOptions {
+  /** Optional transaction-local `SET LOCAL ROLE "<role>"` applied inside `BEGIN ... COMMIT`. */
+  readonly localRole?: string;
+  /** Optional transaction-local `statement_timeout` (ms) bound via `set_config(..., true)`. */
+  readonly statementTimeoutMs?: number;
   /** Optional transaction-local `request.jwt.claims` bound via `set_config(..., true)`. */
   readonly jwtClaims?: Record<string, unknown>;
   /** Optional W3C traceparent bound to `supacloud.traceparent` inside the transaction. */
@@ -137,22 +195,30 @@ export async function bindTransactionJwtClaims(
   claims: Record<string, unknown>,
 ): Promise<void> {
   const payload = serializeJwtClaims(claims);
-  await tx.query("SELECT set_config('request.jwt.claims', $1, true)", [payload]);
+  await tx.query(BUN_SESSION_SQL.setJwtClaims, [payload]);
 }
 
 /** The SQL pool owns one connection from BEGIN through COMMIT/ROLLBACK. */
 export function createBunCommandDatabase(sql: SQL, options?: BunCommandDatabaseOptions): CommandDatabase {
+  const localRoleSql = options?.localRole === undefined ? undefined : renderSetLocalRoleSql(options.localRole);
+  const timeoutValue = normalizeStatementTimeoutMs(options?.statementTimeoutMs);
   const serializedClaims = options?.jwtClaims === undefined ? undefined : serializeJwtClaims(options.jwtClaims);
   const boundTraceparent = normalizeSqlTraceparent(options?.traceparent);
   const observer = options?.onSqlSpan;
   return {
     async transaction(run) {
       const result = await sql.begin(async (connection) => {
+        if (localRoleSql !== undefined) {
+          await connection.unsafe(localRoleSql);
+        }
+        if (timeoutValue !== undefined) {
+          await connection.unsafe(BUN_SESSION_SQL.setStatementTimeout, [timeoutValue]);
+        }
         if (serializedClaims !== undefined) {
-          await connection.unsafe("SELECT set_config('request.jwt.claims', $1, true)", [serializedClaims]);
+          await connection.unsafe(BUN_SESSION_SQL.setJwtClaims, [serializedClaims]);
         }
         if (boundTraceparent !== undefined) {
-          await connection.unsafe("SELECT set_config('supacloud.traceparent', $1, true)", [boundTraceparent]);
+          await connection.unsafe(BUN_SESSION_SQL.setTraceparent, [boundTraceparent]);
         }
         return {
           value: await run({
@@ -190,11 +256,13 @@ export function createBunCommandDatabase(sql: SQL, options?: BunCommandDatabaseO
 export function createBunReadDatabase(
   pool: SQL,
   timeoutMs = 5_000,
-  options?: { traceparent?: string; onSqlSpan?: SqlSpanObserver },
+  options?: { traceparent?: string; onSqlSpan?: SqlSpanObserver; localRole?: string },
 ) {
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+  const timeoutValue = normalizeStatementTimeoutMs(timeoutMs);
+  if (timeoutValue === undefined) {
     throw new TypeError("Invalid read statement timeout");
   }
+  const localRoleSql = options?.localRole === undefined ? undefined : renderSetLocalRoleSql(options.localRole);
   const admitted = new Map<string, Promise<string>>();
   const boundTraceparent = normalizeSqlTraceparent(options?.traceparent);
   const observer = options?.onSqlSpan;
@@ -213,10 +281,13 @@ export function createBunReadDatabase(
       }
       try { await admission; } catch (error) { admitted.delete(text); throw error; }
       return pool.begin(async (connection) => {
-        await connection.unsafe("SET TRANSACTION READ ONLY");
-        await connection`SELECT set_config('statement_timeout', ${String(timeoutMs)}, true)`;
+        await connection.unsafe(BUN_SESSION_SQL.setReadOnlyTransaction);
+        if (localRoleSql !== undefined) {
+          await connection.unsafe(localRoleSql);
+        }
+        await connection.unsafe(BUN_SESSION_SQL.setStatementTimeout, [timeoutValue]);
         if (boundTraceparent !== undefined) {
-          await connection`SELECT set_config('supacloud.traceparent', ${boundTraceparent}, true)`;
+          await connection.unsafe(BUN_SESSION_SQL.setTraceparent, [boundTraceparent]);
         }
         if (signal?.aborted) throw new Error("Read aborted");
         const startMs = Date.now();
@@ -245,6 +316,194 @@ export function createBunReadDatabase(
           });
         }
       });
+    },
+  });
+}
+
+/**
+ * Frozen constant SQL templates for PostgreSQL PGMQ queue operations.
+ * Matches `@supacloud/host` `GovernedWorkerQueuePort` structurally without
+ * introducing a reverse package dependency from `@supacloud/db` to `@supacloud/host`.
+ */
+export const PGMQ_SQL = Object.freeze({
+  send: "SELECT pgmq.send($1::text, $2::text::jsonb, $3::integer) AS msg_id",
+  read: `SELECT msg_id::text AS msg_id,
+       read_ct,
+       enqueued_at::text AS enqueued_at,
+       vt::text AS vt,
+       message::text AS message_json
+  FROM pgmq.read($1::text, $2::integer, 1)`,
+  delete: "SELECT pgmq.delete($1::text, $2::bigint) AS deleted",
+  archive: "SELECT pgmq.archive($1::text, $2::bigint) AS archived",
+  setVt: "SELECT msg_id::text AS msg_id FROM pgmq.set_vt($1::text, $2::bigint, $3::integer)",
+});
+
+export interface BunPgmqMessage {
+  id: string;
+  payload: unknown;
+  readCount?: number;
+  read_ct?: number;
+  enqueuedAt?: string;
+  vt?: string;
+}
+
+export interface BunPgmqReceiveOptions {
+  visibilityTimeoutSec?: number;
+  sleepSeconds?: number;
+  sleep_seconds?: number;
+}
+
+export interface BunPgmqFailureOptions {
+  error?: string;
+  deadLetter?: boolean;
+}
+
+export interface BunPgmqReleaseOptions {
+  sleepSeconds?: number;
+  sleep_seconds?: number;
+  delayMs?: number;
+  error?: string;
+}
+
+export interface BunPgmqWorkerSettings {
+  readonly max_attempts?: number;
+  readonly max_in_flight?: number;
+  readonly default_visibility_timeout_sec?: number;
+  readonly rate_limit_per_minute?: number;
+}
+
+export interface BunPgmqQueuePortOptions {
+  readonly queueName: string;
+  readonly defaultVisibilityTimeoutSec?: number;
+  readonly settings?: BunPgmqWorkerSettings;
+}
+
+export interface BunPgmqQueuePort {
+  readonly queueName: string;
+  send(payload: unknown, delaySec?: number): Promise<string>;
+  receive(options?: BunPgmqReceiveOptions): Promise<BunPgmqMessage | null>;
+  ack(messageId: string | number): Promise<boolean>;
+  fail(messageId: string | number, options?: BunPgmqFailureOptions): Promise<boolean>;
+  release(messageId: string | number, options?: BunPgmqReleaseOptions): Promise<void>;
+  getSettings(): Promise<BunPgmqWorkerSettings>;
+}
+
+const VALID_PGMQ_QUEUE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,47}$/;
+
+function normalizePgmqMessageId(messageId: string | number): string {
+  const normalized = typeof messageId === "number" ? String(messageId) : messageId.trim();
+  if (!/^[0-9]+$/.test(normalized)) {
+    throw new TypeError("Invalid PGMQ message id: expected unsigned integer");
+  }
+  return normalized;
+}
+
+function normalizePgmqSeconds(value: number | undefined, fallback: number, allowZero: boolean): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value)) throw new TypeError("Invalid PGMQ timeout seconds");
+  const rounded = Math.ceil(value);
+  const minimum = allowZero ? 0 : 1;
+  if (rounded < minimum || rounded > 86_400) {
+    throw new TypeError(`PGMQ timeout seconds must be between ${minimum} and 86400`);
+  }
+  return rounded;
+}
+
+/**
+ * Create a `Bun.sql`-backed PGMQ queue adapter using frozen `PGMQ_SQL` templates.
+ * Structurally implements `@supacloud/host` `GovernedWorkerQueuePort`.
+ */
+export function createBunPgmqQueuePort(
+  sql: SQL,
+  options: BunPgmqQueuePortOptions,
+): BunPgmqQueuePort {
+  const queueName = options.queueName?.trim();
+  if (!queueName || !VALID_PGMQ_QUEUE_NAME_RE.test(queueName)) {
+    throw new TypeError("Invalid PGMQ queueName");
+  }
+  const defaultVt = normalizePgmqSeconds(
+    options.defaultVisibilityTimeoutSec ?? options.settings?.default_visibility_timeout_sec,
+    30,
+    false,
+  );
+  const frozenSettings: BunPgmqWorkerSettings = Object.freeze({ ...(options.settings ?? {}) });
+
+  return Object.freeze({
+    queueName,
+    async send(payload: unknown, delaySec = 0): Promise<string> {
+      const normalizedDelay = normalizePgmqSeconds(delaySec, 0, true);
+      const serialized = JSON.stringify(payload ?? null);
+      if (serialized === undefined) {
+        throw new TypeError("PGMQ message payload must be JSON-serializable");
+      }
+      const rows = await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.send, [
+        queueName,
+        serialized,
+        normalizedDelay,
+      ]);
+      const msgId = rows[0]?.["msg_id"];
+      if (msgId === undefined || msgId === null) {
+        throw new Error("PGMQ send did not return msg_id");
+      }
+      return String(msgId);
+    },
+    async receive(receiveOptions?: BunPgmqReceiveOptions): Promise<BunPgmqMessage | null> {
+      const vtSec = normalizePgmqSeconds(
+        receiveOptions?.visibilityTimeoutSec ?? receiveOptions?.sleepSeconds ?? receiveOptions?.sleep_seconds,
+        defaultVt,
+        false,
+      );
+      const rows = await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.read, [
+        queueName,
+        vtSec,
+      ]);
+      const row = rows[0];
+      if (!row) return null;
+      const rawJson = row["message_json"];
+      const payload = typeof rawJson === "string" ? JSON.parse(rawJson) : row["message"];
+      const readCt = row["read_ct"];
+      const parsedReadCt =
+        typeof readCt === "number"
+          ? readCt
+          : typeof readCt === "string" && /^[0-9]+$/.test(readCt)
+            ? Number(readCt)
+            : undefined;
+      return {
+        id: String(row["msg_id"]),
+        payload,
+        ...(parsedReadCt !== undefined ? { readCount: parsedReadCt, read_ct: parsedReadCt } : {}),
+        ...(typeof row["enqueued_at"] === "string" ? { enqueuedAt: row["enqueued_at"] } : {}),
+        ...(typeof row["vt"] === "string" ? { vt: row["vt"] } : {}),
+      };
+    },
+    async ack(messageId: string | number): Promise<boolean> {
+      const id = normalizePgmqMessageId(messageId);
+      const rows = await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.delete, [
+        queueName,
+        id,
+      ]);
+      return Boolean(rows[0]?.["deleted"]);
+    },
+    async fail(messageId: string | number, _failureOptions?: BunPgmqFailureOptions): Promise<boolean> {
+      const id = normalizePgmqMessageId(messageId);
+      const rows = await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.archive, [
+        queueName,
+        id,
+      ]);
+      return Boolean(rows[0]?.["archived"]);
+    },
+    async release(messageId: string | number, releaseOptions?: BunPgmqReleaseOptions): Promise<void> {
+      const id = normalizePgmqMessageId(messageId);
+      const delayFromMs = releaseOptions?.delayMs !== undefined ? Math.ceil(releaseOptions.delayMs / 1000) : undefined;
+      const sleepSec = normalizePgmqSeconds(
+        releaseOptions?.sleepSeconds ?? releaseOptions?.sleep_seconds ?? delayFromMs,
+        0,
+        true,
+      );
+      await sql.unsafe<Record<string, unknown>[]>(PGMQ_SQL.setVt, [queueName, id, sleepSec]);
+    },
+    async getSettings(): Promise<BunPgmqWorkerSettings> {
+      return frozenSettings;
     },
   });
 }

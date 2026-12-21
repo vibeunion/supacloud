@@ -173,6 +173,16 @@ export const COMPILER_DIAGNOSTIC_CODES: Record<string, { code: string; docsUrl: 
   "invalid-feature-spec": { code: "SC6108", docsUrl: "https://supacloud.dev/errors/SC6108" },
 };
 
+const COMPILER_ERROR_DOCS_PREFIX = COMPILER_DIAGNOSTIC_CODES["circular-dependency"]!.docsUrl.slice(0, -6);
+COMPILER_DIAGNOSTIC_CODES["aot-codec-unsupported"] = {
+  code: "SC4101",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4101`,
+};
+COMPILER_DIAGNOSTIC_CODES["aot-schema-fallback"] = {
+  code: "SC4102",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4102`,
+};
+
 interface ProviderRef {
   module: ModuleNode;
   provider: ProviderNode;

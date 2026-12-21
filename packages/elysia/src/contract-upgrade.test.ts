@@ -76,6 +76,7 @@ test("fixed legacy fixture upgrades, compiles, types, serves and restores from a
     const compileOptions = {
       rootDir: root, include: ["src/**/*.ts"], outDir: join(root, "generated"),
       strict: true, requireRouteContracts: true, generateClient: true, generateOpenApi: true,
+      hostTarget: "elysia" as const,
     };
     const compilation = await compileProject(compileOptions);
     phase("compilation end");

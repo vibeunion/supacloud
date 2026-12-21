@@ -128,7 +128,9 @@ function normalizedResponseEntries(
 const INTERFACES = `export type CompiledValueValidator = (value: unknown) => boolean;
 export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;
 export type CompiledQueryDecoder = (url: string) => Record<string, unknown> | undefined;
-export type CompiledResponseSerializer = (value: unknown) => string | undefined;
+export type CompiledHeadersDecoder = (headersInput: Headers | Readonly<Record<string, unknown>>) => Record<string, unknown> | undefined;
+export type CompiledCookieDecoder = (cookieInput: string | null | undefined | Readonly<Record<string, unknown>>) => Record<string, unknown> | undefined;
+export type CompiledResponseSerializer = (value: unknown, normalize?: boolean) => string | undefined;
 
 export interface CompiledRouteValidators {
   readonly body?: CompiledValueValidator;
@@ -143,6 +145,8 @@ export interface CompiledRouteValidators {
 export interface CompiledRouteDecoders {
   readonly params?: CompiledParamsDecoder;
   readonly query?: CompiledQueryDecoder;
+  readonly headers?: CompiledHeadersDecoder;
+  readonly cookie?: CompiledCookieDecoder;
 }
 
 export interface CompiledRouteSerializers {
@@ -568,7 +572,7 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
-  /** Target HTTP host runtime ("elysia" default, or "bun-native" zero-Elysia AOT host). */
+  /** Target HTTP host runtime ("bun-native" default zero-Elysia AOT host, or "elysia" compatibility adapter). */
   hostTarget?: CompilerHostTarget;
   /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */
   omitRuntimeSchemas?: boolean;
@@ -658,7 +662,7 @@ export function renderApplication(
       providers: mod.providers.filter((p) => p.providedIn !== "root" || p.multi || referencedTokens.has(p.token) || p.exported),
     }));
   }
-  const hostTarget: CompilerHostTarget = options.hostTarget ?? "elysia";
+  const hostTarget: CompilerHostTarget = options.hostTarget ?? "bun-native";
   const omitRuntimeSchemas: boolean = options.omitRuntimeSchemas ?? (hostTarget === "bun-native");
   const effectiveGenerateRouteValidators =
     options.staticRouteValidators !== undefined
@@ -1371,7 +1375,7 @@ class ModuleGenerator {
     private readonly imports: ImportManager,
     private readonly routeValidators?: CollectedCompiledRouteValidators,
     private readonly staticRouteValidators?: GenerateOptions["staticRouteValidators"],
-    private readonly hostTarget: CompilerHostTarget = "elysia",
+    private readonly hostTarget: CompilerHostTarget = "bun-native",
     private readonly omitRuntimeSchemas: boolean = false,
   ) {
     this.pascal = pascalName(module.name);

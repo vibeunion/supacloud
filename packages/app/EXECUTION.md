@@ -263,3 +263,10 @@ Existing adapter and compiler suites should also pass before merging.
 事务、幂等、审计、项目身份绑定仍由明确配置的适配器和授权器负责；它们不是自动获得的能力。
 现有使用 `commandGovernance` 的应用不会被自动迁移。需要跨 HTTP、任务、Workflow 复用时，
 在组合根创建同一份 portable executor，并确保所有业务入口调用它。
+
+## Default Host & Standalone Binary Baseline (2026-12)
+
+- **Primary Default Host**: `@supacloud/compiler` defaults `hostTarget` to `"bun-native"` (`@supacloud/host`, zero-Elysia `Bun.serve({ routes })`) with `omitRuntimeSchemas: true`; `@supacloud/elysia` remains a first-class compatibility adapter capable of executing the exact same default static AOT artifact.
+- **Default Standalone Binary Profile**: `--compile --bytecode --trim --format=esm` (JSC bytecode cache + runtime FTL JIT); `--aot --trim` is strictly opt-in for validated self-hosted workloads and rejected when cross-compiling (`--target`).
+- **Three-Track Data Plane**: (1) frozen constant `Bun.sql` infrastructure templates (`COMMAND_LEDGER_SQL`, `BUN_SESSION_SQL`, `PGMQ_SQL`) inside `@supacloud/db` (`DATABASE_PREPARE=false` supported for PgBouncer transaction pooling); (2) standard `@supabase/supabase-js` CRUD via Rust `data-gateway` / Postrust + PostgreSQL RLS (PG19 baseline with PG18 compatibility); (3) server-side complex `@Command` via `@supacloud/db-zenstack` (`BunPostgresDialect`, sole ZenStack adapter, explicit `BUN_SQL_CURSOR_STREAMING_UNSUPPORTED` boundary).
+- **Optional Stage-2 Derived Binary**: Canonical source of truth remains Stage-1 `DeliveryObject` (`bundle/index.js + objectId + digest`); Stage-2 `compileDerivedDeliveryBinary` pre-verifies SHA-256 + zero-eval + no dynamic `import()` + no native addons before running pinned Bun in an isolated scrubbed temp directory.

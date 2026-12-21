@@ -500,6 +500,8 @@ export type {
 export {
   HTTP_COERCE_META_KEY,
   canCompileStaticHttpDecoder,
+  compileStaticHttpCookieDecoder,
+  compileStaticHttpHeadersDecoder,
   compileStaticHttpParamsDecoder,
   compileStaticHttpQueryDecoder,
   hasHttpStringCoerceHint,
@@ -509,6 +511,7 @@ export type {
   CompiledStaticHttpDecoder,
   HttpCoerceKind,
   StaticHttpDecoderEntry,
+  StaticHttpDecoderKind,
 } from "./http-decoder-aot";
 export {
   canCompileStaticResponseSerializer,
@@ -519,12 +522,36 @@ export type {
   CompiledStaticResponseSerializer,
   StaticResponseSerializerEntry,
 } from "./response-serializer-aot";
-export { compileStandaloneBunBinary } from "./standalone-binary";
+export {
+  StandaloneBunBinaryError,
+  assertCompatibleRuntimeAbi,
+  compileDerivedDeliveryBinary,
+  compileStandaloneBunBinary,
+  detectHostLibc,
+  detectHostRuntimeAbi,
+  probeBunToolchainAbi,
+} from "./standalone-binary";
 export type {
+  BunRuntimeAbiDescriptor,
+  BunRuntimeLibc,
+  BunToolchainAttestation,
+  DerivedDeliveryBinaryArtifact,
+  Stage2DerivedBinaryOptions,
   StandaloneBunBinaryArtifact,
+  StandaloneBunBinaryErrorCode,
   StandaloneBunBinaryOptions,
   StandaloneBunCompileMode,
 } from "./standalone-binary";
+export {
+  ZeroEvalBundleVerificationError,
+  stripJsCommentsAndStringPayloads,
+  verifySelfContainedZeroEvalBundle,
+} from "./zero-eval-bundle";
+export type {
+  VerifiedZeroEvalBundleSummary,
+  VerifySelfContainedZeroEvalOptions,
+  ZeroEvalBundleViolationCode,
+} from "./zero-eval-bundle";
 export {
   classifyNativeRoutePipelineReasons,
   collectCompiledRouteValidators,

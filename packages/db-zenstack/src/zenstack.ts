@@ -74,6 +74,37 @@ function facade(schema: SchemaDef, client: object, allowed: readonly string[], a
   })));
 }
 
+export interface ZenStackIdentityTransactionOptions {
+  /** Bind `request.jwt.claims` transaction-locally (`set_config(..., true)`). */
+  readonly bindJwtClaims?: boolean;
+  /** Optional transaction-local PostgreSQL role (`SET LOCAL ROLE "<role>"`). */
+  readonly localRole?: string;
+  /** Optional transaction-local `statement_timeout` (ms) (`set_config(..., true)`). */
+  readonly statementTimeoutMs?: number;
+}
+
+export const ZENSTACK_SESSION_SQL = Object.freeze({
+  setJwtClaims: "SELECT set_config('request.jwt.claims', $1, true)",
+  setStatementTimeout: "SELECT set_config('statement_timeout', $1, true)",
+  advisoryXactLock: "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+});
+
+function validateZenStackLocalRoleSql(role: string | undefined): string | undefined {
+  if (role === undefined) return undefined;
+  if (typeof role !== "string" || !objectName.test(role)) {
+    throw new TypeError("Invalid PostgreSQL localRole identifier");
+  }
+  return `SET LOCAL ROLE "${role}"`;
+}
+
+function validateZenStackStatementTimeout(timeoutMs: number | undefined): string | undefined {
+  if (timeoutMs === undefined) return undefined;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+    throw new TypeError("Invalid statementTimeoutMs: expected integer milliseconds between 1 and 2147483647");
+  }
+  return String(timeoutMs);
+}
+
 /** Trusted composition root only. Options permit schema-required computed fields/procedures. */
 export function createZenStackDatabase<S extends SchemaDef>(schema: S, pool: BunSqlPool, options: Omit<ClientOptions<S>, keyof QueryOptions<S> | "dialect" | "plugins" | "validateInput" | "skipValidationForComputedFields"> & { readonly callFunction?: CallFunctionPolicy }) {
   const { callFunction: callFunctionPolicy, ...clientOptions } = options;
@@ -101,13 +132,20 @@ export function createZenStackDatabase<S extends SchemaDef>(schema: S, pool: Bun
   return Object.freeze({
     /**
      * Scopes model reads and transactional commands to a verified identity.
-     * Pass `{ bindJwtClaims: true }` when a trusted host also wants each command
-     * transaction to set transaction-local `request.jwt.claims` for SQL/RLS.
+     * Pass `{ bindJwtClaims: true, localRole, statementTimeoutMs }` when a trusted
+     * host wants each command transaction to enforce transaction-local PostgreSQL
+     * role switching, statement timeouts, and `request.jwt.claims` RLS context.
      */
-    forIdentity(identity: AuthType<S>, submission?: CommandSubmissionBinding, identityOptions?: { readonly bindJwtClaims?: boolean }) {
+    forIdentity(
+      identity: AuthType<S>,
+      submission?: CommandSubmissionBinding,
+      identityOptions?: ZenStackIdentityTransactionOptions,
+    ) {
       assertOpen();
       if (identity === null || identity === undefined) throw new Error("Verified database identity is required");
       const clonedIdentity = structuredClone(identity);
+      const localRoleSql = validateZenStackLocalRoleSql(identityOptions?.localRole);
+      const timeoutValue = validateZenStackStatementTimeout(identityOptions?.statementTimeoutMs);
       const serializedClaims = identityOptions?.bindJwtClaims ? JSON.stringify(clonedIdentity) : undefined;
       const scoped = client.$setAuth(clonedIdentity);
       type InternalTransaction = CommandTransaction & ModelCommandTransaction<S>;
@@ -116,8 +154,14 @@ export function createZenStackDatabase<S extends SchemaDef>(schema: S, pool: Bun
           assertOpen();
           return scoped.$transaction(async (tx) => {
             let active = true;
+            if (localRoleSql !== undefined) {
+              await tx.$queryRawUnsafe<unknown>(localRoleSql);
+            }
+            if (timeoutValue !== undefined) {
+              await tx.$queryRawUnsafe<unknown>(ZENSTACK_SESSION_SQL.setStatementTimeout, timeoutValue);
+            }
             if (serializedClaims !== undefined) {
-              await tx.$queryRawUnsafe<unknown>("SELECT set_config('request.jwt.claims', $1, true)", serializedClaims);
+              await tx.$queryRawUnsafe<unknown>(ZENSTACK_SESSION_SQL.setJwtClaims, serializedClaims);
             }
             const assertActive = () => { assertOpen(); if (!active) throw new Error("Command transaction is closed"); };
             const inspectFunction = async (name: string, argCount: number) => {
@@ -319,7 +363,7 @@ export function createZenStackDatabase<S extends SchemaDef>(schema: S, pool: Bun
                     return key;
                   }))].sort();
                   assertActive();
-                  for (const key of unique) await tx.$queryRawUnsafe<unknown>("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key);
+                  for (const key of unique) await tx.$queryRawUnsafe<unknown>(ZENSTACK_SESSION_SQL.advisoryXactLock, key);
                   assertActive();
                 },
               });
@@ -353,19 +397,28 @@ export type PostgresModelDatabaseOptions<S extends SchemaDef> = Omit<
 > & {
   readonly callFunction?: CallFunctionPolicy;
   readonly bindJwtClaims?: boolean;
+  readonly localRole?: string;
+  readonly statementTimeoutMs?: number;
 };
 
 /**
- * One-line PostgreSQL model database facade compatible with `@supacloud/elysia`
- * `createModelHost`. Defaults `bindJwtClaims: true` so every command transaction
- * binds transaction-local `request.jwt.claims` for PostgreSQL RLS enforcement.
+ * One-line PostgreSQL model database facade compatible with `@supacloud/host`
+ * and `@supacloud/elysia` `createModelHost`. Defaults `bindJwtClaims: true` so
+ * every command transaction binds transaction-local `request.jwt.claims` for
+ * PostgreSQL RLS enforcement, while optionally enforcing `SET LOCAL ROLE` and
+ * transaction-local `statement_timeout`.
  */
 export function createPostgresModelDatabase<S extends SchemaDef>(
   schema: S,
   pool: BunSqlPool,
   options?: PostgresModelDatabaseOptions<S>,
 ) {
-  const { bindJwtClaims = true, ...clientOptions } = (options ?? {}) as PostgresModelDatabaseOptions<S>;
+  const {
+    bindJwtClaims = true,
+    localRole,
+    statementTimeoutMs,
+    ...clientOptions
+  } = (options ?? {}) as PostgresModelDatabaseOptions<S>;
   const base = createZenStackDatabase(
     schema,
     pool,
@@ -375,8 +428,18 @@ export function createPostgresModelDatabase<S extends SchemaDef>(
     > & { readonly callFunction?: CallFunctionPolicy },
   );
   return Object.freeze({
-    forIdentity(identity: AuthType<S>, submission?: CommandSubmissionBinding) {
-      return base.forIdentity(identity, submission, { bindJwtClaims });
+    forIdentity(
+      identity: AuthType<S>,
+      submission?: CommandSubmissionBinding,
+      overrides?: ZenStackIdentityTransactionOptions,
+    ) {
+      const effectiveRole = overrides?.localRole ?? localRole;
+      const effectiveTimeout = overrides?.statementTimeoutMs ?? statementTimeoutMs;
+      return base.forIdentity(identity, submission, {
+        bindJwtClaims: overrides?.bindJwtClaims ?? bindJwtClaims,
+        ...(effectiveRole !== undefined ? { localRole: effectiveRole } : {}),
+        ...(effectiveTimeout !== undefined ? { statementTimeoutMs: effectiveTimeout } : {}),
+      });
     },
     dispose() {
       return base.dispose();

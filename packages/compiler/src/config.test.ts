@@ -8,6 +8,7 @@ import {
 describe("SupaCloud default configuration", () => {
   test("provides a strict zero-config project baseline", () => {
     expect(defineSupacloudConfig()).toMatchObject({
+      hostTarget: "bun-native",
       root: "src",
       outDir: "generated",
       strict: true,
@@ -212,8 +213,22 @@ describe("SupaCloud default configuration", () => {
     } as const;
 
     const options = compileOptionsFromConfig(constConfig, "/workspace");
+    expect(options.hostTarget).toBe("bun-native");
     expect(options.include).toEqual(["**/*.module.ts", "**/*.ts"]);
     expect(options.moduleBoundaries).toHaveLength(2);
     expect(options.databaseGovernance?.schemas).toEqual(["public"]);
+  });
+
+  test("resolves warnOnAotFallback, requireStaticAot, and explicit elysia compatibility hostTarget", () => {
+    const resolved = resolveSupacloudConfig({
+      hostTarget: "elysia",
+      warnOnAotFallback: true,
+      requireStaticAot: true,
+    }, "/workspace");
+    expect(resolved.hostTarget).toBe("elysia");
+    expect(resolved.warnOnAotFallback).toBe(true);
+    expect(resolved.requireStaticAot).toBe(true);
+    expect(() => defineSupacloudConfig({ warnOnAotFallback: "yes" as unknown as boolean })).toThrow("warnOnAotFallback must be a boolean.");
+    expect(() => defineSupacloudConfig({ requireStaticAot: 1 as unknown as boolean })).toThrow("requireStaticAot must be a boolean.");
   });
 });

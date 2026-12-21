@@ -18,6 +18,31 @@ export interface BunSqlPool {
   close(): Promise<void>;
 }
 
+/**
+ * Explicit capability boundary of `BunPostgresDialect`.
+ * Cursor streaming (`Kysely.stream()`) is intentionally unsupported because Bun's
+ * native `SQL` connection interface buffers statement results per execute call.
+ */
+export const BUN_POSTGRES_DIALECT_CAPABILITIES = Object.freeze({
+  transactions: true,
+  savepoints: true,
+  transactionalRlsSessionContext: true,
+  jsonbParameters: true,
+  arrayParameters: true,
+  cursorStreaming: false,
+} as const);
+
+export type BunPostgresDialectCapabilities = typeof BUN_POSTGRES_DIALECT_CAPABILITIES;
+
+export class BunSqlCursorStreamingUnsupportedError extends Error {
+  readonly code = "BUN_SQL_CURSOR_STREAMING_UNSUPPORTED" as const;
+
+  constructor() {
+    super("Bun SQL cursor streaming is not supported by this dialect");
+    this.name = "BunSqlCursorStreamingUnsupportedError";
+  }
+}
+
 class Connection implements DatabaseConnection {
   private active = true;
   constructor(private readonly native: BunSqlConnection) {}
@@ -30,7 +55,7 @@ class Connection implements DatabaseConnection {
     return { rows, ...(affected ? { numAffectedRows: BigInt(result.count!) } : {}) };
   }
   async *streamQuery<Row>(): AsyncIterableIterator<QueryResult<Row>> {
-    throw new Error("Bun SQL cursor streaming is not supported by this dialect");
+    throw new BunSqlCursorStreamingUnsupportedError();
   }
   release(): void {
     if (!this.active) return;
@@ -71,6 +96,7 @@ class BunSqlDriver implements Driver {
 
 /** PostgreSQL compiler/adapter are upstream Kysely; only the native driver is local. */
 export class BunPostgresDialect implements Dialect {
+  readonly capabilities = BUN_POSTGRES_DIALECT_CAPABILITIES;
   constructor(private readonly pool: BunSqlPool, private readonly options: { closePool?: boolean } = {}) {}
   createDriver(): Driver { return new BunSqlDriver(this.pool, this.options.closePool === true); }
   createAdapter(): PostgresAdapter { return new PostgresAdapter(); }

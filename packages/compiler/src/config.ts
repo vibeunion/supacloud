@@ -65,6 +65,8 @@ export interface SupaCloudConfig {
   generateRouteDecoders?: boolean;
   generateResponseSerializers?: boolean;
   generateValidators?: boolean;
+  warnOnAotFallback?: boolean;
+  requireStaticAot?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb?: boolean;
   detectOrphanModules?: boolean;
@@ -88,13 +90,15 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
   | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts"
-  | "hostTarget" | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
+  | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
+  | "warnOnAotFallback" | "requireStaticAot"
   | "governance" | "hygiene" | "defaultAspects" | "permissions"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
   effect: NonNullable<CompileOptions["effect"]>;
 } = {
+  hostTarget: "bun-native",
   databaseGovernance: { mode: "off" },
   graphql: false,
   root: "src",
@@ -274,6 +278,8 @@ function validateGovernanceConfig(config: {
   generateRouteDecoders?: unknown;
   generateResponseSerializers?: unknown;
   generateValidators?: unknown;
+  warnOnAotFallback?: unknown;
+  requireStaticAot?: unknown;
 }): void {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -331,7 +337,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config.hostTarget !== undefined && config.hostTarget !== "elysia" && config.hostTarget !== "bun-native") {
@@ -513,6 +519,8 @@ export function resolveSupacloudConfig(
   generateRouteDecoders?: boolean;
   generateResponseSerializers?: boolean;
   generateValidators?: boolean;
+  warnOnAotFallback?: boolean;
+  requireStaticAot?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb: boolean;
   detectOrphanModules: boolean;
@@ -572,6 +580,8 @@ export function resolveSupacloudConfig(
     ...(resolved.generateRouteDecoders === undefined ? {} : { generateRouteDecoders: resolved.generateRouteDecoders }),
     ...(resolved.generateResponseSerializers === undefined ? {} : { generateResponseSerializers: resolved.generateResponseSerializers }),
     ...(resolved.generateValidators === undefined ? {} : { generateValidators: resolved.generateValidators }),
+    ...(resolved.warnOnAotFallback === undefined ? {} : { warnOnAotFallback: resolved.warnOnAotFallback }),
+    ...(resolved.requireStaticAot === undefined ? {} : { requireStaticAot: resolved.requireStaticAot }),
     ...(resolved.allowRouteCommandBindings === undefined ? {} : { allowRouteCommandBindings: resolved.allowRouteCommandBindings }),
     disallowControllerDirectDb: resolved.disallowControllerDirectDb ?? DEFAULT_SUPACLOUD_CONFIG.disallowControllerDirectDb,
     detectOrphanModules: resolved.detectOrphanModules ?? DEFAULT_SUPACLOUD_CONFIG.detectOrphanModules,

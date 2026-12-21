@@ -65,7 +65,7 @@ describe("compileProject：总体结果", () => {
     expect(manifest.executionPlan).toMatchObject({
       version: 1,
       compiler: "@supacloud/compiler",
-      host: { adapter: "elysia", reflection: false, proxy: false },
+      host: { adapter: "bun-native", api: "1.5", reflection: false, proxy: false },
       di: { runtime: "angular-compatible", generation: "static" },
     });
     const plan = manifest.executionPlan as CompiledExecutionManifest;
@@ -268,7 +268,7 @@ for (const module of createUnscopedModules()) {
     expect(applicationCode).not.toContain("@supacloud/elysia");
   });
 
-  test("业务类与 schema 以相对路径 import", () => {
+  test("业务类以相对路径 import，默认 bun-native 下静态覆盖 schema 省略运行时导入", () => {
     expect(applicationCode).toContain(
       'import { AuditService } from "../src/features/audit/audit.service";',
     );
@@ -278,9 +278,12 @@ for (const module of createUnscopedModules()) {
     expect(applicationCode).toContain(
       'import { CaseRepository } from "../src/features/case/case.repository";',
     );
-    expect(applicationCode).toContain(
+    expect(applicationCode).not.toContain(
       'import { AcceptParams, AcceptResult, CreateCaseBody } from "../src/features/case/contracts";',
     );
+    expect(applicationCode).toContain("__aotValidate_CreateCaseBody");
+    expect(applicationCode).toContain("__aotDecodeParams_AcceptParams");
+    expect(applicationCode).toContain("__aotSerialize_AcceptResult");
   });
 
   test("模块按 imports 拓扑序出现在 createCompiledModules", () => {
@@ -474,12 +477,15 @@ export class LifecycleController {
     );
   });
 
-  test("controller 描述静态给出，schema 直接引用导入对象", () => {
+  test("controller 描述静态给出，默认 bun-native 注入静态 validators/decoders/serializers", () => {
     expect(applicationCode).toContain('serviceKey: "caseController"');
     expect(applicationCode).toContain('path: "/cases"');
     expect(applicationCode).toContain(
-      'handler: "accept", body: CreateCaseBody, params: AcceptParams, response: AcceptResult, effect: {"required":true,"retry":"none","dependencies":[],"errors":[]}, idempotency: "required", permission: "case.accept", auth: "permission", command: "AcceptCaseCommand", invoker: (ctrl: unknown',
+      'handler: "accept", effect: {"required":true,"retry":"none","dependencies":[],"errors":[]}, idempotency: "required", permission: "case.accept", auth: "permission", command: "AcceptCaseCommand"',
     );
+    expect(applicationCode).toContain('validators: { body: __aotValidate_CreateCaseBody');
+    expect(applicationCode).toContain('decoders: { params: __aotDecodeParams_AcceptParams }');
+    expect(applicationCode).toContain('serializers: { response: __aotSerialize_AcceptResult }');
   });
 
   test("生成静态 aspect import 与固定调用列表", () => {
@@ -661,7 +667,14 @@ describe("generate：application.ts 可被 bun 直接执行", () => {
       path: string;
       serviceKey: string;
       scope: string;
-      routes: Array<{ body?: unknown; params?: unknown; response?: unknown }>;
+      routes: Array<{
+        body?: unknown;
+        params?: unknown;
+        response?: unknown;
+        validators?: { body?: unknown; params?: unknown; query?: unknown; response?: unknown };
+        decoders?: { params?: unknown; query?: unknown };
+        serializers?: { response?: unknown };
+      }>;
     }>;
     createServices: (deps: Record<string, unknown>, imported: Record<string, Partial<RuntimeServices>>) => RuntimeServices;
     createRequestScope?: (
@@ -741,7 +754,7 @@ describe("generate：application.ts 可被 bun 直接执行", () => {
     expect(scope2.caseController).not.toBe(scope1.caseController);
   });
 
-  test("controller 路由 schema 引用与 contracts 模块导出的对象同一", async () => {
+  test("默认 bun-native 生成静态 AOT 路由守卫，且显式 hostTarget: elysia 保留运行时 schema 引用", async () => {
     const contracts = await import(
       pathToFileURL(join(rootDir, "src/features/case/contracts.ts")).href
     );
@@ -751,9 +764,30 @@ describe("generate：application.ts 可被 bun 直接执行", () => {
     expect(controller.serviceKey).toBe("caseController");
     expect(controller.scope).toBe("request");
     expect(controller.routes).toHaveLength(1);
-    expect(requireValue(controller.routes[0]).body).toBe(contracts.CreateCaseBody);
-    expect(requireValue(controller.routes[0]).params).toBe(contracts.AcceptParams);
-    expect(requireValue(controller.routes[0]).response).toBe(contracts.AcceptResult);
+    const route = requireValue(controller.routes[0]);
+    expect(route.body).toBeUndefined();
+    expect(route.params).toBeUndefined();
+    expect(typeof route.validators?.body).toBe("function");
+    expect(typeof route.decoders?.params).toBe("function");
+    expect(typeof route.serializers?.response).toBe("function");
+
+    const elysiaOut = join(rootDir, "generated-elysia-compat");
+    const elysiaRes = await compileProject({
+      rootDir: join(rootDir, "src"),
+      outDir: elysiaOut,
+      hostTarget: "elysia",
+    });
+    expect(elysiaRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    const elysiaManifest = JSON.parse(await readFile(join(elysiaOut, "app.manifest.json"), "utf8")) as {
+      executionPlan: { host: { adapter: string } };
+    };
+    expect(elysiaManifest.executionPlan.host.adapter).toBe("elysia");
+    const elysiaCompiled = await import(pathToFileURL(join(elysiaOut, "application.ts")).href) as typeof compiled;
+    const elysiaRoute = requireValue(requireValue(requireValue(elysiaCompiled.createCompiledModules()[1]).controllers[0]).routes[0]);
+    expect(elysiaRoute.body).toBe(contracts.CreateCaseBody);
+    expect(elysiaRoute.params).toBe(contracts.AcceptParams);
+    expect(elysiaRoute.response).toBe(contracts.AcceptResult);
+    await rm(elysiaOut, { recursive: true, force: true });
   });
 
   test("checkProject reports matching artifacts and detects drift", async () => {

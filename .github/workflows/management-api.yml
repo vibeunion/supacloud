@@ -446,6 +446,11 @@ jobs:
               bun install --frozen-lockfile
               (cd ../compiler && bun install --frozen-lockfile)
               (cd ../cli && bun install --frozen-lockfile)
+              (cd ../contracts && bun install --frozen-lockfile && bun run build)
+              (cd ../app && bun install --frozen-lockfile && bun run build)
+              (cd ../commands && bun install --frozen-lockfile && bun run build)
+              (cd ../host && bun install --frozen-lockfile)
+              (cd ../supacloud-lite && bun install --frozen-lockfile)
               bun run typecheck
               bun run build
               bun test

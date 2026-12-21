@@ -10,6 +10,10 @@ import {
   type EdgeRuntimeCompatFlag,
   type ResolvedEdgeRuntimeCompatFlags,
 } from "./runtime-compat";
+import {
+  ZeroEvalBundleVerificationError,
+  verifySelfContainedZeroEvalBundle,
+} from "./zero-eval-bundle";
 
 const MODULE_STUB = "supacloud-edge:module-stub";
 const MODULE_STUB_NAMESPACE = "supacloud-edge-module-stub";
@@ -21,9 +25,6 @@ const FORBIDDEN_EDGE_IMPORT =
   /^(?:node:)?(?:child_process|cluster|worker_threads|fs|fs\/promises|inspector|module|v8|vm)$/u;
 const DYNAMIC_IMPORT_PATTERN = /\bimport\s*\(/u;
 const NATIVE_REQUIRE_CALL_PATTERN = /\b(?:createRequire|__require)\s*\(/u;
-const DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN = /\bnew\s+Function\s*\(/u;
-const DIRECT_EVAL_CALL_PATTERN = /(?:^|[^.\w$])eval\s*\(/u;
-const ELYSIA_RUNTIME_MARKER_PATTERN = /\bElysiaAdapter\b/u;
 
 export type EdgeFileTypeMode = "stub" | "memory-only";
 
@@ -276,142 +277,24 @@ export function sanitizeAndVerifyEdgeBundle(rawCode: string, slug: string): stri
 }
 
 /**
- * Masks comments and non-interpolated string characters with spaces while keeping
- * `${...}` template expression payloads intact so zero-eval pattern scans never
- * false-positive on error messages or string literals.
- */
-function stripJsCommentsAndStringPayloads(source: string): string {
-  const out: string[] = [];
-  const templateBraceDepths: number[] = [];
-  let braceDepth = 0;
-  let i = 0;
-  const len = source.length;
-
-  const consumeTemplateBody = (): void => {
-    while (i < len) {
-      const c = source[i]!;
-      if (c === "\\") {
-        out.push("  ");
-        i += 2;
-        continue;
-      }
-      if (c === "`") {
-        out.push("`");
-        i += 1;
-        return;
-      }
-      if (c === "$" && source[i + 1] === "{") {
-        out.push("${");
-        i += 2;
-        templateBraceDepths.push(braceDepth);
-        braceDepth += 1;
-        return;
-      }
-      out.push(c === "\n" ? "\n" : " ");
-      i += 1;
-    }
-  };
-
-  while (i < len) {
-    const ch = source[i]!;
-    const next = source[i + 1];
-    if (ch === "/" && next === "/") {
-      out.push("  ");
-      i += 2;
-      while (i < len && source[i] !== "\n") {
-        out.push(" ");
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      out.push("  ");
-      i += 2;
-      while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
-        out.push(source[i] === "\n" ? "\n" : " ");
-        i += 1;
-      }
-      if (i < len) {
-        out.push("  ");
-        i += 2;
-      }
-      continue;
-    }
-    if (ch === "\"" || ch === "'") {
-      const quote = ch;
-      out.push(quote);
-      i += 1;
-      while (i < len) {
-        const cur = source[i]!;
-        if (cur === "\\") {
-          out.push("  ");
-          i += 2;
-          continue;
-        }
-        if (cur === quote) {
-          out.push(quote);
-          i += 1;
-          break;
-        }
-        out.push(cur === "\n" ? "\n" : " ");
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === "`") {
-      out.push("`");
-      i += 1;
-      consumeTemplateBody();
-      continue;
-    }
-    if (ch === "{") {
-      braceDepth += 1;
-      out.push(ch);
-      i += 1;
-      continue;
-    }
-    if (ch === "}") {
-      braceDepth = Math.max(0, braceDepth - 1);
-      if (
-        templateBraceDepths.length > 0
-        && templateBraceDepths[templateBraceDepths.length - 1] === braceDepth
-      ) {
-        templateBraceDepths.pop();
-        out.push("}");
-        i += 1;
-        consumeTemplateBody();
-        continue;
-      }
-      out.push(ch);
-      i += 1;
-      continue;
-    }
-    out.push(ch);
-    i += 1;
-  }
-  return out.join("");
-}
-
-/**
  * Asserts that a bundled Edge Function artifact is 100% free of runtime code
- * generation (`new Function`, direct `eval`) and legacy Elysia runtime adapters.
+ * generation (`new Function`, direct `eval`), native addons, and legacy Elysia runtime adapters.
  */
 export function verifyZeroEvalEdgeBundle(code: string, slug: string): void {
-  const executableCode = stripJsCommentsAndStringPayloads(code);
-  if (DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN.test(executableCode)) {
-    throw new Error(
-      `Function '${slug}' retains dynamic 'new Function(...)' code generation forbidden under verifyZeroEval`,
-    );
-  }
-  if (DIRECT_EVAL_CALL_PATTERN.test(executableCode)) {
-    throw new Error(
-      `Function '${slug}' retains direct 'eval(...)' execution forbidden under verifyZeroEval`,
-    );
-  }
-  if (ELYSIA_RUNTIME_MARKER_PATTERN.test(executableCode)) {
-    throw new Error(
-      `Function '${slug}' bundles runtime ElysiaAdapter code forbidden under verifyZeroEval; use @supacloud/host`,
-    );
+  try {
+    verifySelfContainedZeroEvalBundle(code, {
+      label: slug,
+      disallowEval: true,
+      disallowDynamicImport: true,
+      disallowNativeAddons: true,
+      requireSelfContained: false,
+      disallowElysiaAdapter: true,
+    });
+  } catch (err) {
+    if (err instanceof ZeroEvalBundleVerificationError) {
+      throw new Error(err.message.replace(/^Bundle '/u, "Function '"));
+    }
+    throw err;
   }
 }
 

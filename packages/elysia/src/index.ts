@@ -1,4 +1,4 @@
-import { Elysia, setupTypebox, Validator, type AnyElysia, type Context, type StatusMap } from "elysia";
+import { Elysia, ElysiaStatus, setupTypebox, Validator, type AnyElysia, type Context, type StatusMap } from "elysia";
 import type { TSchema } from "typebox";
 import type {
   CommandRuntimeAudit,
@@ -55,6 +55,7 @@ export type { HttpTelemetryEvent, HttpTelemetryObserver, HttpTraceContext } from
 import { executionTrace, observeExecution, type ExecutionObserver } from "./execution";
 import {
   createSchemaDecoder,
+  responseSchemaForStatus,
   responseStatusDeclared,
   responseStatusOf,
   SchemaContractError,
@@ -189,11 +190,19 @@ export type { SupaCloudFrameworkOptions } from "./framework";
 export type CompiledValueValidator = (value: unknown) => boolean;
 export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;
 export type CompiledQueryDecoder = (url: string) => Record<string, unknown> | undefined;
-export type CompiledResponseSerializer = (value: unknown) => string | undefined;
+export type CompiledHeadersDecoder = (
+  headersInput: Headers | Readonly<Record<string, unknown>>,
+) => Record<string, unknown> | undefined;
+export type CompiledCookieDecoder = (
+  cookieInput: string | null | undefined | Readonly<Record<string, unknown>>,
+) => Record<string, unknown> | undefined;
+export type CompiledResponseSerializer = (value: unknown, normalize?: boolean) => string | undefined;
 
 export interface CompiledRouteDecoders {
   readonly params?: CompiledParamsDecoder;
   readonly query?: CompiledQueryDecoder;
+  readonly headers?: CompiledHeadersDecoder;
+  readonly cookie?: CompiledCookieDecoder;
 }
 
 export interface CompiledRouteSerializers {
@@ -1240,12 +1249,93 @@ function controllerInstance(value: unknown): ControllerInstance | undefined {
   return isRecord(value) ? value : undefined;
 }
 
+function hasDeclaredBodyContract(route: CompiledRoute): boolean {
+  return route.body !== undefined
+    || route.schemaKinds?.body !== undefined
+    || route.validators?.body !== undefined;
+}
+
+function hasOmittedStaticInputSchemas(route: CompiledRoute): boolean {
+  return (route.parse !== "none" && route.body === undefined && typeof route.validators?.body === "function")
+    || (route.params === undefined && (typeof route.decoders?.params === "function" || typeof route.validators?.params === "function"))
+    || (route.query === undefined && (typeof route.decoders?.query === "function" || typeof route.validators?.query === "function"))
+    || (route.headers === undefined && (typeof route.decoders?.headers === "function" || typeof route.validators?.headers === "function"))
+    || (route.cookie === undefined && (typeof route.decoders?.cookie === "function" || typeof route.validators?.cookie === "function"));
+}
+
+function hasOmittedStaticResponseSchema(route: CompiledRoute): boolean {
+  if (route.responses !== undefined) {
+    return Object.values(route.responses).some((entry) => entry === true);
+  }
+  return (route.response === undefined || route.response === true)
+    && (typeof route.serializers?.response === "function" || typeof route.validators?.response === "function");
+}
+
+function selectStaticStatusEntry<T>(
+  entries: Readonly<Record<string | number, T>> | undefined,
+  status: number,
+): T | undefined {
+  if (!entries) return undefined;
+  if (Object.hasOwn(entries, status)) return entries[status];
+  const statusKey = String(status);
+  if (Object.hasOwn(entries, statusKey)) return entries[statusKey];
+  const upperFamily = `${Math.floor(status / 100)}XX`;
+  if (Object.hasOwn(entries, upperFamily)) return entries[upperFamily];
+  const lowerFamily = upperFamily.toLowerCase();
+  if (Object.hasOwn(entries, lowerFamily)) return entries[lowerFamily];
+  return Object.hasOwn(entries, "default") ? entries["default"] : undefined;
+}
+
+function validateOmittedStaticResponseValue(
+  route: CompiledRoute,
+  value: unknown,
+  configuredStatus: number | string | undefined,
+  shouldNormalize: boolean,
+): unknown {
+  if (value instanceof Response || route.nativeResponse === true) return value;
+  const status = responseStatusOf(value, configuredStatus);
+  if (status === 204 || status === 205 || status === 304) return value;
+  const payload = value instanceof ElysiaStatus ? value.response : value;
+
+  let omitted: boolean;
+  let serializer: CompiledResponseSerializer | undefined;
+  let validator: CompiledValueValidator | undefined;
+  if (route.responses !== undefined) {
+    omitted = responseSchemaForStatus(route.responses, status) === true;
+    if (!omitted) return value;
+    serializer = selectStaticStatusEntry(route.serializers?.responses, status);
+    validator = selectStaticStatusEntry(route.validators?.responses, status);
+  } else {
+    omitted = (route.response === undefined || route.response === true)
+      && (typeof route.serializers?.response === "function" || typeof route.validators?.response === "function");
+    if (!omitted) return value;
+    serializer = route.serializers?.response;
+    validator = route.validators?.response;
+  }
+
+  if (typeof serializer === "function" && payload !== undefined) {
+    const jsonBody = serializer(payload, shouldNormalize);
+    if (jsonBody === undefined) {
+      throw Object.assign(new Error("Response validation failed"), { code: "VALIDATION", type: "response" });
+    }
+    const parsedPayload: unknown = JSON.parse(jsonBody);
+    return value instanceof ElysiaStatus
+      ? new ElysiaStatus(value.status, parsedPayload, value.headers)
+      : parsedPayload;
+  }
+  if (typeof validator === "function" && !validator(payload)) {
+    throw Object.assign(new Error("Response validation failed"), { code: "VALIDATION", type: "response" });
+  }
+  return value;
+}
+
 function canUseDirectRoute(compiled: CompiledModule, controller: CompiledController, route: CompiledRoute): boolean {
   return route.executionMode === "direct" && route.directInvoker !== undefined
     && controller.scope === "application" && compiled.createRequestScope === undefined
     && compiled.aspectPipeline === undefined && (compiled.aspects?.length ?? 0) === 0
     && route.aspectPipeline === undefined && (route.aspects?.length ?? 0) === 0
-    && route.command === undefined && route.effect === undefined && route.responses === undefined;
+    && route.command === undefined && route.effect === undefined && route.responses === undefined
+    && !hasOmittedStaticInputSchemas(route) && !hasOmittedStaticResponseSchema(route);
 }
 
 function cookieValues(value: unknown): Record<string, unknown> | undefined {
@@ -1329,7 +1419,7 @@ export function createModulePlugin<
       }
       if ((route.parse !== undefined && route.parse !== "none")
         || (route.parse === "none" && (route.body !== undefined || route.contract?.body !== "domain" || !route.contract.evidence?.trim()))
-        || (route.allowDeleteBody !== undefined && (route.allowDeleteBody !== true || route.method !== "DELETE" || route.body === undefined))) {
+        || (route.allowDeleteBody !== undefined && (route.allowDeleteBody !== true || route.method !== "DELETE" || !hasDeclaredBodyContract(route)))) {
         throw new ApplicationError(
           `Invalid compiled body policy on ${route.method} ${controller.path}${route.path}`,
           { code: "ROUTE_DESCRIPTOR_UNSUPPORTED" },
@@ -1403,6 +1493,8 @@ export function createModulePlugin<
   }
   const requestContexts = new WeakMap<Request, unknown>();
   const requestCompletions = new WeakMap<Request, () => void>();
+  const decodedRequestHeaders = new WeakMap<Request, Record<string, unknown>>();
+  const decodedRequestCookies = new WeakMap<Request, Record<string, unknown>>();
   const governanceExecutor = options.commandGovernance
     ? createCommandExecutor(options.commandGovernance, options.onExecution)
     : undefined;
@@ -1508,10 +1600,93 @@ export function createModulePlugin<
           ...(tags ? { tags } : {}),
         } } : {}),
       };
+      const shouldNormalize = (options.normalize ?? true) !== false;
+      const hasStaticInputs = hasOmittedStaticInputSchemas(route);
+      const applyStaticInputs = async (context: ApplicationHttpContext<Http>): Promise<void> => {
+        if (route.params === undefined) {
+          if (typeof route.decoders?.params === "function") {
+            const rawParams: Record<string, string> = {};
+            if (isRecord(context.params)) {
+              for (const [k, v] of Object.entries(context.params)) {
+                if (v !== undefined) rawParams[k] = String(v);
+              }
+            }
+            const decoded = route.decoders.params(rawParams);
+            if (decoded === undefined) {
+              throw Object.assign(new Error("Request validation failed"), { code: "VALIDATION" });
+            }
+            context.params = decoded;
+          } else if (typeof route.validators?.params === "function" && !route.validators.params(context.params)) {
+            throw Object.assign(new Error("Request validation failed"), { code: "VALIDATION" });
+          }
+        }
+        if (route.query === undefined) {
+          if (typeof route.decoders?.query === "function") {
+            const decoded = route.decoders.query(context.request.url);
+            if (decoded === undefined) {
+              throw Object.assign(new Error("Request validation failed"), { code: "VALIDATION" });
+            }
+            context.query = decoded;
+          } else if (typeof route.validators?.query === "function" && !route.validators.query(context.query)) {
+            throw Object.assign(new Error("Request validation failed"), { code: "VALIDATION" });
+          }
+        }
+        if (route.headers === undefined) {
+          if (typeof route.decoders?.headers === "function") {
+            const decoded = route.decoders.headers(context.request.headers);
+            if (decoded === undefined) {
+              throw Object.assign(new Error("Request validation failed"), { code: "VALIDATION" });
+            }
+            decodedRequestHeaders.set(context.request, decoded);
+          } else if (typeof route.validators?.headers === "function") {
+            const hdrs = context.headers ?? Object.fromEntries(context.request.headers.entries());
+            if (!route.validators.headers(hdrs)) {
+              throw Object.assign(new Error("Request validation failed"), { code: "VALIDATION" });
+            }
+          }
+        }
+        if (route.cookie === undefined) {
+          if (typeof route.decoders?.cookie === "function") {
+            const decoded = route.decoders.cookie(context.request.headers.get("cookie"));
+            if (decoded === undefined) {
+              throw Object.assign(new Error("Request validation failed"), { code: "VALIDATION" });
+            }
+            decodedRequestCookies.set(context.request, decoded);
+          } else if (typeof route.validators?.cookie === "function") {
+            const ck = context.cookie === undefined ? {} : (cookieValues(context.cookie) ?? {});
+            if (!route.validators.cookie(ck)) {
+              throw Object.assign(new Error("Request validation failed"), { code: "VALIDATION" });
+            }
+          }
+        }
+        if (route.parse !== "none" && route.body === undefined && typeof route.validators?.body === "function") {
+          const contentType = context.request.headers.get("content-type") ?? "";
+          const isJson = contentType.includes("application/json") || contentType.includes("+json");
+          if (context.body === undefined && route.method === "DELETE" && route.allowDeleteBody === true && !context.request.bodyUsed && context.request.body !== null) {
+            const rawDeleteText = await context.request.text();
+            if (rawDeleteText.length > 0) {
+              try {
+                context.body = JSON.parse(rawDeleteText);
+              } catch {
+                throw Object.assign(new Error("Request body could not be parsed"), { code: "PARSE" });
+              }
+            }
+          }
+          if ((context.body === undefined || context.body === "") && isJson && !route.validators.body(undefined)) {
+            throw Object.assign(new Error("Request body could not be parsed"), { code: "PARSE" });
+          }
+          if (!route.validators.body(context.body)) {
+            throw Object.assign(new Error("Request validation failed"), { code: "VALIDATION" });
+          }
+        }
+      };
       const policies = compileHttpPolicies(route, path, options.httpPolicies);
-      if (policies.length > 0) {
+      if (policies.length > 0 || hasStaticInputs) {
         Object.assign(schema, {
           beforeHandle: async (context: ApplicationHttpContext<Http>) => {
+            if (hasStaticInputs) {
+              await applyStaticInputs(context);
+            }
             for (const policy of policies) {
               const result = await policy({
                 http: context,
@@ -1545,7 +1720,9 @@ export function createModulePlugin<
         || route.aspectPipeline !== undefined || (route.aspects?.length ?? 0) > 0
         || command?.aspectPipeline !== undefined || (command?.aspects?.length ?? 0) > 0;
       if (mappingPolicies.length > 0) {
-        const responseValidators = Validator.response(schema.response, { normalize: options.normalize ?? true });
+        const responseValidators = schema.response === undefined
+          ? undefined
+          : Validator.response(schema.response, { normalize: options.normalize ?? true });
         Object.assign(schema, {
           mapResponse: async (context: ApplicationHttpContext<Http> & { responseValue: unknown }) => {
             let response = context.responseValue;
@@ -1555,7 +1732,9 @@ export function createModulePlugin<
                 http: context, requestContext: requestContexts.get(context.request), response,
                 encodeResponse: (value) => {
                   const validator = responseValidators?.get(responseStatusOf(value, context.set.status));
-                  if (!validator) return value;
+                  if (!validator) {
+                    return validateOmittedStaticResponseValue(route, value, context.set.status, shouldNormalize);
+                  }
                   if (!("EncodeFrom" in validator) || typeof validator.EncodeFrom !== "function") {
                     throw new ApplicationError("Response validation failed", { code: "RESPONSE_VALIDATION_FAILED" });
                   }
@@ -1616,12 +1795,16 @@ export function createModulePlugin<
           const source =
             controller.scope === "request" ? requestScope : services;
           const instance = source?.[controller.serviceKey];
-          const normalizedCookie = ctx.cookie === undefined ? undefined : cookieValues(ctx.cookie);
+          const effectiveHeaders = decodedRequestHeaders.get(ctx.request)
+            ?? ctx.headers
+            ?? Object.fromEntries(ctx.request.headers.entries());
+          const normalizedCookie = decodedRequestCookies.get(ctx.request)
+            ?? (ctx.cookie === undefined ? undefined : cookieValues(ctx.cookie));
           const input = route.inputFields === undefined ? {
             body: route.parse === "none" ? undefined : ctx.body,
             params: ctx.params,
             query: ctx.query,
-            headers: ctx.headers ?? Object.fromEntries(ctx.request.headers.entries()),
+            headers: effectiveHeaders,
             ...(normalizedCookie === undefined ? {} : { cookie: normalizedCookie }),
             context: requestContext,
             request: ctx.request,
@@ -1632,7 +1815,7 @@ export function createModulePlugin<
             params: ctx.params,
             query: ctx.query,
             ...(route.inputFields.includes("headers")
-              ? { headers: ctx.headers ?? Object.fromEntries(ctx.request.headers.entries()) } : {}),
+              ? { headers: effectiveHeaders } : {}),
             ...(route.inputFields.includes("cookie") && normalizedCookie !== undefined
               ? { cookie: normalizedCookie } : {}),
             ...(route.inputFields.includes("context") ? { context: requestContext } : {}),
@@ -1718,7 +1901,7 @@ export function createModulePlugin<
         };
         const result = await execute();
         assertDeclaredResponseStatus(route, result, ctx.set.status);
-        return result;
+        return validateOmittedStaticResponseValue(route, result, ctx.set.status, shouldNormalize);
       };
 
       switch (route.method) {

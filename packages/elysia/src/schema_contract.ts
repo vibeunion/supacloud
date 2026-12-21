@@ -388,26 +388,41 @@ function toElysiaResponseMap(
     invalidResponseSelector(selector);
   }
 
-  if (!requiresExpansion) return responses;
+  if (!requiresExpansion) {
+    if (Object.values(responses).every((schema) => schema !== true)) return responses;
+    const filtered: Record<string | number, unknown> = {};
+    for (const [selector, schema] of Object.entries(responses)) {
+      if (schema !== true) filtered[selector] = schema;
+    }
+    return filtered;
+  }
 
   const expanded: Record<number, unknown> = {};
-  if (hasDefault) {
+  if (hasDefault && defaultSchema !== true) {
     for (let status = RESPONSE_STATUS_MIN; status <= RESPONSE_STATUS_MAX; status++) {
       expanded[status] = defaultSchema;
     }
   }
   for (const [family, schema] of families) {
     const first = family * 100;
-    for (let status = first; status < first + 100; status++) expanded[status] = schema;
+    for (let status = first; status < first + 100; status++) {
+      if (schema === true) delete expanded[status];
+      else expanded[status] = schema;
+    }
   }
-  for (const [status, schema] of exact) expanded[status] = schema;
+  for (const [status, schema] of exact) {
+    if (schema === true) delete expanded[status];
+    else expanded[status] = schema;
+  }
   return expanded;
 }
 
 function toElysiaResponseSchema(response: unknown): unknown {
+  if (response === true) return undefined;
   if (typeof response === "string" || isSchema(response) || isJsonSchemaObject(response)) return response;
   if (response === null || typeof response !== "object" || Array.isArray(response)) return response;
-  return toElysiaResponseMap(response as Readonly<Record<string | number, unknown>>);
+  const mapped = toElysiaResponseMap(response as Readonly<Record<string | number, unknown>>);
+  return Object.keys(mapped).length > 0 ? mapped : undefined;
 }
 
 /** Convert the shared contract shape to Elysia's `response` route option. */
@@ -423,8 +438,13 @@ export function toElysiaRouteSchema<const Schemas extends RouteContractSchemas>(
   if (contract.query !== undefined) schema.query = contract.query;
   if (contract.headers !== undefined) schema.headers = contract.headers;
   if (contract.cookie !== undefined) schema.cookie = contract.cookie;
-  if (contract.responses !== undefined) schema.response = toElysiaResponseMap(contract.responses);
-  else if (contract.response !== undefined) schema.response = toElysiaResponseSchema(contract.response);
+  if (contract.responses !== undefined) {
+    const mapped = toElysiaResponseMap(contract.responses);
+    if (Object.keys(mapped).length > 0) schema.response = mapped;
+  } else if (contract.response !== undefined) {
+    const mapped = toElysiaResponseSchema(contract.response);
+    if (mapped !== undefined) schema.response = mapped;
+  }
   return schema as unknown as InputSchema<never> & Record<string, unknown>;
 }
 

@@ -1,13 +1,14 @@
 /**
  * Zero-eval static single-pass JSON response serializer + validator codegen
- * for `@supacloud/compiler` and `@supacloud/elysia/bun-native`.
+ * for `@supacloud/compiler`, `@supacloud/host`, and `@supacloud/elysia`.
  *
  * Eliminates the dual-pass overhead of running a TypeBox response validator
- * followed by `JSON.stringify(output)` by emitting specialized TypeScript
- * functions (`(value: unknown) => string | undefined`) that validate types,
- * numeric bounds, string lengths/formats/patterns, union branches, defaults,
- * and `additionalProperties: false` while building the serialized JSON string
- * in a single pass.
+ * followed by `JSON.stringify(output)` (and `Value.Clean(structuredClone)` when
+ * `normalize: true` strips undeclared columns) by emitting specialized TypeScript
+ * functions (`(value: unknown, normalize?: boolean) => string | undefined`) that
+ * validate types, numeric bounds, string lengths/formats/patterns, union branches,
+ * tuples, records, `allOf`, defaults, and `additionalProperties: false` while
+ * building the serialized JSON string in a single pass.
  */
 import type { TSchema } from "typebox";
 
@@ -26,19 +27,31 @@ const UNSUPPORTED_SERIALIZER_KEYWORDS = new Set<string>([
   "$dynamicRef",
   "$recursiveRef",
   "oneOf",
-  "allOf",
   "not",
   "if",
   "then",
   "else",
-  "patternProperties",
   "dependencies",
   "dependentSchemas",
   "dependentRequired",
-  "prefixItems",
   "contains",
   "x-supacloud-http-coerce",
 ]);
+
+function extractCatchAllPatternRecord(schema: Record<string, unknown>): Record<string, unknown> | undefined | null {
+  const raw = schema["patternProperties"];
+  if (raw === undefined) return undefined;
+  if (!isPlainRecord(raw)) return null;
+  const entries = Object.entries(raw);
+  if (
+    entries.length === 1
+    && (entries[0]![0] === "^.*$" || entries[0]![0] === "^(.*)$")
+    && isPlainRecord(entries[0]![1])
+  ) {
+    return entries[0]![1];
+  }
+  return null;
+}
 
 const SUPPORTED_STRING_FORMATS = new Set<string>([
   "uuid",
@@ -94,6 +107,43 @@ function isOpaqueSchemaNode(schema: Record<string, unknown>): boolean {
   return Object.keys(schema).length === 0;
 }
 
+function mergeSerializerAllOfObject(schema: Record<string, unknown>): Record<string, unknown> | undefined {
+  const allOf = schema["allOf"];
+  if (!isUnknownArray(allOf) || allOf.length === 0) return undefined;
+  const mergedProps: Record<string, unknown> = {};
+  const mergedRequired = new Set<string>();
+  let strictAdditional = schema["additionalProperties"] === false;
+  for (const rawMember of allOf) {
+    if (!isPlainRecord(rawMember)) return undefined;
+    const member = isUnknownArray(rawMember["allOf"]) ? mergeSerializerAllOfObject(rawMember) : rawMember;
+    if (!member || member["type"] !== "object" || !isPlainRecord(member["properties"])) return undefined;
+    if (member["additionalProperties"] === false) strictAdditional = true;
+    if (member["additionalProperties"] !== undefined && typeof member["additionalProperties"] !== "boolean") {
+      return undefined;
+    }
+    for (const [k, v] of Object.entries(member["properties"])) mergedProps[k] = v;
+    if (isUnknownArray(member["required"])) {
+      for (const reqKey of member["required"]) {
+        if (typeof reqKey === "string") mergedRequired.add(reqKey);
+      }
+    }
+  }
+  if (isPlainRecord(schema["properties"])) {
+    for (const [k, v] of Object.entries(schema["properties"])) mergedProps[k] = v;
+  }
+  if (isUnknownArray(schema["required"])) {
+    for (const reqKey of schema["required"]) {
+      if (typeof reqKey === "string") mergedRequired.add(reqKey);
+    }
+  }
+  return {
+    type: "object",
+    properties: mergedProps,
+    ...(mergedRequired.size > 0 ? { required: [...mergedRequired] } : {}),
+    ...(strictAdditional ? { additionalProperties: false } : {}),
+  };
+}
+
 export function canCompileStaticResponseSerializer(
   candidate: unknown,
   seen: ReadonlySet<object> = new Set<object>(),
@@ -114,6 +164,11 @@ export function canCompileStaticResponseSerializer(
 
   const nextSeen = new Set<object>(seen);
   nextSeen.add(candidate);
+
+  if (isUnknownArray(candidate["allOf"])) {
+    const merged = mergeSerializerAllOfObject(candidate);
+    return merged !== undefined && canCompileStaticResponseSerializer(merged, nextSeen);
+  }
 
   if ("const" in candidate) {
     return isJsonPrimitive(candidate["const"]);
@@ -139,16 +194,39 @@ export function canCompileStaticResponseSerializer(
     return true;
   }
   if (t === "array") {
+    const prefixItems = candidate["prefixItems"];
+    if (isUnknownArray(prefixItems)) {
+      if (prefixItems.length === 0) return false;
+      const items = candidate["items"];
+      if (items !== undefined && typeof items !== "boolean" && !isPlainRecord(items)) return false;
+      if (isPlainRecord(items) && !canCompileStaticResponseSerializer(items, nextSeen)) return false;
+      return prefixItems.every((el: unknown) => canCompileStaticResponseSerializer(el, nextSeen));
+    }
     const items = candidate["items"];
+    if (isUnknownArray(items)) {
+      return items.length > 0 && items.every((el: unknown) => canCompileStaticResponseSerializer(el, nextSeen));
+    }
     return isPlainRecord(items) && canCompileStaticResponseSerializer(items, nextSeen);
   }
   if (t === "object") {
-    const addl = candidate["additionalProperties"];
-    if (addl !== undefined && typeof addl !== "boolean") return false;
     if (typeof candidate["minProperties"] === "number" || typeof candidate["maxProperties"] === "number") {
       return false;
     }
+    const catchAllPattern = extractCatchAllPatternRecord(candidate);
+    if (catchAllPattern === null) return false;
+    if (catchAllPattern !== undefined && !canCompileStaticResponseSerializer(catchAllPattern, nextSeen)) {
+      return false;
+    }
+    const addl = candidate["additionalProperties"];
+    if (addl !== undefined && typeof addl !== "boolean") {
+      if (!isPlainRecord(addl) || !canCompileStaticResponseSerializer(addl, nextSeen)) {
+        return false;
+      }
+    }
     const props = candidate["properties"];
+    if (props === undefined) {
+      return isPlainRecord(addl) || catchAllPattern !== undefined;
+    }
     if (!isPlainRecord(props)) return false;
     for (const propSchema of Object.values(props)) {
       if (!canCompileStaticResponseSerializer(propSchema, nextSeen)) return false;
@@ -245,10 +323,13 @@ function renderNumberValidationExpr(
 function renderNodeSerializerLines(
   inputExpr: string,
   outJsonVar: string,
-  schema: Record<string, unknown>,
+  rawSchema: Record<string, unknown>,
   uid: string,
   flags: SerializerHelperFlags,
 ): string[] {
+  const schema = isUnknownArray(rawSchema["allOf"])
+    ? (mergeSerializerAllOfObject(rawSchema) ?? rawSchema)
+    : rawSchema;
   const lines: string[] = [];
 
   if ("const" in schema) {
@@ -333,8 +414,41 @@ function renderNodeSerializerLines(
   }
 
   if (t === "array") {
-    const itemSchema = isPlainRecord(schema["items"]) ? schema["items"] : {};
     const arrVar = `${uid}_arr`;
+    const tupleSchemas = isUnknownArray(schema["prefixItems"])
+      ? schema["prefixItems"].filter((el: unknown): el is Record<string, unknown> => isPlainRecord(el))
+      : (isUnknownArray(schema["items"])
+        ? schema["items"].filter((el: unknown): el is Record<string, unknown> => isPlainRecord(el))
+        : undefined);
+
+    if (tupleSchemas !== undefined) {
+      const disallowExtra = schema["items"] === false || schema["additionalItems"] === false;
+      lines.push(`if (Array.isArray(${inputExpr})) {`);
+      lines.push(`  const ${arrVar}: readonly unknown[] = ${inputExpr};`);
+      lines.push(`  if (${arrVar}.length >= ${String(tupleSchemas.length)}${disallowExtra ? ` && ${arrVar}.length <= ${String(tupleSchemas.length)}` : ""}) {`);
+      lines.push(`    let ${uid}_buf: string = "[";`);
+      lines.push(`    let ${uid}_ok: boolean = true;`);
+      for (let tIdx: number = 0; tIdx < tupleSchemas.length; tIdx += 1) {
+        const tSchema = tupleSchemas[tIdx];
+        if (!tSchema) continue;
+        const tUid = `${uid}_tup${String(tIdx)}`;
+        lines.push(`    if (${uid}_ok) {`);
+        lines.push(`      let ${tUid}_json: string | undefined = undefined;`);
+        for (const sub of renderNodeSerializerLines(`${arrVar}[${String(tIdx)}]`, `${tUid}_json`, tSchema, tUid, flags)) {
+          lines.push(`      ${sub}`);
+        }
+        lines.push(`      if (${tUid}_json === undefined) { ${uid}_ok = false; } else {`);
+        lines.push(`        ${uid}_buf += ${tIdx > 0 ? '"," + ' : ""}${tUid}_json;`);
+        lines.push(`      }`);
+        lines.push(`    }`);
+      }
+      lines.push(`    if (${uid}_ok) { ${outJsonVar} = ${uid}_buf + "]"; }`);
+      lines.push(`  }`);
+      lines.push(`}`);
+      return lines;
+    }
+
+    const itemSchema = isPlainRecord(schema["items"]) ? schema["items"] : {};
     lines.push(`if (Array.isArray(${inputExpr})) {`);
     lines.push(`  const ${arrVar}: readonly unknown[] = ${inputExpr};`);
     const bounds: string[] = [];
@@ -387,7 +501,11 @@ function renderNodeSerializerLines(
     const requiredSet = new Set<string>(
       isUnknownArray(reqArr) ? reqArr.filter((k: unknown): k is string => typeof k === "string") : [],
     );
-    const strictAdditional = schema["additionalProperties"] === false;
+    const addl = schema["additionalProperties"];
+    const catchAllPattern = extractCatchAllPatternRecord(schema);
+    const strictAdditional = addl === false && !catchAllPattern;
+    const recordValueSchema = isPlainRecord(addl) ? addl : (catchAllPattern ?? undefined);
+    const passthroughAdditional = addl === true;
 
     lines.push(`if (__scSerIsRecord(${inputExpr})) {`);
     lines.push(`  const ${objVar}: Record<string, unknown> = ${inputExpr};`);
@@ -448,11 +566,32 @@ function renderNodeSerializerLines(
     }
 
     if (strictAdditional) {
-      lines.push(`  if (${uid}_ok && Object.keys(${objVar}).length !== ${uid}_knownKeys) { ${uid}_ok = false; }`);
-    } else if (schema["additionalProperties"] !== false) {
+      lines.push(`  if (${uid}_ok && !normalize && Object.keys(${objVar}).length !== ${uid}_knownKeys) { ${uid}_ok = false; }`);
+    } else if (recordValueSchema) {
       flags.usesJsonStr = true;
       const declaredKeysExpr = `new Set<string>(${JSON.stringify(propEntries.map(([k]) => k))})`;
       lines.push(`  if (${uid}_ok) {`);
+      lines.push(`    const ${uid}_decl = ${declaredKeysExpr};`);
+      lines.push(`    for (const ${uid}_ek of Object.keys(${objVar})) {`);
+      lines.push(`      if (!${uid}_decl.has(${uid}_ek)) {`);
+      lines.push(`        const ${uid}_ev: unknown = ${objVar}[${uid}_ek];`);
+      lines.push(`        if (${uid}_ev !== undefined) {`);
+      lines.push(`          let ${uid}_es: string | undefined = undefined;`);
+      for (const sub of renderNodeSerializerLines(`${uid}_ev`, `${uid}_es`, recordValueSchema, `${uid}_rv`, flags)) {
+        lines.push(`          ${sub}`);
+      }
+      lines.push(`          if (${uid}_es === undefined) { ${uid}_ok = false; break; }`);
+      lines.push(`          ${uid}_buf += (${uid}_comma ? "," : "") + __scSerJsonStr(${uid}_ek) + ":" + ${uid}_es;`);
+      lines.push(`          ${uid}_comma = true;`);
+      lines.push(`        }`);
+      lines.push(`      }`);
+      lines.push(`    }`);
+      lines.push(`  }`);
+    } else {
+      flags.usesJsonStr = true;
+      const declaredKeysExpr = `new Set<string>(${JSON.stringify(propEntries.map(([k]) => k))})`;
+      const condExpr = passthroughAdditional ? `${uid}_ok` : `${uid}_ok && !normalize`;
+      lines.push(`  if (${condExpr}) {`);
       lines.push(`    const ${uid}_decl = ${declaredKeysExpr};`);
       lines.push(`    for (const ${uid}_ek of Object.keys(${objVar})) {`);
       lines.push(`      if (!${uid}_decl.has(${uid}_ek)) {`);
@@ -505,7 +644,7 @@ function assembleSerializersBlock(
     const bodyLines = renderNodeSerializerLines("value", "outJson", entry.schema, "r", flags);
     fnBlocks.push(
       [
-        `${fnKeyword} ${entry.exportName}(value: unknown): string | undefined {`,
+        `${fnKeyword} ${entry.exportName}(value: unknown, normalize: boolean = false): string | undefined {`,
         `  let outJson: string | undefined = undefined;`,
         ...bodyLines.map((l) => `  ${l}`),
         `  return outJson;`,

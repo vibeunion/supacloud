@@ -7,6 +7,18 @@ declare module "@supacloud/db-zenstack" {
   export class BunPostgresDialect {
     constructor(...args: unknown[]);
   }
+  export class BunSqlCursorStreamingUnsupportedError extends Error {
+    readonly code: "BUN_SQL_CURSOR_STREAMING_UNSUPPORTED";
+  }
+  export const BUN_POSTGRES_DIALECT_CAPABILITIES: {
+    readonly transactions: true;
+    readonly savepoints: true;
+    readonly transactionalRlsSessionContext: true;
+    readonly jsonbParameters: true;
+    readonly arrayParameters: true;
+    readonly cursorStreaming: false;
+  };
+  export type BunPostgresDialectCapabilities = typeof BUN_POSTGRES_DIALECT_CAPABILITIES;
   export type BunSqlPool = unknown;
   export type ModelClient = unknown;
   export type ModelCommandTransaction = unknown;

@@ -1,0 +1,319 @@
+/**
+ * Universal Stage-1 / Stage-2 self-contained & zero-eval JavaScript bundle verifier
+ * shared across `delivery-bundle.ts`, `edge-bundle.ts`, and `standalone-binary.ts`.
+ *
+ * Enforces:
+ * - Zero dynamic code generation (`new Function(...)`, direct `eval(...)`, `node:vm`)
+ * - Zero dynamic `import(...)` expressions
+ * - Zero native addon loaders (`process.dlopen`, `bun:ffi`, `.node` binaries)
+ * - Self-contained bundle imports (only Node builtins and non-FFI `bun`/`bun:*` allowed)
+ * - Optional strict zero-Elysia enforcement (`ElysiaAdapter` rejected on `bun-native` / Edge AOT)
+ */
+import { isBuiltin } from "node:module";
+
+export type ZeroEvalBundleViolationCode =
+  | "DYNAMIC_FUNCTION_CONSTRUCTOR"
+  | "DIRECT_EVAL_CALL"
+  | "VM_CODEGEN_IMPORT"
+  | "DYNAMIC_IMPORT"
+  | "NATIVE_ADDON_LOAD"
+  | "EXTERNAL_PACKAGE_IMPORT"
+  | "ELYSIA_RUNTIME_ADAPTER";
+
+export class ZeroEvalBundleVerificationError extends Error {
+  readonly code: ZeroEvalBundleViolationCode;
+  readonly label: string;
+
+  constructor(code: ZeroEvalBundleViolationCode, label: string, message: string) {
+    super(message);
+    this.name = "ZeroEvalBundleVerificationError";
+    this.code = code;
+    this.label = label;
+  }
+}
+
+export interface VerifySelfContainedZeroEvalOptions {
+  /** Human-readable bundle or target label for diagnostics. */
+  readonly label: string;
+  /** Reject `new Function(...)`, direct `eval(...)`, and `node:vm` imports (default: `true`). */
+  readonly disallowEval?: boolean;
+  /** Reject dynamic `import(...)` calls (default: `true`). */
+  readonly disallowDynamicImport?: boolean;
+  /** Reject `.node` native addons, `process.dlopen`, and `bun:ffi` (default: `true`). */
+  readonly disallowNativeAddons?: boolean;
+  /** Reject any external non-builtin `import` / `export` / `require` specifiers (default: `true`). */
+  readonly requireSelfContained?: boolean;
+  /** Reject bundled `ElysiaAdapter` runtime classes (default: `false`). */
+  readonly disallowElysiaAdapter?: boolean;
+}
+
+export interface VerifiedZeroEvalBundleSummary {
+  readonly runtimeImports: readonly string[];
+}
+
+const DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN = /\bnew\s+Function\s*\(/u;
+const DIRECT_EVAL_CALL_PATTERN = /(?:^|[^.\w$])eval\s*\(/u;
+const DYNAMIC_IMPORT_CALL_PATTERN = /(?:^|[^.\w$])import\s*\(/u;
+const DYNAMIC_REQUIRE_CALL_PATTERN = /(?:^|[^.\w$])(?:__require|require)\s*\(\s*[^"'\s)]/u;
+const IMPORT_META_REQUIRE_DYNAMIC_PATTERN = /\bimport\.meta\.require\s*\(\s*[^"'\s)]/u;
+const IMPORT_META_REQUIRE_LITERAL_PATTERN = /\bimport\.meta\.require\s*\(\s*(["'])([^"']*)\1\s*\)/gu;
+const CUSTOM_REQUIRE_LITERAL_PATTERN = /\b__require\s*\(\s*(["'])([^"']*)\1\s*\)/gu;
+const DLOPEN_CALL_PATTERN = /\bdlopen\s*\(/u;
+const ELYSIA_RUNTIME_MARKER_PATTERN = /\bElysiaAdapter\b/u;
+const VM_BUILTIN_SPECIFIER_PATTERN = /^(?:node:)?vm(?:\/promises)?$/u;
+const FFI_BUILTIN_SPECIFIER_PATTERN = /^bun:ffi$/u;
+const NATIVE_NODE_ADDON_PATTERN = /\.node(?:[?#].*)?$/iu;
+
+/**
+ * Masks comments and non-interpolated string characters with spaces while keeping
+ * `${...}` template expression payloads intact so zero-eval pattern scans never
+ * false-positive on error messages or string literals.
+ */
+export function stripJsCommentsAndStringPayloads(source: string): string {
+  const out: string[] = [];
+  const templateBraceDepths: number[] = [];
+  let braceDepth = 0;
+  let i = 0;
+  const len = source.length;
+
+  const consumeTemplateBody = (): void => {
+    while (i < len) {
+      const c = source[i]!;
+      if (c === "\\") {
+        out.push("  ");
+        i += 2;
+        continue;
+      }
+      if (c === "`") {
+        out.push("`");
+        i += 1;
+        return;
+      }
+      if (c === "$" && source[i + 1] === "{") {
+        out.push("${");
+        i += 2;
+        templateBraceDepths.push(braceDepth);
+        braceDepth += 1;
+        return;
+      }
+      out.push(c === "\n" ? "\n" : " ");
+      i += 1;
+    }
+  };
+
+  while (i < len) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (ch === "/" && next === "/") {
+      out.push("  ");
+      i += 2;
+      while (i < len && source[i] !== "\n") {
+        out.push(" ");
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out.push("  ");
+      i += 2;
+      while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
+        out.push(source[i] === "\n" ? "\n" : " ");
+        i += 1;
+      }
+      if (i < len) {
+        out.push("  ");
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === "\"" || ch === "'") {
+      const quote = ch;
+      out.push(quote);
+      i += 1;
+      while (i < len) {
+        const cur = source[i]!;
+        if (cur === "\\") {
+          out.push("  ");
+          i += 2;
+          continue;
+        }
+        if (cur === quote) {
+          out.push(quote);
+          i += 1;
+          break;
+        }
+        out.push(cur === "\n" ? "\n" : " ");
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      out.push("`");
+      i += 1;
+      consumeTemplateBody();
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth += 1;
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+    if (ch === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+      if (
+        templateBraceDepths.length > 0
+        && templateBraceDepths[templateBraceDepths.length - 1] === braceDepth
+      ) {
+        templateBraceDepths.pop();
+        out.push("}");
+        i += 1;
+        consumeTemplateBody();
+        continue;
+      }
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join("");
+}
+
+function isAllowedRuntimeBuiltin(specifier: string): boolean {
+  return isBuiltin(specifier) || specifier === "bun" || specifier.startsWith("bun:");
+}
+
+let jsImportScanner: { scanImports(code: string): Iterable<{ kind: string; path: string }> } | undefined;
+
+function scanJsImports(code: string): Iterable<{ kind: string; path: string }> {
+  if (typeof Bun === "undefined" || typeof Bun.Transpiler !== "function") return [];
+  jsImportScanner ??= new Bun.Transpiler({ loader: "js" });
+  return jsImportScanner.scanImports(code);
+}
+
+/**
+ * Synchronously verifies that a JavaScript bundle is self-contained, free of
+ * dynamic code evaluation (`eval` / `new Function` / `node:vm`), free of dynamic
+ * `import(...)`, and free of native `.node` / `dlopen` / `bun:ffi` addons.
+ */
+export function verifySelfContainedZeroEvalBundle(
+  code: string,
+  options: VerifySelfContainedZeroEvalOptions,
+): VerifiedZeroEvalBundleSummary {
+  const {
+    label,
+    disallowEval = true,
+    disallowDynamicImport = true,
+    disallowNativeAddons = true,
+    requireSelfContained = true,
+    disallowElysiaAdapter = false,
+  } = options;
+
+  const executableCode = stripJsCommentsAndStringPayloads(code);
+
+  if (disallowEval) {
+    if (DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN.test(executableCode)) {
+      throw new ZeroEvalBundleVerificationError(
+        "DYNAMIC_FUNCTION_CONSTRUCTOR",
+        label,
+        `Bundle '${label}' retains dynamic 'new Function(...)' code generation forbidden under verifyZeroEval`,
+      );
+    }
+    if (DIRECT_EVAL_CALL_PATTERN.test(executableCode)) {
+      throw new ZeroEvalBundleVerificationError(
+        "DIRECT_EVAL_CALL",
+        label,
+        `Bundle '${label}' retains direct 'eval(...)' execution forbidden under verifyZeroEval`,
+      );
+    }
+  }
+
+  if (disallowDynamicImport && DYNAMIC_IMPORT_CALL_PATTERN.test(executableCode)) {
+    throw new ZeroEvalBundleVerificationError(
+      "DYNAMIC_IMPORT",
+      label,
+      `Bundle '${label}' contains a dynamic 'import(...)' expression forbidden in verified self-contained bundles`,
+    );
+  }
+
+  if (disallowNativeAddons && DLOPEN_CALL_PATTERN.test(executableCode)) {
+    throw new ZeroEvalBundleVerificationError(
+      "NATIVE_ADDON_LOAD",
+      label,
+      `Bundle '${label}' invokes native addon loader 'dlopen(...)' forbidden in verified self-contained bundles`,
+    );
+  }
+
+  if (disallowElysiaAdapter && ELYSIA_RUNTIME_MARKER_PATTERN.test(executableCode)) {
+    throw new ZeroEvalBundleVerificationError(
+      "ELYSIA_RUNTIME_ADAPTER",
+      label,
+      `Bundle '${label}' bundles runtime ElysiaAdapter code forbidden under verifyZeroEval; use @supacloud/host`,
+    );
+  }
+
+  if (
+    requireSelfContained
+    && (DYNAMIC_REQUIRE_CALL_PATTERN.test(executableCode) || IMPORT_META_REQUIRE_DYNAMIC_PATTERN.test(executableCode))
+  ) {
+    throw new ZeroEvalBundleVerificationError(
+      "EXTERNAL_PACKAGE_IMPORT",
+      label,
+      `Independent bundle '${label}' contains a non-static require(...) expression.`,
+    );
+  }
+
+  const runtimeImports = new Set<string>();
+
+  const inspectSpecifier = (specifierText: string): void => {
+    if (disallowNativeAddons && (NATIVE_NODE_ADDON_PATTERN.test(specifierText) || FFI_BUILTIN_SPECIFIER_PATTERN.test(specifierText))) {
+      throw new ZeroEvalBundleVerificationError(
+        "NATIVE_ADDON_LOAD",
+        label,
+        `Bundle '${label}' references native addon or FFI module '${specifierText}' forbidden in verified bundles`,
+      );
+    }
+    if (disallowEval && VM_BUILTIN_SPECIFIER_PATTERN.test(specifierText)) {
+      throw new ZeroEvalBundleVerificationError(
+        "VM_CODEGEN_IMPORT",
+        label,
+        `Bundle '${label}' imports '${specifierText}', which permits dynamic code evaluation forbidden under verifyZeroEval`,
+      );
+    }
+    if (isAllowedRuntimeBuiltin(specifierText)) {
+      runtimeImports.add(specifierText);
+      return;
+    }
+    if (requireSelfContained) {
+      throw new ZeroEvalBundleVerificationError(
+        "EXTERNAL_PACKAGE_IMPORT",
+        label,
+        `Independent bundles cannot retain external package imports ('${specifierText}').`,
+      );
+    }
+  };
+
+  for (const imported of scanJsImports(code)) {
+    if (disallowDynamicImport && imported.kind === "dynamic-import") {
+      throw new ZeroEvalBundleVerificationError(
+        "DYNAMIC_IMPORT",
+        label,
+        `Bundle '${label}' contains a dynamic 'import(...)' expression forbidden in verified self-contained bundles`,
+      );
+    }
+    inspectSpecifier(imported.path);
+  }
+
+  for (const match of code.matchAll(IMPORT_META_REQUIRE_LITERAL_PATTERN)) {
+    if (match[2] !== undefined) inspectSpecifier(match[2]);
+  }
+  for (const match of code.matchAll(CUSTOM_REQUIRE_LITERAL_PATTERN)) {
+    if (match[2] !== undefined) inspectSpecifier(match[2]);
+  }
+
+  return {
+    runtimeImports: [...runtimeImports].sort(),
+  };
+}

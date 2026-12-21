@@ -679,6 +679,21 @@ class ListCaseQuery {}
   },
 });
 // A tenant-scoped @Job must inject JOB_CONTEXT.`,
+  SC4101: `const TransformBody = Type.Transform(Type.String())
+  .Decode((raw) => Number(raw))
+  .Encode((num) => String(num));
+@Controller("/items")
+class ItemController {
+  @Post("/", { body: TransformBody })
+  create(@Body() body: unknown) { return body; }
+}`,
+  SC4102: `// warnOnAotFallback: true or requireStaticAot: true
+const DynamicBody = loadSchemaAtRuntime();
+@Controller("/items")
+class ItemController {
+  @Post("/", { body: DynamicBody })
+  create(@Body() body: unknown) { return body; }
+}`,
 };
 
 const ROOT = resolve(import.meta.dir, "..");

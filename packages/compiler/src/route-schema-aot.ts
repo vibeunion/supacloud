@@ -25,6 +25,7 @@ import {
   hasHttpStringCoerceHint,
   renderInlineHttpDecodersBlock,
   type StaticHttpDecoderEntry,
+  type StaticHttpDecoderKind,
 } from "./http-decoder-aot";
 import {
   canCompileStaticResponseSerializer,
@@ -123,7 +124,7 @@ export interface AotRouteCoverageEntry {
   readonly executionMode: "direct" | "pipeline";
   readonly pipelineReasons: readonly AotPipelineReason[];
   readonly staticValidators: readonly string[];
-  readonly staticDecoders: readonly ("params" | "query")[];
+  readonly staticDecoders: readonly StaticHttpDecoderKind[];
   readonly staticSerializers: readonly string[];
   readonly fallbacks: readonly AotFallbackEntry[];
 }
@@ -1886,7 +1887,7 @@ export function collectCompiledRouteValidators(
   const registerHttpDecoder = (
     importPath: string | undefined,
     symbol: string,
-    kind: "params" | "query",
+    kind: StaticHttpDecoderKind,
   ): string | undefined => {
     if (!enableInlineDecoders) return undefined;
     const key = `${kind}:${routeSchemaGraphKey(importPath, symbol)}`;
@@ -1900,7 +1901,13 @@ export function collectCompiledRouteValidators(
       return undefined;
     }
     const pascal = sanitizeIdentifierPart(symbol);
-    const prefix = kind === "params" ? "__aotDecodeParams_" : "__aotDecodeQuery_";
+    const prefix = kind === "params"
+      ? "__aotDecodeParams_"
+      : kind === "query"
+        ? "__aotDecodeQuery_"
+        : kind === "headers"
+          ? "__aotDecodeHeaders_"
+          : "__aotDecodeCookie_";
     const fnName = uniqueName(`${prefix}${pascal}`, usedInlineNames);
     decoderNameBySchemaKey.set(key, fnName);
     decoderEntries.push({ exportName: fnName, kind, schema });
@@ -1962,7 +1969,7 @@ export function collectCompiledRouteValidators(
           const importPath = controller.schemaImports?.[symbol];
 
           let fieldCovered: boolean = false;
-          if (field === "params" || field === "query") {
+          if (field === "params" || field === "query" || field === "headers" || field === "cookie") {
             const decName = registerHttpDecoder(importPath, symbol, field);
             if (decName) {
               decoderProps.push(`${field}: ${decName}`);
@@ -2140,7 +2147,7 @@ export function inspectAotCoverage(
   const classifySymbol = (
     importPath: string | undefined,
     symbol: string,
-    mode: "validator" | "params-decoder" | "query-decoder" | "response-serializer",
+    mode: "validator" | "http-decoder" | "response-serializer",
   ): { readonly ok: true } | { readonly ok: false; readonly reason: StaticRouteSchemaSkipReason } => {
     const exactKey = routeSchemaGraphKey(importPath, symbol);
     const skip = parseSkipReason(routeSchemaSkips[exactKey] ?? routeSchemaSkips[routeSchemaGraphKey(undefined, symbol)]);
@@ -2158,7 +2165,7 @@ export function inspectAotCoverage(
     if (!expanded) {
       return { ok: false, reason: "unsupported-json-schema" };
     }
-    if (mode === "params-decoder" || mode === "query-decoder") {
+    if (mode === "http-decoder") {
       if (canCompileStaticHttpDecoder(expanded)) return { ok: true };
       if (canCompileStaticTypeBoxSchema(expanded)) return { ok: true };
       return {
@@ -2191,7 +2198,7 @@ export function inspectAotCoverage(
         const hasResponseMap = responseEntries.length > 0;
 
         const staticValidators: string[] = [];
-        const staticDecoders: Array<"params" | "query"> = [];
+        const staticDecoders: StaticHttpDecoderKind[] = [];
         const staticSerializers: string[] = [];
         const fallbacks: AotFallbackEntry[] = [];
 
@@ -2203,11 +2210,11 @@ export function inspectAotCoverage(
           if (!symbol) continue;
           const importPath = controller.schemaImports?.[symbol];
 
-          if (field === "params" || field === "query") {
+          if (field === "params" || field === "query" || field === "headers" || field === "cookie") {
             const decCheck = classifySymbol(
               importPath,
               symbol,
-              field === "params" ? "params-decoder" : "query-decoder",
+              "http-decoder",
             );
             const raw = routeSchemas[routeSchemaGraphKey(importPath, symbol)] ?? catalogSchemas?.get(symbol);
             const expanded = isTSchemaRecord(raw) ? expandNonRecursiveJsonRefs(raw, externalRefIndex) : undefined;

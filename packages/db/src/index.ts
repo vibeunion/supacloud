@@ -148,7 +148,11 @@ export { isSafeDefinerSearchPath } from "./search-path";
 export { COMMAND_RECEIPT_SQL, COMMAND_PERSISTENCE_SQL, COMMAND_PERSISTENCE_UPGRADE_SQL } from "./command-schema";
 export { defineReadQuery, decodePostrustQuery, QueryBoundaryError, type QueryEvent, type QueryObserver, type ReadQueryDefinition } from "./query";
 export {
-  createPostgresCommandStore, type CommandDatabase, type CommandTransaction, type CommandSubmissionBinding,
+  COMMAND_LEDGER_SQL,
+  createPostgresCommandStore,
+  type CommandDatabase,
+  type CommandTransaction,
+  type CommandSubmissionBinding,
 } from "./command-adapter";
 
 export {
