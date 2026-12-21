@@ -1,9 +1,12 @@
 name: Rust Services
 
-# All 26 platform crates under crates/ share a single Cargo workspace
-# (crates/Cargo.toml) and a single lock file (crates/Cargo.lock). This workflow
-# gates format, lints, tests, release builds, and lock-file consistency across
-# every workspace member.
+# All 24 platform crates under crates/ share a single Cargo workspace
+# (crates/Cargo.toml) and a single lock file (crates/Cargo.lock).
+#
+# PRs run rust-fmt, rust-clippy, and 4 domain-grouped rust-test jobs sharing a
+# single rust-cache key (avoiding both 24x duplication and single-job OOM/link
+# spikes). Heavy release LTO builds and ONNX feature builds run only on
+# main/dev pushes, nightly schedules, or manual workflow_dispatch.
 
 on:
   pull_request:
@@ -23,6 +26,10 @@ on:
       - "crates/**"
       - "rust-toolchain.toml"
       - ".github/workflows/rust.yml"
+  schedule:
+    # Nightly ONNX & release verification at 02:30 UTC
+    - cron: "30 2 * * *"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -37,39 +44,10 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
-  crate:
-    name: ${{ matrix.crate }}
+  rust-fmt:
+    name: Rust Format & Lockfile
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        crate:
-          - image-core
-          - image-gateway
-          - runtime-core
-          - realtime-core
-          - jit-gateway
-          - realtime-gateway
-          - contracts
-          - fs-authority
-          - opsd
-          - data-gateway
-          - worker-supervisor
-          - pingap-edge
-          - meta-db
-          - control-bff
-          - studio-host
-          - admin-cli
-          - edge-supervisor
-          - db-governance
-          - cli
-          - installer
-          - repo-doctor
-          - platformd
-          - pdf-helper
-          - office-converter
-
+    timeout-minutes: 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -80,53 +58,187 @@ jobs:
           cargo --version
           rustc --version
 
-      - name: Restore the cargo cache
+      - name: Check lock file and formatting
+        working-directory: crates
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo fmt --all --check
+
+  rust-clippy:
+    name: Rust Workspace Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain
+          cargo --version
+          rustc --version
+
+      - name: Install protobuf compiler for Pingap/etcd builds
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Restore shared workspace cargo cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates -> target
-          key: workspace-${{ matrix.crate }}
+          shared-key: rust-workspace-check
+
+      - name: Lint workspace
+        working-directory: crates
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  rust-test:
+    name: Rust Test (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: control-plane
+            needs_protoc: false
+            needs_wal2json: false
+            packages: >-
+              -p supacloud-contracts
+              -p supacloud-fs-authority
+              -p supacloud-runtime-core
+              -p supacloud-meta-db
+              -p supacloud-control-bff
+              -p supacloud-studio-host
+              -p supacloud-db-governance
+          - group: data-edge
+            needs_protoc: true
+            needs_wal2json: false
+            packages: >-
+              -p supacloud-opsd
+              -p supacloud-data-gateway
+              -p supacloud-worker-supervisor
+              -p supacloud-jit-gateway
+              -p supacloud-pingap-edge
+              -p supacloud-edge-supervisor
+              -p supacloud-platformd
+          - group: realtime
+            needs_protoc: false
+            needs_wal2json: true
+            packages: >-
+              -p supacloud-realtime-core
+              -p supacloud-realtime-gateway
+          - group: media-docs-cli
+            needs_protoc: false
+            needs_wal2json: false
+            packages: >-
+              -p supacloud-image-core
+              -p supacloud-image-gateway
+              -p supacloud-pdf-helper
+              -p supacloud-office-converter
+              -p supacloud-admin-cli
+              -p supacloud-cli
+              -p supacloud-installer
+              -p supacloud-repo-doctor
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain
+          cargo --version
+          rustc --version
 
       - name: Install protobuf compiler for Pingap/etcd builds
-        if: matrix.crate == 'pingap-edge' || matrix.crate == 'platformd'
+        if: matrix.needs_protoc
         run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update -qq
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update -qq
           sudo apt-get install -y protobuf-compiler
 
-      - name: Check the lock file matches the manifest
-        working-directory: crates
-        run: cargo metadata --locked --format-version 1 > /dev/null
-
-      - name: Check formatting
-        working-directory: crates
-        run: cargo fmt --all --check
-
-      - name: Lint
-        working-directory: crates/${{ matrix.crate }}
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Locate the PostgreSQL server binaries and the wal2json plugin
-        if: matrix.crate == 'realtime-gateway'
+      - name: Locate PostgreSQL server binaries and wal2json plugin
+        if: matrix.needs_wal2json
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
           bindir=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)
           test -x "$bindir/initdb"
           version=$(basename "$(dirname "$bindir")")
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update -qq
+          sudo apt-get update -qq
           sudo apt-get install -y "postgresql-${version}-wal2json"
           test -f "/usr/lib/postgresql/${version}/lib/wal2json.so"
           echo "POSTGRES_BIN=$bindir" >> "$GITHUB_ENV"
 
-      - name: Test
-        working-directory: crates/${{ matrix.crate }}
-        run: cargo test --locked
+      - name: Restore shared workspace cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-workspace-check
 
-      - name: Build the release binary the deploy scripts ship
-        if: matrix.crate != 'runtime-core' && matrix.crate != 'contracts' && matrix.crate != 'fs-authority' && matrix.crate != 'meta-db' && matrix.crate != 'control-bff' && matrix.crate != 'studio-host'
-        working-directory: crates/${{ matrix.crate }}
-        run: cargo build --release --locked
+      - name: Test crate group
+        working-directory: crates
+        run: cargo test --locked ${{ matrix.packages }}
 
-      - name: Lint and test ONNX variant
-        if: matrix.crate == 'image-core' || matrix.crate == 'image-gateway'
-        working-directory: crates/${{ matrix.crate }}
+  rust-onnx:
+    name: Rust ONNX Variant (Push / Nightly)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
         run: |
-          cargo clippy --all-targets --locked --features onnx -- -D warnings
-          cargo test --locked --features onnx
+          rustup show active-toolchain
+          cargo --version
+          rustc --version
+
+      - name: Restore shared workspace cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-workspace-onnx
+
+      - name: Lint and test ONNX image crates
+        working-directory: crates
+        run: |
+          cargo clippy -p supacloud-image-core -p supacloud-image-gateway --all-targets --locked --features onnx -- -D warnings
+          cargo test -p supacloud-image-core -p supacloud-image-gateway --locked --features onnx
+
+  rust-release-build:
+    name: Rust Release Binaries (Push / Dispatch)
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain
+          cargo --version
+          rustc --version
+
+      - name: Install protobuf compiler for Pingap/etcd builds
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Restore release cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-workspace-release
+
+      - name: Build deployable release binaries
+        working-directory: crates
+        run: cargo build --workspace --bins --locked --release

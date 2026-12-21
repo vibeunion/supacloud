@@ -6,11 +6,9 @@ name: Rust Autonomous Ops & Data-Plane CI
 # and smoke-tests zero-Rust preflight + hardlink inode deduplication.
 
 on:
-  pull_request:
+  push:
     branches: [main]
     paths:
-      - "crates/Cargo.toml"
-      - "crates/Cargo.lock"
       - "crates/runtime-core/**"
       - "crates/contracts/**"
       - "crates/fs-authority/**"

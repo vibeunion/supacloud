@@ -1,12 +1,6 @@
 name: Media Tools Optional Bundle Release
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - scripts/build_supacloud_media_tools.sh
-      - scripts/install_supacloud_media_tools.sh
-      - .github/workflows/media-tools-release.yml
   push:
     branches: [main]
     paths:

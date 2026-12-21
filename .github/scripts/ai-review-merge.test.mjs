@@ -110,7 +110,7 @@ describe('trusted review workflow', () => {
   test('runs from workflow_run on the default branch without executing PR-head code', () => {
     const workflow = readFileSync(new URL('../workflows/ai-review-merge.yml', import.meta.url), 'utf8');
     assert.match(workflow, /workflow_run:/);
-    assert.match(workflow, /workflows:\s*\["Management API CI"\]/);
+    assert.match(workflow, /workflows:\s*\["Management API CI", "Rust Services"\]/);
     assert.match(workflow, /ref:\s*\$\{\{ github\.event\.repository\.default_branch \}\}/);
     assert.doesNotMatch(workflow, /^\s{2}pull_request:/m);
     assert.doesNotMatch(workflow, /^\s{2}check_suite:/m);

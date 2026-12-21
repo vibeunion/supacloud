@@ -36,9 +36,17 @@ const script = runParts[1].trimEnd().split('\n').map(line => {
 const sorted = values => [...values].sort();
 
 function runGate(overrides = {}) {
+  const expectedDefaults = Object.fromEntries(
+    mappings.filter(([, id]) => id !== 'changes').map(([key]) => [`EXPECTED_${key}`, 'true']),
+  );
   const result = spawnSync('bash', ['-e', '-c', script], {
     encoding: 'utf8', timeout: 5000,
-    env: { ...process.env, ...Object.fromEntries(mappings.map(([key]) => [key, 'success'])), ...overrides },
+    env: {
+      ...process.env,
+      ...expectedDefaults,
+      ...Object.fromEntries(mappings.map(([key]) => [key, 'success'])),
+      ...overrides,
+    },
   });
   if (result.error) throw result.error;
   assert.equal(result.signal, null, 'Aggregate was terminated by a signal');
@@ -69,7 +77,9 @@ test('each required dependency has exactly one result binding', () => {
 });
 
 test('every result binding participates in the shell gate', () => {
-  const consumed = [...script.matchAll(/"\$([A-Z_0-9]+)"/g)].map(match => match[1]);
+  const consumed = [...script.matchAll(/"\$([A-Z][A-Z_0-9]*)"/g)]
+    .map(match => match[1])
+    .filter(key => !key.startsWith('EXPECTED_'));
   assert.deepEqual(sorted(consumed), sorted(mappings.map(([key]) => key)));
 });
 
@@ -110,14 +120,22 @@ test('Edge Gateway Cargo caches never replace native build and smoke checks', ()
   assert.match(job('edge-gateway-proxy-smoke'), /bash scripts\/test_supacloud_edge_gateway_proxy\.sh/);
 });
 
-test('the aggregate succeeds only when all required jobs succeed', () => {
+test('the aggregate succeeds when changes succeeds and authorized skips are skipped', () => {
   const result = runGate();
   assert.equal(result.status, 0, result.stderr);
+  const skippedOverrides = Object.fromEntries(
+    mappings.filter(([, id]) => id !== 'changes').flatMap(([key]) => [
+      [key, 'skipped'],
+      [`EXPECTED_${key}`, 'false'],
+    ]),
+  );
+  const skippedResult = runGate(skippedOverrides);
+  assert.equal(skippedResult.status, 0, skippedResult.stderr);
 });
 
 for (const [variable, id] of mappings) {
   for (const state of ['failure', 'cancelled', 'skipped', '']) {
-    test(`${id}: ${state || 'missing'} result rejects the aggregate`, () => {
+    test(`${id}: unexpected ${state || 'missing'} result rejects the aggregate`, () => {
       const result = runGate({ [variable]: state });
       assert.equal(result.status, 1, result.stderr);
       assert.match(result.stderr, /Required CI job did not succeed:/);
