@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.154.1](https://github.com/vibeunion/supacloud/compare/cli-v0.154.0...cli-v0.154.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **db:** accept @supacloud/db-zenstack 0.7.x in the @supacloud/db peer range ([#3332](https://github.com/vibeunion/supacloud/issues/3332)) ([e9753f5](https://github.com/vibeunion/supacloud/commit/e9753f504f9d1ce5084fc3f0eb1dd98d4d3e4ce2))
+
 ## [0.154.0](https://github.com/vibeunion/supacloud/compare/cli-v0.153.1...cli-v0.154.0) (2026-12-21)
 
 

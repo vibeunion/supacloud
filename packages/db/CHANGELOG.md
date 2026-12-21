@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.40.0](https://github.com/vibeunion/supacloud/compare/db-v0.39.0...db-v0.40.0) (2026-12-21)
+
+
+### Features
+
+* **compiler,host,db:** default bun-native AOT parity, --bytecode --trim Stage-2 sandbox & Bun.sql hardening ([#3331](https://github.com/vibeunion/supacloud/issues/3331)) ([38d467c](https://github.com/vibeunion/supacloud/commit/38d467cac567ab028d4db91b2a76ec5a900dcdb1))
+
+
+### Bug Fixes
+
+* **db:** accept @supacloud/db-zenstack 0.7.x in the @supacloud/db peer range ([#3332](https://github.com/vibeunion/supacloud/issues/3332)) ([e9753f5](https://github.com/vibeunion/supacloud/commit/e9753f504f9d1ce5084fc3f0eb1dd98d4d3e4ce2))
+
 ## [0.39.0](https://github.com/vibeunion/supacloud/compare/db-v0.38.1...db-v0.39.0) (2026-12-21)
 
 
