@@ -694,12 +694,12 @@ test('native host is published before all npm consumers', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
   const host = workflow.indexOf('- name: Publish native host to NPM');
   assert.ok(host > workflow.indexOf('- name: Publish app framework metadata to NPM'));
-  const hostStep = workflow.slice(host).split('\n      - name:')[0];
+  const hostStep = workflow.slice(host).split('\n      - name:')[0] ?? '';
   assert.match(hostStep, /outputs\.host_released[\s\S]*inputs\.recover_npm/);
   assert.match(hostStep, /bun run build[\s\S]*prepare-command-package\.mjs[\s\S]*publish-npm-package\.mjs/);
   for (const name of ['SupaCloud Lite', 'elysia adapter', 'cli']) {
     const start = workflow.indexOf(`- name: Publish ${name} to NPM`);
     assert.ok(start > host);
-    assert.match(workflow.slice(start).split('\n      - name:')[0], /steps\.publish_host\.outcome != 'failure'/);
+    assert.match(workflow.slice(start).split('\n      - name:')[0] ?? '', /steps\.publish_host\.outcome != 'failure'/);
   }
 });
