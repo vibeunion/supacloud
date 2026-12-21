@@ -44,7 +44,7 @@ export const COLLABORATOR_ROLES: readonly CollaboratorRole[] = ["owner", "admin"
 
 export const INVITATION_ROLES: readonly CollaboratorRole[] = ["admin", "member", "viewer"];
 
-/** Mirrors packages/management-api/src/services/collaborator-capabilities.ts */
+/** Mirrors the retired management-api collaborator capability matrix (now supacloud-meta-db RBAC) */
 export const ROLE_CAPABILITIES: Record<CollaboratorRole, readonly CollaboratorCapability[]> = {
   owner: [
     "applications.read", "applications.manage",

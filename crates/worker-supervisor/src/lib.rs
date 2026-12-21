@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod async_scheduler;
 pub mod cron;
 pub mod crypto;
@@ -6,6 +8,7 @@ pub mod hotpath_admission;
 pub mod log_pipeline;
 pub mod notification_batch;
 pub mod outbox_relay;
+pub mod platform_workers;
 pub mod poller_wakeup;
 pub mod pool;
 pub mod server;
@@ -117,6 +120,8 @@ pub async fn run_worker_supervisor_from_env() {
             rt
         });
 
+    let _platform_workers =
+        platform_workers::spawn_platform_heavy_workers_from_env(lifecycle.token());
     let log_pipeline_runtime = log_pipeline::LogPipelineConfig::from_env().map(|cfg| {
         let rt = log_pipeline::LogPipelineRuntime::new(cfg, lifecycle.clone());
         rt.spawn();

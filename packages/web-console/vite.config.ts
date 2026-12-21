@@ -9,7 +9,6 @@ import { webConsoleComponentMarker } from './component-marker.ts';
 export const webConsoleAliases = {
 	"$components": "src/lib/components",
 	"$lib": "src/lib",
-	"$management": "../management-api/src",
 	"$supacloud": "../supacloud-js/src"
 };
 
@@ -44,8 +43,7 @@ export default defineConfig({
 	},
 	server: {
 		fs: {
-			// Allow serving files from management-api (since we use it via alias)
-			allow: ['..']
+				allow: ['..']
 		}
 	}
 });

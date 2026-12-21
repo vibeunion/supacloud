@@ -1,0 +1,32 @@
+[package]
+name = "supacloud-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Zero-Node static Rust project-scoped developer CLI and Model Context Protocol (MCP) JSON-RPC 2.0 tool server for SupaCloud"
+
+[lib]
+name = "supacloud_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "supacloud-cli"
+path = "src/main.rs"
+
+[dependencies]
+supacloud-contracts.workspace = true
+supacloud-db-governance = { path = "../db-governance" }
+supacloud-app-compiler = { path = "../app-compiler" }
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+url.workspace = true
+uuid.workspace = true
+jiff.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

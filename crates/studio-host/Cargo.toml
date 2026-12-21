@@ -1,0 +1,37 @@
+[package]
+name = "supacloud-studio-host"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "supacloud_studio_host"
+path = "src/lib.rs"
+
+[dependencies]
+supacloud-contracts.workspace = true
+supacloud-runtime-core.workspace = true
+supacloud-meta-db.workspace = true
+supacloud-control-bff.workspace = true
+axum = { workspace = true, features = ["ws"] }
+http.workspace = true
+tokio.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+tower-http.workspace = true
+reqwest.workspace = true
+dashmap.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+bytes.workspace = true
+ring.workspace = true
+hex.workspace = true
+url.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+tempfile.workspace = true
+tokio-tungstenite = "0.28"

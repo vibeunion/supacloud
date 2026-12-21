@@ -1,0 +1,285 @@
+//! Private `0600` operator credential store, host inventory store, and production execution policy.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+pub fn default_supacloud_config_dir() -> PathBuf {
+    if let Ok(explicit) = std::env::var("SUPACLOUD_ADMIN_HOME") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".supacloud");
+    }
+    PathBuf::from(".supacloud")
+}
+
+pub fn normalize_environment_name(raw: Option<&str>) -> Result<String, String> {
+    let name = raw.unwrap_or("production").trim().to_ascii_lowercase();
+    match name.as_str() {
+        "prod" | "production" => Ok("production".to_owned()),
+        "stage" | "staging" => Ok("staging".to_owned()),
+        "dev" | "development" | "local" => Ok("development".to_owned()),
+        other
+            if !other.is_empty()
+                && other
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+        {
+            Ok(other.to_owned())
+        }
+        other => Err(format!("invalid environment name: '{other}'")),
+    }
+}
+
+fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("invalid store path {}", path.display()))?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+
+    let payload = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    let temp = parent.join(format!(
+        ".{}.tmp-{}",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("store"),
+        Uuid::new_v4()
+    ));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut f = opts.open(&temp).map_err(|e| e.to_string())?;
+    if let Err(err) = f.write_all(&payload).and_then(|()| f.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(err.to_string());
+    }
+    drop(f);
+    #[cfg(unix)]
+    let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o600));
+    fs::rename(&temp, path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        e.to_string()
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminAuthProfile {
+    pub api_url: String,
+    pub api_token: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminAuthStoreData {
+    pub active_env: Option<String>,
+    pub profiles: BTreeMap<String, AdminAuthProfile>,
+}
+
+pub struct AdminAuthStore {
+    path: PathBuf,
+}
+
+impl AdminAuthStore {
+    pub fn new(config_dir: &Path) -> Self {
+        Self {
+            path: config_dir.join("admin-auth.json"),
+        }
+    }
+
+    pub fn load(&self) -> Result<AdminAuthStoreData, String> {
+        if !self.path.exists() {
+            return Ok(AdminAuthStoreData::default());
+        }
+        let raw = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).map_err(|e| format!("corrupt admin auth store: {e}"))
+    }
+
+    pub fn save_profile(&self, env_name: &str, api_url: &str, token: &str) -> Result<(), String> {
+        let env_norm = normalize_environment_name(Some(env_name))?;
+        let parsed = url::Url::parse(api_url).map_err(|e| format!("invalid API URL: {e}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("API URL must use http:// or https://".to_owned());
+        }
+        if token.trim().is_empty() {
+            return Err("API token must not be empty".to_owned());
+        }
+        let mut data = self.load()?;
+        data.active_env = Some(env_norm.clone());
+        data.profiles.insert(
+            env_norm,
+            AdminAuthProfile {
+                api_url: api_url.trim_end_matches('/').to_owned(),
+                api_token: token.trim().to_owned(),
+                updated_at: jiff::Timestamp::now().to_string(),
+            },
+        );
+        write_private_json(&self.path, &data)
+    }
+
+    pub fn remove_profile(&self, env_name: &str) -> Result<bool, String> {
+        let env_norm = normalize_environment_name(Some(env_name))?;
+        let mut data = self.load()?;
+        let existed = data.profiles.remove(&env_norm).is_some();
+        if data.active_env.as_deref() == Some(env_norm.as_str()) {
+            data.active_env = data.profiles.keys().next().cloned();
+        }
+        write_private_json(&self.path, &data)?;
+        Ok(existed)
+    }
+
+    pub fn resolve_credentials(
+        &self,
+        requested_env: Option<&str>,
+    ) -> Result<Option<(String, AdminAuthProfile)>, String> {
+        if let (Ok(url), Ok(tok)) = (
+            std::env::var("SUPACLOUD_API_URL"),
+            std::env::var("SUPACLOUD_API_TOKEN"),
+        ) {
+            if !url.trim().is_empty() && !tok.trim().is_empty() {
+                let env_norm = normalize_environment_name(requested_env)?;
+                return Ok(Some((
+                    env_norm,
+                    AdminAuthProfile {
+                        api_url: url.trim_end_matches('/').to_owned(),
+                        api_token: tok.trim().to_owned(),
+                        updated_at: "env".to_owned(),
+                    },
+                )));
+            }
+        }
+        let data = self.load()?;
+        let target_env = match requested_env {
+            Some(e) => normalize_environment_name(Some(e))?,
+            None => data
+                .active_env
+                .clone()
+                .unwrap_or_else(|| "production".to_owned()),
+        };
+        Ok(data
+            .profiles
+            .get(&target_env)
+            .cloned()
+            .map(|p| (target_env, p)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminHostEntry {
+    pub alias: String,
+    pub hostname: String,
+    pub port: u16,
+    pub user: String,
+    pub ssh_host_fingerprint: String,
+    pub identity_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminHostStoreData {
+    pub active_host: Option<String>,
+    pub hosts: BTreeMap<String, AdminHostEntry>,
+}
+
+pub struct AdminHostStore {
+    path: PathBuf,
+}
+
+impl AdminHostStore {
+    pub fn new(config_dir: &Path) -> Self {
+        Self {
+            path: config_dir.join("admin-hosts.json"),
+        }
+    }
+
+    pub fn load(&self) -> Result<AdminHostStoreData, String> {
+        if !self.path.exists() {
+            return Ok(AdminHostStoreData::default());
+        }
+        let raw = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).map_err(|e| format!("corrupt admin host store: {e}"))
+    }
+
+    pub fn upsert_host(&self, entry: AdminHostEntry) -> Result<(), String> {
+        crate::ssh_transport::validate_ssh_fingerprint(&entry.ssh_host_fingerprint)?;
+        let mut data = self.load()?;
+        if data.active_host.is_none() {
+            data.active_host = Some(entry.alias.clone());
+        }
+        data.hosts.insert(entry.alias.clone(), entry);
+        write_private_json(&self.path, &data)
+    }
+
+    pub fn set_active(&self, alias: &str) -> Result<(), String> {
+        let mut data = self.load()?;
+        if !data.hosts.contains_key(alias) {
+            return Err(format!("unknown host alias '{alias}'"));
+        }
+        data.active_host = Some(alias.to_owned());
+        write_private_json(&self.path, &data)
+    }
+
+    pub fn remove_host(&self, alias: &str) -> Result<bool, String> {
+        let mut data = self.load()?;
+        let removed = data.hosts.remove(alias).is_some();
+        if data.active_host.as_deref() == Some(alias) {
+            data.active_host = data.hosts.keys().next().cloned();
+        }
+        write_private_json(&self.path, &data)?;
+        Ok(removed)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminMutationTier {
+    ReadOnly,
+    Mutating,
+    Destructive,
+}
+
+/// Enforces production safety confirmation rules (`--yes` + matching `--confirm-target`)
+/// for destructive operator actions such as pausing/deleting production projects or rollbacks.
+pub fn authorize_admin_execution(
+    environment: &str,
+    tier: AdminMutationTier,
+    expected_target: Option<&str>,
+    yes_flag: bool,
+    confirmed_target: Option<&str>,
+) -> Result<(), String> {
+    match tier {
+        AdminMutationTier::ReadOnly => Ok(()),
+        AdminMutationTier::Mutating => {
+            if environment == "production" && !yes_flag {
+                return Err("production mutation requires explicit --yes confirmation".to_owned());
+            }
+            Ok(())
+        }
+        AdminMutationTier::Destructive => {
+            if !yes_flag {
+                return Err("destructive operation requires --yes".to_owned());
+            }
+            if environment == "production" {
+                let Some(expected) = expected_target else {
+                    return Err(
+                        "destructive production operation missing target identifier".to_owned()
+                    );
+                };
+                if confirmed_target != Some(expected) {
+                    return Err(format!(
+                        "destructive production operation requires --confirm-target {expected}"
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+}

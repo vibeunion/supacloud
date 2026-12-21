@@ -1413,7 +1413,7 @@ impl RealLogicalPostgres {
              GRANT supabase_admin, supabase_realtime_admin, anon, authenticated, service_role TO postgres",
         );
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/management-api/src/db/realtime-tenant-schema/2.150.0");
+            .join("../meta-db/sql/realtime-tenant-schema/2.150.0");
         let order = std::fs::read_to_string(root.join("order.txt")).unwrap();
         for relative in order.lines().map(str::trim).filter(|l| !l.is_empty()) {
             self.psql_file(&root.join(relative));

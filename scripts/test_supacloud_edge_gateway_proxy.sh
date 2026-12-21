@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-EDGE_GATEWAY_BINARY="${EDGE_GATEWAY_BINARY:-$ROOT_DIR/packages/management-api/dist/supacloud-edge-gateway-linux-amd64}"
+EDGE_GATEWAY_BINARY="${EDGE_GATEWAY_BINARY:-$ROOT_DIR/dist/supacloud-edge-gateway-linux-amd64}"
 BUN_BINARY="${BUN_BINARY:-bun}"
 EDGE_PORT="${EDGE_PORT:-19090}"
 GATEWAY_PORT="${GATEWAY_PORT:-18081}"

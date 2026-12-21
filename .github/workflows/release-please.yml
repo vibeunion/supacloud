@@ -52,8 +52,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       releases_created: ${{ steps.release.outputs.releases_created }}
-      management_api_released: ${{ steps.recovery.outputs.tag != '' && 'true' || steps.release.outputs['packages/management-api--release_created'] }}
-      management_api_tag_name: ${{ steps.recovery.outputs.tag || steps.release.outputs['packages/management-api--tag_name'] }}
+      management_api_released: ${{ steps.recovery.outputs.tag != '' && 'true' || steps.release.outputs['crates/platformd--release_created'] }}
+      management_api_tag_name: ${{ steps.recovery.outputs.tag || steps.release.outputs['crates/platformd--tag_name'] }}
       management_api_source_commit: ${{ steps.recovery.outputs.source_commit }}
       edge_runtime_released: ${{ steps.edge_recovery.outputs.tag != '' && 'true' || steps.release.outputs['packages/edge-runtime--release_created'] }}
       edge_runtime_tag_name: ${{ steps.edge_recovery.outputs.tag || steps.release.outputs['packages/edge-runtime--tag_name'] }}
@@ -159,59 +159,42 @@ jobs:
         working-directory: packages/delivery
         run: bun install --frozen-lockfile
 
-      - name: Build database governance dependencies
-        run: |
-          (cd packages/contracts && bun install --frozen-lockfile && bun run build)
-          (cd packages/db && bun install --frozen-lockfile && bun run build)
-
-      - name: Install management API dependencies
-        working-directory: packages/management-api
-        run: bun install --frozen-lockfile
-
-      - name: Install edge-runtime dependencies
-        working-directory: packages/edge-runtime
-        run: bun install --frozen-lockfile
-
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
 
-      # rust-toolchain.toml pins the channel cargo actually uses, which can differ
-      # from @stable above; add the targets to that pinned toolchain as well.
       - name: Ensure the requested Rust targets are installed
         shell: bash
         run: |
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do rustup target add "$target"; done
 
       - name: Install the Linux arm64 cross linker
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu protobuf-compiler
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu protobuf-compiler pkg-config cmake clang
 
       - name: Build web console static artifact
         run: |
           cd packages/web-console
           bun install --frozen-lockfile
           bun run build
-          mkdir -p ../management-api/dist
-          tar -czf ../management-api/dist/web-console-build.tar.gz -C build .
+          mkdir -p ../../dist
+          tar -czf ../../dist/web-console-build.tar.gz -C build .
 
       - name: Build release binaries
-        working-directory: packages/management-api
         run: |
+          set -euo pipefail
           mkdir -p dist
-          bun run build:linux
-          bun run build:macos
           OUT_DIR=dist/image-amd64 \
             SUPACLOUD_IMAGE_TARGET=x86_64-unknown-linux-gnu \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-amd64 \
-            bash ../../scripts/build_supacloud_image.sh --all
+            bash scripts/build_supacloud_image.sh --all
           OUT_DIR=dist/image-arm64 \
             SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-arm64 \
             CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
             CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-g++ \
-            bash ../../scripts/build_supacloud_image.sh --all
+            bash scripts/build_supacloud_image.sh --all
           cp dist/image-amd64/supacloud-image-linux-amd64 dist/
           cp dist/image-amd64/supacloud-image-onnx-linux-amd64 dist/
           cp dist/image-arm64/supacloud-image-linux-arm64 dist/
@@ -220,51 +203,59 @@ jobs:
           OUT_DIR=dist/realtime-amd64 \
             SUPACLOUD_REALTIME_GATEWAY_TARGET=x86_64-unknown-linux-gnu \
             SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway-linux-amd64 \
-            bash ../../scripts/build_supacloud_realtime_gateway.sh
+            bash scripts/build_supacloud_realtime_gateway.sh
           OUT_DIR=dist/realtime-arm64 \
             SUPACLOUD_REALTIME_GATEWAY_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway-linux-arm64 \
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-            bash ../../scripts/build_supacloud_realtime_gateway.sh
+            bash scripts/build_supacloud_realtime_gateway.sh
           cp dist/realtime-amd64/supacloud-realtime-gateway-linux-amd64 dist/
           cp dist/realtime-arm64/supacloud-realtime-gateway-linux-arm64 dist/
           rm -rf dist/realtime-amd64 dist/realtime-arm64
           OUT_DIR=dist/rust-ops-amd64 \
+            EMIT_PLATFORMD=true \
+            EMIT_API=true \
+            EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
-            bash ../../scripts/build_supacloud_rust_ops.sh
+            SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
+            bash scripts/build_supacloud_rust_ops.sh
           OUT_DIR=dist/rust-ops-arm64 \
+            EMIT_PLATFORMD=true \
+            EMIT_API=true \
+            EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-            bash ../../scripts/build_supacloud_rust_ops.sh
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-g++ \
+            SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
+            bash scripts/build_supacloud_rust_ops.sh
           cp dist/rust-ops-amd64/supacloud-*-linux-amd64 dist/
           cp dist/rust-ops-arm64/supacloud-*-linux-arm64 dist/
           rm -rf dist/rust-ops-amd64 dist/rust-ops-arm64
-          mv supacloud-linux-amd64 dist/
-          mv supacloud-linux-arm64 dist/
-          mv supacloud-macos-amd64 dist/
-          mv supacloud-macos-arm64 dist/
+          ln -f dist/supacloud-platformd-linux-amd64 dist/supacloud-linux-amd64
+          ln -f dist/supacloud-platformd-linux-arm64 dist/supacloud-linux-arm64
           chmod 0755 dist/supacloud-*
 
       - name: Build Pingap Edge Gateway binaries
-        run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64,linux-arm64 OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_edge_gateway.sh
+        run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64,linux-arm64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
+
+      - name: Remove auxiliary checksum files before release staging
+        run: rm -f dist/SHA256SUMS.rust-ops dist/SHA256SUMS.edge-gateway
 
       - name: Smoke Pingap Edge Gateway to Edge Runtime proxy
-        run: EDGE_GATEWAY_BINARY=packages/management-api/dist/supacloud-edge-gateway-linux-amd64 bash scripts/test_supacloud_edge_gateway_proxy.sh
+        run: EDGE_GATEWAY_BINARY=dist/supacloud-edge-gateway-linux-amd64 bash scripts/test_supacloud_edge_gateway_proxy.sh
 
       - name: Generate SHA256SUMS
         run: |
           mkdir -p release-assets
-          cp packages/management-api/dist/* release-assets/
+          cp dist/* release-assets/
           cd release-assets
           sha256sum * > SHA256SUMS
 
       - name: Generate strict Management release manifest
-        working-directory: packages/management-api
         env:
           RELEASE_TAG: ${{ needs.release-please.outputs.management_api_tag_name }}
-        run: bun run release:manifest --assets-dir ../../release-assets --tag "$RELEASE_TAG" --source-commit "$(git rev-parse HEAD)"
+        run: bash scripts/lib/platformd_exec.sh generate-release-manifest --component management-api --package-json crates/platformd/package.json --assets-dir release-assets --tag "$RELEASE_TAG" --source-commit "$(git rev-parse HEAD)"
 
       - name: Attest management release artifacts
         id: attest-management-release
@@ -307,7 +298,6 @@ jobs:
           else
             gh release upload "$RELEASE_TAG" release-assets/* --clobber
           fi
-
 
   publish-edge-runtime-binaries:
     needs: release-please

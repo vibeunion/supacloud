@@ -1,6 +1,6 @@
 name: Rust Services
 
-# All 15 platform crates under crates/ share a single Cargo workspace
+# All 23 platform crates under crates/ share a single Cargo workspace
 # (crates/Cargo.toml) and a single lock file (crates/Cargo.lock). This workflow
 # gates format, lints, tests, release builds, and lock-file consistency across
 # every workspace member.
@@ -57,6 +57,14 @@ jobs:
           - data-gateway
           - worker-supervisor
           - pingap-edge
+          - meta-db
+          - control-bff
+          - studio-host
+          - admin-cli
+          - edge-supervisor
+          - db-governance
+          - app-compiler
+          - cli
           - platformd
           - pdf-helper
           - office-converter
@@ -111,7 +119,7 @@ jobs:
         run: cargo test --locked
 
       - name: Build the release binary the deploy scripts ship
-        if: matrix.crate != 'runtime-core' && matrix.crate != 'contracts' && matrix.crate != 'fs-authority'
+        if: matrix.crate != 'runtime-core' && matrix.crate != 'contracts' && matrix.crate != 'fs-authority' && matrix.crate != 'meta-db' && matrix.crate != 'control-bff' && matrix.crate != 'studio-host'
         working-directory: crates/${{ matrix.crate }}
         run: cargo build --release --locked
 

@@ -5,22 +5,6 @@
   "entries": [
     {
       "code": "WS_PRIVATE_IMPORT",
-      "file": "packages/admin/src/shared/releases/local-upgrade-bundle.ts",
-      "specifier": "../../../../management-api/src/release-manifest",
-      "fingerprint": "4f229757c5f38a1d4b7c2e2686dfe625609a99676cf9cfa9d5762f5561c0c15f",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_UNDECLARED_IMPORT",
-      "file": "packages/admin/src/shared/releases/local-upgrade-bundle.ts",
-      "specifier": "../../../../management-api/src/release-manifest",
-      "fingerprint": "4f229757c5f38a1d4b7c2e2686dfe625609a99676cf9cfa9d5762f5561c0c15f",
-      "count": 1,
-      "reason": "Existing bundled admin compatibility/release helper. Extract a supported shared entrypoint and test the packed CLI before removal."
-    },
-    {
-      "code": "WS_PRIVATE_IMPORT",
       "file": "packages/admin/src/shared/schema.ts",
       "specifier": "../../../cli/src/shared/schema",
       "fingerprint": "7a785c041e6fb6ec7da664036563818ae70b449c2bf9bc3b760579e045aa1481",
@@ -154,14 +138,6 @@
       "fingerprint": "402f60f7a45b046b0edbbbb7f7e970f2788af4337cd9364d26268eded99265d5",
       "count": 1,
       "reason": "Existing runtime-selected loader. Static ownership is unverified; affected must remain conservative until explicit impact metadata is reviewed."
-    },
-    {
-      "code": "WS_DYNAMIC_IMPORT",
-      "file": "packages/management-api/src/image-service/imgproxy/onnx.ts",
-      "specifier": null,
-      "fingerprint": "b77cf775cccda19d71041251a5fa79f08aa0018c5f3da643907af0f6a44c72e7",
-      "count": 1,
-      "reason": "Optional ONNX adapter is loaded only when explicitly configured; keep the runtime-selected import lazy so the default image path does not load ONNX."
     }
   ]
 }

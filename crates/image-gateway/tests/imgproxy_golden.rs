@@ -442,7 +442,7 @@ fn assert_baseline(
 async fn imgproxy_golden_pixel_parity_suite() {
     let root = repo_root();
     let baseline_json = std::fs::read_to_string(
-        root.join("packages/management-api/tests/fixtures/imgproxy-golden-baseline.json"),
+        root.join("crates/image-gateway/tests/fixtures/imgproxy-golden-baseline.json"),
     )
     .expect("read golden baseline json");
     let manifest: BaselineManifest =

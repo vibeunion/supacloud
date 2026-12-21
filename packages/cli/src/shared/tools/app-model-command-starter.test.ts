@@ -346,7 +346,7 @@ const postgres = process.env["SUPACLOUD_STARTER_POSTGRES_BIN"];
 
 async function applyModelMigrations(database: StarterPostgres, migrations: readonly string[]) {
   await database.exec("CREATE SCHEMA auth");
-  await database.exec(await readFile(join(repo, "packages/management-api/src/db/sql-modules/auth-jwt-helpers.sql"), "utf8"));
+  await database.exec(await readFile(join(repo, "crates/meta-db/sql/sql-modules/auth-jwt-helpers.sql"), "utf8"));
   for (const sql of migrations) await database.exec(sql);
 }
 

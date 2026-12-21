@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST_PATH="$ROOT_DIR/crates/Cargo.toml"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/crates/target}"
-OUT_DIR="${OUT_DIR:-$ROOT_DIR/packages/management-api/dist}"
+OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
 PROFILE="${SUPACLOUD_EDGE_GATEWAY_PROFILE:-release}"
 
 mkdir -p "$OUT_DIR"

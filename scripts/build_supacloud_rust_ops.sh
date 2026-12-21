@@ -7,6 +7,8 @@ TARGET="${SUPACLOUD_RUST_OPS_TARGET:-}"
 SUFFIX="${SUPACLOUD_RUST_OPS_SUFFIX:-}"
 EMIT_PLATFORMD="${SUPACLOUD_EMIT_PLATFORMD:-false}"
 EMIT_JIT_GATEWAY="${SUPACLOUD_EMIT_JIT_GATEWAY:-false}"
+EMIT_API="${SUPACLOUD_EMIT_API:-true}"
+EMIT_EXTENDED_CLIS="${SUPACLOUD_EMIT_EXTENDED_CLIS:-false}"
 LINK_MODE="${SUPACLOUD_RUST_OPS_LINK_MODE:-copy}"
 
 mkdir -p "$OUT_DIR"
@@ -47,6 +49,22 @@ SERVICES=(
 )
 if [[ "$EMIT_JIT_GATEWAY" == "true" ]]; then
     SERVICES+=("supacloud-jit-gateway")
+fi
+if [[ "$EMIT_API" == "true" ]]; then
+    SERVICES+=("supacloud")
+fi
+if [[ "$EMIT_EXTENDED_CLIS" == "true" ]]; then
+    SERVICES+=(
+        "supacloudctl"
+        "supacloud-postrust-watchdog"
+        "supacloud-admin"
+        "supacloud-edge-supervisor"
+        "supacloud-sql-impact"
+        "supacloud-db"
+        "supacloud-compiler"
+        "supacloud-cli"
+        "supacloud-dataplane"
+    )
 fi
 
 BINS=()

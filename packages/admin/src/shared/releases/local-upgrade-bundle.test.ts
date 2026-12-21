@@ -24,7 +24,7 @@ import {
 import {
     LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY,
     RELEASE_BUNDLE_SIZE_LIMITS,
-} from "../../../../management-api/src/release-manifest";
+} from "@supacloud/delivery/release-manifest";
 import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_FILENAME,
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_JSONL,
@@ -203,7 +203,7 @@ describe("local upgrade download trust boundary", () => {
 
     test("waits for every parallel bundle download before preserving the first failure", async () => {
         const firstFailure = new Error("management download failed");
-        let resolveEdgeDownload!: (files: LocalUpgradeFile[]) => void;
+        let resolveEdgeDownload: (files: LocalUpgradeFile[]) => void = () => {};
         const edgeDownload = new Promise<LocalUpgradeFile[]>((resolve) => { resolveEdgeDownload = resolve; });
         let completed = false;
         const settlement = settleLocalBundleDownloads([
@@ -440,19 +440,23 @@ describe("local upgrade download trust boundary", () => {
         if (!node) return;
         const directory = mkdtempSync(join(tmpdir(), "supacloud-admin-node-runtime-"));
         try {
+            writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "module" }));
             const build = await Bun.build({
                 entrypoints: [join(import.meta.dir, "local-upgrade-bundle.ts")],
+                conditions: ["supacloud-source"],
                 target: "node",
                 format: "esm",
                 outdir: directory,
             });
             expect(build.success).toBe(true);
             const output = build.outputs.find(artifact => artifact.kind === "entry-point");
-            expect(output).toBeDefined();
+            if (!output) {
+                throw new Error("Expected Bun.build entry-point output");
+            }
             const destination = join(directory, "download.bin");
             const source = [
                 `import { readFileSync } from "node:fs";`,
-                `import { runGithubCli, runGithubCliDownload } from ${JSON.stringify(pathToFileURL(output!.path).href)};`,
+                `import { runGithubCli, runGithubCliDownload } from ${JSON.stringify(pathToFileURL(output.path).href)};`,
                 `const verify = await runGithubCli(["attestation", "verify"], 5000);`,
                 `const download = await runGithubCliDownload(["release", "download"], ${JSON.stringify(destination)}, 1024, 5000);`,
                 `console.log(JSON.stringify({ verify, download, downloaded: readFileSync(${JSON.stringify(destination)}, "utf8") }));`,

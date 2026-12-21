@@ -7,8 +7,6 @@
 			"$lib/*": ["./src/lib/*"],
 			"$components": ["./src/lib/components"],
 			"$components/*": ["./src/lib/components/*"],
-			"$management": ["../management-api/src"],
-			"$management/*": ["../management-api/src/*"],
 			"$supacloud": ["../supacloud-js/src"],
 			"$supacloud/*": ["../supacloud-js/src/*"]
 		},

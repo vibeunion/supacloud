@@ -64,7 +64,6 @@ export const WORKSPACE_BOUNDARY_RULES: BoundaryRule[] = [
 ];
 
 const REQUIRED_PACKAGE_TAGS: Record<string, string[]> = {
-  "@supacloud/management-api": ["scope:cloud", "type:api"],
   "@supacloud/edge-runtime": ["scope:runtime", "type:runtime"],
   "web-console": ["scope:cloud", "type:app"],
   "@supacloud/db": ["scope:core", "type:database"],

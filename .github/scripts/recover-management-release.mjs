@@ -41,7 +41,7 @@ export function resolveManagementRecovery(input, run = execute) {
     throw new Error('Historical recovery requires a provenance protocol upgrade: the tag commit differs from the signing workflow commit');
   }
   run('git', ['merge-base', '--is-ancestor', sourceCommit, 'HEAD']);
-  const manifest = JSON.parse(run('git', ['show', `${sourceCommit}:packages/management-api/package.json`]));
+  const manifest = JSON.parse(run('git', ['show', `${sourceCommit}:crates/platformd/package.json`]));
   if (`management-api-v${manifest.version}` !== input.tag) {
     throw new Error('Release tag does not match the tagged package version');
   }

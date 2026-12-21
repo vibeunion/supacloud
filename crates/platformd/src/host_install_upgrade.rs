@@ -459,7 +459,16 @@ pub async fn run_upgrade_cli(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| "Verified management binary missing from asset map".to_owned())?;
     let target_bin = Path::new("/usr/local/bin/supacloud");
     let staged_bin = PathBuf::from(format!("/usr/local/bin/.supacloud.new-{run_id}"));
-    fs::copy(mgmt_asset, &staged_bin).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&staged_bin);
+    let platformd_host_bin = Path::new("/usr/local/bin/supacloud-platformd");
+    let hardlinked = if platformd_host_bin.is_file() && mgmt_asset.contains("supacloud-platformd") {
+        fs::hard_link(platformd_host_bin, &staged_bin).is_ok()
+    } else {
+        fs::hard_link(mgmt_asset, &staged_bin).is_ok()
+    };
+    if !hardlinked {
+        fs::copy(mgmt_asset, &staged_bin).map_err(|e| e.to_string())?;
+    }
     #[cfg(unix)]
     fs::set_permissions(&staged_bin, fs::Permissions::from_mode(0o755))
         .map_err(|e| e.to_string())?;

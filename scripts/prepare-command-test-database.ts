@@ -13,7 +13,7 @@ try {
     IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role; END IF;
   END $roles$;`);
   for (const name of ["workflows-public", "commands-public"]) {
-    const path = fileURLToPath(new URL(`../packages/management-api/src/db/sql-modules/${name}.sql`, import.meta.url));
+    const path = fileURLToPath(new URL(`../crates/meta-db/sql/sql-modules/${name}.sql`, import.meta.url));
     await sql.unsafe(await Bun.file(path).text());
   }
   const version: unknown = await sql.unsafe("SELECT version(), extversion FROM pg_extension WHERE extname='pgmq'");

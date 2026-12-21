@@ -1,0 +1,39 @@
+[package]
+name = "supacloud-edge-supervisor"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust :9005 Edge Runtime Gateway Supervisor: SSRF/CIDR outbound egress guard, Linux cgroup v2 hysteresis memory admission, constant-time/JWT x-supacloud-jwt-sub verification, and zero-idle-memory demand-spawned worker pool"
+
+[lib]
+name = "supacloud_edge_supervisor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "supacloud-edge-supervisor"
+path = "src/main.rs"
+
+[dependencies]
+supacloud-contracts.workspace = true
+supacloud-runtime-core.workspace = true
+axum.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+jsonwebtoken.workspace = true
+ipnet.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+hex.workspace = true
+base64.workspace = true
+bytes.workspace = true
+http.workspace = true
+url.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
