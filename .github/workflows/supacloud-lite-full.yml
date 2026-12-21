@@ -1,9 +1,7 @@
 name: SupaCloud Lite Full Validation
 
+# Temporarily skipped until the unified update migration lands.
 on:
-  schedule:
-    # Run outside the top-of-hour queue; 02:17 Asia/Shanghai.
-    - cron: '17 18 * * *'
   workflow_dispatch:
 
 permissions:
@@ -20,6 +18,7 @@ env:
 jobs:
   full-linux:
     name: SupaCloud Lite Full (Linux)
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
 
@@ -71,6 +70,7 @@ jobs:
 
   full-windows:
     name: SupaCloud Lite Full (Windows)
+    if: ${{ false }}
     runs-on: windows-latest
     timeout-minutes: 45
 

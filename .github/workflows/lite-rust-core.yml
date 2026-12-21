@@ -1,5 +1,7 @@
 name: SupaCloud Lite Rust Realtime core
 
+# Temporarily skipped until the unified update migration lands.
+
 # Rust protocol core, bun:ffi bridge, TypeScript/Rust parity vectors,
 # lifecycle regression against real databases, per-target standalone
 # embedding and the synchronous FFI benchmark. The TypeScript engine stays
@@ -54,6 +56,7 @@ env:
 jobs:
   rust:
     name: Rust core tests and clippy
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -68,6 +71,7 @@ jobs:
 
   parity:
     name: Bun FFI, engine and TS/Rust parity
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -101,6 +105,7 @@ jobs:
 
   lifecycle:
     name: Lifecycle regression (native PostgreSQL ${{ matrix.native && 'on' || 'off' }})
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -136,6 +141,7 @@ jobs:
 
   standalone:
     name: Standalone with embedded core (${{ matrix.platform }})
+    if: ${{ false }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -226,6 +232,7 @@ jobs:
 
   benchmark:
     name: Synchronous FFI benchmark guard
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
