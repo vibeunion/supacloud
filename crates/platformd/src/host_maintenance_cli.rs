@@ -20,10 +20,9 @@ use url::Url;
 
 type HmacSha256 = Hmac<Sha256>;
 
-const TASK_OUTPUT_JOURNAL_SQL: &str =
-    include_str!("../../../packages/management-api/src/db/task-output-journal.sql");
+const TASK_OUTPUT_JOURNAL_SQL: &str = include_str!("../../meta-db/sql/task-output-journal.sql");
 const TASK_OUTPUT_GOVERNANCE_SQL: &str =
-    include_str!("../../../packages/management-api/src/db/task-output-governance.sql");
+    include_str!("../../meta-db/sql/task-output-governance.sql");
 
 static SHA256_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9a-f]{64}$").expect("sha256 regex"));

@@ -195,7 +195,7 @@ native("generated review task lifecycle", () => {
     await database.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;");
     await database.exec(PGMQ_SQL);
     for (const name of ["workflows-public", "commands-public"]) {
-      await database.exec(await readFile(new URL(`../../management-api/src/db/sql-modules/${name}.sql`, import.meta.url), "utf8"));
+      await database.exec(await readFile(new URL(`../../../crates/meta-db/sql/sql-modules/${name}.sql`, import.meta.url), "utf8"));
     }
     await database.exec(COMMAND_PERSISTENCE_SQL);
     await database.exec(`CREATE SCHEMA auth; CREATE SCHEMA storage;

@@ -9,6 +9,7 @@ pub mod projects;
 pub mod rbac;
 pub mod schema_sql;
 pub mod studio_session;
+pub mod vertical_configs;
 
 use deadpool_postgres::Pool;
 use supacloud_runtime_core::pg_pool::{build_pg_pool, parse_postgres_dsn};
@@ -38,6 +39,10 @@ pub use studio_session::{
     InMemoryStudioSessionStore, PostgresStudioSessionStore, StudioLoginInput, StudioLoginOutcome,
     StudioSessionManager, StudioSessionRecord, StudioSessionStore, CLI_TOKEN_PREFIX,
     STUDIO_COOKIE_MAX_AGE_SECS, STUDIO_SESSION_COOKIE, STUDIO_SESSION_TTL_MS,
+};
+pub use vertical_configs::{
+    is_standard_vertical_domain, normalize_standard_vertical_domain, VerticalResource,
+    STANDARD_VERTICAL_DOMAINS,
 };
 
 #[derive(Clone)]

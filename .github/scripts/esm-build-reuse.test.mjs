@@ -130,6 +130,6 @@ test('long package jobs expose each phase without changing command order', () =>
   }
   assert.match(management, /Run package checks\n {8}if: \$\{\{ matrix.script != '' \}\}/);
   assert.match(management, /scripts\/check_app_starter.ts/);
-  assert.match(management, /typecheck:application-releases/);
+  assert.match(management, /cargo test --locked --manifest-path crates\/Cargo\.toml/);
   assert.match(management, /delivery-package.acceptance.mjs/);
 });

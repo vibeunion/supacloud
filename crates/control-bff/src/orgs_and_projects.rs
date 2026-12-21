@@ -713,16 +713,31 @@ pub async fn create_project_branch(
     if body.branch_name.trim().is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "400", "branch_name is required");
     }
-    (
-        StatusCode::CREATED,
-        Json(serde_json::json!({
-            "parent_project_ref": project_ref,
-            "branch_name": body.branch_name.trim(),
-            "engine": "supacloud-platformd/branch-clone",
-            "status": "CREATING_PROJECT"
-        })),
-    )
-        .into_response()
+    match state
+        .ops
+        .clone_branch(&project_ref, body.branch_name.trim())
+        .await
+    {
+        Ok(outcome) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "parent_project_ref": outcome.parent_project_ref,
+                "branch_name": outcome.branch_name,
+                "target_db_name": outcome.target_db_name,
+                "strategy": outcome.strategy,
+                "template_db_name": outcome.template_db_name,
+                "file_copy_sql": outcome.file_copy_sql,
+                "engine": "supacloud-platformd/branch-clone",
+                "status": outcome.status
+            })),
+        )
+            .into_response(),
+        Err(err) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "BRANCH_CLONE_FAILED",
+            err,
+        ),
+    }
 }
 
 pub async fn list_project_backups(
@@ -753,10 +768,63 @@ pub async fn list_offline_packages(
     if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
         return resp;
     }
+    let output_dir = std::env::var("SUPACLOUD_OFFLINE_BUNDLE_OUTPUT_DIR")
+        .unwrap_or_else(|_| "/opt/supacloud/offline-bundles".to_owned());
+    let bundles = state.ops.list_offline_bundles(&output_dir).await;
     Json(serde_json::json!({
         "schema": "supacloud.offline-bundle-manifest.v1",
         "engine": "supacloud-platformd",
-        "bundles": []
+        "output_dir": output_dir,
+        "bundles": bundles
     }))
     .into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct BuildOfflineBundleBody {
+    pub kind: String,
+    #[serde(rename = "releaseVersion")]
+    pub release_version: String,
+    pub architecture: String,
+    pub output_dir: Option<String>,
+    #[serde(rename = "targetComponent")]
+    pub target_component: Option<String>,
+    pub addon_id: Option<String>,
+    pub compression: Option<String>,
+    #[serde(default)]
+    pub synthetic_smoke: bool,
+}
+
+pub async fn build_offline_package(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<BuildOfflineBundleBody>,
+) -> Response {
+    if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
+        return resp;
+    }
+    let output_dir = body.output_dir.unwrap_or_else(|| {
+        std::env::var("SUPACLOUD_OFFLINE_BUNDLE_OUTPUT_DIR")
+            .unwrap_or_else(|_| "/opt/supacloud/offline-bundles".to_owned())
+    });
+    let request = crate::platform_ops::BuildOfflineBundleRequest {
+        kind: body.kind,
+        release_version: body.release_version,
+        architecture: body.architecture,
+        output_dir,
+        target_component: body.target_component,
+        addon_id: body.addon_id,
+        compression: body.compression,
+        synthetic_smoke: body.synthetic_smoke,
+    };
+    match state.ops.build_offline_bundle(request).await {
+        Ok(artifact) => (StatusCode::CREATED, Json(artifact)).into_response(),
+        Err(err) => json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "OFFLINE_BUNDLE_FAILED",
+            err,
+        ),
+    }
 }

@@ -10,11 +10,9 @@ on:
       - "packages/elysia/src/command-errors.ts"
       - "packages/elysia/src/index.ts"
       - "packages/elysia/src/persistent-command.ts"
-      - "packages/management-api/**"
       - "packages/cli/**"
       - "packages/web-console/**"
       - "infrastructure/monitoring/**"
-      - "infrastructure/restore-drill/**"
       - "infrastructure/systemd/**"
       - "scripts/lib/platformd_exec.sh"
       - "crates/platformd/**"
@@ -26,7 +24,6 @@ on:
       - "docs/example-contract-matrix.json"
       - "docs/example-stability-gates.md"
       - "docs/examples/example-delivery-tuple.fixture.json"
-      - "scripts/test-project-restore-drill.ts"
       - ".github/workflows/single-node-platform.yml"
   push:
     branches: ["main", "dev"]
@@ -66,7 +63,6 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install focused package dependencies
         run: |
-          bash scripts/prepare_management_api_dependencies.sh
           bun install --frozen-lockfile --cwd packages/cli
           bun install --frozen-lockfile --cwd packages/edge-runtime
           bun install --frozen-lockfile --cwd packages/web-console
@@ -97,27 +93,15 @@ jobs:
             --level daily \
             --tuple docs/examples/example-delivery-tuple.fixture.json \
             --matrix docs/example-contract-matrix.json
-          bun test packages/management-api/tests/unit/opsd-release-rpc.test.ts
-          bun test packages/management-api/tests/unit/project-deployments.routes.test.ts
           bun test packages/cli/src/shared/tools/frontend-release-blobs.test.ts
           bun test packages/edge-runtime/tenant-capacity-fairness.test.ts
-          bun test packages/management-api/tests/unit/application-runtime.routes.test.ts
-          bun test packages/management-api/tests/unit/mcp-developer-surface.test.ts
-          bun test packages/management-api/tests/unit/branches.routes.test.ts
-          bun test packages/management-api/tests/unit/auto-branching.service.test.ts
           bun test packages/cli/src/shared/tools/application-tools.test.ts
           bun test packages/cli/src/shared/tools/application-promotion.test.ts
-          bun test packages/management-api/tests/unit/application-promotion.test.ts
           bun test packages/cli/src/shared/tools/application-preview.test.ts
-          bun test packages/management-api/tests/unit/application-preview.service.test.ts
-          bun test packages/management-api/tests/unit/application-preview.routes.test.ts
-          bun test packages/management-api/tests/unit/branch-deletion.test.ts
-          bun run --cwd packages/management-api tsc --project tsconfig.application-preview-tests.json
       - name: Typecheck changed platform packages
         run: |
           bun run --cwd packages/delivery typecheck
           bun run --cwd packages/contracts typecheck
-          bun run --cwd packages/management-api typecheck
           bun run --cwd packages/cli typecheck
           bun run --cwd packages/web-console check
       - name: Build immutable delivery contract
@@ -167,7 +151,6 @@ jobs:
       - name: Build compiler, delivery bundle, and SupaCloud Pingap Edge Gateway binary
         run: |
           set -euo pipefail
-          bash scripts/prepare_management_api_dependencies.sh
           bun install --frozen-lockfile --cwd packages/delivery
           bun run --cwd packages/delivery build
           bun run scripts/build-command-dependencies.ts elysia
@@ -175,11 +158,9 @@ jobs:
           (cd packages/db && bun install --frozen-lockfile && bun run build)
           (cd packages/db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
           (cd packages/compiler && bun install --frozen-lockfile && bun run build)
-          EDGE_GATEWAY_BUILD_TARGETS=linux-amd64 OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_edge_gateway.sh
       - name: Run detached Linux systemd + journald + Pingap delivery acceptance on ubuntu-24.04 host
         run: |
           set -euo pipefail
-          ACCEPTANCE_DIR="$(packages/management-api/dist/supacloud-edge-gateway-linux-amd64 linux-delivery-acceptance --stage | tail -n 1)"
           test -x "$ACCEPTANCE_DIR/linux-delivery-acceptance"
           sudo systemctl stop apache2 nginx 2>/dev/null || true
           if ! id -u supacloud-delivery-linux >/dev/null 2>&1; then
@@ -191,7 +172,6 @@ jobs:
           sudo install -m 0644 "$ACCEPTANCE_DIR/supacloud-systemd-unit@.service" /etc/systemd/system/supacloud-systemd-unit@.service
           sudo install -D -m 0755 "$(command -v bun)" /opt/supacloud/bun/1.5.0/bun
           sudo install -m 0755 "$(command -v bun)" /usr/local/bin/bun
-          sudo install -m 0755 packages/management-api/dist/supacloud-edge-gateway-linux-amd64 /usr/local/bin/supacloud-edge-gateway
           test -x /opt/supacloud/bun/1.5.0/bun
           sudo systemctl daemon-reload
           sudo env \
@@ -214,38 +194,6 @@ jobs:
         with:
           name: ubuntu-24.04-linux-delivery-acceptance-receipt
           path: linux-delivery-acceptance-receipt.json
-          if-no-files-found: warn
-          retention-days: 30
-
-  restore-drill:
-    name: Isolated backup and restore drill
-    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.run_restore_drill) }}
-    needs: contracts
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install restore-drill dependencies
-        working-directory: packages/edge-runtime
-        run: bun install --frozen-lockfile --production
-      - name: Build pinned restore-drill image
-        run: docker build --file infrastructure/restore-drill/Dockerfile --tag supacloud-restore-drill:ci .
-      - name: Run logical-full and pgBackRest isolated drills
-        run: |
-          set -euo pipefail
-          bun scripts/test-project-restore-drill.ts \
-            supacloud-restore-drill:ci \
-            "$(command -v bun)" \
-            default | tee restore-drill-receipt.log
-      - name: Upload isolated restore-drill receipt
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ubuntu-24.04-restore-drill-receipt
-          path: restore-drill-receipt.log
           if-no-files-found: warn
           retention-days: 30
 

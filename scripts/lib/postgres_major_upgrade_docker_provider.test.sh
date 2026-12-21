@@ -113,7 +113,6 @@ grep -q 'cp -rf "${SCRIPT_DIR}/scripts/lib/"\*' "$ROOT/install.sh" \
 for file in \
   "$ROOT/docker/dev/Dockerfile" \
   "$ROOT/docker/self-host/management-api.Dockerfile" \
-  "$ROOT/packages/management-api/Dockerfile" \
   "$ROOT/podman/self-host/management-api.Containerfile"; do
   grep -q 'postgres_major_upgrade_docker_provider.sh' "$file" \
     || fail "missing Docker provider copy in $file"

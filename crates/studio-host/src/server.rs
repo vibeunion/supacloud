@@ -21,7 +21,9 @@ use axum::Router;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use supacloud_control_bff::{build_control_bff_router, ControlBffState};
+use supacloud_control_bff::{
+    build_control_bff_router, ControlBffState, NoopPlatformOps, PlatformOps,
+};
 use supacloud_meta_db::{
     AuditSink, ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
     MemoryAuditSink, MetaDbPool, PostgresAuditSink, PostgresProjectCatalogStore,
@@ -42,6 +44,13 @@ pub struct StudioHostState {
 
 impl StudioHostState {
     pub fn from_config(config: StudioHostConfig) -> Result<Arc<Self>, String> {
+        Self::from_config_with_ops(config, Arc::new(NoopPlatformOps))
+    }
+
+    pub fn from_config_with_ops(
+        config: StudioHostConfig,
+        ops: Arc<dyn PlatformOps>,
+    ) -> Result<Arc<Self>, String> {
         let meta_pool = match config.database_url.as_deref() {
             Some(dsn) => Some(MetaDbPool::connect_lazy(dsn, 16)?),
             None => None,
@@ -60,7 +69,7 @@ impl StudioHostState {
             None => Arc::new(MemoryAuditSink::new()),
         };
 
-        Self::with_stores(config, meta_pool, session_store, projects, audit)
+        Self::with_stores_and_ops(config, meta_pool, session_store, projects, audit, ops)
     }
 
     pub fn with_stores(
@@ -69,6 +78,24 @@ impl StudioHostState {
         session_store: Arc<dyn StudioSessionStore>,
         projects: Arc<dyn ProjectCatalogStore>,
         audit: Arc<dyn AuditSink>,
+    ) -> Result<Arc<Self>, String> {
+        Self::with_stores_and_ops(
+            config,
+            meta_pool,
+            session_store,
+            projects,
+            audit,
+            Arc::new(NoopPlatformOps),
+        )
+    }
+
+    pub fn with_stores_and_ops(
+        config: StudioHostConfig,
+        meta_pool: Option<MetaDbPool>,
+        session_store: Arc<dyn StudioSessionStore>,
+        projects: Arc<dyn ProjectCatalogStore>,
+        audit: Arc<dyn AuditSink>,
+        ops: Arc<dyn PlatformOps>,
     ) -> Result<Arc<Self>, String> {
         let session_mgr = StudioSessionManager::new(
             session_store,
@@ -81,15 +108,18 @@ impl StudioHostState {
             Arc::clone(&projects),
         );
 
-        let bff_state = Arc::new(ControlBffState::new(
-            auth.clone(),
-            meta_pool,
-            Arc::clone(&audit),
-            config.secrets_encryption_key.clone(),
-            config.edge_runtime_bin.clone(),
-            config.data_gateway_url.clone(),
-            config.opsd_url.clone(),
-        ));
+        let bff_state = Arc::new(
+            ControlBffState::new(
+                auth.clone(),
+                meta_pool,
+                Arc::clone(&audit),
+                config.secrets_encryption_key.clone(),
+                config.edge_runtime_bin.clone(),
+                config.data_gateway_url.clone(),
+                config.opsd_url.clone(),
+            )
+            .with_platform_ops(ops),
+        );
 
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -180,6 +210,13 @@ pub fn build_studio_host_router(state: Arc<StudioHostState>) -> Router {
 }
 
 pub async fn run_studio_host_with_args(args: &[String]) -> Result<(), String> {
+    run_studio_host_with_ops(args, Arc::new(NoopPlatformOps)).await
+}
+
+pub async fn run_studio_host_with_ops(
+    args: &[String],
+    ops: Arc<dyn PlatformOps>,
+) -> Result<(), String> {
     let mut config = StudioHostConfig::from_env();
     let mut idx = 0;
     while idx < args.len() {
@@ -204,7 +241,7 @@ pub async fn run_studio_host_with_args(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let state = StudioHostState::from_config(config.clone())?;
+    let state = StudioHostState::from_config_with_ops(config.clone(), ops)?;
     let app = build_studio_host_router(Arc::clone(&state));
     let listener = tokio::net::TcpListener::bind(&config.bind_addr)
         .await

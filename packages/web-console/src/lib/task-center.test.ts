@@ -5,7 +5,7 @@ import {
   parseTaskNotification, parseTaskRecord, requestTaskCenter, taskStatuses,
 } from "./task-center";
 import { backgroundSettings, otherTaskId, taskFixture, taskId, taskTime } from "./task-center.test-fixtures";
-import { BACKGROUND_TASK_SETTING_LIMITS } from "../../../management-api/src/config/background-task-settings";
+import { BACKGROUND_TASK_SETTING_LIMITS } from "./background-task-settings";
 
 describe("task center boundary", () => {
   test("projects and task identities are required, not asserted", () => {

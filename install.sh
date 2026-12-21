@@ -1472,8 +1472,7 @@ supacloud_select_binary_source() {
 select_management_binary_source() {
     local asset_name="$1"
     supacloud_select_binary_source "$asset_name" \
-        "${SCRIPT_DIR}/packages/management-api/dist/${asset_name}" \
-        "${SCRIPT_DIR}/packages/management-api/${asset_name}" \
+        "${SCRIPT_DIR}/dist/${asset_name}" \
         "${SCRIPT_DIR}/${asset_name}"
 }
 
@@ -1487,8 +1486,7 @@ select_edge_runtime_binary_source() {
 select_edge_gateway_binary_source() {
     local asset_name="$1"
     supacloud_select_binary_source "$asset_name" \
-        "${SCRIPT_DIR}/packages/management-api/${asset_name}" \
-        "${SCRIPT_DIR}/packages/management-api/dist/${asset_name}" \
+        "${SCRIPT_DIR}/dist/${asset_name}" \
         "${SCRIPT_DIR}/${asset_name}"
 }
 
@@ -3401,7 +3399,7 @@ install_management_api() {
     local BIN_TARGET="/usr/local/bin/${BIN_NAME}"
     local ROOT_SCRIPTS_INSTALL_DIR="/opt/supacloud/scripts"
     local SCRIPTS_INSTALL_DIR="${ROOT_SCRIPTS_INSTALL_DIR}/lib"
-    local API_DATA_DIR="/opt/supacloud/management-api"
+    local API_DATA_DIR="/opt/supacloud/platformd"
     # These values are also used when the Management API environment is
     # rewritten.  Keep them local to this transaction so `set -u` cannot
     # depend on dynamic scope from the preceding pgredis installation.
@@ -3478,8 +3476,8 @@ install_management_api() {
     chmod +x "$SCRIPTS_INSTALL_DIR"/*.sh 2>/dev/null || true
 
     # 2c. Copy database schema files (required for project provisioning)
-    local SCHEMA_SRC="${SCRIPT_DIR}/packages/management-api/src/db/schemas"
-    local SCHEMA_DST="/opt/supacloud/packages/management-api/src/db/schemas"
+    local SCHEMA_SRC="${SCRIPT_DIR}/crates/meta-db/sql/schemas"
+    local SCHEMA_DST="/opt/supacloud/schema"
     if [[ -d "$SCHEMA_SRC" ]]; then
         mkdir -p "$SCHEMA_DST"
         [[ "$(realpath "$SCHEMA_SRC" 2>/dev/null)" == "$(realpath "$SCHEMA_DST" 2>/dev/null)" ]] && log_info "Schema src=dst in-place, skipping copy" || cp -rf "$SCHEMA_SRC"/* "$SCHEMA_DST/"
@@ -3666,7 +3664,7 @@ install_management_api() {
         SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR "${SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR:-/opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh}" \
         SECRETS_ENCRYPTION_KEY "$SECRETS_ENCRYPTION_KEY" \
         SUPAOAUTH_BFF_SIGNING_SECRET "$SUPAOAUTH_BFF_SIGNING_SECRET" \
-        SUPABASE_SCHEMA_PATH /opt/supacloud/packages/management-api/src/db/schemas/supabase.sql \
+        SUPABASE_SCHEMA_PATH /opt/supacloud/schema/supabase.sql \
         ACME_CLIENT lego \
         LEGO_BIN "${LEGO_BIN:-lego}" \
         ACME_STATE_DIR "${ACME_STATE_DIR:-/var/lib/supacloud/lego}" \
@@ -4319,17 +4317,7 @@ install_web_console() {
         # Best-effort: a failure here only means the operator must bind by
         # hand, so it must never abort the install.
         if [[ -n "${SUPABASE_STUDIO_DOMAIN:-}" ]] && systemctl is-active --quiet supacloud; then
-            local mgmt_src_dir="${SCRIPT_DIR}/packages/management-api"
-            if [[ -d "$mgmt_src_dir" ]] && command -v bun &> /dev/null; then
-                log_info "Binding Studio domain ${SUPABASE_STUDIO_DOMAIN} to the gateway..."
-                if (cd "$mgmt_src_dir" && bun run src/cli.ts setup-studio-domain "$SUPABASE_STUDIO_DOMAIN"); then
-                    log_info "Studio domain ${SUPABASE_STUDIO_DOMAIN} bound"
-                else
-                    log_warn "Studio domain auto-bind failed; bind manually via setup-studio-domain"
-                fi
-            else
-                log_warn "Studio domain ${SUPABASE_STUDIO_DOMAIN} not auto-bound (management-api source or bun missing)"
-            fi
+            log_info "Studio domain ${SUPABASE_STUDIO_DOMAIN} is served by supacloud-platformd studio-host"
         fi
     else
         log_warn "Web Console deployment incomplete - index.html not found"

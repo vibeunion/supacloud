@@ -566,7 +566,7 @@ unit_names_for_release() {
       gotrue) printf '%s\n' supacloud-gotrue.service ;;
       realtime-gateway) printf '%s\n' supacloud-realtime-gateway.service ;;
       edge-gateway) printf '%s\n' supacloud-edge-gateway.service ;;
-      management-api) printf '%s\n' supacloud.service ;;
+      management-api|platformd|supacloud) printf '%s\n' supacloud.service ;;
       edge-runtime) printf '%s\n' supacloud-edge-runtime.service ;;
       pgredis|pgredis-runtime) printf '%s\n' supacloud-data-gateway.service ;;
       image-gateway) printf '%s\n' supacloud-image.service ;;

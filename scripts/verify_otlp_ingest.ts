@@ -7,7 +7,7 @@ import {
   getManagementOtlpStats,
   recordManagementOtlpSpan,
   shutdownManagementOtlpExporter,
-} from "../packages/management-api/src/utils/otlp-exporter";
+} from "./lib/otlp-exporter";
 
 interface ReceivedBatch {
   serviceName: string;

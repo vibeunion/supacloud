@@ -71,6 +71,28 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "ANY /storage/v1",
     "ANY /storage/v1/",
     "ANY /storage/v1/*rest",
+    "OPTIONS /storage/v1/upload/resumable",
+    "POST /storage/v1/upload/resumable",
+    "HEAD /storage/v1/upload/resumable/:upload_id",
+    "PATCH /storage/v1/upload/resumable/:upload_id",
+    "DELETE /storage/v1/upload/resumable/:upload_id",
+    "POST /storage/v1/object/sign/:bucket/*path",
+    "GET /storage/v1/object/sign/:bucket/*path",
+    "POST /storage/v1/object/upload/sign/:bucket/*path",
+    "PUT /storage/v1/object/upload/sign/:bucket/*path",
+    "ANY /v1/storage/:project_ref/s3/*rest",
+    "ANY /auth/v1",
+    "ANY /auth/v1/",
+    "ANY /auth/v1/*rest",
+    "ANY /rest/v1",
+    "ANY /rest/v1/",
+    "ANY /rest/v1/*rest",
+    "ANY /realtime/v1",
+    "ANY /realtime/v1/",
+    "ANY /realtime/v1/*rest",
+    "ANY /graphql/v1",
+    "ANY /graphql/v1/",
+    "ANY /graphql/v1/*rest",
     "GET /internal/v1/projects/:ref/ai/config",
     "POST /internal/v1/projects/:ref/ai/config",
     "POST /ai/v1/projects/:ref/chat/completions",
@@ -102,6 +124,11 @@ pub struct DataGatewayState {
     pub worker_supervisor_url: String,
     pub storage_upstream_url: String,
     pub storage_cfg: crate::storage_plane::StorageDataPlaneConfig,
+    pub auth_upstream_url: String,
+    pub rest_upstream_url: String,
+    pub realtime_upstream_url: String,
+    pub graphql_upstream_url: String,
+    pub storage_compat: Arc<crate::storage_compat::StorageCompatState>,
     pub control_db: Option<deadpool_postgres::Pool>,
     pub jwt_secret_fallback: Option<Vec<u8>>,
     pub internal_token: Option<String>,
@@ -117,7 +144,7 @@ pub struct TailQuery {
 }
 
 pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/health", get(health))
         .route("/healthcheck", get(health))
         .route("/manifest", get(manifest))
@@ -241,8 +268,27 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
             "/internal/v1/tabular/csv-parse",
             post(crate::storage_security_routes::handle_tabular_csv_parse),
         )
-        .layer(TraceLayer::new_for_http())
-        .with_state(state)
+        .route("/auth/v1", any(crate::sdk_proxy::proxy_auth_root))
+        .route("/auth/v1/", any(crate::sdk_proxy::proxy_auth_root))
+        .route("/auth/v1/{*rest}", any(crate::sdk_proxy::proxy_auth_root))
+        .route("/rest/v1", any(crate::sdk_proxy::proxy_rest_root))
+        .route("/rest/v1/", any(crate::sdk_proxy::proxy_rest_root))
+        .route("/rest/v1/{*rest}", any(crate::sdk_proxy::proxy_rest_root))
+        .route("/realtime/v1", any(crate::sdk_proxy::proxy_realtime_root))
+        .route("/realtime/v1/", any(crate::sdk_proxy::proxy_realtime_root))
+        .route(
+            "/realtime/v1/{*rest}",
+            any(crate::sdk_proxy::proxy_realtime_root),
+        )
+        .route("/graphql/v1", any(crate::sdk_proxy::proxy_graphql_root))
+        .route("/graphql/v1/", any(crate::sdk_proxy::proxy_graphql_root))
+        .route(
+            "/graphql/v1/{*rest}",
+            any(crate::sdk_proxy::proxy_graphql_root),
+        )
+        .layer(TraceLayer::new_for_http());
+    let router = crate::storage_compat::storage_compat_routes(router);
+    router.with_state(state)
 }
 
 fn pgredis_extension_policy() -> Value {

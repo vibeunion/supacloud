@@ -30,16 +30,16 @@ export function platformBuildEnvironment(scratch: string): NodeJS.ProcessEnv {
 }
 
 export async function buildCandidate(
-  component: "management-api" | "edge-runtime",
+  component: "edge-runtime",
   mode: "plain" | "aot",
   outdir: string,
   entries?: { appEntry: string; entry: string },
 ): Promise<void> {
   const packageRoot = join(root, "packages", component);
-  const appEntry = entries?.appEntry ?? join(packageRoot, component === "management-api" ? "src/index.ts" : "server.ts");
-  const entry = entries?.entry ?? join(packageRoot, component === "management-api" ? "src/standalone.ts" : "cli.ts");
+  const appEntry = entries?.appEntry ?? join(packageRoot, "server.ts");
+  const entry = entries?.entry ?? join(packageRoot, "cli.ts");
   const plugins: Bun.BunPlugin[] = [];
-  if (mode === "aot" && component === "management-api") {
+  if (false) {
     const moduleUrl = import.meta.resolve("elysia/plugin/aot/bun", pathToFileURL(appEntry).href);
     const { aot } = await import(moduleUrl) as {
       aot(entry: string, options: {
@@ -82,7 +82,7 @@ export async function buildCandidate(
     target: "bun", format: "esm", env: "disable", minify: false, splitting: false, metafile: true, plugins,
   });
   if (!result.success) throw new Error(result.logs.map(log => log.message).join("\n"));
-  if (mode === "aot" && component === "management-api" && !Object.keys(result.metafile?.inputs ?? {}).some(input =>
+  if (false && !Object.keys(result.metafile?.inputs ?? {}).some(input =>
     input.includes("elysia-aot") && input.endsWith("manifest"))) {
     throw new Error("AOT compiled manifest was not injected");
   }
@@ -100,8 +100,8 @@ export async function buildCandidate(
 
 if (import.meta.main) {
   const [component, output = "./dist/aot-ab", mode] = Bun.argv.slice(2);
-  if (component !== "management-api" && component !== "edge-runtime") {
-    throw new Error("Usage: bun scripts/elysia-aot-ab.ts <management-api|edge-runtime> [outdir]");
+  if (component !== "edge-runtime") {
+    throw new Error("Usage: bun scripts/elysia-aot-ab.ts <edge-runtime> [outdir]");
   }
   if (mode === "plain" || mode === "aot") {
     try {

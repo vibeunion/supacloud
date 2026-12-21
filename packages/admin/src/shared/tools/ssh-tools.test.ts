@@ -1582,7 +1582,7 @@ describe("ssh admin tool", () => {
         expect(commands).toMatch(/chmod 600 '\/var\/log\/supacloud\/install-[0-9a-f-]+\.log' '\/var\/log\/supacloud\/install-[0-9a-f-]+\.status'/);
         expect(commands).not.toContain("/tmp/supacloud-install.log");
         expect(commands).not.toContain("supacloud_atomic_merge_env /etc/supabase/install.env");
-        expect(commands).toContain("packages/management-api/src/assets/sigstore-public-good-trusted-root.jsonl");
+        expect(commands).toContain("scripts/lib/assets/sigstore-public-good-trusted-root.jsonl");
         expect(commands).not.toContain("source /opt/supacloud/scripts/lib/install_config.sh");
         expect(commands).toContain("rm -f");
         expect(commands).toMatch(/\/etc\/supabase\/\.install-input-[0-9a-f-]+\.env/);

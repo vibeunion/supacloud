@@ -1,37 +1,37 @@
-ARG BUN_VERSION=1.5.0
-FROM oven/bun:${BUN_VERSION}
+ARG RUST_IMAGE=rust:1.100.1-bookworm
+ARG DEBIAN_IMAGE=debian:bookworm-slim
+FROM ${RUST_IMAGE} AS builder
 
-WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      pkg-config protobuf-compiler cmake clang \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN mkdir -p /etc/supabase/pgredis-tenants \
-    && chown bun:bun /etc/supabase/pgredis-tenants
+WORKDIR /build
+COPY crates ./crates
+RUN cargo build --manifest-path crates/Cargo.toml --locked --release -p supacloud-platformd
 
-COPY packages/management-api ./packages/management-api
-COPY packages/delivery ./packages/delivery
-COPY packages/db ./packages/db
-COPY packages/contracts ./packages/contracts
-COPY scripts/copy-dual-declarations.mjs ./scripts/copy-dual-declarations.mjs
-COPY packages/supacloud-js ./packages/supacloud-js
-COPY packages/worker/scripts/roles.ts packages/worker/scripts/scheduler.ts packages/worker/scripts/control.ts ./packages/worker/scripts/
-COPY packages/web-console ./packages/web-console
+FROM ${DEBIAN_IMAGE}
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /etc/supabase/pgredis-tenants /opt/supacloud
+
+COPY --from=builder /build/crates/target/release/supacloud-platformd /usr/local/bin/supacloud-platformd
+RUN ln -sf /usr/local/bin/supacloud-platformd /usr/local/bin/supacloud
+
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_executor.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_executor.sh
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_provider.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh
 COPY --chmod=0644 scripts/lib/postgres_major_upgrade_evidence.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_evidence.sh
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_docker_provider.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_docker_provider.sh
 COPY --chmod=0755 podman/self-host/management-api-entrypoint.sh /usr/local/bin/supacloud-management-entrypoint
 
-RUN cd /app/packages/contracts && bun install --frozen-lockfile && bun --bun run build
-RUN cd /app/packages/db && bun install --frozen-lockfile && bun --bun run build
-RUN cd /app/packages/delivery && bun install --frozen-lockfile
-RUN cd /app/packages/management-api && bun install --frozen-lockfile
-RUN cd /app/packages/web-console && bun install --frozen-lockfile && bun --bun run build
-
-WORKDIR /app/packages/management-api
+WORKDIR /opt/supacloud
 
 EXPOSE 9090
 
 ENV PORT=9090
 ENV NODE_ENV=production
-ENV WEB_CONSOLE_DIR=/app/packages/web-console/build
+ENV WEB_CONSOLE_DIR=/opt/supacloud/web-console
 
 ENTRYPOINT ["/usr/local/bin/supacloud-management-entrypoint"]

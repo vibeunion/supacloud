@@ -10,8 +10,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { releaseAuthority, PROJECT_RELEASE_FILE, type ProjectRelease } from "../management-api/src/services/project-release-contract";
-import { replaceEdgeFunctionActivationManifest } from "../management-api/src/services/edge-function-activation-manifest";
+import { releaseAuthority, PROJECT_RELEASE_FILE, type ProjectRelease } from "./src/shared/project-release-contract";
+import { replaceEdgeFunctionActivationManifest } from "./src/shared/edge-function-activation-manifest";
 
 setDefaultTimeout(30_000);
 

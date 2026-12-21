@@ -18,7 +18,9 @@ pub use config::{
 pub use grafana_proxy::render_grafana_subpath_config;
 pub use mcp_server::{MCP_MAX_BODY_BYTES, MCP_PROTOCOL_VERSION};
 pub use openapi::build_openapi_document;
-pub use server::{build_studio_host_router, run_studio_host_with_args, StudioHostState};
+pub use server::{
+    build_studio_host_router, run_studio_host_with_args, run_studio_host_with_ops, StudioHostState,
+};
 pub use ws_bus::{
     TaskBroadcastBus, TaskBroadcastEnvelope, MAX_BROADCAST_SIZE_BYTES, MAX_CONNECTIONS_PER_PROJECT,
 };
@@ -647,5 +649,103 @@ mod tests {
         let err_msg = ws_stream.next().await.unwrap().unwrap();
         let err_val: serde_json::Value = serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
         assert_eq!(err_val["type"], "auth_error");
+    }
+
+    #[tokio::test]
+    async fn wave16_vertical_domains_crud_and_platform_ops_routes_work() {
+        let harness = spawn_test_harness(None).await;
+        let client = reqwest::Client::new();
+        let base = &harness.base_url;
+        let token = "master-secret-wave12";
+        let project = "betaproject1234567890";
+
+        for domain in supacloud_meta_db::STANDARD_VERTICAL_DOMAINS {
+            let resp = client
+                .get(format!("{base}/v1/projects/{project}/vertical/{domain}"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = resp.text().await.unwrap();
+            assert_eq!(
+                status, 200,
+                "vertical domain {domain} must be mounted: {body}"
+            );
+        }
+
+        let created = client
+            .post(format!(
+                "{base}/v1/projects/{project}/vertical/applications"
+            ))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"name": "web", "payload": {"runtime": "node", "port": 3000}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), 201);
+        let item: serde_json::Value = created.json().await.unwrap();
+        let id = item["id"].as_str().unwrap().to_owned();
+
+        let list: serde_json::Value = client
+            .get(format!(
+                "{base}/v1/projects/{project}/vertical/applications"
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+
+        let updated: serde_json::Value = client
+            .put(format!(
+                "{base}/v1/projects/{project}/vertical/applications/{id}"
+            ))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"payload": {"runtime": "bun", "port": 3001}}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(updated["payload"]["runtime"], "bun");
+
+        let deleted = client
+            .delete(format!(
+                "{base}/v1/projects/{project}/vertical/applications/{id}"
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), 200);
+
+        let branch = client
+            .post(format!("{base}/v1/projects/{project}/branches"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"branch_name": "feature-x"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(branch.status(), 201);
+        let branch_json: serde_json::Value = branch.json().await.unwrap();
+        assert_eq!(branch_json["engine"], "supacloud-platformd/branch-clone");
+        assert_eq!(branch_json["branch_name"], "feature-x");
+        assert_eq!(branch_json["strategy"], "logical_template");
+
+        let offline: serde_json::Value = client
+            .get(format!("{base}/v1/offline-packages"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(offline["engine"], "supacloud-platformd");
     }
 }

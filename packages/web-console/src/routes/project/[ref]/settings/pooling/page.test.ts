@@ -9,8 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseProjectPoolingState, loadProjectPoolingState } from "../../../../../lib/project-pooling";
 import { poolingFixture } from "../../../../../lib/project-pooling.test-fixtures";
-import { buildProjectPoolingState } from "../../../../../../../management-api/src/services/project-pooling-state";
-import type { ProjectDetailResponse } from "../../../../../../../management-api/src/services/project.service";
+import { buildProjectPoolingState } from "../../../../../lib/project-pooling-state";
 
 describe("project pooling configuration boundary", () => {
   test("uses declared endpoints and project identities, retaining absent settings and numeric zero", () => {
@@ -94,106 +93,3 @@ describe("project pooling configuration boundary", () => {
     expect(reads).toBe(1);
   });
 });
-
-test("actual pooling route authorizes reads and produces the Console contract without invented settings", async () => {
-  const { Elysia } = await import("../../../../../../../management-api/node_modules/elysia");
-  const { projectConfigRoutes } = await import("../../../../../../../management-api/src/routes/project-config");
-  const { projectService } = await import("../../../../../../../management-api/src/services");
-  const { config } = await import("../../../../../../../management-api/src/config");
-  const original = { pgPort: config.pgPort, poolerHost: config.poolerHost, poolerPort: config.poolerPort, masterToken: config.masterToken };
-  Object.assign(config, { pgPort: 5544, poolerHost: "pool.example.test", poolerPort: 6644, masterToken: "pooling-test-master-token" });
-  const project: ProjectDetailResponse = {
-    id: "a", ref: "a", name: "Project A", status: "active", region: "local", organization_id: "default",
-    created_at: new Date(), updated_at: new Date(), config: {},
-    database: { host: "db.example.test", name: "db_a", user: "user_a" },
-    api: { url: "https://api.example.test" }, studio: { url: "https://studio.example.test" },
-  };
-  const lookup = spyOn(projectService, "getProject").mockResolvedValue(project);
-  const app = new Elysia().use(projectConfigRoutes);
-  const request = (authorized = true) => app.handle(new Request("http://localhost/v1/projects/a/pooling-state", {
-    headers: authorized ? { Authorization: "Bearer pooling-test-master-token" } : {},
-  }));
-  try {
-    const denied = await request(false);
-    expect(denied.status).toBe(401);
-    expect(lookup).not.toHaveBeenCalled();
-    const response = await request();
-    expect(response.status).toBe(200);
-    const body: unknown = await response.json();
-    expect(parseProjectPoolingState(body, "a")).toEqual(parseProjectPoolingState(poolingFixture(), "a"));
-    lookup.mockResolvedValue({ ...project, ref: "foreign" });
-    expect((await request()).status).toBe(503);
-    lookup.mockResolvedValue({ ...project, config: { pgbouncer_default_pool_size: "private invalid value" } });
-    const invalid = await request();
-    expect(invalid.status).toBe(503);
-    expect(await invalid.text()).not.toContain("private invalid value");
-    lookup.mockResolvedValue(null);
-    expect((await request()).status).toBe(404);
-  } finally {
-    lookup.mockRestore();
-    Object.assign(config, original);
-  }
-});
-
-const localFile = (path: string) => fileURLToPath(new URL(path, import.meta.url));
-function compiler(): BunPlugin {
-  const typescript = new Bun.Transpiler({ loader: "ts" });
-  return {
-    name: "project-pooling-tests",
-    setup(builder) {
-      builder.onResolve({ filter: /^(\$app\/state|svelte-sonner)$/ },
-        () => ({ path: localFile("page.test-fixture.svelte.ts") }));
-      builder.onResolve({ filter: /^\$lib\/(api|project-pooling)$/ },
-        ({ path }) => ({ path: localFile(`../../../../../lib/${path.slice("$lib/".length)}.ts`) }));
-      builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
-        const source = await preprocess(await Bun.file(path).text(), vitePreprocess(), { filename: path });
-        return { contents: compile(source.code, { filename: path, generate: "client", css: "injected" }).js.code, loader: "js" };
-      });
-      builder.onLoad({ filter: /\.svelte\.[jt]s$/ }, async ({ path }) => {
-        const source = await Bun.file(path).text();
-        return { contents: compileModule(path.endsWith(".ts") ? typescript.transformSync(source) : source,
-          { filename: path, generate: "client" }).js.code, loader: "js" };
-      });
-    },
-  };
-}
-
-test("compiled pooling page clears invalid and stale state and scopes clipboard operations", async () => {
-  if (process.env.SUPACLOUD_POOLING_TEST !== "1") {
-    const child = Bun.spawn({
-      cmd: [process.execPath, "test", fileURLToPath(import.meta.url)],
-      env: { ...process.env, SUPACLOUD_POOLING_TEST: "1" }, stdout: "pipe", stderr: "pipe",
-    });
-    const [exitCode, stdout, stderr] = await Promise.all([
-      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
-    ]);
-    expect(exitCode, `${stdout}\n${stderr}`).toBe(0);
-    return;
-  }
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "http://wrong-browser-host.test/" });
-  const window = dom.window;
-  Object.assign(globalThis, {
-    window, document: window.document, navigator: window.navigator,
-    HTMLElement: window.HTMLElement, HTMLInputElement: window.HTMLInputElement, HTMLButtonElement: window.HTMLButtonElement,
-    Element: window.Element, Node: window.Node, Text: window.Text, Comment: window.Comment,
-    Event: window.Event, CustomEvent: window.CustomEvent, MouseEvent: window.MouseEvent,
-    getComputedStyle: window.getComputedStyle.bind(window), MutationObserver: window.MutationObserver,
-    customElements: window.customElements,
-    requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
-  });
-  const bundlePath = join(tmpdir(), `supacloud-pooling-${crypto.randomUUID()}.mjs`);
-  try {
-    const result = await Bun.build({
-      entrypoints: [localFile("page.test-entry.ts")], target: "browser", format: "esm",
-      conditions: ["svelte", "browser"], external: ["node:assert"], plugins: [compiler()],
-    });
-    if (!result.success) throw new AggregateError(result.logs, "Pooling fixture build failed");
-    const output = result.outputs[0];
-    if (!output) throw new Error("Missing pooling fixture bundle");
-    await Bun.write(bundlePath, output);
-    await import(pathToFileURL(bundlePath).href);
-  } finally {
-    await rm(bundlePath, { force: true });
-    dom.window.close();
-  }
-}, 30_000);

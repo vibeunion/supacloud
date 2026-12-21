@@ -11,14 +11,6 @@ updates:
       - dependency-name: "typescript"
 
   - package-ecosystem: "bun"
-    directory: "/packages/management-api"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    ignore:
-      - dependency-name: "typescript"
-
-  - package-ecosystem: "bun"
     directory: "/packages/host"
     schedule:
       interval: "weekly"
@@ -104,7 +96,6 @@ updates:
       - "/docker/dev"
       - "/docker/self-host/postgres"
       - "/packages/edge-runtime"
-      - "/packages/management-api"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5

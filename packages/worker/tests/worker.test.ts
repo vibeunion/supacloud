@@ -205,22 +205,6 @@ describe("pgflow process adapter", () => {
               await db`SELECT status FROM supacloud_worker.tasks WHERE id=${`pgflow:${warmupRun.run_id}`}`;
             return state?.status === "succeeded";
           });
-          const routeFixture = new URL(
-            "../../management-api/tests/helpers/pgflow-route-acceptance.ts",
-            import.meta.url,
-          ).pathname;
-          const route = Bun.spawnSync(["bun", routeFixture], {
-            env: {
-              ...process.env,
-              WORKER_TEST_DATABASE_URL: url,
-              WORKER_TEST_RUN_ID: warmupRun.run_id,
-              MASTER_TOKEN: "m".repeat(32),
-              JWT_SECRET: "j".repeat(32),
-              DASHBOARD_PASSWORD: "d".repeat(32),
-            },
-          });
-          expect(new TextDecoder().decode(route.stderr)).toBe("");
-          expect(route.exitCode).toBe(0);
           const failedInput = { operationId: crypto.randomUUID(), fail: true };
           const [failedRun] =
             await db`SELECT run_id FROM pgflow.start_flow('scw_crash_v1', ${failedInput}::jsonb)`;

@@ -2,6 +2,7 @@
 
 pub mod auth_and_functions;
 pub mod orgs_and_projects;
+pub mod platform_ops;
 pub mod sql_studio;
 pub mod state;
 pub mod vertical_domains;
@@ -10,6 +11,9 @@ use axum::routing::{any, delete, get, post};
 use axum::Router;
 use std::sync::Arc;
 
+pub use platform_ops::{
+    BranchCloneOutcome, BuildOfflineBundleRequest, NoopPlatformOps, PlatformOps,
+};
 pub use sql_studio::{classify_postgres_sql, SqlClassification, SqlSafetyReport};
 pub use state::{ControlBffState, UserDeletionFenceRecord, UserDeletionFenceStatus};
 
@@ -355,7 +359,7 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
 ];
 
 pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route(
             "/v1/organizations",
             get(orgs_and_projects::list_organizations).post(orgs_and_projects::create_organization),
@@ -375,6 +379,10 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/offline-packages",
             get(orgs_and_projects::list_offline_packages),
+        )
+        .route(
+            "/v1/offline-packages/build",
+            post(orgs_and_projects::build_offline_package),
         )
         .route(
             "/v1/projects",
@@ -469,15 +477,25 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/applications",
-            get(vertical_domains::list_project_applications),
+            get(vertical_domains::list_project_applications)
+                .post(vertical_domains::forward_opsd_applications),
+        )
+        .route(
+            "/v1/projects/{project_ref}/applications/{*rest}",
+            any(vertical_domains::forward_project_opsd),
         )
         .route(
             "/v1/projects/{project_ref}/frontend/deployments",
-            get(vertical_domains::list_frontend_deployments),
+            get(vertical_domains::list_frontend_deployments)
+                .post(vertical_domains::forward_opsd_frontend),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/{*rest}",
+            any(vertical_domains::forward_project_opsd),
         )
         .route(
             "/v1/projects/{project_ref}/releases",
-            get(vertical_domains::list_project_releases),
+            get(vertical_domains::list_project_releases).post(vertical_domains::forward_opsd_root),
         )
         .route(
             "/v1/projects/{project_ref}/mutations",
@@ -548,6 +566,20 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/functions/v1/{*rest}",
             any(auth_and_functions::proxy_dataplane_compat),
+        );
+
+    router = router
+        .route(
+            "/v1/projects/{project_ref}/vertical/{domain}",
+            get(vertical_domains::list_vertical_resources_handler)
+                .post(vertical_domains::create_vertical_resource_handler),
         )
-        .with_state(state)
+        .route(
+            "/v1/projects/{project_ref}/vertical/{domain}/{id}",
+            get(vertical_domains::get_vertical_resource_handler)
+                .put(vertical_domains::update_vertical_resource_handler)
+                .delete(vertical_domains::delete_vertical_resource_handler),
+        );
+
+    router.with_state(state)
 }

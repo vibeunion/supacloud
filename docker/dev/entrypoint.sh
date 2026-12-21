@@ -98,17 +98,13 @@ wait_for_http data-gateway "127.0.0.1:${DATA_GATEWAY_PORT:-9112}/health"
 start_detached gotrue auth
 start_detached postrust postrust
 
-(
-  cd /opt/supacloud/app/packages/management-api
-  log "initializing management-api database"
-  bun run src/index.ts --init-db
-)
+log "initializing supacloud_meta database"
+/usr/local/bin/supacloud-platformd init-db
 
 (
-  cd /opt/supacloud/app/packages/management-api
   export PORT="${API_PORT:-9090}"
-  log "starting management-api"
-  exec bun run src/index.ts
+  log "starting supacloud-platformd api"
+  exec /usr/local/bin/supacloud-platformd api
 ) &
 pids+=("$!")
 wait_for_http management-api "http://127.0.0.1:${API_PORT:-9090}/health"

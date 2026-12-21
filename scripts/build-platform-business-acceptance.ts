@@ -32,7 +32,7 @@ try {
   for (const name of ["effect", "jose", "typebox", "@types/bun", "typescript"]) {
     dependencies.set(name, join(repo, "packages/host/node_modules", name));
   }
-  dependencies.set("@supabase/supabase-js", join(repo, "packages/management-api/node_modules/@supabase/supabase-js"));
+  dependencies.set("@supabase/supabase-js", join(repo, "node_modules/@supabase/supabase-js"));
   for (const [name, path] of dependencies) {
     const destination = join(project, "node_modules", name);
     await mkdir(resolve(destination, ".."), { recursive: true });
