@@ -8,6 +8,8 @@
 
 set -e
 
+# Keep the shell installer authoritative; `supacloud-installer` is a planner only.
+
 export DEBIAN_FRONTEND=noninteractive
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -381,6 +383,27 @@ run_install() {
 
 # Main program
 main() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                echo "Usage: curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh | sudo bash"
+                echo "setup.sh intentionally takes no flags; use install.sh for full installer options."
+                return 0
+                ;;
+            --dry-run)
+                log_error "setup.sh does not support --dry-run. Use 'supacloud-installer install --dry-run --etc-dir <dir>' to render a plan without host changes."
+                return 1
+                ;;
+            *)
+                if [[ "$1" == -* ]]; then
+                    log_error "setup.sh does not accept arguments (got option: ${1%%=*})"
+                else
+                    log_error "setup.sh does not accept positional arguments"
+                fi
+                return 1
+                ;;
+        esac
+    done
     require_root
     echo -e "${GREEN}"
     echo "============================================================"

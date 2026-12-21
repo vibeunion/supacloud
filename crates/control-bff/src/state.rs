@@ -140,6 +140,7 @@ pub struct InMemoryBffStore {
 pub struct ControlBffState {
     pub auth: ControlPlaneAuthResolver,
     pub meta_pool: Option<MetaDbPool>,
+    pub database_url: Option<String>,
     pub tenant_pools: TenantPgPoolRegistry,
     pub audit: Arc<dyn AuditSink>,
     pub secrets_encryption_key: String,
@@ -177,6 +178,7 @@ impl ControlBffState {
         Self {
             auth,
             meta_pool,
+            database_url: None,
             tenant_pools: TenantPgPoolRegistry::new(128, 4, Duration::from_secs(120)),
             audit,
             secrets_encryption_key: secrets_encryption_key.into(),
@@ -195,6 +197,11 @@ impl ControlBffState {
 
     pub fn with_platform_ops(mut self, ops: Arc<dyn PlatformOps>) -> Self {
         self.ops = ops;
+        self
+    }
+
+    pub fn with_database_url(mut self, database_url: Option<String>) -> Self {
+        self.database_url = database_url;
         self
     }
 }

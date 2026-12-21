@@ -1,6 +1,10 @@
-//! `:9005` Axum Edge Runtime Supervisor, SHA-256 function bundle attestation, and demand-spawned worker pool.
+//! `:9005` Axum Edge Runtime Supervisor, SHA-256 function bundle attestation, body budget enforcement,
+//! OTLP batch tracing, and demand-spawned scale-to-zero worker pool.
 
 use crate::egress_policy::EdgeProjectEgressPolicy;
+use crate::host_plane::{
+    BodyTransferBudget, EdgeInvocationSpan, OtlpHttpBatchBuffer, WorkerPoolScheduler,
+};
 use crate::jwt_verifier::{
     extract_bearer_or_apikey, verify_edge_token, EdgeJwtVerificationOutcome,
     EdgeProjectAuthSecrets, VERIFIED_JWT_SUB_HEADER,
@@ -25,9 +29,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const EDGE_SUPERVISOR_VERSION: &str = "0.49.0-rust";
+pub const EDGE_SUPERVISOR_VERSION: &str = "0.50.0-rust";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActivatedEdgeFunctionSpec {
@@ -38,6 +42,13 @@ pub struct ActivatedEdgeFunctionSpec {
     pub verify_jwt: bool,
     pub egress_policy: EdgeProjectEgressPolicy,
     pub auth_secrets: EdgeProjectAuthSecrets,
+}
+
+fn now_unix_ms_and_nano() -> (u64, u64) {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    (dur.as_millis() as u64, dur.as_nanos() as u64)
 }
 
 /// Attests that an activated function bundle resides inside `functions_root`, is a regular
@@ -74,6 +85,9 @@ pub struct EdgeSupervisorState {
     pub worker_upstream_url: Option<String>,
     pub registry: Mutex<BTreeMap<(String, String), ActivatedEdgeFunctionSpec>>,
     pub admission: Mutex<MemoryAdmissionController>,
+    pub pool: Mutex<WorkerPoolScheduler>,
+    pub otlp: Mutex<OtlpHttpBatchBuffer>,
+    pub body_budget: BodyTransferBudget,
     pub cgroup_dirs: Vec<PathBuf>,
     pub http_client: Client,
     pub total_dispatches: AtomicU64,
@@ -97,6 +111,9 @@ impl EdgeSupervisorState {
             worker_upstream_url,
             registry: Mutex::new(BTreeMap::new()),
             admission: Mutex::new(MemoryAdmissionController::new()),
+            pool: Mutex::new(WorkerPoolScheduler::default()),
+            otlp: Mutex::new(OtlpHttpBatchBuffer::default()),
+            body_budget: BodyTransferBudget::default(),
             cgroup_dirs,
             http_client,
             total_dispatches: AtomicU64::new(0),
@@ -110,6 +127,8 @@ pub fn build_edge_supervisor_router(state: Arc<EdgeSupervisorState>) -> Router {
     Router::new()
         .route("/health", get(health_handler))
         .route("/metrics", get(metrics_handler))
+        .route("/internal/pool/status", get(pool_status_handler))
+        .route("/internal/otlp/flush", post(otlp_flush_handler))
         .route(
             "/internal/functions/activate",
             post(activate_function_handler),
@@ -122,9 +141,15 @@ pub fn build_edge_supervisor_router(state: Arc<EdgeSupervisorState>) -> Router {
 }
 
 async fn health_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
+    let (now_ms, _) = now_unix_ms_and_nano();
     let snap = read_highest_pressure_snapshot(&state.cgroup_dirs);
     let admission_state = state.admission.lock().observe(snap);
     let active_functions = state.registry.lock().len();
+    let resident_workers = {
+        let mut pool = state.pool.lock();
+        pool.evict_idle(now_ms);
+        pool.total_active_workers()
+    };
     let status = if admission_state.blocked {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
@@ -137,16 +162,37 @@ async fn health_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl I
             "service": "supacloud-edge-supervisor",
             "version": EDGE_SUPERVISOR_VERSION,
             "registered_functions": active_functions,
-            "resident_js_workers": if active_functions == 0 { 0 } else { usize::from(state.worker_upstream_url.is_some()) },
+            "resident_js_workers": resident_workers,
             "memory_admission": admission_state,
         })),
     )
 }
 
+async fn pool_status_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
+    let (now_ms, _) = now_unix_ms_and_nano();
+    let mut pool = state.pool.lock();
+    let evicted = pool.evict_idle(now_ms);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "evicted_idle_slots": evicted,
+            "active_workers": pool.total_active_workers(),
+            "slots": pool.snapshot(),
+        })),
+    )
+}
+
+async fn otlp_flush_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
+    let payload = state.otlp.lock().drain_otlp_json();
+    (StatusCode::OK, Json(payload))
+}
+
 async fn metrics_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
     let active_functions = state.registry.lock().len();
+    let active_workers = state.pool.lock().total_active_workers();
     let body = format!(
-        "# TYPE supacloud_edge_registered_functions gauge\nsupacloud_edge_registered_functions {active_functions}\n# TYPE supacloud_edge_dispatches_total counter\nsupacloud_edge_dispatches_total {}\n# TYPE supacloud_edge_rejected_memory_total counter\nsupacloud_edge_rejected_memory_total {}\n# TYPE supacloud_edge_rejected_auth_total counter\nsupacloud_edge_rejected_auth_total {}\n",
+        "# TYPE supacloud_edge_registered_functions gauge\nsupacloud_edge_registered_functions {active_functions}\n# TYPE supacloud_edge_active_workers gauge\nsupacloud_edge_active_workers {active_workers}\n# TYPE supacloud_edge_dispatches_total counter\nsupacloud_edge_dispatches_total {}\n# TYPE supacloud_edge_rejected_memory_total counter\nsupacloud_edge_rejected_memory_total {}\n# TYPE supacloud_edge_rejected_auth_total counter\nsupacloud_edge_rejected_auth_total {}\n",
         state.total_dispatches.load(Ordering::Relaxed),
         state.rejected_memory.load(Ordering::Relaxed),
         state.rejected_auth.load(Ordering::Relaxed),
@@ -188,6 +234,15 @@ async fn invoke_project_function_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let (start_ms, start_nano) = now_unix_ms_and_nano();
+    if let Err(err) = state.body_budget.check_request_len(body.len()) {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "PAYLOAD_TOO_LARGE", "message": err })),
+        )
+            .into_response();
+    }
+
     let snap = read_highest_pressure_snapshot(&state.cgroup_dirs);
     if state.admission.lock().observe(snap).blocked {
         state.rejected_memory.fetch_add(1, Ordering::Relaxed);
@@ -244,6 +299,18 @@ async fn invoke_project_function_handler(
             .into_response();
     }
 
+    if let Err(err) = state
+        .pool
+        .lock()
+        .acquire_lease(&project_ref, &slug, start_ms)
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "WORKER_POOL_SATURATED", "message": err })),
+        )
+            .into_response();
+    }
+
     let verified_sub = match &auth_outcome {
         EdgeJwtVerificationOutcome::VerifiedJwt {
             subject: Some(sub), ..
@@ -253,8 +320,53 @@ async fn invoke_project_function_handler(
 
     state.total_dispatches.fetch_add(1, Ordering::Relaxed);
 
-    let Some(worker_base) = &state.worker_upstream_url else {
-        return (
+    let resp = if let Some(worker_base) = &state.worker_upstream_url {
+        let target_url = format!(
+            "{}/{}/{}",
+            worker_base.trim_end_matches('/'),
+            project_ref,
+            slug
+        );
+        let mut req = state
+            .http_client
+            .request(method, &target_url)
+            .body(body.to_vec());
+
+        for (name, value) in &headers {
+            if name.as_str().eq_ignore_ascii_case(VERIFIED_JWT_SUB_HEADER)
+                || name.as_str().eq_ignore_ascii_case("host")
+            {
+                continue;
+            }
+            req = req.header(name, value);
+        }
+        if let Some(sub) = verified_sub {
+            req = req.header(VERIFIED_JWT_SUB_HEADER, sub);
+        }
+
+        match req.send().await {
+            Ok(upstream) => {
+                let status = StatusCode::from_u16(upstream.status().as_u16())
+                    .unwrap_or(StatusCode::BAD_GATEWAY);
+                let bytes = upstream.bytes().await.unwrap_or_default();
+                if let Err(err) = state.body_budget.check_response_len(bytes.len()) {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({ "error": "WORKER_RESPONSE_TOO_LARGE", "message": err })),
+                    )
+                        .into_response()
+                } else {
+                    (status, bytes).into_response()
+                }
+            }
+            Err(err) => (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": "WORKER_DISPATCH_FAILED", "message": err.to_string() })),
+            )
+                .into_response(),
+        }
+    } else {
+        (
             StatusCode::OK,
             Json(json!({
                 "ok": true,
@@ -264,46 +376,23 @@ async fn invoke_project_function_handler(
                 "supervisor": "rust-zero-idle"
             })),
         )
-            .into_response();
+            .into_response()
     };
 
-    let target_url = format!(
-        "{}/{}/{}",
-        worker_base.trim_end_matches('/'),
+    let (end_ms, end_nano) = now_unix_ms_and_nano();
+    state.pool.lock().release_lease(&project_ref, &slug, end_ms);
+    let trace_hex = uuid::Uuid::new_v4().simple().to_string();
+    state.otlp.lock().record(EdgeInvocationSpan {
+        trace_id: trace_hex.clone(),
+        span_id: trace_hex[..16].to_owned(),
         project_ref,
-        slug
-    );
-    let mut req = state
-        .http_client
-        .request(method, &target_url)
-        .body(body.to_vec());
+        function_slug: slug,
+        http_status: resp.status().as_u16(),
+        start_unix_nano: start_nano,
+        end_unix_nano: end_nano,
+    });
 
-    for (name, value) in &headers {
-        // Always strip client-supplied x-supacloud-jwt-sub to prevent privilege spoofing!
-        if name.as_str().eq_ignore_ascii_case(VERIFIED_JWT_SUB_HEADER)
-            || name.as_str().eq_ignore_ascii_case("host")
-        {
-            continue;
-        }
-        req = req.header(name, value);
-    }
-    if let Some(sub) = verified_sub {
-        req = req.header(VERIFIED_JWT_SUB_HEADER, sub);
-    }
-
-    match req.send().await {
-        Ok(upstream) => {
-            let status =
-                StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            let bytes = upstream.bytes().await.unwrap_or_default();
-            (status, bytes).into_response()
-        }
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": "WORKER_DISPATCH_FAILED", "message": err.to_string() })),
-        )
-            .into_response(),
-    }
+    resp
 }
 
 pub async fn run_edge_supervisor_cli(args: &[String]) -> i32 {
@@ -401,7 +490,7 @@ mod tests {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 
     #[tokio::test]
-    async fn attests_bundle_digest_enforces_jwt_and_reports_zero_idle_workers() {
+    async fn attests_bundle_digest_enforces_jwt_tracks_otlp_and_reports_zero_idle_workers() {
         let tmp = tempfile::tempdir().unwrap();
         let fn_file = tmp.path().join("hello.js");
         let code_bytes = b"export default { fetch() { return new Response('ok'); } };";
@@ -468,5 +557,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok_resp.status(), StatusCode::OK);
+
+        let flush_resp: serde_json::Value = client
+            .post(format!("{base}/internal/otlp/flush"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            flush_resp["resourceSpans"][0]["scopeSpans"][0]["spans"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

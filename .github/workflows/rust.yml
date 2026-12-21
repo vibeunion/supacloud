@@ -1,6 +1,6 @@
 name: Rust Services
 
-# All 23 platform crates under crates/ share a single Cargo workspace
+# All 26 platform crates under crates/ share a single Cargo workspace
 # (crates/Cargo.toml) and a single lock file (crates/Cargo.lock). This workflow
 # gates format, lints, tests, release builds, and lock-file consistency across
 # every workspace member.
@@ -63,8 +63,9 @@ jobs:
           - admin-cli
           - edge-supervisor
           - db-governance
-          - app-compiler
           - cli
+          - installer
+          - repo-doctor
           - platformd
           - pdf-helper
           - office-converter
@@ -88,7 +89,6 @@ jobs:
       - name: Install protobuf compiler for Pingap/etcd builds
         if: matrix.crate == 'pingap-edge' || matrix.crate == 'platformd'
         run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true;
           sudo apt-get update -qq
           sudo apt-get install -y protobuf-compiler
 
@@ -110,7 +110,6 @@ jobs:
           bindir=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)
           test -x "$bindir/initdb"
           version=$(basename "$(dirname "$bindir")")
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true;
           sudo apt-get update -qq
           sudo apt-get install -y "postgresql-${version}-wal2json"
           test -f "/usr/lib/postgresql/${version}/lib/wal2json.so"

@@ -1,0 +1,31 @@
+[package]
+name = "supacloud-installer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Safe Rust air-gapped host installer, configuration switcher, systemd unit renderer, and transactional component cutover orchestrator"
+
+[lib]
+name = "supacloud_installer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "supacloud-installer"
+path = "src/main.rs"
+
+[dependencies]
+jsonwebtoken.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+ipnet.workspace = true
+url.workspace = true
+uuid.workspace = true
+jiff.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

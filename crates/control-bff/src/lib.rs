@@ -191,6 +191,12 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
     },
     DocumentedBffRoute {
         method: "get",
+        openapi_path: "/v1/projects/{project_ref}/pg-meta/model-candidate",
+        tag: "projects",
+        summary: "Introspect PostgreSQL catalog into a review-only ZModel candidate",
+    },
+    DocumentedBffRoute {
+        method: "get",
         openapi_path: "/v1/projects/{project_ref}/database/migrations",
         tag: "projects",
         summary: "List applied database migrations",
@@ -446,6 +452,10 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/projects/{project_ref}/pg-meta/extensions",
             get(sql_studio::list_pg_meta_extensions),
+        )
+        .route(
+            "/v1/projects/{project_ref}/pg-meta/model-candidate",
+            get(sql_studio::get_pg_meta_model_candidate),
         )
         .route(
             "/v1/projects/{project_ref}/database/migrations",

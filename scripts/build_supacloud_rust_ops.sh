@@ -61,9 +61,9 @@ if [[ "$EMIT_EXTENDED_CLIS" == "true" ]]; then
         "supacloud-edge-supervisor"
         "supacloud-sql-impact"
         "supacloud-db"
-        "supacloud-compiler"
         "supacloud-cli"
         "supacloud-dataplane"
+        "supacloud-installer"
     )
 fi
 

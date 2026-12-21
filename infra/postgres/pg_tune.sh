@@ -7,6 +7,9 @@
 
 set -euo pipefail
 
+# The Rust `pg-tune` command only prints a JSON plan; it does not apply ALTER
+# SYSTEM. Keep this script authoritative for actually tuning PostgreSQL.
+
 LOG_PREFIX="[pg-tune]"
 DRY_RUN=false
 PG_VERSION="${PG_VERSION:-19}"
@@ -21,10 +24,27 @@ info() { echo "${LOG_PREFIX} [INFO]  $*"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    -h|--help)
+      echo "Usage: sudo bash infra/postgres/pg_tune.sh [--pg-version <18|19>] [--pg-host <host>] [--dry-run]"
+      exit 0
+      ;;
     --dry-run)      DRY_RUN=true;       shift ;;
-    --pg-version)   PG_VERSION="$2";    shift 2 ;;
-    --pg-host)      PG_HOST="$2";       PSQL_OPTS="-h ${PG_HOST} -p ${PG_PORT} -U ${PG_USER} -d postgres"; shift 2 ;;
-    *) warn "Unknown parameter: $1"; shift ;;
+    --pg-version)
+      if [[ $# -lt 2 ]]; then
+        echo "${LOG_PREFIX} [ERROR] --pg-version requires a value" >&2
+        exit 2
+      fi
+      PG_VERSION="$2"; shift 2 ;;
+    --pg-host)
+      if [[ $# -lt 2 ]]; then
+        echo "${LOG_PREFIX} [ERROR] --pg-host requires a value" >&2
+        exit 2
+      fi
+      PG_HOST="$2"; PSQL_OPTS="-h ${PG_HOST} -p ${PG_PORT} -U ${PG_USER} -d postgres"; shift 2 ;;
+    *)
+      echo "${LOG_PREFIX} [ERROR] Unknown parameter: $1" >&2
+      exit 2
+      ;;
   esac
 done
 

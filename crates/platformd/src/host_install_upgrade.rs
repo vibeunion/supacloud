@@ -271,6 +271,16 @@ pub fn run_install_cli(args: &[String]) -> Result<(), String> {
     )?;
     let config_file = std::env::var("SUPACLOUD_INSTALL_CONFIG_FILE")
         .unwrap_or_else(|_| DEFAULT_INSTALL_CONFIG_FILE.to_owned());
+    for arg in args {
+        if !matches!(arg.as_str(), "--yes" | "-y") {
+            let safe = if arg.starts_with('-') {
+                arg.split('=').next().unwrap_or(arg)
+            } else {
+                "<positional>"
+            };
+            return Err(format!("unsupported install option '{safe}'"));
+        }
+    }
     let Some(installer) = resolve_installer_script(None) else {
         return Err("install.sh not found in current directory or /opt/supacloud".to_owned());
     };
