@@ -108,10 +108,10 @@ const signature = createHmac("sha256", key)
 | OpenStack Swift 原生源 | 否 | 是 | 是 | `swift://container/key` |
 | `IMGPROXY_BASE_URL` | 是 | 是 | 是 | |
 | `IMGPROXY_ALLOWED_SOURCES` | 是 | 是 | 是 | 支持 `*` 通配 |
-| 环回/私网/链路本地 SSRF 开关 | 是 | 是 | 是 | 默认允许私网，便于内网 MinIO |
+| 环回/私网/链路本地 SSRF 开关 | 是 | 是 | 是 | 默认均关闭（`false`），内网/回环源站需显式放行 |
 | 源 URL 加密 | 是 | 是 | 是 | `IMGPROXY_SOURCE_URL_ENCRYPTION_KEY` |
 | 源大小/分辨率限制 | 是 | 是 | 是 | |
-| 重定向次数限制 | 是 | 是 | 是 | 最多 5 次 |
+| 重定向次数限制 | 是 | 是 | 是 | 默认最多 10 次（`IMGPROXY_MAX_REDIRECTS`，0–50） |
 
 ### 签名、鉴权与缓存
 
@@ -287,16 +287,21 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_TRUSTED_SIGNATURES` | 空 | 免校验签名，逗号分隔 |
 | `IMGPROXY_SECRET` | 空 | Bearer 鉴权密钥 |
 | `IMGPROXY_ALLOWED_SOURCES` | 空 | 源 URL 白名单，支持 `*` 通配 |
-| `IMGPROXY_ALLOW_LOOPBACK_SOURCE_ADDRESSES` | `false` | 允许 127.0.0.0/8、::1 |
-| `IMGPROXY_ALLOW_LINK_LOCAL_SOURCE_ADDRESSES` | `false` | 允许 169.254.0.0/16、fe80::/10 |
-| `IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES` | `true` | 允许私网，默认开启便于内网 MinIO |
+| `IMGPROXY_ALLOW_LOOPBACK_SOURCE_ADDRESSES` | `false` | 允许 `127.0.0.0/8`、`::1`（原生 S3/对象源 endpoint 同样受控） |
+| `IMGPROXY_ALLOW_LINK_LOCAL_SOURCE_ADDRESSES` | `false` | 允许 `169.254.0.0/16`、`fe80::/10` |
+| `IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES` | `false` | 允许私网与 CGNAT/ULA（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`100.64.0.0/10`、`fc00::/7`）；内网 MinIO/Garage 需显式设为 `true` |
 | `IMGPROXY_LOCAL_FILESYSTEM_ROOT` | 空 | 本地源根目录，为空则禁用 |
 | `IMGPROXY_SOURCE_URL_ENCRYPTION_KEY` | 空 | `enc` 源的 AES key，16/24/32 字节 |
 | `IMGPROXY_BASE_URL` | 空 | 相对源 URL 的前缀 |
-| `IMGPROXY_PDF_RENDERER_PATH` | `pdftocairo` | PDF 页面栅格化程序路径 |
-| `IMGPROXY_PDF_INFO_PATH` | `pdfinfo` | PDF 页数检测程序路径 |
-| `IMGPROXY_FFMPEG_PATH` | `ffmpeg` | 视频首帧/指定秒数截帧程序路径 |
-| `IMGPROXY_FFPROBE_PATH` | `ffprobe` | 视频尺寸、时长、编码元数据检测路径 |
+| `SUPACLOUD_MEDIA_TOOLS_DIR` | `/opt/supacloud/media-tools` | 静态媒体工具包根目录；未显式覆盖路径时自动探测其下 `bin/ffmpeg`、`bin/ffprobe` 与 `fonts/NotoSansCJKsc-Regular.otf` |
+| `IMGPROXY_PDFIUM_LIBRARY_PATH` | 空 | `libpdfium.so` 动态库路径；为空时默认使用内置纯 Rust `hayro` 渲染 PDF，或按需回退 `pdftocairo` / `pdfinfo` |
+| `IMGPROXY_PDF_RENDERER_PATH` | `pdftocairo` | 外部 PDF 页面栅格化程序路径 |
+| `IMGPROXY_PDF_INFO_PATH` | `pdfinfo` | 外部 PDF 页数检测程序路径 |
+| `IMGPROXY_FFMPEG_PATH` | `ffmpeg`（或 `{SUPACLOUD_MEDIA_TOOLS_DIR}/bin/ffmpeg`） | 视频截帧/雪碧图/动图程序路径 |
+| `IMGPROXY_FFPROBE_PATH` | `ffprobe`（或 `{SUPACLOUD_MEDIA_TOOLS_DIR}/bin/ffprobe`） | 视频尺寸、时长、编码元数据检测路径 |
+| `IMAGE_WATERMARK_FONT_PATH` | 空（自动探测 `{SUPACLOUD_MEDIA_TOOLS_DIR}/fonts/NotoSansCJKsc-Regular.otf`） | 文字水印字体文件路径 |
+| `IMGPROXY_MEDIA_MAX_CONCURRENCY` | `4` | PDF/视频渲染全局并发信号量上限（最小 `1`） |
+| `IMGPROXY_MEDIA_QUEUE_TIMEOUT_MS` | `5000` | PDF/视频信号量排队超时毫秒数（最小 `100`，饱和超时返回 `503` + `Retry-After: 2`） |
 | `IMGPROXY_MEDIA_PROCESS_TIMEOUT` | `30` | PDF/视频渲染子进程超时秒数 |
 | `IMGPROXY_PRESETS` | 空 | 内联预设，`name=options`，逗号分隔 |
 | `IMGPROXY_PRESETS_SEPARATOR` | `,` | 内联预设分隔符 |
@@ -349,7 +354,6 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_CLASSIFICATION_OUTPUT_TYPE` / `_NORMALIZATION` / `_LAYOUT` | `auto` / `none` / `nhwc` | 分类输出语义 `auto|logits|probabilities|pairs`；MobileNet 等 logits 模型建议显式 `logits`、`imagenet`、`nchw` |
 | `IMGPROXY_ONNX_THREADS` / `IMGPROXY_ONNX_MAX_SESSIONS` / `IMGPROXY_ONNX_MAX_CONCURRENCY` / `IMGPROXY_ONNX_QUEUE_TIMEOUT_MS` | `1` / `4` / `2` / `5000` | ORT session LRU 上限、全局推理并发上限与排队超时（超时返回 `503` + `Retry-After`）；模型路径变化（mtime/size）会重新加载 |
 | `IMGPROXY_CLASSIFICATION_NET` / `_CLASSES` / `_NET_SIZE` / `_THRESHOLD` / `_NORMALIZATION` / `_LAYOUT` | 空 / 空 / `224` / `0.5` / `none` / `nhwc` | ONNX 图像分类配置；旧别名 `IMGPROXY_CLASSIFICATION_MODEL` 仍兼容 |
-| `IMGPROXY_ONNX_THREADS` | `1` | ONNX Runtime intra-op 线程数 |
 | `IMGPROXY_WATERMARK_PATH` / `_URL` / `_DATA` / `_OPACITY` | 空 / 空 / 空 / `1` | 配置默认水印源与基础透明度；`wm` 的 opacity 与其相乘 |
 | `IMGPROXY_UNSHARP_MASKING_MODE` / `_WEIGHT` / `_DIVIDER` | `auto` / `1` / `24` | Unsharp masking 默认参数；`ush` 未传参时继承；默认行为保持关闭直至显式 `ush` 或 `mode=always` |
 | `IMGPROXY_VIDEO_THUMBNAIL_SECOND` / `_KEYFRAMES` | `0` / `false` | 视频缩略图默认秒数与关键帧模式（为兼容历史首帧语义默认 0） |
@@ -366,7 +370,7 @@ img.example.com {
 
 如果挂在子路径下，需要在反向代理层重写路径，并确保转发给服务的路径仍然是 `/:signature/:options/:source`。签名只覆盖签名之后的路径，不包含域名和查询参数。
 
-systemd 部署时，在 `config.env` 中设置：
+systemd 部署时，`install.sh` 会将配置写入 `/etc/supabase/image-service.env`；已部署主机可直接编辑 `/etc/supabase/image-service.env`（若修改仓库 `config.env` 则需重跑 `install.sh` 才会同步写入）：
 
 ```bash
 IMGPROXY_KEY="736563726574"
@@ -377,7 +381,7 @@ IMGPROXY_SOURCE_URL_ENCRYPTION_KEY=""
 IMGPROXY_SECRET=""
 ```
 
-然后重新运行安装脚本或重启服务：
+修改 `/etc/supabase/image-service.env` 后重启服务生效：
 
 ```bash
 systemctl restart supacloud-image
@@ -387,18 +391,18 @@ systemctl restart supacloud-image
 
 - 一定设置 `IMGPROXY_KEY` / `IMGPROXY_SALT`，不要把无签名服务直接暴露到公网。
 - 用 `IMGPROXY_ALLOWED_SOURCES` 限制源站，降低 SSRF 和盗刷风险。
-- 公网场景关闭 `IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES`，除非源站在内网。
+- 回环与私网源地址默认均关闭（`false`）；仅在源站位于本机或内网时按需开启 `IMGPROXY_ALLOW_LOOPBACK_SOURCE_ADDRESSES` 或 `IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES`，公网场景保持默认关闭。
 - 可在 CDN 之外启用内部结果缓存（`IMGPROXY_INTERNAL_CACHE_MAX_BYTES`），并设置 `IMGPROXY_PROMETHEUS_ENABLED=true` 仅在内网暴露 `/metrics`。
 - 对大图设置 `IMGPROXY_MAX_SRC_RESOLUTION` 和 `IMGPROXY_MAX_SRC_FILE_SIZE`。
 
 ### 自建 S3 / MinIO / Garage 与媒体工具部署
 
-以自建 S3 兼容存储（Garage、MinIO 等）作为图片/视频源时，可使用 `s3://bucket/key` 原生源，不要求对象公网可读。示例 `/etc/supabase/image-service.env`：
+以自建 S3 兼容存储（Garage、MinIO 等）作为图片/视频源时，可使用 `s3://bucket/key` 原生源（请求路径形如 `/<sig>/rs:fit:640:360/plain/s3://media-bucket/path/a.jpg@webp` 或 Base64url 编码源），不要求对象公网可读。示例 `/etc/supabase/image-service.env`：
 
 ```bash
-# 源站：Garage S3 API（内网地址）
+# 源站：Garage S3 API（回环或内网地址）
 IMGPROXY_S3_ENDPOINT="http://127.0.0.1:3900"
-# 必须与 Garage / MinIO 配置的 region 完全一致；Garage 默认 garage，imgproxy 默认 us-east-1
+# 必须与 Garage / MinIO 配置的 region 完全一致；Garage 默认 garage，图片服务默认 us-east-1
 IMGPROXY_S3_REGION="garage"
 IMGPROXY_S3_ACCESS_KEY_ID="GK..."
 IMGPROXY_S3_SECRET_ACCESS_KEY="..."
@@ -408,9 +412,9 @@ IMGPROXY_S3_ALLOWED_BUCKETS="media-bucket"
 # 只放行需要的源，建议使用只读 S3 凭据
 IMGPROXY_ALLOWED_SOURCES="s3://media-bucket/*"
 
-# 如果 S3 endpoint 是回环或内网 IP，需要显式放行对应 SSRF 开关
+# S3 endpoint 同样走 SSRF DNS/IP 校验（默认均为 false），回环或私网地址必须显式放行对应开关
 IMGPROXY_ALLOW_LOOPBACK_SOURCE_ADDRESSES="true"
-# IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES="true"  # 内网非回环地址时按需开启
+# IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES="true"  # 源站在 10.x / 172.16-31.x / 192.168.x / 100.64.x / fc00::/7 时开启
 
 IMGPROXY_KEY="736563726574"
 IMGPROXY_SALT="68656C6C6F"
@@ -418,28 +422,29 @@ IMGPROXY_SALT="68656C6C6F"
 
 注意事项：
 
-- **region 必须一致**：Garage 的 `s3_region` 如果不是 `us-east-1`，必须同步设置 `IMGPROXY_S3_REGION`，否则上传/读取会报 `the region 'us-east-1' is wrong; expecting 'garage'` 等签名错误；MinIO 通常使用 `us-east-1`。
-- **path-style**：Garage/MinIO 默认使用 `IMGPROXY_S3_PATH_STYLE=true`；只有配置了 bucket 泛域名解析时才关闭。
-- **同域名暴露 S3 API 与图片服务**：签名上传/删除（带 `Authorization: AWS4-*`）应转发给 Garage/MinIO S3 API，匿名读取/图片处理请求才转发给图片服务；不要把 PUT/DELETE 误转发到 `127.0.0.1:9010`（会返回 405）。图片服务本身按 `/:signature/:options/:source` 接收处理请求，不会直接按 `/bucket/key` 提供原始对象路径。
+- **region 必须一致**：Garage 的 `s3_region` 若不是 `us-east-1`，必须同步设置 `IMGPROXY_S3_REGION`，否则读取会报 `the region 'us-east-1' is wrong; expecting 'garage'` 等 SigV4 签名错误；MinIO 通常使用 `us-east-1`。
+- **path-style 与反代双斜杠**：Garage/MinIO 默认使用 `IMGPROXY_S3_PATH_STYLE=true`（仅在配置了 bucket 泛域名解析时设为 `false`）。使用 `plain/s3://...` 明文源时，前置反向代理需保留路径中的 `//`（Pingap 默认保留；Nginx 需设置 `merge_slashes off;`，或改用 Base64url 编码源地址），避免 `s3://` 被折叠成 `s3:/`。
+- **同域名暴露 S3 API 与图片服务**：签名上传/删除（带 `Authorization: AWS4-*` 或 `PUT`/`DELETE`）应转发给 Garage/MinIO S3 API，匿名读取/图片处理请求才转发给图片服务；不要把 `PUT`/`DELETE` 误转发到 `127.0.0.1:9010`（会返回 `405`）。图片服务按 `/:signature/:options/:source` 接收请求，不会直接按 `/bucket/key` 暴露桶路径；若需经图片服务签名读取原对象，使用 `/<sig>/raw:1/plain/s3://bucket/key`（按流式直出并受 `IMGPROXY_MAX_SRC_FILE_SIZE` 限制，不整包缓冲到内存）。
 - **凭据与白名单**：优先为图片服务创建只读 S3 凭据；同时配置 `IMGPROXY_S3_ALLOWED_BUCKETS` 与 `IMGPROXY_ALLOWED_SOURCES`，避免被当作通用 S3 代理。
 
-媒体工具（`ffmpeg` / `ffprobe` / PDF 工具）安装与发现：
+媒体工具（`ffmpeg` / `ffprobe` / PDFium / CJK 字体）安装与发现：
 
-- 推荐通过 `scripts/install_supacloud_media_tools.sh` 安装静态运行时包到 `/opt/supacloud/media-tools`（目录下包含 `bin/ffmpeg`、`bin/ffprobe` 等）；也可通过 `SUPACLOUD_MEDIA_TOOLS_DIR` 指向自定义目录。
-- 服务按“显式环境变量 `IMGPROXY_FFMPEG_PATH` / `IMGPROXY_FFPROBE_PATH` > `SUPACLOUD_MEDIA_TOOLS_DIR` / `/opt/supacloud/media-tools` > 系统 `PATH`”查找工具；如果使用系统包安装，确认运行用户可执行 `ffmpeg -version` 与 `ffprobe -version`。
-- 缺少 `ffmpeg`/`ffprobe` 时，图片缩放/转码仍可使用，但视频截帧/元数据接口会失败；可用 `IMGPROXY_VIDEO_THUMBNAIL_SECOND`、`IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES` 调整默认截帧行为。
+- 推荐通过 `scripts/install_supacloud_media_tools.sh` 安装静态运行时包到 `/opt/supacloud/media-tools`（脚本需指定 `RELEASE_TAG=<tag>` 在线下载校验，或指定 `PREBUILT_BUNDLE=/path/to/supacloud-media-tools-linux-{amd64,arm64}.tar.gz` 离线安装；包内包含 `bin/ffmpeg`、`bin/ffprobe`、`lib/libpdfium.so` 与 `fonts/NotoSansCJKsc-Regular.otf`），也可配合 `SUPACLOUD_MEDIA_TOOLS_DIR` 安装到自定义绝对路径。
+- `ffmpeg`、`ffprobe` 与水印字体在进程内按“显式环境变量 `IMGPROXY_FFMPEG_PATH` / `IMGPROXY_FFPROBE_PATH` / `IMAGE_WATERMARK_FONT_PATH` > `SUPACLOUD_MEDIA_TOOLS_DIR`（默认 `/opt/supacloud/media-tools`）> 系统 `PATH`”查找；当 `/etc/supabase` 可写且未设置 `CONFIGURE_SYSTEMD_ENV=false` 时，安装脚本（及 `install.sh`）会自动把上述路径与 `IMGPROXY_PDFIUM_LIBRARY_PATH` 写入 `/etc/supabase/image-service.env`。若后续通过 `SUPACLOUD_MEDIA_TOOLS_DIR` 迁移目录，需同步更新或移除 `image-service.env` 中的显式 `IMGPROXY_*_PATH` 项；使用系统包安装时请确认运行用户可执行 `ffmpeg -version` 与 `ffprobe -version`。
+- 未配置 `IMGPROXY_PDFIUM_LIBRARY_PATH` 或外部 `pdftocairo`/`pdfinfo` 时，常规 PDF 仍由内置纯 Rust `hayro` 引擎直接渲染；缺少 `ffmpeg`/`ffprobe` 时，图片与 PDF 处理不受影响，视频截帧与 `/info` 视频元数据接口会显式返回 `422`。可用 `IMGPROXY_VIDEO_THUMBNAIL_SECOND`、`IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES` 调整默认截帧行为。
 
 低内存主机（如 2GB 级 VPS / 容器）建议：
 
 ```ini
-# systemd 覆盖（systemctl edit supacloud-image）
+# 仓库自带 supacloud-image.service 默认已设 MemoryHigh=512M、MemoryMax=1G；
+# 2GB 级主机建议保持该上限（或按需通过 systemctl edit supacloud-image 微调）：
 [Service]
-MemoryHigh=768M
+MemoryHigh=512M
 MemoryMax=1G
 ```
 
 ```bash
-# 限制媒体并发与缓存，避免 ffmpeg 与大图同时挤压内存
+# /etc/supabase/image-service.env：限制媒体并发与缓存，避免 ffmpeg 与大图同时挤压内存
 IMGPROXY_MEDIA_MAX_CONCURRENCY="1"
 IMGPROXY_MEDIA_QUEUE_TIMEOUT_MS="5000"
 IMGPROXY_MEDIA_PROCESS_TIMEOUT="30"
@@ -449,7 +454,7 @@ IMGPROXY_MAX_SRC_RESOLUTION="64"
 IMGPROXY_PROMETHEUS_ENABLED="true"   # 仅在内网暴露 /metrics 时开启
 ```
 
-`ffmpeg` 子进程与图片服务处于同一 cgroup，同样计入 `MemoryMax`；并发数较高时需相应提高内存上限并观察 `/metrics` 和 `/healthcheck`。
+`ffmpeg` / `pdftocairo` 子进程与图片服务处于同一 systemd cgroup，同样计入 `MemoryMax`；队列饱和超过 `IMGPROXY_MEDIA_QUEUE_TIMEOUT_MS` 时服务返回 `503` + `Retry-After: 2` 保护内存，高并发主机需同步调高 `IMGPROXY_MEDIA_MAX_CONCURRENCY` 与 `MemoryHigh` / `MemoryMax`，并结合 `/metrics` 与 `/healthcheck`（含 `media` 探针）观察水位。
 
 ## 迁移示例
 
