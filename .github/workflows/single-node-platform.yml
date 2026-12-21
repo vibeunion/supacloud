@@ -158,9 +158,11 @@ jobs:
           (cd packages/db && bun install --frozen-lockfile && bun run build)
           (cd packages/db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
           (cd packages/compiler && bun install --frozen-lockfile && bun run build)
+          EDGE_GATEWAY_BUILD_TARGETS=linux-amd64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
       - name: Run detached Linux systemd + journald + Pingap delivery acceptance on ubuntu-24.04 host
         run: |
           set -euo pipefail
+          ACCEPTANCE_DIR="$(dist/supacloud-edge-gateway-linux-amd64 linux-delivery-acceptance --stage | tail -n 1)"
           test -x "$ACCEPTANCE_DIR/linux-delivery-acceptance"
           sudo systemctl stop apache2 nginx 2>/dev/null || true
           if ! id -u supacloud-delivery-linux >/dev/null 2>&1; then
@@ -172,6 +174,7 @@ jobs:
           sudo install -m 0644 "$ACCEPTANCE_DIR/supacloud-systemd-unit@.service" /etc/systemd/system/supacloud-systemd-unit@.service
           sudo install -D -m 0755 "$(command -v bun)" /opt/supacloud/bun/1.5.0/bun
           sudo install -m 0755 "$(command -v bun)" /usr/local/bin/bun
+          sudo install -m 0755 dist/supacloud-edge-gateway-linux-amd64 /usr/local/bin/supacloud-edge-gateway
           test -x /opt/supacloud/bun/1.5.0/bun
           sudo systemctl daemon-reload
           sudo env \
