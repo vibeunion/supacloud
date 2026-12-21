@@ -25,7 +25,8 @@ test('Lite full validation stays out of the PR package matrix', () => {
   assert.equal(job.strategy.matrix.include.some(entry => entry.name === 'SupaCloud Lite'), false);
   assert.match(workflow.jobs['supacloud-lite-fast'].steps.find(step => step.name === 'Run Lite fast checks').run,
     /bun run check:fast/);
-  assert.match(fullWorkflow, /schedule:/);
+  assert.match(fullWorkflow, /workflow_dispatch:/);
+  assert.doesNotMatch(fullWorkflow, /pull_request:/);
   assert.match(fullWorkflow, /run: bun run check\s*$/m);
   assert.match(fullWorkflow, /bun run \.\.\/\.\.\/scripts\/audit_dependencies\.ts/);
   assert.match(appWorkflow, /uses: actions\/cache@v6/);
