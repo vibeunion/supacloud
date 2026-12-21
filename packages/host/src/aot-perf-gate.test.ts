@@ -36,7 +36,7 @@ import {
   createTransactionalCommand,
   plaintextCommandInput,
 } from "@supacloud/commands";
-import { ZENSTACK_SESSION_SQL } from "@supacloud/db-zenstack";
+import { ZENSTACK_SESSION_SQL } from "../../db-zenstack/src/zenstack";
 
 describe("Waves A-E Bun.js AOT high-performance specialization & zero-allocation gates", () => {
   let projectDir: string;
@@ -365,7 +365,7 @@ export class ReqScopedModule {}
     expect(recordSer.code).toContain("const __scSerSet0: ReadonlySet<string> = new Set<string>");
 
     const mod = (await import(pathToFileURL(generatedAppPath).href)) as {
-      createCompiledModules: () => Parameters<typeof createApplication>[0]["modules"];
+      createCompiledModules: () => NonNullable<Parameters<typeof createApplication>[0]>["modules"];
     };
     const app = createApplication({
       modules: mod.createCompiledModules(),
@@ -672,7 +672,7 @@ self.addEventListener("message", (event: MessageEvent<{ type?: string; workerInd
     expect(reqModNode.controllers.find((c) => c.className === "RequestScopedController")?.scope).toBe("request");
 
     const mod = (await import(pathToFileURL(generatedAppPath).href)) as {
-      createCompiledModules: () => Parameters<typeof createApplication>[0]["modules"];
+      createCompiledModules: () => NonNullable<Parameters<typeof createApplication>[0]>["modules"];
     };
     const telemetryEvents: Array<{ route: string; status: number }> = [];
     const app = createApplication({ modules: mod.createCompiledModules() });
@@ -844,7 +844,7 @@ self.addEventListener("message", (event: MessageEvent<{ type?: string; workerInd
 
       const opKey1 = crypto.randomUUID();
       const txReceipt = await txCmd.execute({ tenantId: "t-wave-e", actorId: "u-1" }, opKey1, { amount: 500 });
-      expect(txReceipt.status).toBe("confirmed");
+      if (txReceipt.status !== "confirmed") throw new Error(`Expected confirmed receipt, got ${txReceipt.status}`);
       expect(txReceipt.audit).toBe("complete");
       expect(txReceipt.result).toEqual({ invoiceId: "inv-cte-1", amount: 500 });
       // Verify single-CTE statement was used (lock + read + 1 CTE insertReceiptWithAudit = 3 total SQL queries in tx, vs 5 previously!)
