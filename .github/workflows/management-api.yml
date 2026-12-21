@@ -108,7 +108,7 @@ jobs:
             bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
 
       - name: Install Rust build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
 
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -766,7 +766,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install protobuf compiler for platformd Rust tests
-        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -825,7 +825,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install Rust build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -853,7 +853,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
