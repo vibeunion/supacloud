@@ -803,6 +803,7 @@ jobs:
           node --test .github/scripts/ai-review-merge.test.mjs
           node --test .github/scripts/ci-test-parallel.test.mjs
           node --test .github/scripts/required-checks.test.mjs
+          node --test .github/scripts/postgres-18-compatibility.test.mjs
           node --check .github/scripts/publish-npm-package.mjs
           node --test .github/scripts/publish-npm-package.test.mjs
           node --check .github/scripts/verify-npm-release-graph.mjs
@@ -841,6 +842,8 @@ jobs:
     name: SupaCloud PostgreSQL 18 Compatibility
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The self-host compose file interpolates these without defaults; an empty
+    # POSTGRES_PASSWORD makes the postgres entrypoint exit immediately.
     env:
       POSTGRES_PASSWORD: postgres
       JWT_SECRET: ci-jwt-secret-with-at-least-32-characters
@@ -871,7 +874,8 @@ jobs:
           container="$(docker compose -f docker/self-host/docker-compose.yml ps -q postgres)"
           test -n "$container"
           for _ in $(seq 1 60); do
-            if [ "$(docker inspect --format '{{.State.Health.Status}}' "$container")" = "healthy" ]; then
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null || echo unknown)"
+            if [ "$status" = "healthy" ]; then
               ready=true
               break
             fi

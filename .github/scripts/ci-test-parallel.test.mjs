@@ -25,8 +25,11 @@ test('Lite full validation stays out of the PR package matrix', () => {
   assert.equal(job.strategy.matrix.include.some(entry => entry.name === 'SupaCloud Lite'), false);
   assert.match(workflow.jobs['supacloud-lite-fast'].steps.find(step => step.name === 'Run Lite fast checks').run,
     /bun run check:fast/);
-  assert.match(fullWorkflow, /workflow_dispatch:/);
-  assert.doesNotMatch(fullWorkflow, /pull_request:/);
+  // Full validation must never run from pull requests. Until the unified
+  // update migration lands it is dispatch-only (jobs carry `if: ${{ false }}`),
+  // so assert the trigger boundary rather than the paused schedule entry.
+  assert.match(fullWorkflow, /^on:\n  workflow_dispatch:\n/m);
+  assert.doesNotMatch(fullWorkflow, /^\s+pull_request:/m);
   assert.match(fullWorkflow, /run: bun run check\s*$/m);
   assert.match(fullWorkflow, /bun run \.\.\/\.\.\/scripts\/audit_dependencies\.ts/);
   assert.match(appWorkflow, /uses: actions\/cache@v6/);
