@@ -47,14 +47,44 @@ pub const STANDARD_VERTICAL_DOMAINS: [&str; 38] = [
     "compliance",
 ];
 
+/// Additional Wave-2/Wave-3 vertical resource domains served directly under `/v1/projects/{ref}/{domain}`.
+pub const EXTENDED_VERTICAL_DOMAINS: &[&str] = &[
+    "audit-sinks",
+    "auth-hook-runtime",
+    "auto-branching",
+    "browser",
+    "capabilities",
+    "connections",
+    "crdt",
+    "dashboard",
+    "endpoints",
+    "inbound-email",
+    "inbound-webhooks",
+    "log-drains",
+    "mcp",
+    "metering",
+    "moderation",
+    "network-restrictions",
+    "pipelines",
+    "platform-governance",
+    "rtc",
+    "sandbox",
+    "scaling",
+    "sync",
+    "task-events",
+    "usage-meter",
+    "workbench",
+];
+
 pub fn is_standard_vertical_domain(candidate: &str) -> bool {
-    STANDARD_VERTICAL_DOMAINS.contains(&candidate)
+    STANDARD_VERTICAL_DOMAINS.contains(&candidate) || EXTENDED_VERTICAL_DOMAINS.contains(&candidate)
 }
 
 pub fn normalize_standard_vertical_domain(candidate: &str) -> Option<&'static str> {
     STANDARD_VERTICAL_DOMAINS
         .iter()
         .copied()
+        .chain(EXTENDED_VERTICAL_DOMAINS.iter().copied())
         .find(|domain| *domain == candidate)
 }
 

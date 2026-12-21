@@ -16,7 +16,6 @@ pub struct StudioHostConfig {
     pub secrets_encryption_key: String,
     pub metrics_token: Option<String>,
     pub grafana_upstream_url: Option<String>,
-    pub legacy_bff_upstream: Option<String>,
     pub data_gateway_url: String,
     pub opsd_url: String,
     pub edge_runtime_bin: String,
@@ -37,7 +36,6 @@ impl Default for StudioHostConfig {
             secrets_encryption_key: "supacloud-default-dev-encryption-key-change-me".to_owned(),
             metrics_token: None,
             grafana_upstream_url: None,
-            legacy_bff_upstream: None,
             data_gateway_url: "http://127.0.0.1:9091".to_owned(),
             opsd_url: "http://127.0.0.1:9090".to_owned(),
             edge_runtime_bin: "supacloud-edge-runtime".to_owned(),
@@ -110,10 +108,6 @@ impl StudioHostConfig {
             .ok()
             .filter(|v| !v.trim().is_empty());
 
-        let legacy_bff_upstream = std::env::var("SUPACLOUD_LEGACY_BFF_UPSTREAM")
-            .ok()
-            .filter(|v| !v.trim().is_empty());
-
         let data_gateway_url = std::env::var("SUPACLOUD_DATA_GATEWAY_URL")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -144,7 +138,6 @@ impl StudioHostConfig {
             secrets_encryption_key,
             metrics_token,
             grafana_upstream_url,
-            legacy_bff_upstream,
             data_gateway_url,
             opsd_url,
             edge_runtime_bin,

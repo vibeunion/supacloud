@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
 pub mod auth_and_functions;
+pub mod auth_surfaces;
 pub mod orgs_and_projects;
 pub mod platform_ops;
 pub mod sql_studio;
 pub mod state;
 pub mod vertical_domains;
 
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::Router;
 use std::sync::Arc;
 
@@ -459,12 +460,148 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             get(auth_and_functions::list_auth_providers),
         )
         .route(
+            "/v1/projects/{project_ref}/auth/runtime",
+            get(auth_surfaces::get_auth_runtime),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/providers/{provider}",
+            patch(auth_surfaces::patch_auth_provider),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/templates",
+            get(auth_surfaces::get_auth_templates).patch(auth_surfaces::patch_auth_templates),
+        )
+        .route(
             "/v1/projects/{project_ref}/auth/users",
-            get(auth_and_functions::list_auth_users),
+            get(auth_and_functions::list_auth_users).post(auth_surfaces::create_auth_user),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/invite",
+            post(auth_surfaces::invite_auth_user),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/generate-link",
+            post(auth_surfaces::generate_auth_link),
         )
         .route(
             "/v1/projects/{project_ref}/auth/users/{user_id}",
-            delete(auth_and_functions::delete_auth_user_fenced),
+            get(auth_surfaces::get_auth_user)
+                .put(auth_surfaces::update_auth_user)
+                .patch(auth_surfaces::update_auth_user)
+                .delete(auth_and_functions::delete_auth_user_fenced),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/factors",
+            get(auth_surfaces::list_auth_user_factors),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/factors/{factor_id}",
+            delete(auth_surfaces::delete_auth_user_factor),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/sessions",
+            get(auth_surfaces::list_auth_user_sessions)
+                .delete(auth_surfaces::revoke_auth_user_sessions),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/users/{user_id}/audit-logs",
+            get(auth_surfaces::list_auth_user_audit_logs),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/sso/providers",
+            get(auth_surfaces::list_sso_providers).post(auth_surfaces::create_sso_provider),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/sso/providers/{provider_id}",
+            get(auth_surfaces::get_sso_provider)
+                .put(auth_surfaces::put_sso_provider)
+                .delete(auth_surfaces::delete_sso_provider),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/scim",
+            get(auth_surfaces::scim_not_implemented).post(auth_surfaces::scim_not_implemented),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/scim/Users",
+            get(auth_surfaces::scim_not_implemented).post(auth_surfaces::scim_not_implemented),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/scim/Groups",
+            get(auth_surfaces::scim_not_implemented).post(auth_surfaces::scim_not_implemented),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/mfa",
+            get(auth_surfaces::get_auth_mfa).patch(auth_surfaces::patch_auth_mfa),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/hooks",
+            get(auth_surfaces::list_auth_hooks).post(auth_surfaces::upsert_auth_hook),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/hooks/{hook_type}",
+            patch(auth_surfaces::patch_auth_hook_by_type)
+                .delete(auth_surfaces::delete_auth_hook_by_type),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/oauth-server",
+            get(auth_surfaces::get_oauth_server_config)
+                .patch(auth_surfaces::patch_oauth_server_config),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/oauth-server/clients",
+            get(auth_surfaces::list_oauth_clients).post(auth_surfaces::create_oauth_client),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/oauth-server/clients/{client_id}",
+            delete(auth_surfaces::delete_oauth_client),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/oauth-server/clients/{client_id}/rotate-secret",
+            post(auth_surfaces::rotate_oauth_client_secret),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/custom-providers",
+            get(auth_surfaces::list_custom_providers).post(auth_surfaces::upsert_custom_provider),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/custom-providers/{identifier}",
+            put(auth_surfaces::put_custom_provider_by_id)
+                .delete(auth_surfaces::delete_custom_provider_by_id),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/sms",
+            get(auth_surfaces::get_auth_sms).put(auth_surfaces::put_auth_sms),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/sms/test",
+            post(auth_surfaces::post_auth_sms_test),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/wechat",
+            get(auth_surfaces::get_auth_wechat).post(auth_surfaces::post_auth_wechat),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/china",
+            get(auth_surfaces::get_auth_china).post(auth_surfaces::post_auth_china),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/buckets",
+            get(auth_surfaces::list_project_storage_buckets)
+                .post(auth_surfaces::create_project_storage_bucket),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/s3/credentials",
+            get(auth_surfaces::list_storage_s3_credentials)
+                .post(auth_surfaces::create_storage_s3_credential),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/s3/credentials/{credential_id}",
+            delete(auth_surfaces::delete_storage_s3_credential),
+        )
+        .route(
+            "/v1/projects/{project_ref}/storage/postprocess",
+            get(auth_surfaces::get_storage_postprocess_config)
+                .put(auth_surfaces::put_storage_postprocess_config),
         )
         .route(
             "/v1/projects/{project_ref}/functions",
@@ -581,5 +718,6 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
                 .delete(vertical_domains::delete_vertical_resource_handler),
         );
 
+    router = vertical_domains::mount_direct_vertical_domain_routes(router);
     router.with_state(state)
 }

@@ -115,7 +115,6 @@ mod tests {
             secrets_encryption_key: "wave12-secrets-master-key-32bytes!".to_owned(),
             metrics_token: Some("metrics-scrape-token".to_owned()),
             grafana_upstream_url: grafana_upstream,
-            legacy_bff_upstream: None,
             data_gateway_url: "http://127.0.0.1:9091".to_owned(),
             opsd_url: "http://127.0.0.1:9090".to_owned(),
             edge_runtime_bin: "supacloud-edge-runtime".to_owned(),
@@ -747,5 +746,115 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(offline["engine"], "supacloud-platformd");
+    }
+
+    #[tokio::test]
+    async fn wave15_16_gotrue_12_surfaces_direct_vertical_routes_and_postrust_guard_work() {
+        let harness = spawn_test_harness(None).await;
+        let client = reqwest::Client::new();
+        let base = &harness.base_url;
+        let token = "master-secret-wave12";
+        let project = "abcdefghijklmnopqrst";
+
+        // 1. GoTrue 12-surface Auth BFF: create user, fetch user, SCIM 501, OAuth client secret rotation, S3 creds
+        let create_u = client
+            .post(format!("{base}/v1/projects/{project}/auth/users"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "email": "dev@supacloud.io", "email_confirm": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_u.status(), 201);
+        let u_json: serde_json::Value = create_u.json().await.unwrap();
+        let uid = u_json["id"].as_str().unwrap();
+
+        let get_u = client
+            .get(format!("{base}/v1/projects/{project}/auth/users/{uid}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_u.status(), 200);
+
+        let scim = client
+            .get(format!("{base}/v1/projects/{project}/auth/scim/Users"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(scim.status(), 501);
+
+        let oauth = client
+            .post(format!(
+                "{base}/v1/projects/{project}/auth/oauth-server/clients"
+            ))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "name": "Studio OAuth" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oauth.status(), 201);
+        let oauth_val: serde_json::Value = oauth.json().await.unwrap();
+        let cid = oauth_val["client_id"].as_str().unwrap();
+
+        let rot = client
+            .post(format!(
+                "{base}/v1/projects/{project}/auth/oauth-server/clients/{cid}/rotate-secret"
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rot.status(), 200);
+
+        let s3 = client
+            .post(format!(
+                "{base}/v1/projects/{project}/storage/s3/credentials"
+            ))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "description": "s3-cli" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(s3.status(), 201);
+
+        // 2. Direct canonical vertical domain URLs (/v1/projects/{ref}/flags & /v1/projects/{ref}/log-drains)
+        let flag_create = client
+            .post(format!("{base}/v1/projects/{project}/flags"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "name": "dark-mode", "payload": { "enabled": true } }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(flag_create.status(), 201);
+        let flag_item: serde_json::Value = flag_create.json().await.unwrap();
+        let flag_id = flag_item["id"].as_str().unwrap();
+
+        let flag_list: serde_json::Value = client
+            .get(format!("{base}/v1/projects/{project}/flags"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(flag_list["items"].as_array().unwrap().len(), 1);
+
+        let flag_del = client
+            .delete(format!("{base}/v1/projects/{project}/flags/{flag_id}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(flag_del.status(), 200);
+
+        // 3. Postrust SDK REST blocked system path guard
+        let blocked = client
+            .get(format!("{base}/rest/v1/rpc/pg_read_file"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), 403);
     }
 }
