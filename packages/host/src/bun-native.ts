@@ -210,6 +210,7 @@ export interface CompiledRouteValidators {
   readonly headers?: CompiledValueValidator;
   readonly cookie?: CompiledValueValidator;
   readonly response?: CompiledValueValidator;
+  readonly sse?: CompiledValueValidator;
   readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
 }
 
@@ -222,6 +223,7 @@ export interface CompiledRouteDecoders {
 
 export interface CompiledRouteSerializers {
   readonly response?: CompiledResponseSerializer;
+  readonly sse?: CompiledResponseSerializer;
   readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
 }
 
@@ -272,15 +274,16 @@ export interface BunNativeCompiledRoute {
   serializers?: CompiledRouteSerializers;
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   response?: unknown;
+  sse?: unknown;
   responses?: Record<string | number, unknown>;
   effect?: CompiledEffectDescriptor;
   effectMode?: "simple";
   contract?: {
     body?: "framework" | "domain";
-    response?: "framework" | "native-json" | "binary" | "stream";
+    response?: "framework" | "trusted-json" | "native-json" | "binary" | "stream";
     evidence?: string;
   };
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response", "opaque" | "declared">>;
+  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse", "opaque" | "declared">>;
   nativeResponse?: boolean;
   paramTransforms?: Record<string, "number" | "boolean" | "string">;
   paramDefaults?: Record<string, unknown>;
@@ -571,7 +574,86 @@ const RESPONSE_STATUS_PATTERN = /^[1-5]\d{2}$/u;
 const RESPONSE_FAMILY_PATTERN = /^([1-5])(?:xx|XX)$/u;
 const JSON_CONTENT_TYPE_HEADERS = { "content-type": "application/json" } as const;
 const TEXT_CONTENT_TYPE_HEADERS = { "content-type": "text/plain;charset=utf-8" } as const;
+const SSE_DEFAULT_HEADERS = {
+  "content-type": "text/event-stream; charset=utf-8",
+  "cache-control": "no-cache",
+  connection: "keep-alive",
+} as const;
+const SSE_TEXT_ENCODER = new TextEncoder();
 const STATIC_200_JSON_INIT: ResponseInit = Object.freeze({ status: 200, headers: JSON_CONTENT_TYPE_HEADERS });
+
+interface ActiveSseStreamLifecycle {
+  closed: boolean;
+  readonly cleanups: Array<() => void>;
+}
+
+const activeSseLifecycles = new WeakMap<Response, ActiveSseStreamLifecycle>();
+
+interface SseAsyncIteratorLike {
+  next(): Promise<IteratorResult<unknown>> | IteratorResult<unknown>;
+  return?(value?: unknown): Promise<IteratorResult<unknown>> | IteratorResult<unknown>;
+}
+
+function isIteratorStep(value: unknown): value is IteratorResult<unknown> {
+  return isRecord(value) && typeof value["done"] === "boolean";
+}
+
+function extractSseIterator(value: unknown): SseAsyncIteratorLike | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const asyncMethod: unknown = Reflect.get(value, Symbol.asyncIterator);
+  if (typeof asyncMethod === "function") {
+    const raw: unknown = Reflect.apply(asyncMethod, value, []);
+    if (isRecord(raw) && typeof raw["next"] === "function") {
+      const nextFn = raw["next"];
+      const returnFn = typeof raw["return"] === "function" ? raw["return"] : undefined;
+      return {
+        next: () => {
+          const res: unknown = Reflect.apply(nextFn, raw, []);
+          if (isPromiseLike(res)) {
+            return res.then((step): IteratorResult<unknown> =>
+              isIteratorStep(step) ? step : { done: true, value: undefined });
+          }
+          return isIteratorStep(res) ? res : { done: true, value: undefined };
+        },
+        ...(returnFn === undefined
+          ? {}
+          : {
+              return: () => {
+                const res: unknown = Reflect.apply(returnFn, raw, []);
+                if (isPromiseLike(res)) {
+                  return res.then((step): IteratorResult<unknown> =>
+                    isIteratorStep(step) ? step : { done: true, value: undefined });
+                }
+                return isIteratorStep(res) ? res : { done: true, value: undefined };
+              },
+            }),
+      };
+    }
+  }
+  const syncMethod: unknown = Reflect.get(value, Symbol.iterator);
+  if (typeof syncMethod === "function") {
+    const raw: unknown = Reflect.apply(syncMethod, value, []);
+    if (isRecord(raw) && typeof raw["next"] === "function") {
+      const nextFn = raw["next"];
+      const returnFn = typeof raw["return"] === "function" ? raw["return"] : undefined;
+      return {
+        next: () => {
+          const res: unknown = Reflect.apply(nextFn, raw, []);
+          return isIteratorStep(res) ? res : { done: true, value: undefined };
+        },
+        ...(returnFn === undefined
+          ? {}
+          : {
+              return: () => {
+                const res: unknown = Reflect.apply(returnFn, raw, []);
+                return isIteratorStep(res) ? res : { done: true, value: undefined };
+              },
+            }),
+      };
+    }
+  }
+  return undefined;
+}
 const STATIC_400_JSON_INIT: ResponseInit = Object.freeze({ status: 400, headers: JSON_CONTENT_TYPE_HEADERS });
 const STATIC_404_JSON_INIT: ResponseInit = Object.freeze({ status: 404, headers: JSON_CONTENT_TYPE_HEADERS });
 const STATIC_422_JSON_INIT: ResponseInit = Object.freeze({ status: 422, headers: JSON_CONTENT_TYPE_HEADERS });
@@ -1312,6 +1394,29 @@ function withDefaultContentType(
   return { "content-type": defaultContentType, ...normalized };
 }
 
+function withSseDefaultHeaders(
+  setHeaders: Record<string, string | number | string[]>,
+): Record<string, string> {
+  const normalized = stringifySetHeaders(setHeaders);
+  let hasContentType: boolean = false;
+  let hasCacheControl: boolean = false;
+  let hasConnection: boolean = false;
+  for (const key in normalized) {
+    if (Object.prototype.hasOwnProperty.call(normalized, key)) {
+      const lower = key.toLowerCase();
+      if (lower === "content-type") hasContentType = true;
+      else if (lower === "cache-control") hasCacheControl = true;
+      else if (lower === "connection") hasConnection = true;
+    }
+  }
+  return {
+    ...(hasContentType ? {} : { "content-type": "text/event-stream; charset=utf-8" }),
+    ...(hasCacheControl ? {} : { "cache-control": "no-cache" }),
+    ...(hasConnection ? {} : { connection: "keep-alive" }),
+    ...normalized,
+  };
+}
+
 function mergeSetHeadersOntoResponse(
   response: Response,
   setHeaders: Record<string, string | number | string[]>,
@@ -1842,7 +1947,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
   const supportedFields = new Set([
     "method", "path", "handler", "body", "params", "query", "headers", "cookie",
     "validators", "decoders", "serializers",
-    "response", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
+    "response", "sse", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode", "effect", "directInvoker", "directInvokerFast",
     "directInvokerZeroArg", "directInvokerPositional", "executionMode",
     "command", "permission", "auth", "aspects", "aspectPipeline",
@@ -2100,6 +2205,28 @@ export function createBunNativeApplication<RequestContext = unknown>(
             { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
           );
         }
+      } else if (route.sse !== undefined || route.schemaKinds?.sse === "declared") {
+        if (route.sse !== undefined && hasTypeBoxCodec(route.sse)) {
+          throw new BunNativeApplicationError(
+            `Route ${route.method} ${path} declares a runtime codec/transform sse schema unsupported by Bun native host`,
+            { code: "ROUTE_SCHEMA_CODEC_UNSUPPORTED" },
+          );
+        }
+        const requiresStaticSse =
+          options.requireStaticValidators === true
+          && route.schemaKinds?.sse !== "opaque"
+          && !isStandardSchema(route.sse)
+          && (route.schemaKinds?.sse === "declared" || (route.sse !== undefined && !isOpaqueRuntimeSchema(route.sse)));
+        if (
+          requiresStaticSse
+          && typeof route.validators?.sse !== "function"
+          && typeof route.serializers?.sse !== "function"
+        ) {
+          throw new BunNativeApplicationError(
+            `Route ${route.method} ${path} requires a compile-time static validator for "sse"`,
+            { code: "ROUTE_STATIC_VALIDATOR_REQUIRED" },
+          );
+        }
       }
 
       const validateBody = compileValidator(route.validators?.body, route.body, route.schemaKinds?.body);
@@ -2116,6 +2243,25 @@ export function createBunNativeApplication<RequestContext = unknown>(
         ? undefined
         : compileValidator(route.validators?.cookie, route.cookie, route.schemaKinds?.cookie);
       const shouldNormalizeResponse = (options.normalize ?? true) !== false;
+      const isTrustedJsonResponse = route.contract?.response === "trusted-json";
+      const shouldCleanResponseFallback = shouldNormalizeResponse && !isTrustedJsonResponse;
+      const hasSseContract =
+        route.sse !== undefined
+        || route.schemaKinds?.sse !== undefined
+        || typeof route.validators?.sse === "function"
+        || typeof route.serializers?.sse === "function";
+      const sseTypeBoxSchema = hasSseContract
+        && route.schemaKinds?.sse !== "opaque"
+        && !isOpaqueRuntimeSchema(route.sse)
+        && isTypeBoxSchema(route.sse)
+        ? route.sse
+        : undefined;
+      const sseChunkSerializer = hasSseContract && typeof route.serializers?.sse === "function"
+        ? route.serializers.sse
+        : undefined;
+      const validateSseChunk = hasSseContract
+        ? compileResponseValidator(route.validators?.sse, route.sse, route.schemaKinds?.sse)
+        : undefined;
       const singleResponseTypeBoxSchema = route.responses === undefined
         && route.schemaKinds?.response !== "opaque"
         && !isOpaqueRuntimeSchema(route.response)
@@ -2215,6 +2361,184 @@ export function createBunNativeApplication<RequestContext = unknown>(
         || command?.aspectPipeline !== undefined
         || (command?.aspects?.length ?? 0) > 0;
 
+      const encodeSseChunk = (chunk: unknown): string | Promise<string> => {
+        if (sseChunkSerializer !== undefined) {
+          let jsonChunk = sseChunkSerializer(chunk, shouldNormalizeResponse);
+          if (jsonChunk === undefined && shouldCleanResponseFallback && sseTypeBoxSchema !== undefined) {
+            jsonChunk = sseChunkSerializer(cleanResponseValue(sseTypeBoxSchema, chunk), shouldNormalizeResponse);
+          }
+          if (jsonChunk === undefined) {
+            throw new BunNativeApplicationError("Response validation failed", {
+              status: 500,
+              code: "RESPONSE_VALIDATION_ERROR",
+            });
+          }
+          return `data: ${jsonChunk}\n\n`;
+        }
+        if (validateSseChunk !== undefined) {
+          const candidate = shouldCleanResponseFallback && sseTypeBoxSchema !== undefined
+            ? cleanResponseValue(sseTypeBoxSchema, chunk)
+            : chunk;
+          const ok = validateSseChunk(candidate);
+          if (isPromiseLike(ok)) {
+            return ok.then((passed) => {
+              if (!passed) {
+                throw new BunNativeApplicationError("Response validation failed", {
+                  status: 500,
+                  code: "RESPONSE_VALIDATION_ERROR",
+                });
+              }
+              const encoded = JSON.stringify(candidate);
+              if (encoded === undefined) {
+                throw new BunNativeApplicationError("Response validation failed", {
+                  status: 500,
+                  code: "RESPONSE_VALIDATION_ERROR",
+                });
+              }
+              return `data: ${encoded}\n\n`;
+            });
+          }
+          if (!ok) {
+            throw new BunNativeApplicationError("Response validation failed", {
+              status: 500,
+              code: "RESPONSE_VALIDATION_ERROR",
+            });
+          }
+          const encoded = JSON.stringify(candidate);
+          if (encoded === undefined) {
+            throw new BunNativeApplicationError("Response validation failed", {
+              status: 500,
+              code: "RESPONSE_VALIDATION_ERROR",
+            });
+          }
+          return `data: ${encoded}\n\n`;
+        }
+        const encoded = JSON.stringify(chunk);
+        if (encoded === undefined) {
+          throw new BunNativeApplicationError("Response validation failed", {
+            status: 500,
+            code: "RESPONSE_VALIDATION_ERROR",
+          });
+        }
+        return `data: ${encoded}\n\n`;
+      };
+
+      const buildSseStreamResponse = (
+        output: unknown,
+        set: { status?: number; headers: Record<string, string | number | string[]> },
+        request: Request,
+      ): Response => {
+        const iterator = extractSseIterator(output);
+        if (!iterator) {
+          throw new BunNativeApplicationError("Response validation failed", {
+            status: 500,
+            code: "RESPONSE_VALIDATION_ERROR",
+          });
+        }
+        const status = set.status ?? 200;
+        const headers = hasAnyOwnKey(set.headers)
+          ? withSseDefaultHeaders(set.headers)
+          : SSE_DEFAULT_HEADERS;
+        if (request.method === "HEAD") {
+          if (iterator.return) {
+            try {
+              void Promise.resolve(iterator.return()).catch(() => undefined);
+            } catch {
+              // Ignore generator close failure on HEAD.
+            }
+          }
+          return new Response(null, { status, headers });
+        }
+        const lifecycle: ActiveSseStreamLifecycle = { closed: false, cleanups: [] };
+        let iteratorClosed: boolean = false;
+        let abortHandler: (() => void) | undefined;
+        const finalizeLifecycle = (): void => {
+          if (abortHandler !== undefined) {
+            request.signal.removeEventListener("abort", abortHandler);
+            abortHandler = undefined;
+          }
+          if (!lifecycle.closed) {
+            lifecycle.closed = true;
+            for (const fn of lifecycle.cleanups.splice(0)) {
+              try {
+                fn();
+              } catch {
+                // Ignore deferred cleanup error.
+              }
+            }
+          }
+        };
+        const closeIterator = async (): Promise<void> => {
+          if (iteratorClosed) {
+            finalizeLifecycle();
+            return;
+          }
+          iteratorClosed = true;
+          try {
+            if (iterator.return) {
+              await iterator.return();
+            }
+          } catch {
+            // Ignore iterator teardown failure.
+          } finally {
+            finalizeLifecycle();
+          }
+        };
+        const stream = new ReadableStream<Uint8Array>({
+          start(streamController) {
+            if (request.signal.aborted) {
+              void closeIterator();
+              try {
+                streamController.close();
+              } catch {
+                // Stream already closed.
+              }
+              return;
+            }
+            abortHandler = () => {
+              void closeIterator();
+              try {
+                streamController.close();
+              } catch {
+                // Stream already closed.
+              }
+            };
+            request.signal.addEventListener("abort", abortHandler, { once: true });
+          },
+          async pull(streamController) {
+            if (iteratorClosed || request.signal.aborted) {
+              await closeIterator();
+              try {
+                streamController.close();
+              } catch {
+                // Stream already closed.
+              }
+              return;
+            }
+            try {
+              const step = await iterator.next();
+              if (step.done) {
+                iteratorClosed = true;
+                finalizeLifecycle();
+                streamController.close();
+                return;
+              }
+              const frame = await encodeSseChunk(step.value);
+              streamController.enqueue(SSE_TEXT_ENCODER.encode(frame));
+            } catch (err) {
+              await closeIterator();
+              streamController.error(err);
+            }
+          },
+          async cancel() {
+            await closeIterator();
+          },
+        });
+        const response = new Response(stream, { status, headers });
+        activeSseLifecycles.set(response, lifecycle);
+        return response;
+      };
+
       const checkResponseOutput = (
         output: unknown,
         set: { status?: number; headers: Record<string, string | number | string[]> },
@@ -2237,6 +2561,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
           }
           return mergeSetHeadersOntoResponse(output, set.headers);
         }
+        if (hasSseContract) {
+          return buildSseStreamResponse(output, set, request);
+        }
 
         const status = set.status ?? 200;
         const isNullBodyStatus = status === 204 || status === 205 || status === 304;
@@ -2256,7 +2583,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
             : undefined;
           if (fastMapSerializer !== undefined) {
             let jsonBody = fastMapSerializer(output, shouldNormalizeResponse);
-            if (jsonBody === undefined && shouldNormalizeResponse && resolved.schema !== undefined) {
+            if (jsonBody === undefined && shouldCleanResponseFallback && resolved.schema !== undefined) {
               jsonBody = fastMapSerializer(cleanResponseValue(resolved.schema, output), shouldNormalizeResponse);
             }
             if (jsonBody === undefined) {
@@ -2272,7 +2599,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
             return new Response(request.method === "HEAD" ? null : jsonBody, { status, headers });
           }
           if (resolved.validator) {
-            const candidate = shouldNormalizeResponse && resolved.schema !== undefined
+            const candidate = shouldCleanResponseFallback && resolved.schema !== undefined
               ? cleanResponseValue(resolved.schema, output)
               : output;
             const ok = resolved.validator(candidate);
@@ -2300,7 +2627,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
         if (singleResponseSerializer !== undefined && !isNullBodyStatus && output !== undefined) {
           let jsonBody = singleResponseSerializer(output, shouldNormalizeResponse);
-          if (jsonBody === undefined && shouldNormalizeResponse && singleResponseTypeBoxSchema !== undefined) {
+          if (jsonBody === undefined && shouldCleanResponseFallback && singleResponseTypeBoxSchema !== undefined) {
             jsonBody = singleResponseSerializer(cleanResponseValue(singleResponseTypeBoxSchema, output), shouldNormalizeResponse);
           }
           if (jsonBody === undefined) {
@@ -2317,7 +2644,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         }
 
         if (validateSingleResponse) {
-          const candidate = shouldNormalizeResponse && singleResponseTypeBoxSchema !== undefined
+          const candidate = shouldCleanResponseFallback && singleResponseTypeBoxSchema !== undefined
             ? cleanResponseValue(singleResponseTypeBoxSchema, output)
             : output;
           const ok = validateSingleResponse(candidate);
@@ -2384,9 +2711,16 @@ export function createBunNativeApplication<RequestContext = unknown>(
             ? new Response(null, { status: output.status, headers: output.headers })
             : output;
         }
+        if (hasSseContract) {
+          try {
+            return buildSseStreamResponse(output, READONLY_EMPTY_SET_STATE, request);
+          } catch (err) {
+            return mapFailure(err, undefined, request, undefined);
+          }
+        }
         if (fast200ResponseSerializer !== undefined && output !== undefined) {
           let jsonBody = fast200ResponseSerializer(output, shouldNormalizeResponse);
-          if (jsonBody === undefined && shouldNormalizeResponse && fast200ResponseSchema !== undefined) {
+          if (jsonBody === undefined && shouldCleanResponseFallback && fast200ResponseSchema !== undefined) {
             jsonBody = fast200ResponseSerializer(cleanResponseValue(fast200ResponseSchema, output), shouldNormalizeResponse);
           }
           if (jsonBody === undefined) {
@@ -2649,6 +2983,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
         let requestContext: unknown;
         let requestScope: Record<string, unknown> | undefined;
+        let deferredSseLifecycle: ActiveSseStreamLifecycle | undefined;
         const set: { status?: number; headers: Record<string, string | number | string[]> } = { headers: {} };
         const httpCtx: BunNativeHttpContext = { request, params, query, body, headers, cookie, set };
 
@@ -2865,6 +3200,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
           if (responsePolicies.length > 0) {
             await runResponseAfterPolicies(httpCtx, requestContext, finalResponse);
           }
+          deferredSseLifecycle = activeSseLifecycles.get(finalResponse);
           return finalResponse;
         } catch (error) {
           const failureResponse = await mapFailure(error, undefined, request, requestContext);
@@ -2873,14 +3209,23 @@ export function createBunNativeApplication<RequestContext = unknown>(
           }
           return failureResponse;
         } finally {
-          if (requestScope && compiled.destroyRequestScope) {
-            try {
-              await compiled.destroyRequestScope(requestScope);
-            } catch (cleanupError) {
-              console.error(`supacloud: request scope cleanup failed for "${compiled.name}"`, cleanupError);
+          const finalizeRequestResources = async (): Promise<void> => {
+            if (requestScope && compiled.destroyRequestScope) {
+              try {
+                await compiled.destroyRequestScope(requestScope);
+              } catch (cleanupError) {
+                console.error(`supacloud: request scope cleanup failed for "${compiled.name}"`, cleanupError);
+              }
             }
+            completeWork?.();
+          };
+          if (deferredSseLifecycle && !deferredSseLifecycle.closed) {
+            deferredSseLifecycle.cleanups.push(() => {
+              void finalizeRequestResources();
+            });
+          } else {
+            await finalizeRequestResources();
           }
-          completeWork?.();
         }
       };
 
