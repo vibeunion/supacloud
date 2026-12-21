@@ -1601,6 +1601,7 @@ async fn imgproxy_result_cache_etag_vary_cache_tags_and_bypass() {
 #[tokio::test]
 async fn imgproxy_s3_native_source_signs_requests_and_enforces_bucket_allowlist() {
     let png = make_png(16, 16);
+    let expected_png = png.clone();
     let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let seen_handler = seen.clone();
     let app = Router::new().fallback(get(move |uri: Uri, headers: HeaderMap| {
@@ -1661,6 +1662,22 @@ async fn imgproxy_s3_native_source_signs_requests_and_enforces_bucket_allowlist(
     assert!(seen_entries[0].contains("/us-east-1/s3/aws4_request"));
     assert!(seen_entries[0].contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date"));
 
+    // raw:1 streams the S3 object without image decoding/re-encoding.
+    let raw_signed = sign(&config, &format!("/raw:1/{source}"));
+    let (st, hdrs, body) = exec(&config, Method::GET, &raw_signed, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "s3 raw fetch should succeed");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        hdrs.get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok()),
+        Some(expected_png.len())
+    );
+    assert_eq!(body, expected_png);
+
     // Disallowed bucket and missing endpoint fail explicitly.
     let disallowed_source = format!(
         "{}.png",
@@ -1680,6 +1697,72 @@ async fn imgproxy_s3_native_source_signs_requests_and_enforces_bucket_allowlist(
     )
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn imgproxy_gcs_native_raw_source_streams_without_buffering() {
+    let png = make_png(16, 16);
+    let expected_png = png.clone();
+    let seen_auth = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_auth_handler = seen_auth.clone();
+    let app = Router::new().fallback(get(move |uri: Uri, headers: HeaderMap| {
+        let png = png.clone();
+        let seen_auth = seen_auth_handler.clone();
+        async move {
+            let path = uri.path().to_string();
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            *seen_auth.lock().expect("auth") = auth.clone();
+            if path == "/test-bucket/dir/img.png" && auth == "Bearer test-token" {
+                (StatusCode::OK, [("content-type", "image/png")], png)
+            } else {
+                (
+                    StatusCode::FORBIDDEN,
+                    [("content-type", "text/plain")],
+                    Vec::new(),
+                )
+            }
+        }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock gcs");
+    let addr = listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut config = base_config();
+    config.allow_loopback = true;
+    config.gcs_endpoint = format!("http://{addr}");
+    config.gcs_access_token = "test-token".to_string();
+    config.gcs_allowed_buckets = vec!["test-bucket".to_string()];
+
+    let source = format!(
+        "{}.png",
+        URL_SAFE_NO_PAD.encode(b"gs://test-bucket/dir/img.png")
+    );
+    let signed = sign(&config, &format!("/raw:1/{source}"));
+    let (st, hdrs, body) = exec(&config, Method::GET, &signed, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "gcs raw fetch should succeed");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        hdrs.get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok()),
+        Some(expected_png.len())
+    );
+    assert_eq!(body, expected_png);
+    assert_eq!(
+        seen_auth.lock().expect("auth").as_str(),
+        "Bearer test-token"
+    );
 }
 
 #[tokio::test]

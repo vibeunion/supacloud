@@ -449,14 +449,15 @@ fn decode_data_url(url_str: &str, max_bytes: usize) -> Result<FetchedSource, Gat
     })
 }
 
-async fn read_bounded_object_store(
-    store: &dyn ObjectStore,
-    obj_path: &ObjectPath,
-    hint_path: &str,
-    max_bytes: usize,
+struct OpenedObjectStore {
+    store: Box<dyn ObjectStore>,
+    obj_path: ObjectPath,
+    key: String,
     not_found_msg: &'static str,
-) -> Result<FetchedSource, GatewayError> {
-    let get_result = store.get(obj_path).await.map_err(|err| match err {
+}
+
+fn map_object_store_error(err: ObjectStoreError, not_found_msg: &'static str) -> GatewayError {
+    match err {
         ObjectStoreError::NotFound { .. } => GatewayError::not_found(not_found_msg),
         ObjectStoreError::PermissionDenied { .. } | ObjectStoreError::Unauthenticated { .. } => {
             GatewayError::unprocessable(format!("Object storage authentication failed: {err}"))
@@ -476,7 +477,20 @@ async fn read_bounded_object_store(
                 GatewayError::not_found(not_found_msg)
             }
         }
-    })?;
+    }
+}
+
+async fn read_bounded_object_store(
+    store: &dyn ObjectStore,
+    obj_path: &ObjectPath,
+    hint_path: &str,
+    max_bytes: usize,
+    not_found_msg: &'static str,
+) -> Result<FetchedSource, GatewayError> {
+    let get_result = store
+        .get(obj_path)
+        .await
+        .map_err(|err| map_object_store_error(err, not_found_msg))?;
 
     if get_result.meta.size as usize > max_bytes {
         return Err(GatewayError::payload_too_large(
@@ -512,6 +526,54 @@ async fn read_bounded_object_store(
         content_type,
         extension,
         size,
+    })
+}
+
+async fn read_object_store_raw_stream(
+    opened: OpenedObjectStore,
+    max_bytes: usize,
+) -> Result<RawSourceStream, GatewayError> {
+    let get_result = opened
+        .store
+        .get(&opened.obj_path)
+        .await
+        .map_err(|err| map_object_store_error(err, opened.not_found_msg))?;
+
+    if get_result.meta.size > max_bytes as u64 {
+        return Err(GatewayError::payload_too_large(
+            "Source file exceeds maximum allowed size",
+        ));
+    }
+
+    let content_type = get_result
+        .attributes
+        .get(&object_store::Attribute::ContentType)
+        .map(|v| v.to_string());
+    let extension = infer_extension_from_path(&opened.key).or_else(|| {
+        content_type
+            .as_deref()
+            .and_then(extension_from_content_type)
+    });
+    let content_length = Some(get_result.meta.size);
+    let mut seen = 0usize;
+    let stream = get_result.into_stream().map(move |item| {
+        let chunk = item.map_err(|err| {
+            std::io::Error::other(format!("Failed reading object storage source: {err}"))
+        })?;
+        seen = seen.saturating_add(chunk.len());
+        if seen > max_bytes {
+            return Err(std::io::Error::other(
+                "Source file exceeds maximum allowed size",
+            ));
+        }
+        Ok(chunk)
+    });
+
+    Ok(RawSourceStream::Stream {
+        stream: Box::pin(stream),
+        content_type,
+        content_length,
+        extension,
     })
 }
 
@@ -852,12 +914,11 @@ fn req_user_agent() -> axum::http::HeaderValue {
     axum::http::HeaderValue::from_static(concat!("supacloud-image/", env!("CARGO_PKG_VERSION")))
 }
 
-async fn fetch_s3_source(
+async fn open_s3_store(
     url_str: &str,
     config: &ImgproxyConfig,
     client: &Client,
-    max_bytes: usize,
-) -> Result<FetchedSource, GatewayError> {
+) -> Result<OpenedObjectStore, GatewayError> {
     let (bucket, key) = parse_object_source(url_str, &["s3://"])?;
     if !config.s3_allowed_buckets.is_empty()
         && !config.s3_allowed_buckets.iter().any(|b| b == &bucket)
@@ -912,7 +973,27 @@ async fn fetch_s3_source(
     let obj_path =
         ObjectPath::parse(&key).map_err(|_| GatewayError::bad_request("Invalid S3 object key"))?;
 
-    read_bounded_object_store(&store, &obj_path, &key, max_bytes, "S3 object returned 404").await
+    Ok(OpenedObjectStore {
+        store: Box::new(store),
+        obj_path,
+        key,
+        not_found_msg: "S3 object returned 404",
+    })
+}
+
+async fn fetch_s3_source(
+    url_str: &str,
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+) -> Result<FetchedSource, GatewayError> {
+    let OpenedObjectStore {
+        store,
+        obj_path,
+        key,
+        not_found_msg,
+    } = open_s3_store(url_str, config, client).await?;
+    read_bounded_object_store(store.as_ref(), &obj_path, &key, max_bytes, not_found_msg).await
 }
 
 fn object_url_with_path(base: &Url, path: &str) -> Result<(Url, String), GatewayError> {
@@ -925,18 +1006,17 @@ fn object_url_with_path(base: &Url, path: &str) -> Result<(Url, String), Gateway
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn fetch_flat_object_source(
+async fn send_flat_object_request(
     url_str: &str,
     schemes: &[&str],
     config: &ImgproxyConfig,
     client: &Client,
-    max_bytes: usize,
     endpoint: &str,
     token_header: Option<(&str, &str)>,
     allowed: &[String],
     endpoint_missing_error: &str,
     token_missing_error: &str,
-) -> Result<FetchedSource, GatewayError> {
+) -> Result<(Response, Url), GatewayError> {
     let (container, key) = parse_object_source(url_str, schemes)?;
     if !allowed.is_empty()
         && !allowed
@@ -991,7 +1071,63 @@ async fn fetch_flat_object_source(
             response.status().as_u16()
         )));
     }
+    Ok((response, object_url))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_flat_object_source(
+    url_str: &str,
+    schemes: &[&str],
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+    endpoint: &str,
+    token_header: Option<(&str, &str)>,
+    allowed: &[String],
+    endpoint_missing_error: &str,
+    token_missing_error: &str,
+) -> Result<FetchedSource, GatewayError> {
+    let (response, object_url) = send_flat_object_request(
+        url_str,
+        schemes,
+        config,
+        client,
+        endpoint,
+        token_header,
+        allowed,
+        endpoint_missing_error,
+        token_missing_error,
+    )
+    .await?;
     read_bounded_response(response, &object_url, max_bytes).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_flat_object_raw_stream(
+    url_str: &str,
+    schemes: &[&str],
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+    endpoint: &str,
+    token_header: Option<(&str, &str)>,
+    allowed: &[String],
+    endpoint_missing_error: &str,
+    token_missing_error: &str,
+) -> Result<RawSourceStream, GatewayError> {
+    let (response, object_url) = send_flat_object_request(
+        url_str,
+        schemes,
+        config,
+        client,
+        endpoint,
+        token_header,
+        allowed,
+        endpoint_missing_error,
+        token_missing_error,
+    )
+    .await?;
+    bounded_response_stream(response, &object_url, max_bytes)
 }
 
 async fn fetch_gcs_source(
@@ -1003,6 +1139,29 @@ async fn fetch_gcs_source(
     let token = config.gcs_access_token.trim();
     let auth_header = (!token.is_empty()).then(|| format!("Bearer {token}"));
     fetch_flat_object_source(
+        url_str,
+        &["gs://"],
+        config,
+        client,
+        max_bytes,
+        &config.gcs_endpoint,
+        auth_header.as_deref().map(|v| ("authorization", v)),
+        &config.gcs_allowed_buckets,
+        "GCS source requires IMGPROXY_GCS_ENDPOINT",
+        "GCS source requires IMGPROXY_GCS_ACCESS_TOKEN",
+    )
+    .await
+}
+
+async fn fetch_gcs_raw_stream(
+    url_str: &str,
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+) -> Result<RawSourceStream, GatewayError> {
+    let token = config.gcs_access_token.trim();
+    let auth_header = (!token.is_empty()).then(|| format!("Bearer {token}"));
+    fetch_flat_object_raw_stream(
         url_str,
         &["gs://"],
         config,
@@ -1038,12 +1197,32 @@ async fn fetch_swift_source(
     .await
 }
 
-async fn fetch_azure_source(
+async fn fetch_swift_raw_stream(
     url_str: &str,
     config: &ImgproxyConfig,
     client: &Client,
     max_bytes: usize,
-) -> Result<FetchedSource, GatewayError> {
+) -> Result<RawSourceStream, GatewayError> {
+    fetch_flat_object_raw_stream(
+        url_str,
+        &["swift://"],
+        config,
+        client,
+        max_bytes,
+        &config.swift_endpoint,
+        Some(("x-auth-token", config.swift_token.trim())),
+        &config.swift_allowed_containers,
+        "Swift source requires IMGPROXY_SWIFT_ENDPOINT",
+        "Swift source requires IMGPROXY_SWIFT_TOKEN",
+    )
+    .await
+}
+
+async fn open_azure_store(
+    url_str: &str,
+    config: &ImgproxyConfig,
+    client: &Client,
+) -> Result<OpenedObjectStore, GatewayError> {
     let (container, key) = parse_object_source(url_str, &["az://", "azure://"])?;
     if !config.azure_allowed_containers.is_empty()
         && !config
@@ -1115,14 +1294,27 @@ async fn fetch_azure_source(
     let obj_path =
         ObjectPath::parse(&key).map_err(|_| GatewayError::bad_request("Invalid Azure blob key"))?;
 
-    read_bounded_object_store(
-        &store,
-        &obj_path,
-        &key,
-        max_bytes,
-        "Azure blob returned 404",
-    )
-    .await
+    Ok(OpenedObjectStore {
+        store: Box::new(store),
+        obj_path,
+        key,
+        not_found_msg: "Azure blob returned 404",
+    })
+}
+
+async fn fetch_azure_source(
+    url_str: &str,
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+) -> Result<FetchedSource, GatewayError> {
+    let OpenedObjectStore {
+        store,
+        obj_path,
+        key,
+        not_found_msg,
+    } = open_azure_store(url_str, config, client).await?;
+    read_bounded_object_store(store.as_ref(), &obj_path, &key, max_bytes, not_found_msg).await
 }
 
 pub async fn fetch_source(
@@ -1182,17 +1374,23 @@ pub async fn fetch_raw_stream(
         return Err(GatewayError::forbidden("Source URL is not allowed"));
     }
 
-    if resolved.starts_with("s3://")
-        || resolved.starts_with("gs://")
-        || resolved.starts_with("az://")
-        || resolved.starts_with("azure://")
-        || resolved.starts_with("swift://")
-    {
-        let fetched = fetch_source(source, config, client, max_file_size, hashsum).await?;
-        return Ok(RawSourceStream::Buffered(fetched));
+    let max_bytes = effective_max_bytes(max_file_size);
+
+    if resolved.starts_with("s3://") {
+        let opened = open_s3_store(&resolved, config, client).await?;
+        return read_object_store_raw_stream(opened, max_bytes).await;
+    }
+    if resolved.starts_with("gs://") {
+        return fetch_gcs_raw_stream(&resolved, config, client, max_bytes).await;
+    }
+    if resolved.starts_with("az://") || resolved.starts_with("azure://") {
+        let opened = open_azure_store(&resolved, config, client).await?;
+        return read_object_store_raw_stream(opened, max_bytes).await;
+    }
+    if resolved.starts_with("swift://") {
+        return fetch_swift_raw_stream(&resolved, config, client, max_bytes).await;
     }
 
-    let max_bytes = effective_max_bytes(max_file_size);
     if resolved.starts_with("data:") {
         return Ok(RawSourceStream::Buffered(decode_data_url(
             &resolved, max_bytes,
@@ -1205,6 +1403,14 @@ pub async fn fetch_raw_stream(
     }
 
     let (response, final_url) = open_http_response(&resolved, config, client, true).await?;
+    bounded_response_stream(response, &final_url, max_bytes)
+}
+
+fn bounded_response_stream(
+    response: Response,
+    final_url: &Url,
+    max_bytes: usize,
+) -> Result<RawSourceStream, GatewayError> {
     let content_length = response.content_length();
     if let Some(len) = content_length {
         if len as usize > max_bytes {
@@ -1326,5 +1532,67 @@ mod tests {
             format_rfc1123_timestamp(ts),
             "Tue, 14 Nov 2023 22:13:20 GMT"
         );
+    }
+
+    #[tokio::test]
+    async fn object_store_raw_stream_returns_streaming_variant() {
+        let store = object_store::memory::InMemory::new();
+        let obj_path = ObjectPath::from("dir/sample.bin");
+        let payload = Bytes::from_static(b"hello-streamed-object");
+        store
+            .put(&obj_path, payload.clone().into())
+            .await
+            .expect("put test object");
+
+        let opened = OpenedObjectStore {
+            store: Box::new(store),
+            obj_path,
+            key: "dir/sample.bin".to_string(),
+            not_found_msg: "Object not found",
+        };
+        let raw = read_object_store_raw_stream(opened, 1024)
+            .await
+            .expect("raw stream");
+        match raw {
+            RawSourceStream::Stream {
+                stream,
+                content_type,
+                content_length,
+                extension,
+            } => {
+                assert_eq!(content_length, Some(payload.len() as u64));
+                assert_eq!(content_type, None);
+                assert_eq!(extension.as_deref(), Some("bin"));
+                let mut stream = stream;
+                let mut body = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    body.extend_from_slice(&chunk.expect("stream chunk"));
+                }
+                assert_eq!(body, payload.as_ref());
+            }
+            RawSourceStream::Buffered(_) => panic!("expected streamed raw object"),
+        }
+    }
+
+    #[tokio::test]
+    async fn object_store_raw_stream_rejects_oversized_object_metadata() {
+        let store = object_store::memory::InMemory::new();
+        let obj_path = ObjectPath::from("dir/too-big.bin");
+        store
+            .put(&obj_path, Bytes::from_static(b"0123456789").into())
+            .await
+            .expect("put test object");
+
+        let opened = OpenedObjectStore {
+            store: Box::new(store),
+            obj_path,
+            key: "dir/too-big.bin".to_string(),
+            not_found_msg: "Object not found",
+        };
+        let err = match read_object_store_raw_stream(opened, 4).await {
+            Ok(_) => panic!("oversized object should be rejected"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("maximum allowed size"));
     }
 }
