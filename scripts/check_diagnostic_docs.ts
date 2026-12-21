@@ -694,6 +694,25 @@ class ItemController {
   @Post("/", { body: DynamicBody })
   create(@Body() body: unknown) { return body; }
 }`,
+  SC3051: `@Command({ name: "orders.stream", permission: "orders:write", transaction: "required", idempotency: "required" })
+class StreamOrderCommand {}
+@Controller("/orders")
+class OrderController {
+  @Post("/stream", { command: StreamOrderCommand, sse: OrderChunkSchema })
+  async *stream() { yield { id: "1" }; }
+}`,
+  SC3052: `@Controller("/events")
+class EventController {
+  @Get("/feed", { sse: EventSchema, ndjson: EventSchema })
+  async *feed() { yield { id: "1" }; }
+}`,
+  SC3053: `const ItemParams = Type.Object({ id: Type.String() });
+const ItemBody = Type.Object({ id: Type.String(), title: Type.String() });
+@Controller("/items")
+class ItemController {
+  @Post("/:id", { params: ItemParams, body: ItemBody, data: { webmcp: true } })
+  update() {}
+}`,
 };
 
 const ROOT = resolve(import.meta.dir, "..");

@@ -362,7 +362,7 @@ export interface RouteNode {
     response?: "framework" | "trusted-json" | "native-json" | "binary" | "stream";
     evidence?: string;
   };
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse", "opaque" | "declared">>;
+  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse" | "ndjson", "opaque" | "declared">>;
   nativeResponse?: boolean;
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
   path: string;
@@ -374,8 +374,10 @@ export interface RouteNode {
   cookie?: string;
   response?: string;
   responses?: Record<string, string>;
-  /** Static TypeBox schema symbol for each Server-Sent Event (`text/event-stream`) JSON frame. */
-  sse?: string;
+  /** Typed Server-Sent Events stream schema (single symbol or `{ eventName: SchemaSymbol }` discriminated map). */
+  sse?: string | Record<string, string>;
+  /** Typed NDJSON stream item schema symbol. */
+  ndjson?: string;
   /** Static Effect execution contract for this route. */
   effect?: EffectRouteNode;
   /** Simple route profile: handler may return a Promise/value without Effect governance. */
@@ -808,6 +810,12 @@ export interface CompileOptions {
   writeOnError?: boolean;
   /** Generate typed API client in client.ts (default: false). */
   generateClient?: boolean;
+  /** Emit self-contained TypeScript interfaces in client.ts without importing backend source or TypeBox (default: false). */
+  standaloneClientTypes?: boolean;
+  /** Emit W3C Chrome WebMCP registration module in webmcp.ts (default: false). */
+  generateWebMcp?: boolean;
+  /** Configuration for generated/webmcp.ts tool exposure and naming. */
+  webMcp?: WebMcpOptions;
   /** Generate the OpenAPI 3.1 document module in openapi.ts (default: false). */
   generateOpenApi?: boolean;
   /** OpenAPI document metadata and explicitly configured security schemes. */
@@ -959,6 +967,17 @@ export type OpenApiSecurityScheme =
       description?: string;
     };
 
+export interface WebMcpOptions {
+  /**
+   * Route selection policy for generated/webmcp.ts:
+   * - `"opt-in"` (default): only routes declaring `data: { mcp: ... }` or `data: { webmcp: ... }`.
+   * - `"all-governed"`: all non-streaming routes with declared schemas unless `data.mcp === false` or `data.webmcp === false`.
+   */
+  readonly expose?: "opt-in" | "all-governed";
+  /** Optional prefix prepended to generated WebMCP tool names (e.g. `"crm"`). */
+  readonly toolPrefix?: string;
+}
+
 export interface OpenApiOptions {
   /** Emit eager document and JSON snapshots for compatibility. Set false for factory-only imports. Defaults to true. */
   snapshots?: boolean;
@@ -1056,6 +1075,10 @@ export interface ValidateOptions {
   strict?: boolean;
   /** Reject route shapes that cannot coexist in an OpenAPI document. */
   generateOpenApi?: boolean;
+  /** Validate flattened WebMCP input schemas across exposed routes. */
+  generateWebMcp?: boolean;
+  /** WebMCP exposure configuration used during validation. */
+  webMcp?: WebMcpOptions;
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
   /** Explicit permission syntax governance; omitted preserves legacy mixed projects. */
@@ -1251,6 +1274,7 @@ export interface CompilerStageCache {
     readonly stageHash: string;
     readonly contractsManifestJson: string;
     readonly clientCode?: string;
+    readonly webMcpCode?: string;
     readonly openApiCode?: string;
     readonly llmsTxt?: string;
     readonly modelContextManifestJson?: string;
@@ -1285,6 +1309,8 @@ export interface CompilerStageCache {
 }
 
 export interface DependencyGraphCache {
+  /** Toolchain & codegen template environment salt binding this cache instance. */
+  compilerEnvDigest?: string;
   /** Cached modules by module name. */
   modules: Map<string, CachedModuleEntry>;
   /** Global file hashes by relative file path. */

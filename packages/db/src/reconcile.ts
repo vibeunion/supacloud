@@ -483,13 +483,25 @@ export function normalizePgPolicyExpr(expr: string): string {
     }
   }
 
-  // Fold PostgreSQL `= any (array[...])` / `<> all (array[...])` and `(select auth.jwt() ...)` InitPlans.
+  // Fold PostgreSQL `= any (array[...])` / `<> all (array[...])` and `(select auth.jwt() / current_setting() ...)` InitPlans.
   let folded = foldPgArrayQuantifiers(out.replace(/\s+/g, ' ').trim());
   folded = folded
+    .replace(/\bpg_catalog\.current_setting\s*\(/gi, 'current_setting(')
+    .replace(/\bcoalesce\s*\(/gi, 'coalesce(')
+    .replace(/\bcurrent_setting\s*\(/gi, 'current_setting(')
     .replace(/\(\s*select\s+auth\.jwt\(\)(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*\)/g, 'auth.jwt()')
+    .replace(/\(\s*select\s+auth\.uid\(\)(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*\)/gi, 'auth.uid()')
     .replace(
       /\(\s*select\s+\(?\s*auth\.jwt\(\)->>('(?:''|[^'])*')\s*\)?(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*\)/g,
       '(auth.jwt()->>$1)',
+    )
+    .replace(
+      /\(\s*select\s+(coalesce\s*\(\s*current_setting\s*\(\s*'(?:''|[^'])*'\s*(?:,\s*(?:true|false))?\s*\)\s*,\s*'(?:''|[^'])*'\s*\))(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*\)/gi,
+      '$1',
+    )
+    .replace(
+      /\(\s*select\s+(current_setting\s*\(\s*'(?:''|[^'])*'\s*(?:,\s*(?:true|false))?\s*\))(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*\)/gi,
+      '$1',
     )
     .replace(/\bfrom\s+([a-z_][a-z0-9_.]*)\s+as\s+([a-z_][a-z0-9_]*)\b/g, 'from $1 $2');
 

@@ -39,9 +39,9 @@ export {
   requireFeatureTransitionResult,
 } from "./feature_context";
 export { JOB_CONTEXT, REQUEST_CONTEXT } from "./context";
-export { defineRouteHandler, defineRouteContract, defineTypedRoute } from "./route_contract";
+export { defineRouteHandler, defineRouteContract, defineTypedRoute, sseEvent } from "./route_contract";
 export type {
-  RouteContractSchemas, RouteHandlerInput, RouteHandlerOutput, RouteResponseMap,
+  DiscriminatedSseOutput, RouteContractSchemas, RouteHandlerInput, RouteHandlerOutput, RouteResponseMap, SseEventPacket, SseSchemaMap,
 } from "./route_contract";
 export type { Scope } from "./scope";
 export type { Aspect, AspectContext, AspectNext } from "./aspect";

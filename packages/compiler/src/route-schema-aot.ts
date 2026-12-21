@@ -60,7 +60,7 @@ export type StaticSchemaDeclarationResolver = (
   identifier: ts.Identifier,
 ) => Promise<ts.Declaration | undefined>;
 
-export type RouteContractBoundary = "body" | "params" | "query" | "headers" | "cookie" | "response" | "sse";
+export type RouteContractBoundary = "body" | "params" | "query" | "headers" | "cookie" | "response" | "sse" | "ndjson";
 export type JobContractBoundary = "input" | "output";
 
 export interface CollectedCompiledRouteValidators {
@@ -93,6 +93,13 @@ export interface CollectedCompiledRouteValidators {
     controller: ControllerNode,
     route: RouteNode,
     selector: string,
+    symbol: string,
+  ): "static" | "opaque" | "runtime";
+  /** Classify coverage of an individual event inside discriminated `route.sse`. */
+  classifyRouteSseEventCoverage(
+    controller: ControllerNode,
+    route: RouteNode,
+    eventName: string,
     symbol: string,
   ): "static" | "opaque" | "runtime";
   /** Check whether a job boundary is 100% covered by static validators. */
@@ -1795,6 +1802,7 @@ export function collectCompiledRouteValidators(
       renderJobValidatorsProperty: () => undefined,
       isRouteBoundaryStaticallyCovered: () => false,
       classifyRouteResponseSelectorCoverage: () => "runtime",
+      classifyRouteSseEventCoverage: () => "runtime",
       isJobBoundaryStaticallyCovered: () => false,
     };
   }
@@ -1949,6 +1957,7 @@ export function collectCompiledRouteValidators(
   const routeSerializersMap = new Map<string, string>();
   const routeCoveredMap = new Map<string, Set<RouteContractBoundary>>();
   const routeResponseSelectorCoverageMap = new Map<string, Map<string, "static" | "opaque" | "runtime">>();
+  const routeSseEventCoverageMap = new Map<string, Map<string, "static" | "opaque" | "runtime">>();
   const jobValidatorsMap = new Map<string, string>();
   const jobCoveredMap = new Map<string, Set<JobContractBoundary>>();
 
@@ -1964,7 +1973,7 @@ export function collectCompiledRouteValidators(
         const serializerProps: string[] = [];
         const covered = new Set<RouteContractBoundary>();
 
-        for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
+        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
           if (field === "response" && hasResponseMap) continue;
           if (field === "body" && route.parse === "none") {
             covered.add("body");
@@ -1986,10 +1995,10 @@ export function collectCompiledRouteValidators(
               fieldCovered = true;
             }
           }
-          if ((field === "response" || field === "sse") && route.nativeResponse !== true) {
+          if (field === "response" && route.nativeResponse !== true) {
             const serName = registerResponseSerializer(importPath, symbol, isTrustedResponse);
             if (serName) {
-              serializerProps.push(`${field}: ${serName}`);
+              serializerProps.push(`response: ${serName}`);
               fieldCovered = true;
             }
           }
@@ -2042,6 +2051,82 @@ export function collectCompiledRouteValidators(
           }
           if (allResponsesCovered) {
             covered.add("response");
+          }
+        }
+
+        if (route.ndjson) {
+          if (route.schemaKinds?.ndjson === "opaque") {
+            covered.add("ndjson");
+          } else {
+            const importPath = controller.schemaImports?.[route.ndjson];
+            const valName = registerSchemaValidator(importPath, route.ndjson);
+            const serName = registerResponseSerializer(importPath, route.ndjson, isTrustedResponse);
+            if (valName && enableInlineValidators) {
+              validatorProps.push(`ndjson: ${valName}`);
+            }
+            if (serName) {
+              serializerProps.push(`ndjson: ${serName}`);
+            }
+            if ((valName !== undefined && enableInlineValidators) || serName !== undefined) {
+              covered.add("ndjson");
+            }
+          }
+        }
+
+        if (typeof route.sse === "string") {
+          if (route.schemaKinds?.sse === "opaque") {
+            covered.add("sse");
+          } else {
+            const importPath = controller.schemaImports?.[route.sse];
+            const valName = registerSchemaValidator(importPath, route.sse);
+            const serName = registerResponseSerializer(importPath, route.sse, isTrustedResponse);
+            if (valName && enableInlineValidators) {
+              validatorProps.push(`sse: ${valName}`);
+            }
+            if (serName) {
+              serializerProps.push(`sse: ${serName}`);
+            }
+            if ((valName !== undefined && enableInlineValidators) || serName !== undefined) {
+              covered.add("sse");
+            }
+          }
+        } else if (route.sse) {
+          const sseValProps: string[] = [];
+          const sseSerProps: string[] = [];
+          const eventCoverage = new Map<string, "static" | "opaque" | "runtime">();
+          let allSseCovered = true;
+          for (const [eventName, symbol] of Object.entries(route.sse).sort(([a], [b]) => a.localeCompare(b))) {
+            const importPath = controller.schemaImports?.[symbol];
+            const skipKey = routeSchemaGraphKey(importPath, symbol);
+            const skipReason = parseSkipReason(routeSchemaSkips[skipKey] ?? routeSchemaSkips[routeSchemaGraphKey(undefined, symbol)]);
+            if (skipReason === "opaque") {
+              eventCoverage.set(eventName, "opaque");
+              continue;
+            }
+            const valName = registerSchemaValidator(importPath, symbol);
+            const serName = registerResponseSerializer(importPath, symbol, isTrustedResponse);
+            if (valName && enableInlineValidators) {
+              sseValProps.push(`${JSON.stringify(eventName)}: ${valName}`);
+            }
+            if (serName) {
+              sseSerProps.push(`${JSON.stringify(eventName)}: ${serName}`);
+            }
+            if ((valName !== undefined && enableInlineValidators) || serName !== undefined) {
+              eventCoverage.set(eventName, "static");
+            } else {
+              eventCoverage.set(eventName, "runtime");
+              allSseCovered = false;
+            }
+          }
+          routeSseEventCoverageMap.set(rKey, eventCoverage);
+          if (sseValProps.length > 0) {
+            validatorProps.push(`sse: { ${sseValProps.join(", ")} }`);
+          }
+          if (sseSerProps.length > 0) {
+            serializerProps.push(`sse: { ${sseSerProps.join(", ")} }`);
+          }
+          if (allSseCovered) {
+            covered.add("sse");
           }
         }
 
@@ -2117,6 +2202,8 @@ export function collectCompiledRouteValidators(
       routeCoveredMap.get(routeLookupKey(controller, route))?.has(field) === true,
     classifyRouteResponseSelectorCoverage: (controller, route, selector, _symbol) =>
       routeResponseSelectorCoverageMap.get(routeLookupKey(controller, route))?.get(selector) ?? "runtime",
+    classifyRouteSseEventCoverage: (controller, route, eventName, _symbol) =>
+      routeSseEventCoverageMap.get(routeLookupKey(controller, route))?.get(eventName) ?? "runtime",
     isJobBoundaryStaticallyCovered: (job, field) =>
       jobCoveredMap.get(jobLookupKey(job))?.has(field) === true,
   };
@@ -2213,7 +2300,7 @@ export function inspectAotCoverage(
         const staticSerializers: string[] = [];
         const fallbacks: AotFallbackEntry[] = [];
 
-        for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
+        for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
           if (field === "response" && hasResponseMap) continue;
           if (field === "body" && route.parse === "none") continue;
           if (route.schemaKinds?.[field] === "opaque") continue;
@@ -2242,15 +2329,15 @@ export function inspectAotCoverage(
             continue;
           }
 
-          if (field === "response" || field === "sse") {
+          if (field === "response") {
             const valCheck = classifySymbol(importPath, symbol, "validator");
-            if (valCheck.ok) staticValidators.push(field);
+            if (valCheck.ok) staticValidators.push("response");
             const serCheck = route.nativeResponse === true
               ? { ok: false as const, reason: "unsupported-json-schema" as const }
               : classifySymbol(importPath, symbol, "response-serializer");
-            if (serCheck.ok) staticSerializers.push(field);
+            if (serCheck.ok) staticSerializers.push("response");
             if (!valCheck.ok && !serCheck.ok) {
-              fallbacks.push({ boundary: field, symbol, reason: valCheck.reason });
+              fallbacks.push({ boundary: "response", symbol, reason: valCheck.reason });
             }
             continue;
           }
@@ -2285,6 +2372,41 @@ export function inspectAotCoverage(
                   reason: valCheck.reason,
                 });
               }
+            }
+          }
+        }
+
+        if (route.ndjson && route.schemaKinds?.ndjson !== "opaque") {
+          const importPath = controller.schemaImports?.[route.ndjson];
+          const valCheck = classifySymbol(importPath, route.ndjson, "validator");
+          if (valCheck.ok) staticValidators.push("ndjson");
+          const serCheck = classifySymbol(importPath, route.ndjson, "response-serializer");
+          if (serCheck.ok) staticSerializers.push("ndjson");
+          if (!valCheck.ok && !serCheck.ok) {
+            fallbacks.push({ boundary: "ndjson", symbol: route.ndjson, reason: valCheck.reason });
+          }
+        }
+        if (typeof route.sse === "string" && route.schemaKinds?.sse !== "opaque") {
+          const importPath = controller.schemaImports?.[route.sse];
+          const valCheck = classifySymbol(importPath, route.sse, "validator");
+          if (valCheck.ok) staticValidators.push("sse");
+          const serCheck = classifySymbol(importPath, route.sse, "response-serializer");
+          if (serCheck.ok) staticSerializers.push("sse");
+          if (!valCheck.ok && !serCheck.ok) {
+            fallbacks.push({ boundary: "sse", symbol: route.sse, reason: valCheck.reason });
+          }
+        } else if (route.sse && typeof route.sse === "object") {
+          for (const [eventName, symbol] of Object.entries(route.sse).sort(([a], [b]) => a.localeCompare(b))) {
+            const importPath = controller.schemaImports?.[symbol];
+            const exactKey = routeSchemaGraphKey(importPath, symbol);
+            const skipReason = parseSkipReason(routeSchemaSkips[exactKey]);
+            if (skipReason === "opaque") continue;
+            const valCheck = classifySymbol(importPath, symbol, "validator");
+            if (valCheck.ok) staticValidators.push(`sse.${eventName}`);
+            const serCheck = classifySymbol(importPath, symbol, "response-serializer");
+            if (serCheck.ok) staticSerializers.push(`sse.${eventName}`);
+            if (!valCheck.ok && !serCheck.ok) {
+              fallbacks.push({ boundary: `sse.${eventName}`, symbol, reason: valCheck.reason });
             }
           }
         }

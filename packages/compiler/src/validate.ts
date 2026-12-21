@@ -16,6 +16,7 @@ import { resolveModuleBoundaries } from "./profiles";
 import { findClosestMatch } from "./util";
 import { dependencyFlags, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn } from "./di-resolution";
 import { featureTransitionForRoute, validateFeatureSpec } from "./feature";
+import { validateWebMcpInputCollisions } from "./webmcp-codegen";
 
 export const COMPILER_DIAGNOSTIC_CODES: Record<string, { code: string; docsUrl: string }> = {
   "circular-dependency": { code: "SC1001", docsUrl: "https://supacloud.dev/errors/SC1001" },
@@ -174,6 +175,18 @@ export const COMPILER_DIAGNOSTIC_CODES: Record<string, { code: string; docsUrl: 
 };
 
 const COMPILER_ERROR_DOCS_PREFIX = COMPILER_DIAGNOSTIC_CODES["circular-dependency"]!.docsUrl.slice(0, -6);
+COMPILER_DIAGNOSTIC_CODES["streaming-route-transactional-command"] = {
+  code: "SC3051",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC3051`,
+};
+COMPILER_DIAGNOSTIC_CODES["conflicting-route-stream-schema"] = {
+  code: "SC3052",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC3052`,
+};
+COMPILER_DIAGNOSTIC_CODES["webmcp-input-property-collision"] = {
+  code: "SC3053",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC3053`,
+};
 COMPILER_DIAGNOSTIC_CODES["aot-codec-unsupported"] = {
   code: "SC4101",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4101`,
@@ -539,6 +552,35 @@ export function validateGraph(
               controller.file,
               undefined,
               `Use POST, PUT, or PATCH for mutating command routes, or set transaction: 'none'.`,
+            );
+          }
+        }
+
+        // Streaming route transactional / idempotent command prohibition (SC3051)
+        const isStreamingRoute = route.sse !== undefined || route.ndjson !== undefined;
+        if (isStreamingRoute) {
+          if (effectiveIdempotency === "required") {
+            error(
+              "streaming-route-transactional-command",
+              `Streaming route ${key} (${controller.className}.${route.handler}) cannot declare idempotency: "required"; open-ended SSE/NDJSON streams cannot be buffered into execution_receipts.`,
+              controller.file,
+              undefined,
+              `Remove idempotency: "required" from the streaming route and execute short-lived idempotent commands per yielded event if needed.`,
+            );
+          } else if (
+            effectiveCommand
+            && (
+              effectiveCommand.transaction === "required"
+              || effectiveCommand.idempotency === "required"
+              || Boolean(effectiveCommand.audit)
+            )
+          ) {
+            error(
+              "streaming-route-transactional-command",
+              `Streaming route ${key} (${controller.className}.${route.handler}) binds transactional/idempotent command '${effectiveCommand.name}'. Holding a database transaction or idempotency receipt across a long-lived SSE/NDJSON stream exhausts connection pools.`,
+              controller.file,
+              undefined,
+              `Unbind command '${effectiveCommand.name}' from the streaming route and invoke short-lived reads or commands inside the async generator per event.`,
             );
           }
         }
@@ -1178,6 +1220,10 @@ export function validateGraph(
   if (typeof options === "object" && options.detectOrphanModules) {
     diagnostics.push(...detectOrphanModules(graph));
   }
+  diagnostics.push(...validateWebMcpInputCollisions(graph, typeof options === "object" ? {
+    ...(options.generateWebMcp !== undefined ? { generateWebMcp: options.generateWebMcp } : {}),
+    ...(options.webMcp !== undefined ? { webMcp: options.webMcp } : {}),
+  } : {}));
   return diagnostics;
 }
 

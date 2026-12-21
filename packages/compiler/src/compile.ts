@@ -12,6 +12,7 @@ import { blocksStaticCompilation } from "./di-resolution";
 import { validateEffectPolicies, validateJobPolicies } from "./effect-governance";
 import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
 import type { GraphqlArtifacts } from "./graphql";
+import { ensureCompilerEnvCache } from "./incremental";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
 import { validateRouteContracts } from "./route-contracts";
@@ -358,6 +359,7 @@ export async function compileProject(options: CompileOptions): Promise<CompileRe
 
 async function compileProjectNow(options: CompileOptions): Promise<CompileResult> {
   options = withDefaultGovernance(options);
+  ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
   const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir);
@@ -448,6 +450,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "application.ts": rendered.applicationCode,
       "validators.ts": rendered.validatorsCode,
       "client.ts": rendered.clientCode,
+      "webmcp.ts": rendered.webMcpCode,
       "openapi.ts": rendered.openApiCode,
       "llms.txt": rendered.llmsTxt,
       ".well-known/model-context.json": rendered.modelContextManifestJson,
@@ -526,6 +529,7 @@ export async function checkProject(options: CompileOptions): Promise<CheckProjec
 
 async function checkProjectNow(options: CompileOptions): Promise<CheckProjectResult> {
   options = withDefaultGovernance(options);
+  ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
   const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir);
@@ -616,6 +620,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "application.ts": rendered.applicationCode,
       "validators.ts": rendered.validatorsCode,
       "client.ts": rendered.clientCode,
+      "webmcp.ts": rendered.webMcpCode,
       "openapi.ts": rendered.openApiCode,
       "llms.txt": rendered.llmsTxt,
       ".well-known/model-context.json": rendered.modelContextManifestJson,
@@ -651,6 +656,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.clientCode) {
     expectedFiles["client.ts"] = rendered.clientCode;
+  }
+  if (rendered.webMcpCode) {
+    expectedFiles["webmcp.ts"] = rendered.webMcpCode;
   }
   if (rendered.openApiCode) {
     expectedFiles["openapi.ts"] = rendered.openApiCode;

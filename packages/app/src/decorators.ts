@@ -288,8 +288,17 @@ export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContra
   /** TypeBox schemas keyed by the HTTP response status code. */
   responses?: Schemas["responses"] extends Readonly<Record<string | number, unknown>>
     ? Schemas["responses"] : Readonly<Record<string | number, unknown>>;
-  /** Static TypeBox schema for each Server-Sent Event (`text/event-stream`) JSON frame. */
-  sse?: Schemas["sse"] extends TSchema ? Schemas["sse"] : unknown;
+  /**
+   * Static TypeBox schema (or `{ [eventName]: Schema }` discriminated map) for
+   * Server-Sent Events (`text/event-stream; charset=utf-8`).
+   */
+  sse?: Schemas["sse"] extends TSchema
+    ? Schemas["sse"]
+    : Schemas["sse"] extends Readonly<Record<string, unknown>>
+      ? Schemas["sse"]
+      : unknown;
+  /** Static TypeBox schema for newline-delimited JSON (`application/x-ndjson`) streaming frames. */
+  ndjson?: Schemas["ndjson"] extends TSchema ? Schemas["ndjson"] : unknown;
   /** Explicit Effect runtime contract; `false` opts a simple non-command route into Promise mode. */
   effect?: EffectRouteOptions | false;
   /** Command class whose governance metadata must be enforced for this route. */

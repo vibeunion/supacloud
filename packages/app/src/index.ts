@@ -182,8 +182,10 @@ export {
   defineRouteHandler,
   defineRouteContract,
   defineTypedRoute,
+  sseEvent,
 } from "./route_contract";
 export type {
+  DiscriminatedSseOutput,
   RouteHandlerBinding,
   RouteContractSchemas,
   RouteHandler,
@@ -191,6 +193,8 @@ export type {
   RouteHandlerOutput,
   RouteResponseMap,
   ResponseMapSelector,
+  SseEventPacket,
+  SseSchemaMap,
 } from "./route_contract";
 export { defineFeatureSlice, defineFeatureSpec, defineModule } from "./module";
 export type {

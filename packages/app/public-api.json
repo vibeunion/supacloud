@@ -559,6 +559,11 @@
       "signature": "export declare function detectPlatform(): PlatformId;"
     },
     {
+      "name": "DiscriminatedSseOutput",
+      "kind": "type",
+      "signature": "export type DiscriminatedSseOutput<Map extends SseSchemaMap> = {\n    [Event in keyof Map & string]: SseEventPacket<Event, DecodeSchema<Map[Event]>>;\n}[keyof Map & string];"
+    },
+    {
       "name": "DOCUMENT",
       "kind": "value",
       "signature": "export declare const DOCUMENT: any;"
@@ -1606,7 +1611,7 @@
     {
       "name": "RouteContractSchemas",
       "kind": "type",
-      "signature": "export interface RouteContractSchemas {\n    body?: unknown | undefined;\n    params?: unknown | undefined;\n    query?: unknown | undefined;\n    headers?: unknown | undefined;\n    cookie?: unknown | undefined;\n    response?: unknown | undefined;\n    responses?: Readonly<Partial<Record<ResponseMapSelector, unknown>>> | undefined;\n    sse?: unknown | undefined;\n}"
+      "signature": "export interface RouteContractSchemas {\n    body?: unknown | undefined;\n    params?: unknown | undefined;\n    query?: unknown | undefined;\n    headers?: unknown | undefined;\n    cookie?: unknown | undefined;\n    response?: unknown | undefined;\n    responses?: Readonly<Partial<Record<ResponseMapSelector, unknown>>> | undefined;\n    sse?: unknown | undefined;\n    ndjson?: unknown | undefined;\n}"
     },
     {
       "name": "RouteDefinition",
@@ -1631,7 +1636,7 @@
     {
       "name": "RouteHandlerOutput",
       "kind": "type",
-      "signature": "export type RouteHandlerOutput<Schemas extends RouteContractSchemas = RouteContractSchemas> = Schemas[\"sse\"] extends TSchema ? AsyncIterable<DecodeSchema<Schemas[\"sse\"]>> | Iterable<DecodeSchema<Schemas[\"sse\"]>> : Schemas[\"responses\"] extends Readonly<Record<string | number, unknown>> ? RouteResponseMap<Schemas>[keyof RouteResponseMap<Schemas>] : DecodeSchema<Schemas[\"response\"]>;"
+      "signature": "export type RouteHandlerOutput<Schemas extends RouteContractSchemas = RouteContractSchemas> = Schemas[\"sse\"] extends TSchema ? AsyncIterable<DecodeSchema<Schemas[\"sse\"]> | SseEventPacket<string, DecodeSchema<Schemas[\"sse\"]>>> | Iterable<DecodeSchema<Schemas[\"sse\"]> | SseEventPacket<string, DecodeSchema<Schemas[\"sse\"]>>> | PreFlightEarlyReturn<Schemas> : Schemas[\"sse\"] extends SseSchemaMap ? AsyncIterable<DiscriminatedSseOutput<Schemas[\"sse\"]>> | Iterable<DiscriminatedSseOutput<Schemas[\"sse\"]>> | PreFlightEarlyReturn<Schemas> : Schemas[\"ndjson\"] extends TSchema ? AsyncIterable<DecodeSchema<Schemas[\"ndjson\"]>> | Iterable<DecodeSchema<Schemas[\"ndjson\"]>> | PreFlightEarlyReturn<Schemas> : Schemas[\"responses\"] extends Readonly<Record<string | number, unknown>> ? RouteResponseMap<Schemas>[keyof RouteResponseMap<Schemas>] : DecodeSchema<Schemas[\"response\"]>;"
     },
     {
       "name": "RouteMatchResult",
@@ -1641,7 +1646,7 @@
     {
       "name": "RouteOptions",
       "kind": "type",
-      "signature": "export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContractSchemas> {\n    permission?: string;\n    auth?: RouteAuth;\n    idempotency?: \"required\" | \"none\";\n    tags?: readonly string[];\n    invalidateTags?: readonly string[];\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    body?: Schemas[\"body\"] extends TSchema ? Schemas[\"body\"] : unknown;\n    params?: Schemas[\"params\"] extends TSchema ? Schemas[\"params\"] : unknown;\n    query?: Schemas[\"query\"] extends TSchema ? Schemas[\"query\"] : unknown;\n    headers?: Schemas[\"headers\"] extends TSchema ? Schemas[\"headers\"] : unknown;\n    cookie?: Schemas[\"cookie\"] extends TSchema ? Schemas[\"cookie\"] : unknown;\n    response?: Schemas[\"response\"] extends TSchema ? Schemas[\"response\"] : unknown;\n    responses?: Schemas[\"responses\"] extends Readonly<Record<string | number, unknown>> ? Schemas[\"responses\"] : Readonly<Record<string | number, unknown>>;\n    sse?: Schemas[\"sse\"] extends TSchema ? Schemas[\"sse\"] : unknown;\n    effect?: EffectRouteOptions | false;\n    command?: Type<unknown>;\n    guards?: Array<CanActivateFn | string>;\n    canMatch?: Array<CanMatchFn | string>;\n    canDeactivate?: Array<CanDeactivateFn | string>;\n    resolvers?: Record<string, ResolveFn | string>;\n    redirectTo?: string;\n    pathMatch?: \"full\" | \"prefix\";\n    title?: string;\n    data?: Record<string, unknown>;\n    aspects?: Aspect[];\n    skipAspects?: readonly AspectSkipDeclaration[];\n}"
+      "signature": "export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContractSchemas> {\n    permission?: string;\n    auth?: RouteAuth;\n    idempotency?: \"required\" | \"none\";\n    tags?: readonly string[];\n    invalidateTags?: readonly string[];\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    body?: Schemas[\"body\"] extends TSchema ? Schemas[\"body\"] : unknown;\n    params?: Schemas[\"params\"] extends TSchema ? Schemas[\"params\"] : unknown;\n    query?: Schemas[\"query\"] extends TSchema ? Schemas[\"query\"] : unknown;\n    headers?: Schemas[\"headers\"] extends TSchema ? Schemas[\"headers\"] : unknown;\n    cookie?: Schemas[\"cookie\"] extends TSchema ? Schemas[\"cookie\"] : unknown;\n    response?: Schemas[\"response\"] extends TSchema ? Schemas[\"response\"] : unknown;\n    responses?: Schemas[\"responses\"] extends Readonly<Record<string | number, unknown>> ? Schemas[\"responses\"] : Readonly<Record<string | number, unknown>>;\n    sse?: Schemas[\"sse\"] extends TSchema ? Schemas[\"sse\"] : Schemas[\"sse\"] extends Readonly<Record<string, unknown>> ? Schemas[\"sse\"] : unknown;\n    ndjson?: Schemas[\"ndjson\"] extends TSchema ? Schemas[\"ndjson\"] : unknown;\n    effect?: EffectRouteOptions | false;\n    command?: Type<unknown>;\n    guards?: Array<CanActivateFn | string>;\n    canMatch?: Array<CanMatchFn | string>;\n    canDeactivate?: Array<CanDeactivateFn | string>;\n    resolvers?: Record<string, ResolveFn | string>;\n    redirectTo?: string;\n    pathMatch?: \"full\" | \"prefix\";\n    title?: string;\n    data?: Record<string, unknown>;\n    aspects?: Aspect[];\n    skipAspects?: readonly AspectSkipDeclaration[];\n}"
     },
     {
       "name": "RouteParamBinding",
@@ -1807,6 +1812,21 @@
       "name": "SqlResourceSubjectsPortOptions",
       "kind": "type",
       "signature": "export interface SqlResourceSubjectsPortOptions {\n    readonly schema?: string;\n    readonly functionName?: string;\n}"
+    },
+    {
+      "name": "sseEvent",
+      "kind": "value",
+      "signature": "export declare function sseEvent<const Event extends string, Data>(event: Event, data: Data, options?: {\n    readonly id?: string;\n    readonly retry?: number;\n}): SseEventPacket<Event, Data>;"
+    },
+    {
+      "name": "SseEventPacket",
+      "kind": "type",
+      "signature": "export interface SseEventPacket<Event extends string = string, Data = unknown> {\n    readonly event: Event;\n    readonly data: Data;\n    readonly id?: string;\n    readonly retry?: number;\n}"
+    },
+    {
+      "name": "SseSchemaMap",
+      "kind": "type",
+      "signature": "export type SseSchemaMap = Readonly<Record<string, unknown>>;"
     },
     {
       "name": "STANDARD_GOVERNANCE_ERRORS",

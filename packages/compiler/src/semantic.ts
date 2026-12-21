@@ -228,6 +228,7 @@ function routeValue(module: ModuleNode, controller: ModuleNode["controllers"][nu
     response: route.response,
     responses: route.responses,
     ...(route.sse === undefined ? {} : { sse: route.sse }),
+    ...(route.ndjson === undefined ? {} : { ndjson: route.ndjson }),
     contract: route.contract,
     schemaKinds: route.schemaKinds,
     nativeResponse: route.nativeResponse,
@@ -309,7 +310,7 @@ function routeContractSchemaDigests(
 ): Record<string, unknown> | undefined {
   if (!graph.routeSchemas && !graph.routeSchemaSkips) return undefined;
   const out: Record<string, unknown> = {};
-  for (const field of ["body", "params", "query", "headers", "cookie", "response", "sse"] as const) {
+  for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
     const symbol = route[field];
     if (!symbol) continue;
     const resolved = resolveSymbolSchemaDigest(graph, controller.schemaImports?.[symbol], symbol);
@@ -322,6 +323,21 @@ function routeContractSchemaDigests(
       if (resolved !== undefined) responseMap[selector] = resolved;
     }
     if (Object.keys(responseMap).length > 0) out["responses"] = responseMap;
+  }
+  if (typeof route.sse === "string") {
+    const resolved = resolveSymbolSchemaDigest(graph, controller.schemaImports?.[route.sse], route.sse);
+    if (resolved !== undefined) out["sse"] = resolved;
+  } else if (route.sse) {
+    const sseMap: Record<string, string> = {};
+    for (const [eventName, symbol] of Object.entries(route.sse).sort(([a], [b]) => compare(a, b))) {
+      const resolved = resolveSymbolSchemaDigest(graph, controller.schemaImports?.[symbol], symbol);
+      if (resolved !== undefined) sseMap[eventName] = resolved;
+    }
+    if (Object.keys(sseMap).length > 0) out["sse"] = sseMap;
+  }
+  if (route.ndjson) {
+    const resolved = resolveSymbolSchemaDigest(graph, controller.schemaImports?.[route.ndjson], route.ndjson);
+    if (resolved !== undefined) out["ndjson"] = resolved;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -403,6 +419,7 @@ export function computeContractStageSignature(graph: ApplicationGraph): string {
         response: route.response,
         responses: route.responses,
         ...(route.sse === undefined ? {} : { sse: route.sse }),
+        ...(route.ndjson === undefined ? {} : { ndjson: route.ndjson }),
         schemaKinds: route.schemaKinds,
         schemaDigests: routeContractSchemaDigests(graph, controller, route),
         contract: route.contract,
@@ -507,13 +524,14 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
             effect: effectValue(route.effect), effectMode: route.effectMode,
           }, [routeId], module.name, controller.file, sourceHashes));
         }
-        if (route.contract || route.schemaKinds || route.body || route.params || route.query || route.headers || route.cookie || route.response || route.responses || route.sse) {
+        if (route.contract || route.schemaKinds || route.body || route.params || route.query || route.headers || route.cookie || route.response || route.responses || route.sse || route.ndjson) {
           const schemaDigests = routeContractSchemaDigests(graph, controller, route);
           nodes.push(node("contract", `${routeId}/contract`, `${route.method} ${path}`, {
             contract: route.contract, schemaKinds: route.schemaKinds, body: route.body,
             params: route.params, query: route.query, headers: route.headers, cookie: route.cookie,
             response: route.response, responses: route.responses,
             ...(route.sse === undefined ? {} : { sse: route.sse }),
+            ...(route.ndjson === undefined ? {} : { ndjson: route.ndjson }),
             ...(schemaDigests === undefined ? {} : { schemaDigests }),
           }, [routeId], module.name, controller.file, sourceHashes));
         }
@@ -605,7 +623,7 @@ function categoryFor(node: SemanticNode): SemanticChange["category"] {
 function riskFor(node: SemanticNode, reasons: string[], type: SemanticChange["type"]): SemanticChange["risk"] {
   if (type === "removed" || node.kind === "permission" || node.kind === "migration") return "breaking";
   if (node.kind === "route" || node.kind === "command" || node.kind === "contract" || node.kind === "effect" || node.kind === "job") {
-    if (reasons.some(reason => /permission|transaction|idempotency|response|sse|body|params|query|headers|cookie|input|output|effect|rpc|migration/i.test(reason))) return "breaking";
+    if (reasons.some(reason => /permission|transaction|idempotency|response|sse|ndjson|body|params|query|headers|cookie|input|output|effect|rpc|migration/i.test(reason))) return "breaking";
     return "behavioral";
   }
   return "informational";

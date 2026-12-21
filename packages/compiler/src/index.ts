@@ -125,9 +125,15 @@ export type {
   SemanticNode, SemanticNodeKind,
   SemanticSnapshot, SemanticSnapshotOptions,
 } from "./semantic";
-export { createIncrementalCompiler } from "./incremental";
-export { createDependencyGraphCache } from "./incremental";
-export { ModuleDependencyGraph } from "./incremental";
+export {
+  COMPILER_CODEGEN_TEMPLATE_EPOCH,
+  ModuleDependencyGraph,
+  computeCompilerEnvDigest,
+  createDependencyGraphCache,
+  createIncrementalCompiler,
+  ensureCompilerEnvCache,
+} from "./incremental";
+export type { CompilerEnvDescriptor } from "./incremental";
 export { createIncrementalProgramSession } from "./program";
 export type { IncrementalProgramSession, ProgramUpdate } from "./program";
 export { compileTraits } from "./traits";
@@ -254,6 +260,7 @@ export type {
   WatchEvent,
   WatchHandle,
   WatchOptions,
+  WebMcpOptions,
   FeatureSpecNode,
   FeatureTransitionNode,
   FeatureDatabaseSourceNode,
@@ -324,12 +331,20 @@ export type {
 } from "./data-catalog-generators";
 export { parseDatabaseContractManifest } from "./database-contract-manifest";
 export type { DatabaseContractManifest } from "./database-contract-manifest";
-export { lintRlsIndexes, extractPredicateColumnsFromRlsExpr } from "./rls-index-lint";
+export {
+  SPLINTER_DIAGNOSTIC_CODES,
+  extractPredicateColumnsFromRlsExpr,
+  findUnwrappedRlsAuthCalls,
+  lintRlsIndexes,
+  lintSplinterRules,
+} from "./rls-index-lint";
 export type {
   LintRlsIndexesInput,
   RlsIndexLintCatalogModelLike,
+  RlsIndexLintForeignKeyInput,
   RlsIndexLintIndexInput,
   RlsIndexLintPolicyInput,
+  RlsPolicySqlCommand,
 } from "./rls-index-lint";
 export { renderAsyncApi, diffAsyncApiDocuments, formatAsyncApiDiff } from "./asyncapi";
 export type {
@@ -606,3 +621,16 @@ export type {
   SupaCloudContentMapperOptions,
   SupaCloudMappedArtifactKind,
 } from "./content-mapper";
+export {
+  buildStandaloneSchemaLookup,
+  collectWebMcpToolSpecs,
+  isSchemaCompletelyOptional,
+  renderJsonSchemaToTsType,
+  renderWebMcpModule,
+  resolveWebMcpRouteMeta,
+  validateWebMcpInputCollisions,
+} from "./webmcp-codegen";
+export type {
+  FlattenedWebMcpToolSpec,
+  WebMcpRouteMeta,
+} from "./webmcp-codegen";

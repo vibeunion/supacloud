@@ -1,0 +1,1463 @@
+import { createHash } from "node:crypto";
+import { relative, resolve as resolvePath, sep } from "node:path";
+import * as ts from "@supacloud/db/typescript";
+import { acquireIncrementalProgramSession, retainTypeServers } from "./program";
+import type {
+  ApplicationGraph,
+  AspectRefNode,
+  AspectSkipNode,
+  CachedFileImportsEntry,
+  CachedModuleEntry,
+  CommandNode,
+  CommandBranchNode,
+  ControllerNode,
+  DependencyGraphCache,
+  DependencyOptions,
+  Diagnostic,
+  EffectErrorMappingNode,
+  EffectCompilerOptions,
+  EffectRouteNode,
+  FeatureDatabaseSourceNode,
+  FeaturePersistenceNode,
+  HandlerParamNode,
+  FunctionalInjectNode,
+  FeatureSpecNode,
+  FeatureTransitionNode,
+  InfraResourceKind,
+  InfraResourceNode,
+  InfraResourceOperation,
+  InfraResourceUseRef,
+  JobIdempotency,
+  JobMode,
+  JobNode,
+  JobScheduleNode,
+  JobSchemaKind,
+  ModuleNode,
+  ProviderNode,
+  QueryNode,
+  ResourceUseNode,
+  RouteNode,
+  Scope,
+  TokenKind,
+} from "./types";
+import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
+import { camelName, isJobContextToken, isRequestContextToken, joinRoutePaths } from "./util";
+import { scanCommandBoundaries } from "./command-boundary";
+import { scanRuntimeDi } from "./static-di";
+import { apiOrigin } from "./api-source";
+import { extractStaticSchemaFromDeclaration, routeSchemaGraphKey } from "./route-schema-aot";
+
+export const DEFAULT_INCLUDE = ["**/*.module.ts", "**/*.ts"];
+export const ROUTE_DECORATORS: Record<string, RouteNode["method"]> = {
+  Get: "GET",
+  Post: "POST",
+  Put: "PUT",
+  Patch: "PATCH",
+  Delete: "DELETE",
+  Head: "HEAD",
+  Options: "OPTIONS",
+};
+export const SCOPES: Scope[] = ["application", "request", "job"];
+export const JOB_MODES = ["task", "workflow"] as const satisfies readonly JobMode[];
+export const JOB_IDEMPOTENCY = ["required", "none"] as const satisfies readonly JobIdempotency[];
+export const JOB_TIMEOUT_MAX_SEC = 900;
+export const JOB_TASK_MAX_ATTEMPTS = 10;
+export const JOB_WORKFLOW_MAX_ATTEMPTS = 100;
+
+export const INFRA_RESOURCE_KINDS: readonly InfraResourceKind[] = ["database", "bucket", "queue", "config", "secret"];
+export const INFRA_RESOURCE_OPERATIONS: readonly InfraResourceOperation[] = ["read", "write", "publish", "consume"];
+
+export function isInfraResourceKind(value: string): value is InfraResourceKind {
+  return INFRA_RESOURCE_KINDS.some((kind) => kind === value);
+}
+
+export function isInfraResourceOperation(value: string): value is InfraResourceOperation {
+  return INFRA_RESOURCE_OPERATIONS.some((operation) => operation === value);
+}
+
+export const RESPONSE_STATUS_SELECTOR = /^[1-5]\d{2}$/;
+export const RESPONSE_STATUS_FAMILY_SELECTOR = /^[1-5](?:xx|XX)$/;
+
+export function isRouteResponseSelector(value: string): boolean {
+  return value === "default"
+    || RESPONSE_STATUS_SELECTOR.test(value)
+    || RESPONSE_STATUS_FAMILY_SELECTOR.test(value);
+}
+
+export function canonicalRouteResponseSelector(value: string): string {
+  return RESPONSE_STATUS_FAMILY_SELECTOR.test(value) ? value.toUpperCase() : value;
+}
+
+export function isScope(value: string): value is Scope {
+  return SCOPES.some((scope) => scope === value);
+}
+
+export function withDiagnosticMetadata(diagnostic: Diagnostic): Diagnostic {
+  const metadata = COMPILER_DIAGNOSTIC_CODES[diagnostic.code];
+  return metadata
+    ? { ...diagnostic, errorCode: metadata.code, docsUrl: metadata.docsUrl }
+    : diagnostic;
+}
+
+export interface TokenInfo {
+  /** Variable name, e.g. CASE_REPOSITORY. */
+  name: string;
+  /** InjectionToken string name, e.g. "supacloud.case-repository". */
+  stringName?: string;
+  scope?: Scope;
+  providedIn?: "root";
+  hasFactory?: boolean;
+  file: string;
+  line?: number;
+}
+
+export type AstNode = ts.Node;
+export type CallExpression = ts.CallExpression;
+export type ClassDeclaration = ts.ClassDeclaration;
+export type Decorator = ts.Decorator;
+export type Expression = ts.Expression;
+export type Identifier = ts.Identifier;
+export type ObjectLiteralExpression = ts.ObjectLiteralExpression;
+export type ParameterDeclaration = ts.ParameterDeclaration;
+export type SourceFile = ts.SourceFile;
+export type TsSymbol = ts.Symbol;
+export type VariableDeclaration = ts.VariableDeclaration;
+
+export interface ClassInfo {
+  name: string;
+  decl: ClassDeclaration;
+  file: string;
+}
+
+/** Analysis context: project-wide symbol index + diagnostics collection. */
+export interface AnalysisContext {
+  rootDir: string;
+  program: ts.Program;
+  checker: ts.TypeChecker;
+  tokensByName: Map<string, TokenInfo>;
+  classesByName: Map<string, ClassInfo>;
+  variablesByName: Map<string, VariableDeclaration>;
+  moduleHandlerFiles: Map<string, string[]>;
+  /** Declared infrastructure resources keyed by declaration identity. */
+  infraResources: Map<ClassDeclaration, InfraResourceNode>;
+  /** Logical resource name -> actual declaration, for duplicate detection and lookups. */
+  infraResourceClasses: Map<string, ClassDeclaration>;
+  /** Statically extracted JSON Schema / TypeBox route contracts (`${importPath}:${symbol}`). */
+  routeSchemas: Map<string, Record<string, unknown>>;
+  /** Skip classification for non-compiled route/job schema symbols (`${importPath}:${symbol}`). */
+  routeSchemaSkips: Map<string, string>;
+  /** Deduplicates AST schema extraction across routes sharing a symbol. */
+  routeSchemaAttempted: Set<string>;
+  diagnostics: Diagnostic[];
+  effectOptions: RequiredEffectCompilerOptions;
+}
+
+export interface RequiredEffectCompilerOptions {
+  requireTaggedErrorTypes: boolean;
+  requireExactDependencyTypes: boolean;
+  requireTimeoutForDependencies: boolean;
+  forbidDirectRuntimeExecution: boolean;
+  forbidDirectThrows: boolean;
+  requireRetryPolicy: boolean;
+}
+
+export const DEFAULT_EFFECT_ANALYSIS_OPTIONS: RequiredEffectCompilerOptions = {
+  requireTaggedErrorTypes: true,
+  requireExactDependencyTypes: true,
+  requireTimeoutForDependencies: true,
+  forbidDirectRuntimeExecution: true,
+  forbidDirectThrows: true,
+  requireRetryPolicy: true,
+};
+
+export function nodeText(node: ts.Node): string {
+  return node.getText(node.getSourceFile());
+}
+
+export function lineOf(node: ts.Node): number {
+  const sourceFile = node.getSourceFile();
+  return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+}
+
+export function variableName(decl: ts.VariableDeclaration): string {
+  return ts.isIdentifier(decl.name) ? decl.name.text : nodeText(decl.name);
+}
+
+export function propertyName(name: ts.PropertyName | ts.BindingName): string {
+  if (ts.isIdentifier(name) || ts.isPrivateIdentifier(name)) return name.text;
+  if (ts.isStringLiteral(name) || ts.isNumericLiteral(name)) return name.text;
+  return nodeText(name);
+}
+
+export function parameterName(param: ts.ParameterDeclaration): string {
+  return ts.isIdentifier(param.name) ? param.name.text : nodeText(param.name);
+}
+
+export function decoratorsOf(node: ts.Node): readonly ts.Decorator[] {
+  return ts.canHaveDecorators(node) ? ts.getDecorators(node) ?? [] : [];
+}
+
+export function decoratorArguments(dec: ts.Decorator): readonly ts.Expression[] {
+  return ts.isCallExpression(dec.expression) ? dec.expression.arguments : [];
+}
+
+export function hasMethod(cls: ts.ClassDeclaration, name: string): boolean {
+  return cls.members.some((member) =>
+    (ts.isMethodDeclaration(member) || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) &&
+    member.name !== undefined &&
+    propertyName(member.name) === name,
+  );
+}
+
+export function hasDestroyHook(cls: ts.ClassDeclaration): boolean {
+  return hasMethod(cls, "onDestroy") || hasMethod(cls, "ngOnDestroy");
+}
+
+export function hasInitHook(cls: ts.ClassDeclaration): boolean {
+  return hasMethod(cls, "onInit");
+}
+
+export function descendantsOfKind<T extends ts.Node>(
+  root: ts.Node,
+  predicate: (node: ts.Node) => node is T,
+): T[] {
+  const result: T[] = [];
+  const visit = (node: ts.Node): void => {
+    if (predicate(node)) result.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return result;
+}
+
+
+export function isProjectSourcePath(fileName: string, rootDir: string): boolean {
+  const normalized = fileName.replace(/\\/g, "/");
+  const root = rootDir.replace(/\\/g, "/").replace(/\/+$/, "");
+  return normalized === root || normalized.startsWith(`${root}/`);
+}
+
+export function commandModeProp(
+  object: ObjectLiteralExpression,
+  name: string,
+): "required" | "none" | undefined {
+  const value = stringLiteralProp(object, name);
+  return value === "required" || value === "none" ? value : undefined;
+}
+
+export function checkedCommandMode(
+  object: ObjectLiteralExpression,
+  property: "transaction" | "idempotency",
+  ctx: AnalysisContext,
+  command: string,
+): "required" | "none" | undefined {
+  const expression = getProp(object, property);
+  const value = commandModeProp(object, property);
+  if (expression && value === undefined) {
+    const file = sourcePath(ctx.rootDir, expression.getSourceFile().fileName);
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-command-mode",
+      errorCode: "SC4012",
+      docsUrl: "https://supacloud.dev/errors/SC4012",
+      message: `${command}.${property} must be the explicit literal "required" or "none"; invalid governance cannot be disabled silently.`,
+      file,
+      line: lineOf(expression),
+      suggestion: `Choose the intended ${property} policy explicitly; use set_command_mode with value "required" or "none".`,
+      fix: {
+        type: "set_command_mode",
+        targetFile: file,
+        command,
+        property,
+        expectedExpression: nodeText(expression),
+      },
+    });
+  }
+  return value;
+}
+
+
+export async function parseJobOptions(
+  meta: ObjectLiteralExpression,
+  owner: string,
+  ctx: AnalysisContext,
+): Promise<Partial<Pick<JobNode, "input" | "output" | "schemaKinds" | "schemaImports" | "mode" | "timeoutSec" | "maxAttempts" | "idempotency">>> {
+  const result: Partial<Pick<JobNode, "input" | "output" | "schemaKinds" | "schemaImports" | "mode" | "timeoutSec" | "maxAttempts" | "idempotency">> = {};
+  const mode = parseJobEnum(meta, "mode", JOB_MODES, owner, ctx, "invalid-job-mode", "SC4018");
+  const effectiveMode = mode ?? "task";
+  if (mode !== undefined) result.mode = mode;
+
+  const timeoutSec = parseJobInteger(
+    meta,
+    "timeoutSec",
+    1,
+    JOB_TIMEOUT_MAX_SEC,
+    owner,
+    ctx,
+    "invalid-job-timeout",
+    "SC4015",
+  );
+  if (timeoutSec !== undefined) result.timeoutSec = timeoutSec;
+
+  const maxAttempts = parseJobInteger(
+    meta,
+    "maxAttempts",
+    1,
+    effectiveMode === "workflow" ? JOB_WORKFLOW_MAX_ATTEMPTS : JOB_TASK_MAX_ATTEMPTS,
+    owner,
+    ctx,
+    "invalid-job-attempts",
+    "SC4016",
+  );
+  if (maxAttempts !== undefined) result.maxAttempts = maxAttempts;
+
+  const idempotency = parseJobEnum(
+    meta,
+    "idempotency",
+    JOB_IDEMPOTENCY,
+    owner,
+    ctx,
+    "invalid-job-idempotency",
+    "SC4017",
+  );
+  if (idempotency !== undefined) result.idempotency = idempotency;
+
+  const schemaImports: Record<string, string> = {};
+  const schemaKinds: Partial<Record<"input" | "output", JobSchemaKind>> = {};
+  for (const field of ["input", "output"] as const) {
+    const expression = getProp(meta, field);
+    if (!expression) continue;
+    if (!ts.isIdentifier(expression)) {
+      jobOptionError(
+        ctx,
+        "invalid-job-schema",
+        `${owner} 的 ${field} schema 必须是可静态解析的标识符引用，不能使用内联调用或动态表达式`,
+        expression,
+        "SC4019",
+        `将 schema 提取为命名导出，例如 ${field}: ${field === "input" ? "JobInput" : "JobOutput"}。`,
+      );
+      continue;
+    }
+    const declaration = (await resolveDeclaration(expression, ctx))[0];
+    const importPath = (await importPathOf(expression, ctx));
+    if (!declaration || !importPath) {
+      jobOptionError(
+        ctx,
+        "invalid-job-schema",
+        `${owner} 的 ${field} schema '${expression.text}' 无法解析为项目内静态引用`,
+        expression,
+        "SC4019",
+        "确保 schema 是当前项目中可导入的命名变量。",
+      );
+      continue;
+    }
+    result[field] = expression.text;
+    schemaImports[expression.text] = importPath;
+    const kind = (await jobSchemaKind(expression, declaration, ctx));
+    schemaKinds[field] = kind;
+    if (kind === "opaque") {
+      ctx.routeSchemaSkips.set(routeSchemaGraphKey(importPath, expression.text), "opaque");
+    } else {
+      await recordStaticRouteSchema(importPath, expression.text, declaration, ctx);
+    }
+  }
+  if (Object.keys(schemaImports).length > 0) result.schemaImports = schemaImports;
+  if (Object.keys(schemaKinds).length > 0) result.schemaKinds = schemaKinds;
+  return result;
+}
+
+export function parseJobEnum<T extends string>(
+  meta: ObjectLiteralExpression,
+  field: string,
+  allowed: readonly T[],
+  owner: string,
+  ctx: AnalysisContext,
+  code: string,
+  errorCode: string,
+): T | undefined {
+  const expression = getProp(meta, field);
+  if (!expression) return undefined;
+  if (!ts.isStringLiteral(expression) || !allowed.includes(expression.text as T)) {
+    jobOptionError(
+      ctx,
+      code,
+      `${owner} 的 ${field} 必须是 ${allowed.map((value) => JSON.stringify(value)).join(" 或 ")} 字符串字面量`,
+      expression,
+      errorCode,
+    );
+    return undefined;
+  }
+  return expression.text as T;
+}
+
+export function parseJobInteger(
+  meta: ObjectLiteralExpression,
+  field: string,
+  min: number,
+  max: number,
+  owner: string,
+  ctx: AnalysisContext,
+  code: string,
+  errorCode: string,
+): number | undefined {
+  const expression = getProp(meta, field);
+  if (!expression) return undefined;
+  const value = ts.isNumericLiteral(expression) ? Number(expression.text) : Number.NaN;
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    jobOptionError(
+      ctx,
+      code,
+      `${owner} 的 ${field} 必须是 ${min} 到 ${max} 之间的安全整数`,
+      expression,
+      errorCode,
+    );
+    return undefined;
+  }
+  return value;
+}
+
+export function jobOptionError(
+  ctx: AnalysisContext,
+  code: string,
+  message: string,
+  node: ts.Node,
+  errorCode: string,
+  suggestion?: string,
+): void {
+  ctx.diagnostics.push({
+    severity: "error",
+    code,
+    message,
+    file: sourcePath(ctx.rootDir, node.getSourceFile().fileName),
+    line: lineOf(node),
+    ...(suggestion === undefined ? {} : { suggestion }),
+    errorCode,
+    docsUrl: `https://supacloud.dev/errors/${errorCode}`,
+  });
+}
+
+export async function jobSchemaKind(
+  identifier: Identifier,
+  declaration: ts.Declaration,
+  ctx: AnalysisContext,
+): Promise<JobSchemaKind> {
+  return (await isOpaqueSchema(identifier, declaration, ctx)) ? "opaque" : "declared";
+}
+
+export async function recordStaticRouteSchema(
+  importPath: string | undefined,
+  symbol: string,
+  declaration: ts.Declaration | undefined,
+  ctx: AnalysisContext,
+): Promise<void> {
+  const key = routeSchemaGraphKey(importPath, symbol);
+  if (ctx.routeSchemaAttempted.has(key)) return;
+  ctx.routeSchemaAttempted.add(key);
+  if (!declaration) {
+    ctx.routeSchemaSkips.set(key, "unresolved-reference");
+    return;
+  }
+  const extracted = await extractStaticSchemaFromDeclaration(
+    declaration,
+    async (identifier) => (await resolveDeclaration(identifier, ctx))[0],
+  );
+  if (extracted.kind === "resolved") {
+    ctx.routeSchemas.set(key, extracted.schema as Record<string, unknown>);
+  } else {
+    ctx.routeSchemaSkips.set(key, extracted.reason);
+  }
+}
+
+export function collectModuleSchemaKeys(module: ModuleNode): string[] {
+  const keys: string[] = [];
+  for (const controller of module.controllers) {
+    for (const route of controller.routes) {
+      for (const field of ["body", "params", "query", "headers", "cookie", "response", "ndjson"] as const) {
+        const symbol = route[field];
+        if (!symbol) continue;
+        keys.push(routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol));
+      }
+      for (const symbol of Object.values(route.responses ?? {})) {
+        keys.push(routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol));
+      }
+      if (typeof route.sse === "string") {
+        keys.push(routeSchemaGraphKey(controller.schemaImports?.[route.sse], route.sse));
+      } else if (route.sse) {
+        for (const symbol of Object.values(route.sse)) {
+          keys.push(routeSchemaGraphKey(controller.schemaImports?.[symbol], symbol));
+        }
+      }
+    }
+  }
+  for (const job of module.jobs ?? []) {
+    for (const field of ["input", "output"] as const) {
+      const symbol = job[field];
+      if (!symbol) continue;
+      keys.push(routeSchemaGraphKey(job.schemaImports?.[symbol], symbol));
+    }
+  }
+  return keys;
+}
+
+export function collectModuleRouteSchemas(
+  module: ModuleNode,
+  allRouteSchemas: ReadonlyMap<string, Record<string, unknown>>,
+): Record<string, Record<string, unknown>> {
+  const owned: Record<string, Record<string, unknown>> = {};
+  for (const key of collectModuleSchemaKeys(module)) {
+    const schema = allRouteSchemas.get(key);
+    if (schema) owned[key] = schema;
+  }
+  return owned;
+}
+
+export function collectModuleRouteSchemaSkips(
+  module: ModuleNode,
+  allSkips: ReadonlyMap<string, string>,
+): Record<string, string> {
+  const owned: Record<string, string> = {};
+  for (const key of collectModuleSchemaKeys(module)) {
+    const skip = allSkips.get(key);
+    if (skip) owned[key] = skip;
+  }
+  return owned;
+}
+
+/** 判断边界自身是否接受任意值，不把嵌套扩展字段误当作整个边界无校验。 */
+export async function isOpaqueSchema(
+  identifier: Identifier,
+  declaration: ts.Declaration | undefined,
+  ctx: AnalysisContext,
+): Promise<boolean> {
+  async function opaque(type: ts.Type, seen: Set<ts.Type>): Promise<boolean> {
+    if (seen.has(type)) return false;
+    const nextSeen = new Set(seen).add(type);
+    const kindProperty = (await type.getProperty("~kind"));
+    const kind = kindProperty && (await ctx.checker.getTypeOfSymbolAtLocation(kindProperty, identifier));
+    if (kind?.isStringLiteralType()) {
+      if (kind.value === "Unknown" || kind.value === "Any") return true;
+      if (kind.value === "Union" || kind.value === "Intersect") {
+        const property = (await type.getProperty(kind.value === "Union" ? "anyOf" : "allOf"));
+        if (!property) return true;
+        const members = (await ctx.checker.getIndexTypeOfType(
+          (await ctx.checker.getTypeOfSymbolAtLocation(property, identifier)), ts.IndexKind.Number,
+        ));
+        if (!members) return true;
+        const branches = members.isUnionType() ? (await members.getTypes()) : [members];
+        return kind.value === "Union"
+          ? (await ts.asyncSome(branches, async (branch) => (await opaque(branch, nextSeen))))
+          : (await ts.asyncEvery(branches, async (branch) => (await opaque(branch, nextSeen))));
+      }
+      return false;
+    }
+    return /^T(?:Unknown|Any)\b/.test((await ctx.checker.typeToString(type)));
+  }
+  if ((await opaque((await ctx.checker.getTypeAtLocation(identifier)), new Set()))) return true;
+  const initializer = declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer : undefined;
+  return Boolean(initializer && ts.isCallExpression(initializer) && ts.isPropertyAccessExpression(initializer.expression)
+    && ["Unknown", "Any"].includes(initializer.expression.name.text));
+}
+
+export function checkedRpc(meta: ObjectLiteralExpression, ctx: AnalysisContext): string | undefined {
+  const expression = getProp(meta, "rpc");
+  if (!expression) return undefined;
+  const value = stringLiteralProp(meta, "rpc");
+  if (value?.trim()) return value;
+  ctx.diagnostics.push({ severity: "error", code: "invalid-command-rpc",
+    file: sourcePath(ctx.rootDir, meta.getSourceFile().fileName), line: lineOf(meta),
+    message: "Command rpc must be a non-empty string literal identifying a configured adapter.",
+    suggestion: "Declare a named RPC adapter and its tested persistence capabilities." });
+  return undefined;
+}
+
+export function checkedBranches(meta: ObjectLiteralExpression, ctx: AnalysisContext): CommandBranchNode[] | undefined {
+  const expression = getProp(meta, "branches");
+  if (!expression) return undefined;
+  if (!ts.isArrayLiteralExpression(expression)) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-command-branches",
+      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
+      line: lineOf(expression),
+      message: "Command branches must be an explicit object array.",
+      suggestion: "Declare each branch as { when, rpc, transaction, audit, idempotency, boundary }.",
+    });
+    return undefined;
+  }
+  const branches: CommandBranchNode[] = [];
+  for (const item of expression.elements) {
+    if (!ts.isObjectLiteralExpression(item)) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-command-branches",
+        file: sourcePath(ctx.rootDir, item.getSourceFile().fileName),
+        line: lineOf(item),
+        message: "Command branches entries must be object literals.",
+      });
+      continue;
+    }
+    const when = stringLiteralProp(item, "when");
+    const rpc = stringLiteralProp(item, "rpc");
+    const transaction = checkedCommandMode(item, "transaction", ctx, "command branch") ?? "none";
+    const audit = stringLiteralProp(item, "audit");
+    const idempotency = checkedCommandMode(item, "idempotency", ctx, "command branch") ?? "none";
+    const boundary = stringLiteralProp(item, "boundary");
+    const validBoundary = boundary === undefined || boundary === "database" || boundary === "external";
+    const validWhen = when !== undefined && /^(?:[A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)*\s*===\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.test(when);
+    if (!when || !validWhen || !rpc?.trim() || !validBoundary) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-command-branches",
+        file: sourcePath(ctx.rootDir, item.getSourceFile().fileName),
+        line: lineOf(item),
+        message: "Command branches require a restricted equality selector, a non-empty rpc, and a valid boundary.",
+        suggestion: "Use when: 'resource === \"value\"' (or body.resource/params.resource/query.resource), plus a named RPC adapter.",
+      });
+      continue;
+    }
+    branches.push({
+      when,
+      rpc,
+      transaction,
+      ...(audit === undefined ? {} : { audit }),
+      idempotency,
+      ...(boundary === undefined ? {} : { boundary }),
+    });
+  }
+  if (branches.length === 0) return [];
+  if (new Set(branches.map((branch) => branch.when)).size !== branches.length) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "duplicate-command-branch",
+      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
+      line: lineOf(expression),
+      message: "Command branches must use distinct selectors.",
+      suggestion: "Make each branch selector mutually distinct.",
+    });
+  }
+  return branches;
+}
+
+export function checkedBranchesFallback(meta: ObjectLiteralExpression, ctx: AnalysisContext): "reject" | "command" | undefined {
+  const expression = getProp(meta, "branchesFallback");
+  if (!expression) return undefined;
+  const value = stringLiteralProp(meta, "branchesFallback");
+  if (value === "reject" || value === "command") return value;
+  ctx.diagnostics.push({
+    severity: "error",
+    code: "invalid-command-branches-fallback",
+    file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
+    line: lineOf(expression),
+    message: "Command branchesFallback must be 'reject' or 'command'.",
+    suggestion: "Use branchesFallback: 'command' only when the command handler owns the unmatched-input boundary.",
+  });
+  return undefined;
+}
+
+/**
+ * Dependency resolution for class provider / controller:
+ * @Injectable({ deps }) > constructor @Inject parameter decorator > constructor parameter type name
+ * (only when type name is a known class / known token); otherwise marked missing.
+ */
+export async function classDeps(
+  cls: ClassDeclaration,
+  ctx: AnalysisContext,
+): Promise<{
+  deps: string[];
+  dependencyOptions: DependencyOptions[];
+  optionalDeps: string[];
+  selfDeps: string[];
+  skipSelfDeps: string[];
+  hostDeps: string[];
+  functionalInjects: FunctionalInjectNode[];
+  missing: boolean;
+}> {
+  const injectable = (await parseInjectableOptions(cls, ctx));
+  const ctor = cls.members.find(ts.isConstructorDeclaration);
+  const deps: string[] = injectable?.deps ? [...injectable.deps] : [];
+  const dependencyOptions: DependencyOptions[] = deps.map(() => ({}));
+  const optionalDeps: string[] = [];
+  const selfDeps: string[] = [];
+  const skipSelfDeps: string[] = [];
+  const hostDeps: string[] = [];
+  const functionalInjects: FunctionalInjectNode[] = [];
+  let missing: boolean = false;
+
+  if (!injectable?.deps && ctor && ctor.parameters.length > 0) {
+    const injectParams = (await parseInjectParams(cls, ctx));
+    const optionalIndices = parseOptionalParams(cls);
+    const selfIndices = parseModifierParams(cls, "Self");
+    const skipSelfIndices = parseModifierParams(cls, "SkipSelf");
+    const hostIndices = parseModifierParams(cls, "Host");
+    ctor.parameters.forEach((param, index) => {
+      const isOptional = optionalIndices.has(index);
+      const injected = injectParams.get(index);
+      const tokenName = injected ?? paramTypeTokenName(param, ctx);
+      if (tokenName) {
+        deps.push(tokenName);
+        dependencyOptions.push({ optional: isOptional, self: selfIndices.has(index), skipSelf: skipSelfIndices.has(index), host: hostIndices.has(index) });
+        if (isOptional) optionalDeps.push(tokenName);
+        if (selfIndices.has(index)) selfDeps.push(tokenName);
+        if (skipSelfIndices.has(index)) skipSelfDeps.push(tokenName);
+        if (hostIndices.has(index)) hostDeps.push(tokenName);
+      } else {
+        // Optional changes absence handling, not the requirement for a static token.
+        missing = true;
+      }
+    });
+  }
+
+  // Property-level inject() calls (Angular functional DI syntax: private foo = inject(TOKEN)).
+  for (const prop of cls.members.filter(ts.isPropertyDeclaration)) {
+    const init = prop.initializer;
+    if (init && ts.isCallExpression(init)) {
+      const callName = nodeText(init.expression).split(".").pop();
+      if (callName === "inject") {
+        const [tokenArg, optionsArg] = init.arguments;
+        if (tokenArg) {
+          const tokenName = (await tokenText(tokenArg, ctx));
+          const unwrappedToken = unwrapForwardRef(tokenArg);
+          const known = ts.isStringLiteral(unwrappedToken)
+            || (ts.isIdentifier(unwrappedToken)
+              && (ctx.tokensByName.has(tokenName) || ctx.classesByName.has(tokenName)));
+          if (!known) {
+            missing = true;
+            continue;
+          }
+          if (!deps.includes(tokenName)) deps.push(tokenName);
+          const options = optionsArg && ts.isObjectLiteralExpression(optionsArg)
+            ? {
+                optional: booleanProp(optionsArg, "optional") ?? false,
+                self: booleanProp(optionsArg, "self") ?? false,
+                skipSelf: booleanProp(optionsArg, "skipSelf") ?? false,
+                host: booleanProp(optionsArg, "host") ?? false,
+              }
+            : { optional: false, self: false, skipSelf: false, host: false };
+          if (options.optional && !optionalDeps.includes(tokenName)) optionalDeps.push(tokenName);
+          if (options.self && !selfDeps.includes(tokenName)) selfDeps.push(tokenName);
+          if (options.skipSelf && !skipSelfDeps.includes(tokenName)) skipSelfDeps.push(tokenName);
+          if (options.host && !hostDeps.includes(tokenName)) hostDeps.push(tokenName);
+          if (!functionalInjects.some((entry) => entry.token === tokenName)) {
+            const declaration = ts.isIdentifier(unwrappedToken) ? (await resolveDeclaration(unwrappedToken, ctx))[0] : undefined;
+            const localFile = declaration && isProjectSourcePath(declaration.getSourceFile().fileName, ctx.rootDir)
+              ? declaration.getSourceFile().fileName : undefined;
+            const importModule = declaration && !localFile && ts.isIdentifier(unwrappedToken)
+              ? (await importModuleOf(unwrappedToken, ctx)) : undefined;
+            functionalInjects.push({
+              token: tokenName,
+              expression: nodeText(unwrappedToken),
+              ...(localFile ? { importPath: modulePath(ctx.rootDir, localFile) } : {}),
+              ...(importModule === undefined ? {} : { importModule }),
+              ...options,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return { deps, dependencyOptions, optionalDeps, selfDeps, skipSelfDeps, hostDeps, functionalInjects, missing };
+}
+
+/** Fallback for constructor parameter type name: only used if type name references a known class or known InjectionToken variable. */
+export function paramTypeTokenName(param: ParameterDeclaration, ctx: AnalysisContext): string | undefined {
+  const typeNode = param.type;
+  if (!typeNode) return undefined;
+  const text = nodeText(typeNode).replace(/<.*>$/, "").replace(/\[\]$/, "").trim();
+  if (ctx.classesByName.has(text)) return text;
+  if (ctx.tokensByName.has(text)) return text;
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// AST Utilities
+// ---------------------------------------------------------------------------
+
+export async function parseInjectableOptions(
+  cls: ClassDeclaration,
+  ctx?: AnalysisContext,
+): Promise<{ scope?: Scope; providedIn?: "root"; deps?: string[] } | undefined> {
+  const dec = findDecorator(cls, "Injectable");
+  if (!dec) return undefined;
+  const obj = decoratorObjectArg(dec);
+  if (!obj) return {};
+  const scope = stringLiteralProp(obj, "scope");
+  const providedIn = stringLiteralProp(obj, "providedIn");
+  const depsExpr = getProp(obj, "deps");
+  return {
+    ...(scope && isScope(scope) ? { scope } : {}),
+    ...(providedIn === "root" ? { providedIn } : {}),
+    ...(depsExpr ? { deps: (await ts.asyncMap(arrayProp(obj, "deps"), async (el) => (ctx ? (await tokenNameOf(el, ctx)).name : nodeText(el)))) } : {}),
+  };
+}
+
+/** Constructor @Inject(token) parameter decorator -> parameter index -> token name. */
+export async function parseInjectParams(cls: ClassDeclaration, ctx: AnalysisContext): Promise<Map<number, string>> {
+  const result = new Map<number, string>();
+  const ctor = cls.members.find(ts.isConstructorDeclaration);
+  if (!ctor) return result;
+  (await ts.asyncForEach(ctor.parameters, async (param, index) => {
+    for (const dec of decoratorsOf(param)) {
+      if (decoratorName(dec) !== "Inject") continue;
+      const arg = decoratorArguments(dec)[0];
+      if (arg) result.set(index, (await tokenText(arg, ctx)));
+    }
+  }));
+  return result;
+}
+
+/** Constructor @Optional() parameter decorator or question token -> parameter indices. */
+export function parseOptionalParams(cls: ClassDeclaration): Set<number> {
+  const result = new Set<number>();
+  const ctor = cls.members.find(ts.isConstructorDeclaration);
+  if (!ctor) return result;
+  ctor.parameters.forEach((param, index) => {
+    for (const dec of decoratorsOf(param)) {
+      if (decoratorName(dec) === "Optional") result.add(index);
+    }
+    if (param.questionToken) result.add(index);
+  });
+  return result;
+}
+
+export function parseModifierParams(cls: ClassDeclaration, modifierName: string): Set<number> {
+  const result = new Set<number>();
+  const ctor = cls.members.find(ts.isConstructorDeclaration);
+  if (!ctor) return result;
+  ctor.parameters.forEach((param, index) => {
+    for (const dec of decoratorsOf(param)) {
+      if (decoratorName(dec) === modifierName) result.add(index);
+    }
+  });
+  return result;
+}
+
+export function unwrapForwardRef(expr: Expression): Expression {
+  if (ts.isCallExpression(expr)) {
+    const exprText = nodeText(expr.expression);
+    if (exprText === "forwardRef" || exprText.endsWith(".forwardRef")) {
+      const arg = expr.arguments[0];
+      if (arg && (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg))) {
+        const body = arg.body;
+        if (body && ts.isExpression(body)) {
+          return unwrapForwardRef(body);
+        }
+      }
+    }
+  }
+  return expr;
+}
+
+export async function tokenText(expr: Expression, ctx: AnalysisContext): Promise<string> {
+  const unwrapped = unwrapForwardRef(expr);
+  if (ts.isStringLiteral(unwrapped)) return unwrapped.text;
+  if (ts.isIdentifier(unwrapped)) {
+    const decl = (await resolveDeclaration(unwrapped, ctx))[0];
+    if (decl && ts.isClassDeclaration(decl)) return decl.name?.text ?? unwrapped.text;
+    if (decl && ts.isVariableDeclaration(decl)) return variableName(decl);
+  }
+  return nodeText(unwrapped);
+}
+
+export async function resolveScope(
+  input: { explicit?: Scope; cls?: ClassDeclaration; tokenName: string },
+  ctx: AnalysisContext,
+): Promise<Scope> {
+  if (input.explicit) return input.explicit;
+  if (input.cls) {
+    const injectable = (await parseInjectableOptions(input.cls, ctx));
+    if (injectable?.scope) return injectable.scope;
+  }
+  const token = ctx.tokensByName.get(input.tokenName);
+  if (token?.scope) return token.scope;
+  return "application";
+}
+
+/** Identifier -> token name + kind (resolves across imports to declaration). */
+export async function tokenNameOf(expr: Expression, ctx: AnalysisContext): Promise<{ name: string; kind: TokenKind }> {
+  const unwrapped = unwrapForwardRef(expr);
+  if (ts.isIdentifier(unwrapped)) {
+    const decl = (await resolveDeclaration(unwrapped, ctx))[0];
+    if (decl && ts.isClassDeclaration(decl)) {
+      return { name: decl.name?.text ?? nodeText(expr), kind: "class" };
+    }
+    if (decl && ts.isVariableDeclaration(decl)) {
+      const name = variableName(decl);
+      return { name, kind: ctx.tokensByName.has(name) ? "injection-token" : "class" };
+    }
+    if (ctx.tokensByName.has(unwrapped.text)) {
+      return { name: unwrapped.text, kind: "injection-token" };
+    }
+  }
+  return { name: nodeText(expr), kind: "class" };
+}
+
+/** Resolves identifier to its declarations (following import and barrel re-export aliases). */
+export async function resolveDeclaration(id: Identifier, ctx: AnalysisContext): Promise<ts.Declaration[]> {
+  let symbol = id.parent && ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id
+    ? (await ctx.checker.getShorthandAssignmentValueSymbol(id.parent))
+    : (await ctx.checker.getSymbolAtLocation(id));
+  if (!symbol) return [];
+  let declarations = (await ts.declarationsOf(symbol));
+  for (let guard: number = 0; guard < 8; guard += 1) {
+    const isAlias = (symbol.flags & ts.SymbolFlags.Alias) !== 0 || declarations.some(
+      (d) =>
+        ts.isImportSpecifier(d)
+        || ts.isImportClause(d)
+        || ts.isNamespaceImport(d)
+        || ts.isExportSpecifier(d),
+    );
+    if (!isAlias) break;
+    if (!(symbol.flags & ts.SymbolFlags.Alias)) break;
+    const aliased = (await ctx.checker.getAliasedSymbol(symbol));
+    if (aliased === symbol) break;
+    symbol = aliased;
+    declarations = (await ts.declarationsOf(aliased));
+  }
+  return declarations;
+}
+
+/** File path where identifier is defined (relative to rootDir, stripped of extension) for import generation. */
+export async function importPathOf(id: Identifier, ctx: AnalysisContext): Promise<string | undefined> {
+  const decl = (await resolveDeclaration(id, ctx))[0];
+  if (decl) return modulePath(ctx.rootDir, decl.getSourceFile().fileName);
+  return undefined;
+}
+
+/** Package specifier for an imported symbol declared outside the project source tree. */
+export async function importModuleOf(id: Identifier, ctx: AnalysisContext): Promise<string | undefined> {
+  const symbol = (await ctx.checker.getSymbolAtLocation(id));
+  const declarations = (await ts.declarationsOf(symbol));
+  for (const declaration of declarations) {
+    let current: ts.Node | undefined = declaration;
+    while (current) {
+      if (ts.isImportDeclaration(current)) {
+        const moduleSpecifier = current.moduleSpecifier;
+        return ts.isStringLiteral(moduleSpecifier) ? moduleSpecifier.text : undefined;
+      }
+      current = current.parent;
+    }
+  }
+  return undefined;
+}
+
+export function findDecorator(cls: ClassDeclaration, name: string): Decorator | undefined {
+  return decoratorsOf(cls).find((dec) => decoratorName(dec) === name);
+}
+
+export function decoratorName(dec: Decorator): string | undefined {
+  const expr = dec.expression;
+  if (ts.isCallExpression(expr)) {
+    return nodeText(expr.expression).split(".").pop();
+  }
+  if (ts.isIdentifier(expr)) return expr.text;
+  return undefined;
+}
+
+export function decoratorObjectArg(dec: Decorator): ObjectLiteralExpression | undefined {
+  const expr = dec.expression;
+  if (!ts.isCallExpression(expr)) return undefined;
+  const arg = expr.arguments[0];
+  return arg && ts.isObjectLiteralExpression(arg) ? arg : undefined;
+}
+
+export function getProp(obj: ObjectLiteralExpression, name: string): Expression | undefined {
+  const prop = obj.properties.find((item) =>
+    (ts.isPropertyAssignment(item) || ts.isShorthandPropertyAssignment(item))
+    && propertyName(item.name) === name,
+  );
+  if (!prop) return undefined;
+  if (ts.isPropertyAssignment(prop)) return prop.initializer;
+  if (ts.isShorthandPropertyAssignment(prop)) return ts.isIdentifier(prop.name) ? prop.name : undefined;
+  return undefined;
+}
+
+export function toCompilerDiagnostic(diagnostic: ts.Diagnostic, rootDir: string): Diagnostic {
+  const file = diagnostic.file;
+  const position = file && diagnostic.start !== undefined
+    ? file.getLineAndCharacterOfPosition(diagnostic.start)
+    : undefined;
+  return {
+    severity: diagnostic.category === ts.DiagnosticCategory.Error ? "error" : "warn",
+    code: `typescript-${diagnostic.code}`,
+    errorCode: `TS${diagnostic.code}`,
+    message: ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
+    ...(file ? { file: sourcePath(rootDir, file.fileName) } : {}),
+    ...(position ? { line: position.line + 1 } : {}),
+  };
+}
+
+export function stringLiteralProp(obj: ObjectLiteralExpression, name: string): string | undefined {
+  const expr = getProp(obj, name);
+  return expr && ts.isStringLiteral(expr) ? expr.text : undefined;
+}
+
+export function numberLiteralProp(obj: ObjectLiteralExpression, name: string): number | undefined {
+  const expr = getProp(obj, name);
+  if (!expr || !ts.isNumericLiteral(expr)) return undefined;
+  const value = Number(expr.text);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+export function booleanLiteralProp(obj: ObjectLiteralExpression, name: string): boolean | undefined {
+  const expr = getProp(obj, name);
+  if (!expr || !isBooleanLiteral(expr)) return undefined;
+  return expr.kind === ts.SyntaxKind.TrueKeyword;
+}
+
+export function isBooleanLiteral(expr: Expression): boolean {
+  return expr.kind === ts.SyntaxKind.TrueKeyword || expr.kind === ts.SyntaxKind.FalseKeyword;
+}
+
+export function invalidBooleanProp(obj: ObjectLiteralExpression, name: string): boolean {
+  const expr = getProp(obj, name);
+  return expr !== undefined && !isBooleanLiteral(expr);
+}
+
+export function arrayProp(obj: ObjectLiteralExpression, name: string): Expression[] {
+  const expr = getProp(obj, name);
+  return expr && ts.isArrayLiteralExpression(expr) ? [...expr.elements] : [];
+}
+
+export async function operationAspectContract(expression: ts.Expression, checker: ts.TypeChecker): Promise<AspectRefNode["operation"]> {
+  if (!ts.isCallExpression(expression)) return undefined;
+  const origin = await apiOrigin(expression.expression, checker);
+  if (origin?.name !== "defineOperationAspect"
+    || !["@supacloud/app", "@supacloud/app/core", "@supacloud/app/execution"].includes(origin.module)) return undefined;
+  const contract = expression.arguments[0];
+  if (!contract || !ts.isObjectLiteralExpression(contract) || contract.properties.some(ts.isSpreadAssignment)) return undefined;
+  const kind = stringLiteralProp(contract, "kind");
+  const name = stringLiteralProp(contract, "name");
+  return (kind === "route" || kind === "command" || kind === "job") && name?.trim() ? { kind, name } : undefined;
+}
+
+export async function parseAspectRefs(
+  expression: Expression | undefined,
+  ctx: AnalysisContext,
+  owner: string,
+): Promise<AspectRefNode[]> {
+  if (!expression) return [];
+  if (!ts.isArrayLiteralExpression(expression)) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "dynamic-aspect-reference",
+      message: `${owner} 的 aspects 必须是显式数组字面量，并且每一项必须是可解析的函数引用`,
+      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
+      line: lineOf(expression),
+      suggestion: "使用 aspects: [auditAspect, transactionAspect]，不要使用变量、调用表达式或字符串 pointcut。",
+      errorCode: "SC4010",
+      docsUrl: "https://supacloud.dev/errors/SC4010",
+    });
+    return [];
+  }
+
+  const refs: AspectRefNode[] = [];
+  for (const element of expression.elements) {
+    if (ts.isSpreadElement(element) || !ts.isIdentifier(element)) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "dynamic-aspect-reference",
+        message: `${owner} 的 aspects 只能包含显式的函数标识符引用，无法静态编译 '${nodeText(element)}'`,
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        suggestion: "将 aspect 直接写入数组，例如 aspects: [auditAspect]。",
+        errorCode: "SC4010",
+        docsUrl: "https://supacloud.dev/errors/SC4010",
+      });
+      continue;
+    }
+
+    let declaration: ts.Declaration | undefined;
+    for (const candidate of await resolveDeclaration(element, ctx)) {
+      if (ts.isFunctionDeclaration(candidate)
+        || (ts.isVariableDeclaration(candidate)
+          && ts.isVariableDeclarationList(candidate.parent) && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
+          && candidate.initializer !== undefined
+          && (ts.isArrowFunction(candidate.initializer) || ts.isFunctionExpression(candidate.initializer)
+            || (await operationAspectContract(candidate.initializer, ctx.checker)) !== undefined))) {
+        declaration = candidate;
+        break;
+      }
+    }
+    if (!declaration) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-aspect-reference",
+        message: `${owner} 引用了 '${element.text}'，但它不是可静态解析的 aspect 函数`,
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        suggestion: "aspect 必须直接引用函数声明、箭头函数、函数表达式，或由 defineOperationAspect 使用字面量 kind/name 初始化的变量。",
+        errorCode: "SC4011",
+        docsUrl: "https://supacloud.dev/errors/SC4011",
+      });
+      continue;
+    }
+
+    const name = ts.isFunctionDeclaration(declaration)
+      ? declaration.name?.text
+      : ts.isVariableDeclaration(declaration)
+        ? variableName(declaration)
+        : undefined;
+    if (!name) continue;
+    const declaredFile = declaration.getSourceFile().fileName;
+    const projectLocal = isProjectSourcePath(declaredFile, ctx.rootDir);
+    const importModule = projectLocal ? undefined : await importModuleOf(element, ctx);
+    const operation = ts.isVariableDeclaration(declaration) && declaration.initializer
+      ? await operationAspectContract(declaration.initializer, ctx.checker) : undefined;
+    refs.push({
+      ...(operation ? { operation } : {}),
+      ...(projectLocal ? { file: sourcePath(ctx.rootDir, declaredFile) } : {}),
+      name,
+      expression: element.text,
+      ...(projectLocal ? { importPath: modulePath(ctx.rootDir, declaredFile) } : {}),
+      ...(importModule === undefined ? {} : { importModule }),
+    });
+  }
+  return refs;
+}
+
+export function parseSkipAspects(
+  expression: Expression | undefined,
+  ctx: AnalysisContext,
+  owner: string,
+): AspectSkipNode[] {
+  if (!expression) return [];
+  if (!ts.isArrayLiteralExpression(expression)) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-skip-aspect",
+      errorCode: "SC4031",
+      docsUrl: "https://supacloud.dev/errors/SC4031",
+      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
+      line: lineOf(expression),
+      message: `${owner} 的 skipAspects 必须是静态数组字面量，每项必须包含字面量 name 和非空 reason`,
+      suggestion: '使用 skipAspects: [{ name: "rateLimitAspect", reason: "liveness probe" }]。',
+    });
+    return [];
+  }
+
+  const skips: AspectSkipNode[] = [];
+  for (const element of expression.elements) {
+    if (ts.isSpreadElement(element) || !ts.isObjectLiteralExpression(element)) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-skip-aspect",
+        errorCode: "SC4031",
+        docsUrl: "https://supacloud.dev/errors/SC4031",
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        message: `${owner} 的 skipAspects 只能包含静态对象字面量 { name, reason }`,
+        suggestion: '写明字面量 { name: "aspectName", reason: "explicit justification" }。',
+      });
+      continue;
+    }
+    const name = stringLiteralProp(element, "name")?.trim();
+    const reason = stringLiteralProp(element, "reason")?.trim();
+    if (!name || !reason) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-skip-aspect",
+        errorCode: "SC4031",
+        docsUrl: "https://supacloud.dev/errors/SC4031",
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        message: `${owner} 的 skipAspects 条目必须提供非空字面量 name 和 reason（禁止无理由跳过默认切面）`,
+        suggestion: '补充非空字符串 reason，例如 reason: "healthcheck probe"。',
+      });
+      continue;
+    }
+    skips.push({
+      name,
+      reason,
+      file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+      line: lineOf(element),
+    });
+  }
+  return skips;
+}
+
+export function booleanProp(obj: ObjectLiteralExpression, name: string): boolean | undefined {
+  const expr = getProp(obj, name);
+  if (!expr) return undefined;
+  if (expr.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (expr.kind === ts.SyntaxKind.FalseKeyword) return false;
+  return undefined;
+}
+
+export function parseScopeProp(obj: ObjectLiteralExpression): Scope | undefined {
+  const scope = stringLiteralProp(obj, "scope");
+  return scope && isScope(scope) ? scope : undefined;
+}
+
+export function parseBindingOptions(args: readonly Expression[], defaultName: string): {
+  name: string;
+  transform?: "number" | "boolean" | "string";
+  default?: unknown;
+} {
+  let name = defaultName;
+  let transform: "number" | "boolean" | "string" | undefined;
+  let defaultValue: unknown;
+
+  const first = args[0];
+  const second = args[1];
+
+  if (first && ts.isStringLiteral(first)) {
+    name = first.text;
+  } else if (first && ts.isObjectLiteralExpression(first)) {
+    const nameProp = getProp(first, "name");
+    if (nameProp && ts.isStringLiteral(nameProp)) {
+      name = nameProp.text;
+    }
+    const trProp = getProp(first, "transform");
+    if (trProp && ts.isStringLiteral(trProp)) {
+      const val = trProp.text;
+      if (val === "number" || val === "boolean" || val === "string") {
+        transform = val;
+      }
+    }
+    const defProp = getProp(first, "default");
+    if (defProp) {
+      defaultValue = parseLiteralValue(defProp);
+    }
+  }
+
+  if (second && ts.isObjectLiteralExpression(second)) {
+    const trProp = getProp(second, "transform");
+    if (trProp && ts.isStringLiteral(trProp)) {
+      const val = trProp.text;
+      if (val === "number" || val === "boolean" || val === "string") {
+        transform = val;
+      }
+    }
+    const defProp = getProp(second, "default");
+    if (defProp) {
+      defaultValue = parseLiteralValue(defProp);
+    }
+  }
+
+  return { name, ...(transform ? { transform } : {}), default: defaultValue };
+}
+
+export function parseLiteralValue(node: AstNode): unknown {
+  if (ts.isStringLiteral(node)) return node.text;
+  if (ts.isNumericLiteral(node)) return Number(node.text);
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.map(parseLiteralValue);
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    return parseObjectLiteralValues(node);
+  }
+  return undefined;
+}
+
+export function parseObjectLiteralValues(obj: ObjectLiteralExpression): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const prop of obj.properties) {
+    if (ts.isPropertyAssignment(prop)) {
+      const name = propertyName(prop.name);
+      const init = prop.initializer;
+      if (init) {
+        result[name] = parseLiteralValue(init);
+      }
+    }
+  }
+  return result;
+}
+
+/** Absolute path -> posix-style module path relative to rootDir without extension (for import generation). */
+export function modulePath(rootDir: string, absFile: string): string {
+  return sourcePath(rootDir, absFile).replace(/\.(ts|tsx|js|mts|cts)$/, "");
+}
+
+/** Absolute path -> posix-style source file path relative to rootDir (keeping extension, for diagnostic location). */
+export function sourcePath(rootDir: string, absFile: string): string {
+  return relative(rootDir, absFile).split(sep).join("/");
+}
+
+/** Strip syntax-only wrappers; never evaluate arbitrary resource expressions. */
+export function unwrapInfraResourceExpression(value: Expression): Expression {
+  while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value)
+    || ts.isTypeAssertion(value) || ts.isSatisfiesExpression(value)
+    || ts.isNonNullExpression(value)) {
+    value = value.expression;
+  }
+  return value;
+}
+
+/** A present but unsupported declaration must not look like an omitted field. */
+export function infraResourceProp(obj: ObjectLiteralExpression, name: "resources" | "uses", ctx: AnalysisContext): Expression | undefined {
+  const members = obj.properties.filter((member) => "name" in member && member.name && propertyName(member.name) === name);
+  if (members.length === 0) return undefined;
+  const member = members[0]!;
+  if (members.length !== 1 || !ts.isPropertyAssignment(member)
+    || ts.isComputedPropertyName(member.name) || obj.properties.some(ts.isSpreadAssignment)) {
+    pushResourceError(ctx, "unknown-resource", `${name} 必须是唯一、显式的静态属性，且不能被对象展开覆盖`,
+      sourcePath(ctx.rootDir, obj.getSourceFile().fileName), lineOf(member),
+      `使用 ${name}: [...]，不要使用简写属性、计算属性或对象展开。`);
+    return undefined;
+  }
+  return member.initializer;
+}
+
+export function indexInfraResource(cls: ClassDeclaration, className: string, sf: SourceFile, ctx: AnalysisContext): void {
+  const decorator = findDecorator(cls, "InfraResource");
+  if (!decorator) return;
+  const file = sourcePath(ctx.rootDir, sf.fileName);
+  const line = lineOf(cls);
+  const options = decoratorObjectArg(decorator);
+  if (!options || options.properties.some((property) => !ts.isPropertyAssignment(property)
+    || ts.isComputedPropertyName(property.name))
+    || new Set(options.properties.map((property) => "name" in property && property.name && propertyName(property.name))).size !== options.properties.length) {
+    pushResourceError(ctx, "invalid-resource-kind", "@InfraResource 需要静态的 { name, kind } 对象参数", file, line,
+      "使用 @InfraResource({ name: \"orders-db\", kind: \"database\" })，不要使用对象展开或重复属性。");
+    return;
+  }
+  const logicalName = stringLiteralProp(options, "name");
+  const kindValue = stringLiteralProp(options, "kind");
+  if (!logicalName || logicalName.trim().length === 0) {
+    pushResourceError(ctx, "invalid-resource-kind", "@InfraResource 缺少非空 name", file, line,
+      "为资源提供一个跨环境稳定的非空逻辑名称。");
+    return;
+  }
+  if (!kindValue || !isInfraResourceKind(kindValue)) {
+    pushResourceError(ctx, "invalid-resource-kind", `@InfraResource '${logicalName}' 的 kind 无效：${kindValue ?? "<missing>"}`,
+      file, line, `kind 必须是 ${INFRA_RESOURCE_KINDS.join(" | ")} 之一。`);
+    return;
+  }
+  const existing = ctx.infraResourceClasses.get(logicalName);
+  if (existing && existing !== cls) {
+    pushResourceError(ctx, "duplicate-resource", `资源逻辑名 '${logicalName}' 已被 ${existing.name?.text ?? "<anonymous>"} 声明`,
+      file, line, "为每个逻辑资源保留一个声明类，或改用不同的 name。");
+    return;
+  }
+  ctx.infraResourceClasses.set(logicalName, cls);
+  ctx.infraResources.set(cls, {
+    name: logicalName, kind: kindValue, className, file, line,
+    importPath: modulePath(ctx.rootDir, sf.fileName),
+  });
+}
+
+/** Resolve the actual declaration, not a project-global class-name fallback. */
+export async function resolveInfraResourceRef(el: Expression, ctx: AnalysisContext, owner: string, file: string, line: number): Promise<string | undefined> {
+  const unwrapped = unwrapInfraResourceExpression(unwrapForwardRef(unwrapInfraResourceExpression(el)));
+  const identifier = ts.isIdentifier(unwrapped) ? unwrapped
+    : ts.isPropertyAccessExpression(unwrapped) && ts.isIdentifier(unwrapped.name) ? unwrapped.name : undefined;
+  let symbol = identifier ? (await ctx.checker.getSymbolAtLocation(identifier)) : undefined;
+  const visited = new Set<TsSymbol>();
+  while (symbol && (symbol.flags & ts.SymbolFlags.Alias) && !visited.has(symbol)) {
+    visited.add(symbol);
+    symbol = (await ctx.checker.getAliasedSymbol(symbol));
+  }
+  const declaration = (await ts.declarationsOf(symbol)).find(ts.isClassDeclaration);
+  const resource = declaration ? ctx.infraResources.get(declaration) : undefined;
+  if (!resource) {
+    pushResourceError(ctx, "unknown-resource", `${owner} 引用的资源 '${nodeText(el)}' 未声明为 @InfraResource`,
+      file, line, "引用实际声明了 @InfraResource({ name, kind }) 的类，不能依赖其他文件的同名类。");
+    return undefined;
+  }
+  return resource.name;
+}
+
+export async function parseModuleInfraResources(value: Expression | undefined, ctx: AnalysisContext, owner: string, file: string, line: number): Promise<Set<string>> {
+  const names = new Set<string>();
+  if (!value) return names;
+  const array = unwrapInfraResourceExpression(value);
+  if (!ts.isArrayLiteralExpression(array)) {
+    pushResourceError(ctx, "unknown-resource", `${owner} 的 resources 必须是静态数组`, file, line,
+      "使用 resources: [ResourceClass]；省略该属性表示不声明资源。");
+    return names;
+  }
+  for (const element of array.elements) {
+    const resource = (await resolveInfraResourceRef(element, ctx, owner, file, lineOf(element)));
+    if (resource) names.add(resource);
+  }
+  return names;
+}
+
+export async function parseInfraResourceUseRefs(value: Expression | undefined, ctx: AnalysisContext, owner: string, file: string, line: number): Promise<InfraResourceUseRef[]> {
+  if (!value) return [];
+  const array = unwrapInfraResourceExpression(value);
+  if (!ts.isArrayLiteralExpression(array)) {
+    pushResourceError(ctx, "unknown-resource", `${owner} 的 uses 必须是静态数组`, file, line,
+      "使用 uses: [{ resource: ResourceClass, operations: [\"read\"] }]。");
+    return [];
+  }
+  const uses = new Map<string, Set<InfraResourceOperation>>();
+  for (const element of array.elements) {
+    const entry = unwrapInfraResourceExpression(element);
+    if (!ts.isObjectLiteralExpression(entry)
+      || entry.properties.some((property) => !ts.isPropertyAssignment(property)
+        || ts.isComputedPropertyName(property.name)
+        || !["resource", "operations"].includes(propertyName(property.name)))
+      || new Set(entry.properties.map((property) => "name" in property && property.name && propertyName(property.name))).size !== entry.properties.length) {
+      pushResourceError(ctx, "unknown-resource", `${owner} 的 uses 项必须是显式的 { resource, operations } 对象`,
+        file, lineOf(element), "使用显式属性，不要使用对象/数组展开、简写、计算属性或重复属性。");
+      continue;
+    }
+    const resourceEl = getProp(entry, "resource");
+    if (!resourceEl) {
+      pushResourceError(ctx, "unknown-resource", `${owner} 的 uses 项缺少 resource`, file, lineOf(entry),
+        "在该 uses 项中显式指定 resource: ResourceClass。");
+      continue;
+    }
+    const resource = (await resolveInfraResourceRef(resourceEl, ctx, owner, file, lineOf(resourceEl)));
+    if (!resource) continue;
+    const operationsEl = getProp(entry, "operations");
+    const operations = new Set<InfraResourceOperation>();
+    if (operationsEl === undefined) {
+      operations.add("read");
+    } else {
+      const operationArray = unwrapInfraResourceExpression(operationsEl);
+      if (!ts.isArrayLiteralExpression(operationArray) || operationArray.elements.length === 0) {
+        pushResourceError(ctx, "invalid-resource-operation", `${owner} 对资源 '${resource}' 的 operations 必须是非空静态数组`,
+          file, lineOf(operationsEl), "仅省略 operations 时默认 read；显式填写时必须包含有效操作。");
+        continue;
+      }
+      let invalid = false;
+      for (const operationEl of operationArray.elements) {
+        const operation = unwrapInfraResourceExpression(operationEl);
+        if (!ts.isStringLiteral(operation) || !isInfraResourceOperation(operation.text)) {
+          pushResourceError(ctx, "invalid-resource-operation", `${owner} 对资源 '${resource}' 声明了无效操作 '${nodeText(operationEl)}'`,
+            file, lineOf(operationEl), `operations 只能包含字符串字面量 ${INFRA_RESOURCE_OPERATIONS.join(" | ")}。`);
+          invalid = true;
+          continue;
+        }
+        operations.add(operation.text);
+      }
+      if (invalid) continue;
+    }
+    const merged = uses.get(resource) ?? new Set<InfraResourceOperation>();
+    for (const operation of operations) merged.add(operation);
+    uses.set(resource, merged);
+  }
+  return [...uses.entries()].sort(([left], [right]) => left.localeCompare(right, "en"))
+    .map(([resource, operations]) => ({ resource, operations: INFRA_RESOURCE_OPERATIONS.filter((operation) => operations.has(operation)) }));
+}
+
+export function rejectUndeclaredResourceUses(uses: InfraResourceUseRef[], declared: Set<string>, ctx: AnalysisContext, owner: string, file: string, line: number): void {
+  for (const use of uses) {
+    if (declared.has(use.resource)) continue;
+    pushResourceError(ctx, "undeclared-resource-use", `${owner} 使用了模块未声明的资源 '${use.resource}'`,
+      file, line, "在所属 @Module({ resources: [...] }) 中声明该资源；自动注册的 standalone command 同样受 root/app 模块约束。");
+  }
+}
+
+export function pushResourceError(ctx: AnalysisContext, code: string, message: string, file: string, line: number, suggestion: string): void {
+  ctx.diagnostics.push({ severity: "error", code, message, file, line, suggestion });
+}
+
+
+export function warn(
+  ctx: AnalysisContext,
+  code: string,
+  message: string,
+  file?: string,
+  line?: number,
+): void {
+  ctx.diagnostics.push({
+    severity: "warn", code, message,
+    ...(file === undefined ? {} : { file }), ...(line === undefined ? {} : { line }),
+  });
+}

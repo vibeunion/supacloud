@@ -90,8 +90,10 @@ export interface ContractManifest {
     responseSchema?: string;
     /** Status-aware response schemas; legacy responseSchema remains for compatibility. */
     responseSchemas?: Record<string, string>;
-    /** Server-Sent Events (`text/event-stream`) event chunk schema symbol. */
-    sseSchema?: string;
+    /** Typed Server-Sent Events stream schema or `{ eventName: Schema }` map. */
+    sseSchema?: string | Record<string, string>;
+    /** Typed NDJSON stream item schema. */
+    ndjsonSchema?: string;
     evidence?: string;
     parse?: "none";
     allowDeleteBody?: true;
@@ -261,7 +263,12 @@ export function buildContractManifest(
               Object.entries(route.responses).sort(([left], [right]) => left.localeCompare(right)),
             ),
           }),
-          ...(route.sse === undefined ? {} : { sseSchema: route.sse }),
+          ...(route.sse === undefined ? {} : {
+            sseSchema: typeof route.sse === "string"
+              ? route.sse
+              : Object.fromEntries(Object.entries(route.sse).sort(([left], [right]) => left.localeCompare(right))),
+          }),
+          ...(route.ndjson === undefined ? {} : { ndjsonSchema: route.ndjson }),
           ...(route.contract?.evidence === undefined ? {} : { evidence: route.contract.evidence }),
           ...(route.parse === undefined ? {} : { parse: route.parse }),
           ...(route.allowDeleteBody === undefined ? {} : { allowDeleteBody: route.allowDeleteBody }),

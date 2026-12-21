@@ -7,7 +7,7 @@ import { lintClientDataQueries } from "./client-query-lint";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { canonical } from "./delivery-files";
-import { lintRlsIndexes } from "./rls-index-lint";
+import { lintRlsIndexes, lintSplinterRules, type RlsIndexLintPolicyInput } from "./rls-index-lint";
 import { lintSliceHygiene } from "./slice-hygiene";
 import type { ApplicationGraph, CompileOptions, Diagnostic } from "./types";
 
@@ -161,17 +161,12 @@ export async function runDeepGovernanceChecks(input: {
         zmodelText,
         hasSqlDir,
         combinedMigrationSql,
+        hasCatalogModels: Boolean(catalog?.models?.length),
       }));
       if (stageCache?.rlsIndexLint?.inputHash === rlsInputHash) {
         diagnostics.push(...cloneDiagnostics(stageCache.rlsIndexLint.diagnostics));
       } else {
-        let projectedPolicies: Array<{
-          readonly schema?: string;
-          readonly table: string;
-          readonly name: string;
-          readonly usingExpr?: string;
-          readonly checkExpr?: string;
-        }> = [];
+        let projectedPolicies: RlsIndexLintPolicyInput[] = [];
         try {
           const { emitPolicyRls } = await import("@supacloud/db/source-contracts");
           const emitted = emitPolicyRls(zmodelText, { roles: ["anon", "authenticated"] });
@@ -179,12 +174,17 @@ export async function runDeepGovernanceChecks(input: {
         } catch {
           // Policy projection syntax errors are reported by source-contracts / catalog compilation.
         }
-        const rlsDiagnostics = lintRlsIndexes({
+        const lintInput = {
           file: relZmodel,
           zmodelText,
+          ...(catalog?.models ? { models: catalog.models } : {}),
           ...(hasSqlDir && projectedPolicies.length > 0 ? { policies: projectedPolicies } : {}),
           ...(combinedMigrationSql ? { indexSql: combinedMigrationSql, policySql: combinedMigrationSql } : {}),
-        });
+        };
+        const rlsDiagnostics = [
+          ...lintRlsIndexes(lintInput),
+          ...lintSplinterRules(lintInput),
+        ];
         if (stageCache) {
           stageCache.rlsIndexLint = {
             inputHash: rlsInputHash,

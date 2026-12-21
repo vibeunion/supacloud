@@ -17,6 +17,7 @@ import type {
   GraphqlOptions,
   ModuleBoundaryPresetName,
   SliceHygieneOptions,
+  WebMcpOptions,
 } from "./types";
 
 export interface SupaCloudConfig {
@@ -34,6 +35,9 @@ export interface SupaCloudConfig {
   /** Explicit permission syntax governance; omitted preserves legacy mixed projects. */
   permissions?: NonNullable<CompileOptions["permissions"]>;
   generateClient?: boolean;
+  standaloneClientTypes?: boolean;
+  generateWebMcp?: boolean;
+  webMcp?: WebMcpOptions;
   generateOpenApi?: boolean;
   openApi?: NonNullable<CompileOptions["openApi"]>;
   generatePermissions?: boolean;
@@ -92,6 +96,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts"
   | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot"
+  | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
   | "governance" | "hygiene" | "defaultAspects" | "permissions"
 >> & {
   include: string[];
@@ -280,6 +285,9 @@ function validateGovernanceConfig(config: {
   generateValidators?: unknown;
   warnOnAotFallback?: unknown;
   requireStaticAot?: unknown;
+  standaloneClientTypes?: unknown;
+  generateWebMcp?: unknown;
+  webMcp?: unknown;
 }): void {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -337,8 +345,20 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
+  }
+  if (config.webMcp !== undefined) {
+    if (!isRecord(config.webMcp)
+      || Object.keys(config.webMcp).some((key) =>
+        !["expose", "toolPrefix", "defaultRequiresConfirmationForDestructive", "autoRegisterOnImport"].includes(key))
+      || (config.webMcp["expose"] !== undefined && config.webMcp["expose"] !== "tagged" && config.webMcp["expose"] !== "all")
+      || (config.webMcp["toolPrefix"] !== undefined && typeof config.webMcp["toolPrefix"] !== "string")
+      || (config.webMcp["defaultRequiresConfirmationForDestructive"] !== undefined
+        && typeof config.webMcp["defaultRequiresConfirmationForDestructive"] !== "boolean")
+      || (config.webMcp["autoRegisterOnImport"] !== undefined && typeof config.webMcp["autoRegisterOnImport"] !== "boolean")) {
+      throw new Error("webMcp contains unsupported option.");
+    }
   }
   if (config.hostTarget !== undefined && config.hostTarget !== "elysia" && config.hostTarget !== "bun-native") {
     throw new Error("hostTarget must be \"elysia\" or \"bun-native\".");
@@ -487,6 +507,9 @@ export function resolveSupacloudConfig(
   requireRoutePermissions: boolean;
   permissions?: NonNullable<CompileOptions["permissions"]>;
   generateClient: boolean;
+  standaloneClientTypes?: boolean;
+  generateWebMcp?: boolean;
+  webMcp?: WebMcpOptions;
   generateOpenApi: boolean;
   openApi?: NonNullable<CompileOptions["openApi"]>;
   generatePermissions: boolean;
@@ -543,6 +566,9 @@ export function resolveSupacloudConfig(
     requireRoutePermissions: resolved.requireRoutePermissions ?? DEFAULT_SUPACLOUD_CONFIG.requireRoutePermissions,
     ...(resolved.permissions === undefined ? {} : { permissions: resolved.permissions }),
     generateClient: resolved.generateClient ?? DEFAULT_SUPACLOUD_CONFIG.generateClient,
+    ...(resolved.standaloneClientTypes === undefined ? {} : { standaloneClientTypes: resolved.standaloneClientTypes }),
+    ...(resolved.generateWebMcp === undefined ? {} : { generateWebMcp: resolved.generateWebMcp }),
+    ...(resolved.webMcp === undefined ? {} : { webMcp: resolved.webMcp }),
     generateOpenApi: resolved.generateOpenApi ?? DEFAULT_SUPACLOUD_CONFIG.generateOpenApi,
     ...(resolved.openApi === undefined ? {} : { openApi: resolved.openApi }),
     generatePermissions: resolved.generatePermissions ?? DEFAULT_SUPACLOUD_CONFIG.generatePermissions,

@@ -597,3 +597,714 @@ export function createBunPgmqQueuePort(
     },
   });
 }
+
+export const DIRTY_SIGNAL_DEFAULT_CHANNEL = "sc_dirty";
+
+const VALID_PG_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
+
+function assertPgIdentifier(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!VALID_PG_IDENTIFIER_RE.test(trimmed)) {
+    throw new TypeError(`Invalid PostgreSQL ${label} identifier: ${value}`);
+  }
+  return trimmed;
+}
+
+export interface DirtySignalTriggerOptions {
+  /** Target table name. */
+  readonly table: string;
+  /** Target schema name (defaults to `"public"`). */
+  readonly schema?: string;
+  /** PostgreSQL LISTEN/NOTIFY channel (defaults to `"sc_dirty"`). */
+  readonly channel?: string;
+  /** Logical topic emitted in the dirty payload (defaults to `table`). */
+  readonly topic?: string;
+  /** Tenant scoping column on the table (defaults to `"tenant_id"`; pass `null` for global tables). */
+  readonly tenantColumn?: string | null;
+  /** Primary key column emitted as `pk` hint (defaults to `"id"`). */
+  readonly pkColumn?: string;
+  /** Optional custom trigger function name. */
+  readonly functionName?: string;
+  /** Optional custom trigger name. */
+  readonly triggerName?: string;
+}
+
+/**
+ * Renders an idempotent PostgreSQL PL/pgSQL trigger emitting compact (<256B)
+ * dirty-signal notifications (`{ topic, tenantId, table, op, pk }`) without
+ * leaking full row payloads over `pg_notify`.
+ */
+export function renderDirtySignalTriggerSql(options: DirtySignalTriggerOptions): string {
+  const schema = assertPgIdentifier(options.schema ?? "public", "schema");
+  const table = assertPgIdentifier(options.table, "table");
+  const channel = assertPgIdentifier(options.channel ?? DIRTY_SIGNAL_DEFAULT_CHANNEL, "channel");
+  const pkCol = assertPgIdentifier(options.pkColumn ?? "id", "primary key column");
+  const tenantCol = options.tenantColumn === null
+    ? null
+    : assertPgIdentifier(options.tenantColumn ?? "tenant_id", "tenant column");
+  const fnName = assertPgIdentifier(
+    options.functionName ?? `sc_notify_dirty_${table}`,
+    "trigger function",
+  );
+  const trgName = assertPgIdentifier(
+    options.triggerName ?? `trg_${table}_sc_dirty`,
+    "trigger",
+  );
+  const topicRaw = (options.topic ?? table).trim();
+  if (!topicRaw || topicRaw.length > 96 || /[\r\n\0]/.test(topicRaw)) {
+    throw new TypeError("Invalid dirty-signal topic");
+  }
+  const topicLiteral = `'${topicRaw.replaceAll("'", "''")}'`;
+  const channelLiteral = `'${channel.replaceAll("'", "''")}'`;
+  const tenantExpr = tenantCol === null
+    ? "'global'"
+    : `COALESCE((CASE WHEN TG_OP = 'DELETE' THEN OLD."${tenantCol}" ELSE NEW."${tenantCol}" END)::text, 'global')`;
+  const pkExpr = `(CASE WHEN TG_OP = 'DELETE' THEN OLD."${pkCol}" ELSE NEW."${pkCol}" END)::text`;
+
+  return [
+    `CREATE OR REPLACE FUNCTION "${schema}"."${fnName}"() RETURNS trigger LANGUAGE plpgsql AS $$`,
+    `DECLARE`,
+    `  _payload text;`,
+    `BEGIN`,
+    `  _payload := json_build_object(`,
+    `    'topic', ${topicLiteral},`,
+    `    'tenantId', ${tenantExpr},`,
+    `    'table', TG_TABLE_NAME,`,
+    `    'op', TG_OP,`,
+    `    'pk', ${pkExpr}`,
+    `  )::text;`,
+    `  PERFORM pg_notify(${channelLiteral}, _payload);`,
+    `  RETURN COALESCE(NEW, OLD);`,
+    `END;`,
+    `$$;`,
+    `DROP TRIGGER IF EXISTS "${trgName}" ON "${schema}"."${table}";`,
+    `CREATE TRIGGER "${trgName}" AFTER INSERT OR UPDATE OR DELETE ON "${schema}"."${table}" FOR EACH ROW EXECUTE FUNCTION "${schema}"."${fnName}"();`,
+  ].join("\n");
+}
+
+export interface BunDirtySignalPayload {
+  readonly topic: string;
+  readonly tenantId: string;
+  readonly table?: string;
+  readonly op?: "INSERT" | "UPDATE" | "DELETE" | string;
+  readonly pk?: string;
+  readonly seq?: number;
+}
+
+export type BunDirtyHubEvent<T = unknown> =
+  | {
+      readonly type: "data";
+      readonly topic: string;
+      readonly tenantId: string;
+      readonly data: T;
+      readonly seq?: number;
+    }
+  | {
+      readonly type: "dirty";
+      readonly topic: string;
+      readonly tenantId: string;
+      readonly payload: BunDirtySignalPayload;
+      readonly seq?: number;
+    }
+  | {
+      readonly type: "resync";
+      readonly topic: string;
+      readonly tenantId: string;
+      readonly droppedCount: number;
+      readonly reason: "slow_consumer" | "reconnect";
+    };
+
+export interface BunRealtimeDirtyHubOptions {
+  /** PostgreSQL LISTEN channel name (defaults to `"sc_dirty"`). */
+  readonly channel?: string;
+  /** Coalescing window in milliseconds for concurrent RLS reads sharing `(tenantId, topic, rlsScopeKey)` (defaults to `2`). */
+  readonly coalesceWindowMs?: number;
+  /** Default bounded queue capacity per subscriber before degrading to `{ type: "resync" }` (defaults to `64`). */
+  readonly defaultMaxQueueSize?: number;
+  /**
+   * Optional WAL/data-gateway NDJSON dirty-signal stream endpoint supporting `?after_seq=<seq>`.
+   * When configured, the hub consumes sequence-ordered NDJSON dirty frames alongside or instead of `sql.listen`.
+   */
+  readonly udsStreamUrl?: string;
+  /** Optional Unix Domain Socket path passed via `Bun.fetch(..., { unix })` for `udsStreamUrl`. */
+  readonly unixSocketPath?: string;
+  /** Optional custom fetch implementation for `udsStreamUrl` (defaults to `globalThis.fetch`). */
+  readonly streamFetch?: (input: string, init?: RequestInit & { unix?: string }) => Promise<Response>;
+  /** Set `false` to disable `sql.listen` when relying exclusively on `udsStreamUrl` (defaults to `true`). */
+  readonly enablePgListen?: boolean;
+  /** Initial reconnect delay in milliseconds for `udsStreamUrl` (defaults to `100`). */
+  readonly streamReconnectBaseMs?: number;
+  /** Non-throwing observer for background listener or RLS read errors. */
+  readonly onError?: (error: unknown) => void;
+}
+
+export interface BunDirtySubscribeOptions<T = undefined> {
+  readonly tenantId: string;
+  readonly topic: string;
+  /**
+   * Caller's RLS equivalence key (e.g. `${role}:${userId}` or `${role}:tenant:${tenantId}`).
+   * Only subscribers sharing identical `(tenantId, topic, rlsScopeKey)` coalesce a short-lived RLS `read()`.
+   */
+  readonly rlsScopeKey: string;
+  /**
+   * Optional short-lived RLS projection reader executed on-demand after the coalescing window.
+   * Keeps 0 PostgreSQL pool connections checked out while SSE streams are idle.
+   */
+  readonly read?: (signal: AbortSignal) => Promise<T>;
+  /** Emit an initial coalesced `read()` snapshot immediately upon subscription (defaults to `false`). */
+  readonly emitInitialRead?: boolean;
+  /** Per-subscriber bounded queue capacity (defaults to `hubOptions.defaultMaxQueueSize ?? 64`). */
+  readonly maxQueueSize?: number;
+  /** AbortSignal tied to the HTTP/SSE request lifecycle. */
+  readonly signal?: AbortSignal;
+}
+
+export interface BunRealtimeDirtyHubStats {
+  readonly activeSubscribers: number;
+  readonly activeBuckets: number;
+  readonly listening: boolean;
+  readonly lastSeq: number;
+  readonly notificationsReceived: number;
+  readonly coalescedReadsExecuted: number;
+}
+
+export interface BunRealtimeDirtyHub {
+  readonly channel: string;
+  start(): Promise<void>;
+  publishLocal(payload: BunDirtySignalPayload): void;
+  notify(payload: BunDirtySignalPayload): Promise<void>;
+  subscribe<T = undefined>(
+    options: BunDirtySubscribeOptions<T>,
+  ): AsyncGenerator<BunDirtyHubEvent<T>, void, undefined>;
+  stats(): BunRealtimeDirtyHubStats;
+  close(): Promise<void>;
+}
+
+function parseDirtySignalPayload(raw: string): BunDirtySignalPayload | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const topic = typeof parsed["topic"] === "string" ? parsed["topic"].trim() : "";
+      if (!topic) return undefined;
+      const tenantId =
+        typeof parsed["tenantId"] === "string" && parsed["tenantId"].trim().length > 0
+          ? parsed["tenantId"].trim()
+          : typeof parsed["tenant_id"] === "string" && parsed["tenant_id"].trim().length > 0
+            ? parsed["tenant_id"].trim()
+            : "global";
+      const seqRaw = parsed["seq"];
+      const seq = typeof seqRaw === "number" && Number.isFinite(seqRaw) ? seqRaw : undefined;
+      return {
+        topic,
+        tenantId,
+        ...(typeof parsed["table"] === "string" ? { table: parsed["table"] } : {}),
+        ...(typeof parsed["op"] === "string" ? { op: parsed["op"] } : {}),
+        ...(typeof parsed["pk"] === "string" ? { pk: parsed["pk"] } : {}),
+        ...(seq !== undefined ? { seq } : {}),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+  const sepIdx = trimmed.indexOf(":");
+  if (sepIdx > 0 && sepIdx < trimmed.length - 1) {
+    return {
+      tenantId: trimmed.slice(0, sepIdx).trim() || "global",
+      topic: trimmed.slice(sepIdx + 1).trim(),
+    };
+  }
+  return {
+    tenantId: "global",
+    topic: trimmed,
+  };
+}
+
+interface SubscriberQueueState<T = unknown> {
+  readonly tenantId: string;
+  readonly topic: string;
+  readonly maxQueueSize: number;
+  readonly queue: BunDirtyHubEvent<T>[];
+  closed: boolean;
+  droppedSinceResync: number;
+  wake?: (() => void) | undefined;
+}
+
+function pushSubscriberEvent<T>(
+  sub: SubscriberQueueState<T>,
+  event: BunDirtyHubEvent<T>,
+): void {
+  if (sub.closed) return;
+  if (sub.queue.length >= sub.maxQueueSize) {
+    const evicted = sub.queue.length;
+    sub.queue.length = 0;
+    sub.droppedSinceResync += evicted + 1;
+    sub.queue.push({
+      type: "resync",
+      topic: sub.topic,
+      tenantId: sub.tenantId,
+      droppedCount: sub.droppedSinceResync,
+      reason: "slow_consumer",
+    });
+  } else {
+    if (event.type !== "resync") {
+      sub.droppedSinceResync = 0;
+    }
+    sub.queue.push(event);
+  }
+  const wake = sub.wake;
+  if (wake) {
+    sub.wake = undefined;
+    wake();
+  }
+}
+
+interface ScopeBucket {
+  readonly bucketKey: string;
+  readonly topicKey: string;
+  readonly tenantId: string;
+  readonly topic: string;
+  readonly rlsScopeKey: string;
+  readonly subscribers: Set<SubscriberEntry>;
+  timer?: ReturnType<typeof setTimeout> | undefined;
+  inFlight: boolean;
+  dirtyWhileInFlight: boolean;
+  latestPayload?: BunDirtySignalPayload;
+}
+
+interface SubscriberEntry {
+  readonly state: SubscriberQueueState<unknown>;
+  readonly read: ((signal: AbortSignal) => Promise<unknown>) | undefined;
+}
+
+/**
+ * Single-connection `Bun.sql` (`sql.listen`) + optional UDS/WAL NDJSON dirty-signal fan-out hub.
+ *
+ * - Shares exactly 1 PostgreSQL `LISTEN` connection across all topics and subscribers in the Bun process.
+ * - Never holds a PostgreSQL pool connection while SSE streams are idle.
+ * - Coalesces bursty dirty notifications within `coalesceWindowMs` (default 2ms) into a single
+ *   short-lived RLS read per `(tenantId, topic, rlsScopeKey)` equivalence bucket.
+ * - Degrades slow consumers cleanly to `{ type: "resync" }` once `maxQueueSize` is reached.
+ */
+export function createBunRealtimeDirtyHub(
+  sql: SQL,
+  options: BunRealtimeDirtyHubOptions = {},
+): BunRealtimeDirtyHub {
+  const channel = assertPgIdentifier(options.channel ?? DIRTY_SIGNAL_DEFAULT_CHANNEL, "channel");
+  const coalesceWindowMs = Math.max(0, Math.min(1_000, Math.trunc(options.coalesceWindowMs ?? 2)));
+  const defaultMaxQueueSize = Math.max(1, Math.min(10_000, Math.trunc(options.defaultMaxQueueSize ?? 64)));
+  const enablePgListen = options.enablePgListen ?? true;
+  const reconnectBaseMs = Math.max(10, Math.min(30_000, Math.trunc(options.streamReconnectBaseMs ?? 100)));
+
+  const bucketsByKey = new Map<string, ScopeBucket>();
+  const bucketsByTopicKey = new Map<string, Set<ScopeBucket>>();
+
+  let listenSub: SQLType.ListenSubscription | undefined;
+  let listenPromise: Promise<void> | undefined;
+  let hasListenedOnce = false;
+  let closed = false;
+  let activeSubscribers = 0;
+  let lastSeq = 0;
+  let notificationsReceived = 0;
+  let coalescedReadsExecuted = 0;
+  let streamAbort: AbortController | undefined;
+  let streamLoopPromise: Promise<void> | undefined;
+
+  const reportError = (err: unknown): void => {
+    try {
+      options.onError?.(err);
+    } catch {
+      // Error observer must never crash the process.
+    }
+  };
+
+  const scheduleBucketFlush = (bucket: ScopeBucket, delayMs: number): void => {
+    if (closed || bucket.subscribers.size === 0) return;
+    if (bucket.inFlight) {
+      bucket.dirtyWhileInFlight = true;
+      return;
+    }
+    if (bucket.timer !== undefined) return;
+    bucket.timer = setTimeout(() => {
+      bucket.timer = undefined;
+      void flushBucket(bucket);
+    }, delayMs);
+  };
+
+  const flushBucket = async (bucket: ScopeBucket): Promise<void> => {
+    if (closed || bucket.subscribers.size === 0 || bucket.inFlight) return;
+    const payload = bucket.latestPayload;
+    const readerEntry = [...bucket.subscribers].find((entry) => entry.read !== undefined);
+
+    if (!readerEntry?.read) {
+      if (payload) {
+        for (const entry of bucket.subscribers) {
+          pushSubscriberEvent(entry.state, {
+            type: "dirty",
+            topic: bucket.topic,
+            tenantId: bucket.tenantId,
+            payload,
+            ...(payload.seq !== undefined ? { seq: payload.seq } : {}),
+          });
+        }
+      }
+      return;
+    }
+
+    bucket.inFlight = true;
+    bucket.dirtyWhileInFlight = false;
+    const readAbort = new AbortController();
+    try {
+      coalescedReadsExecuted += 1;
+      const snapshot = await readerEntry.read(readAbort.signal);
+      const seq = bucket.latestPayload?.seq;
+      for (const entry of bucket.subscribers) {
+        if (entry.read !== undefined) {
+          pushSubscriberEvent(entry.state, {
+            type: "data",
+            topic: bucket.topic,
+            tenantId: bucket.tenantId,
+            data: snapshot,
+            ...(seq !== undefined ? { seq } : {}),
+          });
+        } else if (payload) {
+          pushSubscriberEvent(entry.state, {
+            type: "dirty",
+            topic: bucket.topic,
+            tenantId: bucket.tenantId,
+            payload,
+            ...(seq !== undefined ? { seq } : {}),
+          });
+        }
+      }
+    } catch (err) {
+      reportError(err);
+    } finally {
+      bucket.inFlight = false;
+      if (!closed && bucket.dirtyWhileInFlight && bucket.subscribers.size > 0) {
+        bucket.dirtyWhileInFlight = false;
+        scheduleBucketFlush(bucket, coalesceWindowMs);
+      }
+    }
+  };
+
+  const broadcastReconnectResync = (): void => {
+    for (const bucket of bucketsByKey.values()) {
+      for (const entry of bucket.subscribers) {
+        pushSubscriberEvent(entry.state, {
+          type: "resync",
+          topic: bucket.topic,
+          tenantId: bucket.tenantId,
+          droppedCount: 0,
+          reason: "reconnect",
+        });
+      }
+      if ([...bucket.subscribers].some((s) => s.read !== undefined)) {
+        scheduleBucketFlush(bucket, coalesceWindowMs);
+      }
+    }
+  };
+
+  const dispatchPayload = (payload: BunDirtySignalPayload): void => {
+    if (closed) return;
+    notificationsReceived += 1;
+    if (payload.seq !== undefined && payload.seq > lastSeq) {
+      lastSeq = payload.seq;
+    }
+    const candidateTopicKeys = payload.tenantId === "*"
+      ? [...bucketsByTopicKey.keys()].filter((k) => k.endsWith(`\0${payload.topic}`))
+      : [`${payload.tenantId}\0${payload.topic}`];
+
+    for (const topicKey of candidateTopicKeys) {
+      const buckets = bucketsByTopicKey.get(topicKey);
+      if (!buckets) continue;
+      for (const bucket of buckets) {
+        bucket.latestPayload = payload;
+        scheduleBucketFlush(bucket, coalesceWindowMs);
+      }
+    }
+  };
+
+  const startUdsStreamIfConfigured = (): void => {
+    const baseUrl = options.udsStreamUrl?.trim();
+    if (!baseUrl || streamLoopPromise || closed) return;
+    const ac = new AbortController();
+    streamAbort = ac;
+    streamLoopPromise = (async () => {
+      let attempt = 0;
+      let connectedOnce = false;
+      while (!closed && !ac.signal.aborted) {
+        try {
+          const url = new URL(baseUrl);
+          url.searchParams.set("after_seq", String(lastSeq));
+          const fetchInit: RequestInit & { unix?: string } = {
+            method: "GET",
+            headers: { accept: "application/x-ndjson" },
+            signal: ac.signal,
+            ...(options.unixSocketPath ? { unix: options.unixSocketPath } : {}),
+          };
+          const fetcher = options.streamFetch ?? fetch;
+          const response = await fetcher(url.toString(), fetchInit);
+          if (!response.ok || !response.body) {
+            throw new Error(`Dirty-signal stream HTTP ${response.status}`);
+          }
+          attempt = 0;
+          if (connectedOnce) {
+            broadcastReconnectResync();
+          }
+          connectedOnce = true;
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buffer = "";
+          let carryCr = false;
+          try {
+            while (!closed && !ac.signal.aborted) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              let chunk = decoder.decode(value, { stream: true });
+              if (carryCr) {
+                chunk = chunk.startsWith("\n") ? `\n${chunk.slice(1)}` : `\n${chunk}`;
+                carryCr = false;
+              }
+              if (chunk.endsWith("\r")) {
+                carryCr = true;
+                chunk = chunk.slice(0, -1);
+              }
+              buffer += chunk.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+              let nlIdx = buffer.indexOf("\n");
+              while (nlIdx !== -1) {
+                const line = buffer.slice(0, nlIdx).trim();
+                buffer = buffer.slice(nlIdx + 1);
+                if (line && !line.startsWith(":")) {
+                  const parsed = parseDirtySignalPayload(line);
+                  if (parsed) dispatchPayload(parsed);
+                }
+                nlIdx = buffer.indexOf("\n");
+              }
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+        } catch (err) {
+          if (closed || ac.signal.aborted) break;
+          reportError(err);
+          const backoffMs = Math.min(5_000, reconnectBaseMs * Math.pow(2, Math.min(attempt, 6)));
+          attempt += 1;
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, backoffMs);
+            ac.signal.addEventListener("abort", () => {
+              clearTimeout(t);
+              resolve();
+            }, { once: true });
+          });
+        }
+      }
+    })();
+  };
+
+  const ensureStarted = async (): Promise<void> => {
+    if (closed) throw new Error("BunRealtimeDirtyHub is closed");
+    startUdsStreamIfConfigured();
+    if (!enablePgListen) return;
+    if (listenSub) return;
+    listenPromise ??= (async () => {
+      try {
+        listenSub = await sql.listen(
+          channel,
+          (rawPayload) => {
+            // Bun SQL.listen doc: a throwing onnotify is reported as an uncaught exception.
+            try {
+              const parsed = parseDirtySignalPayload(rawPayload);
+              if (parsed) dispatchPayload(parsed);
+            } catch (err) {
+              reportError(err);
+            }
+          },
+          () => {
+            // Bun SQL.listen doc: a throwing onlisten is reported as an uncaught exception.
+            try {
+              if (hasListenedOnce) {
+                broadcastReconnectResync();
+              }
+              hasListenedOnce = true;
+            } catch (err) {
+              reportError(err);
+            }
+          },
+        );
+      } catch (err) {
+        listenPromise = undefined;
+        throw err;
+      }
+    })();
+    await listenPromise;
+  };
+
+  return Object.freeze({
+    channel,
+    async start(): Promise<void> {
+      await ensureStarted();
+    },
+    publishLocal(payload: BunDirtySignalPayload): void {
+      dispatchPayload(payload);
+    },
+    async notify(payload: BunDirtySignalPayload): Promise<void> {
+      const encoded = JSON.stringify({
+        topic: payload.topic,
+        tenantId: payload.tenantId,
+        ...(payload.table !== undefined ? { table: payload.table } : {}),
+        ...(payload.op !== undefined ? { op: payload.op } : {}),
+        ...(payload.pk !== undefined ? { pk: payload.pk } : {}),
+        ...(payload.seq !== undefined ? { seq: payload.seq } : {}),
+      });
+      await sql.notify(channel, encoded);
+    },
+    async *subscribe<T = undefined>(
+      subOptions: BunDirtySubscribeOptions<T>,
+    ): AsyncGenerator<BunDirtyHubEvent<T>, void, undefined> {
+      const tenantId = subOptions.tenantId.trim() || "global";
+      const topic = subOptions.topic.trim();
+      const rlsScopeKey = subOptions.rlsScopeKey.trim() || "default";
+      if (!topic) {
+        throw new TypeError("BunDirtySubscribeOptions.topic cannot be empty");
+      }
+      if (subOptions.signal?.aborted) return;
+
+      await ensureStarted();
+      if (closed || subOptions.signal?.aborted) return;
+
+      const maxQueueSize = Math.max(
+        1,
+        Math.min(10_000, Math.trunc(subOptions.maxQueueSize ?? defaultMaxQueueSize)),
+      );
+      const state: SubscriberQueueState<T> = {
+        tenantId,
+        topic,
+        maxQueueSize,
+        queue: [],
+        closed: false,
+        droppedSinceResync: 0,
+      };
+      const entry: SubscriberEntry = {
+        state: state as SubscriberQueueState<unknown>,
+        read: subOptions.read as ((signal: AbortSignal) => Promise<unknown>) | undefined,
+      };
+
+      const topicKey = `${tenantId}\0${topic}`;
+      const bucketKey = `${topicKey}\0${rlsScopeKey}`;
+      let bucket = bucketsByKey.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          bucketKey,
+          topicKey,
+          tenantId,
+          topic,
+          rlsScopeKey,
+          subscribers: new Set(),
+          inFlight: false,
+          dirtyWhileInFlight: false,
+        };
+        bucketsByKey.set(bucketKey, bucket);
+        let topicSet = bucketsByTopicKey.get(topicKey);
+        if (!topicSet) {
+          topicSet = new Set();
+          bucketsByTopicKey.set(topicKey, topicSet);
+        }
+        topicSet.add(bucket);
+      }
+      bucket.subscribers.add(entry);
+      activeSubscribers += 1;
+
+      const onAbort = () => {
+        state.closed = true;
+        const wake = state.wake;
+        if (wake) {
+          state.wake = undefined;
+          wake();
+        }
+      };
+      subOptions.signal?.addEventListener("abort", onAbort, { once: true });
+
+      if (subOptions.emitInitialRead && subOptions.read) {
+        scheduleBucketFlush(bucket, 0);
+      }
+
+      try {
+        while (!state.closed && !closed) {
+          while (state.queue.length > 0) {
+            const next = state.queue.shift()!;
+            yield next;
+            if (state.closed || closed) return;
+          }
+          if (state.closed || closed || subOptions.signal?.aborted) break;
+          await new Promise<void>((resolve) => {
+            state.wake = resolve;
+          });
+        }
+      } finally {
+        state.closed = true;
+        subOptions.signal?.removeEventListener("abort", onAbort);
+        bucket.subscribers.delete(entry);
+        activeSubscribers = Math.max(0, activeSubscribers - 1);
+        if (bucket.subscribers.size === 0) {
+          if (bucket.timer !== undefined) {
+            clearTimeout(bucket.timer);
+            bucket.timer = undefined;
+          }
+          bucketsByKey.delete(bucketKey);
+          const topicSet = bucketsByTopicKey.get(topicKey);
+          if (topicSet) {
+            topicSet.delete(bucket);
+            if (topicSet.size === 0) {
+              bucketsByTopicKey.delete(topicKey);
+            }
+          }
+        }
+      }
+    },
+    stats(): BunRealtimeDirtyHubStats {
+      return {
+        activeSubscribers,
+        activeBuckets: bucketsByKey.size,
+        listening: Boolean(listenSub) || Boolean(streamLoopPromise),
+        lastSeq,
+        notificationsReceived,
+        coalescedReadsExecuted,
+      };
+    },
+    async close(): Promise<void> {
+      if (closed) return;
+      closed = true;
+      streamAbort?.abort();
+      for (const bucket of bucketsByKey.values()) {
+        if (bucket.timer !== undefined) {
+          clearTimeout(bucket.timer);
+          bucket.timer = undefined;
+        }
+        for (const entry of bucket.subscribers) {
+          entry.state.closed = true;
+          const wake = entry.state.wake;
+          if (wake) {
+            entry.state.wake = undefined;
+            wake();
+          }
+        }
+      }
+      bucketsByKey.clear();
+      bucketsByTopicKey.clear();
+      activeSubscribers = 0;
+      const activeSub = listenSub;
+      listenSub = undefined;
+      listenPromise = undefined;
+      if (activeSub) {
+        await activeSub.unlisten().catch((err) => reportError(err));
+      }
+      if (streamLoopPromise) {
+        await streamLoopPromise.catch(() => {});
+        streamLoopPromise = undefined;
+      }
+    },
+  });
+}
