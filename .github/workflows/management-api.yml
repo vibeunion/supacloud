@@ -108,7 +108,7 @@ jobs:
             bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
 
       - name: Install Rust build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
 
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -750,7 +750,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install protobuf compiler for platformd Rust tests
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
       - name: Validate shell script syntax
         run: |
@@ -801,7 +801,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install Rust build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -832,7 +832,7 @@ jobs:
         with:
           workspaces: crates -> target
       - name: Install Rust build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
       - name: Login to Docker Hub
         continue-on-error: true
         uses: docker/login-action@v4
@@ -857,7 +857,7 @@ jobs:
           test "$ready" = "true"
       - name: Initialize supacloud_meta schema with supacloud-platformd init-db
         env:
-          DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@127.0.0.1:5432/postgres
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
         run: |
           cargo run --locked --manifest-path crates/Cargo.toml -p supacloud-platformd -- init-db
       - name: Verify PostgreSQL 18 compatibility tests
