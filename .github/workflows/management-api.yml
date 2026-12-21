@@ -848,7 +848,7 @@ jobs:
           done
       - name: Initialize supacloud_meta schema with supacloud-platformd init-db
         env:
-          DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@127.0.0.1:5432/postgres
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
         run: |
           cargo run --locked --manifest-path crates/Cargo.toml -p supacloud-platformd -- init-db
       - name: Verify PostgreSQL 18 compatibility tests
