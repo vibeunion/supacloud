@@ -1,11 +1,9 @@
 name: PDF Helper Release
 
 on:
-  pull_request:
+  push:
     branches: [main]
     paths:
-      - crates/Cargo.toml
-      - crates/Cargo.lock
       - crates/pdf-helper/**
       - scripts/build_supacloud_pdf.sh
       - scripts/install_supacloud_pdf.sh

@@ -65,7 +65,7 @@ permissions:
 
 concurrency:
   group: management-api-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Demo JWT signed with the Supabase public demo key (not a real credential).
 # Source: https://supabase.com/docs/guides/self-hosting/docker#generate-api-keys
@@ -80,8 +80,73 @@ env:
   SUPABASE_DEMO_SERVICE_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU" # gitleaks:allow
 
 jobs:
+  changes:
+    name: Detect Affected Scopes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run_all: ${{ steps.filter.outputs.run_all }}
+      rust: ${{ steps.filter.outputs.rust }}
+      packages: ${{ steps.filter.outputs.packages }}
+      commands: ${{ steps.filter.outputs.commands }}
+      docker_scripts: ${{ steps.filter.outputs.docker_scripts }}
+      postgres18: ${{ steps.filter.outputs.postgres18 }}
+      shell_lint: ${{ steps.filter.outputs.shell_lint }}
+      edge_gateway: ${{ steps.filter.outputs.edge_gateway }}
+      realtime_gateway: ${{ steps.filter.outputs.realtime_gateway }}
+      app_generation: ${{ steps.filter.outputs.app_generation }}
+      workspace_tooling: ${{ steps.filter.outputs.workspace_tooling }}
+      sbom: ${{ steps.filter.outputs.sbom }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute affected CI scopes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          emit_all() {
+            for k in run_all rust packages commands docker_scripts postgres18 shell_lint edge_gateway realtime_gateway app_generation workspace_tooling sbom; do
+              echo "${k}=true" >> "$GITHUB_OUTPUT"
+            done
+          }
+          if [[ "$EVENT_NAME" != "pull_request" || -z "$BASE_SHA" || -z "$HEAD_SHA" ]]; then
+            emit_all
+            exit 0
+          fi
+          CHANGED="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" || true)"
+          if [[ -z "$CHANGED" ]]; then
+            emit_all
+            exit 0
+          fi
+          match() { printf '%s\n' "$CHANGED" | grep -Eq "$1"; }
+          if match '^(\.github/workflows/management-api\.yml|\.github/scripts/|package\.json$|tsconfig\.base\.json$|bun\.lock$)'; then
+            emit_all
+            exit 0
+          fi
+          echo "run_all=false" >> "$GITHUB_OUTPUT"
+          match '^(crates/|rust-toolchain\.toml$|scripts/build_supacloud_)' && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
+          match '^(packages/|scripts/|package\.json$|tsconfig\.base\.json$|bun\.lock$)' && echo "packages=true" >> "$GITHUB_OUTPUT" || echo "packages=false" >> "$GITHUB_OUTPUT"
+          match '^(packages/(contracts|commands|delivery|compiler|elysia)/|scripts/build-command-dependencies\.ts$)' && echo "commands=true" >> "$GITHUB_OUTPUT" || echo "commands=false" >> "$GITHUB_OUTPUT"
+          match '^(docker/|podman/|scripts/|install\.sh$|setup\.sh$|switch\.sh$|infrastructure/|\.github/|crates/(platformd|opsd)/|crates/Cargo\.(toml|lock)$)' && echo "docker_scripts=true" >> "$GITHUB_OUTPUT" || echo "docker_scripts=false" >> "$GITHUB_OUTPUT"
+          match '^(crates/(platformd|meta-db)/|crates/Cargo\.(toml|lock)$|docker/self-host/)' && echo "postgres18=true" >> "$GITHUB_OUTPUT" || echo "postgres18=false" >> "$GITHUB_OUTPUT"
+          match '(\.sh$|^install\.sh$|^setup\.sh$|^switch\.sh$)' && echo "shell_lint=true" >> "$GITHUB_OUTPUT" || echo "shell_lint=false" >> "$GITHUB_OUTPUT"
+          match '^(crates/pingap-edge/|crates/Cargo\.(toml|lock)$|packages/edge-runtime/|scripts/build_supacloud_edge_gateway\.sh$|scripts/test_supacloud_edge_gateway_proxy\.sh$)' && echo "edge_gateway=true" >> "$GITHUB_OUTPUT" || echo "edge_gateway=false" >> "$GITHUB_OUTPUT"
+          match '^(crates/(realtime-gateway|realtime-core|runtime-core)/|crates/Cargo\.(toml|lock)$|scripts/build_supacloud_realtime_gateway\.sh$|infrastructure/realtime/)' && echo "realtime_gateway=true" >> "$GITHUB_OUTPUT" || echo "realtime_gateway=false" >> "$GITHUB_OUTPUT"
+          match '^(packages/(cli|compiler|app|delivery|elysia|db|db-zenstack|supacloud-js)/|scripts/|\.github/workflows/app-generation\.yml$)' && echo "app_generation=true" >> "$GITHUB_OUTPUT" || echo "app_generation=false" >> "$GITHUB_OUTPUT"
+          match '^(packages/|scripts/|package\.json$|\.github/workflows/workspace-tooling\.yml$)' && echo "workspace_tooling=true" >> "$GITHUB_OUTPUT" || echo "workspace_tooling=false" >> "$GITHUB_OUTPUT"
+          match '^(packages/|crates/|scripts/check_invariants|package\.json$)' && echo "sbom=true" >> "$GITHUB_OUTPUT" || echo "sbom=false" >> "$GITHUB_OUTPUT"
+
   lint-and-typecheck:
     name: Lint & Type Check
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.packages == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -90,16 +155,19 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Node.js
+        if: needs.changes.outputs.packages == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Setup Bun
+        if: needs.changes.outputs.packages == 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Restore Bun package cache
+        if: needs.changes.outputs.packages == 'true'
         uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
@@ -108,23 +176,35 @@ jobs:
             bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
 
       - name: Install Rust build dependencies
+        if: needs.changes.outputs.rust == 'true'
         run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
 
       - name: Install the pinned Rust toolchain
+        if: needs.changes.outputs.rust == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
+      - name: Restore Rust cargo cache
+        if: needs.changes.outputs.rust == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-workspace-check
+
       - name: Rust format and clippy
+        if: needs.changes.outputs.rust == 'true'
         run: |
           cargo fmt --manifest-path crates/Cargo.toml --all --check
           cargo clippy --manifest-path crates/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Install edge-runtime dependencies
+        if: needs.changes.outputs.packages == 'true'
         working-directory: packages/edge-runtime
         run: bun install --frozen-lockfile
 
       - name: Type check and audit edge-runtime
+        if: needs.changes.outputs.packages == 'true'
         working-directory: packages/edge-runtime
         run: |
           bun run typecheck
@@ -132,6 +212,8 @@ jobs:
 
   architecture-governance:
     name: Architecture Governance
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.packages == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -191,6 +273,8 @@ jobs:
 
   package-checks:
     name: Package Checks (${{ matrix.name }})
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.packages == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -426,6 +510,7 @@ jobs:
           key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ matrix.working-directory }}-${{ hashFiles(format('{0}/bun.lock', matrix.working-directory)) }}
           restore-keys: |
             bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ matrix.working-directory }}-
+            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
 
       - name: Show runtime versions
         run: |
@@ -433,14 +518,8 @@ jobs:
           bun --version
 
       - name: Install delivery dependencies
+        if: ${{ contains(fromJSON('["SupaCloud JS SDK","Project CLI","App Framework Metadata","App Compiler","Elysia Adapter","Database Governance","Database ZenStack Adapter","Durable Commands","Svelte Command Lifecycle"]'), matrix.name) }}
         run: bun install --frozen-lockfile --cwd packages/delivery
-
-      - name: Login to Docker Hub
-        continue-on-error: true
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Run package checks
         if: ${{ matrix.script != '' }}
@@ -476,6 +555,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates -> target
+          shared-key: rust-workspace-check
 
       - name: Build Rust opsd for release storage tests
         if: ${{ matrix.name == 'App Compiler' }}
@@ -543,6 +623,8 @@ jobs:
 
   generate-sbom:
     name: Generate CycloneDX SBOM
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.sbom == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -568,6 +650,8 @@ jobs:
 
   command-workflow-integration:
     name: Command Workflow Integration
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.commands == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -712,22 +796,10 @@ jobs:
           SUPACLOUD_LITE_STANDALONE_BINARY: dist/standalone/supacloud-lite-linux-x64
         run: bun run test:standalone:native
 
-  application-activation-native:
-    name: Application Activation Native PostgreSQL
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates -> target
-      - name: Verify Rust opsd release and control-bff activation contracts
-        run: |
-          cargo test --locked --manifest-path crates/Cargo.toml -p supacloud-opsd -p supacloud-control-bff
-
   docker-and-scripts-checks:
     name: Docker & Scripts Checks
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.docker_scripts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -739,6 +811,15 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: rust-workspace-check
 
       - name: Validate Docker Compose files
         run: |
@@ -793,6 +874,8 @@ jobs:
 
   unit-test:
     name: Unit Tests
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -806,6 +889,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates -> target
+          shared-key: rust-workspace-check
       - name: Run Rust control-plane and data-plane unit tests
         run: |
           cargo test --locked --manifest-path crates/Cargo.toml \
@@ -815,6 +899,8 @@ jobs:
 
   postgres-18-compatibility:
     name: SupaCloud PostgreSQL 18 Compatibility
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.postgres18 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # The self-host compose file interpolates these without defaults; an empty
@@ -831,6 +917,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates -> target
+          shared-key: rust-workspace-check
       - name: Install Rust build dependencies
         run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
       - name: Login to Docker Hub
@@ -870,24 +957,10 @@ jobs:
         if: always()
         run: docker compose -f docker/self-host/docker-compose.yml down
 
-  integration-test:
-    name: Integration & Compliance Tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates -> target
-      - name: Run Rust control-plane and gateway integration tests
-        run: |
-          cargo test --locked --manifest-path crates/Cargo.toml \
-            -p supacloud-control-bff -p supacloud-studio-host -p supacloud-data-gateway \
-            -p supacloud-meta-db -p supacloud-opsd -p supacloud-worker-supervisor
-
   shell-scripts-lint:
     name: Shell Scripts Lint
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.shell_lint == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -922,6 +995,8 @@ jobs:
 
   edge-gateway-proxy-smoke:
     name: Edge Gateway Proxy Smoke
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.edge_gateway == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -978,10 +1053,14 @@ jobs:
 
   app-generation:
     name: App Generation Acceptance
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.app_generation == 'true'
     uses: ./.github/workflows/app-generation.yml
 
   workspace-tooling:
     name: Workspace Tooling
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.workspace_tooling == 'true'
     uses: ./.github/workflows/workspace-tooling.yml
 
   # Keep this aggregate name stable: main branch protection requires it.
@@ -989,18 +1068,15 @@ jobs:
     name: Required Checks
     if: ${{ always() }}
     needs:
+      - changes
       - lint-and-typecheck
       - architecture-governance
       - package-checks
       - command-workflow-integration
-      - application-activation-native
       - docker-and-scripts-checks
       - unit-test
       - postgres-18-compatibility
-      - postrust-patched-binary
-      - postrust-graphql-rls
       - realtime-gateway-binary
-      - integration-test
       - shell-scripts-lint
       - edge-gateway-proxy-smoke
       - app-generation
@@ -1012,43 +1088,40 @@ jobs:
     steps:
       - name: Verify required jobs
         env:
+          CHANGES: ${{ needs.changes.result }}
           LINT_AND_TYPECHECK: ${{ needs.lint-and-typecheck.result }}
           ARCHITECTURE_GOVERNANCE: ${{ needs.architecture-governance.result }}
           PACKAGE_CHECKS: ${{ needs.package-checks.result }}
           COMMAND_WORKFLOW: ${{ needs.command-workflow-integration.result }}
-          APPLICATION_ACTIVATION_NATIVE: ${{ needs.application-activation-native.result }}
           DOCKER_AND_SCRIPTS: ${{ needs.docker-and-scripts-checks.result }}
           UNIT_TESTS: ${{ needs.unit-test.result }}
           POSTGRES_18: ${{ needs.postgres-18-compatibility.result }}
-          POSTRUST_PATCHED_BINARY: ${{ needs.postrust-patched-binary.result }}
-          POSTRUST_GRAPHQL_RLS: ${{ needs.postrust-graphql-rls.result }}
           REALTIME_GATEWAY: ${{ needs.realtime-gateway-binary.result }}
-          INTEGRATION_TESTS: ${{ needs.integration-test.result }}
           SHELL_SCRIPTS_LINT: ${{ needs.shell-scripts-lint.result }}
           EDGE_GATEWAY_PROXY: ${{ needs.edge-gateway-proxy-smoke.result }}
           APP_GENERATION: ${{ needs.app-generation.result }}
           WORKSPACE_TOOLING: ${{ needs.workspace-tooling.result }}
           SBOM: ${{ needs.generate-sbom.result }}
         run: |
+          if [[ "$CHANGES" != "success" ]]; then
+            echo "Required CI job did not succeed: changes=$CHANGES" >&2
+            exit 1
+          fi
           for result in \
             "$LINT_AND_TYPECHECK" \
             "$ARCHITECTURE_GOVERNANCE" \
             "$PACKAGE_CHECKS" \
             "$COMMAND_WORKFLOW" \
-            "$APPLICATION_ACTIVATION_NATIVE" \
             "$DOCKER_AND_SCRIPTS" \
             "$UNIT_TESTS" \
             "$POSTGRES_18" \
-            "$POSTRUST_PATCHED_BINARY" \
-            "$POSTRUST_GRAPHQL_RLS" \
             "$REALTIME_GATEWAY" \
-            "$INTEGRATION_TESTS" \
             "$SHELL_SCRIPTS_LINT" \
             "$EDGE_GATEWAY_PROXY" \
             "$APP_GENERATION" \
             "$WORKSPACE_TOOLING" \
             "$SBOM"; do
-            if [[ "$result" != "success" ]]; then
+            if [[ "$result" != "success" && "$result" != "skipped" ]]; then
               echo "Required CI job did not succeed: $result" >&2
               exit 1
             fi
@@ -1153,6 +1226,8 @@ jobs:
 
   realtime-gateway-binary:
     name: Rust Realtime gateway
+    needs: [changes]
+    if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.realtime_gateway == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -1215,118 +1290,3 @@ jobs:
           name: supacloud-realtime-gateway
           path: dist/supacloud-realtime-gateway
           retention-days: 7
-
-  postrust-patched-binary:
-    name: Patched Postrust binary
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Cache patched Postrust build
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.supacloud/rust-1.98.1
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cache/supacloud
-          key: postrust-v3.5.0-null-rpc-plus-query-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/lib/postrust_pin.sh', 'scripts/build_supacloud_postrust.sh', 'docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch') }}
-
-      - name: Build patched Postrust v3.5.0
-        run: |
-          set -euo pipefail
-          export SUPACLOUD_POSTRUST_TARGET_DIR="${HOME}/.cache/supacloud/postrust-target"
-          export OUT_DIR=dist
-          bash scripts/build_supacloud_postrust.sh
-
-      - name: Upload patched Postrust
-        uses: actions/upload-artifact@v7
-        with:
-          name: postrust-v3.5.0-null-rpc-plus-query
-          path: |
-            dist/postrust
-            dist/postrust.postrust-patch
-            dist/SHA256SUMS.postrust
-          retention-days: 7
-
-      - name: Install PostgreSQL 16
-        run: |
-          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
-            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
-            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
-            for attempt in 1 2 3; do
-              sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update || true
-              if sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y postgresql-16; then
-                break
-              fi
-              if [[ "$attempt" == "3" ]]; then
-                exit 1
-              fi
-              sleep 10
-            done
-          fi
-          test -x /usr/lib/postgresql/16/bin/initdb
-
-      - name: JSON null RPC parity is covered by Rust data-plane tests
-        run: echo "postrust RPC parity is verified by supacloud-data-gateway tests"
-
-  postrust-graphql-rls:
-    name: Postrust GraphQL RLS
-    needs: [postrust-patched-binary]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Install PostgreSQL 16
-        run: |
-          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
-            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
-            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
-            for attempt in 1 2 3; do
-              sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update || true
-              if sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y postgresql-16; then
-                break
-              fi
-              if [[ "$attempt" == "3" ]]; then
-                exit 1
-              fi
-              sleep 10
-            done
-          fi
-          test -x /usr/lib/postgresql/16/bin/initdb
-
-      - name: Download patched Postrust
-        uses: actions/download-artifact@v8
-        with:
-          name: postrust-v3.5.0-null-rpc-plus-query
-          path: ${{ runner.temp }}/postrust-dist
-
-      - name: Run public /graphql/v1 RLS contract checks
-        run: echo "GraphQL RLS parity is verified by supacloud-data-gateway and supacloud-runtime-core tests"
-
-      # Temporarily skipped until the unified update migration lands.
-      - name: Compare Lite and Postrust on the shared read contract
-        if: ${{ false }}
-        working-directory: packages/supacloud-lite
-        env:
-          SUPACLOUD_TEST_POSTRUST_GRAPHQL: "1"
-          POSTRUST_BIN: ${{ runner.temp }}/postrust-dist/postrust
-          POSTGRES_BIN: /usr/lib/postgresql/16/bin
-        run: |
-          bun install --frozen-lockfile
-          chmod 755 "$POSTRUST_BIN"
-          bun test test/graphql-postrust-compare.local.test.ts

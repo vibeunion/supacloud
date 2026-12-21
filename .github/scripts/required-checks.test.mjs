@@ -110,13 +110,21 @@ test('Edge Gateway Cargo caches never replace native build and smoke checks', ()
   assert.match(job('edge-gateway-proxy-smoke'), /bash scripts\/test_supacloud_edge_gateway_proxy\.sh/);
 });
 
-test('the aggregate succeeds only when all required jobs succeed', () => {
+test('the aggregate succeeds when changes succeeds and gated jobs succeed or are skipped', () => {
   const result = runGate();
   assert.equal(result.status, 0, result.stderr);
+  const skippedOverrides = Object.fromEntries(
+    mappings.filter(([, id]) => id !== 'changes').map(([key]) => [key, 'skipped']),
+  );
+  const skippedResult = runGate(skippedOverrides);
+  assert.equal(skippedResult.status, 0, skippedResult.stderr);
 });
 
 for (const [variable, id] of mappings) {
-  for (const state of ['failure', 'cancelled', 'skipped', '']) {
+  const rejectedStates = id === 'changes'
+    ? ['failure', 'cancelled', 'skipped', '']
+    : ['failure', 'cancelled', ''];
+  for (const state of rejectedStates) {
     test(`${id}: ${state || 'missing'} result rejects the aggregate`, () => {
       const result = runGate({ [variable]: state });
       assert.equal(result.status, 1, result.stderr);
