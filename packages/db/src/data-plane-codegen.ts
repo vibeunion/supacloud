@@ -1239,7 +1239,9 @@ export function emitHybridSearchProjection(zmodelSource: string): EmittedHybridS
         `LANGUAGE sql`,
         `STABLE`,
         `SECURITY INVOKER`,
-        `SET search_path = 'public, extensions'`,
+        // Unquoted list: a single-quoted value is stored as one schema name containing a comma,
+        // which makes the SQL body fail validation with `operator does not exist: vector <=>`.
+        `SET search_path = public, extensions`,
         `AS $fn$`,
         `  WITH fts AS (`,
         `    SELECT t.${quoteIdent(pkColumn)}::text AS "id",`,
