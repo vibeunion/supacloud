@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
@@ -5,9 +6,18 @@ import { lintArchitectureRules, lintEnvContract, type SourceTextFile } from "./a
 import { lintClientDataQueries } from "./client-query-lint";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
+import { canonical } from "./delivery-files";
 import { lintRlsIndexes } from "./rls-index-lint";
 import { lintSliceHygiene } from "./slice-hygiene";
 import type { ApplicationGraph, CompileOptions, Diagnostic } from "./types";
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function cloneDiagnostics(items: readonly Diagnostic[]): Diagnostic[] {
+  return items.map((item) => ({ ...item }));
+}
 
 async function collectDirectoryFiles(
   baseDir: string,
@@ -50,6 +60,7 @@ export async function runDeepGovernanceChecks(input: {
   readonly catalog?: DataCatalogDocument;
 }): Promise<Diagnostic[]> {
   const { graph, options } = input;
+  const stageCache = options.cache ? (options.cache.stageCache ??= {}) : undefined;
   const projectRoot = dirname(options.rootDir);
   const outDirName = basename(options.outDir);
   const serverSkipDirs = new Set(["node_modules", ".git", "dist", outDirName]);
@@ -99,12 +110,35 @@ export async function runDeepGovernanceChecks(input: {
   }
 
   if (catalog) {
+    const catalogHash = stageCache?.zmodel?.catalog === catalog
+      ? stageCache.zmodel.catalogHash
+      : sha256Hex(canonical(catalog));
+    const sqlLintCache = stageCache ? (stageCache.sqlCatalogLintByFile ??= new Map()) : undefined;
+    const activeServerFiles = new Set<string>();
     for (const src of serverFiles) {
-      diagnostics.push(...lintSqlAgainstCatalog({
+      activeServerFiles.add(src.file);
+      const contentHash = sha256Hex(src.content);
+      const cached = sqlLintCache?.get(src.file);
+      if (cached && cached.catalogHash === catalogHash && cached.contentHash === contentHash) {
+        diagnostics.push(...cloneDiagnostics(cached.diagnostics));
+        continue;
+      }
+      const fileDiags = lintSqlAgainstCatalog({
         sourceText: src.content,
         file: src.file,
         catalog,
-      }));
+      });
+      sqlLintCache?.set(src.file, {
+        catalogHash,
+        contentHash,
+        diagnostics: cloneDiagnostics(fileDiags),
+      });
+      diagnostics.push(...fileDiags);
+    }
+    if (sqlLintCache) {
+      for (const key of [...sqlLintCache.keys()]) {
+        if (!activeServerFiles.has(key)) sqlLintCache.delete(key);
+      }
     }
   }
 
@@ -114,20 +148,6 @@ export async function runDeepGovernanceChecks(input: {
     try {
       zmodelText = await readFile(zmodelPath, "utf8");
       const relZmodel = relative(projectRoot, zmodelPath).replaceAll("\\", "/") || "schema.zmodel";
-      let projectedPolicies: Array<{
-        readonly schema?: string;
-        readonly table: string;
-        readonly name: string;
-        readonly usingExpr?: string;
-        readonly checkExpr?: string;
-      }> = [];
-      try {
-        const { emitPolicyRls } = await import("@supacloud/db/source-contracts");
-        const emitted = emitPolicyRls(zmodelText, { roles: ["anon", "authenticated"] });
-        projectedPolicies = [...emitted.policies];
-      } catch {
-        // Policy projection syntax errors are reported by source-contracts / catalog compilation.
-      }
       const sqlDirs = ["migrations", "supabase/migrations", "db/migrations", "db/migration-candidates", "db/policies"];
       const hasSqlDir = sqlDirs.some((relDir) => existsSync(join(projectRoot, relDir)));
       const migrationChunks: string[] = [];
@@ -136,12 +156,43 @@ export async function runDeepGovernanceChecks(input: {
         for (const f of sqlFiles) migrationChunks.push(f.content);
       }
       const combinedMigrationSql = migrationChunks.join("\n");
-      diagnostics.push(...lintRlsIndexes({
-        file: relZmodel,
+      const rlsInputHash = sha256Hex(JSON.stringify({
+        relZmodel,
         zmodelText,
-        ...(hasSqlDir && projectedPolicies.length > 0 ? { policies: projectedPolicies } : {}),
-        ...(combinedMigrationSql ? { indexSql: combinedMigrationSql, policySql: combinedMigrationSql } : {}),
+        hasSqlDir,
+        combinedMigrationSql,
       }));
+      if (stageCache?.rlsIndexLint?.inputHash === rlsInputHash) {
+        diagnostics.push(...cloneDiagnostics(stageCache.rlsIndexLint.diagnostics));
+      } else {
+        let projectedPolicies: Array<{
+          readonly schema?: string;
+          readonly table: string;
+          readonly name: string;
+          readonly usingExpr?: string;
+          readonly checkExpr?: string;
+        }> = [];
+        try {
+          const { emitPolicyRls } = await import("@supacloud/db/source-contracts");
+          const emitted = emitPolicyRls(zmodelText, { roles: ["anon", "authenticated"] });
+          projectedPolicies = [...emitted.policies];
+        } catch {
+          // Policy projection syntax errors are reported by source-contracts / catalog compilation.
+        }
+        const rlsDiagnostics = lintRlsIndexes({
+          file: relZmodel,
+          zmodelText,
+          ...(hasSqlDir && projectedPolicies.length > 0 ? { policies: projectedPolicies } : {}),
+          ...(combinedMigrationSql ? { indexSql: combinedMigrationSql, policySql: combinedMigrationSql } : {}),
+        });
+        if (stageCache) {
+          stageCache.rlsIndexLint = {
+            inputHash: rlsInputHash,
+            diagnostics: cloneDiagnostics(rlsDiagnostics),
+          };
+        }
+        diagnostics.push(...rlsDiagnostics);
+      }
     } catch {
       // Missing/unreadable zmodel is handled by loadCatalogFromZModel when explicitly configured.
     }

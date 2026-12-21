@@ -387,7 +387,7 @@ export class LifecycleController {
         (await ts.forEachChildAsync(node, visit));
       };
       (await visit(sourceFile));
-      expect(hits).toEqual({ instance: 3, init: 1, teardown: 1, handlerCall: 3 });
+      expect(hits).toEqual({ instance: 3, init: 1, teardown: 1, handlerCall: 4 });
       const generated = await import(pathToFileURL(join(root, "generated/application.ts")).href);
       const [module] = generated.createCompiledModules() as Array<{
         createServices: (deps: Record<string, unknown>, imported: Record<string, Record<string, unknown>>) => Record<string, unknown>;

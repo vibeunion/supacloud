@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { createSemanticLens, createSemanticSnapshot, diagnoseSemanticConflicts, diffSemanticSnapshots, parseSemanticSnapshot } from "./semantic";
+import {
+  computeContractStageSignature,
+  createSemanticLens,
+  createSemanticSnapshot,
+  diagnoseSemanticConflicts,
+  diffSemanticSnapshots,
+  parseSemanticSnapshot,
+} from "./semantic";
 import type { ApplicationGraph } from "./types";
 
 const graph = (overrides: Partial<ApplicationGraph> = {}): ApplicationGraph => ({
@@ -140,5 +147,137 @@ describe("semantic identity", () => {
     expect(() => parseSemanticSnapshot({ ...snapshot, nodes: [{ ...snapshot.nodes[0]!, kind: "unknown" }] })).toThrow(/nodes/);
     // A persisted `lens` document wraps the snapshot; the diff accepts both forms.
     expect(parseSemanticSnapshot({ schema: "supacloud.semantic-lens.v1", snapshot }).semanticHash).toBe(snapshot.semanticHash);
+  });
+
+  test("tracks in-place routeSchemas structural edits on contract nodes while preserving bare graph compatibility", () => {
+    const baseMod = graph().modules[0]!;
+    const baseCtrl = baseMod.controllers[0]!;
+    const baseRoute = baseCtrl.routes[0]!;
+
+    const bareGraph = graph({
+      modules: [{
+        ...baseMod,
+        controllers: [{
+          ...baseCtrl,
+          schemaImports: { ApproveResponse: "./contracts" },
+          routes: [{ ...baseRoute, response: "ApproveResponse" }],
+        }],
+      }],
+    });
+    const bareSnapshot = createSemanticSnapshot(bareGraph);
+    const bareContractNode = bareSnapshot.nodes.find(n => n.kind === "contract");
+    expect(bareContractNode?.value).not.toHaveProperty("schemaDigests");
+
+    const v1Graph: ApplicationGraph = {
+      ...bareGraph,
+      routeSchemas: {
+        "contracts:ApproveResponse": {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+        },
+      },
+    };
+    const v2Graph: ApplicationGraph = {
+      ...bareGraph,
+      routeSchemas: {
+        "contracts:ApproveResponse": {
+          type: "object",
+          properties: { ok: { type: "boolean" }, receiptId: { type: "string" } },
+          required: ["ok", "receiptId"],
+        },
+      },
+    };
+
+    const snap1 = createSemanticSnapshot(v1Graph);
+    const snap2 = createSemanticSnapshot(v2Graph);
+    expect(snap1.semanticHash).not.toBe(snap2.semanticHash);
+    expect(computeContractStageSignature(v1Graph)).not.toBe(computeContractStageSignature(v2Graph));
+
+    const diff = diffSemanticSnapshots(snap1, snap2);
+    expect(diff.requiresRegeneration).toBe(true);
+    const contractChange = diff.changes.find(c => c.category === "contract");
+    expect(contractChange).toBeDefined();
+    expect(contractChange?.risk).toBe("breaking");
+    expect(contractChange?.reasons).toContain("schemaDigests.response");
+  });
+
+  test("tracks job schemaDigests and keeps computeContractStageSignature invariant under DI wiring changes", () => {
+    const baseMod = graph().modules[0]!;
+    const jobBase: ApplicationGraph = graph({
+      modules: [{
+        ...baseMod,
+        providers: [{
+          token: "OrderService",
+          tokenKind: "class",
+          kind: "class",
+          useClass: "OrderService",
+          scope: "application",
+          deps: [],
+          exported: false,
+          file: "order.service.ts",
+          line: 1,
+        }],
+        jobs: [{
+          name: "orders.sync",
+          className: "SyncOrdersJob",
+          serviceKey: "syncOrdersJob",
+          scope: "job",
+          input: "SyncInput",
+          schemaKinds: { input: "declared" },
+          schemaImports: { SyncInput: "./job-contracts" },
+        }],
+      }],
+      routeSchemas: {
+        "job-contracts:SyncInput": {
+          type: "object",
+          properties: { batchSize: { type: "integer" } },
+        },
+      },
+    });
+
+    const jobSchemaEdited: ApplicationGraph = {
+      ...jobBase,
+      routeSchemas: {
+        "job-contracts:SyncInput": {
+          type: "object",
+          properties: { batchSize: { type: "integer" }, dryRun: { type: "boolean" } },
+        },
+      },
+    };
+    const jobSnap1 = createSemanticSnapshot(jobBase);
+    const jobSnap2 = createSemanticSnapshot(jobSchemaEdited);
+    expect(jobSnap1.semanticHash).not.toBe(jobSnap2.semanticHash);
+    expect(computeContractStageSignature(jobBase)).not.toBe(computeContractStageSignature(jobSchemaEdited));
+    const jobDiff = diffSemanticSnapshots(jobSnap1, jobSnap2);
+    expect(jobDiff.changes.some(c => c.category === "job" && c.risk === "breaking" && c.reasons.includes("schemaDigests.input"))).toBe(true);
+
+    // Mutate only internal DI provider & controller constructor dependencies
+    const diEdited: ApplicationGraph = {
+      ...jobBase,
+      modules: [{
+        ...jobBase.modules[0]!,
+        providers: [
+          ...jobBase.modules[0]!.providers,
+          {
+            token: "AuditHelper",
+            tokenKind: "class",
+            kind: "class",
+            useClass: "AuditHelper",
+            scope: "application",
+            deps: ["OrderService"],
+            exported: false,
+            file: "audit.helper.ts",
+            line: 5,
+          },
+        ],
+        controllers: [{
+          ...jobBase.modules[0]!.controllers[0]!,
+          deps: ["OrderService", "AuditHelper"],
+        }],
+      }],
+    };
+    expect(computeContractStageSignature(jobBase)).toBe(computeContractStageSignature(diEdited));
+    expect(createSemanticSnapshot(jobBase).semanticHash).not.toBe(createSemanticSnapshot(diEdited).semanticHash);
   });
 });

@@ -52,7 +52,8 @@ import {
   generateRlsMatrixTestsFromCatalog,
   generateUiCatalogFromCatalog,
 } from "./vibecoding-generators";
-import { createSemanticSnapshot } from "./semantic";
+import { canonical, digest } from "./delivery-files";
+import { computeContractStageSignature, createSemanticSnapshot } from "./semantic";
 import { featureTransitionForRoute } from "./feature";
 import { resolveModuleBoundaries } from "./profiles";
 import { createExecutionPlans } from "./inspect";
@@ -60,6 +61,7 @@ import { dependencyFlags, moduleDependencies, resolveDependency } from "./di-res
 import {
   classifyNativeRoutePipelineReasons,
   collectCompiledRouteValidators,
+  extractCatalogRouteSchemas,
   type CollectedCompiledRouteValidators,
 } from "./route-schema-aot";
 import {
@@ -71,7 +73,11 @@ import {
   renderInlineTypeBoxValidatorsBlock,
 } from "./typebox-aot";
 import type { TSchema } from "typebox";
-import type { CompilerHostTarget } from "./types";
+import type {
+  CompilerHostTarget,
+  CompilerIncrementalStage,
+  CompilerStageCache,
+} from "./types";
 
 function usesDirectInvoker(controller: ControllerNode, route: RouteNode): boolean {
   return factoryOfScope(controller.scope) === "services"
@@ -611,6 +617,12 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   };
   /** Incremental emitter state. Unchanged artifacts are not rewritten. */
   artifactHashes?: Map<string, string>;
+  /** Roslyn-style fine-grained semantic stage memoization cache. */
+  stageCache?: CompilerStageCache;
+  /** Precomputed canonical digest of options.catalog when available. */
+  catalogHash?: string;
+  /** Whether ZModel catalog compilation hit the input cache on this compile pass. */
+  zmodelCatalogReused?: boolean;
 }
 
 export interface RenderedArtifacts {
@@ -681,306 +693,328 @@ export function renderApplication(
       providers: mod.providers.filter((p) => p.providedIn !== "root" || p.multi || referencedTokens.has(p.token) || p.exported),
     }));
   }
+
+  const stageCache = options.stageCache;
+  const reusedStages: CompilerIncrementalStage[] = [];
+  const regeneratedStages: CompilerIncrementalStage[] = [];
+  const recordStage = (stage: CompilerIncrementalStage, reused: boolean): void => {
+    if (reused) reusedStages.push(stage);
+    else regeneratedStages.push(stage);
+  };
+
   const hostTarget: CompilerHostTarget = options.hostTarget ?? "bun-native";
   const omitRuntimeSchemas: boolean = options.omitRuntimeSchemas ?? (hostTarget === "bun-native");
   const effectiveGenerateRouteValidators =
     options.staticRouteValidators !== undefined
       ? (options.generateRouteValidators === true)
       : (options.generateRouteValidators !== false);
-  const routeValidators = collectCompiledRouteValidators(graph, modules, {
-    generateRouteValidators: effectiveGenerateRouteValidators,
-    ...(options.generateRouteDecoders === undefined ? {} : { generateRouteDecoders: options.generateRouteDecoders }),
-    ...(options.generateResponseSerializers === undefined ? {} : { generateResponseSerializers: options.generateResponseSerializers }),
-    ...(options.generateValidators === undefined ? {} : { generateValidators: options.generateValidators }),
-    ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
-  });
-  const imports = new ImportManager(new Set(["CompiledApplicationModule"]));
+  const catalogHash = options.catalog
+    ? (options.catalogHash ?? digest(canonical(options.catalog)))
+    : "";
+  const zmodelSourceHash = options.zmodelSource
+    ? createHash("sha256").update(options.zmodelSource).digest("hex")
+    : "";
+  const projectRoot = dirname(options.outDir) === options.rootDir ? options.rootDir : dirname(options.rootDir);
 
-  const factorySections: string[] = [];
-  const descriptorEntries: string[] = [];
-  for (const module of modules) {
-    const gen = new ModuleGenerator(
-      graph,
-      module,
-      imports,
-      routeValidators,
-      options.staticRouteValidators,
-      hostTarget,
-      omitRuntimeSchemas,
-    );
-    factorySections.push(...gen.renderFactories());
-    descriptorEntries.push(gen.renderDescriptor());
+  // Stage 1: ZModel & Catalog-derived pure data artifacts
+  const shouldEmitContractSnapshot = options.catalog !== undefined && (
+    options.generateContractSnapshot === true
+    || (options.generateContractSnapshot !== false && existsSync(join(projectRoot, ".supacloud", "contract-snapshot.json")))
+  );
+  const catalogArtifactsStageHash = digest(canonical({
+    catalogHash,
+    zmodelSourceHash,
+    piiRedactors: options.piiRedactors ?? [],
+    generateFactories: Boolean(options.generateFactories),
+    generateUiCatalog: Boolean(options.generateUiCatalog),
+    generateRlsMatrixTests: Boolean(options.generateRlsMatrixTests),
+    generateFsm: options.generateFsm ?? null,
+    generateHybridSearch: options.generateHybridSearch ?? null,
+    generateDevPersonas: Boolean(options.generateDevPersonas),
+    generateOutboxEvents: options.generateOutboxEvents ?? null,
+    generateApprovals: options.generateApprovals ?? null,
+    generateOfficeContracts: Boolean(options.generateOfficeContracts),
+    shouldEmitContractSnapshot,
+  }));
+  let piiCode: string | undefined;
+  let modelsSchemaCode: string | undefined;
+  let txCode: string | undefined;
+  let factoriesCode: string | undefined;
+  let uiCatalogCode: string | undefined;
+  let rlsMatrixCode: string | undefined;
+  let fsmCode: string | undefined;
+  let hybridSearchCode: string | undefined;
+  let devPersonasCode: string | undefined;
+  let outboxEventsCode: string | undefined;
+  let approvalsCode: string | undefined;
+  let officeContractsCode: string | undefined;
+  let contractSnapshotJson: string | undefined;
+  let catalogArtifactsReused = false;
+
+  if (stageCache?.catalogArtifacts?.stageHash === catalogArtifactsStageHash) {
+    catalogArtifactsReused = true;
+    const cachedCatalog = stageCache.catalogArtifacts;
+    piiCode = cachedCatalog.piiCode;
+    modelsSchemaCode = cachedCatalog.modelsSchemaCode;
+    txCode = cachedCatalog.txCode;
+    factoriesCode = cachedCatalog.factoriesCode;
+    uiCatalogCode = cachedCatalog.uiCatalogCode;
+    rlsMatrixCode = cachedCatalog.rlsMatrixCode;
+    fsmCode = cachedCatalog.fsmCode;
+    hybridSearchCode = cachedCatalog.hybridSearchCode;
+    devPersonasCode = cachedCatalog.devPersonasCode;
+    outboxEventsCode = cachedCatalog.outboxEventsCode;
+    approvalsCode = cachedCatalog.approvalsCode;
+    officeContractsCode = cachedCatalog.officeContractsCode;
+    contractSnapshotJson = cachedCatalog.contractSnapshotJson;
+  } else {
+    const zmodelPiiSpecs = options.catalog && options.zmodelSource
+      ? extractPiiRedactorsFromZModel(options.catalog, options.zmodelSource)
+      : [];
+    const mergedPiiSpecs = [
+      ...(options.piiRedactors ?? []),
+      ...zmodelPiiSpecs.filter((zp) => !(options.piiRedactors ?? []).some((ep) => ep.name === zp.name)),
+    ];
+    piiCode = mergedPiiSpecs.length > 0
+      ? renderPiiRedactorsModule(mergedPiiSpecs).code
+      : undefined;
+    modelsSchemaCode = options.catalog ? generateModelSchemasFromCatalog(options.catalog) : undefined;
+    txCode = options.catalog ? generateTypedCommandTxFromCatalog(options.catalog) : undefined;
+    factoriesCode = options.generateFactories && options.catalog
+      ? generateModelFactoriesFromCatalog(options.catalog, options.zmodelSource)
+      : undefined;
+    uiCatalogCode = options.generateUiCatalog && options.catalog
+      ? generateUiCatalogFromCatalog(options.catalog, options.zmodelSource)
+      : undefined;
+    rlsMatrixCode = options.generateRlsMatrixTests && options.catalog
+      ? generateRlsMatrixTestsFromCatalog(options.catalog, options.zmodelSource)
+      : undefined;
+    const hasFsmMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:transitions"));
+    fsmCode = options.catalog && (options.generateFsm === true || (options.generateFsm !== false && hasFsmMeta))
+      ? generateFsmFromCatalog(options.catalog, options.zmodelSource)
+      : undefined;
+    const hasHybridMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:hybridSearch"));
+    hybridSearchCode = options.catalog && (options.generateHybridSearch === true || (options.generateHybridSearch !== false && hasHybridMeta))
+      ? generateHybridSearchClientFromCatalog(options.catalog, options.zmodelSource)
+      : undefined;
+    devPersonasCode = options.generateDevPersonas && options.catalog
+      ? generateDevPersonasFromCatalog(options.catalog, options.zmodelSource)
+      : undefined;
+    const hasOutboxMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:outbox"));
+    outboxEventsCode = options.catalog && (options.generateOutboxEvents === true || (options.generateOutboxEvents !== false && hasOutboxMeta))
+      ? generateOutboxEventSchemasFromCatalog(options.catalog, options.zmodelSource)
+      : undefined;
+    const hasApprovalMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:approval"));
+    approvalsCode = options.catalog && (options.generateApprovals === true || (options.generateApprovals !== false && hasApprovalMeta))
+      ? generateApprovalsFromCatalog(options.catalog, options.zmodelSource)
+      : undefined;
+    officeContractsCode = options.generateOfficeContracts && options.catalog
+      ? generateOfficeContractsFromCatalog(options.catalog, options.zmodelSource)
+      : undefined;
+    contractSnapshotJson = shouldEmitContractSnapshot && options.catalog
+      ? `${JSON.stringify(options.catalog, null, 2)}\n`
+      : undefined;
+    if (stageCache) {
+      stageCache.catalogArtifacts = {
+        stageHash: catalogArtifactsStageHash,
+        ...(piiCode === undefined ? {} : { piiCode }),
+        ...(modelsSchemaCode === undefined ? {} : { modelsSchemaCode }),
+        ...(txCode === undefined ? {} : { txCode }),
+        ...(factoriesCode === undefined ? {} : { factoriesCode }),
+        ...(uiCatalogCode === undefined ? {} : { uiCatalogCode }),
+        ...(rlsMatrixCode === undefined ? {} : { rlsMatrixCode }),
+        ...(fsmCode === undefined ? {} : { fsmCode }),
+        ...(hybridSearchCode === undefined ? {} : { hybridSearchCode }),
+        ...(devPersonasCode === undefined ? {} : { devPersonasCode }),
+        ...(outboxEventsCode === undefined ? {} : { outboxEventsCode }),
+        ...(approvalsCode === undefined ? {} : { approvalsCode }),
+        ...(officeContractsCode === undefined ? {} : { officeContractsCode }),
+        ...(contractSnapshotJson === undefined ? {} : { contractSnapshotJson }),
+      };
+    }
+  }
+  if (options.zmodelCatalogReused !== undefined) {
+    recordStage("zmodel-catalog", options.zmodelCatalogReused && catalogArtifactsReused);
+  } else if (options.catalog !== undefined) {
+    recordStage("zmodel-catalog", catalogArtifactsReused);
   }
 
-  const code = [
-    HEADER,
-    "",
-    ...imports.render(options.rootDir, options.outDir),
-    ...(imports.size > 0 ? [""] : []),
-    INTERFACES,
-    "",
-    TYPE_GUARDS,
-    "",
-    ...(routeValidators.inlineValidatorsBlock.length > 0 ? [routeValidators.inlineValidatorsBlock, ""] : []),
-    ...(modules.length > 0 ? [
-      'export type CompiledApplicationModule = Omit<CompiledModule, "name" | "createServices"> & (',
-      ...modules.map((module) =>
-        `  | { name: ${JSON.stringify(module.name)}; createServices: typeof create${pascalName(module.name)}Services }`),
-      ");",
-    ] : ["export type CompiledApplicationModule = CompiledModule;"]),
-    "",
-    "export function createCompiledModules(): CompiledApplicationModule[] {",
-    "  return [",
-    ...descriptorEntries.map((entry) => indent(entry, 4) + ","),
-    "  ];",
-    "}",
-    "",
-    "export async function initializeApplication(services: Record<string, unknown>): Promise<void> {",
-    '  const initializers = [services["environmentInitializer"] ?? services["supacloud.environment-initializer"], services["appInitializer"] ?? services["supacloud.app-initializer"]];',
-    "  for (const group of initializers) {",
-    "    if (isUnknownArray(group)) {",
-    "      for (const init of group) {",
-    '        if (isFunction(init)) await init();',
-    "      }",
-    '    } else if (isFunction(group)) {',
-    "      await group();",
-    "    }",
-    "  }",
-    "}",
-    "",
-    "export async function destroyApplication(services: Record<string, unknown>): Promise<void> {",
-    '  const destroyRef = (Object.prototype.propertyIsEnumerable.call(services, "destroyRef") ? services["destroyRef"] : undefined)',
-    '    ?? (Object.prototype.propertyIsEnumerable.call(services, "supacloud.destroy-ref") ? services["supacloud.destroy-ref"] : undefined);',
-    '  if (isRecord(destroyRef) && isFunction(destroyRef["destroy"])) {',
-    '    await destroyRef["destroy"]();',
-    '  } else if (isRecord(destroyRef) && isUnknownArray(destroyRef["_teardowns"])) {',
-    '    for (const teardown of [...destroyRef["_teardowns"]].reverse()) {',
-    "      if (isFunction(teardown)) await teardown();",
-    "    }",
-    "  }",
-    "  const instances = Object.values(services);",
-    "  for (const inst of instances.reverse()) {",
-    '    if (isRecord(inst) && isFunction(inst["onDestroy"])) {',
-    '      await inst["onDestroy"]();',
-    '    } else if (isRecord(inst) && isFunction(inst["ngOnDestroy"])) {',
-    '      await inst["ngOnDestroy"]();',
-    "    }",
-    "  }",
-    "}",
-    "",
-    ...factorySections,
-    "",
-  ].join("\n");
-
-  const commandGovernance = graph.modules.flatMap((module) => module.commands.map((command) => ({
-    module: module.name,
-    className: command.className,
-    name: command.name,
-    permission: command.permission ?? null,
-    rpc: command.rpc ?? null,
-    branches: command.branches ?? [],
-    branchesFallback: command.branchesFallback ?? "reject",
-    transaction: command.transaction ?? null,
-    audit: command.audit ?? null,
-    idempotency: command.idempotency ?? null,
-  }))).sort((left, right) => `${left.module}:${left.name}`.localeCompare(`${right.module}:${right.name}`));
-  const operationPlans = createExecutionPlans({ ...graph, modules });
-  const semantic = createSemanticSnapshot(graph);
-  const executionPlan: CompiledExecutionManifest = {
-    version: 1,
-    compiler: "@supacloud/compiler",
-    semantic: {
-      version: 1,
-      policyVersion: "semantic-governance-v1",
-      hash: semantic.semanticHash,
-      nodeCount: semantic.nodes.length,
-    },
-    host: hostTarget === "bun-native"
-      ? { adapter: "bun-native", api: "1.5", reflection: false, proxy: false }
-      : { adapter: "elysia", api: "2.x", reflection: false, proxy: false },
-    di: { runtime: "angular-compatible", generation: "static", scopes: ["application", "request", "job"] },
-    boundaries: resolveModuleBoundaries({ ...(options.moduleBoundaryPreset ? { preset: options.moduleBoundaryPreset } : {}), ...(options.moduleBoundaries ? { rules: options.moduleBoundaries } : {}) }) ?? [],
-    modules: modules.map((module) => {
-      const providerPlans = module.providers.map((provider) => ({
-        token: provider.token,
-        kind: provider.kind,
-        scope: provider.scope,
-        deps: [...provider.deps],
-        dependencyOptions: provider.deps.map((token, index) => dependencyFlags(provider, token, index)),
-        optionalDeps: [...(provider.optionalDeps ?? [])],
-        selfDeps: [...(provider.selfDeps ?? [])],
-        skipSelfDeps: [...(provider.skipSelfDeps ?? [])],
-        hostDeps: [...(provider.hostDeps ?? [])],
-        multi: provider.multi === true,
-        exported: provider.exported,
-        lifecycle: { init: provider.scope === "application" && provider.kind !== "existing" && provider.hasOnInit === true, destroy: provider.kind !== "existing" && provider.hasOnDestroy === true },
-      }));
-      const providerEdges = [...module.providers, ...module.controllers].flatMap((owner) => owner.deps.map((dependency, index) => {
-        const resolution = resolveDependency(graph, module, dependency, owner.scope, dependencyFlags(owner, dependency, index));
-        const relation = resolution.kind === "provider" ? resolution.relation
-          : resolution.kind === "context" ? "context" as const
-          : resolution.kind === "external" ? "external" as const : "unresolved" as const;
-        return { from: "token" in owner ? owner.token : owner.className, to: dependency, relation };
-      }));
-      const scopeTokens = (scope: Scope) => [
-        ...orderProviders(module.providers.filter((provider) => provider.scope === scope)).map((provider) => provider.token),
-        ...module.controllers.filter((controller) => controller.scope === scope).map((controller) => controller.className),
-      ];
-      const isRoutePipeline = (controller: ControllerNode, route: RouteNode): boolean =>
-        hostTarget === "bun-native"
-          ? classifyNativeRoutePipelineReasons(module, controller, route).length > 0
-          : !usesDirectInvoker(controller, route);
-      const needsRequestState = module.providers.some((provider) => provider.scope === "request")
-        || module.controllers.some((controller) => controller.scope === "request"
-          || controller.routes.some((route) => isRoutePipeline(controller, route)))
-        || (module.aspects?.length ?? 0) > 0;
-      const hooks = ["onError", "derive", ...(needsRequestState ? ["onAfterResponse"] : [])];
-      const routes = module.controllers.flatMap((controller) => controller.routes.map((route) => {
-        const featureTransition = featureTransitionForRoute(module, controller, route);
-        const commandRef = route.command ?? featureTransition?.command;
-        const command = module.commands.find((candidate) => candidate.className === commandRef || candidate.name === commandRef);
-        const permission = route.permission ?? command?.permission ?? featureTransition?.permission;
-        const auth = route.auth ?? (permission === undefined ? "public" : "permission");
-        const isPipeline = isRoutePipeline(controller, route);
-        return {
-          method: route.method,
-          path: joinRoutePaths(controller.path, route.path),
-          controller: controller.className,
-          handler: route.handler,
-          scope: controller.scope,
-          executor: route.command === undefined ? "route" as const : "command" as const,
-          ...(command === undefined ? {} : { commandBoundary: route.command === undefined ? "handler" as const : "route" as const }),
-          ...(route.effect === undefined ? {} : { effect: route.effect }),
-          ...(route.effectMode === undefined ? {} : { effectMode: route.effectMode }),
-          invoker: isPipeline ? "pipeline" as const : "direct" as const,
-          stages: operationPlans.find((plan) => plan.module === module.name && plan.kind === "route"
-            && plan.name === `${route.method} ${joinRoutePaths(controller.path, route.path)}`)!.stages,
-          ...(commandRef === undefined ? {} : { command: command?.name ?? commandRef }),
-          ...(permission === undefined ? {} : { permission }),
-          auth,
-          guards: [...(route.guards ?? [])],
-          canMatch: [...(route.canMatch ?? [])],
-          canDeactivate: [...(route.canDeactivate ?? [])],
-          resolvers: Object.keys(route.resolvers ?? {}).sort(),
-          aspects: (route.aspects ?? []).map((aspect) => aspect.name),
-          plugin: {
-            conditions: "Host options and HTTP policies may add hooks or select the pipeline at startup",
-            name: `supacloud:${module.name}`,
-            registration: "registerRoutes" as const,
-            lifecycle: hooks,
-            macros: [],
-          },
-        };
-      }));
-      const commands = module.commands.map((command) => {
-        const fallbackCommand = command.branchesFallback === "command";
-        return {
-          name: command.name,
-          className: command.className,
-          executor: "commandExecutor" as const,
-          adapter: command.rpc ?? null,
-          permission: command.permission ?? null,
-          audit: command.audit ?? null,
-          transaction: command.transaction,
-          idempotency: command.idempotency,
-          branches: command.branches ?? [],
-          branchesFallback: command.branchesFallback ?? "reject",
-          ...(command.tenantScope === undefined ? {} : { tenantScope: command.tenantScope }),
-          requiredCapabilities: {
-            permission: true,
-            audit: (Boolean(command.audit) && fallbackCommand)
-              || (command.branches?.length ? command.branches.some((branch) => Boolean(branch.audit)) : Boolean(command.audit)),
-            idempotency: (command.idempotency === "required" && fallbackCommand)
-              || (command.branches?.length ? command.branches.some((branch) => branch.idempotency === "required") : command.idempotency === "required"),
-            transaction: (command.transaction === "required" && fallbackCommand)
-              || (command.branches?.length ? command.branches.some((branch) => branch.transaction === "required") : command.transaction === "required"),
-          },
-          aspects: (command.aspects ?? []).map((aspect) => aspect.name),
-        };
-      }).sort((left, right) => left.name.localeCompare(right.name));
-      const jobs = (module.jobs ?? []).map((job) => ({
-        name: job.name,
-        className: job.className,
-        scope: job.scope,
-        mode: job.mode ?? "task",
-        timeoutSec: job.timeoutSec ?? null,
-        maxAttempts: job.maxAttempts ?? null,
-        idempotency: job.idempotency ?? null,
-        aspects: (job.aspects ?? []).map((aspect) => aspect.name),
-      })).sort((left, right) => left.name.localeCompare(right.name));
-      return {
-        name: module.name,
-        className: module.className,
-        tags: [...(module.tags ?? [])].sort(),
-        imports: [...module.imports].sort(),
-        providers: providerPlans,
-        providerEdges,
-        scopes: { application: scopeTokens("application"), request: scopeTokens("request"), job: scopeTokens("job") },
-        lifecycle: {
-          initialize: lifecyclePlan(module, "application", "init"),
-          destroy: lifecyclePlan(module, "application", "destroy").reverse(),
-          requestDestroy: lifecyclePlan(module, "request", "destroy").reverse(),
-          jobDestroy: lifecyclePlan(module, "job", "destroy").reverse(),
-        },
-        plugin: {
-          conditions: "Host options and HTTP policies may add hooks or select the pipeline at startup",
-          name: `supacloud:${module.name}`,
-          lifecycle: hooks,
-          macros: [],
-          routeCount: routes.length,
-        },
-        routes,
-        commands,
-        jobs,
-        aspects: (module.aspects ?? []).map((aspect) => aspect.name),
+  // Stage 2: TypeBox AOT Route/Job Validators, Decoders & Response Serializers
+  const validatorModulesProjection = modules.map((mod) => ({
+    name: mod.name,
+    controllers: mod.controllers.map((ctrl) => ({
+      className: ctrl.className,
+      path: ctrl.path,
+      file: ctrl.file,
+      importPath: ctrl.importPath,
+      schemaImports: ctrl.schemaImports,
+      routes: ctrl.routes.map((r) => ({
+        method: r.method,
+        path: r.path,
+        handler: r.handler,
+        body: r.body,
+        params: r.params,
+        query: r.query,
+        headers: r.headers,
+        cookie: r.cookie,
+        response: r.response,
+        responses: r.responses,
+        schemaKinds: r.schemaKinds,
+        parse: r.parse,
+        nativeResponse: r.nativeResponse,
+        contract: r.contract,
+      })),
+    })),
+    jobs: (mod.jobs ?? []).map((j) => ({
+      className: j.className,
+      name: j.name,
+      serviceKey: j.serviceKey,
+      input: j.input,
+      output: j.output,
+      schemaKinds: j.schemaKinds,
+      schemaImports: j.schemaImports,
+    })),
+  }));
+  const catalogRouteSchemasHash = options.catalog
+    ? digest(canonical(Object.fromEntries(extractCatalogRouteSchemas(options.catalog))))
+    : "";
+  const validatorStageHash = digest(canonical({
+    modules: validatorModulesProjection,
+    routeSchemas: graph.routeSchemas ?? null,
+    routeSchemaSkips: graph.routeSchemaSkips ?? null,
+    catalogRouteSchemasHash,
+    effectiveGenerateRouteValidators,
+    generateRouteDecoders: options.generateRouteDecoders ?? null,
+    generateResponseSerializers: options.generateResponseSerializers ?? null,
+    generateValidators: options.generateValidators ?? null,
+  }));
+  let routeValidators: CollectedCompiledRouteValidators;
+  if (stageCache?.validators?.stageHash === validatorStageHash) {
+    routeValidators = stageCache.validators.compiled;
+    recordStage("validators", true);
+  } else {
+    routeValidators = collectCompiledRouteValidators(graph, modules, {
+      generateRouteValidators: effectiveGenerateRouteValidators,
+      ...(options.generateRouteDecoders === undefined ? {} : { generateRouteDecoders: options.generateRouteDecoders }),
+      ...(options.generateResponseSerializers === undefined ? {} : { generateResponseSerializers: options.generateResponseSerializers }),
+      ...(options.generateValidators === undefined ? {} : { generateValidators: options.generateValidators }),
+      ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
+    });
+    if (stageCache) {
+      stageCache.validators = {
+        stageHash: validatorStageHash,
+        compiled: routeValidators,
       };
-    }),
-  };
-  const manifest: {
-    version: number;
-    semantic: NonNullable<CompiledExecutionManifest["semantic"]>;
-    modules: ModuleNode[];
-    externalTokens: string[];
-    executionPlan: CompiledExecutionManifest;
-    resources?: NonNullable<ApplicationGraph["resources"]>;
-    resourceUses?: NonNullable<ApplicationGraph["resourceUses"]>;
-    commandGovernance: {
-      defaults: { authorization: "required"; audit: "required"; idempotency: "required"; transaction: "required" };
-      commands: typeof commandGovernance;
-    };
-  } = {
-    version: 1,
-    semantic: executionPlan.semantic!,
-    modules: graph.modules,
-    externalTokens: graph.externalTokens,
-    executionPlan,
-    ...(graph.resources ? { resources: graph.resources } : {}),
-    ...(graph.resourceUses ? { resourceUses: graph.resourceUses } : {}),
-    commandGovernance: {
-      defaults: { authorization: "required", audit: "required", idempotency: "required", transaction: "required" },
-      commands: commandGovernance,
-    },
-  };
+    }
+    recordStage("validators", false);
+  }
 
-  const clientCode = options.generateClient ? renderClient(graph, options) : undefined;
-  const openApiCode = options.generateOpenApi ? renderOpenApi(graph, options) : undefined;
-  const permissionsCode = options.generatePermissions ? renderPermissions(graph) : undefined;
-  const permissionsManifestJson = options.generatePermissions ? renderPermissionsManifest(graph) : undefined;
-  const healthCode = options.generateHealth ? renderHealthGraphModule(buildHealthCheckGraph(graph)) : undefined;
-  const zmodelPiiSpecs = options.catalog && options.zmodelSource
-    ? extractPiiRedactorsFromZModel(options.catalog, options.zmodelSource)
-    : [];
-  const mergedPiiSpecs = [...(options.piiRedactors ?? []), ...zmodelPiiSpecs.filter((zp) => !(options.piiRedactors ?? []).some((ep) => ep.name === zp.name))];
-  const piiCode = mergedPiiSpecs.length > 0
-    ? renderPiiRedactorsModule(mergedPiiSpecs).code
-    : undefined;
-  const modelsSchemaCode = options.catalog ? generateModelSchemasFromCatalog(options.catalog) : undefined;
-  const txCode = options.catalog ? generateTypedCommandTxFromCatalog(options.catalog) : undefined;
-  const envCode = options.envSchema ? generateEnvModule(options.envSchema) : undefined;
-  const featureManifestCode = (
-    options.generateFeatureManifest === true
-    || (options.catalog !== undefined && options.generateFeatureManifest !== false)
-  ) ? generateFeatureManifestFromGraph(graph) : undefined;
+  // Stage 3: Permission Catalog & Manifest
+  const permissionBindings = collectPermissionBindings(graph);
+  const permissionStageHash = digest(canonical({
+    generatePermissions: Boolean(options.generatePermissions),
+    permissionBindings,
+  }));
+  let permissionsCode: string | undefined;
+  let permissionsManifestJson: string | undefined;
+  if (stageCache?.permissions?.stageHash === permissionStageHash) {
+    permissionsCode = stageCache.permissions.permissionsCode;
+    permissionsManifestJson = stageCache.permissions.permissionsManifestJson;
+    recordStage("permissions", true);
+  } else {
+    permissionsCode = options.generatePermissions ? renderPermissions(graph) : undefined;
+    permissionsManifestJson = options.generatePermissions ? renderPermissionsManifest(graph) : undefined;
+    if (stageCache) {
+      stageCache.permissions = {
+        stageHash: permissionStageHash,
+        ...(permissionsCode === undefined ? {} : { permissionsCode }),
+        ...(permissionsManifestJson === undefined ? {} : { permissionsManifestJson }),
+      };
+    }
+    recordStage("permissions", false);
+  }
+
+  // Stage 4: Public Contracts (SDK client.ts, OpenAPI 3.1, llms.txt, model-context.json, commands.ts, cache-tags.ts, api-smoke.ts)
+  const contractStageHash = computeContractStageSignature(graph);
+  const publicContractStageHash = digest(canonical({
+    contractStageHash,
+    rootDir: options.rootDir,
+    outDir: options.outDir,
+    generateClient: Boolean(options.generateClient),
+    generateOpenApi: Boolean(options.generateOpenApi),
+    openApi: options.openApi ?? null,
+    generatePermissions: Boolean(options.generatePermissions),
+    generateCommandContracts: Boolean(options.generateCommandContracts),
+    generateCacheTags: Boolean(options.generateCacheTags),
+    generateApiSmoke: Boolean(options.generateApiSmoke),
+    catalogHash,
+  }));
+  let contractsManifestJson: string;
+  let clientCode: string | undefined;
+  let openApiCode: string | undefined;
+  let llmsTxt: string | undefined;
+  let modelContextManifestJson: string | undefined;
+  let commandsCode: string | undefined;
+  let cacheTagsCode: string | undefined;
+  let apiSmokeCode: string | undefined;
+  if (stageCache?.publicContracts?.stageHash === publicContractStageHash) {
+    const cachedPublic = stageCache.publicContracts;
+    contractsManifestJson = cachedPublic.contractsManifestJson;
+    clientCode = cachedPublic.clientCode;
+    openApiCode = cachedPublic.openApiCode;
+    llmsTxt = cachedPublic.llmsTxt;
+    modelContextManifestJson = cachedPublic.modelContextManifestJson;
+    commandsCode = cachedPublic.commandsCode;
+    cacheTagsCode = cachedPublic.cacheTagsCode;
+    apiSmokeCode = cachedPublic.apiSmokeCode;
+    recordStage("public-contracts", true);
+  } else {
+    clientCode = options.generateClient ? renderClient(graph, options) : undefined;
+    openApiCode = options.generateOpenApi ? renderOpenApi(graph, options) : undefined;
+    commandsCode = options.generateCommandContracts ? generateCommandContractsFromGraph(graph) : undefined;
+    cacheTagsCode = options.generateCacheTags
+      ? generateCacheTagsFromGraph(graph, options.catalog)
+      : undefined;
+    apiSmokeCode = options.generateApiSmoke
+      ? generateApiSmokeTestsFromGraph(graph)
+      : undefined;
+    const contractsManifest: ContractManifest = buildContractManifest(graph, {
+      client: clientCode !== undefined,
+      openapi: openApiCode !== undefined,
+      permissions: Boolean(options.generatePermissions),
+    });
+    contractsManifestJson = JSON.stringify(contractsManifest, null, 2) + "\n";
+    const agentSurfaceOptions: AgentSurfaceOptions = {
+      ...(options.openApi?.title === undefined ? {} : { name: options.openApi.title }),
+      ...(options.openApi?.version === undefined ? {} : { version: options.openApi.version }),
+      ...(options.openApi?.description === undefined ? {} : { description: options.openApi.description }),
+      ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
+      ...(openApiCode === undefined ? {} : { openapiPath: "/openapi.json" }),
+    };
+    modelContextManifestJson = openApiCode === undefined
+      ? undefined
+      : `${JSON.stringify(buildCompilerModelContextManifest(graph, agentSurfaceOptions), null, 2)}\n`;
+    llmsTxt = openApiCode === undefined
+      ? undefined
+      : renderCompilerLlmsTxt(graph, agentSurfaceOptions);
+    if (stageCache) {
+      stageCache.publicContracts = {
+        stageHash: publicContractStageHash,
+        contractsManifestJson,
+        ...(clientCode === undefined ? {} : { clientCode }),
+        ...(openApiCode === undefined ? {} : { openApiCode }),
+        ...(llmsTxt === undefined ? {} : { llmsTxt }),
+        ...(modelContextManifestJson === undefined ? {} : { modelContextManifestJson }),
+        ...(commandsCode === undefined ? {} : { commandsCode }),
+        ...(cacheTagsCode === undefined ? {} : { cacheTagsCode }),
+        ...(apiSmokeCode === undefined ? {} : { apiSmokeCode }),
+      };
+    }
+    recordStage("public-contracts", false);
+  }
+
+  // Stage 5: Static DI Factories, Execution Plans & Application Manifest (application.ts, app.manifest.json)
+  const semantic = createSemanticSnapshot(graph);
   const hasSliceCandidate = options.catalog !== undefined
     || existsSync(join(options.outDir, "slices.ts"))
     || graph.modules.some((mod) =>
@@ -992,99 +1026,385 @@ export function renderApplication(
       )
         && mod.controllers.some((ctrl) => ctrl.deps.some((dep) => graph.externalTokens.includes(dep))),
     );
-  const slicesCode = hasSliceCandidate
-    ? generateSlicesRegistryFromGraph(graph, {
-        rootDir: options.rootDir,
-        outDir: options.outDir,
-        ...(options.catalog ? { catalog: options.catalog } : {}),
-      })
-    : undefined;
-  const projectRoot = dirname(options.outDir) === options.rootDir ? options.rootDir : dirname(options.rootDir);
-  const commandsCode = options.generateCommandContracts ? generateCommandContractsFromGraph(graph) : undefined;
-  const factoriesCode = options.generateFactories && options.catalog
-    ? generateModelFactoriesFromCatalog(options.catalog, options.zmodelSource)
-    : undefined;
-  const uiCatalogCode = options.generateUiCatalog && options.catalog
-    ? generateUiCatalogFromCatalog(options.catalog, options.zmodelSource)
-    : undefined;
-  const rlsMatrixCode = options.generateRlsMatrixTests && options.catalog
-    ? generateRlsMatrixTestsFromCatalog(options.catalog, options.zmodelSource)
-    : undefined;
-  const hasFsmMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:transitions"));
-  const fsmCode = options.catalog && (options.generateFsm === true || (options.generateFsm !== false && hasFsmMeta))
-    ? generateFsmFromCatalog(options.catalog, options.zmodelSource)
-    : undefined;
-  const hasHybridMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:hybridSearch"));
-  const hybridSearchCode = options.catalog && (options.generateHybridSearch === true || (options.generateHybridSearch !== false && hasHybridMeta))
-    ? generateHybridSearchClientFromCatalog(options.catalog, options.zmodelSource)
-    : undefined;
-  const devPersonasCode = options.generateDevPersonas && options.catalog
-    ? generateDevPersonasFromCatalog(options.catalog, options.zmodelSource)
-    : undefined;
-  const cacheTagsCode = options.generateCacheTags
-    ? generateCacheTagsFromGraph(graph, options.catalog)
-    : undefined;
-  const queryBridgeCode = options.generateQueryBridge && options.catalog
-    ? generateQueryBridgeFromCatalogAndGraph(options.catalog, graph, options.zmodelSource)
-    : undefined;
-  const hasOutboxMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:outbox"));
-  const outboxEventsCode = options.catalog && (options.generateOutboxEvents === true || (options.generateOutboxEvents !== false && hasOutboxMeta))
-    ? generateOutboxEventSchemasFromCatalog(options.catalog, options.zmodelSource)
-    : undefined;
-  const hasApprovalMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:approval"));
-  const approvalsCode = options.catalog && (options.generateApprovals === true || (options.generateApprovals !== false && hasApprovalMeta))
-    ? generateApprovalsFromCatalog(options.catalog, options.zmodelSource)
-    : undefined;
-  const apiSmokeCode = options.generateApiSmoke
-    ? generateApiSmokeTestsFromGraph(graph)
-    : undefined;
-  const i18nCode = options.generateI18n && options.catalog
-    ? generateI18nCatalogFromCatalog(options.catalog, options.zmodelSource, graph)
-    : undefined;
-  const officeContractsCode = options.generateOfficeContracts && options.catalog
-    ? generateOfficeContractsFromCatalog(options.catalog, options.zmodelSource)
-    : undefined;
   const shouldEmitAiDigest = options.generateAiDigest === true
     || (options.generateAiDigest !== false && existsSync(join(projectRoot, ".supacloud", "ai-digest.md")));
-  const aiDigestMarkdown = shouldEmitAiDigest
-    ? generateAiDigest(graph, {
-        ...(options.catalog ? { catalog: options.catalog } : {}),
-        ...(options.zmodelSource ? { zmodelSource: options.zmodelSource } : {}),
-        outDirName: basename(options.outDir) || "generated",
-      })
-    : undefined;
-  const shouldEmitContractSnapshot = options.catalog !== undefined && (
-    options.generateContractSnapshot === true
-    || (options.generateContractSnapshot !== false && existsSync(join(projectRoot, ".supacloud", "contract-snapshot.json")))
-  );
-  const contractSnapshotJson = shouldEmitContractSnapshot && options.catalog
-    ? `${JSON.stringify(options.catalog, null, 2)}\n`
-    : undefined;
+  const applicationStageHash = digest(canonical({
+    semanticHash: semantic.semanticHash,
+    modules: graph.modules,
+    externalTokens: graph.externalTokens,
+    tokenNames: graph.tokenNames ?? null,
+    resources: graph.resources ?? null,
+    resourceUses: graph.resourceUses ?? null,
+    validatorStageHash,
+    catalogHash,
+    zmodelSourceHash,
+    rootDir: options.rootDir,
+    outDir: options.outDir,
+    hostTarget,
+    omitRuntimeSchemas,
+    treeShakeUnusedProviders: Boolean(options.treeShakeUnusedProviders),
+    staticRouteValidators: options.staticRouteValidators ?? null,
+    moduleBoundaryPreset: options.moduleBoundaryPreset ?? null,
+    moduleBoundaries: options.moduleBoundaries ?? null,
+    generateHealth: Boolean(options.generateHealth),
+    generateFeatureManifest: options.generateFeatureManifest ?? null,
+    generateQueryBridge: Boolean(options.generateQueryBridge),
+    generateI18n: Boolean(options.generateI18n),
+    envSchema: options.envSchema ?? null,
+    hasSliceCandidate,
+    shouldEmitAiDigest,
+  }));
 
-  const contractsManifest: ContractManifest = buildContractManifest(graph, {
-    client: clientCode !== undefined,
-    openapi: openApiCode !== undefined,
-    permissions: permissionsCode !== undefined,
-  });
-  const agentSurfaceOptions: AgentSurfaceOptions = {
-    ...(options.openApi?.title === undefined ? {} : { name: options.openApi.title }),
-    ...(options.openApi?.version === undefined ? {} : { version: options.openApi.version }),
-    ...(options.openApi?.description === undefined ? {} : { description: options.openApi.description }),
-    ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
-    ...(openApiCode === undefined ? {} : { openapiPath: "/openapi.json" }),
-  };
-  const modelContextManifestJson = openApiCode === undefined
-    ? undefined
-    : `${JSON.stringify(buildCompilerModelContextManifest(graph, agentSurfaceOptions), null, 2)}\n`;
-  const llmsTxt = openApiCode === undefined
-    ? undefined
-    : renderCompilerLlmsTxt(graph, agentSurfaceOptions);
+  let applicationCode: string;
+  let manifestJson: string;
+  let executionPlan: CompiledExecutionManifest;
+  let healthCode: string | undefined;
+  let envCode: string | undefined;
+  let featureManifestCode: string | undefined;
+  let slicesCode: string | undefined;
+  let queryBridgeCode: string | undefined;
+  let i18nCode: string | undefined;
+  let aiDigestMarkdown: string | undefined;
+
+  if (stageCache?.application?.stageHash === applicationStageHash) {
+    const cachedApp = stageCache.application;
+    applicationCode = cachedApp.applicationCode;
+    manifestJson = cachedApp.manifestJson;
+    executionPlan = cachedApp.executionPlan;
+    healthCode = cachedApp.healthCode;
+    envCode = cachedApp.envCode;
+    featureManifestCode = cachedApp.featureManifestCode;
+    slicesCode = cachedApp.slicesCode;
+    queryBridgeCode = cachedApp.queryBridgeCode;
+    i18nCode = cachedApp.i18nCode;
+    aiDigestMarkdown = cachedApp.aiDigestMarkdown;
+    recordStage("application-di", true);
+  } else {
+    const imports = new ImportManager(new Set(["CompiledApplicationModule"]));
+    const factorySections: string[] = [];
+    const descriptorEntries: string[] = [];
+    for (const module of modules) {
+      const gen = new ModuleGenerator(
+        graph,
+        module,
+        imports,
+        routeValidators,
+        options.staticRouteValidators,
+        hostTarget,
+        omitRuntimeSchemas,
+      );
+      factorySections.push(...gen.renderFactories());
+      descriptorEntries.push(gen.renderDescriptor());
+    }
+
+    applicationCode = [
+      HEADER,
+      "",
+      ...imports.render(options.rootDir, options.outDir),
+      ...(imports.size > 0 ? [""] : []),
+      INTERFACES,
+      "",
+      TYPE_GUARDS,
+      "",
+      ...(routeValidators.inlineValidatorsBlock.length > 0 ? [routeValidators.inlineValidatorsBlock, ""] : []),
+      ...(modules.length > 0 ? [
+        'export type CompiledApplicationModule = Omit<CompiledModule, "name" | "createServices"> & (',
+        ...modules.map((module) =>
+          `  | { name: ${JSON.stringify(module.name)}; createServices: typeof create${pascalName(module.name)}Services }`),
+        ");",
+      ] : ["export type CompiledApplicationModule = CompiledModule;"]),
+      "",
+      "export function createCompiledModules(): CompiledApplicationModule[] {",
+      "  return [",
+      ...descriptorEntries.map((entry) => indent(entry, 4) + ","),
+      "  ];",
+      "}",
+      "",
+      "export async function initializeApplication(services: Record<string, unknown>): Promise<void> {",
+      '  const initializers = [services["environmentInitializer"] ?? services["supacloud.environment-initializer"], services["appInitializer"] ?? services["supacloud.app-initializer"]];',
+      "  for (const group of initializers) {",
+      "    if (isUnknownArray(group)) {",
+      "      for (const init of group) {",
+      '        if (isFunction(init)) await init();',
+      "      }",
+      '    } else if (isFunction(group)) {',
+      "      await group();",
+      "    }",
+      "  }",
+      "}",
+      "",
+      "export async function destroyApplication(services: Record<string, unknown>): Promise<void> {",
+      '  const destroyRef = (Object.prototype.propertyIsEnumerable.call(services, "destroyRef") ? services["destroyRef"] : undefined)',
+      '    ?? (Object.prototype.propertyIsEnumerable.call(services, "supacloud.destroy-ref") ? services["supacloud.destroy-ref"] : undefined);',
+      '  if (isRecord(destroyRef) && isFunction(destroyRef["destroy"])) {',
+      '    await destroyRef["destroy"]();',
+      '  } else if (isRecord(destroyRef) && isUnknownArray(destroyRef["_teardowns"])) {',
+      '    for (const teardown of [...destroyRef["_teardowns"]].reverse()) {',
+      "      if (isFunction(teardown)) await teardown();",
+      "    }",
+      "  }",
+      "  const instances = Object.values(services);",
+      "  for (const inst of instances.reverse()) {",
+      '    if (isRecord(inst) && isFunction(inst["onDestroy"])) {',
+      '      await inst["onDestroy"]();',
+      '    } else if (isRecord(inst) && isFunction(inst["ngOnDestroy"])) {',
+      '      await inst["ngOnDestroy"]();',
+      "    }",
+      "  }",
+      "}",
+      "",
+      ...factorySections,
+      "",
+    ].join("\n");
+
+    const commandGovernance = graph.modules.flatMap((module) => module.commands.map((command) => ({
+      module: module.name,
+      className: command.className,
+      name: command.name,
+      permission: command.permission ?? null,
+      rpc: command.rpc ?? null,
+      branches: command.branches ?? [],
+      branchesFallback: command.branchesFallback ?? "reject",
+      transaction: command.transaction ?? null,
+      audit: command.audit ?? null,
+      idempotency: command.idempotency ?? null,
+    }))).sort((left, right) => `${left.module}:${left.name}`.localeCompare(`${right.module}:${right.name}`));
+    const operationPlans = createExecutionPlans({ ...graph, modules });
+    executionPlan = {
+      version: 1,
+      compiler: "@supacloud/compiler",
+      semantic: {
+        version: 1,
+        policyVersion: "semantic-governance-v1",
+        hash: semantic.semanticHash,
+        nodeCount: semantic.nodes.length,
+      },
+      host: hostTarget === "bun-native"
+        ? { adapter: "bun-native", api: "1.5", reflection: false, proxy: false }
+        : { adapter: "elysia", api: "2.x", reflection: false, proxy: false },
+      di: { runtime: "angular-compatible", generation: "static", scopes: ["application", "request", "job"] },
+      boundaries: resolveModuleBoundaries({ ...(options.moduleBoundaryPreset ? { preset: options.moduleBoundaryPreset } : {}), ...(options.moduleBoundaries ? { rules: options.moduleBoundaries } : {}) }) ?? [],
+      modules: modules.map((module) => {
+        const providerPlans = module.providers.map((provider) => ({
+          token: provider.token,
+          kind: provider.kind,
+          scope: provider.scope,
+          deps: [...provider.deps],
+          dependencyOptions: provider.deps.map((token, index) => dependencyFlags(provider, token, index)),
+          optionalDeps: [...(provider.optionalDeps ?? [])],
+          selfDeps: [...(provider.selfDeps ?? [])],
+          skipSelfDeps: [...(provider.skipSelfDeps ?? [])],
+          hostDeps: [...(provider.hostDeps ?? [])],
+          multi: provider.multi === true,
+          exported: provider.exported,
+          lifecycle: { init: provider.scope === "application" && provider.kind !== "existing" && provider.hasOnInit === true, destroy: provider.kind !== "existing" && provider.hasOnDestroy === true },
+        }));
+        const providerEdges = [...module.providers, ...module.controllers].flatMap((owner) => owner.deps.map((dependency, index) => {
+          const resolution = resolveDependency(graph, module, dependency, owner.scope, dependencyFlags(owner, dependency, index));
+          const relation = resolution.kind === "provider" ? resolution.relation
+            : resolution.kind === "context" ? "context" as const
+            : resolution.kind === "external" ? "external" as const : "unresolved" as const;
+          return { from: "token" in owner ? owner.token : owner.className, to: dependency, relation };
+        }));
+        const scopeTokens = (scope: Scope) => [
+          ...orderProviders(module.providers.filter((provider) => provider.scope === scope)).map((provider) => provider.token),
+          ...module.controllers.filter((controller) => controller.scope === scope).map((controller) => controller.className),
+        ];
+        const isRoutePipeline = (controller: ControllerNode, route: RouteNode): boolean =>
+          hostTarget === "bun-native"
+            ? classifyNativeRoutePipelineReasons(module, controller, route).length > 0
+            : !usesDirectInvoker(controller, route);
+        const needsRequestState = module.providers.some((provider) => provider.scope === "request")
+          || module.controllers.some((controller) => controller.scope === "request"
+            || controller.routes.some((route) => isRoutePipeline(controller, route)))
+          || (module.aspects?.length ?? 0) > 0;
+        const hooks = ["onError", "derive", ...(needsRequestState ? ["onAfterResponse"] : [])];
+        const routes = module.controllers.flatMap((controller) => controller.routes.map((route) => {
+          const featureTransition = featureTransitionForRoute(module, controller, route);
+          const commandRef = route.command ?? featureTransition?.command;
+          const command = module.commands.find((candidate) => candidate.className === commandRef || candidate.name === commandRef);
+          const permission = route.permission ?? command?.permission ?? featureTransition?.permission;
+          const auth = route.auth ?? (permission === undefined ? "public" : "permission");
+          const isPipeline = isRoutePipeline(controller, route);
+          return {
+            method: route.method,
+            path: joinRoutePaths(controller.path, route.path),
+            controller: controller.className,
+            handler: route.handler,
+            scope: controller.scope,
+            executor: route.command === undefined ? "route" as const : "command" as const,
+            ...(command === undefined ? {} : { commandBoundary: route.command === undefined ? "handler" as const : "route" as const }),
+            ...(route.effect === undefined ? {} : { effect: route.effect }),
+            ...(route.effectMode === undefined ? {} : { effectMode: route.effectMode }),
+            invoker: isPipeline ? "pipeline" as const : "direct" as const,
+            stages: operationPlans.find((plan) => plan.module === module.name && plan.kind === "route"
+              && plan.name === `${route.method} ${joinRoutePaths(controller.path, route.path)}`)!.stages,
+            ...(commandRef === undefined ? {} : { command: command?.name ?? commandRef }),
+            ...(permission === undefined ? {} : { permission }),
+            auth,
+            guards: [...(route.guards ?? [])],
+            canMatch: [...(route.canMatch ?? [])],
+            canDeactivate: [...(route.canDeactivate ?? [])],
+            resolvers: Object.keys(route.resolvers ?? {}).sort(),
+            aspects: (route.aspects ?? []).map((aspect) => aspect.name),
+            plugin: {
+              conditions: "Host options and HTTP policies may add hooks or select the pipeline at startup",
+              name: `supacloud:${module.name}`,
+              registration: "registerRoutes" as const,
+              lifecycle: hooks,
+              macros: [],
+            },
+          };
+        }));
+        const commands = module.commands.map((command) => {
+          const fallbackCommand = command.branchesFallback === "command";
+          return {
+            name: command.name,
+            className: command.className,
+            executor: "commandExecutor" as const,
+            adapter: command.rpc ?? null,
+            permission: command.permission ?? null,
+            audit: command.audit ?? null,
+            transaction: command.transaction,
+            idempotency: command.idempotency,
+            branches: command.branches ?? [],
+            branchesFallback: command.branchesFallback ?? "reject",
+            ...(command.tenantScope === undefined ? {} : { tenantScope: command.tenantScope }),
+            requiredCapabilities: {
+              permission: true,
+              audit: (Boolean(command.audit) && fallbackCommand)
+                || (command.branches?.length ? command.branches.some((branch) => Boolean(branch.audit)) : Boolean(command.audit)),
+              idempotency: (command.idempotency === "required" && fallbackCommand)
+                || (command.branches?.length ? command.branches.some((branch) => branch.idempotency === "required") : command.idempotency === "required"),
+              transaction: (command.transaction === "required" && fallbackCommand)
+                || (command.branches?.length ? command.branches.some((branch) => branch.transaction === "required") : command.transaction === "required"),
+            },
+            aspects: (command.aspects ?? []).map((aspect) => aspect.name),
+          };
+        }).sort((left, right) => left.name.localeCompare(right.name));
+        const jobs = (module.jobs ?? []).map((job) => ({
+          name: job.name,
+          className: job.className,
+          scope: job.scope,
+          mode: job.mode ?? "task",
+          timeoutSec: job.timeoutSec ?? null,
+          maxAttempts: job.maxAttempts ?? null,
+          idempotency: job.idempotency ?? null,
+          aspects: (job.aspects ?? []).map((aspect) => aspect.name),
+        })).sort((left, right) => left.name.localeCompare(right.name));
+        return {
+          name: module.name,
+          className: module.className,
+          tags: [...(module.tags ?? [])].sort(),
+          imports: [...module.imports].sort(),
+          providers: providerPlans,
+          providerEdges,
+          scopes: { application: scopeTokens("application"), request: scopeTokens("request"), job: scopeTokens("job") },
+          lifecycle: {
+            initialize: lifecyclePlan(module, "application", "init"),
+            destroy: lifecyclePlan(module, "application", "destroy").reverse(),
+            requestDestroy: lifecyclePlan(module, "request", "destroy").reverse(),
+            jobDestroy: lifecyclePlan(module, "job", "destroy").reverse(),
+          },
+          plugin: {
+            conditions: "Host options and HTTP policies may add hooks or select the pipeline at startup",
+            name: `supacloud:${module.name}`,
+            lifecycle: hooks,
+            macros: [],
+            routeCount: routes.length,
+          },
+          routes,
+          commands,
+          jobs,
+          aspects: (module.aspects ?? []).map((aspect) => aspect.name),
+        };
+      }),
+    };
+    const manifest: {
+      version: number;
+      semantic: NonNullable<CompiledExecutionManifest["semantic"]>;
+      modules: ModuleNode[];
+      externalTokens: string[];
+      executionPlan: CompiledExecutionManifest;
+      resources?: NonNullable<ApplicationGraph["resources"]>;
+      resourceUses?: NonNullable<ApplicationGraph["resourceUses"]>;
+      commandGovernance: {
+        defaults: { authorization: "required"; audit: "required"; idempotency: "required"; transaction: "required" };
+        commands: typeof commandGovernance;
+      };
+    } = {
+      version: 1,
+      semantic: executionPlan.semantic!,
+      modules: graph.modules,
+      externalTokens: graph.externalTokens,
+      executionPlan,
+      ...(graph.resources ? { resources: graph.resources } : {}),
+      ...(graph.resourceUses ? { resourceUses: graph.resourceUses } : {}),
+      commandGovernance: {
+        defaults: { authorization: "required", audit: "required", idempotency: "required", transaction: "required" },
+        commands: commandGovernance,
+      },
+    };
+    manifestJson = JSON.stringify(manifest, null, 2) + "\n";
+    healthCode = options.generateHealth ? renderHealthGraphModule(buildHealthCheckGraph(graph)) : undefined;
+    envCode = options.envSchema ? generateEnvModule(options.envSchema) : undefined;
+    featureManifestCode = (
+      options.generateFeatureManifest === true
+      || (options.catalog !== undefined && options.generateFeatureManifest !== false)
+    ) ? generateFeatureManifestFromGraph(graph) : undefined;
+    slicesCode = hasSliceCandidate
+      ? generateSlicesRegistryFromGraph(graph, {
+          rootDir: options.rootDir,
+          outDir: options.outDir,
+          ...(options.catalog ? { catalog: options.catalog } : {}),
+        })
+      : undefined;
+    queryBridgeCode = options.generateQueryBridge && options.catalog
+      ? generateQueryBridgeFromCatalogAndGraph(options.catalog, graph, options.zmodelSource)
+      : undefined;
+    i18nCode = options.generateI18n && options.catalog
+      ? generateI18nCatalogFromCatalog(options.catalog, options.zmodelSource, graph)
+      : undefined;
+    aiDigestMarkdown = shouldEmitAiDigest
+      ? generateAiDigest(graph, {
+          ...(options.catalog ? { catalog: options.catalog } : {}),
+          ...(options.zmodelSource ? { zmodelSource: options.zmodelSource } : {}),
+          outDirName: basename(options.outDir) || "generated",
+        })
+      : undefined;
+
+    if (stageCache) {
+      stageCache.application = {
+        stageHash: applicationStageHash,
+        applicationCode,
+        manifestJson,
+        executionPlan,
+        ...(healthCode === undefined ? {} : { healthCode }),
+        ...(envCode === undefined ? {} : { envCode }),
+        ...(featureManifestCode === undefined ? {} : { featureManifestCode }),
+        ...(slicesCode === undefined ? {} : { slicesCode }),
+        ...(queryBridgeCode === undefined ? {} : { queryBridgeCode }),
+        ...(i18nCode === undefined ? {} : { i18nCode }),
+        ...(aiDigestMarkdown === undefined ? {} : { aiDigestMarkdown }),
+      };
+    }
+    recordStage("application-di", false);
+  }
+
+  if (stageCache) {
+    stageCache.lastStageStats = {
+      reusedStages,
+      regeneratedStages,
+      semanticHash: semantic.semanticHash,
+      contractStageHash,
+    };
+  }
 
   return {
-    applicationCode: code,
-    manifestJson: JSON.stringify(manifest, null, 2) + "\n",
+    applicationCode,
+    manifestJson,
     executionPlan,
-    contractsManifestJson: JSON.stringify(contractsManifest, null, 2) + "\n",
+    contractsManifestJson,
     ...(routeValidators.validatorsModuleCode === undefined ? {} : { validatorsCode: routeValidators.validatorsModuleCode }),
     ...(clientCode === undefined ? {} : { clientCode }),
     ...(openApiCode === undefined ? {} : { openApiCode }),
