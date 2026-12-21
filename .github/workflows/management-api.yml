@@ -782,7 +782,7 @@ jobs:
         run: bash scripts/prepare_management_api_dependencies.sh
 
       - name: Install protobuf compiler for platformd Rust tests
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
       - name: Validate shell script syntax
         run: |
@@ -897,7 +897,7 @@ jobs:
           workspaces: crates -> target
 
       - name: Install Rust build and image media dependencies
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg pkg-config protobuf-compiler cmake clang
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y ffmpeg pkg-config protobuf-compiler cmake clang
 
       - name: Build Rust binaries for unit tests
         run: |
