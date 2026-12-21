@@ -47,7 +47,7 @@ export function resolveNativeAdminBinary(repoRoot?: string): NativeAdminBinaryRe
 }
 
 export function tryRunNativeAdminCli(args: readonly string[], repoRoot?: string): number | null {
-    if (process.env.SUPACLOUD_PREFER_NATIVE_ADMIN === "false" || process.env.SUPACLOUD_FORCE_LEGACY === "true") {
+    if (process.env.SUPACLOUD_PREFER_NATIVE_ADMIN !== "true" || process.env.SUPACLOUD_FORCE_LEGACY === "true") {
         return null;
     }
     const resolved = resolveNativeAdminBinary(repoRoot);

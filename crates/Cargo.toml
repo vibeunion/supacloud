@@ -17,10 +17,8 @@ members = [
     "admin-cli",
     "edge-supervisor",
     "db-governance",
-    "app-compiler",
     "cli",
     "installer",
-    "lite-server",
     "repo-doctor",
     "platformd",
     "image-core",
@@ -45,11 +43,8 @@ default-members = [
     "admin-cli",
     "edge-supervisor",
     "db-governance",
-    "app-compiler",
     "cli",
     "installer",
-    "lite-server",
-    "repo-doctor",
     "platformd",
     "image-core",
     "image-gateway",
@@ -80,10 +75,8 @@ supacloud-studio-host = { path = "studio-host" }
 supacloud-admin-cli = { path = "admin-cli" }
 supacloud-edge-supervisor = { path = "edge-supervisor" }
 supacloud-db-governance = { path = "db-governance" }
-supacloud-app-compiler = { path = "app-compiler" }
 supacloud-cli = { path = "cli" }
 supacloud-installer = { path = "installer" }
-supacloud-lite-server = { path = "lite-server" }
 supacloud-repo-doctor = { path = "repo-doctor" }
 http = "1"
 regex = "1"

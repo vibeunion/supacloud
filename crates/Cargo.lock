@@ -7653,22 +7653,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "supacloud-app-compiler"
-version = "0.1.0"
-dependencies = [
- "globset",
- "hex",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "supacloud-contracts",
- "supacloud-db-governance",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "supacloud-cli"
 version = "0.1.0"
 dependencies = [
@@ -7678,10 +7662,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "supacloud-app-compiler",
  "supacloud-contracts",
  "supacloud-db-governance",
- "supacloud-lite-server",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -7722,7 +7704,6 @@ dependencies = [
  "sha2 0.10.9",
  "sqlparser",
  "supacloud-contracts",
- "supacloud-db-governance",
  "supacloud-meta-db",
  "supacloud-runtime-core",
  "tempfile",
@@ -7960,32 +7941,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "supacloud-lite-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.23.1",
- "bytes",
- "hex",
- "http",
- "jiff",
- "jsonwebtoken 12.0.0",
- "parking_lot",
- "reqwest 0.12.28",
- "ring",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "supacloud-contracts",
- "supacloud-runtime-core",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "supacloud-meta-db"
 version = "0.1.0"
 dependencies = [
@@ -8132,7 +8087,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "supacloud-admin-cli",
- "supacloud-app-compiler",
  "supacloud-cli",
  "supacloud-contracts",
  "supacloud-control-bff",
@@ -8142,11 +8096,9 @@ dependencies = [
  "supacloud-fs-authority",
  "supacloud-installer",
  "supacloud-jit-gateway",
- "supacloud-lite-server",
  "supacloud-meta-db",
  "supacloud-opsd",
  "supacloud-pingap-edge",
- "supacloud-repo-doctor",
  "supacloud-runtime-core",
  "supacloud-studio-host",
  "supacloud-worker-supervisor",

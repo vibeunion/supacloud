@@ -270,6 +270,25 @@ pub fn plan_component_cutover(
     })
 }
 
+fn print_installer_help() {
+    println!(
+        "supacloud-installer {SUPACLOUD_INSTALLER_VERSION}\n\
+         Commands:\n  \
+           install [--ip <ip>] [--domain <api-domain>] [--studio <studio-domain>] [--s3 <type>] [--password <pw>] [--pg-version <18|19>] [--etc-dir <dir>] [--dry-run]\n  \
+           switch <runtime|storage|status> [value] [--config <install.env>]\n  \
+           render-units [--opt-dir <dir>] [--etc-dir <dir>] [--edge-mode <embedded|external>]\n  \
+           cutover-plan --component <postrust|gotrue|edge-runtime|platformd|pigsty-compat> --version <ver> --artifact <file>\n  \
+           pg-tune [--pg-version <18|19>] [--ram-mib <mb>] [--cpus <n>] [--hdd] [--dry-run]\n  \
+           container-entrypoint"
+    );
+}
+
+fn require_arg_value(args: &[String], i: usize, flag: &str) -> Result<String, String> {
+    args.get(i + 1)
+        .cloned()
+        .ok_or_else(|| format!("missing value for {flag}"))
+}
+
 pub fn run_installer_cli(args: &[String]) -> Result<i32, String> {
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("supacloud-installer {SUPACLOUD_INSTALLER_VERSION}");
@@ -278,64 +297,60 @@ pub fn run_installer_cli(args: &[String]) -> Result<i32, String> {
     let sub = args.first().map(String::as_str).unwrap_or("help");
     match sub {
         "help" | "--help" | "-h" => {
-            println!(
-                "supacloud-installer {SUPACLOUD_INSTALLER_VERSION}\n\
-                 Commands:\n  \
-                   install [--ip <ip>] [--domain <api-domain>] [--studio <studio-domain>] [--s3 <type>] [--password <pw>] [--pg-version <18|19>] [--etc-dir <dir>] [--dry-run]\n  \
-                   switch <runtime|storage|status> [value] [--config <install.env>]\n  \
-                   render-units [--opt-dir <dir>] [--etc-dir <dir>] [--edge-mode <embedded|external>]\n  \
-                   cutover-plan --component <postrust|gotrue|edge-runtime|platformd|pigsty-compat> --version <ver> --artifact <file>"
-            );
+            print_installer_help();
             Ok(0)
         }
         "install" | "setup" => {
+            if args[1..].iter().any(|a| a == "--help" || a == "-h") {
+                print_installer_help();
+                return Ok(0);
+            }
             let mut opts = HostInstallOptions::default();
             let mut dry_run = false;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
                     "--ip" => {
-                        opts.internal_ip = args.get(i + 1).cloned().unwrap_or_default();
+                        opts.internal_ip = require_arg_value(args, i, "--ip")?;
                         i += 2;
                         continue;
                     }
                     "--domain" => {
-                        opts.public_domain = args.get(i + 1).cloned();
+                        opts.public_domain = Some(require_arg_value(args, i, "--domain")?);
                         i += 2;
                         continue;
                     }
                     "--studio" => {
-                        opts.studio_domain = args.get(i + 1).cloned();
+                        opts.studio_domain = Some(require_arg_value(args, i, "--studio")?);
                         i += 2;
                         continue;
                     }
                     "--s3" => {
-                        opts.storage_backend = StorageBackendKind::parse(
-                            args.get(i + 1).map(String::as_str).unwrap_or(""),
-                        )?;
+                        opts.storage_backend =
+                            StorageBackendKind::parse(&require_arg_value(args, i, "--s3")?)?;
                         i += 2;
                         continue;
                     }
                     "--password" => {
-                        opts.unified_password = args.get(i + 1).cloned();
+                        opts.unified_password = Some(require_arg_value(args, i, "--password")?);
                         i += 2;
                         continue;
                     }
                     "--pg-version" => {
-                        opts.pg_major = args
-                            .get(i + 1)
-                            .and_then(|s| s.parse::<u8>().ok())
-                            .ok_or_else(|| "invalid --pg-version".to_owned())?;
+                        let raw = require_arg_value(args, i, "--pg-version")?;
+                        opts.pg_major = raw
+                            .parse::<u8>()
+                            .map_err(|_| format!("invalid --pg-version '{raw}'"))?;
                         i += 2;
                         continue;
                     }
                     "--etc-dir" => {
-                        opts.etc_dir = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                        opts.etc_dir = PathBuf::from(require_arg_value(args, i, "--etc-dir")?);
                         i += 2;
                         continue;
                     }
                     "--opt-dir" => {
-                        opts.opt_dir = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                        opts.opt_dir = PathBuf::from(require_arg_value(args, i, "--opt-dir")?);
                         i += 2;
                         continue;
                     }
@@ -345,7 +360,7 @@ pub fn run_installer_cli(args: &[String]) -> Result<i32, String> {
                     "--dry-run" => {
                         dry_run = true;
                     }
-                    _ => {}
+                    other => return Err(format!("unknown install option '{other}'")),
                 }
                 i += 1;
             }
@@ -600,5 +615,31 @@ mod tests {
         .unwrap();
         assert_eq!(cutover.systemd_unit, "supacloud-data-gateway.service");
         assert_eq!(cutover.artifact_sha256.len(), 64);
+    }
+
+    #[test]
+    fn install_help_and_unknown_options_never_write_config_or_mint_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let etc_dir = dir.path().join("etc");
+        let help_args = vec![
+            "install".to_owned(),
+            "--help".to_owned(),
+            "--etc-dir".to_owned(),
+            etc_dir.to_string_lossy().into_owned(),
+        ];
+        assert_eq!(run_installer_cli(&help_args).unwrap(), 0);
+        assert!(!etc_dir.exists(), "--help must not create config files");
+
+        let unknown_args = vec![
+            "install".to_owned(),
+            "--bogus-flag".to_owned(),
+            "--etc-dir".to_owned(),
+            etc_dir.to_string_lossy().into_owned(),
+        ];
+        assert!(run_installer_cli(&unknown_args).is_err());
+        assert!(!etc_dir.exists(), "unknown options must not write config files");
+
+        let missing_value = vec!["install".to_owned(), "--ip".to_owned()];
+        assert!(run_installer_cli(&missing_value).is_err());
     }
 }

@@ -1,6 +1,7 @@
 //! Batch SSH diagnostics, tenant `project-create-env` provisioning, and PG18 logical backup/restore planners.
 //!
-//! Replaces `packages/admin/src/shared/tools/{ssh-tools,project-create-env,project-cli-tools,logical-backup-control}.ts`.
+//! Ports `packages/admin/src/shared/tools/{ssh-tools,project-create-env,project-cli-tools,logical-backup-control}.ts`.
+//! The TypeScript tools remain authoritative until remote parity tests exist.
 
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};

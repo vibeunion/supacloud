@@ -1,8 +1,8 @@
 //! Specialized repository governance gates (`type-safety`, `public-api`, `docs-check`) and
 //! 1:1 release package manifest rewriter (`prepare-package`).
 //!
-//! Replaces `scripts/check_{type_safety,public_api,diagnostic_docs}.ts` and
-//! `.github/scripts/prepare-command-package.mjs`.
+//! Development-tool parity checks for `scripts/check_{type_safety,public_api,diagnostic_docs}.ts`
+//! and `.github/scripts/prepare-command-package.mjs`; those scripts remain authoritative.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};

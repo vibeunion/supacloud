@@ -3,7 +3,7 @@ name = "supacloud-platformd"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Unified multicall binary (argv[0] / subcommand dispatcher) for SupaCloud Rust control, studio-host API, ops, data-gateway, worker-supervisor, jit-gateway, edge-gateway, edge-supervisor, admin-cli, db-governance, app-compiler, cli, and delivery tooling"
+description = "Unified multicall binary (argv[0] / subcommand dispatcher) for SupaCloud Rust control, studio-host API, ops, data-gateway, worker-supervisor, jit-gateway, edge-gateway, edge-supervisor, admin-cli, db-governance, cli, and delivery tooling"
 
 [[bin]]
 name = "supacloud-platformd"
@@ -24,11 +24,8 @@ supacloud-studio-host.workspace = true
 supacloud-admin-cli.workspace = true
 supacloud-edge-supervisor.workspace = true
 supacloud-db-governance.workspace = true
-supacloud-app-compiler.workspace = true
 supacloud-cli.workspace = true
 supacloud-installer.workspace = true
-supacloud-lite-server.workspace = true
-supacloud-repo-doctor.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

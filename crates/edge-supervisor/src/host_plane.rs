@@ -1,7 +1,8 @@
 //! `:9005` Edge Runtime Host Plane: scale-to-zero worker pool scheduler, SHA-256 bytecode cache
 //! verifier, authenticated per-tenant environment vault, body transfer budget enforcer, and OTLP batcher.
 //!
-//! Replaces `packages/edge-runtime/{worker-pool,trusted-function-files,function-bytecode,tenant-env,body-transfer,otlp-exporter}.ts`.
+//! Ports `packages/edge-runtime/{worker-pool,trusted-function-files,function-bytecode,tenant-env,body-transfer,otlp-exporter}.ts`.
+//! Those TypeScript modules remain authoritative until real-edge-node parity tests exist.
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine};
 use ring::hmac;

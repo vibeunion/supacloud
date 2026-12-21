@@ -3,17 +3,6 @@
 # isolation module overlaid as a read-only bind mount.
 set -euo pipefail
 
-if [[ "${SUPACLOUD_REALTIME_ENGINE:-rust}" == "rust" && "${SUPACLOUD_FORCE_LEGACY_BEAM:-false}" != "true" ]]; then
-    for _rt_bin in "${SUPACLOUD_REALTIME_GATEWAY_BIN:-}" "/opt/supacloud/current/core/bin/supacloud-realtime-gateway" "/usr/local/bin/supacloud-realtime-gateway"; do
-        if [[ -n "$_rt_bin" && -x "$_rt_bin" ]]; then
-            if [[ "${1:-}" == "--validate-only" ]]; then
-                exit 0
-            fi
-            exec "$_rt_bin" "$@"
-        fi
-    done
-fi
-
 REALTIME_VERSION="${REALTIME_SLOT_ISOLATION_RUNTIME_VERSION:-2.150.0}"
 REALTIME_BASE_IMAGE="public.ecr.aws/supabase/realtime:v2.150.0"
 REALTIME_IMAGE_INDEX_DIGEST="sha256:2843107437cb746edb925155504558683882e65d119c1321fda40fc43d51d847"

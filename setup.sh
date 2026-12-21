@@ -8,17 +8,7 @@
 
 set -e
 
-if [[ "${SUPACLOUD_PREFER_RUST_INSTALLER:-true}" == "true" && "${SUPACLOUD_FORCE_LEGACY:-false}" != "true" ]]; then
-  for _sc_inst in "${SUPACLOUD_INSTALLER_BIN:-}" "/usr/local/bin/supacloud-installer" "/opt/supacloud/current/core/bin/supacloud-installer" "/usr/local/bin/supacloud-platformd" "/opt/supacloud/current/core/bin/supacloud-platformd"; do
-    if [[ -n "$_sc_inst" && -x "$_sc_inst" ]]; then
-      if [[ "$(basename "$_sc_inst")" == "supacloud-platformd" ]]; then
-        exec "$_sc_inst" host-installer setup "$@"
-      else
-        exec "$_sc_inst" setup "$@"
-      fi
-    fi
-  done
-fi
+# Keep the shell installer authoritative; `supacloud-installer` is a planner only.
 
 export DEBIAN_FRONTEND=noninteractive
 RED='\033[0;31m'

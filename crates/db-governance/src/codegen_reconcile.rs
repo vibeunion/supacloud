@@ -1,7 +1,9 @@
-//! Full ReBAC v1.2 recursive graph codegen, Data-Plane TypeScript contract emitter,
-//! `sqlparser 0.55` PG18 DDL -> ZModel reverse converter, and Catalog drift reconciler.
+//! ReBAC v1.2 recursive graph codegen, Data-Plane TypeScript contract emitter,
+//! and Catalog drift reconciler.
 //!
-//! Replaces `packages/db/src/{rebac-codegen,data-plane-codegen,sql-to-zmodel,reconcile}.ts`.
+//! SQL -> ZModel remains owned by the TypeScript `packages/db/src/sql-to-zmodel.ts`.
+//! The TypeScript generators in `packages/db/src/{rebac-codegen,data-plane-codegen,reconcile}.ts`
+//! remain authoritative until parity tests exist for the Rust replacements.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -78,43 +80,29 @@ pub struct CatalogReconcileReport {
     pub drifts: Vec<CatalogDriftItem>,
 }
 
-fn to_pascal_case(snake: &str) -> String {
-    snake
-        .split(['_', '-'])
-        .filter(|seg| !seg.is_empty())
-        .map(|seg| {
-            let mut chars = seg.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
-fn normalize_pg_type_and_ts_zmodel(dt: &DataType) -> (String, &'static str, &'static str) {
+fn normalize_pg_type(dt: &DataType) -> String {
     let raw = dt.to_string().to_ascii_lowercase();
     if raw.contains("uuid") {
-        ("uuid".to_owned(), "string", "String")
+        "uuid".to_owned()
     } else if raw.contains("bool") {
-        ("boolean".to_owned(), "boolean", "Boolean")
+        "boolean".to_owned()
     } else if raw.contains("bigint") || raw.contains("int8") {
-        ("bigint".to_owned(), "number", "BigInt")
+        "bigint".to_owned()
     } else if raw.contains("int") || raw.contains("serial") {
-        ("integer".to_owned(), "number", "Int")
+        "integer".to_owned()
     } else if raw.contains("numeric")
         || raw.contains("decimal")
         || raw.contains("double")
         || raw.contains("real")
         || raw.contains("float")
     {
-        ("numeric".to_owned(), "number", "Float")
+        "numeric".to_owned()
     } else if raw.contains("json") {
-        ("jsonb".to_owned(), "Record<string, unknown>", "Json")
+        "jsonb".to_owned()
     } else if raw.contains("timestamp") || raw.contains("date") {
-        ("timestamptz".to_owned(), "string", "DateTime")
+        "timestamptz".to_owned()
     } else {
-        ("text".to_owned(), "string", "String")
+        "text".to_owned()
     }
 }
 
@@ -124,18 +112,6 @@ fn ts_type_for_pg(pg_type: &str) -> &'static str {
         "bigint" | "integer" | "numeric" => "number",
         "jsonb" => "Record<string, unknown>",
         _ => "string",
-    }
-}
-
-fn zmodel_type_for_pg(pg_type: &str) -> &'static str {
-    match pg_type {
-        "boolean" => "Boolean",
-        "bigint" => "BigInt",
-        "integer" => "Int",
-        "numeric" => "Float",
-        "jsonb" => "Json",
-        "timestamptz" => "DateTime",
-        _ => "String",
     }
 }
 
@@ -171,7 +147,7 @@ pub fn parse_pg_tables_from_sql(sql: &str) -> Result<Vec<CatalogTableSpec>, Stri
             let mut columns = Vec::new();
             for col in &ct.columns {
                 let col_name = col.name.value.clone();
-                let (pg_type, _, _) = normalize_pg_type_and_ts_zmodel(&col.data_type);
+                let pg_type = normalize_pg_type(&col.data_type);
                 let mut is_pk = table_pk_cols.contains(&col_name);
                 let mut is_unique = false;
                 let mut not_null = false;
@@ -218,44 +194,6 @@ pub fn parse_pg_tables_from_sql(sql: &str) -> Result<Vec<CatalogTableSpec>, Stri
     }
 
     Ok(tables)
-}
-
-pub fn convert_pg_sql_to_zmodel(sql: &str) -> Result<String, String> {
-    let tables = parse_pg_tables_from_sql(sql)?;
-    let mut out =
-        String::from("// Auto-generated ZModel from PostgreSQL 18+ DDL by supacloud-db\n");
-    for tbl in tables {
-        let model_name = to_pascal_case(&tbl.table);
-        out.push_str(&format!("\nmodel {model_name} {{\n"));
-        for col in &tbl.columns {
-            let zt = zmodel_type_for_pg(&col.pg_type);
-            let opt = if col.nullable { "?" } else { "" };
-            let mut attrs = Vec::new();
-            if col.is_primary_key {
-                attrs.push("@id");
-            }
-            if col.is_unique && !col.is_primary_key {
-                attrs.push("@unique");
-            }
-            if col.pg_type == "uuid" && col.has_default {
-                attrs.push("@default(uuid())");
-            } else if col.pg_type == "timestamptz" && col.has_default {
-                attrs.push("@default(now())");
-            }
-            let suffix = if attrs.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", attrs.join(" "))
-            };
-            out.push_str(&format!("  {} {zt}{opt}{suffix}\n", col.name));
-        }
-        out.push_str(&format!("  @@map(\"{}\")\n", tbl.table));
-        if tbl.columns.iter().any(|c| c.name == "tenant_id") {
-            out.push_str("  @@meta(\"supacloud:tenantKey\", \"tenant_id\")\n");
-        }
-        out.push_str("}\n");
-    }
-    Ok(out)
 }
 
 pub fn emit_data_plane_ts_contracts(tables: &[CatalogTableSpec]) -> String {
@@ -559,7 +497,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn converts_pg18_sql_to_zmodel_emits_ts_contracts_rebac_graph_and_reconciles_drift() {
+    fn emits_ts_contracts_rebac_graph_and_reconciles_catalog_drift() {
         let ddl = r#"
             CREATE TABLE public.project_tasks (
                 id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -569,11 +507,6 @@ mod tests {
                 created_at timestamptz NOT NULL DEFAULT now()
             );
         "#;
-        let zmodel = convert_pg_sql_to_zmodel(ddl).unwrap();
-        assert!(zmodel.contains("model ProjectTasks"));
-        assert!(zmodel.contains("id String @id @default(uuid())"));
-        assert!(zmodel.contains("@@meta(\"supacloud:tenantKey\", \"tenant_id\")"));
-
         let parsed = parse_pg_tables_from_sql(ddl).unwrap();
         let ts = emit_data_plane_ts_contracts(&parsed);
         assert!(ts.contains("readonly \"project_tasks\":"));

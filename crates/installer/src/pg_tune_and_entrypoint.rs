@@ -1,7 +1,9 @@
-//! Native PostgreSQL 18/19 memory/CPU autotuner (`pg-tune`) and zeroizing container secret
+//! Native PostgreSQL 18/19 memory/CPU autotune planner (`pg-tune`) and zeroizing container secret
 //! migration entrypoint (`container-entrypoint`).
 //!
-//! Replaces `infra/postgres/pg_tune.sh` and `{docker,podman}/self-host/management-api-entrypoint.sh`.
+//! `pg-tune` only renders a JSON plan. `infra/postgres/pg_tune.sh` remains the
+//! authoritative script that applies settings; the entrypoint migration helper is
+//! proposed parity work pending container verification.
 
 use crate::install_plan::MIN_SUPPORTED_PG_MAJOR;
 use serde::{Deserialize, Serialize};

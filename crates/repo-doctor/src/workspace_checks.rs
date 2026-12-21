@@ -1,7 +1,9 @@
 //! Native Rust monorepo governance checks: Workspace Package Boundary Rules, Rust `< 2,000`-line &
 //! `#![forbid(unsafe_code)]` invariant gate, and ESM `package.json` policy verifier.
 //!
-//! Replaces `scripts/check_workspace_boundaries.ts` and `.github/scripts/esm-package-policy.mjs`.
+//! Development-tool parity checks for `scripts/check_workspace_boundaries.ts` and
+//! `.github/scripts/esm-package-policy.mjs`; those scripts remain authoritative
+//! repository gates.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

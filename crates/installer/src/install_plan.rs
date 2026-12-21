@@ -1,6 +1,7 @@
-//! Air-gapped host install configuration, cryptographic secret minting, and atomic `0600` `.env` generation.
+//! Air-gapped host install configuration planner, cryptographic secret minting, and atomic `0600` `.env` generation.
 //!
-//! Replaces stateful Bash config & key generation across `install.sh`, `setup.sh`, and `scripts/lib/install_config.sh`.
+//! Configuration/planning utility only. `install.sh`, `setup.sh`, and
+//! `scripts/lib/install_config.sh` remain the authoritative install flow.
 
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use ring::rand::{SecureRandom, SystemRandom};

@@ -1,11 +1,16 @@
 //! Pure-Rust Single-Project PostgreSQL 18+ RLS Data Plane (`supacloud-dataplane`).
 //!
-//! Replaces `packages/supacloud-lite/src/{dataplane.ts,dataplane-main.ts}` for Native
-//! PostgreSQL deployments: binds `DATA_PLANE_HOST:DATA_PLANE_PORT`, verifies project
-//! HS256 JWTs (`anon`, `authenticated`, `service_role`), enforces transactional
-//! `SET LOCAL ROLE` + `request.jwt.claims` RLS without superuser bypass, hot-reloads
-//! schema catalogs via `LISTEN pgrst` / `LISTEN supacloud_schema_reload`, and serves
+//! Serves a PostgREST-compatible subset for native PostgreSQL deployments: binds
+//! `DATA_PLANE_HOST:DATA_PLANE_PORT`, verifies project HS256 JWTs (`anon`,
+//! `authenticated`, `service_role`), enforces transactional `SET LOCAL ROLE` +
+//! `request.jwt.claims` RLS without superuser bypass, hot-reloads schema catalogs
+//! via `LISTEN pgrst` / `LISTEN supacloud_schema_reload`, and serves
 //! `/rest/v1/{table}` + `/health`.
+//!
+//! This is not yet a drop-in replacement for
+//! `packages/supacloud-lite/src/{dataplane.ts,dataplane-main.ts}`: full PostgREST
+//! parity and RLS isolation against a real PostgreSQL host are still required
+//! before it can replace that implementation.
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
@@ -197,6 +202,137 @@ pub fn parse_postgrest_filter_expr(raw: &str) -> Option<RestFilterOp> {
         return Some(RestFilterOp::IsNull(false));
     }
     None
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ParsedPostgrestQuery {
+    pub where_clauses: Vec<String>,
+    pub bind_values: Vec<String>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+/// Compiles query-string filters into parameterized SQL fragments.
+///
+/// Any unrecognized query parameter (including an unknown column or a filter
+/// expression we cannot compile) is rejected instead of silently dropped, so a
+/// `DELETE` can never widen beyond the caller's request.
+pub fn parse_postgrest_query(
+    query: Option<&str>,
+    valid_cols: &BTreeSet<String>,
+    max_rows: Option<usize>,
+) -> Result<ParsedPostgrestQuery, String> {
+    let mut parsed = ParsedPostgrestQuery {
+        limit: max_rows,
+        ..Default::default()
+    };
+    let Some(q) = query else {
+        return Ok(parsed);
+    };
+    for pair in url::form_urlencoded::parse(q.as_bytes()) {
+        let k = pair.0.as_ref();
+        let v = pair.1.as_ref();
+        match k {
+            "select" | "order" => {}
+            "limit" => {
+                let n = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid limit value '{v}'"))?;
+                parsed.limit = Some(match max_rows {
+                    Some(cap) => n.min(cap),
+                    None => n,
+                });
+            }
+            "offset" => {
+                parsed.offset = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| format!("invalid offset value '{v}'"))?,
+                );
+            }
+            col if valid_cols.contains(col) => {
+                let op = parse_postgrest_filter_expr(v).ok_or_else(|| {
+                    format!("unsupported filter expression for column '{col}': '{v}'")
+                })?;
+                let q_col = quote_ident(col);
+                match op {
+                    RestFilterOp::IsNull(true) => {
+                        parsed.where_clauses.push(format!("{q_col} IS NULL"));
+                    }
+                    RestFilterOp::IsNull(false) => {
+                        parsed.where_clauses.push(format!("{q_col} IS NOT NULL"));
+                    }
+                    RestFilterOp::Eq(val) => {
+                        parsed.bind_values.push(val);
+                        let idx = parsed.bind_values.len();
+                        parsed
+                            .where_clauses
+                            .push(format!("{q_col}::text = ${idx}"));
+                    }
+                    RestFilterOp::Neq(val) => {
+                        parsed.bind_values.push(val);
+                        let idx = parsed.bind_values.len();
+                        parsed
+                            .where_clauses
+                            .push(format!("{q_col}::text <> ${idx}"));
+                    }
+                    RestFilterOp::Gt(val) => {
+                        parsed.bind_values.push(val);
+                        let idx = parsed.bind_values.len();
+                        parsed
+                            .where_clauses
+                            .push(format!("{q_col}::text > ${idx}"));
+                    }
+                    RestFilterOp::Gte(val) => {
+                        parsed.bind_values.push(val);
+                        let idx = parsed.bind_values.len();
+                        parsed
+                            .where_clauses
+                            .push(format!("{q_col}::text >= ${idx}"));
+                    }
+                    RestFilterOp::Lt(val) => {
+                        parsed.bind_values.push(val);
+                        let idx = parsed.bind_values.len();
+                        parsed
+                            .where_clauses
+                            .push(format!("{q_col}::text < ${idx}"));
+                    }
+                    RestFilterOp::Lte(val) => {
+                        parsed.bind_values.push(val);
+                        let idx = parsed.bind_values.len();
+                        parsed
+                            .where_clauses
+                            .push(format!("{q_col}::text <= ${idx}"));
+                    }
+                }
+            }
+            other => return Err(format!("unknown filter column '{other}'")),
+        }
+    }
+    Ok(parsed)
+}
+
+async fn finish_transaction(
+    tx: deadpool_postgres::Transaction<'_>,
+    payload: String,
+    status: StatusCode,
+) -> Response {
+    if let Err(e) = tx.commit().await {
+        return with_postgrest_cors(
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "message": format!("commit failed: {e}") })),
+            )
+                .into_response(),
+        );
+    }
+    with_postgrest_cors(
+        (
+            status,
+            [("content-type", "application/json; charset=utf-8")],
+            payload,
+        )
+            .into_response(),
+    )
 }
 
 fn with_postgrest_cors(mut resp: Response) -> Response {
@@ -408,80 +544,23 @@ async fn dataplane_table_handler(
     }
 
     let fq_table = format!("{}.{}", quote_ident(&schema), quote_ident(&table));
-    let mut where_clauses = Vec::new();
-    let mut bind_values: Vec<String> = Vec::new();
-    let mut limit = state.config.max_rows;
-    let mut offset: Option<usize> = None;
-
-    if let Some(q) = uri.query() {
-        for pair in url::form_urlencoded::parse(q.as_bytes()) {
-            let k = pair.0.as_ref();
-            let v = pair.1.as_ref();
-            match k {
-                "select" | "order" => {}
-                "limit" => {
-                    if let Ok(n) = v.parse::<usize>() {
-                        limit = Some(match state.config.max_rows {
-                            Some(cap) => n.min(cap),
-                            None => n,
-                        });
-                    }
-                }
-                "offset" => {
-                    offset = v.parse::<usize>().ok();
-                }
-                col if valid_cols.contains(col) => {
-                    if let Some(op) = parse_postgrest_filter_expr(v) {
-                        let q_col = quote_ident(col);
-                        match op {
-                            RestFilterOp::IsNull(true) => {
-                                where_clauses.push(format!("{q_col} IS NULL"));
-                            }
-                            RestFilterOp::IsNull(false) => {
-                                where_clauses.push(format!("{q_col} IS NOT NULL"));
-                            }
-                            RestFilterOp::Eq(val) => {
-                                bind_values.push(val);
-                                where_clauses
-                                    .push(format!("{q_col}::text = ${}", bind_values.len()));
-                            }
-                            RestFilterOp::Neq(val) => {
-                                bind_values.push(val);
-                                where_clauses
-                                    .push(format!("{q_col}::text <> ${}", bind_values.len()));
-                            }
-                            RestFilterOp::Gt(val) => {
-                                bind_values.push(val);
-                                where_clauses
-                                    .push(format!("{q_col}::text > ${}", bind_values.len()));
-                            }
-                            RestFilterOp::Gte(val) => {
-                                bind_values.push(val);
-                                where_clauses
-                                    .push(format!("{q_col}::text >= ${}", bind_values.len()));
-                            }
-                            RestFilterOp::Lt(val) => {
-                                bind_values.push(val);
-                                where_clauses
-                                    .push(format!("{q_col}::text < ${}", bind_values.len()));
-                            }
-                            RestFilterOp::Lte(val) => {
-                                bind_values.push(val);
-                                where_clauses
-                                    .push(format!("{q_col}::text <= ${}", bind_values.len()));
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+    let parsed = match parse_postgrest_query(uri.query(), &valid_cols, state.config.max_rows) {
+        Ok(p) => p,
+        Err(message) => {
+            return with_postgrest_cors(
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "code": "PGRST100", "message": message })),
+                )
+                    .into_response(),
+            );
         }
-    }
-
-    let where_sql = if where_clauses.is_empty() {
+    };
+    let bind_values = &parsed.bind_values;
+    let where_sql = if parsed.where_clauses.is_empty() {
         String::new()
     } else {
-        format!(" WHERE {}", where_clauses.join(" AND "))
+        format!(" WHERE {}", parsed.where_clauses.join(" AND "))
     };
 
     match method {
@@ -489,10 +568,10 @@ async fn dataplane_table_handler(
             let mut sql = format!(
                 "SELECT coalesce(json_agg(row_to_json(t)), '[]'::json)::text FROM (SELECT * FROM {fq_table}{where_sql}"
             );
-            if let Some(lim) = limit {
+            if let Some(lim) = parsed.limit {
                 sql.push_str(&format!(" LIMIT {lim}"));
             }
-            if let Some(off) = offset {
+            if let Some(off) = parsed.offset {
                 sql.push_str(&format!(" OFFSET {off}"));
             }
             sql.push_str(") t");
@@ -504,15 +583,7 @@ async fn dataplane_table_handler(
             match tx.query_one(&sql, &params).await {
                 Ok(row) => {
                     let payload: String = row.get(0);
-                    let _ = tx.commit().await;
-                    with_postgrest_cors(
-                        (
-                            StatusCode::OK,
-                            [("content-type", "application/json; charset=utf-8")],
-                            payload,
-                        )
-                            .into_response(),
-                    )
+                    finish_transaction(tx, payload, StatusCode::OK).await
                 }
                 Err(e) => with_postgrest_cors(
                     (
@@ -534,15 +605,7 @@ async fn dataplane_table_handler(
             match tx.query_one(&sql, &params).await {
                 Ok(row) => {
                     let payload: String = row.get(0);
-                    let _ = tx.commit().await;
-                    with_postgrest_cors(
-                        (
-                            StatusCode::OK,
-                            [("content-type", "application/json; charset=utf-8")],
-                            payload,
-                        )
-                            .into_response(),
-                    )
+                    finish_transaction(tx, payload, StatusCode::OK).await
                 }
                 Err(e) => with_postgrest_cors(
                     (
@@ -578,15 +641,7 @@ async fn dataplane_table_handler(
             match tx.query_one(&sql, &[&raw_json]).await {
                 Ok(row) => {
                     let payload: String = row.get(0);
-                    let _ = tx.commit().await;
-                    with_postgrest_cors(
-                        (
-                            StatusCode::CREATED,
-                            [("content-type", "application/json; charset=utf-8")],
-                            payload,
-                        )
-                            .into_response(),
-                    )
+                    finish_transaction(tx, payload, StatusCode::CREATED).await
                 }
                 Err(e) => with_postgrest_cors(
                     (
@@ -725,6 +780,33 @@ mod tests {
         assert_eq!(
             parse_postgrest_filter_expr("is.null"),
             Some(RestFilterOp::IsNull(true))
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_columns_and_malformed_filters_instead_of_widening_deletes() {
+        let cols: BTreeSet<String> = ["id".to_owned(), "status".to_owned()]
+            .into_iter()
+            .collect();
+
+        let parsed = parse_postgrest_query(
+            Some("status=eq.paid&limit=10&select=id"),
+            &cols,
+            Some(100),
+        )
+        .unwrap();
+        assert_eq!(parsed.where_clauses, vec!["\"status\"::text = $1"]);
+        assert_eq!(parsed.bind_values, vec!["paid"]);
+        assert_eq!(parsed.limit, Some(10));
+
+        // Unsupported operator must fail rather than dropping the clause.
+        assert!(parse_postgrest_query(Some("status=like.p%25"), &cols, None).is_err());
+        // Unknown filter column must fail rather than being ignored.
+        assert!(parse_postgrest_query(Some("bogus=eq.1"), &cols, None).is_err());
+        // Default (no filter) still works for a deliberately unfiltered request.
+        assert_eq!(
+            parse_postgrest_query(None, &cols, None).unwrap(),
+            ParsedPostgrestQuery::default()
         );
     }
 }

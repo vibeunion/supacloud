@@ -1,7 +1,8 @@
 //! Developer Toolchain for `supacloud-cli`: Vertical Slice & `pgmq` Job-Slice Scaffolder,
 //! Hosted-Compatibility Preflight, Lite -> Production Graduation Planner, and Frontend Release Manifest Builder.
 //!
-//! Replaces `packages/cli/src/shared/tools/{app-tools,app-slice,app-job-slice,hosted-compat-preflight,graduation-tools,frontend-release-control}.ts`.
+//! Ports `packages/cli/src/shared/tools/{app-tools,app-slice,app-job-slice,hosted-compat-preflight,graduation-tools,frontend-release-control}.ts`.
+//! Those TypeScript tools remain authoritative until parity tests exist for these ports.
 
 use crate::jsonc_context::audit_public_build_env;
 use serde::{Deserialize, Serialize};
@@ -15,8 +16,6 @@ use std::path::{Path, PathBuf};
 pub struct HostedCompatReport {
     pub ready: bool,
     pub migrations_checked: usize,
-    pub routes_discovered: usize,
-    pub models_discovered: usize,
     pub blockers: Vec<String>,
 }
 
@@ -33,7 +32,6 @@ pub struct GraduationPlan {
     pub schema: String,
     pub target_project_ref: String,
     pub ready_to_graduate: bool,
-    pub aot_bundle_sha256: String,
     pub migrations: Vec<GraduationMigrationEntry>,
     pub edge_functions: Vec<String>,
     pub blockers: Vec<String>,
@@ -202,20 +200,9 @@ pub fn run_hosted_compat_preflight(project_root: &Path) -> HostedCompatReport {
         }
     }
 
-    // 3. Run Rust semantic IR & diagnostic scan
-    let graph = supacloud_app_compiler::scan_project_graph(project_root, None);
-    let ir = supacloud_app_compiler::analyze_semantic_ir(&graph);
-    for diag in &ir.diagnostics {
-        if diag.severity == "error" {
-            blockers.push(format!("[{}] {}: {}", diag.code, diag.file, diag.message));
-        }
-    }
-
     HostedCompatReport {
         ready: blockers.is_empty(),
         migrations_checked,
-        routes_discovered: ir.routes.len(),
-        models_discovered: ir.models.len(),
         blockers,
     }
 }
@@ -228,9 +215,6 @@ pub fn build_graduation_plan(
         return Err("target_project_ref cannot be empty".to_owned());
     }
     let compat = run_hosted_compat_preflight(project_root);
-    let graph = supacloud_app_compiler::scan_project_graph(project_root, None);
-    let ir = supacloud_app_compiler::analyze_semantic_ir(&graph);
-    let aot_bundle = supacloud_app_compiler::emit_aot_bundle(&ir);
 
     let mut migrations = Vec::new();
     let migrations_dir = project_root.join("supabase").join("migrations");
@@ -272,7 +256,6 @@ pub fn build_graduation_plan(
         schema: "supacloud.graduation-plan.v1".to_owned(),
         target_project_ref: target_project_ref.to_owned(),
         ready_to_graduate: compat.ready,
-        aot_bundle_sha256: aot_bundle.bundle_sha256,
         migrations,
         edge_functions,
         blockers: compat.blockers,
@@ -363,7 +346,6 @@ mod tests {
 
         let compat = run_hosted_compat_preflight(root);
         assert!(compat.ready, "blockers: {:?}", compat.blockers);
-        assert_eq!(compat.routes_discovered, 2);
         assert_eq!(compat.migrations_checked, 1);
 
         let grad = build_graduation_plan(root, "prod_billing").unwrap();

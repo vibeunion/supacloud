@@ -1,6 +1,7 @@
 //! Air-gapped local upgrade bundle builder, SHA-256 chunk verifier, and resumable SSH transfer planner.
 //!
-//! Replaces `packages/admin/src/shared/releases/{local-upgrade-bundle,local-upgrade-transfer}.ts`.
+//! Ports `packages/admin/src/shared/releases/{local-upgrade-bundle,local-upgrade-transfer}.ts`.
+//! The TypeScript tools remain authoritative until remote parity tests exist.
 
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;

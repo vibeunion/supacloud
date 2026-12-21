@@ -52,15 +52,12 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
                  login --token <token> [--api-url <url>]\n  \
                  link --project-ref <ref>\n  \
                  projects <list|get|health> [ref]\n  \
-                 lite <serve|mint-keys> [args...]\n  \
-                 compile [rootDir] [--out-dir .supacloud/generated]\n  \
                  slice <slice-name>\n  \
                  job-slice <job-name>\n  \
                  preflight\n  \
                  graduate [--target-ref <ref>]\n  \
                  frontend <distDir> [--release-id <id>]\n  \
-                 db <impact|emit-rls|emit-rebac|emit-ts-contracts|sql-to-zmodel|reconcile|check> [args...]\n  \
-                 app <compile|check|graph|openapi-diff|lsp> [args...]\n  \
+                 db <impact|emit-rls|emit-rebac|emit-ts-contracts|reconcile|check> [args...]\n  \
                  model pull --candidate <file.zmodel> [--schema <csv>]\n  \
                  env-audit [--env-file <.env>]\n  \
                  mcp (start Model Context Protocol stdio tool server)"
@@ -149,16 +146,6 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
                 .unwrap_or_default()
             );
             0
-        }
-        "lite" => supacloud_lite_server::run_lite_server_cli(&args[1..]).await,
-        "compile" => {
-            let mut forwarded = vec!["compile".to_owned()];
-            if args.len() == 1 {
-                forwarded.push(cwd.to_string_lossy().into_owned());
-            } else {
-                forwarded.extend_from_slice(&args[1..]);
-            }
-            supacloud_app_compiler::run_app_compiler_cli(&forwarded)
         }
         "slice" => {
             let Some(name) = args.get(1) else {
@@ -267,7 +254,10 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
                 supacloud_db_governance::run_supacloud_db_cli(&args[1..])
             }
         }
-        "app" => supacloud_app_compiler::run_app_compiler_cli(&args[1..]),
+        "app" => {
+            eprintln!("Unknown command 'app'; the TypeScript compiler CLI remains authoritative");
+            2
+        }
         "env-audit" => {
             let env_file = args
                 .get(2)
@@ -396,27 +386,8 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                     "inputSchema": { "type": "object", "properties": {} }
                 },
                 {
-                    "name": "app_graph_check",
-                    "description": "Scan @supacloud/app routes, ZModel @@meta directives, and permission syntax",
-                    "inputSchema": { "type": "object", "properties": { "root": { "type": "string" } } }
-                },
-                {
-                    "name": "app_compile_aot",
-                    "description": "Run the Rust Semantic IR & AOT codegen pipeline (routes, decoders, catalog, OpenAPI 3.1)",
-                    "inputSchema": { "type": "object", "properties": { "root": { "type": "string" } } }
-                },
-                {
                     "name": "db_sql_analyze",
                     "description": "Analyze PostgreSQL 18 SQL DDL/DML impact (defines, touches, references, review)",
-                    "inputSchema": {
-                        "type": "object",
-                        "required": ["sql"],
-                        "properties": { "sql": { "type": "string" } }
-                    }
-                },
-                {
-                    "name": "db_sql_to_zmodel",
-                    "description": "Reverse-engineer PostgreSQL 18 CREATE TABLE DDL into idiomatic SupaCloud ZModel",
                     "inputSchema": {
                         "type": "object",
                         "required": ["sql"],
@@ -434,7 +405,7 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                 },
                 {
                     "name": "hosted_compat_preflight",
-                    "description": "Verify PG18 migrations, build-env secret cleanliness, and AOT diagnostics for hosted graduation",
+                    "description": "Verify PG18 migrations and build-env secret cleanliness for hosted graduation",
                     "inputSchema": { "type": "object", "properties": {} }
                 },
                 {
@@ -459,30 +430,6 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                         "content": [{ "type": "text", "text": serde_json::to_string(&ctx).unwrap_or_default() }]
                     })
                 }
-                "app_graph_check" => {
-                    let root = req
-                        .pointer("/params/arguments/root")
-                        .and_then(Value::as_str)
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| cwd.to_path_buf());
-                    let graph = supacloud_app_compiler::scan_project_graph(&root, None);
-                    json!({
-                        "content": [{ "type": "text", "text": serde_json::to_string(&graph).unwrap_or_default() }]
-                    })
-                }
-                "app_compile_aot" => {
-                    let root = req
-                        .pointer("/params/arguments/root")
-                        .and_then(Value::as_str)
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| cwd.to_path_buf());
-                    let graph = supacloud_app_compiler::scan_project_graph(&root, None);
-                    let ir = supacloud_app_compiler::analyze_semantic_ir(&graph);
-                    let bundle = supacloud_app_compiler::emit_aot_bundle(&ir);
-                    json!({
-                        "content": [{ "type": "text", "text": serde_json::to_string(&bundle).unwrap_or_default() }]
-                    })
-                }
                 "db_sql_analyze" => {
                     let sql = req
                         .pointer("/params/arguments/sql")
@@ -491,21 +438,6 @@ pub fn handle_project_mcp_request(req: &Value, cwd: &Path) -> Option<Value> {
                     match supacloud_db_governance::analyze_sql(sql) {
                         Ok(a) => json!({
                             "content": [{ "type": "text", "text": serde_json::to_string(&a).unwrap_or_default() }]
-                        }),
-                        Err(e) => json!({
-                            "isError": true,
-                            "content": [{ "type": "text", "text": e }]
-                        }),
-                    }
-                }
-                "db_sql_to_zmodel" => {
-                    let sql = req
-                        .pointer("/params/arguments/sql")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    match supacloud_db_governance::convert_pg_sql_to_zmodel(sql) {
-                        Ok(zm) => json!({
-                            "content": [{ "type": "text", "text": zm }]
                         }),
                         Err(e) => json!({
                             "isError": true,
@@ -635,24 +567,6 @@ mod tests {
             tmp.path(),
         )
         .unwrap();
-        assert_eq!(tools_list["result"]["tools"].as_array().unwrap().len(), 8);
-
-        let zmodel_resp = handle_project_mcp_request(
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "db_sql_to_zmodel",
-                    "arguments": { "sql": "CREATE TABLE public.items (id uuid PRIMARY KEY);" }
-                }
-            }),
-            tmp.path(),
-        )
-        .unwrap();
-        assert!(zmodel_resp["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("model Items"));
+        assert_eq!(tools_list["result"]["tools"].as_array().unwrap().len(), 5);
     }
 }

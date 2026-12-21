@@ -1,6 +1,6 @@
 //! Topological npm release DAG planner & native Tokio HTTP benchmark load generator (`supacloud-doctor`).
 //!
-//! Replaces `.github/scripts/{release-publish-plan,verify-npm-release-graph}.mjs`
+//! Development-tool parity ports of `.github/scripts/{release-publish-plan,verify-npm-release-graph}.mjs`
 //! and `benchmarks/framework-comparison/loadgen/main.go`.
 
 use crate::extended_gates::{

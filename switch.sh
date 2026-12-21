@@ -1,17 +1,8 @@
 #!/bin/bash
 set -e
 
-if [[ "${SUPACLOUD_PREFER_RUST_INSTALLER:-true}" == "true" && "${SUPACLOUD_FORCE_LEGACY:-false}" != "true" ]]; then
-  for _sc_inst in "${SUPACLOUD_INSTALLER_BIN:-}" "/usr/local/bin/supacloud-installer" "/opt/supacloud/current/core/bin/supacloud-installer" "/usr/local/bin/supacloud-platformd" "/opt/supacloud/current/core/bin/supacloud-platformd"; do
-    if [[ -n "$_sc_inst" && -x "$_sc_inst" ]]; then
-      if [[ "$(basename "$_sc_inst")" == "supacloud-platformd" ]]; then
-        exec "$_sc_inst" host-installer switch "$@"
-      else
-        exec "$_sc_inst" switch "$@"
-      fi
-    fi
-  done
-fi
+# The Rust installer switch command only rewrites config keys; it does not
+# reload or restart services. Keep this shell entrypoint authoritative.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

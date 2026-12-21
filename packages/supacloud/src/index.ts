@@ -349,6 +349,7 @@ function resolveNativeUmbrellaBinary(
     env: Record<string, string | undefined> = process.env,
 ): { readonly command: string; readonly prefixArgs: readonly string[] } | null {
     if (env.SUPACLOUD_FORCE_LEGACY === "true") return null;
+    if (env.SUPACLOUD_PREFER_NATIVE_UMBRELLA !== "true") return null;
     const dedicatedName = target.bin === "supacloud-admin" ? "supacloud-admin" : "supacloud-cli";
     const subRole = target.bin === "supacloud-admin" ? "admin-cli" : "project-cli";
     for (const binPath of [

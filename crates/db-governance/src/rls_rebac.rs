@@ -1,8 +1,9 @@
 //! Pure-Rust Declarative RLS Policy Emitter, ReBAC v1.2 SQL Projection, and `supacloud-db` CLI.
+//! SQL -> ZModel conversion stays in `packages/db/src/sql-to-zmodel.ts`.
 
 use crate::codegen_reconcile::{
-    convert_pg_sql_to_zmodel, emit_data_plane_ts_contracts, emit_rebac_v12_graph_bundle,
-    parse_pg_tables_from_sql, reconcile_table_catalogs, CatalogTableSpec, RebacNamespaceSpec,
+    emit_data_plane_ts_contracts, emit_rebac_v12_graph_bundle, parse_pg_tables_from_sql,
+    reconcile_table_catalogs, CatalogTableSpec, RebacNamespaceSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -182,13 +183,13 @@ fn discover_project_tables(project_root: &Path) -> Vec<DeclarativeTableRlsSpec> 
 pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
     let Some(action) = args.first().map(String::as_str) else {
         eprintln!(
-            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|sql-to-zmodel|reconcile> [--root project] [--in file] [--out file]"
+            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|reconcile> [--root project] [--in file] [--out file]"
         );
         return 1;
     };
     if action == "--help" || action == "-h" {
         println!(
-            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|sql-to-zmodel|reconcile> [--root project] [--in file] [--out file]"
+            "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|reconcile> [--root project] [--in file] [--out file]"
         );
         return 0;
     }
@@ -258,34 +259,6 @@ pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
                         }))
                         .unwrap_or_default()
                     );
-                    0
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
-                }
-            }
-        }
-        "sql-to-zmodel" => {
-            let sql = match &in_file {
-                Some(p) => match fs::read_to_string(p) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("failed to read {}: {e}", p.display());
-                        return 1;
-                    }
-                },
-                None => collect_migration_sql(&root),
-            };
-            match convert_pg_sql_to_zmodel(&sql) {
-                Ok(zmodel) => {
-                    if let Some(path) = &out_file {
-                        if let Err(e) = fs::write(path, &zmodel) {
-                            eprintln!("failed to write {}: {e}", path.display());
-                            return 1;
-                        }
-                    }
-                    println!("{zmodel}");
                     0
                 }
                 Err(e) => {
@@ -389,7 +362,7 @@ pub fn run_supacloud_db_cli(args: &[String]) -> i32 {
         }
         _ => {
             eprintln!(
-                "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|sql-to-zmodel|reconcile> [--root project]"
+                "Usage: supacloud-db <assess|check|generate|emit-rls|emit-rebac|emit-ts-contracts|reconcile> [--root project]"
             );
             1
         }
