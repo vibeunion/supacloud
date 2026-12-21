@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.0](https://github.com/vibeunion/supacloud/compare/admin-v0.43.0...admin-v0.44.0) (2026-12-21)
+
+
+### Features
+
+* **compiler,db:** upgrade workspace to TypeScript 7.1.2 GA, add offline Content Mapper and Snapshot layer LSP ([#3341](https://github.com/vibeunion/supacloud/issues/3341)) ([a2a242d](https://github.com/vibeunion/supacloud/commit/a2a242dcd0696c2f5e42862b135128ade067e309))
+
 ## [0.43.0](https://github.com/vibeunion/supacloud/compare/admin-v0.42.0...admin-v0.43.0) (2026-12-21)
 
 
