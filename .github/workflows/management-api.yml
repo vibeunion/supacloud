@@ -107,6 +107,9 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
 
+      - name: Install Rust build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config protobuf-compiler cmake clang
+
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -117,11 +120,15 @@ jobs:
           cargo fmt --manifest-path crates/Cargo.toml --all --check
           cargo clippy --manifest-path crates/Cargo.toml --all-targets --locked -- -D warnings
 
-      - name: Audit TypeScript dependencies
+      - name: Install edge-runtime dependencies
+        working-directory: packages/edge-runtime
+        run: bun install --frozen-lockfile
+
+      - name: Type check and audit edge-runtime
+        working-directory: packages/edge-runtime
         run: |
-          bun run scripts/audit_dependencies.ts
-          bun install --frozen-lockfile --cwd packages/edge-runtime
-          bun run typecheck:tools
+          bun run typecheck
+          bun run ../../scripts/audit_dependencies.ts
 
   architecture-governance:
     name: Architecture Governance
@@ -1085,12 +1092,14 @@ jobs:
         run: |
           mkdir -p dist
           OUT_DIR=dist/rust-ops-amd64 \
+            EMIT_PLATFORMD=true \
             EMIT_API=true \
             SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
           OUT_DIR=dist/rust-ops-arm64 \
+            EMIT_PLATFORMD=true \
             EMIT_API=true \
             SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
@@ -1282,6 +1291,12 @@ jobs:
             done
           fi
           test -x /usr/lib/postgresql/16/bin/initdb
+
+      - name: Download patched Postrust
+        uses: actions/download-artifact@v8
+        with:
+          name: postrust-v3.5.0-null-rpc-plus-query
+          path: ${{ runner.temp }}/postrust-dist
 
       - name: Run public /graphql/v1 RLS contract checks
         run: echo "GraphQL RLS parity is verified by supacloud-data-gateway and supacloud-runtime-core tests"

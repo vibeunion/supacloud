@@ -184,6 +184,34 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          OUT_DIR=dist/image-amd64 \
+            SUPACLOUD_IMAGE_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-amd64 \
+            bash scripts/build_supacloud_image.sh --all
+          OUT_DIR=dist/image-arm64 \
+            SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-arm64 \
+            CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+            CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-g++ \
+            bash scripts/build_supacloud_image.sh --all
+          cp dist/image-amd64/supacloud-image-linux-amd64 dist/
+          cp dist/image-amd64/supacloud-image-onnx-linux-amd64 dist/
+          cp dist/image-arm64/supacloud-image-linux-arm64 dist/
+          cp dist/image-arm64/supacloud-image-onnx-linux-arm64 dist/
+          rm -rf dist/image-amd64 dist/image-arm64
+          OUT_DIR=dist/realtime-amd64 \
+            SUPACLOUD_REALTIME_GATEWAY_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway-linux-amd64 \
+            bash scripts/build_supacloud_realtime_gateway.sh
+          OUT_DIR=dist/realtime-arm64 \
+            SUPACLOUD_REALTIME_GATEWAY_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway-linux-arm64 \
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            bash scripts/build_supacloud_realtime_gateway.sh
+          cp dist/realtime-amd64/supacloud-realtime-gateway-linux-amd64 dist/
+          cp dist/realtime-arm64/supacloud-realtime-gateway-linux-arm64 dist/
+          rm -rf dist/realtime-amd64 dist/realtime-arm64
           OUT_DIR=dist/rust-ops-amd64 \
             EMIT_PLATFORMD=true \
             EMIT_API=true \
@@ -201,8 +229,8 @@ jobs:
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-g++ \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
-          cp -a dist/rust-ops-amd64/* dist/
-          cp -a dist/rust-ops-arm64/* dist/
+          cp dist/rust-ops-amd64/supacloud-*-linux-amd64 dist/
+          cp dist/rust-ops-arm64/supacloud-*-linux-arm64 dist/
           rm -rf dist/rust-ops-amd64 dist/rust-ops-arm64
           ln -f dist/supacloud-platformd-linux-amd64 dist/supacloud-linux-amd64
           ln -f dist/supacloud-platformd-linux-arm64 dist/supacloud-linux-arm64
@@ -210,6 +238,9 @@ jobs:
 
       - name: Build Pingap Edge Gateway binaries
         run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64,linux-arm64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
+
+      - name: Remove auxiliary checksum files before release staging
+        run: rm -f dist/SHA256SUMS.rust-ops dist/SHA256SUMS.edge-gateway
 
       - name: Smoke Pingap Edge Gateway to Edge Runtime proxy
         run: EDGE_GATEWAY_BINARY=dist/supacloud-edge-gateway-linux-amd64 bash scripts/test_supacloud_edge_gateway_proxy.sh

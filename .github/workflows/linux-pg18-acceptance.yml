@@ -100,6 +100,14 @@ jobs:
           bash scripts/build_supacloud_postrust.sh
           chmod 755 dist/postrust
 
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+
       - name: Install pinned dependencies
         run: |
           set -euo pipefail
