@@ -805,7 +805,8 @@ async function main() {
 
   const ciReady = ciStatus.allCompleted && ciStatus.allPassed;
   if (!ciStatus.allCompleted && ciStatus.results.length > 0) {
-    console.log('CI checks are still pending. Will review but not merge.');
+    console.log('Other business CI checks are still in progress. Deferring AI review until all checks complete.');
+    return;
   }
 
   // === AI Review (Layer 2: prompt guardrails) ===

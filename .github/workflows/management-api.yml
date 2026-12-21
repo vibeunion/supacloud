@@ -898,7 +898,7 @@ jobs:
             -p supacloud-platformd
 
   postgres-18-compatibility:
-    name: SupaCloud PostgreSQL 18 Compatibility
+    name: SupaCloud PostgreSQL 19 Compatibility
     needs: [changes]
     if: needs.changes.outputs.run_all == 'true' || needs.changes.outputs.postgres18 == 'true'
     runs-on: ubuntu-24.04
@@ -1046,7 +1046,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build Pingap Edge Gateway Linux amd64 binary
-        run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
+        run: SUPACLOUD_EDGE_GATEWAY_PROFILE=debug EDGE_GATEWAY_BUILD_TARGETS=linux-amd64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
 
       - name: Test Pingap Edge Gateway to Edge Runtime cancellation and proxying
         run: EDGE_GATEWAY_BINARY=dist/supacloud-edge-gateway-linux-amd64 bash scripts/test_supacloud_edge_gateway_proxy.sh
@@ -1102,30 +1102,48 @@ jobs:
           APP_GENERATION: ${{ needs.app-generation.result }}
           WORKSPACE_TOOLING: ${{ needs.workspace-tooling.result }}
           SBOM: ${{ needs.generate-sbom.result }}
+          EXPECTED_LINT_AND_TYPECHECK: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.packages == 'true' }}
+          EXPECTED_ARCHITECTURE_GOVERNANCE: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.packages == 'true' }}
+          EXPECTED_PACKAGE_CHECKS: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.packages == 'true' }}
+          EXPECTED_COMMAND_WORKFLOW: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.commands == 'true' }}
+          EXPECTED_DOCKER_AND_SCRIPTS: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.docker_scripts == 'true' }}
+          EXPECTED_UNIT_TESTS: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.rust == 'true' }}
+          EXPECTED_POSTGRES_18: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.postgres18 == 'true' }}
+          EXPECTED_REALTIME_GATEWAY: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.realtime_gateway == 'true' }}
+          EXPECTED_SHELL_SCRIPTS_LINT: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.shell_lint == 'true' }}
+          EXPECTED_EDGE_GATEWAY_PROXY: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.edge_gateway == 'true' }}
+          EXPECTED_APP_GENERATION: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.app_generation == 'true' }}
+          EXPECTED_WORKSPACE_TOOLING: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.workspace_tooling == 'true' }}
+          EXPECTED_SBOM: ${{ needs.changes.outputs.run_all == 'true' || needs.changes.outputs.sbom == 'true' }}
         run: |
           if [[ "$CHANGES" != "success" ]]; then
             echo "Required CI job did not succeed: changes=$CHANGES" >&2
             exit 1
           fi
-          for result in \
-            "$LINT_AND_TYPECHECK" \
-            "$ARCHITECTURE_GOVERNANCE" \
-            "$PACKAGE_CHECKS" \
-            "$COMMAND_WORKFLOW" \
-            "$DOCKER_AND_SCRIPTS" \
-            "$UNIT_TESTS" \
-            "$POSTGRES_18" \
-            "$REALTIME_GATEWAY" \
-            "$SHELL_SCRIPTS_LINT" \
-            "$EDGE_GATEWAY_PROXY" \
-            "$APP_GENERATION" \
-            "$WORKSPACE_TOOLING" \
-            "$SBOM"; do
-            if [[ "$result" != "success" && "$result" != "skipped" ]]; then
-              echo "Required CI job did not succeed: $result" >&2
-              exit 1
+          check_job() {
+            local name="$1" result="$2" expected="$3"
+            if [[ "$result" == "success" ]]; then
+              return 0
             fi
-          done
+            if [[ "$result" == "skipped" && "$expected" == "false" ]]; then
+              return 0
+            fi
+            echo "Required CI job did not succeed: ${name}=${result} (expected_run=${expected})" >&2
+            exit 1
+          }
+          check_job "lint-and-typecheck" "$LINT_AND_TYPECHECK" "$EXPECTED_LINT_AND_TYPECHECK"
+          check_job "architecture-governance" "$ARCHITECTURE_GOVERNANCE" "$EXPECTED_ARCHITECTURE_GOVERNANCE"
+          check_job "package-checks" "$PACKAGE_CHECKS" "$EXPECTED_PACKAGE_CHECKS"
+          check_job "command-workflow-integration" "$COMMAND_WORKFLOW" "$EXPECTED_COMMAND_WORKFLOW"
+          check_job "docker-and-scripts-checks" "$DOCKER_AND_SCRIPTS" "$EXPECTED_DOCKER_AND_SCRIPTS"
+          check_job "unit-test" "$UNIT_TESTS" "$EXPECTED_UNIT_TESTS"
+          check_job "postgres-18-compatibility" "$POSTGRES_18" "$EXPECTED_POSTGRES_18"
+          check_job "realtime-gateway-binary" "$REALTIME_GATEWAY" "$EXPECTED_REALTIME_GATEWAY"
+          check_job "shell-scripts-lint" "$SHELL_SCRIPTS_LINT" "$EXPECTED_SHELL_SCRIPTS_LINT"
+          check_job "edge-gateway-proxy-smoke" "$EDGE_GATEWAY_PROXY" "$EXPECTED_EDGE_GATEWAY_PROXY"
+          check_job "app-generation" "$APP_GENERATION" "$EXPECTED_APP_GENERATION"
+          check_job "workspace-tooling" "$WORKSPACE_TOOLING" "$EXPECTED_WORKSPACE_TOOLING"
+          check_job "generate-sbom" "$SBOM" "$EXPECTED_SBOM"
 
   build-binaries:
     name: Build Binaries
@@ -1182,15 +1200,15 @@ jobs:
         run: |
           mkdir -p dist
           OUT_DIR=dist/rust-ops-amd64 \
-            EMIT_PLATFORMD=true \
-            EMIT_API=true \
+            SUPACLOUD_EMIT_PLATFORMD=true \
+            SUPACLOUD_EMIT_API=true \
             SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
           OUT_DIR=dist/rust-ops-arm64 \
-            EMIT_PLATFORMD=true \
-            EMIT_API=true \
+            SUPACLOUD_EMIT_PLATFORMD=true \
+            SUPACLOUD_EMIT_API=true \
             SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \

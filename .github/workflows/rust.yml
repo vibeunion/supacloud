@@ -3,8 +3,9 @@ name: Rust Services
 # All 24 platform crates under crates/ share a single Cargo workspace
 # (crates/Cargo.toml) and a single lock file (crates/Cargo.lock).
 #
-# PRs run three workspace-level jobs (fmt, clippy, test) sharing a single
-# rust-cache key. Heavy release LTO builds and ONNX feature builds run only on
+# PRs run rust-fmt, rust-clippy, and 4 domain-grouped rust-test jobs sharing a
+# single rust-cache key (avoiding both 24x duplication and single-job OOM/link
+# spikes). Heavy release LTO builds and ONNX feature builds run only on
 # main/dev pushes, nightly schedules, or manual workflow_dispatch.
 
 on:
@@ -95,9 +96,53 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   rust-test:
-    name: Rust Workspace Test
+    name: Rust Test (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: control-plane
+            needs_protoc: false
+            needs_wal2json: false
+            packages: >-
+              -p supacloud-contracts
+              -p supacloud-fs-authority
+              -p supacloud-runtime-core
+              -p supacloud-meta-db
+              -p supacloud-control-bff
+              -p supacloud-studio-host
+              -p supacloud-db-governance
+          - group: data-edge
+            needs_protoc: true
+            needs_wal2json: false
+            packages: >-
+              -p supacloud-opsd
+              -p supacloud-data-gateway
+              -p supacloud-worker-supervisor
+              -p supacloud-jit-gateway
+              -p supacloud-pingap-edge
+              -p supacloud-edge-supervisor
+              -p supacloud-platformd
+          - group: realtime
+            needs_protoc: false
+            needs_wal2json: true
+            packages: >-
+              -p supacloud-realtime-core
+              -p supacloud-realtime-gateway
+          - group: media-docs-cli
+            needs_protoc: false
+            needs_wal2json: false
+            packages: >-
+              -p supacloud-image-core
+              -p supacloud-image-gateway
+              -p supacloud-pdf-helper
+              -p supacloud-office-converter
+              -p supacloud-admin-cli
+              -p supacloud-cli
+              -p supacloud-installer
+              -p supacloud-repo-doctor
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -108,7 +153,16 @@ jobs:
           cargo --version
           rustc --version
 
-      - name: Install protobuf compiler and PostgreSQL wal2json plugin
+      - name: Install protobuf compiler for Pingap/etcd builds
+        if: matrix.needs_protoc
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Locate PostgreSQL server binaries and wal2json plugin
+        if: matrix.needs_wal2json
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
           sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
@@ -116,7 +170,7 @@ jobs:
           test -x "$bindir/initdb"
           version=$(basename "$(dirname "$bindir")")
           sudo apt-get update -qq
-          sudo apt-get install -y protobuf-compiler "postgresql-${version}-wal2json"
+          sudo apt-get install -y "postgresql-${version}-wal2json"
           test -f "/usr/lib/postgresql/${version}/lib/wal2json.so"
           echo "POSTGRES_BIN=$bindir" >> "$GITHUB_ENV"
 
@@ -126,9 +180,9 @@ jobs:
           workspaces: crates -> target
           shared-key: rust-workspace-check
 
-      - name: Test workspace
+      - name: Test crate group
         working-directory: crates
-        run: cargo test --workspace --locked
+        run: cargo test --locked ${{ matrix.packages }}
 
   rust-onnx:
     name: Rust ONNX Variant (Push / Nightly)
