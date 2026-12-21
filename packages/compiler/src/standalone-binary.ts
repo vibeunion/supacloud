@@ -1,13 +1,56 @@
 /**
- * Standalone Bun 1.5+ native AOT (`--compile --aot --trim`) and bytecode
- * (`--compile --bytecode --trim --format=esm`) single-file binary builder for
- * `@supacloud/compiler` and `@supacloud/elysia/bun-native`.
+ * Standalone Bun 1.5+ precompiled JSC bytecode (`--compile --bytecode --trim --format=esm`,
+ * default long-lived HTTP / PGMQ Worker profile preserving FTL JIT) and opt-in native AOT
+ * (`--compile --aot --trim`) single-file binary builder, plus hardened Stage-2 sandboxed
+ * derived binary compilation and runtime ABI / toolchain attestation.
  */
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { arch as hostArch, platform as hostPlatform, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import {
+  verifySelfContainedZeroEvalBundle,
+  type ZeroEvalBundleVerificationError,
+} from "./zero-eval-bundle";
 
-export type StandaloneBunCompileMode = "aot" | "bytecode";
+export type StandaloneBunCompileMode = "bytecode" | "aot";
+
+export type BunRuntimeLibc = "glibc" | "musl" | "darwin" | "win32" | "unknown";
+
+export type StandaloneBunBinaryErrorCode =
+  | "AOT_CROSS_COMPILE_UNSUPPORTED"
+  | "ABI_MISMATCH"
+  | "TOOLCHAIN_VERSION_MISMATCH"
+  | "TOOLCHAIN_PROBE_FAILED"
+  | "BUNDLE_DIGEST_MISMATCH"
+  | "BUNDLE_ZERO_EVAL_REJECTED"
+  | "STAGE2_COMPILE_TIMEOUT"
+  | "STAGE2_COMPILE_FAILED"
+  | "STAGE2_OUTPUT_LIMIT_EXCEEDED";
+
+export class StandaloneBunBinaryError extends Error {
+  readonly code: StandaloneBunBinaryErrorCode;
+
+  constructor(code: StandaloneBunBinaryErrorCode, message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "StandaloneBunBinaryError";
+    this.code = code;
+  }
+}
+
+export interface BunRuntimeAbiDescriptor {
+  readonly platform: NodeJS.Platform;
+  readonly arch: string;
+  readonly libc: BunRuntimeLibc;
+  readonly cpuBaseline?: string;
+}
+
+export interface BunToolchainAttestation extends BunRuntimeAbiDescriptor {
+  readonly bunExecutable: string;
+  readonly bunVersion: string;
+  readonly bunRevision: string;
+}
 
 export interface StandaloneBunBinaryOptions {
   /** Absolute or project-relative TypeScript/JavaScript entrypoint path. */
@@ -16,18 +59,27 @@ export interface StandaloneBunBinaryOptions {
   readonly outfile: string;
   /** Working directory for `bun build` package resolution (defaults to `process.cwd()`). */
   readonly cwd?: string;
-  /** Native machine-code AOT (`--aot`, default) or JSC precompiled bytecode (`--bytecode`). */
+  /**
+   * Compilation profile:
+   * - `"bytecode"` (default): `--compile --bytecode --trim --format=esm` (JSC bytecode + runtime FTL JIT, supports `--target` cross-compilation).
+   * - `"aot"` (opt-in): `--compile --aot --trim` (same-ABI native compilation only; cannot cross-compile via `--target`).
+   */
   readonly mode?: StandaloneBunCompileMode;
   /** Enable dead-code and unused runtime symbol trimming (`--trim`, default: `true`). */
   readonly trim?: boolean;
   /** Enable bundle minification (`--minify`, default: `true`). */
   readonly minify?: boolean;
-  /** Optional cross-compilation target (for example `"bun-linux-x64"` or `"bun-darwin-arm64"`). */
+  /** Optional cross-compilation target (for example `"bun-linux-x64"` or `"bun-darwin-arm64"`; supported only in `"bytecode"` mode). */
   readonly target?: string;
   /** Optional compile-time constant replacements (`--define KEY=VALUE`). */
   readonly define?: Readonly<Record<string, string>>;
   /** Optional `bun` executable path (defaults to `process.execPath`). */
   readonly bunExecutable?: string;
+  /**
+   * Pre-verify that the entrypoint (or temporary bundle) is 100% zero-eval before
+   * compiling into a standalone binary (defaults to `true` when `mode === "aot"`, `false` otherwise unless enabled).
+   */
+  readonly verifyZeroEval?: boolean;
 }
 
 export interface StandaloneBunBinaryArtifact {
@@ -40,9 +92,279 @@ export interface StandaloneBunBinaryArtifact {
   readonly stderr: string;
 }
 
+export interface Stage2DerivedBinaryOptions {
+  /** Path to the immutable Stage-1 verified `bundle/index.js` artifact (never mutated or deleted). */
+  readonly bundlePath: string;
+  /** Required expected SHA-256 hex digest from the Stage-1 `DeliveryObject` manifest. */
+  readonly expectedSha256: string;
+  /** Destination path for the derived standalone executable. */
+  readonly outfile: string;
+  /** Optional Stage-1 `DeliveryObject` identifier recorded onto the attestation metadata. */
+  readonly objectId?: string;
+  /** Compilation profile (`"bytecode"` default preserving JSC FTL JIT; `"aot"` opt-in). */
+  readonly mode?: StandaloneBunCompileMode;
+  /** Enable `--trim` dead-code trimming (default: `true`). */
+  readonly trim?: boolean;
+  /** Enable `--minify` (default: `true`). */
+  readonly minify?: boolean;
+  /** Require zero `ElysiaAdapter` in the Stage-1 bundle (default: `true`). */
+  readonly disallowElysiaAdapter?: boolean;
+  /** Optional `bun` executable path (defaults to `process.execPath`). */
+  readonly bunExecutable?: string;
+  /** Optional pinned Bun semver version required on the target node (for example `"1.5.0"`). */
+  readonly expectedBunVersion?: string;
+  /** Optional pinned Bun revision prefix required on the target node (for example `"9749a871a"`). */
+  readonly expectedBunRevision?: string;
+  /**
+   * Expected destination runtime ABI (OS / arch / `glibc` vs `musl` libc).
+   * Prevents compiling a `glibc` host binary and dropping it into a `musl` container or mismatched arch.
+   */
+  readonly expectedRuntimeAbi?: BunRuntimeAbiDescriptor;
+  /** Hard wall-clock timeout in milliseconds for the isolated Stage-2 compiler subprocess (default: `60_000`). */
+  readonly timeoutMs?: number;
+  /** Maximum permitted compiled executable size in bytes (default: `268_435_456` = 256 MiB). */
+  readonly maxOutputBytes?: number;
+}
+
+export interface DerivedDeliveryBinaryArtifact {
+  readonly outfile: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly mode: StandaloneBunCompileMode;
+  readonly objectId?: string;
+  readonly sourceBundlePath: string;
+  readonly sourceBundleSha256: string;
+  readonly runtimeImports: readonly string[];
+  readonly toolchain: BunToolchainAttestation;
+  readonly sandboxed: true;
+  readonly args: readonly string[];
+}
+
+/**
+ * Detect the active host C runtime ABI (`darwin`, `win32`, `glibc`, or `musl`).
+ */
+export function detectHostLibc(platform: NodeJS.Platform = hostPlatform()): BunRuntimeLibc {
+  if (platform === "darwin") return "darwin";
+  if (platform === "win32") return "win32";
+  if (platform !== "linux") return "unknown";
+
+  try {
+    const reportObj: unknown = typeof process.report?.getReport === "function"
+      ? process.report.getReport()
+      : undefined;
+    if (typeof reportObj === "object" && reportObj !== null && "header" in reportObj) {
+      const header = (reportObj as { header?: { glibcVersionRuntime?: unknown } }).header;
+      if (typeof header?.glibcVersionRuntime === "string" && header.glibcVersionRuntime.length > 0) {
+        return "glibc";
+      }
+    }
+  } catch {
+    // Fall back to /lib loader inspection below.
+  }
+
+  for (const dir of ["/lib", "/lib64", "/usr/lib"]) {
+    try {
+      if (!existsSync(dir)) continue;
+      const entries = readdirSync(dir);
+      if (entries.some((entry) => entry.startsWith("ld-musl-"))) return "musl";
+      if (entries.some((entry) => entry.startsWith("ld-linux") || entry.startsWith("libc.so."))) {
+        return "glibc";
+      }
+    } catch {
+      // Ignore unreadable system directories.
+    }
+  }
+  return "unknown";
+}
+
+export function detectHostRuntimeAbi(): BunRuntimeAbiDescriptor {
+  const platform = hostPlatform();
+  const arch = hostArch();
+  return {
+    platform,
+    arch,
+    libc: detectHostLibc(platform),
+    cpuBaseline: arch === "x64" ? "x86_64-v3" : arch === "arm64" ? "armv8-a" : arch,
+  };
+}
+
+function parseBunTargetDescriptor(target: string): BunRuntimeAbiDescriptor | undefined {
+  const normalized = target.trim().toLowerCase();
+  if (!normalized.startsWith("bun-")) return undefined;
+  const parts = normalized.slice(4).split("-");
+  const osPart = parts[0];
+  const archPart = parts[1];
+  if (!osPart || !archPart) return undefined;
+
+  const platform: NodeJS.Platform | undefined =
+    osPart === "linux" ? "linux"
+      : osPart === "darwin" || osPart === "macos" ? "darwin"
+        : osPart === "windows" || osPart === "win32" ? "win32"
+          : undefined;
+  if (!platform) return undefined;
+
+  const arch = archPart === "aarch64" ? "arm64" : archPart;
+  const hasMusl = parts.includes("musl");
+  const hasBaseline = parts.includes("baseline");
+  const libc: BunRuntimeLibc =
+    platform === "darwin" ? "darwin"
+      : platform === "win32" ? "win32"
+        : hasMusl ? "musl" : "glibc";
+
+  return {
+    platform,
+    arch,
+    libc,
+    cpuBaseline: hasBaseline ? `${arch}-baseline` : (arch === "x64" ? "x86_64-v3" : arch),
+  };
+}
+
+/**
+ * Probe and attest a controlled Bun toolchain binary without inheriting user/service secrets.
+ */
+export async function probeBunToolchainAbi(
+  bunExecutable: string = process.execPath,
+  hostAbi: BunRuntimeAbiDescriptor = detectHostRuntimeAbi(),
+): Promise<BunToolchainAttestation> {
+  const minimalEnv: Record<string, string> = {};
+  if (process.env["PATH"]) minimalEnv["PATH"] = process.env["PATH"];
+  if (process.env["SystemRoot"]) minimalEnv["SystemRoot"] = process.env["SystemRoot"];
+
+  let child: ReturnType<typeof Bun.spawn>;
+  try {
+    child = Bun.spawn([bunExecutable, "--revision"], {
+      env: minimalEnv,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  } catch (error) {
+    throw new StandaloneBunBinaryError(
+      "TOOLCHAIN_PROBE_FAILED",
+      `Failed to spawn Bun toolchain binary '${bunExecutable}': ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, 5_000);
+
+  try {
+    const stdoutPromise = typeof child.stdout === "number" || !child.stdout
+      ? Promise.resolve("")
+      : new Response(child.stdout).text();
+    const stderrPromise = typeof child.stderr === "number" || !child.stderr
+      ? Promise.resolve("")
+      : new Response(child.stderr).text();
+    const [stdout, stderr, exitCode] = await Promise.all([
+      stdoutPromise,
+      stderrPromise,
+      child.exited,
+    ]);
+    if (timedOut || exitCode !== 0) {
+      throw new StandaloneBunBinaryError(
+        "TOOLCHAIN_PROBE_FAILED",
+        `Bun toolchain probe '${bunExecutable} --revision' failed (exit ${String(exitCode)}): ${(stderr || stdout).trim()}`,
+      );
+    }
+    const raw = stdout.trim();
+    // Formats include `1.5.0+9749a871a` or `1.5.0 (9749a871a)` or plain `1.5.0`
+    const match = /^([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?:\+([0-9a-fA-F]+)|\s+\(([0-9a-fA-F]+)\))?/u.exec(raw);
+    const bunVersion = match?.[1] ?? raw;
+    const bunRevision = match?.[2] ?? match?.[3] ?? "unknown";
+    return {
+      bunExecutable,
+      bunVersion,
+      bunRevision,
+      ...hostAbi,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Verify that the Stage-2 compiler node's Bun toolchain version/revision and OS/arch/libc ABI
+ * match the target runtime environment (preventing `glibc` host -> `musl` container mismatches).
+ */
+export function assertCompatibleRuntimeAbi(
+  toolchain: Pick<BunToolchainAttestation, "bunVersion" | "bunRevision" | "platform" | "arch" | "libc" | "cpuBaseline">,
+  expected: {
+    readonly runtimeAbi?: BunRuntimeAbiDescriptor;
+    readonly bunVersion?: string;
+    readonly bunRevision?: string;
+  },
+): void {
+  if (expected.bunVersion !== undefined && toolchain.bunVersion !== expected.bunVersion) {
+    throw new StandaloneBunBinaryError(
+      "TOOLCHAIN_VERSION_MISMATCH",
+      `Pinned Bun version mismatch: expected '${expected.bunVersion}', found '${toolchain.bunVersion}'.`,
+    );
+  }
+  if (
+    expected.bunRevision !== undefined
+    && !toolchain.bunRevision.toLowerCase().startsWith(expected.bunRevision.toLowerCase())
+  ) {
+    throw new StandaloneBunBinaryError(
+      "TOOLCHAIN_VERSION_MISMATCH",
+      `Pinned Bun revision mismatch: expected '${expected.bunRevision}', found '${toolchain.bunRevision}'.`,
+    );
+  }
+  const target = expected.runtimeAbi;
+  if (!target) return;
+  if (
+    toolchain.platform !== target.platform
+    || toolchain.arch !== target.arch
+    || (target.libc !== "unknown" && toolchain.libc !== target.libc)
+  ) {
+    throw new StandaloneBunBinaryError(
+      "ABI_MISMATCH",
+      `Runtime ABI mismatch between Stage-2 compiler host (${toolchain.platform}/${toolchain.arch}/${toolchain.libc}) `
+        + `and destination runtime (${target.platform}/${target.arch}/${target.libc}).`,
+    );
+  }
+  if (
+    target.cpuBaseline !== undefined
+    && toolchain.cpuBaseline !== undefined
+    && target.cpuBaseline !== toolchain.cpuBaseline
+  ) {
+    throw new StandaloneBunBinaryError(
+      "ABI_MISMATCH",
+      `CPU baseline mismatch between Stage-2 compiler host (${toolchain.cpuBaseline}) and destination runtime (${target.cpuBaseline}).`,
+    );
+  }
+}
+
+function assertValidTargetForMode(
+  mode: StandaloneBunCompileMode,
+  target: string | undefined,
+  hostAbi: BunRuntimeAbiDescriptor = detectHostRuntimeAbi(),
+): void {
+  if (mode !== "aot" || target === undefined) return;
+  const parsed = parseBunTargetDescriptor(target);
+  if (
+    !parsed
+    || parsed.platform !== hostAbi.platform
+    || parsed.arch !== hostAbi.arch
+    || (hostAbi.libc !== "unknown" && parsed.libc !== hostAbi.libc)
+  ) {
+    throw new StandaloneBunBinaryError(
+      "AOT_CROSS_COMPILE_UNSUPPORTED",
+      `Bun '--aot' does not support cross-compilation to '--target=${target}' from host ${hostAbi.platform}/${hostAbi.arch}/${hostAbi.libc}. `
+        + `Use default '--bytecode' ('mode: "bytecode"') for cross-target builds or compile '--aot' natively inside an identical ABI environment.`,
+    );
+  }
+}
+
 /**
  * Compile a compiled SupaCloud `bun-native` entrypoint into a self-contained
- * single-file native executable via `bun build --compile`.
+ * single-file executable via `bun build --compile`.
+ *
+ * Defaults to `mode: "bytecode"` (`--compile --bytecode --trim --format=esm`),
+ * preserving JSC's runtime FTL JIT for steady-state server and worker throughput.
  */
 export async function compileStandaloneBunBinary(
   options: StandaloneBunBinaryOptions,
@@ -50,10 +372,43 @@ export async function compileStandaloneBunBinary(
   const cwd: string = options.cwd ? resolve(options.cwd) : process.cwd();
   const entrypoint: string = resolve(cwd, options.entrypoint);
   const outfile: string = resolve(cwd, options.outfile);
-  const mode: StandaloneBunCompileMode = options.mode ?? "aot";
+  const mode: StandaloneBunCompileMode = options.mode ?? "bytecode";
   const bunBin: string = options.bunExecutable ?? process.execPath;
 
+  assertValidTargetForMode(mode, options.target);
+
+  if (options.verifyZeroEval === true) {
+    const preBundle = await Bun.build({
+      entrypoints: [entrypoint],
+      target: "bun",
+      format: "esm",
+      packages: "bundle",
+      splitting: false,
+      sourcemap: "none",
+      env: "disable",
+      minify: options.minify !== false,
+      throw: false,
+    });
+    if (!preBundle.success || preBundle.outputs.length === 0) {
+      const reason = preBundle.logs.map((l) => l.message).filter(Boolean).join("\n");
+      throw new Error(`Zero-eval pre-verification bundle failed for '${entrypoint}': ${reason}`);
+    }
+    for (const out of preBundle.outputs) {
+      if (/\.[cm]?js$/u.test(out.path)) {
+        verifySelfContainedZeroEvalBundle(await out.text(), {
+          label: entrypoint,
+          disallowEval: true,
+          disallowDynamicImport: true,
+          disallowNativeAddons: true,
+          requireSelfContained: true,
+          disallowElysiaAdapter: true,
+        });
+      }
+    }
+  }
+
   const args: string[] = [
+    "--no-env-file",
     "build",
     entrypoint,
     "--compile",
@@ -75,16 +430,24 @@ export async function compileStandaloneBunBinary(
     if (val !== undefined) environment[envKey] = val;
   }
 
+  await mkdir(dirname(outfile), { recursive: true });
   const child = Bun.spawn([bunBin, ...args], {
     cwd,
     env: environment,
+    stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
   });
 
+  const stdoutPromise = typeof child.stdout === "number" || !child.stdout
+    ? Promise.resolve("")
+    : new Response(child.stdout).text();
+  const stderrPromise = typeof child.stderr === "number" || !child.stderr
+    ? Promise.resolve("")
+    : new Response(child.stderr).text();
   const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
+    stdoutPromise,
+    stderrPromise,
     child.exited,
   ]);
 
@@ -107,4 +470,200 @@ export async function compileStandaloneBunBinary(
     stdout,
     stderr,
   };
+}
+
+/**
+ * Hardened Stage-2 node-local derived binary compiler.
+ *
+ * Operates exclusively on a Stage-1 immutable, SHA-256-verified, self-contained,
+ * zero-eval `bundle/index.js` artifact inside an isolated empty sandbox directory
+ * with scrubbed environment variables (zero secrets, zero `.env`, zero `node_modules`),
+ * pinned Bun toolchain/ABI attestation, hard wall-clock timeout, and output size cap.
+ * Never mutates or deletes the canonical Stage-1 `bundlePath` so profile switching and
+ * instant rollback to `bundle/index.js` remain available at all times.
+ */
+export async function compileDerivedDeliveryBinary(
+  options: Stage2DerivedBinaryOptions,
+): Promise<DerivedDeliveryBinaryArtifact> {
+  const sourceBundlePath = resolve(options.bundlePath);
+  const outfile = resolve(options.outfile);
+  const mode: StandaloneBunCompileMode = options.mode ?? "bytecode";
+  const bunBin = options.bunExecutable ?? process.execPath;
+  const timeoutMs = options.timeoutMs ?? 60_000;
+  const maxOutputBytes = options.maxOutputBytes ?? 256 * 1024 * 1024;
+  const expectedDigest = options.expectedSha256.trim().toLowerCase();
+
+  // 1. Cryptographic Stage-1 digest check BEFORE invoking Bun
+  const bundleBytes = await readFile(sourceBundlePath);
+  const actualBundleSha256 = createHash("sha256").update(bundleBytes).digest("hex");
+  if (!/^[a-f0-9]{64}$/u.test(expectedDigest) || actualBundleSha256 !== expectedDigest) {
+    throw new StandaloneBunBinaryError(
+      "BUNDLE_DIGEST_MISMATCH",
+      `Stage-1 bundle SHA-256 mismatch for '${options.objectId ?? sourceBundlePath}': expected '${expectedDigest}', got '${actualBundleSha256}'.`,
+    );
+  }
+
+  // 2. Self-contained, zero-eval, zero-dynamic-import, zero-native-addon gate BEFORE invoking Bun
+  const bundleSource = new TextDecoder("utf-8", { fatal: true }).decode(bundleBytes);
+  let verifiedSummary: ReturnType<typeof verifySelfContainedZeroEvalBundle>;
+  try {
+    verifiedSummary = verifySelfContainedZeroEvalBundle(bundleSource, {
+      label: options.objectId ?? sourceBundlePath,
+      disallowEval: true,
+      disallowDynamicImport: true,
+      disallowNativeAddons: true,
+      requireSelfContained: true,
+      disallowElysiaAdapter: options.disallowElysiaAdapter !== false,
+    });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const violation = (err as Partial<ZeroEvalBundleVerificationError>).code;
+    throw new StandaloneBunBinaryError(
+      "BUNDLE_ZERO_EVAL_REJECTED",
+      `Stage-1 bundle failed Stage-2 safety verification (${violation ?? "UNKNOWN"}): ${reason}`,
+      { cause: err },
+    );
+  }
+
+  // 3. Controlled Bun toolchain & ABI/libc attestation
+  const toolchain = await probeBunToolchainAbi(bunBin);
+  assertCompatibleRuntimeAbi(toolchain, {
+    ...(options.expectedRuntimeAbi === undefined ? {} : { runtimeAbi: options.expectedRuntimeAbi }),
+    ...(options.expectedBunVersion === undefined ? {} : { bunVersion: options.expectedBunVersion }),
+    ...(options.expectedBunRevision === undefined ? {} : { bunRevision: options.expectedBunRevision }),
+  });
+
+  // 4. Isolated subprocess sandbox: empty directory, scrubbed env, --no-env-file, hard timeout & size cap
+  const sandboxRoot = await mkdtemp(join(tmpdir(), "supacloud-stage2-sandbox-"));
+  const sandboxWorkDir = join(sandboxRoot, "work");
+  const sandboxHomeDir = join(sandboxRoot, "home");
+  const sandboxTmpDir = join(sandboxRoot, "tmp");
+  const sandboxOutDir = join(sandboxRoot, "out");
+  await Promise.all([
+    mkdir(sandboxWorkDir, { recursive: true }),
+    mkdir(sandboxHomeDir, { recursive: true }),
+    mkdir(sandboxTmpDir, { recursive: true }),
+    mkdir(sandboxOutDir, { recursive: true }),
+  ]);
+
+  try {
+    const sandboxEntry = join(sandboxWorkDir, "index.js");
+    const sandboxOutBin = join(sandboxOutDir, process.platform === "win32" ? "derived.exe" : "derived-bin");
+    await writeFile(sandboxEntry, bundleBytes);
+
+    const args: string[] = [
+      "--no-env-file",
+      "build",
+      sandboxEntry,
+      "--compile",
+      "--no-compile-autoload-dotenv",
+      "--no-compile-autoload-bunfig",
+      "--no-compile-autoload-tsconfig",
+      "--no-compile-autoload-package-json",
+      mode === "aot" ? "--aot" : "--bytecode",
+      ...(mode === "bytecode" ? ["--format=esm"] : []),
+      ...(options.trim !== false ? ["--trim"] : []),
+      ...(options.minify !== false ? ["--minify"] : []),
+      "--outfile",
+      sandboxOutBin,
+    ];
+
+    const sandboxEnv: Record<string, string> = {
+      HOME: sandboxHomeDir,
+      TMPDIR: sandboxTmpDir,
+      TMP: sandboxTmpDir,
+      TEMP: sandboxTmpDir,
+      DO_NOT_TRACK: "1",
+      BUN_CONFIG_NO_CLEAR_TERMINAL: "1",
+    };
+    if (process.env["PATH"]) sandboxEnv["PATH"] = process.env["PATH"];
+    if (process.env["SystemRoot"]) sandboxEnv["SystemRoot"] = process.env["SystemRoot"];
+
+    const child = Bun.spawn([bunBin, ...args], {
+      cwd: sandboxWorkDir,
+      env: sandboxEnv,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+
+    let stdout = "";
+    let stderr = "";
+    let exitCode: number;
+    try {
+      const stdoutPromise = typeof child.stdout === "number" || !child.stdout
+        ? Promise.resolve("")
+        : new Response(child.stdout).text();
+      const stderrPromise = typeof child.stderr === "number" || !child.stderr
+        ? Promise.resolve("")
+        : new Response(child.stderr).text();
+      [stdout, stderr, exitCode] = await Promise.all([
+        stdoutPromise,
+        stderrPromise,
+        child.exited,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (child.exitCode === null) {
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+    }
+
+    if (timedOut) {
+      throw new StandaloneBunBinaryError(
+        "STAGE2_COMPILE_TIMEOUT",
+        `Stage-2 sandboxed binary compilation exceeded ${String(timeoutMs)}ms timeout and was terminated.`,
+      );
+    }
+    if (exitCode !== 0) {
+      throw new StandaloneBunBinaryError(
+        "STAGE2_COMPILE_FAILED",
+        `Stage-2 sandboxed ${mode.toUpperCase()} compilation failed (exit ${String(exitCode)}):\n${(stderr || stdout).trim()}`,
+      );
+    }
+
+    const outStat = await stat(sandboxOutBin);
+    if (outStat.size > maxOutputBytes) {
+      throw new StandaloneBunBinaryError(
+        "STAGE2_OUTPUT_LIMIT_EXCEEDED",
+        `Stage-2 compiled binary (${String(outStat.size)} bytes) exceeds maxOutputBytes (${String(maxOutputBytes)} bytes).`,
+      );
+    }
+
+    const outBytes = await readFile(sandboxOutBin);
+    const outSha256 = createHash("sha256").update(outBytes).digest("hex");
+
+    await mkdir(dirname(outfile), { recursive: true });
+    const stageOutTmp = `${outfile}.tmp-${String(process.pid)}-${Math.random().toString(36).slice(2)}`;
+    try {
+      await copyFile(sandboxOutBin, stageOutTmp);
+      await rename(stageOutTmp, outfile);
+    } catch (moveErr) {
+      await rm(stageOutTmp, { force: true }).catch(() => undefined);
+      throw moveErr;
+    }
+
+    return {
+      outfile,
+      bytes: outStat.size,
+      sha256: outSha256,
+      mode,
+      ...(options.objectId === undefined ? {} : { objectId: options.objectId }),
+      sourceBundlePath,
+      sourceBundleSha256: actualBundleSha256,
+      runtimeImports: verifiedSummary.runtimeImports,
+      toolchain,
+      sandboxed: true,
+      args,
+    };
+  } finally {
+    await rm(sandboxRoot, { recursive: true, force: true }).catch(() => undefined);
+  }
 }

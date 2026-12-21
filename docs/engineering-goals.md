@@ -227,3 +227,9 @@ installation-graph separation are tracked as phased work, not completed by this
 documentation change. Existing dependencies, public reactive entries and current
 starter behavior remain until their implementation and compatibility checks pass.
 See [Reactive integration](reactive-development.md) for the current adapters.
+
+### Verified Closure Snapshot (`feat/compiler-host-bytecode-aot`)
+
+- Unified `@supacloud/compiler` default `hostTarget` to `"bun-native"` with compile-time static schema gates (`SC4101` / `SC4102`), static `headers`/`cookie` decoders, and single-pass `normalize` response projection shared across `@supacloud/host` and `@supacloud/elysia`.
+- Established `--compile --bytecode --trim --format=esm` as the default standalone binary profile alongside universal zero-eval bundle verification and sandboxed Stage-2 derived binary compilation (`compileDerivedDeliveryBinary`) with OS/arch/libc (`glibc` vs `musl`) and Bun toolchain attestation.
+- Converged framework command ledger, session GUC, and PGMQ queries to frozen `Bun.sql` templates in `@supacloud/db` and hardened `@supacloud/db-zenstack` (`BunPostgresDialect` capabilities, transaction-local `SET LOCAL ROLE` & `statement_timeout`, and live PostgreSQL + PGMQ acceptance coverage).

@@ -1,11 +1,11 @@
 import { isBuiltin } from "node:module";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import * as ts from "@supacloud/db/typescript";
 import { digest } from "./delivery-files";
 import { staticDeliveryImports } from "./delivery-imports";
 import { parseDeliveryBundleResponse, type DeliveryBundleRequest } from "./delivery-bundle-protocol";
 import type { DeliveryOptions } from "./delivery-schema";
+import { stripJsCommentsAndStringPayloads, verifySelfContainedZeroEvalBundle } from "./zero-eval-bundle";
 
 export interface BundledDeliveryTarget {
   files: Map<string, Uint8Array>;
@@ -121,24 +121,19 @@ export async function bundleDeliveryTargetInProcess(
     }
     const bytes = new Uint8Array(await output.arrayBuffer());
     if (/\.[cm]?js$/.test(path)) {
-      const source = (await ts.createSourceFile(path, new TextDecoder().decode(bytes), ts.ScriptTarget.Latest, true));
-      function check(node: ts.Node): void {
-        const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node)
-          ? node.moduleSpecifier
-          : ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
-            || (ts.isIdentifier(node.expression) && /^(?:__)?require$/.test(node.expression.text))
-            || (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "require"
-              && ts.isMetaProperty(node.expression.expression) && node.expression.expression.keywordToken === ts.SyntaxKind.ImportKeyword))
-            ? node.arguments[0] : undefined;
-        if (specifier && ts.isStringLiteralLikeNode(specifier)) {
-          if (!isBuiltin(specifier.text) && specifier.text !== "bun" && !specifier.text.startsWith("bun:")) {
-            throw new Error("Independent bundles cannot retain external package imports.");
-          }
-          runtimeImports.add(specifier.text);
-        }
-        ts.forEachChild(node, check);
+      const decodedText = new TextDecoder().decode(bytes);
+      const executableText = stripJsCommentsAndStringPayloads(decodedText);
+      const usesLegacyElysiaHost = /\bElysiaAdapter\b/u.test(executableText);
+      const verified = verifySelfContainedZeroEvalBundle(decodedText, {
+        label: `${name}:${path}`,
+        requireSelfContained: true,
+        disallowDynamicImport: true,
+        disallowNativeAddons: true,
+        disallowEval: !usesLegacyElysiaHost,
+      });
+      for (const rtImport of verified.runtimeImports) {
+        runtimeImports.add(rtImport);
       }
-      check(source);
     }
     files.set(`bundle/${path}`, bytes);
   }

@@ -1,0 +1,269 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  StandaloneBunBinaryError,
+  assertCompatibleRuntimeAbi,
+  compileDerivedDeliveryBinary,
+  compileStandaloneBunBinary,
+  detectHostRuntimeAbi,
+  probeBunToolchainAbi,
+} from "./standalone-binary";
+import {
+  ZeroEvalBundleVerificationError,
+  verifySelfContainedZeroEvalBundle,
+} from "./zero-eval-bundle";
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 sandboxed derived compilation", () => {
+  test("defaults to --compile --bytecode --trim --format=esm and executes under JSC bytecode + FTL JIT", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-bytecode-default-"));
+    try {
+      const entry = join(dir, "entry.ts");
+      await writeFile(
+        entry,
+        [
+          "const sum = [10, 20, 12].reduce((acc, n) => acc + n, 0);",
+          'console.log(JSON.stringify({ ok: true, sum, runtime: "bun-bytecode-jit" }));',
+        ].join("\n"),
+        "utf8",
+      );
+      const out = join(dir, "app-bytecode-bin");
+      const artifact = await compileStandaloneBunBinary({
+        entrypoint: entry,
+        outfile: out,
+        cwd: dir,
+        verifyZeroEval: true,
+      });
+
+      expect(artifact.mode).toBe("bytecode");
+      expect(artifact.args).toContain("--bytecode");
+      expect(artifact.args).toContain("--format=esm");
+      expect(artifact.args).toContain("--trim");
+      expect(artifact.args).not.toContain("--aot");
+      expect(artifact.bytes).toBeGreaterThan(0);
+
+      const execRes = spawnSync(artifact.outfile, [], { encoding: "utf8" });
+      expect(execRes.status, execRes.stderr).toBe(0);
+      expect(JSON.parse(execRes.stdout.trim())).toEqual({
+        ok: true,
+        sum: 42,
+        runtime: "bun-bytecode-jit",
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 45_000);
+
+  test("rejects --aot with cross-compilation --target while documenting --bytecode fallback", async () => {
+    const hostAbi = detectHostRuntimeAbi();
+    const foreignTarget = hostAbi.platform === "darwin"
+      ? "bun-linux-x64-musl"
+      : "bun-darwin-arm64";
+
+    let caught: unknown;
+    try {
+      await compileStandaloneBunBinary({
+        entrypoint: "entry.ts",
+        outfile: "out-bin",
+        mode: "aot",
+        target: foreignTarget,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(StandaloneBunBinaryError);
+    expect((caught as StandaloneBunBinaryError).code).toBe("AOT_CROSS_COMPILE_UNSUPPORTED");
+  });
+
+  test("verifies zero-eval, no dynamic import, no native addons, and self-contained imports", () => {
+    expect(
+      verifySelfContainedZeroEvalBundle(
+        'import { createHash } from "node:crypto";\nexport const h = createHash("sha256").update("ok").digest("hex");\n',
+        { label: "clean-bundle", disallowElysiaAdapter: true },
+      ).runtimeImports,
+    ).toEqual(["node:crypto"]);
+
+    // Strings mentioning new Function or eval inside error messages must not false-positive
+    expect(() =>
+      verifySelfContainedZeroEvalBundle(
+        'export const msg = "new Function(\\"x\\") and eval(\\"y\\") are forbidden";\n',
+        { label: "string-literal-safe", disallowElysiaAdapter: true },
+      ),
+    ).not.toThrow();
+
+    const cases: Array<{ code: string; expectedCode: string }> = [
+      { code: 'export const fn = new Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
+      { code: 'export const v = eval("1 + 1");', expectedCode: "DIRECT_EVAL_CALL" },
+      { code: 'import vm from "node:vm";\nexport { vm };', expectedCode: "VM_CODEGEN_IMPORT" },
+      { code: 'export const lazy = () => import("./chunk.js");', expectedCode: "DYNAMIC_IMPORT" },
+      { code: 'import { dlopen } from "bun:ffi";\nexport { dlopen };', expectedCode: "NATIVE_ADDON_LOAD" },
+      { code: 'export const addon = process.dlopen({}, "/tmp/evil.node");', expectedCode: "NATIVE_ADDON_LOAD" },
+      { code: 'import pg from "pg";\nexport { pg };', expectedCode: "EXTERNAL_PACKAGE_IMPORT" },
+      { code: "export class ElysiaAdapter {}", expectedCode: "ELYSIA_RUNTIME_ADAPTER" },
+    ];
+
+    for (const testCase of cases) {
+      let err: unknown;
+      try {
+        verifySelfContainedZeroEvalBundle(testCase.code, {
+          label: "violation-fixture",
+          disallowElysiaAdapter: true,
+        });
+      } catch (caught) {
+        err = caught;
+      }
+      expect(err).toBeInstanceOf(ZeroEvalBundleVerificationError);
+      expect((err as ZeroEvalBundleVerificationError).code).toBe(testCase.expectedCode);
+    }
+  });
+
+  test("pins Bun toolchain version/revision and blocks glibc-vs-musl or arch ABI mismatches", async () => {
+    const toolchain = await probeBunToolchainAbi();
+    expect(toolchain.bunVersion).toMatch(/^\d+\.\d+\.\d+/);
+    expect(toolchain.platform).toBe(process.platform);
+
+    // Matching ABI and version passes
+    expect(() =>
+      assertCompatibleRuntimeAbi(toolchain, {
+        bunVersion: toolchain.bunVersion,
+        runtimeAbi: {
+          platform: toolchain.platform,
+          arch: toolchain.arch,
+          libc: toolchain.libc,
+        },
+      }),
+    ).not.toThrow();
+
+    // glibc host -> musl container mismatch fails closed with ABI_MISMATCH
+    expect(() =>
+      assertCompatibleRuntimeAbi(
+        {
+          bunVersion: "1.5.0",
+          bunRevision: "9749a871a",
+          platform: "linux",
+          arch: "x64",
+          libc: "glibc",
+          cpuBaseline: "x86_64-v3",
+        },
+        {
+          runtimeAbi: {
+            platform: "linux",
+            arch: "x64",
+            libc: "musl",
+          },
+        },
+      ),
+    ).toThrow(StandaloneBunBinaryError);
+
+    try {
+      assertCompatibleRuntimeAbi(
+        {
+          bunVersion: "1.5.0",
+          bunRevision: "9749a871a",
+          platform: "linux",
+          arch: "x64",
+          libc: "glibc",
+        },
+        {
+          bunVersion: "1.4.0",
+        },
+      );
+      throw new Error("Expected version mismatch");
+    } catch (err) {
+      expect((err as StandaloneBunBinaryError).code).toBe("TOOLCHAIN_VERSION_MISMATCH");
+    }
+  });
+
+  test("Stage-2 compileDerivedDeliveryBinary runs in isolated scrubbed sandbox, rejects tampered/unsafe bundles, and preserves Stage-1 DeliveryObject", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-stage2-derived-"));
+    const prevSecret = process.env["SUPACLOUD_TEST_STAGE2_SECRET"];
+    process.env["SUPACLOUD_TEST_STAGE2_SECRET"] = "TOP_SECRET_DO_NOT_LEAK";
+    try {
+      await writeFile(join(dir, ".env"), "LEAKED_DOTENV=SHOULD_NEVER_BE_READ\n", "utf8");
+      const stage1Dir = join(dir, "objects/sha256-demo/bundle");
+      await mkdir(stage1Dir, { recursive: true });
+      const stage1BundlePath = join(stage1Dir, "index.js");
+      const cleanBundleSource = [
+        'import { createHash } from "node:crypto";',
+        'const digest = createHash("sha256").update("stage1-canonical").digest("hex").slice(0, 12);',
+        "console.log(JSON.stringify({",
+        "  digest,",
+        '  compileTimeSecret: typeof process !== "undefined" ? (process.env.SUPACLOUD_TEST_STAGE2_SECRET ?? null) : null,',
+        '  dotenvSecret: typeof process !== "undefined" ? (process.env.LEAKED_DOTENV ?? null) : null,',
+        "}));",
+      ].join("\n");
+      await writeFile(stage1BundlePath, cleanBundleSource, "utf8");
+      const expectedSha256 = sha256Hex(cleanBundleSource);
+
+      // 1. Tampered digest fails closed BEFORE spawning Bun
+      await expect(
+        compileDerivedDeliveryBinary({
+          bundlePath: stage1BundlePath,
+          expectedSha256: "0".repeat(64),
+          outfile: join(dir, "tampered-bin"),
+        }),
+      ).rejects.toMatchObject({ code: "BUNDLE_DIGEST_MISMATCH" });
+
+      // 2. Unsafe bundle (new Function) even with matching SHA-256 fails closed BEFORE spawning Bun
+      const unsafePath = join(dir, "unsafe-index.js");
+      const unsafeCode = 'export const run = new Function("return 1");\n';
+      await writeFile(unsafePath, unsafeCode, "utf8");
+      await expect(
+        compileDerivedDeliveryBinary({
+          bundlePath: unsafePath,
+          expectedSha256: sha256Hex(unsafeCode),
+          outfile: join(dir, "unsafe-bin"),
+        }),
+      ).rejects.toMatchObject({ code: "BUNDLE_ZERO_EVAL_REJECTED" });
+
+      // 3. Valid Stage-1 bundle derives default --bytecode --trim executable inside isolated sandbox
+      const toolchain = await probeBunToolchainAbi();
+      const derivedBytecode = await compileDerivedDeliveryBinary({
+        bundlePath: stage1BundlePath,
+        expectedSha256,
+        objectId: "obj_stage1_canonical_01",
+        outfile: join(dir, "derived/http-bytecode"),
+        expectedBunVersion: toolchain.bunVersion,
+        expectedRuntimeAbi: {
+          platform: toolchain.platform,
+          arch: toolchain.arch,
+          libc: toolchain.libc,
+        },
+      });
+
+      expect(derivedBytecode.mode).toBe("bytecode");
+      expect(derivedBytecode.sandboxed).toBe(true);
+      expect(derivedBytecode.objectId).toBe("obj_stage1_canonical_01");
+      expect(derivedBytecode.sourceBundleSha256).toBe(expectedSha256);
+      expect(derivedBytecode.runtimeImports).toEqual(["node:crypto"]);
+      // Canonical Stage-1 bundle remains untouched on disk for instant fallback or alternate profile derivation
+      expect(existsSync(stage1BundlePath)).toBe(true);
+      expect(await readFile(stage1BundlePath, "utf8")).toBe(cleanBundleSource);
+
+      // Run derived binary with empty env to confirm neither parent env secrets nor .env leaked into binary
+      const runDerived = spawnSync(derivedBytecode.outfile, [], {
+        encoding: "utf8",
+        cwd: dir,
+        env: { PATH: process.env["PATH"] ?? "" },
+      });
+      expect(runDerived.status, runDerived.stderr).toBe(0);
+      expect(JSON.parse(runDerived.stdout.trim())).toEqual({
+        digest: createHash("sha256").update("stage1-canonical").digest("hex").slice(0, 12),
+        compileTimeSecret: null,
+        dotenvSecret: null,
+      });
+    } finally {
+      if (prevSecret === undefined) delete process.env["SUPACLOUD_TEST_STAGE2_SECRET"];
+      else process.env["SUPACLOUD_TEST_STAGE2_SECRET"] = prevSecret;
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
