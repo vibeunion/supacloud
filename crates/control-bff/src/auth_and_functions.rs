@@ -134,7 +134,14 @@ pub async fn list_auth_users(
     if let Some(users) = fetch_gotrue_users(&state, &project_ref).await {
         return Json(users).into_response();
     }
-    Json(serde_json::json!({ "users": [], "aud": "authenticated" })).into_response()
+    let local_users: Vec<serde_json::Value> = state
+        .mem
+        .lock()
+        .auth_users
+        .get(&project_ref)
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default();
+    Json(serde_json::json!({ "users": local_users, "total": local_users.len(), "aud": "authenticated" })).into_response()
 }
 
 fn gotrue_admin_base_url() -> Option<String> {
@@ -542,6 +549,25 @@ pub async fn proxy_dataplane_compat(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    if uri.path().starts_with("/rest/v1") {
+        let trimmed = uri
+            .path()
+            .strip_prefix("/rest/v1")
+            .unwrap_or(uri.path())
+            .to_ascii_lowercase();
+        if trimmed.contains("..")
+            || trimmed.starts_with("/rpc/pg_")
+            || trimmed.starts_with("/rpc/_supacloud_")
+            || trimmed.starts_with("/pg_catalog")
+            || trimmed.starts_with("/information_schema")
+        {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "POSTRUST_PATH_BLOCKED",
+                "Requested Postrust system path is blocked on the public SDK gateway",
+            );
+        }
+    }
     let base = state.data_gateway_url.trim_end_matches('/');
     let path_and_query = uri
         .path_and_query()

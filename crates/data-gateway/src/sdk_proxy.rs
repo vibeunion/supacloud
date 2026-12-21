@@ -153,11 +153,30 @@ pub async fn proxy_auth_root(
     forward_upstream(&state, "auth", &path, query.as_deref(), req).await
 }
 
+pub fn is_blocked_postrust_path(rest_suffix: &str) -> bool {
+    let lower = rest_suffix.trim_start_matches("/").to_ascii_lowercase();
+    lower.contains("..")
+        || lower.starts_with("rpc/pg_")
+        || lower.starts_with("rpc/_supacloud_")
+        || lower.starts_with("pg_catalog")
+        || lower.starts_with("information_schema")
+}
+
 pub async fn proxy_rest_root(
     State(state): State<Arc<DataGatewayState>>,
     req: Request<Body>,
 ) -> Response {
     let (path, query) = split_path(req.uri().path(), "/rest/v1");
+    if is_blocked_postrust_path(&path) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": "POSTRUST_PATH_BLOCKED",
+                "message": "Requested Postrust system path is blocked on the public SDK gateway"
+            })),
+        )
+            .into_response();
+    }
     let query = query.or_else(|| req.uri().query().map(str::to_owned));
     forward_upstream(&state, "rest", &path, query.as_deref(), req).await
 }

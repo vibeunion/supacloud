@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod ai_gateway;
 pub mod capability;
 pub mod data_kernels;

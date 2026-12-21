@@ -268,7 +268,7 @@ impl Postgres {
         // reads the directory, so it cannot pass against a schema the
         // Management API does not ship.
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/management-api/src/db/realtime-tenant-schema/2.150.0");
+            .join("../meta-db/sql/realtime-tenant-schema/2.150.0");
         let order = std::fs::read_to_string(root.join("order.txt"))
             .expect("the pinned Realtime schema order should be present");
         for relative in order.lines().map(str::trim).filter(|line| !line.is_empty()) {

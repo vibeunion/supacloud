@@ -236,75 +236,7 @@ fn is_api_or_backend_prefix(pathname: &str) -> bool {
         || pathname.starts_with("/mcp/")
 }
 
-async fn forward_to_legacy_strangler(
-    state: &StudioHostState,
-    upstream_base: &str,
-    req: Request<Body>,
-) -> Response {
-    let method = req.method().clone();
-    let pq = req
-        .uri()
-        .path_and_query()
-        .map(|v| v.as_str())
-        .unwrap_or(req.uri().path());
-    let target_url = format!("{}{pq}", upstream_base.trim_end_matches('/'));
-    let req_headers = req.headers().clone();
-    let body_bytes = match axum::body::to_bytes(req.into_body(), 32 * 1024 * 1024).await {
-        Ok(b) => b,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(serde_json::json!({
-                    "message": "Request payload exceeds strangler limit",
-                    "code": "413"
-                })),
-            )
-                .into_response();
-        }
-    };
-
-    let mut builder = state.http.request(method, &target_url);
-    for (name, val) in &req_headers {
-        if !matches!(
-            name.as_str(),
-            "connection" | "keep-alive" | "transfer-encoding" | "upgrade" | "content-length"
-        ) {
-            builder = builder.header(name, val);
-        }
-    }
-    if !body_bytes.is_empty() {
-        builder = builder.body(body_bytes);
-    }
-
-    match builder.send().await {
-        Ok(upstream) => {
-            let status =
-                StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            let upstream_headers = upstream.headers().clone();
-            let bytes = upstream.bytes().await.unwrap_or_default();
-            let mut resp = Response::new(Body::from(bytes));
-            *resp.status_mut() = status;
-            for (k, v) in &upstream_headers {
-                if !matches!(
-                    k.as_str(),
-                    "connection" | "keep-alive" | "transfer-encoding" | "content-length"
-                ) {
-                    resp.headers_mut().insert(k.clone(), v.clone());
-                }
-            }
-            resp
-        }
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({
-                "message": format!("Legacy BFF upstream unavailable: {err}"),
-                "code": "502"
-            })),
-        )
-            .into_response(),
-    }
-}
-
+/// Pure-Rust `:8080` Studio static asset & SPA `try_files` handler with zero legacy upstream fallback.
 pub async fn fallback_static_or_bff_handler(
     State(state): State<Arc<StudioHostState>>,
     req: Request<Body>,
@@ -312,9 +244,6 @@ pub async fn fallback_static_or_bff_handler(
     let pathname = req.uri().path().to_owned();
 
     if is_api_or_backend_prefix(&pathname) {
-        if let Some(ref legacy_upstream) = state.config.legacy_bff_upstream {
-            return forward_to_legacy_strangler(&state, legacy_upstream, req).await;
-        }
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({

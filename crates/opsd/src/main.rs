@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use supacloud_runtime_core::init_tracing;
 
 #[tokio::main]

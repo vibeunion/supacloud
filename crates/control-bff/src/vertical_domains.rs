@@ -1113,6 +1113,251 @@ pub async fn forward_opsd_frontend(
     proxy_opsd(&state, &method, &target, &headers, body).await
 }
 
+/// Canonical direct vertical domain slugs mounted at `/v1/projects/{project_ref}/{domain}`
+/// and `/v1/projects/{project_ref}/{domain}/{id}` (excluding slugs that already have
+/// bespoke handlers on `build_control_bff_router`).
+pub const DIRECT_CANONICAL_VERTICAL_DOMAINS: &[&str] = &[
+    "advisors",
+    "ai",
+    "audit-sinks",
+    "auth-hook-runtime",
+    "auto-branching",
+    "browser",
+    "capabilities",
+    "compliance",
+    "config",
+    "connections",
+    "content",
+    "crdt",
+    "dashboard",
+    "deployments",
+    "documents",
+    "egress",
+    "endpoints",
+    "events",
+    "flags",
+    "inbound-email",
+    "inbound-webhooks",
+    "kms",
+    "links",
+    "locks",
+    "log-drains",
+    "logs",
+    "mcp",
+    "media-pipeline",
+    "metering",
+    "moderation",
+    "network-restrictions",
+    "notifications",
+    "organizations",
+    "pipelines",
+    "platform-governance",
+    "ratelimit",
+    "rbac",
+    "rtc",
+    "sandbox",
+    "scaling",
+    "search",
+    "services",
+    "storage-config",
+    "sync",
+    "tabular",
+    "task-events",
+    "usage-meter",
+    "workbench",
+];
+
+/// Vertical domains whose collection `GET` has a bespoke SQL query handler, so we
+/// mount item CRUD `/v1/projects/{project_ref}/{domain}/{id}` directly alongside it.
+pub const BESPOKE_LIST_VERTICAL_ITEM_DOMAINS: &[&str] = &[
+    "mutations",
+    "tasks",
+    "scheduled-functions",
+    "webhooks",
+    "audit",
+    "diagnostics",
+    "collaborators",
+    "errors",
+];
+
+pub fn mount_direct_vertical_domain_routes(
+    mut router: axum::Router<Arc<ControlBffState>>,
+) -> axum::Router<Arc<ControlBffState>> {
+    use axum::routing::get;
+
+    for &domain in DIRECT_CANONICAL_VERTICAL_DOMAINS {
+        let coll = format!("/v1/projects/{{project_ref}}/{domain}");
+        let item = format!("/v1/projects/{{project_ref}}/{domain}/{{id}}");
+        router = router
+            .route(
+                &coll,
+                get(
+                    move |state, Path(project_ref): Path<String>, method, uri, headers| {
+                        list_vertical_resources_handler(
+                            state,
+                            Path((project_ref, domain.to_owned())),
+                            method,
+                            uri,
+                            headers,
+                        )
+                    },
+                )
+                .post(
+                    move |state, Path(project_ref): Path<String>, method, uri, headers, body| {
+                        create_vertical_resource_handler(
+                            state,
+                            Path((project_ref, domain.to_owned())),
+                            method,
+                            uri,
+                            headers,
+                            body,
+                        )
+                    },
+                ),
+            )
+            .route(
+                &item,
+                get(
+                    move |state,
+                          Path((project_ref, id)): Path<(String, String)>,
+                          method,
+                          uri,
+                          headers| {
+                        get_vertical_resource_handler(
+                            state,
+                            Path((project_ref, domain.to_owned(), id)),
+                            method,
+                            uri,
+                            headers,
+                        )
+                    },
+                )
+                .put(
+                    move |state,
+                          Path((project_ref, id)): Path<(String, String)>,
+                          method,
+                          uri,
+                          headers,
+                          body| {
+                        update_vertical_resource_handler(
+                            state,
+                            Path((project_ref, domain.to_owned(), id)),
+                            method,
+                            uri,
+                            headers,
+                            body,
+                        )
+                    },
+                )
+                .patch(
+                    move |state,
+                          Path((project_ref, id)): Path<(String, String)>,
+                          method,
+                          uri,
+                          headers,
+                          body| {
+                        update_vertical_resource_handler(
+                            state,
+                            Path((project_ref, domain.to_owned(), id)),
+                            method,
+                            uri,
+                            headers,
+                            body,
+                        )
+                    },
+                )
+                .delete(
+                    move |state,
+                          Path((project_ref, id)): Path<(String, String)>,
+                          method,
+                          uri,
+                          headers| {
+                        delete_vertical_resource_handler(
+                            state,
+                            Path((project_ref, domain.to_owned(), id)),
+                            method,
+                            uri,
+                            headers,
+                        )
+                    },
+                ),
+            );
+    }
+
+    for &domain in BESPOKE_LIST_VERTICAL_ITEM_DOMAINS {
+        let item = format!("/v1/projects/{{project_ref}}/{domain}/{{id}}");
+        router = router.route(
+            &item,
+            get(
+                move |state,
+                      Path((project_ref, id)): Path<(String, String)>,
+                      method,
+                      uri,
+                      headers| {
+                    get_vertical_resource_handler(
+                        state,
+                        Path((project_ref, domain.to_owned(), id)),
+                        method,
+                        uri,
+                        headers,
+                    )
+                },
+            )
+            .put(
+                move |state,
+                      Path((project_ref, id)): Path<(String, String)>,
+                      method,
+                      uri,
+                      headers,
+                      body| {
+                    update_vertical_resource_handler(
+                        state,
+                        Path((project_ref, domain.to_owned(), id)),
+                        method,
+                        uri,
+                        headers,
+                        body,
+                    )
+                },
+            )
+            .patch(
+                move |state,
+                      Path((project_ref, id)): Path<(String, String)>,
+                      method,
+                      uri,
+                      headers,
+                      body| {
+                    update_vertical_resource_handler(
+                        state,
+                        Path((project_ref, domain.to_owned(), id)),
+                        method,
+                        uri,
+                        headers,
+                        body,
+                    )
+                },
+            )
+            .delete(
+                move |state,
+                      Path((project_ref, id)): Path<(String, String)>,
+                      method,
+                      uri,
+                      headers| {
+                    delete_vertical_resource_handler(
+                        state,
+                        Path((project_ref, domain.to_owned(), id)),
+                        method,
+                        uri,
+                        headers,
+                    )
+                },
+            ),
+        );
+    }
+
+    router
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

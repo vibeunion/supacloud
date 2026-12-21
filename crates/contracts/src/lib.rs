@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod migration_safety;
 pub mod public_payload;
 pub mod release_v2;
