@@ -518,7 +518,6 @@ jobs:
           bun --version
 
       - name: Install delivery dependencies
-        if: ${{ contains(fromJSON('["SupaCloud JS SDK","Project CLI","App Framework Metadata","App Compiler","Elysia Adapter","Database Governance","Database ZenStack Adapter","Durable Commands","Svelte Command Lifecycle"]'), matrix.name) }}
         run: bun install --frozen-lockfile --cwd packages/delivery
 
       - name: Run package checks
