@@ -1,24 +1,36 @@
-ARG BUN_VERSION=1.5.0
-FROM oven/bun:${BUN_VERSION}
+FROM rust:1.100.1-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      pkg-config \
+      protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+COPY crates ./crates
 
-COPY package.json bun.lock* ./
-COPY packages/edge-runtime/package.json ./packages/edge-runtime/package.json
-COPY packages/edge-runtime/bun.lock ./packages/edge-runtime/bun.lock
+RUN cargo build --release --locked --manifest-path crates/Cargo.toml \
+      -p supacloud-edge-supervisor --bin supacloud-edge-supervisor
 
-RUN bun pm fetch && bun install --offline --frozen-lockfile
+FROM debian:bookworm-slim
 
-COPY packages/edge-runtime ./packages/edge-runtime
-RUN cd /app/packages/edge-runtime && bun install --frozen-lockfile
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 supacloud \
+    && useradd --uid 1000 --gid supacloud --create-home --home-dir /home/supacloud supacloud \
+    && mkdir -p /data/functions /etc/supabase/tenants \
+    && chown -R supacloud:supacloud /data/functions /etc/supabase/tenants
 
-WORKDIR /app/packages/edge-runtime
+COPY --from=builder --chmod=0755 /app/crates/target/release/supacloud-edge-supervisor /usr/local/bin/supacloud-edge-supervisor
 
+ENV EDGE_RUNTIME_HOST=0.0.0.0 \
+    EDGE_RUNTIME_PORT=9005 \
+    SUPACLOUD_FUNCTIONS_DIR=/data/functions \
+    TENANTS_DIR=/etc/supabase/tenants
+
+USER supacloud
 EXPOSE 9005
 
-ENV PORT=9005
-ENV NODE_ENV=production
-ENV EDGE_FUNCTIONS_DIR=/data/functions
-ENV TENANTS_DIR=/etc/supabase/tenants
-
-CMD ["bun", "run", "server.ts"]
+CMD ["/usr/local/bin/supacloud-edge-supervisor"]

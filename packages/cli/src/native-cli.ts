@@ -37,7 +37,7 @@ export function resolveNativeProjectCliBinary(): {
 }
 
 export function tryRunNativeProjectCli(args: readonly string[]): number | null {
-    if (process.env.SUPACLOUD_PREFER_NATIVE_CLI !== "true") {
+    if (process.env.SUPACLOUD_PREFER_NATIVE_CLI === "false" || process.env.SUPACLOUD_FORCE_LEGACY === "true") {
         return null;
     }
     const resolved = resolveNativeProjectCliBinary();

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { compileModel } from "@supacloud/db-zenstack/model";
+import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
@@ -37,6 +38,24 @@ function requireRemoteContext(): { baseUrl: string; token: string; ref: string }
   return { baseUrl, token, ref };
 }
 
+function resolveNativePullBinary(): string | null {
+  if (process.env["SUPACLOUD_FORCE_LEGACY"] === "true" || process.env["SUPACLOUD_USE_NATIVE_MODEL_PULL"] !== "true") {
+    return null;
+  }
+  const explicit = process.env["SUPACLOUD_NATIVE_CLI_BIN"];
+  if (explicit && existsSync(explicit)) return explicit;
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, "../../../crates/target/release/supacloud-cli"),
+    resolve(here, "../../../crates/target/debug/supacloud-cli"),
+    "/usr/local/lib/supacloud/bin/supacloud-cli",
+  ];
+  for (const bin of candidates) {
+    if (existsSync(bin)) return bin;
+  }
+  return null;
+}
+
 /** Pull a review-only model candidate through the Management API. */
 export function resolveReviewCandidate(candidateArg: string, projectRoot = process.cwd()): string {
   if (!candidateArg || !candidateArg.endsWith(".zmodel")) {
@@ -53,6 +72,16 @@ export function resolveReviewCandidate(candidateArg: string, projectRoot = proce
 }
 
 export async function remotePull(args: readonly string[]): Promise<void> {
+  const nativeBin = resolveNativePullBinary();
+  if (nativeBin) {
+    const res = spawnSync(nativeBin, ["model", "pull", ...args], { encoding: "utf8" });
+    if (res.status === 0) {
+      if (res.stdout) process.stdout.write(res.stdout);
+      if (res.stderr) process.stderr.write(res.stderr);
+      return;
+    }
+    throw new Error((res.stderr || res.stdout || "Remote model pull failed").trim());
+  }
   const candidateArg = option(args, "--candidate");
   const candidate = resolveReviewCandidate(candidateArg ?? "");
   const context = requireRemoteContext();
@@ -94,8 +123,6 @@ export async function runModelCommand(args: readonly string[]): Promise<void> {
     case "pull":
       await remotePull(flags);
       return;
-    case "diff":
-      throw new Error("supacloud-model diff no longer opens a database connection; use `supacloud db plan --dir <migrations>` for a remote migration plan");
     default:
       throw new Error("Usage: supacloud-model generate|check|pull [--schema file] [--output dir] [--candidate file]");
   }

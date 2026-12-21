@@ -3,6 +3,10 @@
 //! Replaces `.github/scripts/{release-publish-plan,verify-npm-release-graph}.mjs`
 //! and `benchmarks/framework-comparison/loadgen/main.go`.
 
+use crate::extended_gates::{
+    check_diagnostic_docs_codes, check_public_api_entrypoints, check_type_safety_non_test_ts,
+    prepare_command_package_manifest,
+};
 use crate::workspace_checks::{
     check_esm_package_policies, check_rust_file_line_caps, check_workspace_boundaries,
     load_workspace_packages,
@@ -350,6 +354,81 @@ pub async fn run_repo_doctor_cli(args: &[String]) -> i32 {
                 }
             }
         }
+        "type-safety" => {
+            let rep = check_type_safety_non_test_ts(&root.join("packages"));
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+            if rep.ok {
+                0
+            } else {
+                1
+            }
+        }
+        "public-api" => match check_public_api_entrypoints(&root.join("packages")) {
+            Ok(errs) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({ "ok": errs.is_empty(), "errors": errs }))
+                        .unwrap_or_default()
+                );
+                if errs.is_empty() {
+                    0
+                } else {
+                    1
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        "docs-check" => {
+            let rep = check_diagnostic_docs_codes(&root.join("crates"));
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+            if rep.ok {
+                0
+            } else {
+                1
+            }
+        }
+        "prepare-package" => {
+            let Some(pkg_path) = args.get(1).filter(|a| !a.starts_with('-')) else {
+                eprintln!("Usage: supacloud-doctor prepare-package <packages/foo/package.json> [--root <repoRoot>]");
+                return 2;
+            };
+            let (nodes, _) = match load_workspace_packages(&root.join("packages")) {
+                Ok(n) => n,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            let siblings: BTreeMap<String, String> =
+                nodes.into_iter().map(|(k, v)| (k, v.version)).collect();
+            let raw = match std::fs::read_to_string(pkg_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("failed to read {pkg_path}: {e}");
+                    return 1;
+                }
+            };
+            let val: serde_json::Value = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("invalid JSON in {pkg_path}: {e}");
+                    return 1;
+                }
+            };
+            match prepare_command_package_manifest(&val, &siblings) {
+                Ok(res) => {
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
         "all" => {
             let pkgs_dir = root.join("packages");
             let boundary = match check_workspace_boundaries(&pkgs_dir) {
@@ -361,11 +440,20 @@ pub async fn run_repo_doctor_cli(args: &[String]) -> i32 {
             };
             let rust_caps = check_rust_file_line_caps(&root.join("crates"));
             let esm_errors = check_esm_package_policies(&pkgs_dir).unwrap_or_default();
+            let type_safety = check_type_safety_non_test_ts(&pkgs_dir);
+            let pub_api_errors = check_public_api_entrypoints(&pkgs_dir).unwrap_or_default();
+            let diag_docs = check_diagnostic_docs_codes(&root.join("crates"));
             let release = compute_release_publish_plan(&pkgs_dir).map_err(|e| {
                 eprintln!("{e}");
             });
             let rel_ok = release.as_ref().map(|r| r.ok).unwrap_or(false);
-            let all_ok = boundary.ok && rust_caps.ok && esm_errors.is_empty() && rel_ok;
+            let all_ok = boundary.ok
+                && rust_caps.ok
+                && esm_errors.is_empty()
+                && rel_ok
+                && type_safety.ok
+                && pub_api_errors.is_empty()
+                && diag_docs.ok;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
@@ -373,6 +461,9 @@ pub async fn run_repo_doctor_cli(args: &[String]) -> i32 {
                     "boundaries": boundary,
                     "rustCaps": rust_caps,
                     "esmViolations": esm_errors,
+                    "typeSafety": type_safety,
+                    "publicApiErrors": pub_api_errors,
+                    "diagnosticDocs": diag_docs,
                     "releaseWaves": release.ok().map(|r| r.waves),
                 }))
                 .unwrap_or_default()

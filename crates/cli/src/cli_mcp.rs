@@ -3,6 +3,7 @@
 use crate::jsonc_context::{
     audit_public_build_env, discover_project_context, load_cli_token, save_cli_token,
 };
+use crate::model_pull::run_model_subcommand;
 use crate::toolchain::{
     build_frontend_release_manifest, build_graduation_plan, run_hosted_compat_preflight,
     scaffold_pgmq_job_slice, scaffold_vertical_slice,
@@ -60,6 +61,7 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
                  frontend <distDir> [--release-id <id>]\n  \
                  db <impact|emit-rls|emit-rebac|emit-ts-contracts|sql-to-zmodel|reconcile|check> [args...]\n  \
                  app <compile|check|graph|openapi-diff|lsp> [args...]\n  \
+                 model pull --candidate <file.zmodel> [--schema <csv>]\n  \
                  env-audit [--env-file <.env>]\n  \
                  mcp (start Model Context Protocol stdio tool server)"
             );
@@ -362,6 +364,7 @@ pub async fn run_project_cli_in(args: &[String], cwd: &Path, home_dir: &Path) ->
                 }
             }
         }
+        "model" => run_model_subcommand(&args[1..], cwd).await,
         other => {
             eprintln!("Unknown command '{other}'");
             2

@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-if [[ "${SUPACLOUD_PREFER_RUST_OPS:-false}" == "true" ]]; then
+if [[ "${SUPACLOUD_PREFER_RUST_OPS:-true}" == "true" && "${SUPACLOUD_FORCE_LEGACY:-false}" != "true" ]]; then
   for _sc_bin in "${SUPACLOUD_PLATFORMD_BIN:-}" "/usr/local/bin/supacloud-platformd" "/opt/supacloud/current/core/bin/supacloud-platformd"; do
     if [[ -n "$_sc_bin" && -x "$_sc_bin" ]]; then
       exec "$_sc_bin" postrust-watchdog "$@"

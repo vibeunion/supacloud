@@ -36,7 +36,7 @@ test("adoption requires an explicit database and never writes maintained files",
     await expect(modelMain(["check", "--schema", schema]))
       .rejects.toThrow(`Maintain ${schema} before check`);
     await expect(modelMain(["diff", "--schema", schema, "--candidate", join(root, "output/database-audit/change.sql")]))
-      .rejects.toThrow(`Maintain ${schema} before diff`);
+      .rejects.toThrow("Usage: supacloud-model generate|check|pull");
     await expect(modelMain(["pull", "--schema", schema, "--candidate", schema]))
       .rejects.toThrow("refusing to overwrite maintained files");
   } finally {

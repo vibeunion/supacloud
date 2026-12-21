@@ -7,6 +7,18 @@
 
 set -euo pipefail
 
+if [[ "${SUPACLOUD_PREFER_RUST_INSTALLER:-true}" == "true" && "${SUPACLOUD_FORCE_LEGACY:-false}" != "true" ]]; then
+  for _sc_tune in "${SUPACLOUD_INSTALLER_BIN:-}" "/usr/local/bin/supacloud-installer" "/opt/supacloud/current/core/bin/supacloud-installer" "/usr/local/bin/supacloud-platformd" "/opt/supacloud/current/core/bin/supacloud-platformd"; do
+    if [[ -n "$_sc_tune" && -x "$_sc_tune" ]]; then
+      if [[ "$(basename "$_sc_tune")" == "supacloud-platformd" ]]; then
+        exec "$_sc_tune" host-installer pg-tune "$@"
+      else
+        exec "$_sc_tune" pg-tune "$@"
+      fi
+    fi
+  done
+fi
+
 LOG_PREFIX="[pg-tune]"
 DRY_RUN=false
 PG_VERSION="${PG_VERSION:-19}"

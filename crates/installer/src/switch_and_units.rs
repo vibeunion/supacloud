@@ -53,6 +53,7 @@ pub enum ComponentKind {
     Gotrue,
     EdgeRuntime,
     Platformd,
+    RealtimeGateway,
     PigstyCompat,
 }
 
@@ -63,6 +64,7 @@ impl ComponentKind {
             "gotrue" | "auth" => Ok(Self::Gotrue),
             "edge-runtime" | "edge-supervisor" => Ok(Self::EdgeRuntime),
             "platformd" | "rust-ops" => Ok(Self::Platformd),
+            "realtime" | "realtime-gateway" => Ok(Self::RealtimeGateway),
             "pigsty" | "pigsty-compat" => Ok(Self::PigstyCompat),
             other => Err(format!(
                 "unsupported component '{other}'; expected postrust|gotrue|edge-runtime|platformd|pigsty-compat"
@@ -76,6 +78,7 @@ impl ComponentKind {
             Self::Gotrue => "supacloud-gotrue.service",
             Self::EdgeRuntime => "supacloud-edge-supervisor.service",
             Self::Platformd => "supacloud-opsd.service",
+            Self::RealtimeGateway => "supacloud-realtime-gateway.service",
             Self::PigstyCompat => "postgresql.service",
         }
     }
@@ -179,6 +182,12 @@ pub fn render_systemd_service_units(
             "SupaCloud Multi-Tenant PG18 Data Gateway",
             "supacloud-data-gateway",
             "management-api.env",
+        ),
+        (
+            "supacloud-realtime-gateway.service",
+            "SupaCloud Native Rust Multi-Tenant Realtime Gateway",
+            "supacloud-realtime-gateway",
+            "realtime-service.env",
         ),
         (
             "supacloud-worker-supervisor.service",
@@ -479,6 +488,80 @@ pub fn run_installer_cli(args: &[String]) -> Result<i32, String> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&plan).unwrap_or_default()
+            );
+            Ok(0)
+        }
+        "pg-tune" => {
+            let mut pg_major = DEFAULT_PIGSTY_PG_MAJOR;
+            let mut ram_mib: Option<u64> = None;
+            let mut cores = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4);
+            let mut ssd = true;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--pg-version" => {
+                        if let Some(v) = args.get(i + 1).and_then(|s| s.parse().ok()) {
+                            pg_major = v;
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    "--ram-mib" => {
+                        if let Some(v) = args.get(i + 1).and_then(|s| s.parse().ok()) {
+                            ram_mib = Some(v);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    "--cpus" => {
+                        if let Some(v) = args.get(i + 1).and_then(|s| s.parse().ok()) {
+                            cores = v;
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    "--hdd" => ssd = false,
+                    "--dry-run" => {}
+                    _ => {}
+                }
+                i += 1;
+            }
+            let detected_ram = ram_mib.unwrap_or_else(|| {
+                fs::read_to_string("/proc/meminfo")
+                    .ok()
+                    .and_then(|s| {
+                        crate::pg_tune_and_entrypoint::detect_host_ram_mib_from_meminfo(&s)
+                    })
+                    .unwrap_or(4096)
+            });
+            let plan = crate::pg_tune_and_entrypoint::compute_pg18_autotune_plan(
+                detected_ram,
+                cores,
+                pg_major,
+                ssd,
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&plan).unwrap_or_default()
+            );
+            Ok(0)
+        }
+        "container-entrypoint" => {
+            let migration_path = std::env::var("LEGACY_SECRETS_MIGRATION_FILE")
+                .unwrap_or_else(|_| "/run/secrets/supacloud-legacy-secrets-migration".to_owned());
+            let consumed = crate::pg_tune_and_entrypoint::consume_legacy_secret_migration_file(
+                Path::new(&migration_path),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "migrationFile": migration_path,
+                    "legacyKeyConsumed": consumed.is_some(),
+                }))
+                .unwrap_or_default()
             );
             Ok(0)
         }

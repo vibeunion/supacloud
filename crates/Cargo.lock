@@ -7722,6 +7722,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlparser",
  "supacloud-contracts",
+ "supacloud-db-governance",
  "supacloud-meta-db",
  "supacloud-runtime-core",
  "tempfile",
