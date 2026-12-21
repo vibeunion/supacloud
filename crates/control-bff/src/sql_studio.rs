@@ -11,8 +11,6 @@ use sqlparser::ast::Statement;
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,80 +225,20 @@ pub fn parse_and_validate_pg_schemas(
     Ok(schemas)
 }
 
-fn is_valid_project_ref(project_ref: &str) -> bool {
-    !project_ref.is_empty()
-        && project_ref.len() <= 64
-        && project_ref
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+pub fn replace_dsn_database_name(base_dsn: &str, target_db_name: &str) -> Option<String> {
+    let mut parsed = url::Url::parse(base_dsn.trim()).ok()?;
+    if !matches!(parsed.scheme(), "postgres" | "postgresql") {
+        return None;
+    }
+    if target_db_name.is_empty() || target_db_name.contains('/') {
+        return None;
+    }
+    parsed.set_path(&format!("/{target_db_name}"));
+    Some(parsed.into())
 }
 
-fn parse_env_value(content: &str, key: &str) -> Option<String> {
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((k, raw_val)) = line.split_once('=') else {
-            continue;
-        };
-        if k.trim() != key {
-            continue;
-        }
-        let val = raw_val.trim();
-        let parsed = if val.starts_with('"') {
-            serde_json::from_str::<String>(val).ok()?
-        } else if val.starts_with('\'') {
-            val.trim_matches('\'').to_owned()
-        } else {
-            val.to_owned()
-        };
-        if !parsed.trim().is_empty() {
-            return Some(parsed);
-        }
-    }
-    None
-}
-
-fn read_regular_tenant_file(path: &FsPath) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("unable to stat {}: {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!(
-            "tenant config {} must be a regular file",
-            path.display()
-        ));
-    }
-    fs::read_to_string(path).map_err(|e| format!("unable to read {}: {e}", path.display()))
-}
-
-/// Resolves the target project's own PostgreSQL DSN from the runtime tenant config
-/// written by opsd (`DATA_PLANE_DATABASE_URL` in `{ref}.env`). Falls back to the
-/// tenant pgredis config file. Never falls back to the control-plane meta database.
-pub fn resolve_project_database_dsn(project_ref: &str) -> Result<String, String> {
-    if !is_valid_project_ref(project_ref) {
-        return Err(format!("invalid project reference '{project_ref}'"));
-    }
-    let dataplane_dir = std::env::var("SUPACLOUD_DATAPLANE_RUNTIME_DIR")
-        .or_else(|_| std::env::var("DATA_PLANE_RUNTIME_DIR"))
-        .unwrap_or_else(|_| "/etc/supacloud/dataplane".to_owned());
-    let dataplane_file = PathBuf::from(dataplane_dir).join(format!("{project_ref}.env"));
-    if let Ok(content) = read_regular_tenant_file(&dataplane_file) {
-        if let Some(dsn) = parse_env_value(&content, "DATA_PLANE_DATABASE_URL") {
-            return Ok(dsn);
-        }
-    }
-    let pgredis_dir = std::env::var("PGREDIS_RUNTIME_TENANTS_DIR")
-        .unwrap_or_else(|_| "/etc/supabase/pgredis-tenants".to_owned());
-    let pgredis_file = PathBuf::from(pgredis_dir).join(format!("{project_ref}_pgredis.env"));
-    let content = read_regular_tenant_file(&pgredis_file).map_err(|e| {
-        format!("no target project database binding found for '{project_ref}': {e}")
-    })?;
-    parse_env_value(&content, "PGREDIS_DATABASE_URL").ok_or_else(|| {
-        format!(
-            "target project database binding for '{project_ref}' is missing its database URL"
-        )
-    })
+pub fn expected_project_database_name(project_ref: &str) -> String {
+    format!("supa_{project_ref}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +248,7 @@ pub struct IntrospectedColumn {
     pub nullable: bool,
     pub has_default: bool,
     pub is_primary_key: bool,
+    pub primary_key_ordinal: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -398,13 +337,17 @@ pub fn render_model_candidate_from_tables(
             format!("{base}{}", *count)
         };
         candidate.push_str(&format!("\nmodel {model_name} {{\n"));
-        let pk_cols: Vec<&str> = table
+        let mut pk_cols: Vec<(&str, i32)> = table
             .columns
             .iter()
-            .filter(|c| c.is_primary_key)
-            .map(|c| c.name.as_str())
+            .filter_map(|c| {
+                c.primary_key_ordinal
+                    .map(|ordinal| (c.name.as_str(), ordinal))
+            })
             .collect();
-        let composite_pk = pk_cols.len() > 1;
+        pk_cols.sort_by_key(|(_, ordinal)| *ordinal);
+        let pk_names: Vec<&str> = pk_cols.iter().map(|(name, _)| *name).collect();
+        let composite_pk = pk_names.len() > 1;
         for col in &table.columns {
             let zt = zmodel_type_for_pg_type(&col.data_type);
             let opt = if col.nullable && !col.is_primary_key {
@@ -432,9 +375,18 @@ pub fn render_model_candidate_from_tables(
             candidate.push_str(&format!("  {} {zt}{opt}{suffix}\n", col.name));
         }
         if composite_pk {
-            candidate.push_str(&format!("  @@id([{}])\n", pk_cols.join(", ")));
+            candidate.push_str(&format!("  @@id([{}])\n", pk_names.join(", ")));
         }
-        candidate.push_str(&format!("  @@map(\"{}\")\n", table.table));
+        if table.schema != "public" {
+            candidate.push_str(&format!(
+                "  @@schema(\"{}\")\n",
+                table.schema.replace('"', "\\\"")
+            ));
+        }
+        candidate.push_str(&format!(
+            "  @@map(\"{}\")\n",
+            table.table.replace('"', "\\\"")
+        ));
         candidate.push_str("}\n");
     }
     (candidate, warnings)
@@ -463,21 +415,72 @@ pub async fn get_pg_meta_model_candidate(
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, "INVALID_SCHEMA_FILTER", msg),
     };
 
-    let dsn = match resolve_project_database_dsn(&project_ref) {
-        Ok(dsn) => dsn,
-        Err(msg) => {
+    let Some(meta_pool) = state.meta_pool.as_ref() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PROJECT_DATABASE_BINDING_UNAVAILABLE",
+            "control-plane database is not configured",
+        );
+    };
+    let meta_client = match meta_pool.inner().get().await {
+        Ok(client) => client,
+        Err(e) => {
             return json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "PROJECT_DATABASE_BINDING_UNAVAILABLE",
-                msg,
+                format!("control-plane database unavailable: {e}"),
             );
         }
     };
-    let client = match state
-        .tenant_pools
-        .checkout(&project_ref, &dsn, &dsn)
+    let project_row = match meta_client
+        .query_opt(
+            "SELECT COALESCE(db_name, 'supa_' || ref)
+             FROM public.projects
+             WHERE ref = $1 AND deleted_at IS NULL
+             LIMIT 1",
+            &[&project_ref],
+        )
         .await
     {
+        Ok(row) => row,
+        Err(e) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PROJECT_DATABASE_BINDING_UNAVAILABLE",
+                format!("failed to resolve project database binding: {e}"),
+            );
+        }
+    };
+    let Some(project_row) = project_row else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "PROJECT_NOT_FOUND",
+            format!("project '{project_ref}' was not found"),
+        );
+    };
+    let db_name: String = project_row.get(0);
+    if db_name != expected_project_database_name(&project_ref) {
+        return json_error(
+            StatusCode::CONFLICT,
+            "PROJECT_DATABASE_BINDING_MISMATCH",
+            format!("project '{project_ref}' resolved to unexpected database '{db_name}'"),
+        );
+    }
+    let Some(base_dsn) = state.database_url.as_deref() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PROJECT_DATABASE_BINDING_UNAVAILABLE",
+            "control-plane database URL is not configured for project introspection",
+        );
+    };
+    let Some(dsn) = replace_dsn_database_name(base_dsn, &db_name) else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PROJECT_DATABASE_BINDING_UNAVAILABLE",
+            "control-plane database URL cannot be bound to the project database",
+        );
+    };
+    let client = match state.tenant_pools.checkout(&project_ref, &dsn, &dsn).await {
         Ok(client) => client,
         Err(msg) => {
             return json_error(
@@ -490,8 +493,8 @@ pub async fn get_pg_meta_model_candidate(
     let rows = match client
         .query(
             "SELECT c.table_schema, c.table_name, c.column_name, c.data_type, c.is_nullable, c.column_default,
-                    EXISTS (
-                        SELECT 1
+                    (
+                        SELECT kcu.ordinal_position
                         FROM information_schema.table_constraints tc
                         JOIN information_schema.key_column_usage kcu
                           ON tc.constraint_name = kcu.constraint_name
@@ -500,7 +503,8 @@ pub async fn get_pg_meta_model_candidate(
                           AND tc.table_schema = c.table_schema
                           AND tc.table_name = c.table_name
                           AND kcu.column_name = c.column_name
-                    ) AS is_pk
+                        LIMIT 1
+                    ) AS pk_ordinal
              FROM information_schema.columns c
              JOIN information_schema.tables t
                ON t.table_schema = c.table_schema AND t.table_name = c.table_name
@@ -529,7 +533,7 @@ pub async fn get_pg_meta_model_candidate(
         let dt: String = r.get(3);
         let is_nullable: String = r.get(4);
         let default_expr: Option<String> = r.get(5);
-        let is_pk: bool = r.get(6);
+        let pk_ordinal: Option<i32> = r.get(6);
         let norm_dt = if dt.contains("timestamp") {
             "timestamptz".to_owned()
         } else if dt == "ARRAY" || dt.contains("character") {
@@ -537,16 +541,20 @@ pub async fn get_pg_meta_model_candidate(
         } else {
             dt
         };
-        let has_default = default_expr
-            .as_deref()
-            .is_some_and(|d| d.contains("uuid") || d.contains("now()") || d.contains("CURRENT_TIMESTAMP"));
-        by_table.entry((sch, tbl)).or_default().push(IntrospectedColumn {
-            name: col,
-            data_type: norm_dt,
-            nullable: is_nullable == "YES",
-            has_default,
-            is_primary_key: is_pk,
+        let has_default = default_expr.as_deref().is_some_and(|d| {
+            d.contains("uuid") || d.contains("now()") || d.contains("CURRENT_TIMESTAMP")
         });
+        by_table
+            .entry((sch, tbl))
+            .or_default()
+            .push(IntrospectedColumn {
+                name: col,
+                data_type: norm_dt,
+                nullable: is_nullable == "YES",
+                has_default,
+                is_primary_key: pk_ordinal.is_some(),
+                primary_key_ordinal: pk_ordinal,
+            });
     }
     let tables: Vec<IntrospectedTable> = by_table
         .into_iter()
@@ -606,38 +614,66 @@ mod tests {
         assert!(parse_and_validate_pg_schemas(Some("public; DROP TABLE x")).is_err());
 
         let (cand, warnings) = render_model_candidate_from_tables(
-            &[IntrospectedTable {
-                schema: "public".to_owned(),
-                table: "orders".to_owned(),
-                columns: vec![
-                    IntrospectedColumn {
-                        name: "tenant_id".to_owned(),
+            &[
+                IntrospectedTable {
+                    schema: "public".to_owned(),
+                    table: "orders".to_owned(),
+                    columns: vec![
+                        IntrospectedColumn {
+                            name: "id".to_owned(),
+                            data_type: "uuid".to_owned(),
+                            nullable: false,
+                            has_default: true,
+                            is_primary_key: true,
+                            primary_key_ordinal: Some(2),
+                        },
+                        IntrospectedColumn {
+                            name: "tenant_id".to_owned(),
+                            data_type: "uuid".to_owned(),
+                            nullable: false,
+                            has_default: false,
+                            is_primary_key: true,
+                            primary_key_ordinal: Some(1),
+                        },
+                    ],
+                },
+                IntrospectedTable {
+                    schema: "archive".to_owned(),
+                    table: "orders".to_owned(),
+                    columns: vec![IntrospectedColumn {
+                        name: "id".to_owned(),
                         data_type: "uuid".to_owned(),
                         nullable: false,
                         has_default: false,
                         is_primary_key: true,
-                    },
-                    IntrospectedColumn {
-                        name: "id".to_owned(),
-                        data_type: "uuid".to_owned(),
-                        nullable: false,
-                        has_default: true,
-                        is_primary_key: true,
-                    },
-                ],
-            }],
+                        primary_key_ordinal: Some(1),
+                    }],
+                },
+            ],
             &schemas,
         );
         assert!(cand.contains("provider = \"postgresql\""));
         assert!(cand.contains("url = env(\"DATABASE_URL\")"));
         assert!(cand.contains("model Orders"));
-        // Composite primary keys must render as @@id(...), not multiple @id attributes.
+        // Composite primary keys must follow key ordinal order, not column order.
         assert!(cand.contains("@@id([tenant_id, id])"));
         assert!(!cand.contains("@id "));
+        // Non-public schemas must keep their schema ownership.
+        assert!(cand.contains("@@schema(\"archive\")"));
+        assert!(cand.contains("model Orders2"));
         assert!(!warnings.is_empty());
 
-        assert!(parse_env_value("DATA_PLANE_DATABASE_URL=\"postgresql://u:p@h:5432/d\"\n", "DATA_PLANE_DATABASE_URL")
-            .is_some());
-        assert!(parse_env_value("OTHER=1\n", "DATA_PLANE_DATABASE_URL").is_none());
+        let target = replace_dsn_database_name(
+            "postgresql://admin:secret@127.0.0.1:5432/supacloud_meta",
+            "supa_demo",
+        )
+        .unwrap();
+        assert!(target.ends_with("/supa_demo"));
+        assert!(replace_dsn_database_name("not-a-dsn", "supa_demo").is_none());
+        assert!(replace_dsn_database_name(
+            "postgresql://admin:secret@127.0.0.1:5432/supacloud_meta",
+            "../evil"
+        )
+        .is_none());
     }
 }

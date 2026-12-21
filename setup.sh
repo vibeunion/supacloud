@@ -383,6 +383,23 @@ run_install() {
 
 # Main program
 main() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                echo "Usage: curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh | sudo bash"
+                echo "setup.sh intentionally takes no flags; use install.sh for full installer options."
+                return 0
+                ;;
+            --dry-run)
+                log_error "setup.sh does not support --dry-run. Use 'supacloud-installer install --dry-run --etc-dir <dir>' to render a plan without host changes."
+                return 1
+                ;;
+            *)
+                log_error "setup.sh does not accept arguments (got: $1)"
+                return 1
+                ;;
+        esac
+    done
     require_root
     echo -e "${GREEN}"
     echo "============================================================"

@@ -136,7 +136,7 @@ while [[ $# -gt 0 ]]; do
             SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE="true"
             shift
             ;;
-        --help)
+        -h|--help)
             echo "Usage: sudo bash install.sh [options]"
             echo "Options:"
             echo "  --profile <pigsty|solo|podman|external|cluster>"
@@ -156,7 +156,18 @@ while [[ $# -gt 0 ]]; do
             echo "                      Clean old Pigsty Supabase compose residues explicitly"
             exit 0
             ;;
-        *) shift ;;
+        --dry-run)
+            echo "ERROR: install.sh does not support --dry-run. Use 'supacloud-installer install --dry-run --etc-dir <dir>' to render a plan without host changes." >&2
+            exit 2
+            ;;
+        -*)
+            echo "ERROR: Unknown option: $1" >&2
+            exit 2
+            ;;
+        *)
+            echo "ERROR: Unexpected argument: $1" >&2
+            exit 2
+            ;;
     esac
 done
 
@@ -4466,7 +4477,8 @@ write_realtime_service_env() {
         REALTIME_SLOT_ISOLATION_MANIFEST "$manifest_file" \
         REALTIME_SLOT_ISOLATION_BEAM "$beam_file" \
         REALTIME_SLOT_ISOLATION_LAUNCHER "$REALTIME_SLOT_ISOLATION_LAUNCHER_FILE" \
-        REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT "$REALTIME_SLOT_ISOLATION_VERIFY_FILE"
+        REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT "$REALTIME_SLOT_ISOLATION_VERIFY_FILE" \
+        SUPACLOUD_REALTIME_ENGINE container
 }
 
 render_realtime_systemd_unit() {

@@ -221,6 +221,7 @@ pub fn parse_postgrest_query(
     query: Option<&str>,
     valid_cols: &BTreeSet<String>,
     max_rows: Option<usize>,
+    allow_mutation_params: bool,
 ) -> Result<ParsedPostgrestQuery, String> {
     let mut parsed = ParsedPostgrestQuery {
         limit: max_rows,
@@ -249,6 +250,13 @@ pub fn parse_postgrest_query(
                         .map_err(|_| format!("invalid offset value '{v}'"))?,
                 );
             }
+            "columns" | "on_conflict" if allow_mutation_params => {
+                for column in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !valid_cols.contains(column) {
+                        return Err(format!("unknown column '{column}' in '{k}'"));
+                    }
+                }
+            }
             col if valid_cols.contains(col) => {
                 let op = parse_postgrest_filter_expr(v).ok_or_else(|| {
                     format!("unsupported filter expression for column '{col}': '{v}'")
@@ -264,9 +272,7 @@ pub fn parse_postgrest_query(
                     RestFilterOp::Eq(val) => {
                         parsed.bind_values.push(val);
                         let idx = parsed.bind_values.len();
-                        parsed
-                            .where_clauses
-                            .push(format!("{q_col}::text = ${idx}"));
+                        parsed.where_clauses.push(format!("{q_col}::text = ${idx}"));
                     }
                     RestFilterOp::Neq(val) => {
                         parsed.bind_values.push(val);
@@ -278,9 +284,7 @@ pub fn parse_postgrest_query(
                     RestFilterOp::Gt(val) => {
                         parsed.bind_values.push(val);
                         let idx = parsed.bind_values.len();
-                        parsed
-                            .where_clauses
-                            .push(format!("{q_col}::text > ${idx}"));
+                        parsed.where_clauses.push(format!("{q_col}::text > ${idx}"));
                     }
                     RestFilterOp::Gte(val) => {
                         parsed.bind_values.push(val);
@@ -292,9 +296,7 @@ pub fn parse_postgrest_query(
                     RestFilterOp::Lt(val) => {
                         parsed.bind_values.push(val);
                         let idx = parsed.bind_values.len();
-                        parsed
-                            .where_clauses
-                            .push(format!("{q_col}::text < ${idx}"));
+                        parsed.where_clauses.push(format!("{q_col}::text < ${idx}"));
                     }
                     RestFilterOp::Lte(val) => {
                         parsed.bind_values.push(val);
@@ -544,7 +546,12 @@ async fn dataplane_table_handler(
     }
 
     let fq_table = format!("{}.{}", quote_ident(&schema), quote_ident(&table));
-    let parsed = match parse_postgrest_query(uri.query(), &valid_cols, state.config.max_rows) {
+    let parsed = match parse_postgrest_query(
+        uri.query(),
+        &valid_cols,
+        state.config.max_rows,
+        matches!(method, Method::POST),
+    ) {
         Ok(p) => p,
         Err(message) => {
             return with_postgrest_cors(
@@ -785,14 +792,13 @@ mod tests {
 
     #[test]
     fn rejects_unknown_columns_and_malformed_filters_instead_of_widening_deletes() {
-        let cols: BTreeSet<String> = ["id".to_owned(), "status".to_owned()]
-            .into_iter()
-            .collect();
+        let cols: BTreeSet<String> = ["id".to_owned(), "status".to_owned()].into_iter().collect();
 
         let parsed = parse_postgrest_query(
             Some("status=eq.paid&limit=10&select=id"),
             &cols,
             Some(100),
+            false,
         )
         .unwrap();
         assert_eq!(parsed.where_clauses, vec!["\"status\"::text = $1"]);
@@ -800,12 +806,17 @@ mod tests {
         assert_eq!(parsed.limit, Some(10));
 
         // Unsupported operator must fail rather than dropping the clause.
-        assert!(parse_postgrest_query(Some("status=like.p%25"), &cols, None).is_err());
+        assert!(parse_postgrest_query(Some("status=like.p%25"), &cols, None, false).is_err());
         // Unknown filter column must fail rather than being ignored.
-        assert!(parse_postgrest_query(Some("bogus=eq.1"), &cols, None).is_err());
+        assert!(parse_postgrest_query(Some("bogus=eq.1"), &cols, None, false).is_err());
+        // Mutation-only parameters are accepted on POST (validated against known columns)
+        // but still rejected on reads/deletes.
+        assert!(parse_postgrest_query(Some("columns=id,status"), &cols, None, false).is_err());
+        assert!(parse_postgrest_query(Some("columns=id,status"), &cols, None, true).is_ok());
+        assert!(parse_postgrest_query(Some("columns=id,bogus"), &cols, None, true).is_err());
         // Default (no filter) still works for a deliberately unfiltered request.
         assert_eq!(
-            parse_postgrest_query(None, &cols, None).unwrap(),
+            parse_postgrest_query(None, &cols, None, false).unwrap(),
             ParsedPostgrestQuery::default()
         );
     }

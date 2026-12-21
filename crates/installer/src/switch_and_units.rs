@@ -360,7 +360,14 @@ pub fn run_installer_cli(args: &[String]) -> Result<i32, String> {
                     "--dry-run" => {
                         dry_run = true;
                     }
-                    other => return Err(format!("unknown install option '{other}'")),
+                    other => {
+                        let safe_name = if other.starts_with('-') {
+                            other.split('=').next().unwrap_or(other)
+                        } else {
+                            "<positional>"
+                        };
+                        return Err(format!("unknown install option '{safe_name}'"));
+                    }
                 }
                 i += 1;
             }
@@ -637,9 +644,17 @@ mod tests {
             etc_dir.to_string_lossy().into_owned(),
         ];
         assert!(run_installer_cli(&unknown_args).is_err());
-        assert!(!etc_dir.exists(), "unknown options must not write config files");
+        assert!(
+            !etc_dir.exists(),
+            "unknown options must not write config files"
+        );
 
         let missing_value = vec!["install".to_owned(), "--ip".to_owned()];
         assert!(run_installer_cli(&missing_value).is_err());
+
+        let secret_option = vec!["install".to_owned(), "--password=supersecret".to_owned()];
+        let err = run_installer_cli(&secret_option).unwrap_err();
+        assert!(err.contains("--password"));
+        assert!(!err.contains("supersecret"));
     }
 }

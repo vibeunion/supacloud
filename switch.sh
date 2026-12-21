@@ -354,25 +354,43 @@ main() {
         exit 0
     fi
 
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --config|--config=*)
+                log_error "--config only updates an alternate configuration file without reloading or restarting services; use 'supacloud-installer switch ... --config <file>' for config-only mode"
+                exit 2
+                ;;
+        esac
+    done
+
     case "$1" in
         runtime)
-            if [[ -z "${2:-}" ]]; then
-                log_error "Please specify runtime mode: embedded, external"
-                exit 1
+            if [[ $# -ne 2 || -z "${2:-}" ]]; then
+                log_error "Usage: $0 runtime <embedded|external> (trailing arguments are not supported)"
+                exit 2
             fi
             switch_runtime "$2"
             ;;
         storage)
-            if [[ -z "${2:-}" ]]; then
-                log_error "Please specify storage type: minio, garage, rustfs, external"
-                exit 1
+            if [[ $# -ne 2 || -z "${2:-}" ]]; then
+                log_error "Usage: $0 storage <juicefs|minio|garage|rustfs|external> (trailing arguments are not supported)"
+                exit 2
             fi
             switch_storage "$2"
             ;;
         status)
+            if [[ $# -ne 1 ]]; then
+                log_error "status takes no arguments"
+                exit 2
+            fi
             show_status
             ;;
         -h|--help|help)
+            if [[ $# -ne 1 ]]; then
+                log_error "help takes no arguments"
+                exit 2
+            fi
             show_help
             ;;
         *)
