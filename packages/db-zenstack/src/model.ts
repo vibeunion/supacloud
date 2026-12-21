@@ -52,12 +52,8 @@ export async function compileModel(schemaFile: string, output: string, check = f
   } finally { await rm(candidate, { recursive: true, force: true }); }
 }
 
-export type ModelCommand = "generate" | "check" | "diff" | "pull";
-export type ModelProcess = { readonly binary: "prisma" | "zen"; readonly args: readonly string[] };
-export function modelProcess(command: "diff" | "pull", schema: string, generated: string, candidate: string): ModelProcess {
-  // Diff introspects DATABASE_URL through the generated datasource. It never applies SQL
-  // or invokes migrate dev/deploy; production has only the existing SupaCloud ledger.
-  return command === "diff"
-    ? { binary: "prisma", args: ["migrate", "diff", "--from-schema-datasource", join(generated, "schema.prisma"), "--to-schema-datamodel", join(generated, "schema.prisma"), "--script", "--output", candidate] }
-    : { binary: "zen", args: ["db", "pull", "--no-version-check", "--schema", schema, "--output", candidate] };
+export type ModelCommand = "generate" | "check" | "pull";
+export type ModelProcess = { readonly binary: "zen"; readonly args: readonly string[] };
+export function modelProcess(schema: string, candidate: string): ModelProcess {
+  return { binary: "zen", args: ["db", "pull", "--no-version-check", "--schema", schema, "--output", candidate] };
 }

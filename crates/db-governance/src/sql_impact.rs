@@ -1,7 +1,8 @@
 //! Pure-Rust `sqlparser 0.55` PostgreSQL 18 SQL AST Impact Analyzer (`supacloud-sql-impact`).
 //!
-//! Replaces `libpg-query` WASM/C bindings in `packages/db/src/sql-analysis.ts` and
-//! `packages/db/src/sql-impact-cli.ts` with zero C/WASM dependencies.
+//! Candidate replacement for the `libpg-query` WASM/C bindings in
+//! `packages/db/src/sql-analysis.ts` and `packages/db/src/sql-impact-cli.ts`.
+//! Those TypeScript modules remain authoritative until parity tests exist.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

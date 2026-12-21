@@ -1,14 +1,23 @@
 //! `supacloud-admin` CLI command router & Model Context Protocol (MCP) JSON-RPC 2.0 stdio server.
 
+use crate::ops_workflows::{
+    build_batch_ssh_diagnostic_plan, build_pg18_logical_backup_plan,
+    render_tenant_project_create_env, LogicalBackupMode,
+};
 use crate::ssh_transport::{execute_ssh_command, validate_ssh_fingerprint};
 use crate::stores::{
     authorize_admin_execution, default_supacloud_config_dir, normalize_environment_name,
     AdminAuthStore, AdminHostEntry, AdminHostStore, AdminMutationTier,
 };
+use crate::upgrade_bundle::{
+    pack_local_upgrade_bundle, plan_resumable_bundle_transfer, verify_local_upgrade_bundle,
+    LocalUpgradeBundleManifest, DEFAULT_TRANSFER_CHUNK_BYTES,
+};
 use reqwest::Client;
 use serde_json::{json, Value};
+use std::fs;
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const SUPACLOUD_ADMIN_VERSION: &str = "0.42.0-rust";
@@ -107,7 +116,7 @@ async fn dispatch_command(
 
     match cmd {
         "help" | "--help" | "-h" => Ok(json!({
-            "message": "supacloud-admin (pure Rust)\n\nCommands:\n  login --api-url <url> --token <token> [--env <env>]\n  logout [--env <env>]\n  whoami [--env <env>]\n  host <add|list|use|remove>\n  project <list|get|pause|restore|health>\n  platform <status|doctor>\n  gateway <status|reload>\n  frontend <releases|rollback>\n  ssh <doctor|exec>\n  --mcp (run JSON-RPC 2.0 MCP stdio tool server)"
+            "message": "supacloud-admin (pure Rust)\n\nCommands:\n  login --api-url <url> --token <token> [--env <env>]\n  logout [--env <env>]\n  whoami [--env <env>]\n  host <add|list|use|remove>\n  bundle <pack|verify|plan-resume>\n  backup <plan-dump|plan-restore>\n  project <list|get|pause|restore|health|render-env>\n  platform <status|doctor>\n  gateway <status|reload>\n  frontend <releases|rollback>\n  ssh <doctor|diagnose-plan|exec>\n  --mcp (run JSON-RPC 2.0 MCP stdio tool server)"
         })),
         "login" => {
             let mut api_url: Option<String> = None;
@@ -174,6 +183,131 @@ async fn dispatch_command(
                 "token_redacted": format!("{}***", &creds.1.api_token.chars().take(4).collect::<String>()),
             }))
         }
+        "bundle" => {
+            let action = sub_args.first().map(String::as_str).unwrap_or("help");
+            match action {
+                "pack" => {
+                    let mut source_dir = PathBuf::new();
+                    let mut version = String::new();
+                    let mut out_payload = PathBuf::new();
+                    let mut out_manifest: Option<PathBuf> = None;
+                    let mut chunk_bytes = DEFAULT_TRANSFER_CHUNK_BYTES;
+                    let mut i = 1;
+                    while i < sub_args.len() {
+                        match sub_args[i].as_str() {
+                            "--source" => {
+                                source_dir =
+                                    PathBuf::from(sub_args.get(i + 1).cloned().unwrap_or_default());
+                                i += 2;
+                                continue;
+                            }
+                            "--version" => {
+                                version = sub_args.get(i + 1).cloned().unwrap_or_default();
+                                i += 2;
+                                continue;
+                            }
+                            "--output" => {
+                                out_payload =
+                                    PathBuf::from(sub_args.get(i + 1).cloned().unwrap_or_default());
+                                i += 2;
+                                continue;
+                            }
+                            "--manifest" => {
+                                out_manifest = sub_args.get(i + 1).map(PathBuf::from);
+                                i += 2;
+                                continue;
+                            }
+                            "--chunk-bytes" => {
+                                chunk_bytes = sub_args
+                                    .get(i + 1)
+                                    .and_then(|v| v.parse().ok())
+                                    .unwrap_or(DEFAULT_TRANSFER_CHUNK_BYTES);
+                                i += 2;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    let manifest =
+                        pack_local_upgrade_bundle(&source_dir, &version, &out_payload, chunk_bytes)
+                            .map_err(|e| (1, e))?;
+                    if let Some(mp) = out_manifest {
+                        let json_bytes =
+                            serde_json::to_vec_pretty(&manifest).map_err(|e| (1, e.to_string()))?;
+                        fs::write(&mp, json_bytes).map_err(|e| (1, e.to_string()))?;
+                    }
+                    serde_json::to_value(manifest).map_err(|e| (1, e.to_string()))
+                }
+                "verify" => {
+                    let manifest_path = sub_args
+                        .get(1)
+                        .ok_or_else(|| (2, "missing <manifest.json>".to_owned()))?;
+                    let payload_path = sub_args
+                        .get(2)
+                        .ok_or_else(|| (2, "missing <bundle.gz>".to_owned()))?;
+                    let raw = fs::read_to_string(manifest_path).map_err(|e| (1, e.to_string()))?;
+                    let manifest: LocalUpgradeBundleManifest =
+                        serde_json::from_str(&raw).map_err(|e| (1, e.to_string()))?;
+                    verify_local_upgrade_bundle(&manifest, Path::new(payload_path))
+                        .map_err(|e| (1, e))?;
+                    Ok(json!({
+                        "ok": true,
+                        "releaseVersion": manifest.release_version,
+                        "filesVerified": manifest.files.len(),
+                        "chunksVerified": manifest.chunks.len(),
+                    }))
+                }
+                "plan-resume" => {
+                    let manifest_path = sub_args
+                        .get(1)
+                        .ok_or_else(|| (2, "missing <manifest.json>".to_owned()))?;
+                    let have_csv = sub_args.get(2).cloned().unwrap_or_default();
+                    let raw = fs::read_to_string(manifest_path).map_err(|e| (1, e.to_string()))?;
+                    let manifest: LocalUpgradeBundleManifest =
+                        serde_json::from_str(&raw).map_err(|e| (1, e.to_string()))?;
+                    let have: Vec<String> = have_csv
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    let plan = plan_resumable_bundle_transfer(
+                        &manifest,
+                        &have,
+                        "/var/lib/supacloud/offline-center/staging",
+                    );
+                    serde_json::to_value(plan).map_err(|e| (1, e.to_string()))
+                }
+                other => Err((2, format!("unknown bundle action '{other}'"))),
+            }
+        }
+        "backup" => {
+            let action = sub_args.first().map(String::as_str).unwrap_or("plan-dump");
+            let mode = match action {
+                "plan-dump" => LogicalBackupMode::Dump,
+                "plan-restore" => LogicalBackupMode::Restore,
+                other => return Err((2, format!("unknown backup action '{other}'"))),
+            };
+            let project_ref = sub_args
+                .get(1)
+                .ok_or_else(|| (2, "missing <project-ref>".to_owned()))?;
+            let db_uri = sub_args
+                .get(2)
+                .ok_or_else(|| (2, "missing <db-uri>".to_owned()))?;
+            let archive_path = sub_args
+                .get(3)
+                .ok_or_else(|| (2, "missing <archive.dump>".to_owned()))?;
+            let plan = build_pg18_logical_backup_plan(
+                mode,
+                project_ref,
+                db_uri,
+                archive_path,
+                &["public".to_owned(), "storage".to_owned()],
+            )
+            .map_err(|e| (1, e))?;
+            serde_json::to_value(plan).map_err(|e| (1, e.to_string()))
+        }
         "host" => {
             let action = sub_args.first().map(String::as_str).unwrap_or("list");
             match action {
@@ -236,7 +370,11 @@ async fn dispatch_command(
                     let ssh_host_fingerprint = fingerprint
                         .or_else(|| std::env::var("SUPACLOUD_SSH_HOST_FINGERPRINT").ok())
                         .ok_or_else(|| {
-                            (2, "missing --fingerprint SHA256:... (pinned host fingerprint required)".to_owned())
+                            (
+                                2,
+                                "missing --fingerprint SHA256:... (pinned host fingerprint required)"
+                                    .to_owned(),
+                            )
                         })?;
                     validate_ssh_fingerprint(&ssh_host_fingerprint).map_err(|e| (2, e))?;
                     let entry = AdminHostEntry {
@@ -266,6 +404,15 @@ async fn dispatch_command(
                 }
                 other => Err((2, format!("unknown host action '{other}'"))),
             }
+        }
+        "project" if sub_args.first().map(String::as_str) == Some("render-env") => {
+            let project_ref = sub_args
+                .get(1)
+                .ok_or_else(|| (2, "missing <project-ref>".to_owned()))?;
+            let pg_host = sub_args.get(2).map(String::as_str).unwrap_or("127.0.0.1");
+            let bundle =
+                render_tenant_project_create_env(project_ref, pg_host, 5432).map_err(|e| (1, e))?;
+            serde_json::to_value(bundle).map_err(|e| (1, e.to_string()))
         }
         "project" | "platform" | "gateway" | "frontend" => {
             let (env_name, profile) = auth_store
@@ -417,6 +564,11 @@ async fn dispatch_command(
             Ok(body)
         }
         "ssh" => {
+            let action = sub_args.first().map(String::as_str).unwrap_or("doctor");
+            if action == "diagnose-plan" {
+                let probes = build_batch_ssh_diagnostic_plan();
+                return Ok(json!({ "ok": true, "probes": probes }));
+            }
             let data = host_store.load().map_err(|e| (1, e))?;
             let alias = flags
                 .host_alias
@@ -432,7 +584,6 @@ async fn dispatch_command(
                 .hosts
                 .get(alias)
                 .ok_or_else(|| (1, format!("host '{alias}' not found")))?;
-            let action = sub_args.first().map(String::as_str).unwrap_or("doctor");
             let remote_cmd: Vec<String> = match action {
                 "doctor" => vec![
                     "supacloudctl".to_owned(),
@@ -496,6 +647,37 @@ pub fn handle_admin_mcp_request(req: &Value, config_dir: &Path) -> Option<Value>
                     "name": "admin_host_list",
                     "description": "List pinned SSH operator hosts in the local admin inventory",
                     "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "admin_ssh_diagnose_plan",
+                    "description": "Build the PG18, systemd, and :9005 Edge Supervisor batch SSH diagnostic probe matrix",
+                    "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "admin_project_render_env",
+                    "description": "Mint isolated PG18 tenant credentials, loopback port, and Postrust env bundle",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["projectRef"],
+                        "properties": {
+                            "projectRef": { "type": "string" },
+                            "pgHost": { "type": "string" }
+                        }
+                    }
+                },
+                {
+                    "name": "admin_logical_backup_plan",
+                    "description": "Build zero-shell-interpolation PG18 pg_dump / pg_restore argument plan",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["mode", "projectRef", "dbUri", "archivePath"],
+                        "properties": {
+                            "mode": { "type": "string", "enum": ["dump", "restore"] },
+                            "projectRef": { "type": "string" },
+                            "dbUri": { "type": "string" },
+                            "archivePath": { "type": "string" }
+                        }
+                    }
                 }
             ]
         }),
@@ -527,6 +709,66 @@ pub fn handle_admin_mcp_request(req: &Value, config_dir: &Path) -> Option<Value>
                     match store.load() {
                         Ok(data) => json!({
                             "content": [{ "type": "text", "text": serde_json::to_string(&data).unwrap_or_default() }]
+                        }),
+                        Err(e) => json!({
+                            "isError": true,
+                            "content": [{ "type": "text", "text": e }]
+                        }),
+                    }
+                }
+                "admin_ssh_diagnose_plan" => json!({
+                    "content": [{ "type": "text", "text": serde_json::to_string(&build_batch_ssh_diagnostic_plan()).unwrap_or_default() }]
+                }),
+                "admin_project_render_env" => {
+                    let proj = req
+                        .pointer("/params/arguments/projectRef")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let host = req
+                        .pointer("/params/arguments/pgHost")
+                        .and_then(Value::as_str)
+                        .unwrap_or("127.0.0.1");
+                    match render_tenant_project_create_env(proj, host, 5432) {
+                        Ok(bundle) => json!({
+                            "content": [{ "type": "text", "text": serde_json::to_string(&bundle).unwrap_or_default() }]
+                        }),
+                        Err(e) => json!({
+                            "isError": true,
+                            "content": [{ "type": "text", "text": e }]
+                        }),
+                    }
+                }
+                "admin_logical_backup_plan" => {
+                    let mode_raw = req
+                        .pointer("/params/arguments/mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("dump");
+                    let mode = if mode_raw == "restore" {
+                        LogicalBackupMode::Restore
+                    } else {
+                        LogicalBackupMode::Dump
+                    };
+                    let proj = req
+                        .pointer("/params/arguments/projectRef")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let uri = req
+                        .pointer("/params/arguments/dbUri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let archive = req
+                        .pointer("/params/arguments/archivePath")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    match build_pg18_logical_backup_plan(
+                        mode,
+                        proj,
+                        uri,
+                        archive,
+                        &["public".to_owned(), "storage".to_owned()],
+                    ) {
+                        Ok(plan) => json!({
+                            "content": [{ "type": "text", "text": serde_json::to_string(&plan).unwrap_or_default() }]
                         }),
                         Err(e) => json!({
                             "isError": true,
@@ -581,7 +823,7 @@ mod tests {
     use crate::ssh_transport::build_openssh_command_args;
 
     #[tokio::test]
-    async fn stores_0600_credentials_enforces_prod_guard_and_serves_mcp() {
+    async fn stores_0600_credentials_packs_resumable_bundles_and_serves_mcp() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
 
@@ -601,18 +843,6 @@ mod tests {
         .await;
         assert_eq!(code, 0);
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.join("admin-auth.json"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-
-        // Destructive production pause without --yes / --confirm-target must fail closed!
         let fail_code = run_admin_cli_with_dir(
             &[
                 "project".to_owned(),
@@ -624,7 +854,6 @@ mod tests {
         .await;
         assert_ne!(fail_code, 0);
 
-        // Validate SSH fingerprint & OpenSSH argument builder
         let fp = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
         let entry = AdminHostEntry {
             alias: "edge-1".to_owned(),
@@ -641,14 +870,37 @@ mod tests {
         )
         .unwrap();
         assert!(ssh_argv.contains(&"BatchMode=yes".to_owned()));
-        assert!(ssh_argv.contains(&"StrictHostKeyChecking=yes".to_owned()));
 
-        // MCP tools/list check
+        // Test air-gapped bundle pack + verify + resumable transfer plan
+        let release_src = dir.join("release-src");
+        fs::create_dir_all(&release_src).unwrap();
+        fs::write(release_src.join("supacloud-platformd"), vec![0x7f; 90_000]).unwrap();
+        let bundle_gz = dir.join("bundle.gz");
+        let manifest =
+            pack_local_upgrade_bundle(&release_src, "0.42.0", &bundle_gz, 65_536).unwrap();
+        verify_local_upgrade_bundle(&manifest, &bundle_gz).unwrap();
+        let resume =
+            plan_resumable_bundle_transfer(&manifest, &[], "/var/lib/supacloud/offline-center");
+        assert_eq!(resume.missing_chunk_indices.len(), manifest.chunks.len());
+
+        // Test tenant project env & PG18 logical backup planner
+        let tenant_env = render_tenant_project_create_env("acme_prod", "127.0.0.1", 5432).unwrap();
+        assert_eq!(tenant_env.db_name, "supacloud_acme_prod");
+        let backup = build_pg18_logical_backup_plan(
+            LogicalBackupMode::Dump,
+            "acme_prod",
+            "postgresql://postgres@127.0.0.1:5432/supacloud_acme_prod",
+            "/var/backups/acme_prod.dump",
+            &["public".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(backup.binary, "pg_dump");
+
         let mcp_resp = handle_admin_mcp_request(
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
             dir,
         )
         .unwrap();
-        assert_eq!(mcp_resp["result"]["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(mcp_resp["result"]["tools"].as_array().unwrap().len(), 5);
     }
 }

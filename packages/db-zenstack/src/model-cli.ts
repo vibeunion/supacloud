@@ -11,7 +11,7 @@ export type ModelToolCommand = {
 };
 
 export interface ModelToolchain {
-  resolve(binary: "zen" | "prisma"): ModelToolCommand;
+  resolve(binary: "zen"): ModelToolCommand;
 }
 
 function defaultToolchain(root = process.cwd()): ModelToolchain {
@@ -20,7 +20,7 @@ function defaultToolchain(root = process.cwd()): ModelToolchain {
 
 export async function modelMain(argv: string[], toolchain = defaultToolchain()): Promise<void> {
   const [command, ...flags] = argv;
-  if (!["generate", "check", "diff", "pull"].includes(command ?? "")) throw new Error("Usage: supacloud-model generate|check|diff|pull [--schema file] [--output dir] [--candidate file]");
+  if (!["generate", "check", "pull"].includes(command ?? "")) throw new Error("Usage: supacloud-model generate|check|pull [--schema file] [--output dir] [--candidate file]");
   const options = new Map<string, string>();
   for (let index = 0; index < flags.length; index += 2) {
     const key = flags[index], value = flags[index + 1];
@@ -31,12 +31,12 @@ export async function modelMain(argv: string[], toolchain = defaultToolchain()):
   const schema = resolve(schemaLabel);
   const output = resolve(options.get("--output") ?? "zenstack/generated");
   if (command === "generate" || command === "check") {
-    if (options.has("--candidate")) throw new Error("--candidate is only supported by diff and pull");
+    if (options.has("--candidate")) throw new Error("--candidate is only supported by pull");
     if (!existsSync(schema)) throw new Error(`Maintain ${schemaLabel} before ${command}; adopt an existing database with supacloud-model pull first`);
     await compileModel(schema, output, command === "check");
     return;
   }
-  if (command !== "diff" && command !== "pull") throw new Error("Invalid model command");
+  if (command !== "pull") throw new Error("Invalid model command");
   const databaseUrl = process.env["SUPACLOUD_MODEL_DATABASE_URL"];
   if (!databaseUrl) throw new Error("Select a read-only database explicitly with SUPACLOUD_MODEL_DATABASE_URL");
   const rawCandidate = options.get("--candidate");
@@ -44,7 +44,7 @@ export async function modelMain(argv: string[], toolchain = defaultToolchain()):
   const candidate = resolve(rawCandidate);
   if (existsSync(candidate) || candidate === schema) throw new Error("Candidate already exists; refusing to overwrite maintained files");
   if (candidate === output || candidate.startsWith(output + sep)
-    || !candidate.endsWith(command === "diff" ? ".sql" : ".zmodel")) throw new Error("Select a candidate file outside generated contracts with the correct extension");
+    || !candidate.endsWith(".zmodel")) throw new Error("Select a candidate file outside generated contracts with the correct extension");
   // Validate the datasource even for pull so an embedded URL cannot override explicit selection.
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
@@ -54,17 +54,14 @@ export async function modelMain(argv: string[], toolchain = defaultToolchain()):
     // introspect through a temporary datasource-only model and never write it down.
     let source = schema;
     let bootstrap = false;
-    if (command === "diff") {
-      if (!existsSync(schema)) throw new Error(`Maintain ${schemaLabel} before diff; adopt an existing database with supacloud-model pull first`);
-      await compileModel(schema, output, true);
-    } else if (existsSync(schema)) await compileModel(schema, join(validation, "generated"));
+    if (existsSync(schema)) await compileModel(schema, join(validation, "generated"));
     else {
       bootstrap = true;
       source = join(validation, "schema.zmodel");
       await writeFile(source, BOOTSTRAP_MODEL_SCHEMA);
       await compileModel(source, join(validation, "generated"));
     }
-    const operation = modelProcess(command, source, output, candidate);
+    const operation = modelProcess(source, candidate);
     const tool = toolchain.resolve(operation.binary);
     if (!existsSync(tool.executable)) throw new Error(`Install the pinned ${operation.binary} tooling in the application`);
     await mkdir(dirname(candidate), { recursive: true });

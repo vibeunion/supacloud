@@ -43,9 +43,9 @@ enum DaemonPersonality {
     AdminCli,
     SqlImpact,
     DbGovernance,
-    AppCompiler,
     ProjectCli,
     LiteDataplane,
+    HostInstaller,
     BuildOfflineBundle,
     VerifyOfflineBundle,
     LinuxDeliveryAcceptance,
@@ -89,9 +89,9 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         "admin-cli" | "supacloud-admin" => Some(DaemonPersonality::AdminCli),
         "sql-impact" | "supacloud-sql-impact" => Some(DaemonPersonality::SqlImpact),
         "db-governance" | "supacloud-db" => Some(DaemonPersonality::DbGovernance),
-        "app-compiler" | "supacloud-compiler" => Some(DaemonPersonality::AppCompiler),
         "project-cli" | "supacloud-cli" => Some(DaemonPersonality::ProjectCli),
         "lite-dataplane" | "supacloud-dataplane" => Some(DaemonPersonality::LiteDataplane),
+        "host-installer" | "supacloud-installer" => Some(DaemonPersonality::HostInstaller),
         "build-offline-bundle" => Some(DaemonPersonality::BuildOfflineBundle),
         "verify-offline-bundle" => Some(DaemonPersonality::VerifyOfflineBundle),
         "linux-delivery-acceptance" => Some(DaemonPersonality::LinuxDeliveryAcceptance),
@@ -147,9 +147,9 @@ fn detect_personality(
         "supacloud-edge-supervisor" => return Ok((DaemonPersonality::EdgeSupervisor, false)),
         "supacloud-sql-impact" => return Ok((DaemonPersonality::SqlImpact, false)),
         "supacloud-db" => return Ok((DaemonPersonality::DbGovernance, false)),
-        "supacloud-compiler" => return Ok((DaemonPersonality::AppCompiler, false)),
         "supacloud-cli" => return Ok((DaemonPersonality::ProjectCli, false)),
         "supacloud-dataplane" => return Ok((DaemonPersonality::LiteDataplane, false)),
+        "supacloud-installer" => return Ok((DaemonPersonality::HostInstaller, false)),
         _ => {}
     }
 
@@ -198,7 +198,7 @@ fn detect_personality(
             Ok((DaemonPersonality::EdgeGateway, true))
         }
         other => Err(format!(
-            "Usage: supacloud-platformd <api|init-db|opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|edge-supervisor|supacloudctl|postrust-watchdog|pg-major-upgrade|admin-cli|sql-impact|db-governance|app-compiler|project-cli|lite-dataplane|build-offline-bundle|verify-offline-bundle|...> [args...] (got '{other}')"
+            "Usage: supacloud-platformd <api|init-db|opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|edge-supervisor|supacloudctl|postrust-watchdog|pg-major-upgrade|admin-cli|sql-impact|db-governance|project-cli|lite-dataplane|build-offline-bundle|verify-offline-bundle|...> [args...] (got '{other}')"
         )),
     }
 }
@@ -348,9 +348,14 @@ fn main() {
             let code = supacloud_db_governance::run_supacloud_db_cli(&forwarded_args);
             std::process::exit(code);
         }
-        DaemonPersonality::AppCompiler => {
-            let code = supacloud_app_compiler::run_app_compiler_cli(&forwarded_args);
-            std::process::exit(code);
+        DaemonPersonality::HostInstaller => {
+            match supacloud_installer::run_installer_cli(&forwarded_args) {
+                Ok(code) => std::process::exit(code),
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+            }
         }
         DaemonPersonality::BuildOfflineBundle => {
             exit_on_err(offline_bundle::run_build_offline_bundle_cli(
@@ -651,16 +656,12 @@ mod tests {
             (DaemonPersonality::DbGovernance, false)
         );
         assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-compiler", Some("lsp")).unwrap(),
-            (DaemonPersonality::AppCompiler, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-cli", Some("mcp")).unwrap(),
-            (DaemonPersonality::ProjectCli, false)
-        );
-        assert_eq!(
             detect_personality("/usr/local/bin/supacloud-dataplane", None).unwrap(),
             (DaemonPersonality::LiteDataplane, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-installer", Some("status")).unwrap(),
+            (DaemonPersonality::HostInstaller, false)
         );
         assert_eq!(
             detect_personality("supacloud-platformd", Some("postrust-watchdog")).unwrap(),

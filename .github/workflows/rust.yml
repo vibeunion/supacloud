@@ -1,9 +1,9 @@
 name: Rust Services
 
-# All 18 platform crates under crates/ share a single Cargo workspace
+# All platform crates under crates/ share a single Cargo workspace
 # (crates/Cargo.toml) and a single lock file (crates/Cargo.lock). Consolidating
 # lint/test and release binary compilation into two shared-cache workspace jobs
-# avoids spawning 18 separate VMs and 18 duplicate Cargo caches on every PR.
+# avoids spawning one VM and one duplicate Cargo cache per crate on every PR.
 
 on:
   pull_request:

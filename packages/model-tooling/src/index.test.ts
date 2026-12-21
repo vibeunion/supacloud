@@ -61,7 +61,7 @@ test("remote pull sends only Management API context and writes a review candidat
   }
 });
 
-test("pull has no local database fallback", async () => {
+test("pull has no local database fallback and removed diff command is rejected", async () => {
   const previous = {
     apiUrl: process.env["SUPACLOUD_API_URL"],
     token: process.env["SUPACLOUD_API_TOKEN"],
@@ -74,6 +74,7 @@ test("pull has no local database fallback", async () => {
   process.env["SUPACLOUD_MODEL_DATABASE_URL"] = "postgresql://user:secret@private.invalid/db";
   try {
     await expect(runModelCommand(["pull", "--candidate", "output/model.zmodel"])).rejects.toThrow("SUPACLOUD_API_URL");
+    await expect(runModelCommand(["diff"])).rejects.toThrow("Usage: supacloud-model generate|check|pull");
   } finally {
     if (previous.apiUrl === undefined) delete process.env["SUPACLOUD_API_URL"];
     else process.env["SUPACLOUD_API_URL"] = previous.apiUrl;

@@ -22,7 +22,6 @@ on:
       - "crates/admin-cli/**"
       - "crates/edge-supervisor/**"
       - "crates/db-governance/**"
-      - "crates/app-compiler/**"
       - "crates/cli/**"
       - "crates/installer/**"
       - "crates/lite-server/**"

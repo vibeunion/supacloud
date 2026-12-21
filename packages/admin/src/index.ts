@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { realpathSync } from "node:fs";
+import { tryRunNativeAdminCli } from "./native-bridge";
 import { cliToolResultIsError, parseAdminCliArgs, runCli } from "./shared/cli";
 import { findAdminProjectRoot, resolveSupaCloudContext, type ResolvedContext } from "./shared/context";
 import { parseGlobalAdminOptions, normalizeEnvironmentName } from "./shared/global-options";
@@ -532,6 +533,10 @@ function isDirectRun(): boolean {
 }
 
 if (isDirectRun()) {
+    const nativeStatus = tryRunNativeAdminCli(process.argv.slice(2));
+    if (nativeStatus !== null) {
+        process.exit(nativeStatus);
+    }
     main().catch((error) => {
         console.error("supacloud-admin failed:", error);
         process.exit(1);

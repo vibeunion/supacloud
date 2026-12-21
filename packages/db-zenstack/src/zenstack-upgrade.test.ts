@@ -68,7 +68,8 @@ test("pinned candidate generator never applies or rewrites migration history", a
   const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   expect(code, out + err).toBe(0); expect(await readFile(candidate, "utf8")).toContain("starter_reviews");
   expect(await readFile(join(root, "migrations/001-review.sql"), "utf8")).toBe(migration);
-  expect(modelProcess("diff", "schema.zmodel", "generated", "candidate.sql").args).not.toContain("deploy");
+  expect(modelProcess("schema.zmodel", "candidate.zmodel")).toEqual({ binary: "zen", args: ["db", "pull", "--no-version-check", "--schema", "schema.zmodel", "--output", "candidate.zmodel"] });
+  await expect(modelMain(["diff"])).rejects.toThrow("Usage");
   await expect(modelMain(["migrate"])).rejects.toThrow("Usage");
   const files = appStarterFiles("model-upgrade");
   expect(files["package.json"]).toContain("supacloud db plan --dir migrations");
@@ -88,7 +89,7 @@ test.skipIf(!postgresBin)("real Bun SQL policy, receipt and audit atomicity; cap
       await writeFile(modelFile, await readFile(resolve(import.meta.dir, "../tests/fixtures/model/schema.zmodel"), "utf8"));
       await compileModel(modelFile, join(root, "zenstack/generated"));
       await symlink(resolve(import.meta.dir, "../node_modules"), join(root, "node_modules"));
-      for (const [command, candidate] of [["diff", "candidate.sql"], ["pull", "candidate.zmodel"]]) {
+      for (const [command, candidate] of [["pull", "candidate.zmodel"]]) {
         const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "model-cli.ts"), command!, "--candidate", candidate!], {
           cwd: root, env: { ...process.env, SUPACLOUD_MODEL_DATABASE_URL: url }, stdout: "pipe", stderr: "pipe",
         });

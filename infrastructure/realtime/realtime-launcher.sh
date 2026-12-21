@@ -3,6 +3,11 @@
 # isolation module overlaid as a read-only bind mount.
 set -euo pipefail
 
+if [[ "${1:-}" != "--validate-only" && "${SUPACLOUD_REALTIME_ENGINE:-}" != "container" ]]; then
+    echo "supacloud-realtime container launcher requires explicit SUPACLOUD_REALTIME_ENGINE=container" >&2
+    exit 1
+fi
+
 REALTIME_VERSION="${REALTIME_SLOT_ISOLATION_RUNTIME_VERSION:-2.150.0}"
 REALTIME_BASE_IMAGE="public.ecr.aws/supabase/realtime:v2.150.0"
 REALTIME_IMAGE_INDEX_DIGEST="sha256:2843107437cb746edb925155504558683882e65d119c1321fda40fc43d51d847"

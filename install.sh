@@ -21,6 +21,10 @@
 
 set -e
 
+# The host install entrypoint stays on this shell implementation. The Rust
+# `supacloud-installer` is a configuration/planning utility only and must never
+# exec-replace the real installer flow (see docs/self-hosted-stable-baseline.md).
+
 export DEBIAN_FRONTEND=noninteractive
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -132,7 +136,7 @@ while [[ $# -gt 0 ]]; do
             SUPACLOUD_MIGRATE_LEGACY_SUPABASE_COMPOSE="true"
             shift
             ;;
-        --help)
+        -h|--help)
             echo "Usage: sudo bash install.sh [options]"
             echo "Options:"
             echo "  --profile <pigsty|solo|podman|external|cluster>"
@@ -152,7 +156,21 @@ while [[ $# -gt 0 ]]; do
             echo "                      Clean old Pigsty Supabase compose residues explicitly"
             exit 0
             ;;
-        *) shift ;;
+        --yes|-y)
+            shift
+            ;;
+        --dry-run)
+            echo "ERROR: install.sh does not support --dry-run. Use 'supacloud-installer install --dry-run --etc-dir <dir>' to render a plan without host changes." >&2
+            exit 2
+            ;;
+        -*)
+            echo "ERROR: Unknown option: ${1%%=*}" >&2
+            exit 2
+            ;;
+        *)
+            echo "ERROR: Unexpected positional argument" >&2
+            exit 2
+            ;;
     esac
 done
 
@@ -4462,7 +4480,8 @@ write_realtime_service_env() {
         REALTIME_SLOT_ISOLATION_MANIFEST "$manifest_file" \
         REALTIME_SLOT_ISOLATION_BEAM "$beam_file" \
         REALTIME_SLOT_ISOLATION_LAUNCHER "$REALTIME_SLOT_ISOLATION_LAUNCHER_FILE" \
-        REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT "$REALTIME_SLOT_ISOLATION_VERIFY_FILE"
+        REALTIME_SLOT_ISOLATION_VERIFY_SCRIPT "$REALTIME_SLOT_ISOLATION_VERIFY_FILE" \
+        SUPACLOUD_REALTIME_ENGINE container
 }
 
 render_realtime_systemd_unit() {
@@ -5090,6 +5109,10 @@ start_realtime_container() {
     local image="$2"
     local container_name="$3"
     local launcher="$REALTIME_SLOT_ISOLATION_LAUNCHER_FILE"
+    if [[ "${SUPACLOUD_REALTIME_ENGINE:-rust}" != "container" ]]; then
+        log_error "start_realtime_container requires SUPACLOUD_REALTIME_ENGINE=container"
+        return 1
+    fi
     if [[ ! -x "$launcher" ]]; then
         log_error "Realtime slot-isolation launcher is missing or not executable: $launcher"
         return 1
@@ -5106,6 +5129,7 @@ start_realtime_container() {
             REALTIME_CONTAINER_ENV_FILE="$realtime_env_file" \
             REALTIME_RUN_DETACHED=true \
             REALTIME_NETWORK_MODE=host \
+            SUPACLOUD_REALTIME_ENGINE="$SUPACLOUD_REALTIME_ENGINE" \
             "$launcher"
     )
 }

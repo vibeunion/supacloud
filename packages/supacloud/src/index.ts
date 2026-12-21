@@ -344,7 +344,38 @@ async function runUpdateCheckCommand(args: string[]): Promise<never> {
     process.exit(failed ? 1 : 0);
 }
 
+function resolveNativeUmbrellaBinary(
+    target: Subcommand,
+    env: Record<string, string | undefined> = process.env,
+): { readonly command: string; readonly prefixArgs: readonly string[] } | null {
+    if (env.SUPACLOUD_FORCE_LEGACY === "true") return null;
+    if (env.SUPACLOUD_PREFER_NATIVE_UMBRELLA !== "true") return null;
+    const dedicatedName = target.bin === "supacloud-admin" ? "supacloud-admin" : "supacloud-cli";
+    const subRole = target.bin === "supacloud-admin" ? "admin-cli" : "project-cli";
+    for (const binPath of [
+        `/usr/local/bin/${dedicatedName}`,
+        `/opt/supacloud/current/core/bin/${dedicatedName}`,
+    ]) {
+        if (existsSync(binPath)) return { command: binPath, prefixArgs: [] };
+    }
+    for (const multiPath of [
+        "/usr/local/bin/supacloud-platformd",
+        "/opt/supacloud/current/core/bin/supacloud-platformd",
+    ]) {
+        if (existsSync(multiPath)) return { command: multiPath, prefixArgs: [subRole] };
+    }
+    return null;
+}
+
 async function dispatchSubcommand(target: Subcommand, forwardedArgs: string[]): Promise<void> {
+    const nativeTarget = resolveNativeUmbrellaBinary(target);
+    if (nativeTarget) {
+        const childProcess = Bun.spawn([nativeTarget.command, ...nativeTarget.prefixArgs, ...forwardedArgs], {
+            stdio: ["inherit", "inherit", "inherit"],
+        });
+        const exitCode = await childProcess.exited;
+        process.exit(exitCode ?? 1);
+    }
     const launchPlan = await createLaunchPlan(target, forwardedArgs);
     if (launchPlan.updateNotice) console.error(`ℹ️ ${launchPlan.updateNotice}`);
     try {

@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { existsSync } from "node:fs";
+import { tryRunNativeProjectCli } from "./native-cli";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Type } from "typebox";
@@ -1182,6 +1183,10 @@ async function main() {
     await runCli(cliTools, args, { commandName });
 }
 
+const _nativeCliStatus = tryRunNativeProjectCli(process.argv.slice(2));
+if (_nativeCliStatus !== null) {
+    process.exit(_nativeCliStatus);
+}
 main().catch((error) => {
     console.error(`${commandName} failed:`, error);
     process.exitCode = 1;

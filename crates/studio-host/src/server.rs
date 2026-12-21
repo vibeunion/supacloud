@@ -118,7 +118,8 @@ impl StudioHostState {
                 config.data_gateway_url.clone(),
                 config.opsd_url.clone(),
             )
-            .with_platform_ops(ops),
+            .with_platform_ops(ops)
+            .with_database_url(config.database_url.clone()),
         );
 
         let http = reqwest::Client::builder()

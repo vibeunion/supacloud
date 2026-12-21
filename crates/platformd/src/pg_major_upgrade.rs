@@ -1,9 +1,12 @@
-//! Pure-Rust PostgreSQL 18+ Major Upgrade Orchestrator & Evidence Signer (`pg-major-upgrade`).
+//! Pure-Rust PostgreSQL 18+ Major Upgrade Planner & Evidence Signer (`pg-major-upgrade`).
 //!
-//! Replaces `scripts/lib/postgres_major_upgrade_{executor,provider,docker_provider,evidence}.sh`
-//! with deterministic PostgreSQL 18 -> 19+ major upgrade preflight checks, same-filesystem
-//! `--link` vs `--copy` planning, Pigsty/Docker provider command synthesis, and SHA-256
-//! evidence receipt generation.
+//! Produces deterministic PostgreSQL 18 -> 19+ major upgrade preflight checks,
+//! same-filesystem `--link` vs `--copy` planning, Pigsty/Docker provider command
+//! synthesis, and SHA-256 evidence receipts.
+//!
+//! The `scripts/lib/postgres_major_upgrade_*.sh` executors remain authoritative
+//! until this planner is accepted against a real host; it does not yet execute
+//! upgrades or replace those scripts.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
