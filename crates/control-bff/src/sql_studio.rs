@@ -277,6 +277,11 @@ pub fn replace_dsn_database_name(base_dsn: &str, target_db_name: &str) -> Option
     if parsed.path() != format!("/{target_db_name}") {
         return None;
     }
+    // Verify the driver resolves the effective database to the authorized target.
+    let config: tokio_postgres::Config = parsed.as_str().parse().ok()?;
+    if config.get_dbname() != Some(target_db_name) {
+        return None;
+    }
     Some(parsed.into())
 }
 
@@ -733,6 +738,11 @@ mod tests {
         .unwrap();
         assert!(encoded.contains("options=-c%20statement_timeout%3D5000"));
         assert!(!encoded.contains('+'));
+        assert!(replace_dsn_database_name(
+            "postgresql://db/supacloud_meta?application_name=ops@db/supacloud_meta?sslmode=disable&user=admin",
+            "supa_demo"
+        )
+        .is_none());
         assert!(replace_dsn_database_name("not-a-dsn", "supa_demo").is_none());
         assert!(replace_dsn_database_name(
             "postgresql://admin:secret@127.0.0.1:5432/supacloud_meta",

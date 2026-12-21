@@ -306,12 +306,22 @@ pub fn unsupported_insert_preference(headers: &HeaderMap) -> Option<String> {
             continue;
         };
         for directive in text.split(',') {
-            let normalized = directive.trim().to_ascii_lowercase();
-            if normalized == "resolution=merge-duplicates"
-                || normalized == "resolution=ignore-duplicates"
-                || normalized == "missing=default"
-            {
-                return Some(normalized);
+            let head = directive
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let (name, value) = head
+                .split_once('=')
+                .map(|(name, value)| (name.trim(), value.trim()))
+                .unwrap_or((head.as_str(), ""));
+            match (name, value) {
+                ("resolution", "merge-duplicates" | "ignore-duplicates") => {
+                    return Some(format!("{name}={value}"));
+                }
+                ("missing", "default") => return Some(format!("{name}={value}")),
+                _ => {}
             }
         }
     }
@@ -968,7 +978,7 @@ mod tests {
         assert!(unsupported_insert_preference(&headers).is_none());
         headers.append(
             "prefer",
-            HeaderValue::from_static("resolution=merge-duplicates"),
+            HeaderValue::from_static("resolution=merge-duplicates;foo=bar"),
         );
         assert_eq!(
             unsupported_insert_preference(&headers).as_deref(),
