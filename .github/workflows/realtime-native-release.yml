@@ -70,7 +70,7 @@ jobs:
           node-version: "24"
 
       - name: Install archive tooling
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y zstd
+        run: sudo apt-get update && sudo apt-get install -y zstd
 
       - name: Build upstream OTP release
         working-directory: third_party/realtime
