@@ -166,12 +166,40 @@ jobs:
           (cd packages/db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
           (cd packages/compiler && bun install --frozen-lockfile && bun run build)
           EDGE_GATEWAY_BUILD_TARGETS=linux-amd64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
+      - name: Free Linux delivery acceptance ports
+        run: |
+          set -euo pipefail
+          sudo systemctl stop apache2 nginx caddy 2>/dev/null || true
+          PORT_FILTER='( sport = :80 or sport = :443 or sport = :2019 )'
+          for attempt in 1 2 3 4 5; do
+            listeners="$(sudo ss -ltnpH "$PORT_FILTER" || true)"
+            if [ -z "$listeners" ]; then
+              break
+            fi
+            echo "Acceptance port still occupied (attempt ${attempt}):"
+            echo "$listeners"
+            pids="$(printf '%s\n' "$listeners" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true)"
+            while IFS= read -r pid; do
+              [ -n "$pid" ] || continue
+              [ "$pid" -gt 1 ] || continue
+              unit="$(ps -o unit= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+              if [ -n "$unit" ] && [ "$unit" != "-" ]; then
+                sudo systemctl stop "$unit" 2>/dev/null || true
+              fi
+              sudo kill -TERM "$pid" 2>/dev/null || true
+            done <<< "$pids"
+            sleep 2
+          done
+          if sudo ss -ltnpH "$PORT_FILTER" | grep -q .; then
+            echo "::error::Acceptance ports 80/443/2019 are still occupied:"
+            sudo ss -ltnpH "$PORT_FILTER" || true
+            exit 1
+          fi
       - name: Run detached Linux systemd + journald + Pingap delivery acceptance on ubuntu-24.04 host
         run: |
           set -euo pipefail
           ACCEPTANCE_DIR="$(dist/supacloud-edge-gateway-linux-amd64 linux-delivery-acceptance --stage | tail -n 1)"
           test -x "$ACCEPTANCE_DIR/linux-delivery-acceptance"
-          sudo systemctl stop apache2 nginx 2>/dev/null || true
           if ! id -u supacloud-delivery-linux >/dev/null 2>&1; then
             sudo useradd --system --user-group --no-create-home supacloud-delivery-linux
           fi
