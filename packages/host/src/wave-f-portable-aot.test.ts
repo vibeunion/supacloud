@@ -649,7 +649,7 @@ export class BadModule {}
     }
   });
 
-  test("Wave F.2 & F.5: Splinter RLS lint rules (SC4221-SC4224) + backward-compatible SC4101 + compilerEnvDigest cache salt", () => {
+  test("Wave F.2 & F.5: Splinter RLS lint rules (SC4234-SC4237) + backward-compatible SC4101 + compilerEnvDigest cache salt", () => {
     const splinterDiags = lintSplinterRules({
       foreignKeys: [
         {
@@ -704,7 +704,7 @@ export class BadModule {}
     expect(codes.has(SPLINTER_DIAGNOSTIC_CODES["database-rls-multiple-permissive-policies"].code)).toBe(true);
     expect(codes.has(SPLINTER_DIAGNOSTIC_CODES["database-rls-policy-always-true"].code)).toBe(true);
     expect(
-      splinterDiags.filter((d) => d.errorCode === "SC4224" && d.message.includes("p_public_read")),
+      splinterDiags.filter((d) => d.errorCode === "SC4237" && d.message.includes("p_public_read")),
     ).toEqual([]);
 
     const cleanInitPlanDiags = lintSplinterRules({

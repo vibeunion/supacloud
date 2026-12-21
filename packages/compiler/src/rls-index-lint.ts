@@ -64,19 +64,19 @@ export interface LintRlsIndexesInput {
 
 export const SPLINTER_DIAGNOSTIC_CODES = Object.freeze({
   "database-unindexed-foreign-key": {
-    code: "SC4221",
+    code: "SC4234",
     splinterRule: "0001_unindexed_foreign_keys",
   },
   "database-rls-auth-initplan": {
-    code: "SC4222",
+    code: "SC4235",
     splinterRule: "0003_auth_rls_initplan",
   },
   "database-rls-multiple-permissive-policies": {
-    code: "SC4223",
+    code: "SC4236",
     splinterRule: "0006_multiple_permissive_policies",
   },
   "database-rls-policy-always-true": {
-    code: "SC4224",
+    code: "SC4237",
     splinterRule: "0024_rls_policy_always_true",
   },
 } as const);
@@ -647,10 +647,10 @@ function indexCoversForeignKeyPrefix(
 
 /**
  * Static compile-time implementation of the 4 core `supabase/splinter` database performance & security rules:
- * - `0001_unindexed_foreign_keys` (`SC4221`)
- * - `0003_auth_rls_initplan` (`SC4222`)
- * - `0006_multiple_permissive_policies` (`SC4223`)
- * - `0024_rls_policy_always_true` (`SC4224`)
+ * - `0001_unindexed_foreign_keys` (`SC4234`)
+ * - `0003_auth_rls_initplan` (`SC4235`)
+ * - `0006_multiple_permissive_policies` (`SC4236`)
+ * - `0024_rls_policy_always_true` (`SC4237`)
  */
 export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
   const allIndexes: RlsIndexLintIndexInput[] = [...(input.indexes ?? [])];
@@ -747,7 +747,7 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
 
   const diagnostics: Diagnostic[] = [];
 
-  // Rule 1: 0001_unindexed_foreign_keys (SC4221)
+  // Rule 1: 0001_unindexed_foreign_keys (SC4234)
   const seenFkKeys = new Set<string>();
   for (const fk of allForeignKeys) {
     if (fk.columns.length === 0) continue;
@@ -789,7 +789,7 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
     }
   }
 
-  // Rule 2: 0003_auth_rls_initplan (SC4222)
+  // Rule 2: 0003_auth_rls_initplan (SC4235)
   for (const policy of dedupedPolicies) {
     const schema = policy.schema ?? "public";
     const table = policy.table;
@@ -817,7 +817,7 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
     }
   }
 
-  // Rule 3: 0006_multiple_permissive_policies (SC4223)
+  // Rule 3: 0006_multiple_permissive_policies (SC4236)
   const permissivePoliciesByTable = new Map<string, RlsIndexLintPolicyInput[]>();
   for (const policy of dedupedPolicies) {
     if (policy.permissive === false) continue;
@@ -872,7 +872,7 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
     }
   }
 
-  // Rule 4: 0024_rls_policy_always_true (SC4224)
+  // Rule 4: 0024_rls_policy_always_true (SC4237)
   for (const policy of dedupedPolicies) {
     if (policy.permissive === false) continue;
     const role = (policy.role ?? "public").toLowerCase();

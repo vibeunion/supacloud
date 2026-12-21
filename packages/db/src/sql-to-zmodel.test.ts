@@ -97,9 +97,9 @@ describe("adoptSqlMigrationsToZModel + Outbox + SoftDelete (@supacloud/db Round 
     expect(sdPolicy).toBeDefined();
     expect(sdPolicy?.permissive).toBe(false);
     expect(sdPolicy?.command).toBe("select");
-    expect(sdPolicy?.usingExpr).toBe(`(("deleted_at" IS NULL) OR (COALESCE(current_setting('supacloud.include_deleted', true), '') = 'on'))`);
+    expect(sdPolicy?.usingExpr).toBe(`(("deleted_at" IS NULL) OR ((SELECT COALESCE(pg_catalog.current_setting('supacloud.include_deleted', true), '')) = 'on'))`);
     expect(rls.sql).toContain(
-      `CREATE POLICY "customer_orders_soft_delete" ON "public"."customer_orders" AS RESTRICTIVE FOR SELECT TO "authenticated" USING ((("deleted_at" IS NULL) OR (COALESCE(current_setting('supacloud.include_deleted', true), '') = 'on')));`,
+      `CREATE POLICY "customer_orders_soft_delete" ON "public"."customer_orders" AS RESTRICTIVE FOR SELECT TO "authenticated" USING ((("deleted_at" IS NULL) OR ((SELECT COALESCE(pg_catalog.current_setting('supacloud.include_deleted', true), '')) = 'on')));`,
     );
 
     const outbox = emitOutboxProjection(zmodel);
