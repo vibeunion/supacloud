@@ -609,14 +609,38 @@ pub async fn run_linux_delivery_acceptance_cli(args: &[String]) -> Result<(), St
     }
 
     {
-        let mut listeners = Vec::new();
-        for port in [80u16, 443, 2019] {
-            listeners.push(
-                TcpListener::bind((Ipv6Addr::UNSPECIFIED, port))
-                    .map_err(|e| format!("port {port} is not free: {e}"))?,
-            );
+        const PORT_CHECK_ATTEMPTS: u32 = 10;
+        for attempt in 1..=PORT_CHECK_ATTEMPTS {
+            let mut listeners = Vec::new();
+            let mut busy_port = None;
+            for port in [80u16, 443, 2019] {
+                match TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)) {
+                    Ok(listener) => listeners.push(listener),
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::AddrInUse
+                            && attempt < PORT_CHECK_ATTEMPTS =>
+                    {
+                        busy_port = Some(port);
+                        break;
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "port {port} is not free after {attempt} checks: {error}"
+                        ));
+                    }
+                }
+            }
+            drop(listeners);
+            match busy_port {
+                None => break,
+                Some(port) => {
+                    eprintln!(
+                        "port {port} is still in use; retrying in 500ms (attempt {attempt}/{PORT_CHECK_ATTEMPTS})"
+                    );
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
         }
-        drop(listeners);
     }
 
     fs::create_dir_all("/var/lib/supacloud-delivery-acceptance").map_err(|e| e.to_string())?;
