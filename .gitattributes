@@ -7,6 +7,9 @@
 supacloud       text eol=lf
 *.bash          text eol=lf
 
+# JSON Lines assets are hashed by byte (Sigstore trusted root), so keep LF everywhere
+*.jsonl         text eol=lf
+
 # Node/TypeScript
 *.ts            text eol=lf
 *.js            text eol=lf
