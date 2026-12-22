@@ -1,0 +1,34 @@
+SupaCloud Offline Private Runtime Third-Party Notices
+=====================================================
+
+SupaCloud offline air-gap bundles include a self-contained private dynamic
+runtime (`core/runtime-lib/glibc-runtime.tar`) so that bundled dynamically
+linked binaries can run on older or minimal Linux distributions without
+depending on the host OS glibc or libstdc++ version.
+
+All libraries in `core/runtime-lib/glibc-runtime.tar` are unmodified shared
+libraries extracted from the official Debian 12 (`debian:bookworm-slim`) base
+image and loaded exclusively via dynamic linking (`ld-linux --library-path`),
+never statically linked into SupaCloud executables.
+
+1. GNU C Library (glibc)
+   - Files: `ld-linux-x86-64.so.2` / `ld-linux-aarch64.so.1`, `libc.so.6`,
+     `libm.so.6`, `libresolv.so.2`, `libnss_files.so.2`, `libnss_dns.so.2`,
+     `libpthread.so.0`, `libdl.so.2`, `librt.so.1`, `libutil.so.1`
+   - License: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
+   - Upstream / Debian Source: https://packages.debian.org/bookworm/libc6
+
+2. GNU Compiler Collection Runtime Libraries (`libstdc++6`, `libgcc-s1`)
+   - Files: `libstdc++.so.6`, `libgcc_s.so.1`
+   - License: GNU General Public License v3.0 or later with the GCC Runtime
+     Library Exception 3.1 (GPL-3.0-or-later WITH GCC-exception-3.1)
+   - Upstream / Debian Source: https://packages.debian.org/bookworm/libstdc++6
+
+3. zlib (when present)
+   - File: `libz.so.1`
+   - License: zlib License
+   - Upstream / Debian Source: https://packages.debian.org/bookworm/zlib1g
+
+Operators may inspect, replace, or disable the private runtime at any time
+(for example by setting `SUPACLOUD_DISABLE_PRIVATE_RUNTIME=1` in the service
+environment) in accordance with LGPL-2.1 relinking rights.

@@ -4,7 +4,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/dist}"
 TARGET="${SUPACLOUD_RUST_OPS_TARGET:-}"
-GLIBC_VERSION="${SUPACLOUD_RUST_OPS_GLIBC_VERSION:-}"
 SUFFIX="${SUPACLOUD_RUST_OPS_SUFFIX:-}"
 EMIT_PLATFORMD="${SUPACLOUD_EMIT_PLATFORMD:-false}"
 EMIT_JIT_GATEWAY="${SUPACLOUD_EMIT_JIT_GATEWAY:-false}"
@@ -19,47 +18,19 @@ if ! command -v cargo >/dev/null 2>&1; then
     exit 1
 fi
 
+# shellcheck source=scripts/lib/rust_zig_build.sh
+source "${SCRIPT_DIR}/scripts/lib/rust_zig_build.sh"
+
 MANIFEST="${SCRIPT_DIR}/crates/platformd/Cargo.toml"
 MULTICALL_BIN="supacloud-platformd"
 
-BUILD_TARGET="$TARGET"
-CARGO_SUBCMD=(build)
-if [[ -n "$TARGET" && -n "$GLIBC_VERSION" && "$TARGET" == *-unknown-linux-gnu ]]; then
-    if ! command -v cargo-zigbuild >/dev/null 2>&1; then
-        echo "cargo-zigbuild is required when SUPACLOUD_RUST_OPS_GLIBC_VERSION=${GLIBC_VERSION} is set." >&2
-        exit 1
-    fi
-    BUILD_TARGET="${TARGET}.${GLIBC_VERSION}"
-    CARGO_SUBCMD=(zigbuild)
-fi
-
-echo "=> Building unified multicall ${MULTICALL_BIN}${SUFFIX} (release --locked${BUILD_TARGET:+, target=${BUILD_TARGET}})..."
-if [[ -n "$TARGET" ]]; then
-    cargo "${CARGO_SUBCMD[@]}" --release --locked --manifest-path "$MANIFEST" --target "$BUILD_TARGET"
-    TARGET_BIN="${SCRIPT_DIR}/crates/target/${TARGET}/release/${MULTICALL_BIN}"
-    if [[ ! -f "$TARGET_BIN" ]]; then
-        TARGET_BIN="${SCRIPT_DIR}/crates/platformd/target/${TARGET}/release/${MULTICALL_BIN}"
-    fi
-else
-    cargo build --release --locked --manifest-path "$MANIFEST"
-    TARGET_BIN="${SCRIPT_DIR}/crates/target/release/${MULTICALL_BIN}"
-    if [[ ! -f "$TARGET_BIN" ]]; then
-        TARGET_BIN="${SCRIPT_DIR}/crates/platformd/target/release/${MULTICALL_BIN}"
-    fi
-fi
+echo "=> Building unified multicall ${MULTICALL_BIN}${SUFFIX} (release --locked${TARGET:+, target=${TARGET}})..."
+supacloud_cargo_build "$TARGET" --release --locked --manifest-path "$MANIFEST"
+TARGET_BIN="$(supacloud_target_bin_path "${SCRIPT_DIR}/crates/target" "${SCRIPT_DIR}/crates/platformd/target" "$TARGET" "release" "$MULTICALL_BIN")"
 
 if [[ ! -f "$TARGET_BIN" ]]; then
     echo "Build output not found at ${TARGET_BIN}" >&2
     exit 1
-fi
-
-if [[ -n "$GLIBC_VERSION" && "$TARGET" == *-unknown-linux-gnu ]] && command -v readelf >/dev/null 2>&1; then
-    MAX_GLIBC="$(readelf --version-info "$TARGET_BIN" 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/^GLIBC_//' | sort -V | tail -n 1 || true)"
-    if [[ -n "$MAX_GLIBC" ]] && [[ "$(printf '%s\n%s\n' "$GLIBC_VERSION" "$MAX_GLIBC" | sort -V | tail -n 1)" != "$GLIBC_VERSION" ]]; then
-        echo "GLIBC compatibility violation: ${TARGET_BIN} requires GLIBC_${MAX_GLIBC} > ceiling GLIBC_${GLIBC_VERSION}" >&2
-        exit 1
-    fi
-    echo "=> Verified GLIBC ceiling for ${TARGET_BIN}: max GLIBC_${MAX_GLIBC:-none} <= GLIBC_${GLIBC_VERSION}"
 fi
 
 SERVICES=(

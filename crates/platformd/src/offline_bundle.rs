@@ -185,6 +185,15 @@ const EXTRA_ONNX_SPEC: CoreArtifactSpec = CoreArtifactSpec {
     follows_release_version: true,
 };
 
+const EXTRA_RUNTIME_LIB_SPEC: CoreArtifactSpec = CoreArtifactSpec {
+    id: "glibc-runtime",
+    relative_path: "core/runtime-lib/glibc-runtime.tar",
+    delivery_kind: "runtime-archive",
+    default_version: "2.36.0",
+    systemd_unit: "supacloud.target",
+    follows_release_version: false,
+};
+
 fn classify_upgrade_risk(component_id: &str) -> &'static str {
     match component_id {
         "postgres" | "management-api" | "opsd" | "edge-runtime" | "gotrue" | "realtime-elixir"
@@ -852,16 +861,26 @@ pub fn build_offline_bundle(
 
         if options.kind == "core" {
             let mut dedup_bin = BTreeMap::new();
-            for spec in CORE_ARTIFACT_SPECS
+            let include_private_runtime = options.synthetic_smoke
+                || options
+                    .artifacts_source_dir
+                    .as_deref()
+                    .is_some_and(|dir| dir.join(EXTRA_RUNTIME_LIB_SPEC.relative_path).is_file());
+            let mut core_specs: Vec<&CoreArtifactSpec> = CORE_ARTIFACT_SPECS
                 .iter()
                 .chain(std::iter::once(&EXTRA_ONNX_SPEC))
-            {
+                .collect();
+            if include_private_runtime {
+                core_specs.push(&EXTRA_RUNTIME_LIB_SPEC);
+            }
+            for spec in core_specs {
                 let comp_ver = if spec.follows_release_version {
                     options.release_version.as_str()
                 } else {
                     spec.default_version
                 };
-                let risk = if spec.id == EXTRA_ONNX_SPEC.id {
+                let risk = if spec.id == EXTRA_ONNX_SPEC.id || spec.id == EXTRA_RUNTIME_LIB_SPEC.id
+                {
                     "class-a"
                 } else {
                     classify_upgrade_risk(spec.id)
@@ -972,6 +991,7 @@ pub fn build_offline_bundle(
             let spec = CORE_ARTIFACT_SPECS
                 .iter()
                 .chain(std::iter::once(&EXTRA_ONNX_SPEC))
+                .chain(std::iter::once(&EXTRA_RUNTIME_LIB_SPEC))
                 .find(|s| s.id == target);
             let rel_path = spec.map_or_else(
                 || format!("core/bin/{target}"),
@@ -1287,7 +1307,12 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(core.manifest.components.len(), 16);
+        assert_eq!(core.manifest.components.len(), 17);
+        assert!(core.manifest.components.iter().any(|c| {
+            c.id == "glibc-runtime"
+                && c.delivery_kind == "runtime-archive"
+                && c.relative_path == "core/runtime-lib/glibc-runtime.tar"
+        }));
         assert!(Path::new(&core.archive_path).is_file());
     }
 }

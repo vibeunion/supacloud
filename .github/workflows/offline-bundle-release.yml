@@ -110,6 +110,7 @@ jobs:
           test -x /tmp/supacloud-offline-smoke-extracted/install.sh
           test -f /tmp/supacloud-offline-smoke-extracted/SUPACLOUD-OFFLINE-BUNDLE.json
           test -f /tmp/supacloud-offline-smoke-extracted/core/bin/supacloud-image-onnx
+          test -f /tmp/supacloud-offline-smoke-extracted/core/runtime-lib/glibc-runtime.tar
           test -f dist/smoke/supacloud-offline-v0.159.0-linux-amd64.run.json
 
   # Tier 2 & Tier 3: Full Dual-Arch Native Build (ubuntu-24.04 amd64 + ubuntu-24.04-arm arm64)
@@ -182,7 +183,8 @@ jobs:
 
       - name: Install dependencies and build web-console + delivery
         run: |
-          sudo apt-get update && sudo apt-get install -y musl-tools podman patch xz-utils protobuf-compiler
+          sudo apt-get update && sudo apt-get install -y binutils musl-tools podman patch xz-utils protobuf-compiler
+          bash scripts/ci/install_zigbuild.sh
           bun install --frozen-lockfile --cwd packages/delivery
           (cd packages/edge-runtime && bun install --frozen-lockfile)
           (cd packages/web-console && bun install --frozen-lockfile)
@@ -195,15 +197,17 @@ jobs:
             --arch "${{ matrix.arch }}" \
             --output "${{ github.workspace }}/dist/offline-unxz/unxz-${{ matrix.arch }}"
 
-      - name: Compile native Linux binaries & stage artifacts
+      - name: Compile native Linux binaries & stage artifacts (glibc 2.28 + private runtime)
         env:
           ARCH: ${{ matrix.arch }}
           BUN_TARGET: ${{ matrix.bun_target }}
           GOARCH: ${{ matrix.goarch }}
+          SUPACLOUD_USE_ZIGBUILD: "true"
+          SUPACLOUD_GLIBC_VERSION: "2.28"
         run: |
           set -euo pipefail
           STAGE_DIR="${{ github.workspace }}/dist/staged-${ARCH}"
-          mkdir -p "$STAGE_DIR/core/bin" "$STAGE_DIR/core/images" "$STAGE_DIR/core/web-console"
+          mkdir -p "$STAGE_DIR/core/bin" "$STAGE_DIR/core/images" "$STAGE_DIR/core/web-console" "$STAGE_DIR/core/runtime-lib"
           case "$ARCH" in
             amd64) RUST_TARGET="x86_64-unknown-linux-gnu" ;;
             arm64) RUST_TARGET="aarch64-unknown-linux-gnu" ;;
@@ -217,7 +221,7 @@ jobs:
           (cd packages/edge-runtime && bun run scripts/build-compiled.ts --target "$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud-edge-runtime")
 
           # 3. Postrust pinned release build
-          OUT_DIR="$STAGE_DIR/core/bin" bash scripts/build_supacloud_postrust.sh
+          OUT_DIR="$STAGE_DIR/core/bin" SUPACLOUD_POSTRUST_TARGET="$RUST_TARGET" bash scripts/build_supacloud_postrust.sh
 
           # 4. Rust Pingap edge gateway
           EDGE_GW_OUT="$(mktemp -d)"
@@ -281,12 +285,24 @@ jobs:
           docker build -t localhost/supacloud-postgres:19 docker/self-host/postgres
           docker save -o "$STAGE_DIR/core/images/supacloud-postgres-19.oci.tar" localhost/supacloud-postgres:19
 
+          # 9. Self-contained private glibc + libstdc++ runtime archive (zero host glibc dependency)
+          bash scripts/build_offline_runtime_lib.sh \
+            --arch "$ARCH" \
+            --output "$STAGE_DIR/core/runtime-lib/glibc-runtime.tar"
+
+          # 10. Enforce GLIBC <= 2.28 baseline on all Rust/Go binaries
+          bash scripts/check_glibc_baseline.sh --max-glibc 2.28 \
+            --skip-pattern '*onnx*' \
+            --skip-pattern 'supacloud-edge-runtime' \
+            "$STAGE_DIR/core/bin"
+
           for required in \
             core/bin/supacloud core/bin/postrust core/bin/gotrue core/bin/supacloud-realtime-gateway \
             core/bin/supacloud-edge-gateway core/bin/supacloud-edge-runtime \
             core/bin/supacloud-image core/bin/supacloud-image-onnx core/bin/supacloud-jit-gateway \
             core/bin/supacloud-opsd core/bin/supacloud-data-gateway core/bin/supacloud-worker-supervisor \
-            core/bin/victoria-logs-prod core/web-console/dist.tar core/images/supacloud-postgres-19.oci.tar; do
+            core/bin/victoria-logs-prod core/web-console/dist.tar core/images/supacloud-postgres-19.oci.tar \
+            core/runtime-lib/glibc-runtime.tar; do
             test -s "$STAGE_DIR/$required" || { echo "Missing staged artifact: $required" >&2; exit 1; }
           done
 
@@ -318,6 +334,7 @@ jobs:
             "${EXTRA_ARGS[@]}"
           cp OFFLINE-UNXZ-NOTICE.txt "${{ github.workspace }}/release-offline-${{ matrix.arch }}/OFFLINE-UNXZ-NOTICE.txt"
           cp ONNX-RUNTIME-NOTICE.txt "${{ github.workspace }}/release-offline-${{ matrix.arch }}/ONNX-RUNTIME-NOTICE.txt"
+          cp RUNTIME-LIB-NOTICE.txt "${{ github.workspace }}/release-offline-${{ matrix.arch }}/RUNTIME-LIB-NOTICE.txt"
 
       - name: Generate SLSA build provenance attestation
         if: >-

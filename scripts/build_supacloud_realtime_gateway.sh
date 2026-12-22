@@ -12,21 +12,13 @@ if ! command -v cargo >/dev/null 2>&1; then
     exit 1
 fi
 
+# shellcheck source=scripts/lib/rust_zig_build.sh
+source "${SCRIPT_DIR}/scripts/lib/rust_zig_build.sh"
+
 echo "=> Building supacloud-realtime-gateway (release)..."
 TARGET="${SUPACLOUD_REALTIME_GATEWAY_TARGET:-}"
-if [[ -n "$TARGET" ]]; then
-    cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --target "$TARGET"
-    TARGET_BIN="${SCRIPT_DIR}/crates/target/${TARGET}/release/supacloud-realtime-gateway"
-    if [[ ! -f "$TARGET_BIN" ]]; then
-        TARGET_BIN="${CRATE_DIR}/target/${TARGET}/release/supacloud-realtime-gateway"
-    fi
-else
-    cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml"
-    TARGET_BIN="${SCRIPT_DIR}/crates/target/release/supacloud-realtime-gateway"
-    if [[ ! -f "$TARGET_BIN" ]]; then
-        TARGET_BIN="${CRATE_DIR}/target/release/supacloud-realtime-gateway"
-    fi
-fi
+supacloud_cargo_build "$TARGET" --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml"
+TARGET_BIN="$(supacloud_target_bin_path "${SCRIPT_DIR}/crates/target" "${CRATE_DIR}/target" "$TARGET" "release" "supacloud-realtime-gateway")"
 
 if [[ ! -f "$TARGET_BIN" ]]; then
     echo "Build output not found at ${TARGET_BIN}" >&2
