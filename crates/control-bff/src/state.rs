@@ -124,6 +124,8 @@ pub struct InMemoryBffStore {
     pub auth_oauth_clients: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     pub auth_custom_providers: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     pub auth_sms_configs: BTreeMap<String, serde_json::Value>,
+    pub auth_hook_replay: BTreeMap<String, i64>,
+    pub sms_hook_replays: BTreeMap<(String, String), u64>,
     pub auth_wechat_configs: BTreeMap<String, serde_json::Value>,
     pub auth_china_configs: BTreeMap<String, serde_json::Value>,
     pub storage_buckets: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
@@ -147,6 +149,7 @@ pub struct ControlBffState {
     pub edge_runtime_bin: String,
     pub data_gateway_url: String,
     pub opsd_url: String,
+    pub tencent_sms_endpoint: String,
     pub http: reqwest::Client,
     pub ops: Arc<dyn PlatformOps>,
     pub mem: Mutex<InMemoryBffStore>,
@@ -185,6 +188,11 @@ impl ControlBffState {
             edge_runtime_bin: edge_runtime_bin.into(),
             data_gateway_url: data_gateway_url.into(),
             opsd_url: opsd_url.into(),
+            tencent_sms_endpoint: std::env::var("SUPACLOUD_TENCENT_SMS_ENDPOINT")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "https://sms.tencentcloudapi.com/".to_owned()),
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
@@ -202,6 +210,11 @@ impl ControlBffState {
 
     pub fn with_database_url(mut self, database_url: Option<String>) -> Self {
         self.database_url = database_url;
+        self
+    }
+
+    pub fn with_tencent_sms_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.tencent_sms_endpoint = endpoint.into();
         self
     }
 }
