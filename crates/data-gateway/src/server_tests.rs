@@ -1298,3 +1298,17 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
         .unwrap();
     assert_eq!(s3.status(), 200);
 }
+
+#[test]
+fn root_function_dispatch_forwards_without_trailing_slash() {
+    assert_eq!(forwarded_subpath_with_query("/", ""), "");
+    assert_eq!(forwarded_subpath_with_query("/", "?limit=1"), "?limit=1");
+    assert_eq!(
+        forwarded_subpath_with_query("/access-context", ""),
+        "/access-context"
+    );
+    assert_eq!(
+        forwarded_subpath_with_query("/access-context", "?limit=1"),
+        "/access-context?limit=1"
+    );
+}
