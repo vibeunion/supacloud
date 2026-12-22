@@ -1,5 +1,5 @@
 {
-  "packages/web-console": "0.76.1",
+  "packages/web-console": "0.76.2",
   "packages/edge-runtime": "0.51.1",
   "packages/query": "0.12.0",
   "packages/supacloud-js": "0.56.0",
@@ -13,7 +13,7 @@
   "packages/app-svelte": "0.15.0",
   "packages/app": "0.55.0",
   "packages/delivery": "0.40.1",
-  "packages/compiler": "0.92.1",
+  "packages/compiler": "0.92.2",
   "packages/elysia": "0.60.2",
   "packages/db": "0.42.2",
   "packages/testing": "0.14.0",
