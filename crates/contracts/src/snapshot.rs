@@ -88,6 +88,8 @@ pub struct TenantDataPlaneProjection {
     pub active_function_release_id: Option<String>,
     #[serde(default)]
     pub active_frontend_release_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_gateway_config: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]

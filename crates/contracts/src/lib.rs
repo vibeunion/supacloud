@@ -213,6 +213,7 @@ mod tests {
                 background_routes: bg,
                 active_function_release_id: None,
                 active_frontend_release_id: None,
+                ai_gateway_config: None,
             },
         );
         let mut snap = DataPlaneSnapshot::unsigned(1, "2026-12-19T03:00:00.000Z", false, tenants);
@@ -227,5 +228,31 @@ mod tests {
         assert!(match_background_route(&patterns, "/kick"));
         assert!(match_background_route(&patterns, "/jobs/123/run"));
         assert!(!match_background_route(&patterns, "/kick/extra"));
+    }
+
+    #[test]
+    fn snapshot_projection_accepts_legacy_payloads_without_ai_gateway_config() {
+        let legacy = json!({
+            "projectRef": "vxmnblbzsxzutzrjntyu",
+            "status": "active",
+            "postrustPort": 3101,
+            "rateLimitRps": 200,
+            "storageMaxObjectBytes": 1073741824
+        });
+        let projection: TenantDataPlaneProjection =
+            serde_json::from_value(legacy).expect("legacy projection without aiGatewayConfig");
+        assert!(projection.ai_gateway_config.is_none());
+
+        let with_ai = json!({
+            "projectRef": "vxmnblbzsxzutzrjntyu",
+            "status": "active",
+            "postrustPort": 3101,
+            "rateLimitRps": 200,
+            "storageMaxObjectBytes": 1073741824,
+            "aiGatewayConfig": { "enabled": true, "revision": 3 }
+        });
+        let projection: TenantDataPlaneProjection =
+            serde_json::from_value(with_ai).expect("projection with aiGatewayConfig");
+        assert_eq!(projection.ai_gateway_config.unwrap()["revision"], json!(3));
     }
 }

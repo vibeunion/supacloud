@@ -1,6 +1,6 @@
 use crate::ai_gateway::{
-    dispatch_ai_gateway_request, dispatch_ai_gateway_request_with_vk, AiEndpointKind,
-    AiGatewayEngine, AiGatewayRegistry, ProjectAiGatewayConfig,
+    dispatch_ai_gateway_request, dispatch_ai_gateway_request_with_vk, AiConfigError,
+    AiEndpointKind, AiGatewayEngine, AiGatewayRegistry, ProjectAiGatewayConfig,
 };
 use crate::capability::{
     is_valid_project_ref, verify_internal_auth_header, verify_pgredis_capability,
@@ -96,6 +96,7 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "ANY /graphql/v1/*rest",
     "GET /internal/v1/projects/:ref/ai/config",
     "POST /internal/v1/projects/:ref/ai/config",
+    "POST /internal/v1/projects/:ref/ai/config/rollback",
     "GET /internal/v1/projects/:ref/ai/usage/recent",
     "POST /ai/v1/projects/:ref/chat/completions",
     "POST /ai/v1/projects/:ref/responses",
@@ -227,6 +228,10 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         .route(
             "/internal/v1/projects/{ref}/ai/config",
             get(handle_get_ai_config).post(handle_upsert_ai_config),
+        )
+        .route(
+            "/internal/v1/projects/{ref}/ai/config/rollback",
+            post(handle_rollback_ai_config),
         )
         .route(
             "/internal/v1/projects/{ref}/ai/usage/recent",
@@ -1053,11 +1058,17 @@ async fn reload_snapshot(
         }
     }
     match state.snapshots.reload_from_disk() {
-        Ok(generation) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "generation": generation })),
-        )
-            .into_response(),
+        Ok(generation) => {
+            crate::ai_gateway::sync_ai_gateway_from_snapshot(
+                &state.snapshots.current(),
+                &state.ai_gateway,
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "generation": generation })),
+            )
+                .into_response()
+        }
         Err(message) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "ok": false, "message": message })),
@@ -1683,7 +1694,75 @@ async fn handle_upsert_ai_config(
         )
             .into_response();
     }
-    state.ai_gateway.upsert_config(&project_ref, cfg);
+    if let Err(err) = state.ai_gateway.upsert_config(&project_ref, cfg) {
+        let (status, code) = match err {
+            AiConfigError::VirtualKeyCollision { .. } => {
+                (StatusCode::CONFLICT, "AI_GATEWAY_VK_COLLISION")
+            }
+            AiConfigError::SecretProtectionFailed(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "AI_GATEWAY_SECRET_PROTECTION_FAILED",
+            ),
+            AiConfigError::PersistenceFailed(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "AI_GATEWAY_PERSISTENCE_FAILED",
+            ),
+            AiConfigError::RevisionNotFound(_) => {
+                (StatusCode::NOT_FOUND, "AI_GATEWAY_REVISION_NOT_FOUND")
+            }
+        };
+        return (
+            status,
+            Json(json!({ "error": { "code": code, "message": err.to_string() } })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(state.ai_gateway.redacted_view(&project_ref)),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AiRollbackBody {
+    target_revision: Option<u64>,
+}
+
+async fn handle_rollback_ai_config(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(project_ref): Path<String>,
+    headers: HeaderMap,
+    body: Option<Json<AiRollbackBody>>,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    if !is_valid_project_ref(&project_ref) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid project_ref" })),
+        )
+            .into_response();
+    }
+    let target = body.and_then(|Json(b)| b.target_revision);
+    if let Err(err) = state.ai_gateway.rollback_config(&project_ref, target) {
+        let status = match err {
+            AiConfigError::RevisionNotFound(_) => StatusCode::NOT_FOUND,
+            AiConfigError::VirtualKeyCollision { .. } => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        return (
+            status,
+            Json(json!({ "error": { "code": "AI_GATEWAY_ROLLBACK_FAILED", "message": err.to_string() } })),
+        )
+            .into_response();
+    }
     (
         StatusCode::OK,
         Json(state.ai_gateway.redacted_view(&project_ref)),

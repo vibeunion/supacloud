@@ -431,6 +431,7 @@ impl PlannedDowntimeCutoverEngine {
                         .unwrap_or_default(),
                     active_function_release_id: fn_auth.map(|a| a.mutation_id),
                     active_frontend_release_id: web_auth.map(|w| w.release_id),
+                    ai_gateway_config: None,
                 },
             );
         }

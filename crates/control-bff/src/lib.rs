@@ -6,6 +6,7 @@ pub mod auth_surfaces;
 pub mod database_sql;
 pub mod orgs_and_projects;
 pub mod platform_ops;
+pub mod project_ai_gateway;
 pub mod project_applications;
 pub mod project_frontend;
 pub mod project_functions;
@@ -210,6 +211,24 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         openapi_path: "/v1/projects/{project_ref}/database/migrations",
         tag: "projects",
         summary: "List applied database migrations",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/ai/config",
+        tag: "projects",
+        summary: "Get redacted project AI Gateway configuration",
+    },
+    DocumentedBffRoute {
+        method: "put",
+        openapi_path: "/v1/projects/{project_ref}/ai/config",
+        tag: "projects",
+        summary: "Upsert project AI Gateway configuration with monotonic revisions",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/ai/config/rollback",
+        tag: "projects",
+        summary: "Roll back project AI Gateway configuration revision",
     },
     DocumentedBffRoute {
         method: "get",
@@ -523,6 +542,15 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/projects/{project_ref}/database/migrations/repair",
             post(project_migrations::repair_database_migration),
+        )
+        .route(
+            "/v1/projects/{project_ref}/ai/config",
+            get(project_ai_gateway::get_ai_gateway_config)
+                .put(project_ai_gateway::upsert_ai_gateway_config),
+        )
+        .route(
+            "/v1/projects/{project_ref}/ai/config/rollback",
+            post(project_ai_gateway::rollback_ai_gateway_config),
         )
         .route(
             "/v1/projects/{project_ref}/auth/config",

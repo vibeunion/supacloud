@@ -151,6 +151,8 @@ pub struct InMemoryBffStore {
     pub deletion_fences: BTreeMap<(String, String), UserDeletionFenceRecord>,
     pub functions: BTreeMap<String, BTreeMap<String, EdgeFunctionItem>>,
     pub notebooks: BTreeMap<String, Vec<NotebookItem>>,
+    pub ai_gateway_configs: BTreeMap<String, serde_json::Value>,
+    pub ai_gateway_config_history: BTreeMap<String, Vec<serde_json::Value>>,
     pub egress_policies: BTreeMap<String, serde_json::Value>,
     pub capacity_policies: BTreeMap<String, serde_json::Value>,
     pub vertical_configs: BTreeMap<(String, String), BTreeMap<String, VerticalResource>>,

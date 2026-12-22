@@ -8,6 +8,7 @@
  * governance policies (PII redaction, semantic guardrails, custom routing,
  * usage billing webhooks, and async shadow evaluation).
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 
 export interface AiPreRequestHookInput {
   requestId: string;
@@ -92,15 +93,11 @@ export interface AiGatewayHookHandlers {
   onShadowReport?: (report: AiShadowReportPayload) => Promise<void> | void;
 }
 
+
 function timingSafeEqualString(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  let diff = 0;
-  for (let i = 0; i < bufA.length; i += 1) {
-    diff |= (bufA[i] ?? 0) ^ (bufB[i] ?? 0);
-  }
-  return diff === 0;
+  const digestA = createHash("sha256").update(a, "utf8").digest();
+  const digestB = createHash("sha256").update(b, "utf8").digest();
+  return timingSafeEqual(digestA, digestB);
 }
 
 function verifyInternalHookToken(req: Request, expected?: string): boolean {
