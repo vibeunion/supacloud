@@ -138,7 +138,8 @@ pub struct TableCatalogEntry {
 
 impl TableCatalogEntry {
     pub fn new(schema: &str, table: &str, columns: impl IntoIterator<Item = String>) -> Self {
-        let fq_sql_ident = format!("{}.{}", quote_ident(schema), quote_ident(table)).into_boxed_str();
+        let fq_sql_ident =
+            format!("{}.{}", quote_ident(schema), quote_ident(table)).into_boxed_str();
         let quoted_columns = columns
             .into_iter()
             .map(|c| {
@@ -314,8 +315,12 @@ pub fn verify_dataplane_request_jwt_with_key(
         .decode_slice(sig_b64, &mut sig_buf)
         .map_err(|_| "JWT verification failed: invalid signature base64".to_owned())?;
     let signing_input_len = header_b64.len() + 1 + payload_b64.len();
-    hmac::verify(hmac_key, &raw.as_bytes()[..signing_input_len], &sig_buf[..sig_len])
-        .map_err(|_| "JWT verification failed: invalid signature".to_owned())?;
+    hmac::verify(
+        hmac_key,
+        &raw.as_bytes()[..signing_input_len],
+        &sig_buf[..sig_len],
+    )
+    .map_err(|_| "JWT verification failed: invalid signature".to_owned())?;
 
     let payload_bytes = URL_SAFE_NO_PAD
         .decode(payload_b64)
@@ -758,12 +763,7 @@ async fn reload_schema_catalog(
         let s: String = row.get(0);
         let t: String = row.get(1);
         let c: String = row.get(2);
-        grouped
-            .entry(s)
-            .or_default()
-            .entry(t)
-            .or_default()
-            .push(c);
+        grouped.entry(s).or_default().entry(t).or_default().push(c);
     }
 
     let mut table_count = 0usize;
@@ -1074,7 +1074,11 @@ pub async fn run_lite_dataplane_from_env() -> Result<(), String> {
     if let Ok((client, mut connection)) = tokio_postgres::connect(&cfg.database_url, NoTls).await {
         let state_pool = pool.clone();
         let schemas = cfg.exposed_schemas.clone();
-        let state = Arc::new(LiteDataplaneState::new(cfg.clone(), Some(pool.clone()), true));
+        let state = Arc::new(LiteDataplaneState::new(
+            cfg.clone(),
+            Some(pool.clone()),
+            true,
+        ));
         reload_schema_catalog(&pool, &cfg.exposed_schemas, &state.catalog).await;
 
         let state_for_listen = state.clone();
@@ -1094,7 +1098,11 @@ pub async fn run_lite_dataplane_from_env() -> Result<(), String> {
         return serve_lite_dataplane_router(&cfg, state).await;
     }
 
-    let state = Arc::new(LiteDataplaneState::new(cfg.clone(), Some(pool.clone()), false));
+    let state = Arc::new(LiteDataplaneState::new(
+        cfg.clone(),
+        Some(pool.clone()),
+        false,
+    ));
     reload_schema_catalog(&pool, &cfg.exposed_schemas, &state.catalog).await;
     serve_lite_dataplane_router(&cfg, state).await
 }
@@ -1136,7 +1144,10 @@ mod tests {
         assert_eq!(anon.pg_role, DataplaneRole::Anon);
         assert_eq!(anon.role, "anon");
         assert!(matches!(anon.role, Cow::Borrowed("anon")));
-        assert!(matches!(anon.claims_json, Cow::Borrowed("{\"role\":\"anon\"}")));
+        assert!(matches!(
+            anon.claims_json,
+            Cow::Borrowed("{\"role\":\"anon\"}")
+        ));
 
         // Forged postgres superuser role inside validly signed JWT must be rejected
         let encoding_key = EncodingKey::from_secret(secret.as_bytes()).unwrap();
@@ -1202,10 +1213,14 @@ mod tests {
         let mut cache = SchemaCatalogCache::default();
         let mut public_tables = HashMap::new();
         public_tables.insert("orders".to_owned().into_boxed_str(), entry.clone());
-        cache.tables.insert("public".to_owned().into_boxed_str(), public_tables);
+        cache
+            .tables
+            .insert("public".to_owned().into_boxed_str(), public_tables);
         cache.table_count = 1;
 
-        let looked_up = cache.lookup("public", "orders").expect("orders should resolve by &str");
+        let looked_up = cache
+            .lookup("public", "orders")
+            .expect("orders should resolve by &str");
         assert_eq!(looked_up.fq_sql_ident.as_ref(), "\"public\".\"orders\"");
         assert!(cache.lookup("public", "missing").is_none());
 
@@ -1221,14 +1236,28 @@ mod tests {
         assert_eq!(parsed.limit, Some(10));
 
         // Unsupported operator must fail rather than dropping the clause.
-        assert!(parse_postgrest_query(Some("status=like.p%25"), looked_up.as_ref(), None, false).is_err());
+        assert!(
+            parse_postgrest_query(Some("status=like.p%25"), looked_up.as_ref(), None, false)
+                .is_err()
+        );
         // Unknown filter column must fail rather than being ignored.
-        assert!(parse_postgrest_query(Some("bogus=eq.1"), looked_up.as_ref(), None, false).is_err());
+        assert!(
+            parse_postgrest_query(Some("bogus=eq.1"), looked_up.as_ref(), None, false).is_err()
+        );
         // Mutation-only parameters are accepted on POST (validated against known columns)
         // but still rejected on reads/deletes.
-        assert!(parse_postgrest_query(Some("columns=id,status"), looked_up.as_ref(), None, false).is_err());
-        assert!(parse_postgrest_query(Some("columns=id,status"), looked_up.as_ref(), None, true).is_ok());
-        assert!(parse_postgrest_query(Some("columns=id,bogus"), looked_up.as_ref(), None, true).is_err());
+        assert!(
+            parse_postgrest_query(Some("columns=id,status"), looked_up.as_ref(), None, false)
+                .is_err()
+        );
+        assert!(
+            parse_postgrest_query(Some("columns=id,status"), looked_up.as_ref(), None, true)
+                .is_ok()
+        );
+        assert!(
+            parse_postgrest_query(Some("columns=id,bogus"), looked_up.as_ref(), None, true)
+                .is_err()
+        );
         let quoted = parse_postgrest_query(
             Some("columns=%22id%22%2C%22status%22"),
             looked_up.as_ref(),
@@ -1241,7 +1270,9 @@ mod tests {
             Some(vec!["id".to_owned(), "status".to_owned()])
         );
         // Upsert semantics are not implemented; reject instead of downgrading to a plain insert.
-        assert!(parse_postgrest_query(Some("on_conflict=id"), looked_up.as_ref(), None, true).is_err());
+        assert!(
+            parse_postgrest_query(Some("on_conflict=id"), looked_up.as_ref(), None, true).is_err()
+        );
         assert_eq!(
             parse_pg_column_list("\"status \"").unwrap(),
             vec!["status ".to_owned()]

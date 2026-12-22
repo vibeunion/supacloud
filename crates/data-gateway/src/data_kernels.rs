@@ -219,7 +219,11 @@ impl MmdbBinaryReader {
                                 break;
                             };
                             let (left, right) = $decode_pair(rec);
-                            node = if ((word >> shift) & 1) == 0 { left } else { right };
+                            node = if ((word >> shift) & 1) == 0 {
+                                left
+                            } else {
+                                right
+                            };
                         }
                     }
                     IpBits::V6(word) => {
@@ -228,7 +232,11 @@ impl MmdbBinaryReader {
                                 break;
                             };
                             let (left, right) = $decode_pair(rec);
-                            node = if ((word >> shift) & 1) == 0 { left } else { right };
+                            node = if ((word >> shift) & 1) == 0 {
+                                left
+                            } else {
+                                right
+                            };
                         }
                     }
                 }
@@ -586,10 +594,14 @@ pub fn build_synthetic_mmdb_with_options(
     ip_version: u16,
 ) -> Result<Vec<u8>, String> {
     let Some(rec_kind) = MmdbRecordSize::from_bits(record_size) else {
-        return Err(format!("Unsupported synthetic MMDB record_size: {record_size}"));
+        return Err(format!(
+            "Unsupported synthetic MMDB record_size: {record_size}"
+        ));
     };
     if !matches!(ip_version, 4 | 6) {
-        return Err(format!("Unsupported synthetic MMDB ip_version: {ip_version}"));
+        return Err(format!(
+            "Unsupported synthetic MMDB ip_version: {ip_version}"
+        ));
     }
 
     let mut nodes = vec![SyntheticNode {
@@ -618,27 +630,42 @@ pub fn build_synthetic_mmdb_with_options(
                     return Err(format!("Out-of-range CIDR prefix: {}", entry.cidr));
                 }
                 let word = u32::from(v4);
-                ((0..32u32).rev().map(|s| ((word >> s) & 1) as u8).collect(), raw_prefix)
+                (
+                    (0..32u32).rev().map(|s| ((word >> s) & 1) as u8).collect(),
+                    raw_prefix,
+                )
             }
             (IpAddr::V4(v4), 6) => {
                 if raw_prefix == 0 || raw_prefix > 32 {
                     return Err(format!("Out-of-range CIDR prefix: {}", entry.cidr));
                 }
                 let word = u128::from(u32::from(v4));
-                ((0..128u32).rev().map(|s| ((word >> s) & 1) as u8).collect(), 96 + raw_prefix)
+                (
+                    (0..128u32).rev().map(|s| ((word >> s) & 1) as u8).collect(),
+                    96 + raw_prefix,
+                )
             }
             (IpAddr::V6(v6), 6) => {
                 if raw_prefix == 0 || raw_prefix > 128 {
                     return Err(format!("Out-of-range CIDR prefix: {}", entry.cidr));
                 }
                 let word = u128::from(v6);
-                ((0..128u32).rev().map(|s| ((word >> s) & 1) as u8).collect(), raw_prefix)
+                (
+                    (0..128u32).rev().map(|s| ((word >> s) & 1) as u8).collect(),
+                    raw_prefix,
+                )
             }
             (IpAddr::V6(_), 4) => {
-                return Err(format!("IPv6 CIDR cannot be inserted into IPv4 MMDB: {}", entry.cidr));
+                return Err(format!(
+                    "IPv6 CIDR cannot be inserted into IPv4 MMDB: {}",
+                    entry.cidr
+                ));
             }
             (_, other) => {
-                return Err(format!("Unsupported MMDB IP version {other} for CIDR: {}", entry.cidr));
+                return Err(format!(
+                    "Unsupported MMDB IP version {other} for CIDR: {}",
+                    entry.cidr
+                ));
             }
         };
 
@@ -751,7 +778,9 @@ fn starts_with_csv_formula_trigger(raw: &str) -> bool {
 /// Streams a single RFC4180 cell directly into `out` without per-cell `String` clones or `.replace()`.
 fn write_escaped_csv_str(out: &mut String, raw: &str, sanitize_formulas: bool) {
     let prefix_apostrophe = sanitize_formulas && starts_with_csv_formula_trigger(raw);
-    let has_csv_special = raw.bytes().any(|b| matches!(b, b',' | b'"' | b'\r' | b'\n'));
+    let has_csv_special = raw
+        .bytes()
+        .any(|b| matches!(b, b',' | b'"' | b'\r' | b'\n'));
 
     if !has_csv_special {
         if prefix_apostrophe {
@@ -824,7 +853,12 @@ pub fn serialize_csv_safe(
             if col_idx > 0 {
                 out.push(',');
             }
-            write_csv_cell_into(&mut out, row.get(header), sanitize_formulas, &mut num_scratch);
+            write_csv_cell_into(
+                &mut out,
+                row.get(header),
+                sanitize_formulas,
+                &mut num_scratch,
+            );
         }
         out.push('\n');
     }
@@ -1157,12 +1191,8 @@ fn walk_mime_part_with_parsed_headers(
         .or_else(|| extract_header_param(content_type_full, "name"));
     let is_attachment = has_attachment_disposition_prefix(disposition) || filename.is_some();
 
-    let decoded = decode_transfer_body_slice(
-        body_str,
-        transfer_enc,
-        compact_b64_scratch,
-        decoded_scratch,
-    );
+    let decoded =
+        decode_transfer_body_slice(body_str, transfer_enc, compact_b64_scratch, decoded_scratch);
     if is_attachment {
         let mut hasher = Sha256::new();
         hasher.update(decoded);
