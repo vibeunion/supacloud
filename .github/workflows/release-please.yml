@@ -401,9 +401,34 @@ jobs:
           fi
 
 
-  stage-supacloud-lite-realtime-cores:
+  # A peer range ships verbatim in the tarball and npm refuses to install a
+  # dependant whose range excludes the installed sibling (ERESOLVE). Bun does
+  # not enforce peer ranges, so the workspace installs the mismatch happily:
+  # @supacloud/db@0.30.0 declared "@supacloud/db-zenstack":
+  # "^0.1.0 || ^0.2.0 || ^0.3.0" in the release that published
+  # @supacloud/db-zenstack@0.5.1. Run this before any publish job so a stale
+  # range blocks the release instead of shipping packages.
+  verify-npm-peers:
     needs: release-please
-    if: ${{ always() && (needs.release-please.outputs.supacloud_lite_released == 'true' || inputs.recover_npm == true) }}
+    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.x'
+
+      - name: Verify peer ranges accept the release plan
+        run: node "$GITHUB_WORKSPACE/.github/scripts/verify-npm-release-graph.mjs" --peers-only
+
+  stage-supacloud-lite-realtime-cores:
+    needs: [release-please, verify-npm-peers]
+    if: ${{ always() && needs.verify-npm-peers.result == 'success' && (needs.release-please.outputs.supacloud_lite_released == 'true' || inputs.recover_npm == true) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -551,10 +576,10 @@ jobs:
 
 
   publish-npm:
-    needs: [release-please, stage-supacloud-lite-realtime-cores]
+    needs: [release-please, stage-supacloud-lite-realtime-cores, verify-npm-peers]
     # A previous release can leave a Git tag behind after npm publication
     # fails. Allow an explicit recovery run without creating another release.
-    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    if: ${{ always() && needs.release-please.result == 'success' && needs.verify-npm-peers.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
@@ -577,17 +602,6 @@ jobs:
 
       - name: Verify npm publisher
         run: npm --version
-
-      # A peer range ships verbatim in the tarball and npm refuses to install a
-      # dependant whose range excludes the installed sibling (ERESOLVE). Bun
-      # does not enforce peer ranges, so the workspace installs the mismatch
-      # happily: @supacloud/db@0.30.0 declared
-      # "@supacloud/db-zenstack": "^0.1.0 || ^0.2.0 || ^0.3.0" in the release
-      # that published @supacloud/db-zenstack@0.5.1. Checked before the first
-      # publish so a stale range stops the release instead of shipping.
-      - name: Verify peer ranges accept the release plan
-        if: ${{ always() && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true) }}
-        run: node "$GITHUB_WORKSPACE/.github/scripts/verify-npm-release-graph.mjs" --peers-only
 
       - name: Publish delivery contracts to NPM
         id: publish_delivery

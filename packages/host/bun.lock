@@ -92,7 +92,7 @@
 
     "@supacloud/contracts": ["@supacloud/contracts@file:../contracts", { "devDependencies": { "@types/bun": "1.5.0", "typescript": "7.1.2" } }],
 
-    "@supacloud/db": ["@supacloud/db@file:../db", { "dependencies": { "@supacloud/contracts": "file:../contracts", "libpg-query": "18.1.5", "typescript": "7.1.2" }, "devDependencies": { "@sinclair/typebox": "0.34.52", "@supauth/authorization-conformance": "0.3.0", "@supauth/authorization-core": "0.3.0", "@supauth/authorization-postgres": "0.4.0", "@types/bun": "^1.5.0", "typebox": "1.4.9" }, "peerDependencies": { "@supacloud/db-zenstack": "^0.6.0 || ^0.7.0" }, "optionalPeers": ["@supacloud/db-zenstack"], "bin": { "supacloud-sql-impact": "./dist/sql-impact-cli.js", "supacloud-db": "./dist/source-contracts-cli.js" } }],
+    "@supacloud/db": ["@supacloud/db@file:../db", { "dependencies": { "@supacloud/contracts": "file:../contracts", "libpg-query": "18.1.5", "typescript": "7.1.2" }, "devDependencies": { "@sinclair/typebox": "0.34.52", "@supauth/authorization-conformance": "0.3.0", "@supauth/authorization-core": "0.3.0", "@supauth/authorization-postgres": "0.4.0", "@types/bun": "^1.5.0", "typebox": "1.4.9" }, "peerDependencies": { "@supacloud/db-zenstack": "^0.6.0 || ^0.7.0 || ^0.8.0 || ^0.9.0" }, "optionalPeers": ["@supacloud/db-zenstack"], "bin": { "supacloud-sql-impact": "./dist/sql-impact-cli.js", "supacloud-db": "./dist/source-contracts-cli.js" } }],
 
     "@supacloud/delivery": ["@supacloud/delivery@file:../delivery", { "dependencies": { "tar-stream": "^3.2.2", "typebox": "1.4.9" }, "devDependencies": { "@types/bun": "^1.5.0", "@types/tar-stream": "^3.1.5", "typescript": "7.1.2" } }],
 
@@ -334,7 +334,7 @@
 
     "@supacloud/commands/@supacloud/contracts": ["@supacloud/contracts@file:../contracts", { "devDependencies": { "@types/bun": "1.5.0", "typescript": "7.1.2" } }],
 
-    "@supacloud/compiler/@supacloud/db": ["@supacloud/db@file:../db", { "dependencies": { "@supacloud/contracts": "file:../contracts", "libpg-query": "18.1.5", "typescript": "7.1.2" }, "devDependencies": { "@sinclair/typebox": "0.34.52", "@supauth/authorization-conformance": "0.3.0", "@supauth/authorization-core": "0.3.0", "@supauth/authorization-postgres": "0.4.0", "@types/bun": "^1.5.0", "typebox": "1.4.9" }, "peerDependencies": { "@supacloud/db-zenstack": "^0.6.0 || ^0.7.0" }, "optionalPeers": ["@supacloud/db-zenstack"], "bin": { "supacloud-sql-impact": "./dist/sql-impact-cli.js", "supacloud-db": "./dist/source-contracts-cli.js" } }],
+    "@supacloud/compiler/@supacloud/db": ["@supacloud/db@file:../db", { "dependencies": { "@supacloud/contracts": "file:../contracts", "libpg-query": "18.1.5", "typescript": "7.1.2" }, "devDependencies": { "@sinclair/typebox": "0.34.52", "@supauth/authorization-conformance": "0.3.0", "@supauth/authorization-core": "0.3.0", "@supauth/authorization-postgres": "0.4.0", "@types/bun": "^1.5.0", "typebox": "1.4.9" }, "peerDependencies": { "@supacloud/db-zenstack": "^0.6.0 || ^0.7.0 || ^0.8.0 || ^0.9.0" }, "optionalPeers": ["@supacloud/db-zenstack"], "bin": { "supacloud-sql-impact": "./dist/sql-impact-cli.js", "supacloud-db": "./dist/source-contracts-cli.js" } }],
 
     "@supacloud/compiler/@supacloud/delivery": ["@supacloud/delivery@file:../delivery", { "dependencies": { "tar-stream": "^3.2.2", "typebox": "1.4.9" }, "devDependencies": { "@types/bun": "^1.5.0", "@types/tar-stream": "^3.1.5", "typescript": "7.1.2" } }],
 
