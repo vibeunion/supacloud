@@ -496,6 +496,24 @@ fn parse_function_log_line(project_ref: &str, raw_line: &str) -> VictoriaLogWrit
     }
 }
 
+fn parse_env_bool_flag(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.eq_ignore_ascii_case("false") && trimmed != "0"
+}
+
+pub(crate) fn resolve_logs_enabled(
+    logs_enabled_env: Option<&str>,
+    supacloud_logs_enabled_env: Option<&str>,
+) -> bool {
+    if let Some(v) = logs_enabled_env.filter(|s| !s.trim().is_empty()) {
+        return parse_env_bool_flag(v);
+    }
+    if let Some(v) = supacloud_logs_enabled_env.filter(|s| !s.trim().is_empty()) {
+        return parse_env_bool_flag(v);
+    }
+    true
+}
+
 #[derive(Debug, Clone)]
 pub struct LogPipelineConfig {
     pub logs_enabled: bool,
@@ -515,9 +533,10 @@ impl LogPipelineConfig {
         if engine.eq_ignore_ascii_case("legacy-bun") || engine.eq_ignore_ascii_case("disabled") {
             return None;
         }
-        let logs_enabled = std::env::var("LOGS_ENABLED")
-            .map(|v| v != "false" && v != "0")
-            .unwrap_or(true);
+        let logs_enabled = resolve_logs_enabled(
+            std::env::var("LOGS_ENABLED").ok().as_deref(),
+            std::env::var("SUPACLOUD_LOGS_ENABLED").ok().as_deref(),
+        );
         let journal_enabled = std::env::var("LOG_COLLECTOR_JOURNAL_ENABLED")
             .map(|v| v != "false" && v != "0")
             .unwrap_or(true);
@@ -1005,5 +1024,17 @@ mod tests {
         // Second poll with no new bytes yields 0 duplicate events
         let again = collect_function_logs_once(dir.path(), &mut state);
         assert!(again.is_empty());
+    }
+
+    #[test]
+    fn resolve_logs_enabled_honors_supacloud_logs_enabled_and_override() {
+        assert!(resolve_logs_enabled(None, None));
+        assert!(!resolve_logs_enabled(None, Some("false")));
+        assert!(!resolve_logs_enabled(None, Some("FALSE")));
+        assert!(!resolve_logs_enabled(None, Some("0")));
+        assert!(resolve_logs_enabled(None, Some("true")));
+        assert!(!resolve_logs_enabled(Some("false"), Some("true")));
+        assert!(resolve_logs_enabled(Some("true"), Some("false")));
+        assert!(!resolve_logs_enabled(Some(""), Some("false")));
     }
 }
