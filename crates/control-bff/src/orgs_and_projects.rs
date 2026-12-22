@@ -13,7 +13,7 @@ use supacloud_meta_db::crypto::{
     encrypt_secret_if_needed, generate_publishable_api_key, generate_secret_api_key,
     hash_secret_api_key,
 };
-use supacloud_meta_db::ProjectCatalogEntry;
+use supacloud_meta_db::{PostgresProjectCatalogStore, ProjectCatalogEntry, ProjectCatalogStore};
 use supacloud_runtime_core::security::is_valid_project_ref;
 use uuid::Uuid;
 
@@ -334,6 +334,27 @@ pub async fn list_projects(
     if let Err(resp) = authorize_admin(&state, &method, &uri, &headers).await {
         return resp;
     }
+    if let Some(ref pool) = state.meta_pool {
+        let store = PostgresProjectCatalogStore::new(pool.inner().clone());
+        let projects = store.list_projects().await;
+        if !projects.is_empty() {
+            let list: Vec<serde_json::Value> = projects
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "id": p.id,
+                        "ref": p.project_ref,
+                        "name": p.name,
+                        "status": p.status,
+                        "region": p.region,
+                        "created_at": p.created_at_iso,
+                        "updated_at": p.updated_at_iso,
+                    })
+                })
+                .collect();
+            return Json(list).into_response();
+        }
+    }
     let list: Vec<serde_json::Value> = state
         .mem
         .lock()
@@ -450,6 +471,23 @@ pub async fn get_project(
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
+    }
+    if let Some(ref pool) = state.meta_pool {
+        let store = PostgresProjectCatalogStore::new(pool.inner().clone());
+        if let Some(entry) = store.get_project(&project_ref).await {
+            return Json(serde_json::json!({
+                "id": entry.id,
+                "ref": entry.project_ref,
+                "name": entry.name,
+                "status": entry.status,
+                "region": entry.region,
+                "db_name": entry.db_name,
+                "db_user": entry.db_user,
+                "created_at": entry.created_at_iso,
+                "updated_at": entry.updated_at_iso,
+            }))
+            .into_response();
+        }
     }
     let guard = state.mem.lock();
     let Some(entry) = guard.projects.get(&project_ref) else {
@@ -582,6 +620,30 @@ pub async fn list_project_secrets(
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
+    }
+    if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            if let Ok(rows) = client
+                .query(
+                    "SELECT name, to_char(updated_at AT TIME ZONE 'UTC',
+                         'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at
+                     FROM public.project_secrets
+                     WHERE project_ref = $1
+                     ORDER BY name ASC",
+                    &[&project_ref],
+                )
+                .await
+            {
+                let list: Vec<SecretMetadataItem> = rows
+                    .iter()
+                    .map(|r| SecretMetadataItem {
+                        name: r.get("name"),
+                        updated_at: r.get::<_, Option<String>>("updated_at").unwrap_or_default(),
+                    })
+                    .collect();
+                return Json(list).into_response();
+            }
+        }
     }
     let guard = state.mem.lock();
     let list: Vec<SecretMetadataItem> = guard

@@ -677,7 +677,8 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/functions/{slug}/stage",
-            post(project_functions::stage_function_version),
+            post(project_functions::stage_function_version)
+                .layer(DefaultBodyLimit::max(600 * 1024 * 1024)),
         )
         .route(
             "/v1/projects/{project_ref}/function-releases",
