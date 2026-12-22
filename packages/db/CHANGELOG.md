@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.0](https://github.com/vibeunion/supacloud/compare/db-v0.41.0...db-v0.42.0) (2026-12-22)
+
+
+### Features
+
+* **compiler,host,db:** add Wave F discriminated SSE/NDJSON AOT, Splinter RLS rules, WebMCP codegen, 405 Allow & Bun.sql dirty hub ([#3340](https://github.com/vibeunion/supacloud/issues/3340)) ([44f3f38](https://github.com/vibeunion/supacloud/commit/44f3f380bc17230e98f5c302ff8c613af964700d))
+
 ## [0.41.0](https://github.com/vibeunion/supacloud/compare/db-v0.40.1...db-v0.41.0) (2026-12-21)
 
 
