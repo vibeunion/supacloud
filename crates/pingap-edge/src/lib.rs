@@ -439,6 +439,8 @@ mod tests {
                 delivery_optimization: Default::default(),
                 allowed_ips: Vec::new(),
                 extra_data_dials: Vec::new(),
+                ai_gateway_enabled: false,
+                ai_gateway_hosts: Vec::new(),
             }],
             frontends: vec![FrontendSiteSpec {
                 project_ref: "demo".to_owned(),
@@ -520,6 +522,8 @@ mod tests {
                 delivery_optimization: Default::default(),
                 allowed_ips: Vec::new(),
                 extra_data_dials: Vec::new(),
+                ai_gateway_enabled: false,
+                ai_gateway_hosts: Vec::new(),
             }],
             frontends: Vec::new(),
             applications: Vec::new(),

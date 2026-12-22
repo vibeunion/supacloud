@@ -7653,6 +7653,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "supacloud-ai-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "dashmap 6.2.1",
+ "futures-util",
+ "hex",
+ "metrics",
+ "parking_lot",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "supacloud-runtime-core",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "supacloud-cli"
 version = "0.1.0"
 dependencies = [
@@ -7756,6 +7779,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+ "supacloud-ai-gateway",
  "supacloud-contracts",
  "supacloud-fs-authority",
  "supacloud-opsd",

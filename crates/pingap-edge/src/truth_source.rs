@@ -602,6 +602,8 @@ pub fn load_gateway_environment_from_env() -> GatewayEnvironmentSpec {
             api_per_min: env_u32("RATE_LIMIT_API_PER_MIN", 100),
         },
         rest_proxy_timeout_sec: (env_u32("REST_PROXY_TIMEOUT_MS", 300_000) / 1000).max(1) as u64,
+        ai_gateway_proxy_timeout_sec: (env_u32("AI_GATEWAY_PROXY_TIMEOUT_MS", 600_000) / 1000)
+            .max(1) as u64,
     }
 }
 
@@ -830,6 +832,42 @@ pub fn parse_project_row(
 
     let allowed_ips = parse_allowed_ips(obj);
     let extra_data_dials = parse_read_replica_dials(obj, postrust_port);
+    let ai_gateway_enabled = obj
+        .get("ai_gateway_enabled")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            obj.get("ai_gateway")
+                .and_then(Value::as_object)
+                .and_then(|a| a.get("enabled"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false);
+    let mut ai_gateway_hosts = Vec::new();
+    if let Some(d) = obj
+        .get("ai_gateway_domain")
+        .and_then(Value::as_str)
+        .map(normalize_host)
+        .filter(|s| !s.is_empty())
+    {
+        ai_gateway_hosts.push(d);
+    }
+    for arr in [
+        obj.get("ai_gateway_hosts").and_then(Value::as_array),
+        obj.get("ai_gateway")
+            .and_then(Value::as_object)
+            .and_then(|a| a.get("hosts"))
+            .and_then(Value::as_array),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for item in arr.iter().filter_map(Value::as_str) {
+            let nh = normalize_host(item);
+            if !nh.is_empty() && !ai_gateway_hosts.contains(&nh) {
+                ai_gateway_hosts.push(nh);
+            }
+        }
+    }
 
     Some(TenantProjectSpec {
         project_ref: project_ref.to_owned(),
@@ -851,6 +889,8 @@ pub fn parse_project_row(
         delivery_optimization,
         allowed_ips,
         extra_data_dials,
+        ai_gateway_enabled,
+        ai_gateway_hosts,
     })
 }
 

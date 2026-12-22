@@ -150,6 +150,12 @@ pub struct GatewayEnvironmentSpec {
     pub hosted_auth_root: Option<String>,
     pub security_limits: SecurityRateLimitsSpec,
     pub rest_proxy_timeout_sec: u64,
+    #[serde(default = "default_ai_gateway_proxy_timeout_sec")]
+    pub ai_gateway_proxy_timeout_sec: u64,
+}
+
+const fn default_ai_gateway_proxy_timeout_sec() -> u64 {
+    600
 }
 
 impl Default for GatewayEnvironmentSpec {
@@ -177,6 +183,7 @@ impl Default for GatewayEnvironmentSpec {
             hosted_auth_root: None,
             security_limits: SecurityRateLimitsSpec::default(),
             rest_proxy_timeout_sec: 300,
+            ai_gateway_proxy_timeout_sec: default_ai_gateway_proxy_timeout_sec(),
         }
     }
 }
@@ -279,6 +286,10 @@ pub struct TenantProjectSpec {
     pub allowed_ips: Vec<String>,
     #[serde(default)]
     pub extra_data_dials: Vec<String>,
+    #[serde(default)]
+    pub ai_gateway_enabled: bool,
+    #[serde(default)]
+    pub ai_gateway_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
