@@ -35,7 +35,8 @@ pub use hooks::{
     AiPostResponseHookInput, AiPreRequestDecision, AiPreRequestHookInput, AiShadowReport,
 };
 pub use ports::{
-    BoundedAsyncExecutor, DefaultSecretResolver, RateLimitPort, SecretResolver, UsageSink,
+    BoundedAsyncExecutor, CompositeUsageSink, DefaultSecretResolver, OtelTracingUsageSink,
+    RateLimitPort, SecretResolver, UsageSink,
 };
 pub use protocol::AiEndpointKind;
 pub use usage::{AiUsageEvent, UsageEventHub};

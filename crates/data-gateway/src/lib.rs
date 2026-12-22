@@ -81,11 +81,16 @@ pub async fn run_data_gateway_from_env() {
             DataPlaneSnapshot::unsigned(0, "2026-12-19T00:00:00.000Z", false, BTreeMap::new())
         });
 
-    let snapshots = Arc::new(gateway::SnapshotRegistry::new(
-        snap_store,
-        signing_key,
-        initial_snapshot,
+    let ai_http_client = ai_gateway::build_ai_http_client();
+    let ai_engine = Arc::new(ai_gateway::AiGatewayEngine::from_env_with_state_dir(
+        Some(state_dir.join("ai-gateway")),
+        ai_http_client,
     ));
+    let ai_gateway = Arc::clone(&ai_engine.registry);
+    let snapshots = Arc::new(
+        gateway::SnapshotRegistry::new(snap_store, signing_key, initial_snapshot)
+            .with_ai_gateway_registry(Arc::clone(&ai_gateway)),
+    );
 
     let control_db_dsn = std::env::var("DATABASE_URL")
         .ok()
@@ -157,12 +162,6 @@ pub async fn run_data_gateway_from_env() {
         .timeout(Duration::from_secs(300))
         .build()
         .expect("http client");
-    let ai_http_client = ai_gateway::build_ai_http_client();
-    let ai_engine = Arc::new(ai_gateway::AiGatewayEngine::from_env_with_state_dir(
-        Some(state_dir.join("ai-gateway")),
-        ai_http_client,
-    ));
-    let ai_gateway = Arc::clone(&ai_engine.registry);
 
     let jwt_secret_str = std::env::var("JWT_SECRET").ok().filter(|s| !s.is_empty());
     let shared_state = Arc::new(server::DataGatewayState {
@@ -339,6 +338,7 @@ mod tests {
             background_routes: bg,
             active_function_release_id: None,
             active_frontend_release_id: None,
+            ai_gateway_config: None,
         };
 
         let mut tenants = BTreeMap::new();

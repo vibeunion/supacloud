@@ -112,6 +112,7 @@
                 "null"
               ]
             },
+            "aiGatewayConfig": true,
             "backgroundRoutes": {
               "additionalProperties": {
                 "items": {

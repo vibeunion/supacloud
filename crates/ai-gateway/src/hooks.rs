@@ -29,11 +29,21 @@ pub enum AiPreRequestDecision {
         message: String,
     },
     Mutate {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<Value>,
-        #[serde(default, rename = "overrideModel", alias = "override_model")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "overrideModel",
+            alias = "override_model"
+        )]
         override_model: Option<String>,
-        #[serde(default, rename = "overrideUpstreamId", alias = "override_upstream_id")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "overrideUpstreamId",
+            alias = "override_upstream_id"
+        )]
         override_upstream_id: Option<String>,
     },
 }
@@ -187,4 +197,104 @@ pub fn spawn_shadow_report(
         }
         let _ = req.send().await;
     })
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use crate::usage::AiUsageEvent;
+
+    fn required_keys(schema: &Value, def_name: &str) -> Vec<String> {
+        schema["$defs"][def_name]["required"]
+            .as_array()
+            .expect("required array")
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn rust_hook_and_usage_payloads_conform_to_canonical_json_schema() {
+        let schema_str = include_str!("../schema/ai-gateway-hooks.schema.json");
+        let schema: Value = serde_json::from_str(schema_str).expect("valid schema json");
+
+        let pre = serde_json::to_value(AiPreRequestHookInput {
+            request_id: "req_1".to_owned(),
+            project_ref: "proj_1".to_owned(),
+            virtual_key_id: Some("vk_1".to_owned()),
+            endpoint: "chat.completions".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            stream: true,
+            payload: serde_json::json!({ "model": "gpt-4o-mini" }),
+        })
+        .unwrap();
+        for key in required_keys(&schema, "AiPreRequestHookInput") {
+            assert!(
+                pre.get(&key).is_some(),
+                "missing AiPreRequestHookInput.{key}"
+            );
+        }
+
+        let post = serde_json::to_value(AiPostResponseHookInput {
+            request_id: "req_1".to_owned(),
+            project_ref: "proj_1".to_owned(),
+            virtual_key_id: None,
+            provider_id: "openai".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            status: 200,
+            duration_ms: 42,
+            prompt_tokens: 10,
+            completion_tokens: 20,
+            response_preview: None,
+        })
+        .unwrap();
+        for key in required_keys(&schema, "AiPostResponseHookInput") {
+            assert!(
+                post.get(&key).is_some(),
+                "missing AiPostResponseHookInput.{key}"
+            );
+        }
+
+        let usage = serde_json::to_value(AiUsageEvent {
+            request_id: "req_1".to_owned(),
+            project_ref: "proj_1".to_owned(),
+            virtual_key_id: None,
+            provider_id: "openai".to_owned(),
+            provider_kind: "openai".to_owned(),
+            endpoint: "chat.completions".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            prompt_tokens: 10,
+            completion_tokens: 20,
+            cached_tokens: 0,
+            total_tokens: 30,
+            ttft_ms: Some(12),
+            duration_ms: 42,
+            status: 200,
+            stream: false,
+            aborted: false,
+            shadow: false,
+            timestamp_ms: 1_700_000_000_000,
+        })
+        .unwrap();
+        for key in required_keys(&schema, "AiUsageEvent") {
+            assert!(usage.get(&key).is_some(), "missing AiUsageEvent.{key}");
+        }
+
+        let shadow = serde_json::to_value(AiShadowReport {
+            request_id: "req_1".to_owned(),
+            project_ref: "proj_1".to_owned(),
+            primary_upstream_id: "u1".to_owned(),
+            shadow_upstream_id: "u2".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            primary_status: 200,
+            shadow_status: 200,
+            primary_latency_ms: 40,
+            shadow_latency_ms: 55,
+            error: None,
+        })
+        .unwrap();
+        for key in required_keys(&schema, "AiShadowReport") {
+            assert!(shadow.get(&key).is_some(), "missing AiShadowReport.{key}");
+        }
+    }
 }

@@ -1058,11 +1058,17 @@ async fn reload_snapshot(
         }
     }
     match state.snapshots.reload_from_disk() {
-        Ok(generation) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "generation": generation })),
-        )
-            .into_response(),
+        Ok(generation) => {
+            crate::ai_gateway::sync_ai_gateway_from_snapshot(
+                &state.snapshots.current(),
+                &state.ai_gateway,
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "generation": generation })),
+            )
+                .into_response()
+        }
         Err(message) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "ok": false, "message": message })),

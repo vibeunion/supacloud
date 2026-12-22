@@ -113,9 +113,24 @@ impl SecretResolver for DefaultSecretResolver {
     }
 }
 
-/// Port for tenant/virtual-key RPM rate limiting (allows swapping node-local
-/// GCRA with a shared distributed limiter in multi-replica deployments).
+/// Port for tenant/virtual-key RPM rate limiting.
+///
+/// # Single-node vs. shared multi-replica semantics
+/// - The default [`TenantGcraRateLimiter`] implementation is **node-local GCRA**.
+///   Each replica keeps its own token state, so effective cluster throughput is
+///   `limit_rpm * replica_count`. It is accurate for single-node deployments and
+///   intentionally cheap (lock-free sharded state, no network round trip).
+/// - A **shared distributed limiter** implementation must evaluate and mutate
+///   the bucket atomically across replicas (for example Redis/PgRedis Lua or
+///   PostgreSQL advisory-lock GCRA) using the exact `key` passed by dispatch
+///   (`ai:<project_ref>` or `ai:<project_ref>:vk:<virtual_key_id>`). It must be
+///   safe to call concurrently, avoid double-counting retries, and return `false`
+///   when the shared quota is exhausted. Implementations should fail closed
+///   (deny) on backend errors when strict billing limits are required, or expose
+///   an explicit fail-open policy at the adapter boundary.
 pub trait RateLimitPort: Send + Sync {
+    /// Consumes one request unit for `key` and returns `true` when the request
+    /// is allowed under `limit_rpm` (requests per minute).
     fn check_rpm(&self, key: &str, limit_rpm: u32) -> bool;
 }
 
@@ -134,6 +149,93 @@ pub trait UsageSink: Send + Sync {
         webhook_url: Option<String>,
         webhook_token: Option<String>,
     );
+}
+
+/// Structured tracing / OTLP usage sink emitting canonical observability fields
+/// so platform OpenTelemetry collectors can ingest token accounting without
+/// polling node-local memory ring buffers.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OtelTracingUsageSink;
+
+impl UsageSink for OtelTracingUsageSink {
+    fn record_usage(
+        &self,
+        event: AiUsageEvent,
+        _webhook_url: Option<String>,
+        _webhook_token: Option<String>,
+    ) {
+        tracing::info!(
+            target: "supacloud.ai_gateway.usage",
+            request_id = %event.request_id,
+            project_ref = %event.project_ref,
+            virtual_key_id = event.virtual_key_id.as_deref().unwrap_or(""),
+            provider_id = %event.provider_id,
+            provider_kind = %event.provider_kind,
+            endpoint = %event.endpoint,
+            model = %event.model,
+            prompt_tokens = event.prompt_tokens,
+            completion_tokens = event.completion_tokens,
+            cached_tokens = event.cached_tokens,
+            total_tokens = event.total_tokens,
+            ttft_ms = event.ttft_ms.unwrap_or(0),
+            duration_ms = event.duration_ms,
+            status = event.status,
+            stream = event.stream,
+            aborted = event.aborted,
+            shadow = event.shadow,
+            timestamp_ms = event.timestamp_ms,
+            "ai_gateway_usage_event"
+        );
+        metrics::counter!(
+            "supacloud_ai_gateway_usage_events_total",
+            "provider" => event.provider_id.clone(),
+            "model" => event.model.clone(),
+            "status" => event.status.to_string(),
+            "stream" => event.stream.to_string(),
+            "aborted" => event.aborted.to_string(),
+            "shadow" => event.shadow.to_string()
+        )
+        .increment(1);
+        metrics::histogram!(
+            "supacloud_ai_gateway_usage_duration_ms",
+            "provider" => event.provider_id.clone(),
+            "model" => event.model.clone()
+        )
+        .record(event.duration_ms as f64);
+        if event.total_tokens > 0 {
+            metrics::counter!(
+                "supacloud_ai_gateway_usage_tokens_total",
+                "provider" => event.provider_id.clone(),
+                "model" => event.model.clone()
+            )
+            .increment(event.total_tokens);
+        }
+    }
+}
+
+/// Fan-out usage sink combining multiple platform sinks (e.g., in-memory ring
+/// buffer + webhook flusher + OTLP tracing / durable billing ledger).
+pub struct CompositeUsageSink {
+    sinks: Vec<Arc<dyn UsageSink>>,
+}
+
+impl CompositeUsageSink {
+    pub fn new(sinks: Vec<Arc<dyn UsageSink>>) -> Self {
+        Self { sinks }
+    }
+}
+
+impl UsageSink for CompositeUsageSink {
+    fn record_usage(
+        &self,
+        event: AiUsageEvent,
+        webhook_url: Option<String>,
+        webhook_token: Option<String>,
+    ) {
+        for sink in &self.sinks {
+            sink.record_usage(event.clone(), webhook_url.clone(), webhook_token.clone());
+        }
+    }
 }
 
 /// Bounded concurrency permit pool for background async governance tasks
@@ -190,6 +292,63 @@ impl BoundedAsyncExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parking_lot::Mutex;
+
+    struct RecordingSink {
+        events: Mutex<Vec<AiUsageEvent>>,
+    }
+
+    impl UsageSink for RecordingSink {
+        fn record_usage(
+            &self,
+            event: AiUsageEvent,
+            _webhook_url: Option<String>,
+            _webhook_token: Option<String>,
+        ) {
+            self.events.lock().push(event);
+        }
+    }
+
+    fn sample_usage_event() -> AiUsageEvent {
+        AiUsageEvent {
+            request_id: "req_composite".to_owned(),
+            project_ref: "proj_a".to_owned(),
+            virtual_key_id: None,
+            provider_id: "up_1".to_owned(),
+            provider_kind: "openai".to_owned(),
+            endpoint: "chat/completions".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            prompt_tokens: 10,
+            completion_tokens: 20,
+            cached_tokens: 0,
+            total_tokens: 30,
+            ttft_ms: Some(15),
+            duration_ms: 40,
+            status: 200,
+            stream: false,
+            aborted: false,
+            shadow: false,
+            timestamp_ms: 1_700_000_000_000,
+        }
+    }
+
+    #[test]
+    fn composite_usage_sink_fans_out_to_all_bindings() {
+        let first = Arc::new(RecordingSink {
+            events: Mutex::new(Vec::new()),
+        });
+        let second = Arc::new(RecordingSink {
+            events: Mutex::new(Vec::new()),
+        });
+        let composite = CompositeUsageSink::new(vec![
+            Arc::clone(&first) as Arc<dyn UsageSink>,
+            Arc::clone(&second) as Arc<dyn UsageSink>,
+            Arc::new(OtelTracingUsageSink),
+        ]);
+        composite.record_usage(sample_usage_event(), None, None);
+        assert_eq!(first.events.lock().len(), 1);
+        assert_eq!(second.events.lock()[0].total_tokens, 30);
+    }
 
     #[test]
     fn default_secret_resolver_encrypts_and_decrypts_at_rest() {

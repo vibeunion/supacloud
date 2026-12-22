@@ -8,6 +8,7 @@
  * governance policies (PII redaction, semantic guardrails, custom routing,
  * usage billing webhooks, and async shadow evaluation).
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 
 export interface AiPreRequestHookInput {
   requestId: string;
@@ -92,7 +93,6 @@ export interface AiGatewayHookHandlers {
   onShadowReport?: (report: AiShadowReportPayload) => Promise<void> | void;
 }
 
-import { createHash, timingSafeEqual } from "node:crypto";
 
 function timingSafeEqualString(a: string, b: string): boolean {
   const digestA = createHash("sha256").update(a, "utf8").digest();

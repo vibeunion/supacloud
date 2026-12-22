@@ -213,6 +213,7 @@ export interface TenantDataPlaneProjection {
   backgroundRoutes: Record<string, string[]>;
   activeFunctionReleaseId: string | null;
   activeFrontendReleaseId: string | null;
+  aiGatewayConfig?: Record<string, unknown> | null;
 }
 
 export interface DataPlaneSnapshot {

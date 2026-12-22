@@ -43,3 +43,38 @@ pub async fn dispatch_ai_gateway_request_with_vk(
     })
     .await
 }
+
+/// Synchronizes any tenant `ai_gateway_config` embedded inside a signed
+/// control-plane `DataPlaneSnapshot` into `AiGatewayRegistry` monotonically.
+pub fn sync_ai_gateway_from_snapshot(
+    snapshot: &supacloud_contracts::DataPlaneSnapshot,
+    registry: &AiGatewayRegistry,
+) -> usize {
+    let mut synced = 0usize;
+    for (project_ref, tenant) in &snapshot.tenants {
+        let Some(ref raw_cfg) = tenant.ai_gateway_config else {
+            continue;
+        };
+        match serde_json::from_value::<ProjectAiGatewayConfig>(raw_cfg.clone()) {
+            Ok(cfg) => match registry.sync_from_snapshot(project_ref, cfg) {
+                Ok(true) => synced += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        project_ref = %project_ref,
+                        error = %err,
+                        "failed to sync ai_gateway_config from control-plane snapshot"
+                    );
+                }
+            },
+            Err(err) => {
+                tracing::warn!(
+                    project_ref = %project_ref,
+                    error = %err,
+                    "invalid ai_gateway_config payload in control-plane snapshot"
+                );
+            }
+        }
+    }
+    synced
+}

@@ -56,6 +56,7 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
             background_routes: BTreeMap::new(),
             active_function_release_id: None,
             active_frontend_release_id: None,
+            ai_gateway_config: None,
         },
     );
     let mut snap = DataPlaneSnapshot::unsigned(1, "2026-12-19T00:00:00Z", false, tenants);
@@ -875,6 +876,7 @@ async fn asymmetric_jwks_jwt_governor_gcra_moka_singleflight_ai_failover_sse_fro
                 background_routes: BTreeMap::from([("api".to_owned(), vec!["/async".to_owned()])]),
                 active_function_release_id: None,
                 active_frontend_release_id: None,
+                ai_gateway_config: None,
             },
         );
         let mut snap = DataPlaneSnapshot::unsigned(2, "2026-12-19T01:00:00Z", false, tenants);
@@ -1197,6 +1199,7 @@ async fn storage_security_endpoints_work_over_uds() {
             background_routes: BTreeMap::new(),
             active_function_release_id: None,
             active_frontend_release_id: None,
+            ai_gateway_config: None,
         },
     );
     let mut snap = DataPlaneSnapshot::unsigned(1, "2026-12-19T00:00:00Z", false, tenants);

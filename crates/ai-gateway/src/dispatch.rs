@@ -7,7 +7,9 @@ use crate::hooks::{
     invoke_pre_request_hook, spawn_post_response_hook, spawn_shadow_report,
     AiPostResponseHookInput, AiPreRequestDecision, AiPreRequestHookInput, AiShadowReport,
 };
-use crate::ports::{BoundedAsyncExecutor, RateLimitPort};
+use crate::ports::{
+    BoundedAsyncExecutor, CompositeUsageSink, OtelTracingUsageSink, RateLimitPort, UsageSink,
+};
 use crate::protocol::{
     build_anthropic_messages_payload, normalize_anthropic_json_to_openai,
     synthesize_models_response, AiEndpointKind, AnthropicSseTranslator,
@@ -80,6 +82,7 @@ pub struct AiGatewayEngine {
     pub circuits: Arc<CircuitBreakerRegistry>,
     pub tpm: Arc<TpmLimiter>,
     pub usage_hub: Arc<UsageEventHub>,
+    pub usage_sink: Arc<dyn UsageSink>,
     pub http: reqwest::Client,
     pub hook_executor: BoundedAsyncExecutor,
     pub shadow_executor: BoundedAsyncExecutor,
@@ -89,12 +92,15 @@ pub struct AiGatewayEngine {
 impl Default for AiGatewayEngine {
     fn default() -> Self {
         let http = build_ai_http_client();
+        let usage_hub = Arc::new(UsageEventHub::new(512));
+        let usage_sink: Arc<dyn UsageSink> = Arc::clone(&usage_hub) as Arc<dyn UsageSink>;
         Self {
             registry: Arc::new(AiGatewayRegistry::default()),
             adapters: Arc::new(ProviderAdapterRegistry::with_builtins()),
             circuits: Arc::new(CircuitBreakerRegistry::default()),
             tpm: Arc::new(TpmLimiter::default()),
-            usage_hub: Arc::new(UsageEventHub::new(512)),
+            usage_hub,
+            usage_sink,
             http,
             hook_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_HOOKS, "post_hook"),
             shadow_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_SHADOWS, "shadow"),
@@ -114,17 +120,36 @@ impl AiGatewayEngine {
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&n| n >= 1)
             .unwrap_or(DEFAULT_MAX_INFLIGHT_REQUESTS);
+        let usage_hub = UsageEventHub::with_webhook_flusher(1024, http.clone());
+        let usage_sink: Arc<dyn UsageSink> = Arc::clone(&usage_hub) as Arc<dyn UsageSink>;
         Self {
             registry,
             adapters: Arc::new(ProviderAdapterRegistry::with_builtins()),
             circuits: Arc::new(CircuitBreakerRegistry::default()),
             tpm: Arc::new(TpmLimiter::default()),
-            usage_hub: UsageEventHub::with_webhook_flusher(1024, http.clone()),
+            usage_hub,
+            usage_sink,
             http,
             hook_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_HOOKS, "post_hook"),
             shadow_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_SHADOWS, "shadow"),
             inflight_semaphore: Arc::new(Semaphore::new(max_inflight)),
         }
+    }
+
+    /// Replaces the default `UsageEventHub` sink with any platform
+    /// [`UsageSink`] adapter (distributed billing ledger, OTLP exporter, etc.).
+    pub fn with_usage_sink(mut self, sink: Arc<dyn UsageSink>) -> Self {
+        self.usage_sink = sink;
+        self
+    }
+
+    /// Fans usage events out to both the default `UsageEventHub` (ring buffer +
+    /// webhook flusher) and the structured tracing/OTLP-friendly sink.
+    pub fn with_observability_usage_sink(mut self) -> Self {
+        let hub: Arc<dyn UsageSink> = Arc::clone(&self.usage_hub) as Arc<dyn UsageSink>;
+        let tracing_sink: Arc<dyn UsageSink> = Arc::new(OtelTracingUsageSink);
+        self.usage_sink = Arc::new(CompositeUsageSink::new(vec![hub, tracing_sink]));
+        self
     }
 }
 
@@ -757,7 +782,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
                 let tapped = SseUsageTapStream::new(
                     translated,
                     tap_meta,
-                    Arc::clone(&ctx.engine.usage_hub),
+                    Arc::clone(&ctx.engine.usage_sink),
                     Arc::clone(&ctx.engine.tpm),
                 );
                 let mut out = Response::builder()
@@ -774,7 +799,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
             let tapped = SseUsageTapStream::new(
                 passthrough,
                 tap_meta,
-                Arc::clone(&ctx.engine.usage_hub),
+                Arc::clone(&ctx.engine.usage_sink),
                 Arc::clone(&ctx.engine.tpm),
             );
             let mut out = Response::builder()
@@ -829,7 +854,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         }
 
         let duration_ms = started.elapsed().as_millis() as u64;
-        ctx.engine.usage_hub.record(
+        ctx.engine.usage_sink.record_usage(
             AiUsageEvent {
                 request_id: request_id.clone(),
                 project_ref: ctx.project_ref.to_owned(),
@@ -885,6 +910,10 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{AiProviderKind, ProjectAiGatewayConfig};
+    use axum::routing::post;
+    use axum::Router;
+    use parking_lot::Mutex;
 
     #[test]
     fn forbidden_extra_headers_are_blocked() {
@@ -895,5 +924,144 @@ mod tests {
         assert!(is_forbidden_extra_header("Transfer-Encoding"));
         assert!(!is_forbidden_extra_header("x-title"));
         assert!(!is_forbidden_extra_header("http-referer"));
+    }
+
+    struct RecordingRateLimitPort {
+        calls: Mutex<Vec<(String, u32)>>,
+        allow: bool,
+    }
+
+    impl RateLimitPort for RecordingRateLimitPort {
+        fn check_rpm(&self, key: &str, limit_rpm: u32) -> bool {
+            self.calls.lock().push((key.to_owned(), limit_rpm));
+            self.allow
+        }
+    }
+
+    struct RecordingUsageSink {
+        events: Mutex<Vec<AiUsageEvent>>,
+    }
+
+    impl UsageSink for RecordingUsageSink {
+        fn record_usage(
+            &self,
+            event: AiUsageEvent,
+            _webhook_url: Option<String>,
+            _webhook_token: Option<String>,
+        ) {
+            self.events.lock().push(event);
+        }
+    }
+
+    fn enabled_project_config(
+        base_url: Option<String>,
+        rate_limit_rpm: u32,
+    ) -> ProjectAiGatewayConfig {
+        let mut cfg = ProjectAiGatewayConfig {
+            enabled: true,
+            rate_limit_rpm,
+            allow_private_upstream: true,
+            ..ProjectAiGatewayConfig::default()
+        };
+        if let Some(base_url) = base_url {
+            cfg.upstreams.push(AiUpstreamEntry {
+                id: "up_test".to_owned(),
+                provider: AiProviderKind::Openai,
+                base_url: Some(base_url),
+                api_key: "sk-test-only".to_owned(),
+                enabled: true,
+                ..AiUpstreamEntry::default()
+            });
+        }
+        cfg
+    }
+
+    #[tokio::test]
+    async fn custom_rate_limit_port_controls_dispatch_admission() {
+        let engine = AiGatewayEngine::default();
+        engine
+            .registry
+            .upsert_config("proj_rl", enabled_project_config(None, 7))
+            .expect("upsert config");
+        let limiter = RecordingRateLimitPort {
+            calls: Mutex::new(Vec::new()),
+            allow: false,
+        };
+        let resp = dispatch_ai_request(AiDispatchContext {
+            engine: &engine,
+            rate_limiter: &limiter,
+            http: &engine.http,
+            project_ref: "proj_rl",
+            virtual_key: None,
+            endpoint: AiEndpointKind::ChatCompletions,
+            raw_body: Bytes::from_static(br#"{"model":"gpt-4o-mini"}"#),
+        })
+        .await;
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let calls = limiter.calls.lock();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "ai:proj_rl");
+        assert_eq!(calls[0].1, 7);
+    }
+
+    #[tokio::test]
+    async fn custom_usage_sink_receives_dispatched_usage_events() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock upstream");
+        let addr = listener.local_addr().expect("local addr");
+        let upstream = tokio::spawn(async move {
+            let app = Router::new().route(
+                "/v1/chat/completions",
+                post(|| async {
+                    Json(json!({
+                        "id": "chatcmpl_mock",
+                        "object": "chat.completion",
+                        "usage": {
+                            "prompt_tokens": 11,
+                            "completion_tokens": 7,
+                            "total_tokens": 18
+                        }
+                    }))
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let collector = Arc::new(RecordingUsageSink {
+            events: Mutex::new(Vec::new()),
+        });
+        let engine = AiGatewayEngine::default()
+            .with_usage_sink(Arc::clone(&collector) as Arc<dyn UsageSink>);
+        engine
+            .registry
+            .upsert_config(
+                "proj_usage",
+                enabled_project_config(Some(format!("http://{addr}/v1")), 60),
+            )
+            .expect("upsert config");
+        let limiter = RecordingRateLimitPort {
+            calls: Mutex::new(Vec::new()),
+            allow: true,
+        };
+        let resp = dispatch_ai_request(AiDispatchContext {
+            engine: &engine,
+            rate_limiter: &limiter,
+            http: &engine.http,
+            project_ref: "proj_usage",
+            virtual_key: None,
+            endpoint: AiEndpointKind::ChatCompletions,
+            raw_body: Bytes::from_static(br#"{"model":"gpt-4o-mini"}"#),
+        })
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let events = collector.events.lock();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].project_ref, "proj_usage");
+        assert_eq!(events[0].prompt_tokens, 11);
+        assert_eq!(events[0].completion_tokens, 7);
+        assert_eq!(events[0].total_tokens, 18);
+        assert_eq!(events[0].provider_id, "up_test");
+        upstream.abort();
     }
 }

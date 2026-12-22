@@ -1,3 +1,4 @@
+use crate::ai_gateway::{sync_ai_gateway_from_snapshot, AiGatewayRegistry};
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use parking_lot::RwLock;
@@ -67,6 +68,7 @@ pub struct SnapshotRegistry {
     store: SnapshotFileStore,
     signing_key: Vec<u8>,
     active: ArcSwap<IndexedSnapshot>,
+    ai_gateway_registry: Option<Arc<AiGatewayRegistry>>,
 }
 
 impl SnapshotRegistry {
@@ -75,7 +77,17 @@ impl SnapshotRegistry {
             store,
             signing_key,
             active: ArcSwap::from_pointee(IndexedSnapshot::from_snapshot(initial)),
+            ai_gateway_registry: None,
         }
+    }
+
+    /// Binds the AI Gateway registry so every initial load and on-disk snapshot
+    /// refresh synchronizes tenant `aiGatewayConfig` projections monotonically.
+    pub fn with_ai_gateway_registry(mut self, registry: Arc<AiGatewayRegistry>) -> Self {
+        let current = self.current();
+        sync_ai_gateway_from_snapshot(&current, &registry);
+        self.ai_gateway_registry = Some(registry);
+        self
     }
 
     pub fn current(&self) -> Arc<DataPlaneSnapshot> {
@@ -89,6 +101,9 @@ impl SnapshotRegistry {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "signed data-plane-snapshot.json not found on disk".to_owned())?;
         let gen = loaded.generation;
+        if let Some(registry) = self.ai_gateway_registry.as_ref() {
+            sync_ai_gateway_from_snapshot(&loaded, registry);
+        }
         self.active
             .store(Arc::new(IndexedSnapshot::from_snapshot(loaded)));
         Ok(gen)
@@ -634,7 +649,11 @@ pub fn format_sse_tail_frame(event: &TailTelemetryEvent) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_data_plane_jwt_exp;
+    use super::*;
+    use crate::gateway::SnapshotRegistry;
+    use std::collections::BTreeMap;
+    use supacloud_ai_gateway::{AiGatewayRegistry, DefaultSecretResolver};
+    use tempfile::TempDir;
 
     #[test]
     fn data_plane_jwt_requires_expiration_claim() {
@@ -642,5 +661,83 @@ mod tests {
         assert!(validate_data_plane_jwt_exp(Some(99), 100).is_err());
         assert!(validate_data_plane_jwt_exp(Some(100), 100).is_ok());
         assert!(validate_data_plane_jwt_exp(Some(101), 100).is_ok());
+    }
+
+    fn snapshot_with_ai_config(config: Option<Value>) -> DataPlaneSnapshot {
+        let mut tenants = BTreeMap::new();
+        tenants.insert(
+            "proj_snapshot".to_owned(),
+            TenantDataPlaneProjection {
+                project_ref: "proj_snapshot".to_owned(),
+                status: TenantServingStatus::Active,
+                postrust_port: 3101,
+                rate_limit_rps: 200,
+                storage_max_object_bytes: 1_073_741_824,
+                opaque_keys: Vec::new(),
+                jwks_public_keys: Vec::new(),
+                background_routes: BTreeMap::new(),
+                active_function_release_id: None,
+                active_frontend_release_id: None,
+                ai_gateway_config: config,
+            },
+        );
+        DataPlaneSnapshot::unsigned(1, "2026-12-22T00:00:00.000Z", false, tenants)
+    }
+
+    #[test]
+    fn snapshot_reload_syncs_ai_gateway_config_monotonically_and_protects_secrets() {
+        let dir = TempDir::new().expect("tempdir");
+        let key = b"snapshot-ai-sync-signing-key-32b".to_vec();
+        let store = SnapshotFileStore::new(dir.path());
+        let ai_state = dir.path().join("ai-state");
+        let resolver = Arc::new(
+            DefaultSecretResolver::default()
+                .with_encryption_key("0123456789abcdef0123456789abcdef"),
+        );
+        let registry = Arc::new(AiGatewayRegistry::with_persist_dir_and_resolver(
+            ai_state.clone(),
+            resolver,
+        ));
+        let snapshots =
+            SnapshotRegistry::new(store.clone(), key.clone(), snapshot_with_ai_config(None))
+                .with_ai_gateway_registry(Arc::clone(&registry));
+
+        let mut live = snapshot_with_ai_config(Some(json!({
+            "enabled": true,
+            "revision": 5,
+            "rateLimitRpm": 111,
+            "upstreams": [{
+                "id": "up_snapshot",
+                "provider": "openai",
+                "apiKey": "sk-snapshot-plaintext-secret"
+            }]
+        })));
+        store
+            .publish_signed(&mut live, &key)
+            .expect("publish snapshot");
+        assert_eq!(snapshots.reload_from_disk().unwrap(), 1);
+
+        let applied = registry.get_config("proj_snapshot").expect("config synced");
+        assert_eq!(applied.revision, 5);
+        assert_eq!(applied.rate_limit_rpm, 111);
+        assert!(applied.upstreams[0].api_key.starts_with("enc:v1:"));
+        let persisted =
+            std::fs::read_to_string(ai_state.join("proj_snapshot.json")).expect("persisted config");
+        assert!(!persisted.contains("sk-snapshot-plaintext-secret"));
+
+        // Stale revision from an out-of-order snapshot must not overwrite newer state.
+        let mut stale = snapshot_with_ai_config(Some(json!({
+            "enabled": true,
+            "revision": 4,
+            "rateLimitRpm": 999
+        })));
+        stale.generation = 2;
+        store
+            .publish_signed(&mut stale, &key)
+            .expect("publish stale snapshot");
+        assert_eq!(snapshots.reload_from_disk().unwrap(), 2);
+        let after_stale = registry.get_config("proj_snapshot").expect("config kept");
+        assert_eq!(after_stale.revision, 5);
+        assert_eq!(after_stale.rate_limit_rpm, 111);
     }
 }

@@ -594,6 +594,23 @@ impl AiGatewayRegistry {
         self.upsert_config(project_ref, restored)
     }
 
+    /// Synchronizes a project's AI Gateway configuration from a signed control-plane
+    /// `DataPlaneSnapshot` projection. Monotonically skips stale revisions so
+    /// out-of-order snapshot deliveries never regress newer state.
+    pub fn sync_from_snapshot(
+        &self,
+        project_ref: &str,
+        cfg: ProjectAiGatewayConfig,
+    ) -> Result<bool, AiConfigError> {
+        if let Some(existing) = self.configs.get(project_ref) {
+            if cfg.revision <= existing.revision {
+                return Ok(false);
+            }
+        }
+        self.upsert_config(project_ref, cfg)?;
+        Ok(true)
+    }
+
     pub fn get_config(&self, project_ref: &str) -> Option<Arc<ProjectAiGatewayConfig>> {
         self.configs.get(project_ref).map(|c| Arc::clone(c.value()))
     }

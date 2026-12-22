@@ -300,7 +300,7 @@ pub struct SseTapMetadata {
 pub struct SseUsageTapStream<S> {
     inner: Pin<Box<S>>,
     meta: Option<SseTapMetadata>,
-    hub: Arc<UsageEventHub>,
+    sink: Arc<dyn UsageSink>,
     tpm: Arc<crate::circuit::TpmLimiter>,
     carry: String,
     usage: ExtractedUsage,
@@ -312,13 +312,13 @@ impl<S> SseUsageTapStream<S> {
     pub fn new(
         inner: S,
         meta: SseTapMetadata,
-        hub: Arc<UsageEventHub>,
+        sink: Arc<dyn UsageSink>,
         tpm: Arc<crate::circuit::TpmLimiter>,
     ) -> Self {
         Self {
             inner: Box::pin(inner),
             meta: Some(meta),
-            hub,
+            sink,
             tpm,
             carry: String::new(),
             usage: ExtractedUsage::default(),
@@ -385,7 +385,7 @@ impl<S> SseUsageTapStream<S> {
         if let Some(ref key) = meta.tpm_key {
             self.tpm.reconcile(key, &meta.request_id, total);
         }
-        self.hub.record(
+        self.sink.record_usage(
             AiUsageEvent {
                 request_id: meta.request_id,
                 project_ref: meta.project_ref,

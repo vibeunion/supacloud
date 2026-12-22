@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:supacloud:schema:ai-gateway-hooks:v1",
+  "title": "SupaCloud AI Gateway Governance Hooks & Usage Contract",
+  "type": "object",
+  "$defs": {
+    "AiPreRequestHookInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "projectRef", "endpoint", "model", "stream", "payload"],
+      "properties": {
+        "requestId": { "type": "string" },
+        "projectRef": { "type": "string" },
+        "virtualKeyId": { "type": ["string", "null"] },
+        "endpoint": { "type": "string" },
+        "model": { "type": "string" },
+        "stream": { "type": "boolean" },
+        "payload": { "type": "object" }
+      }
+    },
+    "AiPreRequestDecision": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action"],
+          "properties": {
+            "action": { "const": "allow" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "message"],
+          "properties": {
+            "action": { "const": "deny" },
+            "status": { "type": "integer" },
+            "code": { "type": "string" },
+            "message": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action"],
+          "properties": {
+            "action": { "const": "mutate" },
+            "payload": { "type": ["object", "null"] },
+            "overrideModel": { "type": ["string", "null"] },
+            "overrideUpstreamId": { "type": ["string", "null"] }
+          }
+        }
+      ]
+    },
+    "AiPostResponseHookInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "projectRef",
+        "providerId",
+        "model",
+        "status",
+        "durationMs",
+        "promptTokens",
+        "completionTokens"
+      ],
+      "properties": {
+        "requestId": { "type": "string" },
+        "projectRef": { "type": "string" },
+        "virtualKeyId": { "type": ["string", "null"] },
+        "providerId": { "type": "string" },
+        "model": { "type": "string" },
+        "status": { "type": "integer" },
+        "durationMs": { "type": "integer" },
+        "promptTokens": { "type": "integer" },
+        "completionTokens": { "type": "integer" },
+        "responsePreview": { "type": ["string", "null"] }
+      }
+    },
+    "AiUsageEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "projectRef",
+        "providerId",
+        "providerKind",
+        "endpoint",
+        "model",
+        "promptTokens",
+        "completionTokens",
+        "cachedTokens",
+        "totalTokens",
+        "durationMs",
+        "status",
+        "stream",
+        "aborted",
+        "shadow",
+        "timestampMs"
+      ],
+      "properties": {
+        "requestId": { "type": "string" },
+        "projectRef": { "type": "string" },
+        "virtualKeyId": { "type": ["string", "null"] },
+        "providerId": { "type": "string" },
+        "providerKind": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "model": { "type": "string" },
+        "promptTokens": { "type": "integer" },
+        "completionTokens": { "type": "integer" },
+        "cachedTokens": { "type": "integer" },
+        "totalTokens": { "type": "integer" },
+        "ttftMs": { "type": ["integer", "null"] },
+        "durationMs": { "type": "integer" },
+        "status": { "type": "integer" },
+        "stream": { "type": "boolean" },
+        "aborted": { "type": "boolean" },
+        "shadow": { "type": "boolean" },
+        "timestampMs": { "type": "integer" }
+      }
+    },
+    "AiShadowReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "projectRef",
+        "primaryUpstreamId",
+        "shadowUpstreamId",
+        "model",
+        "primaryStatus",
+        "shadowStatus",
+        "primaryLatencyMs",
+        "shadowLatencyMs"
+      ],
+      "properties": {
+        "requestId": { "type": "string" },
+        "projectRef": { "type": "string" },
+        "primaryUpstreamId": { "type": "string" },
+        "shadowUpstreamId": { "type": "string" },
+        "model": { "type": "string" },
+        "primaryStatus": { "type": "integer" },
+        "shadowStatus": { "type": "integer" },
+        "primaryLatencyMs": { "type": "integer" },
+        "shadowLatencyMs": { "type": "integer" },
+        "error": { "type": ["string", "null"] }
+      }
+    }
+  }
+}
