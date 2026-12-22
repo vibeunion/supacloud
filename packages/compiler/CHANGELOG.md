@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.92.2](https://github.com/vibeunion/supacloud/compare/compiler-v0.92.1...compiler-v0.92.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **compiler:** eliminate false-positive RLS lint diagnostics on platform schemas, deferred policyRls, and internal roles ([#3380](https://github.com/vibeunion/supacloud/issues/3380)) ([fd28e96](https://github.com/vibeunion/supacloud/commit/fd28e96d376b17a68b1b136d36d8ae2081e976f4))
+
 ## [0.92.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.92.0...compiler-v0.92.1) (2026-12-22)
 
 

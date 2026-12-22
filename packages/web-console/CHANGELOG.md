@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.76.2](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.1...web-console-v0.76.2) (2026-12-22)
+
+
+### Miscellaneous Chores
+
+* **console:** upgrade SVAdmin to latest published line ([#3379](https://github.com/vibeunion/supacloud/issues/3379)) ([a074d82](https://github.com/vibeunion/supacloud/commit/a074d82c0d3ca1d17bd422ead557baa449eda1a5))
+
 ## [0.76.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.0...web-console-v0.76.1) (2026-12-22)
 
 
