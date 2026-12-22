@@ -331,15 +331,54 @@ set_env_file_flag() {
     fi
 }
 
+# Match opsd parse_env_content/systemd EnvironmentFile semantics: double-quoted
+# values decode standard escapes, while single-quoted values stay literal.
+decode_env_double_quoted_value() {
+    local input="$1"
+    local out=""
+    local ch nxt
+    local i=0 len=${#input}
+    while (( i < len )); do
+        ch="${input:i:1}"
+        if [[ "$ch" == '\' && $((i + 1)) -lt len ]]; then
+            nxt="${input:i+1:1}"
+            case "$nxt" in
+                n) out+=$'\n' ;;
+                t) out+=$'\t' ;;
+                r) out+=$'\r' ;;
+                '"') out+='"' ;;
+                '\') out+='\' ;;
+                *) out+="\\$nxt" ;;
+            esac
+            i=$((i + 2))
+        else
+            out+="$ch"
+            i=$((i + 1))
+        fi
+    done
+    REPLY="$out"
+}
+
 read_env_file_value() {
     local file="$1"
     local key="$2"
     [[ -f "$file" ]] || return 0
-    local value
-    value="$(sed -n "s/^${key}=//p" "$file" | tail -n 1)"
-    value="${value%$'\r'}"
-    if [[ ${#value} -ge 2 && ( "${value:0:1}" == '"' || "${value:0:1}" == "'" ) && "${value:0:1}" == "${value: -1}" ]]; then
-        value="${value:1:${#value}-2}"
+    local line value=""
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ "$line" == "$key="* ]]; then
+            value="${line#"$key="}"
+        fi
+    done < "$file"
+    if [[ ${#value} -ge 2 ]]; then
+        local first="${value:0:1}"
+        local last="${value: -1}"
+        if [[ "$first" == '"' && "$last" == '"' ]]; then
+            decode_env_double_quoted_value "${value:1:${#value}-2}"
+            value="$REPLY"
+        elif [[ "$first" == "'" && "$last" == "'" ]]; then
+            value="${value:1:${#value}-2}"
+        fi
     fi
     printf '%s' "$value"
 }
@@ -355,6 +394,7 @@ read_first_env_value() {
             return 0
         fi
     done
+    return 0
 }
 
 if [[ "$MODE" == "rollback" ]]; then
@@ -430,14 +470,11 @@ run_step systemctl enable --now supacloud-data-gateway.service
 probe_health "supacloud-data-gateway" "$DGW_ENDPOINT"
 
 echo "=== Step 5/6: Reload signed tenant snapshot into data-gateway & switch Pingap hot-path flag ==="
-# Prefer the token configured for data-gateway itself; its service only loads
-# DGW_ENV_FILE, so a different Management-side token would not authenticate.
+# The data-gateway service only loads DGW_ENV_FILE; reading a Management-side
+# token would either diverge from the live process or hide a missing env var.
 INTERNAL_TOKEN="$(read_first_env_value "$DGW_ENV_FILE" DATA_GATEWAY_INTERNAL_TOKEN PGREDIS_RUNTIME_INTERNAL_TOKEN MASTER_TOKEN)"
-if [[ -z "$INTERNAL_TOKEN" ]]; then
-    INTERNAL_TOKEN="$(read_first_env_value "$MGMT_ENV_FILE" DATA_GATEWAY_INTERNAL_TOKEN PGREDIS_RUNTIME_INTERNAL_TOKEN MASTER_TOKEN)"
-fi
 if [[ -z "$INTERNAL_TOKEN" && "$MODE" != "dry-run" ]]; then
-    echo "Missing internal gateway token in ${DGW_ENV_FILE} or ${MGMT_ENV_FILE}; refusing unauthenticated snapshot reload" >&2
+    echo "Missing internal gateway token in ${DGW_ENV_FILE}; refusing unauthenticated snapshot reload" >&2
     exit 1
 fi
 if [[ "$MODE" == "dry-run" ]]; then
