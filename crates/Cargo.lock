@@ -7743,6 +7743,7 @@ dependencies = [
  "metrics",
  "moka",
  "object_store",
+ "p256",
  "parking_lot",
  "reqwest 0.12.28",
  "ring",

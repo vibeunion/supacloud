@@ -1,4 +1,5 @@
 import { createLocalJWKSet, importJWK, jwtVerify, type JWK, type JWTPayload } from "jose";
+import { allowsLegacyApiKeys } from "./tenant-env";
 
 export const VERIFIED_JWT_SUB_HEADER = "x-supacloud-jwt-sub";
 
@@ -19,6 +20,9 @@ export type EdgeRuntimeAuthRuntimeMode = "local" | "owner" | "shared" | "unknown
 export type EdgeRuntimeProjectSecrets = {
   anonKey?: string;
   serviceRoleKey?: string;
+  publishableKey?: string;
+  secretKey?: string;
+  legacyApiKeysEnabled?: boolean;
   jwtSecret?: string;
   jwtJwks?: { keys: JWK[] } | null;
   thirdParty?: EdgeRuntimeThirdPartyJwtPolicy | null;
@@ -91,18 +95,23 @@ export function normalizeThirdPartyJwtPolicy(value: unknown): EdgeRuntimeThirdPa
 
 export function readEdgeRuntimeProjectSecrets(
   env: Record<string, string>,
+  legacyApiKeysEnabled = allowsLegacyApiKeys(env),
 ): EdgeRuntimeProjectSecrets | null {
   const authRuntimeMode = normalizeEdgeRuntimeAuthRuntimeMode(
     env.SUPACLOUD_AUTH_RUNTIME_MODE,
   );
   if (authRuntimeMode === "unknown") return null;
   const jwtJwks = normalizeJwtJwks(env.JWT_JWKS);
-  if (!env.SUPABASE_ANON_KEY && !env.SUPABASE_SERVICE_ROLE_KEY && !env.JWT_SECRET && !jwtJwks) {
+  if (!env.SUPABASE_ANON_KEY && !env.SUPABASE_SERVICE_ROLE_KEY &&
+      !env.SUPABASE_PUBLISHABLE_KEY && !env.SUPABASE_SECRET_KEY && !env.JWT_SECRET && !jwtJwks) {
     return null;
   }
   return {
     anonKey: env.SUPABASE_ANON_KEY || "",
     serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY || "",
+    publishableKey: env.SUPABASE_PUBLISHABLE_KEY || "",
+    secretKey: env.SUPABASE_SECRET_KEY || "",
+    legacyApiKeysEnabled,
     jwtSecret: env.JWT_SECRET || "",
     jwtJwks,
     thirdParty: normalizeThirdPartyJwtPolicy(env.SUPACLOUD_THIRD_PARTY_JWT_POLICY),
@@ -186,34 +195,40 @@ async function verifyProjectServiceJwt(
   }
 }
 
+function projectKeySource(
+  secrets: EdgeRuntimeProjectSecrets,
+  token: string,
+): "anon_key" | "service_role_key" | null {
+  if (token.startsWith("sb_publishable_") && token === secrets.publishableKey) return "anon_key";
+  if (token.startsWith("sb_secret_") && token === secrets.secretKey) return "service_role_key";
+  if (secrets.legacyApiKeysEnabled === false || !token) return null;
+  const role = token === secrets.anonKey ? "anon" : token === secrets.serviceRoleKey ? "service_role" : null;
+  if (!role) return null;
+  // Only inspect claims after exact project-key equality. Non-JWT local
+  // development keys have no embedded lifetime.
+  if (token.includes(".")) {
+    const parts = token.split(".");
+    if (parts.length !== 3 || !parts[2] || decodeJwtPart(parts[0])?.alg !== "HS256") return null;
+    const claims = decodeJwtPart(parts[1]);
+    if (!claims || claims.role !== role || claims.sub != null ||
+        (claims.ref !== undefined && claims.ref !== secrets.projectRef) ||
+        typeof claims.exp !== "number" || !Number.isSafeInteger(claims.exp) ||
+        claims.exp <= Date.now() / 1000) return null;
+  }
+  return role === "anon" ? "anon_key" : "service_role_key";
+}
+
 export async function verifyEdgeRuntimeJwtContext(
   secrets: EdgeRuntimeProjectSecrets,
   authHeader: string | null | undefined,
   apikeyHeader?: string | null,
 ): Promise<EdgeRuntimeJwtVerificationResult> {
-  const anonKey = secrets.anonKey || "";
-  const serviceRoleKey = secrets.serviceRoleKey || "";
   const authRuntimeMode = secrets.authRuntimeMode ?? "unknown";
 
-  if (!authHeader) {
-    if (apikeyHeader && apikeyHeader === anonKey) {
-      return { verified: true, source: "anon_key" };
-    }
-    if (apikeyHeader && apikeyHeader === serviceRoleKey) {
-      return { verified: true, source: "service_role_key" };
-    }
-    return { verified: false, source: "none" };
-  }
-
-  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
-  if (!token) return { verified: false, source: "none" };
-
-  if (token === anonKey || token === serviceRoleKey) {
-    return {
-      verified: true,
-      source: token === anonKey ? "anon_key" : "service_role_key",
-    };
-  }
+  const token = authHeader ? authHeader.replace(/^Bearer\s+/i, "").trim() : apikeyHeader || "";
+  const source = projectKeySource(secrets, token);
+  if (source) return { verified: true, source };
+  if (!authHeader || !token) return { verified: false, source: "none" };
 
   if (authRuntimeMode === "unknown") {
     return { verified: false, source: "none" };
@@ -224,6 +239,9 @@ export async function verifyEdgeRuntimeJwtContext(
   const header = decodeJwtPart(parts[0]);
   const payload = decodeJwtPart(parts[1]);
   if (!header || !payload || typeof header.alg !== "string") {
+    return { verified: false, source: "none" };
+  }
+  if (header.alg === "HS256" && (payload.role === "anon" || payload.role === "service_role")) {
     return { verified: false, source: "none" };
   }
 

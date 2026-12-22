@@ -1161,13 +1161,16 @@ impl TenantRuntimeHostEngine {
             .filter(|s| !s.is_empty())
             .unwrap_or(project_ref);
 
-        // Older reconcilers omit this setting. Preserve an explicit retirement.
+        // An older runtime reconciler may omit this field on restart. Never
+        // undo a project's explicit retirement of legacy API keys.
         let legacy_keys = match mat.legacy_api_keys_enabled {
             Some(enabled) => enabled,
             None => {
-                use crate::auto_ops::{legacy_api_keys_enabled, read_tenant_env};
-                let previous = read_tenant_env(&dir, project_ref).map_err(|e| e.to_string())?;
-                legacy_api_keys_enabled(&previous)
+                use supacloud_fs_authority::tenant_env::{
+                    legacy_api_keys_enabled, read_tenant_env,
+                };
+                let old = read_tenant_env(&dir, project_ref).map_err(|e| e.to_string())?;
+                legacy_api_keys_enabled(&old)
             }
         };
         let mut pgrst_lines = vec![
@@ -1195,10 +1198,8 @@ impl TenantRuntimeHostEngine {
             "SUPACLOUD_AUTH_AUTHORITY_REF",
             authority_ref,
         )?);
-        if shared_auth {
-            if let Some(iss) = mat.local_jwt_issuer.as_deref().filter(|s| !s.is_empty()) {
-                pgrst_lines.push(render_systemd_env_line("SUPACLOUD_AUTH_ISSUER", iss)?);
-            }
+        if let Some(iss) = mat.local_jwt_issuer.as_deref().filter(|s| !s.is_empty()) {
+            pgrst_lines.push(render_systemd_env_line("SUPACLOUD_AUTH_ISSUER", iss)?);
         }
         pgrst_lines.push(render_tenant_internal_runtime_env(
             pgrst_port,
@@ -1304,6 +1305,20 @@ impl TenantRuntimeHostEngine {
             render_systemd_env_line("GOTRUE_JWT_SECRET", &mat.jwt_secret)?,
             "GOTRUE_JWT_AUD=authenticated\nGOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated\nGOTRUE_LOG_LEVEL=info\nGOTRUE_SERVER_READ_TIMEOUT=20\nGOTRUE_RELOADING_SIGNAL_ENABLED=true\nGOTRUE_RELOADING_POLLER_ENABLED=true\nGOTRUE_MAILER_URLPATHS_CONFIRMATION=/auth/v1/verify\nGOTRUE_MAILER_URLPATHS_INVITE=/auth/v1/verify\nGOTRUE_MAILER_URLPATHS_RECOVERY=/auth/v1/verify\nGOTRUE_MAILER_URLPATHS_EMAIL_CHANGE=/auth/v1/verify".to_owned(),
         ];
+        for (key, value) in [
+            ("GOTRUE_JWT_KEYS", mat.jwt_keys.as_deref()),
+            ("GOTRUE_JWT_ISSUER", mat.local_jwt_issuer.as_deref()),
+        ] {
+            if let Some(value) = value.filter(|s| !s.is_empty()) {
+                if !mat
+                    .extra_gotrue_env_lines
+                    .iter()
+                    .any(|line| line.split_once('=').is_some_and(|(k, _)| k.trim() == key))
+                {
+                    gotrue_lines.push(render_systemd_env_line(key, value)?);
+                }
+            }
+        }
         for extra_line in &mat.extra_gotrue_env_lines {
             if !extra_line.trim().is_empty() {
                 gotrue_lines.push(extra_line.clone());

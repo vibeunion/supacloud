@@ -42,6 +42,10 @@ Target production servers never install `rustc` or `cargo`. All Rust binaries (`
 
 Repository merge does not mutate live hosts (`合码≠上线`). Execute the cutover during a scheduled maintenance window using prebuilt GitHub Actions artifacts:
 
+For projects carrying legacy `anon` or `service_role` JWTs, follow the
+[project API key migration checks](project-api-key-migration.md) before and
+after the switch. The sample historical tags below do not include this fix.
+
 ```bash
 # Option A: Preview 6-step cutover plan against a GitHub Release tag (read-only)
 bash scripts/cutover_rust_ops.sh --dry-run --release-tag management-api-v0.166.0

@@ -117,7 +117,9 @@ Deploy the next key first, wait for IdP metadata caches to refresh, then promote
 
 ## Legacy API Key Compatibility
 
-Migration keeps existing `anon` and `service_role` API keys usable.
+Migration keeps existing `anon` and `service_role` API keys usable. See the
+[project API key migration guide](project-api-key-migration.md) for the
+host rollout, GoTrue admin boundary, acceptance checks and rollback.
 
 The Rust data gateway matches each project API key against `opaqueKeys` in the
 tenant's signed snapshot. A legacy HS256 `anon` or `service_role` JWT must match

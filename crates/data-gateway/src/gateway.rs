@@ -160,7 +160,7 @@ fn validate_data_plane_jwt_exp(exp: Option<u64>, now_secs: u64) -> Result<(), Da
 
 /// Only a signed, tenant-local registration grants an API key role. Legacy
 /// claims can invalidate a registration, never assign privileges.
-fn registered_api_key(
+pub(crate) fn registered_api_key(
     tenant: &TenantDataPlaneProjection,
     token: &str,
     now_ms: u64,
@@ -171,18 +171,21 @@ fn registered_api_key(
         if !bool::from(digest.as_bytes().ct_eq(entry.digest_sha256.as_bytes())) {
             continue;
         }
+        // These are the same registration IDs opsd filters on retirement.
         if entry.expires_at_ms.is_some_and(|exp| now_ms >= exp)
             || (!opaque
-                && legacy_project_key_expiry_ms(
-                    token,
-                    &tenant.project_ref,
-                    entry.role.as_claim_str(),
-                )
-                .is_none_or(|exp| now_ms >= exp))
+                && (entry.key_id != entry.role.as_claim_str()
+                    || legacy_project_key_expiry_ms(token, &tenant.project_ref, &entry.key_id)
+                        .is_none_or(|exp| now_ms >= exp)))
         {
             return Err(DataGatewayError::Unauthorized(
                 "invalid or expired project key".into(),
             ));
+        }
+        if !opaque {
+            metrics::counter!("supacloud_legacy_api_key_uses_total",
+                "project_ref" => tenant.project_ref.clone(), "role" => entry.role.as_claim_str())
+            .increment(1);
         }
         return Ok(Some(entry.role));
     }
@@ -210,11 +213,6 @@ pub fn authenticate_credential_with_verifier(
     }
 
     if let Some(role) = registered_api_key(tenant, trimmed, now_ms)? {
-        if !trimmed.starts_with("sb_") {
-            metrics::counter!("supacloud_legacy_api_key_uses_total",
-                "project_ref" => tenant.project_ref.clone(), "role" => role.as_claim_str())
-            .increment(1);
-        }
         return Ok(role);
     }
 
@@ -642,7 +640,7 @@ mod tests {
     fn data_plane_jwt_requires_expiration_claim() {
         assert!(validate_data_plane_jwt_exp(None, 100).is_err());
         assert!(validate_data_plane_jwt_exp(Some(99), 100).is_err());
-        assert!(validate_data_plane_jwt_exp(Some(100), 100).is_ok());
+        assert!(validate_data_plane_jwt_exp(Some(100), 100).is_err());
         assert!(validate_data_plane_jwt_exp(Some(101), 100).is_ok());
     }
 }

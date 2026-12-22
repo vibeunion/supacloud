@@ -4,7 +4,8 @@ const MGMT_API = process.env.MANAGEMENT_API_URL || "http://127.0.0.1:9090";
 const MASTER_TOKEN = process.env.EDGE_RUNTIME_MASTER_KEY || process.env.MASTER_TOKEN || "";
 
 const TENANTS_DIRS = [
-  process.env.TENANTS_DIR || "/etc/supabase/tenants",
+  process.env.TENANTS_DIR || process.env.TENANT_CONFIG_DIR ||
+    process.env.SUPACLOUD_TENANTS_DIR || "/etc/supabase/tenants",
   "/opt/supacloud/tenants",
 ];
 
@@ -14,6 +15,7 @@ export type TenantEnvExecutionProfile = "foreground" | "background";
 
 export interface TenantEnvLoad {
   env: Record<string, string>;
+  legacyApiKeysEnabled: boolean;
   revision: string | null;
   envProof: string | null;
   loadState: TenantEnvLoadState;
@@ -37,6 +39,11 @@ export interface TenantEnvDispatchReservation {
 }
 
 type CachedTenantEnv = TenantEnvLoad & { expiresAt: number };
+
+export function allowsLegacyApiKeys(env: Record<string, string>): boolean {
+  const flag = env.SUPACLOUD_LEGACY_API_KEYS_ENABLED;
+  return flag === undefined || flag === "true" || flag === "1";
+}
 
 const envCache = new Map<string, CachedTenantEnv>();
 const envInflightLoads = new Map<string, Promise<TenantEnvLoad>>();
@@ -92,9 +99,17 @@ export function buildFallbackTenantEnv(
   fileEnv: Record<string, string>,
   cachedEnv?: Record<string, string>,
 ): Record<string, string> {
+  const stale = cachedEnv ? stripEnvKeys(cachedEnv, LEGACY_AUTH_ENV_KEYS) : {};
+  // A rotation or explicit opt-out on disk is newer than the fallback cache.
+  for (const key of [
+    "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_PUBLISHABLE_KEY",
+    "SUPABASE_SECRET_KEY", "SUPACLOUD_LEGACY_API_KEYS_ENABLED",
+  ]) {
+    if (Object.hasOwn(fileEnv, key)) delete stale[key];
+  }
   return normalizeTenantEnv(ref, {
     ...prepareFallbackFileEnv(fileEnv, cachedEnv !== undefined),
-    ...(cachedEnv ? stripEnvKeys(cachedEnv, LEGACY_AUTH_ENV_KEYS) : {}),
+    ...stale,
   });
 }
 
@@ -297,12 +312,16 @@ function runtimeEnvProof(ref: string, env: Record<string, string>): string {
 function verifiedApiLoad(
   ref: string,
   apiEnv: ApiRuntimeEnv,
+  fileEnv: Record<string, string>,
   cacheEpoch: number,
 ): TenantEnvLoad {
   const env = Object.freeze({ ...apiEnv.env });
   const verified = apiEnv.revision !== null && MASTER_TOKEN.length > 0;
   return Object.freeze({
     env,
+    // An older management API can omit the host's opt-out. Apply it to
+    // verification without changing the attested function environment.
+    legacyApiKeysEnabled: allowsLegacyApiKeys(fileEnv) && allowsLegacyApiKeys(env),
     revision: verified ? apiEnv.revision : null,
     envProof: verified ? runtimeEnvProof(ref, env) : null,
     loadState: verified ? "loaded" : "unverified",
@@ -317,8 +336,10 @@ function fallbackLoad(
   cacheEpoch: number,
   cached?: CachedTenantEnv,
 ): TenantEnvLoad {
+  const env = Object.freeze(buildFallbackTenantEnv(ref, fileEnv, cached?.env));
   return Object.freeze({
-    env: Object.freeze(buildFallbackTenantEnv(ref, fileEnv, cached?.env)),
+    env,
+    legacyApiKeysEnabled: allowsLegacyApiKeys(env) && cached?.legacyApiKeysEnabled !== false,
     revision: null,
     envProof: null,
     loadState: "unverified",
@@ -347,7 +368,7 @@ async function loadTenantEnvUncached(ref: string, cacheEpoch: number): Promise<T
     return fallback;
   }
 
-  const loaded = verifiedApiLoad(ref, apiEnv, cacheEpoch);
+  const loaded = verifiedApiLoad(ref, apiEnv, fileEnv, cacheEpoch);
   if ((cacheEpochs.get(ref) || 0) === cacheEpoch) {
     envCache.set(ref, Object.freeze({
       ...loaded,

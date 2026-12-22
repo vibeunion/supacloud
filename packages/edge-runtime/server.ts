@@ -31,7 +31,6 @@ import {
 import {
   invalidateTenantEnvCache,
   isTenantEnvLoadCurrent,
-  loadTenantEnv,
   loadTenantRuntimeEnv,
   recordTenantEnvDispatch,
   reserveTenantEnvDispatch,
@@ -1391,10 +1390,11 @@ async function getProjectSecrets(
   projectRef: string,
 ): Promise<EdgeRuntimeProjectSecrets | null> {
   try {
-    const runtimeEnv = await loadTenantEnv(projectRef);
-    const runtimeSecrets = readEdgeRuntimeProjectSecrets(runtimeEnv);
+    const { env, legacyApiKeysEnabled } = await loadTenantRuntimeEnv(projectRef);
+    if (env.SUPACLOUD_PROJECT_REF && env.SUPACLOUD_PROJECT_REF !== projectRef) return null;
+    const runtimeSecrets = readEdgeRuntimeProjectSecrets(env, legacyApiKeysEnabled);
     if (runtimeSecrets) {
-      return runtimeSecrets;
+      return { ...runtimeSecrets, projectRef };
     }
 
     const [keysRes, detailRes, authRuntimeRes] = await Promise.all([
@@ -1439,6 +1439,10 @@ async function getProjectSecrets(
     }
 
     return {
+      projectRef,
+      publishableKey: keysArray?.find?.((k) => k.name === "publishable")?.api_key || "",
+      secretKey: keysArray?.find?.((k) => k.name === "secret")?.api_key || "",
+      legacyApiKeysEnabled,
       anonKey: keysArray?.find?.((k) => k.name === "anon")?.api_key || "",
       serviceRoleKey:
         keysArray?.find?.((k) => k.name === "service_role")?.api_key || "",

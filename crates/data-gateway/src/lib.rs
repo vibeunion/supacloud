@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ai_gateway;
+pub mod auth_admin;
 pub mod capability;
 pub mod data_kernels;
 pub mod frontend_plane;
@@ -173,6 +174,11 @@ pub async fn run_data_gateway_from_env() {
         auth_upstream_url: std::env::var("AUTH_UPSTREAM_URL")
             .or_else(|_| std::env::var("GOTRUE_UPSTREAM_URL"))
             .unwrap_or_else(|_| "http://127.0.0.1:9999".to_owned()),
+        auth_admin: auth_admin::AuthAdmin::new(
+            std::env::var_os("TENANT_CONFIG_DIR")
+                .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
+                .map_or_else(|| PathBuf::from("/etc/supabase/tenants"), PathBuf::from),
+        ),
         rest_upstream_url: std::env::var("REST_UPSTREAM_URL")
             .or_else(|_| std::env::var("POSTRUST_UPSTREAM_URL"))
             .unwrap_or_else(|_| "http://127.0.0.1:3001".to_owned()),

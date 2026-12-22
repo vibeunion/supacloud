@@ -9,6 +9,9 @@ use supacloud_contracts::{
     OpaqueKeyDigestEntry, RustCutoverReceipt, TenantDataPlaneProjection, TenantServingStatus,
     RUST_CUTOVER_RECEIPT_SCHEMA,
 };
+use supacloud_fs_authority::tenant_env::{
+    legacy_api_keys_enabled, parse_env_content, read_tenant_env,
+};
 use supacloud_fs_authority::{
     FrontendAuthorityStore, FsAuthorityError, FunctionAuthorityStore, PostrustPointerStore,
     SnapshotFileStore,
@@ -138,77 +141,6 @@ pub struct CutoverPreflightReport {
     pub valid_function_authorities: usize,
     pub valid_postrust_pointers: usize,
     pub signing_key_ready: bool,
-}
-
-fn parse_env_file(path: &Path) -> BTreeMap<String, String> {
-    let Ok(content) = fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    parse_env_content(&content)
-}
-
-// Applies systemd EnvironmentFile quote semantics to every key: double quoted
-// values decode the standard escapes handled by systemd, while single quoted
-// values are literal. Existing unquoted values are preserved as-is.
-fn parse_env_content(content: &str) -> BTreeMap<String, String> {
-    let mut values = BTreeMap::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((key, raw_value)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        let raw_value = raw_value.trim();
-        let value = if raw_value.len() >= 2
-            && raw_value.starts_with('"')
-            && raw_value.ends_with('"')
-        {
-            unescape_systemd_double_quoted(&raw_value[1..raw_value.len() - 1])
-        } else if raw_value.len() >= 2 && raw_value.starts_with('\'') && raw_value.ends_with('\'') {
-            raw_value[1..raw_value.len() - 1].to_owned()
-        } else {
-            raw_value.to_owned()
-        };
-        values.insert(key.to_owned(), value);
-    }
-    values
-}
-
-// Mirrors systemd's double-quote unescaping (\\, \", \n, \t, \r); unknown
-// escapes and a trailing backslash are preserved verbatim.
-fn unescape_systemd_double_quoted(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('"') => out.push('"'),
-            Some('\\') => out.push('\\'),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
-pub(crate) fn legacy_api_keys_enabled(env: &BTreeMap<String, String>) -> bool {
-    env.get("SUPACLOUD_LEGACY_API_KEYS_ENABLED")
-        .is_none_or(|flag| matches!(flag.as_str(), "1" | "true"))
 }
 
 fn project_keys(
@@ -341,29 +273,6 @@ fn parse_public_jwks(env: &BTreeMap<String, String>) -> Vec<JwksRsaOrEcPublicKey
         });
     }
     out
-}
-
-pub(crate) fn read_tenant_env(
-    tenants_root: &Path,
-    project_ref: &str,
-) -> Result<BTreeMap<String, String>, AutoOpsError> {
-    if !supacloud_contracts::is_operational_project_ref(project_ref) {
-        return Err(AutoOpsError::OperationFailed(
-            "invalid project reference".to_owned(),
-        ));
-    }
-    let Some(bytes) = supacloud_fs_authority::read_confined_regular(
-        tenants_root,
-        Path::new(""),
-        &format!("{project_ref}.env"),
-    )?
-    else {
-        return Ok(BTreeMap::new());
-    };
-    let content = std::str::from_utf8(&bytes).map_err(|_| {
-        AutoOpsError::OperationFailed(format!("invalid tenant env encoding for {project_ref}"))
-    })?;
-    Ok(parse_env_content(content))
 }
 
 impl PlannedDowntimeCutoverEngine {
@@ -608,7 +517,9 @@ pub async fn migrate_unexpired_idempotency_keys(
             continue;
         }
         let env_map =
-            parse_env_file(&pgredis_tenants_dir.join(format!("{project_ref}_pgredis.env")));
+            fs::read_to_string(pgredis_tenants_dir.join(format!("{project_ref}_pgredis.env")))
+                .map(|content| parse_env_content(&content))
+                .unwrap_or_default();
         let Some(tenant_dsn) = env_map
             .get("PGREDIS_DATABASE_URL")
             .filter(|s| !s.is_empty())
