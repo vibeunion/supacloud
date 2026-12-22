@@ -2,16 +2,16 @@ import {
   ApplicationError,
   createSupaCloudRequestContext,
   type SupaCloudRequestContext,
-} from "./runtime-core";
-import { createSupAuthRequestContext, type SupAuthContextOptions, type SupAuthRequestContext } from "./identity";
+} from "./runtime-core.js";
+import { createSupAuthRequestContext, type SupAuthContextOptions, type SupAuthRequestContext } from "./identity.js";
 import type {
   HttpPolicyFor,
   HttpPolicyMinimalHttpContext,
   HttpPolicyRegistryFor,
-} from "./http-policy";
-import { HttpPolicyConfigurationError } from "./http-policy";
-import type { HttpCacheStore, HttpRateLimitStore } from "./http-policy-stores";
-import { createCachePolicy } from "./http-response-cache";
+} from "./http-policy.js";
+import { HttpPolicyConfigurationError } from "./http-policy.js";
+import type { HttpCacheStore, HttpRateLimitStore } from "./http-policy-stores.js";
+import { createCachePolicy } from "./http-response-cache.js";
 
 export type BuiltinHttpPolicyDeclaration =
   | { name: "authenticated"; options?: never }

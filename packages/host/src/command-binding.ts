@@ -5,7 +5,7 @@ import {
   type CommandGovernance,
   type CompiledModule,
   type ExecutionObserver,
-} from "./runtime-core";
+} from "./runtime-core.js";
 
 /** Supplied by the trusted host for each call, never captured as binding configuration. */
 export interface CompiledCommandCallContext {

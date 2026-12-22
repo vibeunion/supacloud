@@ -29,7 +29,7 @@ import type {
   ResponseMapSelector as AppResponseMapSelector,
   RouteContractSchemas as AppRouteContractSchemas,
 } from "@supacloud/app";
-import { ApplicationError } from "./runtime-core";
+import { ApplicationError } from "./runtime-core.js";
 
 export { Type };
 export type { Static, StaticDecode as UnwrapSchema, TProperties, TSchema, TSchemaOptions };

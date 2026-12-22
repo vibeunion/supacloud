@@ -1,7 +1,7 @@
 import { PendingWorkRegistry } from "@supacloud/app/pending-work";
-import { executeBunNativeJob as executeJob } from "./bun-native";
-import type { CompiledJob, CompiledModule, JobExecutor } from "./runtime-core";
-import type { ExecutionObserver } from "./execution";
+import { executeBunNativeJob as executeJob } from "./bun-native.js";
+import type { CompiledJob, CompiledModule, JobExecutor } from "./runtime-core.js";
+import type { ExecutionObserver } from "./execution.js";
 
 export type WorkerState = "idle" | "starting" | "running" | "stopping" | "stopped";
 

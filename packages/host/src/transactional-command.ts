@@ -3,8 +3,8 @@ import { createTransactionalCommand, type PersistentCommandDefinition } from "@s
 import {
   CommandError, commandFailureMetadata, decodeCommandIdentity, type CommandIdentity, type DurableCommandReceipt,
 } from "@supacloud/contracts";
-import { ApplicationError, requireIdempotencyKey, type CommandGovernance, type CommandInvocation } from "./runtime-core";
-import { commandErrorCode, commandErrorStatus } from "./command-errors";
+import { ApplicationError, requireIdempotencyKey, type CommandGovernance, type CommandInvocation } from "./runtime-core.js";
+import { commandErrorCode, commandErrorStatus } from "./command-errors.js";
 
 export interface TransactionalCommandGovernanceOptions<Input, Result, Transaction> {
   definition: PersistentCommandDefinition<Input, Result, Transaction>;

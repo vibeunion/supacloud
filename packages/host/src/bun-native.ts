@@ -45,8 +45,8 @@ import { commandFailureMetadata, type ErrorMetadata } from "@supacloud/contracts
 import {
   buildBunNativeDocumentationRoutes,
   buildBunNativeHealthProbeRoutes,
-} from "./mounts";
-import { commandErrorCode, commandErrorStatus } from "./command-errors";
+} from "./mounts.js";
+import { commandErrorCode, commandErrorStatus } from "./command-errors.js";
 import type {
   ApplicationDocumentationOptions,
   DocumentationSource,
@@ -58,13 +58,13 @@ import type {
   HealthIndicatorLike,
   HealthProbeFn,
   HealthProbePluginOptions,
-} from "./mounts";
+} from "./mounts.js";
 import {
   runCompiledEffect,
   runCompiledEffectSyncOrAsync,
   type CompiledEffectDescriptor,
   type SupaCloudEffectRuntime,
-} from "./effect";
+} from "./effect.js";
 import {
   compileHttpPoliciesFor,
   HttpPolicyConfigurationError,
@@ -74,12 +74,12 @@ import {
   type HttpPolicyMinimalHttpContext,
   type HttpPolicyRegistryFor,
   type HttpPolicyResponseContextFor,
-} from "./http-policy";
+} from "./http-policy.js";
 import {
   createPostgresHttpPolicyStores,
   HTTP_POLICY_STORE_SQL,
   type HttpPolicyDatabase,
-} from "./http-policy-postgres";
+} from "./http-policy-postgres.js";
 import {
   createMemoryHttpCacheStore,
   createMemoryHttpRateLimitStore,
@@ -87,21 +87,21 @@ import {
   type HttpCacheStore,
   type HttpRateLimitResult,
   type HttpRateLimitStore,
-} from "./http-policy-stores";
+} from "./http-policy-stores.js";
 import {
   createBodyLimitPolicy,
   createHttpPolicySuite,
   type BodyLimitPolicyOptions,
   type BuiltinHttpPolicyDeclaration,
   type HttpPolicySuiteOptions,
-} from "./http-policy-suite";
+} from "./http-policy-suite.js";
 import {
   createSupAuthRequestContext,
   type SupAuthAccess,
   type SupAuthContextOptions,
   type SupAuthIdentity,
   type SupAuthRequestContext,
-} from "./identity";
+} from "./identity.js";
 import {
   ApplicationError,
   beginHttpRequestTelemetry,
@@ -121,7 +121,7 @@ import {
   type PublicApplicationError,
   type SupaCloudRequestContext,
   type TrustedRequestIdentity,
-} from "./runtime-core";
+} from "./runtime-core.js";
 
 export {
   ApplicationError,
@@ -190,7 +190,7 @@ export {
   type BunNativeRouterRouteOptions,
   type ExtractBunNativeRouteParams,
   type TypedValueValidator,
-} from "./router";
+} from "./router.js";
 
 export type CompiledValueValidator = (value: unknown) => boolean;
 export type CompiledParamsDecoder = (rawParams: Readonly<Record<string, string>>) => Record<string, unknown> | undefined;

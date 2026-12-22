@@ -1,4 +1,4 @@
-import { ApplicationError } from "./runtime-core";
+import { ApplicationError } from "./runtime-core.js";
 
 /** Structural contract: the runtime does not import the compiler or discover metadata. */
 export interface FeatureTransitionSpec {

@@ -5,12 +5,12 @@ import {
   type CommandGovernance,
   type CommandInvocation,
   type TrustedRequestIdentity,
-} from "./runtime-core";
+} from "./runtime-core.js";
 import {
   createBunNativeApplication as createApplication,
   type BunNativeApplicationOptions,
-} from "./bun-native";
-import { createMemoryPolicy, type MemoryPolicy } from "./memory_policy";
+} from "./bun-native.js";
+import { createMemoryPolicy, type MemoryPolicy } from "./memory_policy.js";
 
 export interface HandleLike {
   readonly __supacloud?: { readonly routeAware: true };
