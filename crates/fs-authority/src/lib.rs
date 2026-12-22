@@ -273,6 +273,18 @@ mod tests {
             json!("elysia")
         );
         assert_eq!(written["members"]["web"]["config"]["version"], json!("8"));
+        assert_eq!(
+            written["members"]["api"]["authority"]["activation_generation"],
+            json!(3)
+        );
+        assert_eq!(
+            written["members"]["api"]["authority"]["previous_activation_id"],
+            Value::Null
+        );
+        assert_eq!(
+            written["members"]["web"]["authority"]["activation_generation"],
+            json!(4)
+        );
         let mut release_only = written.clone();
         release_only
             .as_object_mut()
@@ -323,5 +335,109 @@ mod tests {
         assert_eq!(loaded.manifest_sha256, "b".repeat(64));
         assert_eq!(loaded.members["api"].version, "7");
         assert_eq!(loaded.members["api"].artifact_sha256, "c".repeat(64));
+    }
+
+    #[test]
+    fn project_release_rejects_version_bump_without_version_metadata() {
+        let root = tempdir().expect("tempdir");
+        let functions_root = root.path().join("functions");
+        let store = FunctionAuthorityStore::new(&functions_root);
+        let project_ref = "vxmnblbzsxzutzrjntyu";
+        let mut1 = "11111111-1111-4111-8111-111111111111";
+        let mut2 = "22222222-2222-4222-8222-222222222222";
+        let artifact1 = "c".repeat(64);
+        let release = json!({
+            "schema": PROJECT_FUNCTION_RELEASE_SCHEMA,
+            "project_ref": project_ref,
+            "mutation_id": mut1,
+            "request_fingerprint": "a".repeat(64),
+            "members": {
+                "api": {
+                    "config": {"verify_jwt": false, "version": "7"},
+                    "authority": {
+                        "schema": "supacloud.edge-function-activation.v1",
+                        "activation_id": mut1,
+                        "activation_generation": 1,
+                        "previous_activation_id": null,
+                        "target_state": "active",
+                        "artifact_sha256": artifact1
+                    }
+                }
+            }
+        });
+        let release_hash = stable_sha256(&release).unwrap();
+        let mut legacy = release.clone();
+        legacy.as_object_mut().unwrap().insert(
+            "_supacloud_activation".to_owned(),
+            json!({
+                "schema": "supacloud.edge-function-activation.v1",
+                "activation_id": mut1,
+                "activation_generation": 1,
+                "previous_activation_id": null,
+                "target_state": "active",
+                "artifact_sha256": release_hash
+            }),
+        );
+        let project_dir = functions_root.join(project_ref);
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let active_path = project_dir.join(PROJECT_FUNCTION_RELEASE_FILE);
+        std::fs::write(&active_path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+        let loaded = store.read_active(project_ref).unwrap().unwrap();
+        let mut members = BTreeMap::new();
+        members.insert(
+            "api".to_owned(),
+            StoredFunctionMemberEntry {
+                slug: "api".to_owned(),
+                version: "8".to_owned(),
+                activation_id: mut2.to_owned(),
+                artifact_sha256: "d".repeat(64),
+            },
+        );
+        let next = StoredFunctionReleaseAuthority::build(
+            project_ref,
+            mut2,
+            Some(&loaded),
+            &"b".repeat(64),
+            members,
+        )
+        .unwrap();
+        let err = store
+            .compare_and_swap_active(Some(mut1), &next)
+            .expect_err("missing version metadata must fail closed");
+        assert!(
+            matches!(err, FsAuthorityError::DigestMismatch(ref message) if message.contains("missing .supacloud-version.json metadata")),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            store.read_active(project_ref).unwrap().unwrap().mutation_id,
+            mut1
+        );
+        assert!(!project_dir
+            .join(".generations")
+            .join(format!("{mut2}.json"))
+            .exists());
+    }
+
+    #[test]
+    fn project_release_clamps_zero_activation_generation_consistently() {
+        let root = tempdir().expect("tempdir");
+        let functions_root = root.path().join("functions");
+        let store = FunctionAuthorityStore::new(&functions_root);
+        let project_ref = "vxmnblbzsxzutzrjntyu";
+        let mutation_id = "11111111-1111-4111-8111-111111111111";
+        let mut snapshot = StoredFunctionReleaseAuthority::build(
+            project_ref,
+            mutation_id,
+            None,
+            &"a".repeat(64),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        snapshot.activation_generation = 0;
+        store
+            .compare_and_swap_active(None, &snapshot)
+            .expect("zero generation write");
+        let loaded = store.read_active(project_ref).unwrap().unwrap();
+        assert_eq!(loaded.activation_generation, 1);
     }
 }

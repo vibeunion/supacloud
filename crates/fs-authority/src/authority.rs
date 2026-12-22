@@ -131,7 +131,7 @@ impl FunctionAuthorityStore {
             .then_some(metadata)
     }
 
-    fn existing_member_configs(&self, project_ref: &str) -> BTreeMap<String, Value> {
+    fn existing_member_entries(&self, project_ref: &str) -> BTreeMap<String, ExistingMemberEntry> {
         let Ok(Some(bytes)) = read_confined_regular(
             &self.functions_root,
             Path::new(project_ref),
@@ -148,11 +148,31 @@ impl FunctionAuthorityStore {
             .map(|members| {
                 members
                     .iter()
-                    .filter_map(|(slug, member)| {
-                        member
+                    .filter_map(|(slug, candidate)| {
+                        let member = candidate.as_object()?;
+                        let config = member
                             .get("config")
                             .filter(|config| config.is_object())
-                            .map(|config| (slug.clone(), config.clone()))
+                            .cloned();
+                        let version = member
+                            .get("version")
+                            .and_then(Value::as_str)
+                            .or_else(|| {
+                                config
+                                    .as_ref()
+                                    .and_then(|config| config.get("version"))
+                                    .and_then(Value::as_str)
+                            })
+                            .map(str::to_owned);
+                        let authority = member.get("authority").and_then(Value::as_object).cloned();
+                        Some((
+                            slug.clone(),
+                            ExistingMemberEntry {
+                                version,
+                                config,
+                                authority,
+                            },
+                        ))
                     })
                     .collect()
             })
@@ -164,7 +184,8 @@ impl FunctionAuthorityStore {
         snapshot: &StoredFunctionReleaseAuthority,
     ) -> Result<Vec<u8>, FsAuthorityError> {
         validate_safe_segment(&snapshot.project_ref, "project_ref")?;
-        let existing_configs = self.existing_member_configs(&snapshot.project_ref);
+        let activation_generation = snapshot.activation_generation.max(1);
+        let existing_members = self.existing_member_entries(&snapshot.project_ref);
         let mut members = Map::new();
         for (slug, member) in &snapshot.members {
             if member.slug != *slug {
@@ -173,20 +194,78 @@ impl FunctionAuthorityStore {
                     member.slug
                 )));
             }
-            let mut config = self
-                .read_member_config(&snapshot.project_ref, slug, &member.version)
-                .or_else(|| existing_configs.get(slug).cloned())
-                .unwrap_or_else(|| json!({ "version": member.version.clone() }));
+            let existing = existing_members.get(slug);
+            let metadata_config =
+                self.read_member_config(&snapshot.project_ref, slug, &member.version);
+            let mut config = match metadata_config {
+                Some(config) => config,
+                None => match existing.and_then(|entry| entry.config.clone()) {
+                    Some(config) => {
+                        let same_version = existing.and_then(|entry| entry.version.as_deref())
+                            == Some(member.version.as_str());
+                        let minimal_config = config.as_object().is_some_and(|object| {
+                            object.len() == 1 && object.contains_key("version")
+                        });
+                        if same_version || minimal_config {
+                            config
+                        } else {
+                            return Err(FsAuthorityError::DigestMismatch(format!(
+                                "missing .supacloud-version.json metadata for function '{slug}' version '{}'",
+                                member.version
+                            )));
+                        }
+                    }
+                    None => json!({ "version": member.version.clone() }),
+                },
+            };
             if let Some(object) = config.as_object_mut() {
                 if object.get("version").and_then(Value::as_str) != Some(member.version.as_str()) {
                     object.insert("version".to_owned(), Value::String(member.version.clone()));
                 }
             }
+            let existing_authority = existing.and_then(|entry| entry.authority.as_ref());
+            let (member_generation, member_previous_activation_id) = match existing_authority {
+                Some(authority)
+                    if authority.get("activation_id").and_then(Value::as_str)
+                        == Some(member.activation_id.as_str())
+                        && authority.get("artifact_sha256").and_then(Value::as_str)
+                            == Some(member.artifact_sha256.as_str()) =>
+                {
+                    (
+                        authority
+                            .get("activation_generation")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(activation_generation)
+                            .max(1),
+                        authority
+                            .get("previous_activation_id")
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    )
+                }
+                Some(authority) => {
+                    let previous_generation = authority
+                        .get("activation_generation")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let previous_id = authority
+                        .get("activation_id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty() && *id != member.activation_id);
+                    (
+                        previous_generation.saturating_add(1).max(1),
+                        previous_id
+                            .map(|id| Value::String(id.to_owned()))
+                            .unwrap_or(Value::Null),
+                    )
+                }
+                None => (activation_generation, Value::Null),
+            };
             let member_authority = json!({
                 "schema": EDGE_FUNCTION_ACTIVATION_SCHEMA,
                 "activation_id": member.activation_id.clone(),
-                "activation_generation": snapshot.activation_generation.max(1),
-                "previous_activation_id": Value::Null,
+                "activation_generation": member_generation,
+                "previous_activation_id": member_previous_activation_id,
                 "target_state": "active",
                 "artifact_sha256": member.artifact_sha256.clone(),
             });
@@ -223,7 +302,7 @@ impl FunctionAuthorityStore {
         );
         release.insert(
             "activation_generation".to_owned(),
-            Value::from(snapshot.activation_generation),
+            Value::from(activation_generation),
         );
         release.insert(
             "request_fingerprint".to_owned(),
@@ -241,7 +320,7 @@ impl FunctionAuthorityStore {
             json!({
                 "schema": EDGE_FUNCTION_ACTIVATION_SCHEMA,
                 "activation_id": snapshot.mutation_id.clone(),
-                "activation_generation": snapshot.activation_generation,
+                "activation_generation": activation_generation,
                 "previous_activation_id": previous_release_id,
                 "target_state": "active",
                 "artifact_sha256": artifact_sha256,
@@ -302,6 +381,13 @@ impl FunctionAuthorityStore {
             0o640,
         )
     }
+}
+
+#[derive(Debug, Clone, Default)]
+struct ExistingMemberEntry {
+    version: Option<String>,
+    config: Option<Value>,
+    authority: Option<Map<String, Value>>,
 }
 
 fn release_string(
@@ -573,6 +659,8 @@ fn parse_release_document(
     })
 }
 
+// Mirrors packages/edge-runtime/src/shared/edge-function-activation-manifest.ts:
+// the activation authority has exactly six keys and generation >= 1.
 fn validate_activation_authority_shape(
     authority: &Map<String, Value>,
     context: &str,
