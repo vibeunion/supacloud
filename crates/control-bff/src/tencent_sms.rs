@@ -20,13 +20,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
-use supacloud_meta_db::crypto::{
-    decrypt_secret_if_needed, encrypt_secret_if_needed,
-};
+use supacloud_meta_db::crypto::{decrypt_secret_if_needed, encrypt_secret_if_needed};
 
 pub const TENCENT_SMS_ENDPOINT: &str = "https://sms.tencentcloudapi.com/";
 pub const TENCENT_SMS_SERVICE: &str = "sms";
@@ -231,13 +229,20 @@ pub fn read_sms_config(auth: &Value) -> TencentSmsConfig {
         .map(|m| string_value(m.get("region")))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_REGION.to_owned());
-    let otp_validity_minutes = sms.and_then(|m| otp_validity_from_value(m.get("otp_validity_minutes")));
+    let otp_validity_minutes =
+        sms.and_then(|m| otp_validity_from_value(m.get("otp_validity_minutes")));
     TencentSmsConfig {
         provider,
         region,
-        sms_sdk_app_id: sms.map(|m| string_value(m.get("sms_sdk_app_id"))).unwrap_or_default(),
-        sign_name: sms.map(|m| string_value(m.get("sign_name"))).unwrap_or_default(),
-        template_id: sms.map(|m| string_value(m.get("template_id"))).unwrap_or_default(),
+        sms_sdk_app_id: sms
+            .map(|m| string_value(m.get("sms_sdk_app_id")))
+            .unwrap_or_default(),
+        sign_name: sms
+            .map(|m| string_value(m.get("sign_name")))
+            .unwrap_or_default(),
+        template_id: sms
+            .map(|m| string_value(m.get("template_id")))
+            .unwrap_or_default(),
         international_template_id: sms
             .map(|m| string_value(m.get("international_template_id")))
             .unwrap_or_default(),
@@ -275,7 +280,8 @@ pub fn validate_tencent_sms_config(config: &TencentSmsConfig) -> Result<TencentS
     }
     if !config.template_id.is_empty() && config.sign_name.is_empty() {
         return Err(
-            "Tencent SMS domestic routing requires sign_name when template_id is configured".to_owned(),
+            "Tencent SMS domestic routing requires sign_name when template_id is configured"
+                .to_owned(),
         );
     }
     let domestic_configured = !config.sign_name.is_empty() && !config.template_id.is_empty();
@@ -299,7 +305,11 @@ pub fn validate_tencent_sms_config(config: &TencentSmsConfig) -> Result<TencentS
 /// Strips a single Korean domestic trunk `0` after `+82`, e.g. `+8201012345678` -> `+821012345678`.
 pub fn normalize_korean_phone(phone: &str) -> String {
     if let Some(rest) = phone.strip_prefix("+820") {
-        if rest.as_bytes().first().is_some_and(|b| (b'1'..=b'9').contains(b)) {
+        if rest
+            .as_bytes()
+            .first()
+            .is_some_and(|b| (b'1'..=b'9').contains(b))
+        {
             return format!("+82{rest}");
         }
     }
@@ -372,12 +382,10 @@ pub fn resolve_route_for_phone(
     e164_phone: &str,
 ) -> Result<SmsRoute, String> {
     if e164_phone.starts_with("+86") {
-        let template_id = non_empty(&config.template_id).ok_or_else(|| {
-            "Chinese mainland (+86) SMS requires domestic template_id".to_owned()
-        })?;
-        let sign_name = non_empty(&config.sign_name).ok_or_else(|| {
-            "Chinese mainland (+86) SMS requires domestic sign_name".to_owned()
-        })?;
+        let template_id = non_empty(&config.template_id)
+            .ok_or_else(|| "Chinese mainland (+86) SMS requires domestic template_id".to_owned())?;
+        let sign_name = non_empty(&config.sign_name)
+            .ok_or_else(|| "Chinese mainland (+86) SMS requires domestic sign_name".to_owned())?;
         Ok(SmsRoute {
             template_id,
             sign_name: Some(sign_name),
@@ -442,13 +450,17 @@ pub fn parse_tencent_sms_hook_payload(
     let root = record(payload);
     let user = root.get("user").map(record);
     let sms = root.get("sms").map(record);
-    let explicit_destination = sms.map(|m| string_value(m.get("phone"))).unwrap_or_default();
+    let explicit_destination = sms
+        .map(|m| string_value(m.get("phone")))
+        .unwrap_or_default();
     let phone = if !explicit_destination.is_empty() {
         normalize_gotrue_phone(&explicit_destination)?
     } else {
         let candidates = [
-            user.map(|m| string_value(m.get("new_phone"))).unwrap_or_default(),
-            user.map(|m| string_value(m.get("phone"))).unwrap_or_default(),
+            user.map(|m| string_value(m.get("new_phone")))
+                .unwrap_or_default(),
+            user.map(|m| string_value(m.get("phone")))
+                .unwrap_or_default(),
             string_value(root.get("phone")),
         ];
         let mut found = None;
@@ -524,10 +536,9 @@ pub struct TencentSmsAuthorization {
 fn endpoint_host_and_path(endpoint: &str) -> Result<(String, String), TencentSmsError> {
     let url = url::Url::parse(endpoint)
         .map_err(|e| TencentSmsError::Config(format!("Invalid Tencent SMS endpoint: {e}")))?;
-    let host = url
-        .host_str()
-        .filter(|h| !h.is_empty())
-        .ok_or_else(|| TencentSmsError::Config("Tencent SMS endpoint requires a host".to_owned()))?;
+    let host = url.host_str().filter(|h| !h.is_empty()).ok_or_else(|| {
+        TencentSmsError::Config("Tencent SMS endpoint requires a host".to_owned())
+    })?;
     let host_header = match url.port() {
         Some(port) => format!("{host}:{port}"),
         None => host.to_owned(),
@@ -611,7 +622,8 @@ pub async fn send_tencent_sms(
             "OTP must contain 4 to 8 digits".to_owned(),
         ));
     }
-    if input.credentials.secret_id.trim().is_empty() || input.credentials.secret_key.trim().is_empty()
+    if input.credentials.secret_id.trim().is_empty()
+        || input.credentials.secret_key.trim().is_empty()
     {
         return Err(TencentSmsError::Config(
             "Tencent SMS credentials are missing".to_owned(),
@@ -632,10 +644,7 @@ pub async fn send_tencent_sms(
         "SmsSdkAppId".to_owned(),
         Value::String(input.config.sms_sdk_app_id.trim().to_owned()),
     );
-    payload_map.insert(
-        "TemplateId".to_owned(),
-        Value::String(route.template_id),
-    );
+    payload_map.insert("TemplateId".to_owned(), Value::String(route.template_id));
     if let Some(sign_name) = route.sign_name {
         payload_map.insert("SignName".to_owned(), Value::String(sign_name));
     }
@@ -644,12 +653,7 @@ pub async fn send_tencent_sms(
     }
     payload_map.insert(
         "TemplateParamSet".to_owned(),
-        Value::Array(
-            template_param_set
-                .into_iter()
-                .map(Value::String)
-                .collect(),
-        ),
+        Value::Array(template_param_set.into_iter().map(Value::String).collect()),
     );
     payload_map.insert(
         "PhoneNumberSet".to_owned(),
@@ -668,9 +672,10 @@ pub async fn send_tencent_sms(
         timestamp,
         &endpoint,
     )?;
-    signed
-        .headers
-        .insert("X-TC-Region".to_owned(), input.config.region.trim().to_owned());
+    signed.headers.insert(
+        "X-TC-Region".to_owned(),
+        input.config.region.trim().to_owned(),
+    );
     signed
         .headers
         .insert("Authorization".to_owned(), signed.authorization.clone());
@@ -929,10 +934,8 @@ fn config_response(
         && !sms.sms_sdk_app_id.trim().is_empty()
         && ((!sms.sign_name.trim().is_empty() && !sms.template_id.trim().is_empty())
             || !sms.international_template_id.trim().is_empty());
-    let enabled = metadata_configured
-        && secret_id_configured
-        && secret_key_configured
-        && hook_configured;
+    let enabled =
+        metadata_configured && secret_id_configured && secret_key_configured && hook_configured;
     json!({
         "provider": sms.provider,
         "enabled": enabled,
@@ -998,9 +1001,9 @@ fn decode_signing_keys(configured_secrets: &str) -> Result<Vec<Vec<u8>>, ()> {
         if encoded.len() < 32
             || encoded.len() > 88
             || encoded.len() % 4 != 0
-            || !encoded.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='
-            })
+            || !encoded
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
         {
             return Err(());
         }
@@ -1019,9 +1022,8 @@ pub fn verify_standard_webhook(
     configured_secrets: &str,
     now: i64,
 ) -> Result<(), ()> {
-    let header_str = |name: &str| -> Option<&str> {
-        headers.get(name).and_then(|v| v.to_str().ok())
-    };
+    let header_str =
+        |name: &str| -> Option<&str> { headers.get(name).and_then(|v| v.to_str().ok()) };
     let webhook_id = header_str("webhook-id").unwrap_or("");
     let timestamp_raw = header_str("webhook-timestamp").unwrap_or("");
     let signature = header_str("webhook-signature").unwrap_or("");
@@ -1037,7 +1039,8 @@ pub fn verify_standard_webhook(
         return Err(());
     }
     let timestamp: i64 = timestamp_raw.parse().map_err(|_| ())?;
-    if now - timestamp > MAX_TIMESTAMP_SKEW_SECONDS || timestamp > now + MAX_TIMESTAMP_SKEW_SECONDS {
+    if now - timestamp > MAX_TIMESTAMP_SKEW_SECONDS || timestamp > now + MAX_TIMESTAMP_SKEW_SECONDS
+    {
         return Err(());
     }
     let candidates: Vec<&[u8]> = signature
@@ -1061,8 +1064,7 @@ pub fn verify_standard_webhook(
     for key in &keys {
         let expected = BASE64_STANDARD.encode(hmac_sha256_bytes(key, &content));
         for candidate in &candidates {
-            if candidate.len() == expected.len()
-                && bool::from(candidate.ct_eq(expected.as_bytes()))
+            if candidate.len() == expected.len() && bool::from(candidate.ct_eq(expected.as_bytes()))
             {
                 matched = true;
             }
@@ -1135,9 +1137,14 @@ fn merge_otp_validity_field(
                 );
             }
         }
-        Some(Value::Number(number)) => Some(number.as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(|| {
-            "Tencent SMS validity minutes must be an integer from 1 to 60".to_owned()
-        })?),
+        Some(Value::Number(number)) => Some(
+            number
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| {
+                    "Tencent SMS validity minutes must be an integer from 1 to 60".to_owned()
+                })?,
+        ),
         Some(_) => {
             return Err("Tencent SMS validity minutes must be an integer from 1 to 60".to_owned());
         }
@@ -1226,9 +1233,8 @@ pub async fn put_auth_sms(
         }
     };
     let field = |key: &str, current_value: &str| -> Result<String, Response> {
-        merge_string_field(body, key, current_value).map_err(|message| {
-            json_error(StatusCode::BAD_REQUEST, "INVALID_SMS_CONFIG", message)
-        })
+        merge_string_field(body, key, current_value)
+            .map_err(|message| json_error(StatusCode::BAD_REQUEST, "INVALID_SMS_CONFIG", message))
     };
     let region = match field("region", &current.region) {
         Ok(v) => v,
@@ -1253,20 +1259,16 @@ pub async fn put_auth_sms(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let international_sign_name = match field(
-        "international_sign_name",
-        &current.international_sign_name,
-    ) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let international_sender_id = match field(
-        "international_sender_id",
-        &current.international_sender_id,
-    ) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
+    let international_sign_name =
+        match field("international_sign_name", &current.international_sign_name) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+    let international_sender_id =
+        match field("international_sender_id", &current.international_sender_id) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let otp_validity_minutes = match merge_otp_validity_field(body, current.otp_validity_minutes) {
         Ok(v) => v,
         Err(message) => {
@@ -1305,7 +1307,8 @@ pub async fn put_auth_sms(
                 return json_error(StatusCode::BAD_REQUEST, "INVALID_SMS_CONFIG", message);
             }
         };
-        let new_secret_key = match new_secret_from_body(body, &["secret_key", "tencent_secret_key"]) {
+        let new_secret_key = match new_secret_from_body(body, &["secret_key", "tencent_secret_key"])
+        {
             Ok(v) => v,
             Err(message) => {
                 return json_error(StatusCode::BAD_REQUEST, "INVALID_SMS_CONFIG", message);
@@ -1402,14 +1405,7 @@ pub async fn put_auth_sms(
         let mut hook = existing_hook;
         hook.insert("enabled".to_owned(), Value::Bool(true));
         hook.insert("uri".to_owned(), Value::String(hook_uri));
-        persist_auth_sms(
-            &state,
-            &project_ref,
-            &sms_value,
-            &Value::Object(hook),
-            true,
-        )
-        .await;
+        persist_auth_sms(&state, &project_ref, &sms_value, &Value::Object(hook), true).await;
     } else {
         let mut hook = existing_hook;
         hook.insert("enabled".to_owned(), Value::Bool(false));
@@ -1552,8 +1548,7 @@ pub async fn post_auth_sms_tencent_hook(
         SEND_SMS_HOOK_SECRET_NAME,
     )
     .await
-    .filter(|value| !value.trim().is_empty())
-    else {
+    .filter(|value| !value.trim().is_empty()) else {
         return json_error(
             StatusCode::UNAUTHORIZED,
             "INVALID_AUTH_HOOK",
@@ -1622,13 +1617,8 @@ async fn process_verified_hook(
             "Tencent Cloud SMS is not configured".to_owned(),
         ));
     }
-    let config = validate_tencent_sms_config(&raw_config).map_err(|message| {
-        (
-            StatusCode::BAD_GATEWAY,
-            "SMS_PROVIDER_FAILED",
-            message,
-        )
-    })?;
+    let config = validate_tencent_sms_config(&raw_config)
+        .map_err(|message| (StatusCode::BAD_GATEWAY, "SMS_PROVIDER_FAILED", message))?;
     let secret_id = read_control_secret_plain(
         state,
         project_ref,
