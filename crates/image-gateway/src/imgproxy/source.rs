@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Component, Path};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use aes::{Aes128, Aes192, Aes256};
@@ -583,10 +584,69 @@ fn decode_data_url(url_str: &str, max_bytes: usize) -> Result<FetchedSource, Gat
 }
 
 struct OpenedObjectStore {
-    store: Box<dyn ObjectStore>,
+    store: Arc<dyn ObjectStore>,
     obj_path: ObjectPath,
     key: String,
     not_found_msg: &'static str,
+}
+
+const MAX_OBJECT_STORE_CACHE_ENTRIES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ObjectStoreCacheKey {
+    S3 {
+        bucket: String,
+        endpoint: String,
+        region: String,
+        access_key_id: String,
+        secret_access_key: String,
+        session_token: String,
+        path_style: bool,
+        streaming: bool,
+        timeout_ms: u64,
+    },
+    Azure {
+        container: String,
+        account: String,
+        endpoint: String,
+        sas_token: String,
+        key: String,
+        streaming: bool,
+        timeout_ms: u64,
+    },
+}
+
+#[derive(Default)]
+pub struct ObjectStoreCache {
+    entries: RwLock<HashMap<ObjectStoreCacheKey, Arc<dyn ObjectStore>>>,
+}
+
+impl ObjectStoreCache {
+    fn get(&self, key: &ObjectStoreCacheKey) -> Option<Arc<dyn ObjectStore>> {
+        self.entries
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    fn insert(&self, key: ObjectStoreCacheKey, store: Arc<dyn ObjectStore>) {
+        let mut entries = self.entries.write().unwrap_or_else(|err| err.into_inner());
+        if entries.len() < MAX_OBJECT_STORE_CACHE_ENTRIES || entries.contains_key(&key) {
+            entries.insert(key, store);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 fn map_object_store_error(err: ObjectStoreError, not_found_msg: &'static str) -> GatewayError {
@@ -1056,10 +1116,30 @@ fn req_user_agent() -> axum::http::HeaderValue {
     axum::http::HeaderValue::from_static(concat!("supacloud-image/", env!("CARGO_PKG_VERSION")))
 }
 
+fn s3_cache_key(bucket: &str, config: &ImgproxyConfig, streaming: bool) -> ObjectStoreCacheKey {
+    let region = if config.s3_region.trim().is_empty() {
+        "us-east-1"
+    } else {
+        config.s3_region.trim()
+    };
+    ObjectStoreCacheKey::S3 {
+        bucket: bucket.to_string(),
+        endpoint: config.s3_endpoint.trim().to_string(),
+        region: region.to_string(),
+        access_key_id: config.s3_access_key_id.trim().to_string(),
+        secret_access_key: config.s3_secret_access_key.trim().to_string(),
+        session_token: config.s3_session_token.trim().to_string(),
+        path_style: config.s3_path_style,
+        streaming,
+        timeout_ms: config.timeout_ms,
+    }
+}
+
 async fn open_s3_store(
     url_str: &str,
     config: &ImgproxyConfig,
     client: &Client,
+    cache: &ObjectStoreCache,
     streaming: bool,
 ) -> Result<OpenedObjectStore, GatewayError> {
     let (bucket, key) = parse_object_source(url_str, &["s3://"])?;
@@ -1081,43 +1161,51 @@ async fn open_s3_store(
         ));
     }
 
-    let endpoint = validate_http_url(config.s3_endpoint.trim(), config).await?;
-    let endpoint_str = endpoint.as_str().trim_end_matches('/').to_string();
-    let region = if config.s3_region.trim().is_empty() {
-        "us-east-1"
+    let cache_key = s3_cache_key(&bucket, config, streaming);
+    let store = if let Some(cached) = cache.get(&cache_key) {
+        cached
     } else {
-        config.s3_region.trim()
+        let endpoint = validate_http_url(config.s3_endpoint.trim(), config).await?;
+        let endpoint_str = endpoint.as_str().trim_end_matches('/').to_string();
+        let region = if config.s3_region.trim().is_empty() {
+            "us-east-1"
+        } else {
+            config.s3_region.trim()
+        };
+
+        let mut builder = AmazonS3Builder::new()
+            .with_bucket_name(&bucket)
+            .with_region(region)
+            .with_endpoint(endpoint_str)
+            .with_access_key_id(config.s3_access_key_id.trim())
+            .with_secret_access_key(config.s3_secret_access_key.trim())
+            .with_virtual_hosted_style_request(!config.s3_path_style)
+            .with_allow_http(true)
+            .with_retry(RetryConfig {
+                max_retries: 0,
+                ..RetryConfig::default()
+            })
+            .with_client_options(build_object_store_client_options(config, streaming))
+            .with_http_connector(SsrfObjectStoreConnector {
+                client: client.clone(),
+            });
+
+        if !config.s3_session_token.trim().is_empty() {
+            builder = builder.with_token(config.s3_session_token.trim());
+        }
+
+        let built = builder
+            .build()
+            .map_err(|err| GatewayError::bad_request(format!("Invalid S3 configuration: {err}")))?;
+        let store: Arc<dyn ObjectStore> = Arc::new(built);
+        cache.insert(cache_key, store.clone());
+        store
     };
-
-    let mut builder = AmazonS3Builder::new()
-        .with_bucket_name(&bucket)
-        .with_region(region)
-        .with_endpoint(endpoint_str)
-        .with_access_key_id(config.s3_access_key_id.trim())
-        .with_secret_access_key(config.s3_secret_access_key.trim())
-        .with_virtual_hosted_style_request(!config.s3_path_style)
-        .with_allow_http(true)
-        .with_retry(RetryConfig {
-            max_retries: 0,
-            ..RetryConfig::default()
-        })
-        .with_client_options(build_object_store_client_options(config, streaming))
-        .with_http_connector(SsrfObjectStoreConnector {
-            client: client.clone(),
-        });
-
-    if !config.s3_session_token.trim().is_empty() {
-        builder = builder.with_token(config.s3_session_token.trim());
-    }
-
-    let store = builder
-        .build()
-        .map_err(|err| GatewayError::bad_request(format!("Invalid S3 configuration: {err}")))?;
     let obj_path =
         ObjectPath::parse(&key).map_err(|_| GatewayError::bad_request("Invalid S3 object key"))?;
 
     Ok(OpenedObjectStore {
-        store: Box::new(store),
+        store,
         obj_path,
         key,
         not_found_msg: "S3 object returned 404",
@@ -1128,6 +1216,7 @@ async fn fetch_s3_source(
     url_str: &str,
     config: &ImgproxyConfig,
     client: &Client,
+    cache: &ObjectStoreCache,
     max_bytes: usize,
 ) -> Result<FetchedSource, GatewayError> {
     let OpenedObjectStore {
@@ -1135,7 +1224,7 @@ async fn fetch_s3_source(
         obj_path,
         key,
         not_found_msg,
-    } = open_s3_store(url_str, config, client, false).await?;
+    } = open_s3_store(url_str, config, client, cache, false).await?;
     read_bounded_object_store(store.as_ref(), &obj_path, &key, max_bytes, not_found_msg).await
 }
 
@@ -1406,10 +1495,33 @@ async fn fetch_swift_raw_stream(
     .await
 }
 
+fn azure_cache_key(
+    container: &str,
+    config: &ImgproxyConfig,
+    endpoint: &str,
+    account: &str,
+    streaming: bool,
+) -> ObjectStoreCacheKey {
+    ObjectStoreCacheKey::Azure {
+        container: container.to_string(),
+        account: account.to_string(),
+        endpoint: endpoint.to_string(),
+        sas_token: config
+            .azure_sas_token
+            .trim()
+            .trim_start_matches('?')
+            .to_string(),
+        key: config.azure_key.trim().to_string(),
+        streaming,
+        timeout_ms: config.timeout_ms,
+    }
+}
+
 async fn open_azure_store(
     url_str: &str,
     config: &ImgproxyConfig,
     client: &Client,
+    cache: &ObjectStoreCache,
     streaming: bool,
 ) -> Result<OpenedObjectStore, GatewayError> {
     let (container, key) = parse_object_source(url_str, &["az://", "azure://"])?;
@@ -1436,55 +1548,63 @@ async fn open_azure_store(
     } else {
         config.azure_endpoint.trim().to_string()
     };
-    let validated_base = validate_http_url(&endpoint, config).await?;
-    let endpoint_clean = validated_base.as_str().trim_end_matches('/').to_string();
-
     let account = if config.azure_account.trim().is_empty() {
         "azure"
     } else {
         config.azure_account.trim()
     };
 
-    let mut builder = MicrosoftAzureBuilder::new()
-        .with_container_name(&container)
-        .with_account(account)
-        .with_endpoint(endpoint_clean)
-        .with_allow_http(true)
-        .with_retry(RetryConfig {
-            max_retries: 0,
-            ..RetryConfig::default()
-        })
-        .with_client_options(build_object_store_client_options(config, streaming))
-        .with_http_connector(SsrfObjectStoreConnector {
-            client: client.clone(),
-        });
-
-    if !config.azure_sas_token.trim().is_empty() {
-        let sas = config.azure_sas_token.trim().trim_start_matches('?');
-        let pairs: Vec<(String, String)> = url::form_urlencoded::parse(sas.as_bytes())
-            .into_owned()
-            .collect();
-        builder = builder.with_sas_authorization(pairs);
+    let cache_key = azure_cache_key(&container, config, &endpoint, account, streaming);
+    let store = if let Some(cached) = cache.get(&cache_key) {
+        cached
     } else {
-        if config.azure_account.trim().is_empty() || config.azure_key.trim().is_empty() {
-            return Err(GatewayError::unprocessable(
-                "Azure SharedKey auth requires IMGPROXY_AZURE_ACCOUNT and IMGPROXY_AZURE_KEY",
-            ));
-        }
-        STANDARD
-            .decode(config.azure_key.trim())
-            .map_err(|_| GatewayError::unprocessable("IMGPROXY_AZURE_KEY must be valid Base64"))?;
-        builder = builder.with_access_key(config.azure_key.trim());
-    }
+        let validated_base = validate_http_url(&endpoint, config).await?;
+        let endpoint_clean = validated_base.as_str().trim_end_matches('/').to_string();
 
-    let store = builder.build().map_err(|err| {
-        GatewayError::unprocessable(format!("Invalid Azure configuration: {err}"))
-    })?;
+        let mut builder = MicrosoftAzureBuilder::new()
+            .with_container_name(&container)
+            .with_account(account)
+            .with_endpoint(endpoint_clean)
+            .with_allow_http(true)
+            .with_retry(RetryConfig {
+                max_retries: 0,
+                ..RetryConfig::default()
+            })
+            .with_client_options(build_object_store_client_options(config, streaming))
+            .with_http_connector(SsrfObjectStoreConnector {
+                client: client.clone(),
+            });
+
+        if !config.azure_sas_token.trim().is_empty() {
+            let sas = config.azure_sas_token.trim().trim_start_matches('?');
+            let pairs: Vec<(String, String)> = url::form_urlencoded::parse(sas.as_bytes())
+                .into_owned()
+                .collect();
+            builder = builder.with_sas_authorization(pairs);
+        } else {
+            if config.azure_account.trim().is_empty() || config.azure_key.trim().is_empty() {
+                return Err(GatewayError::unprocessable(
+                    "Azure SharedKey auth requires IMGPROXY_AZURE_ACCOUNT and IMGPROXY_AZURE_KEY",
+                ));
+            }
+            STANDARD.decode(config.azure_key.trim()).map_err(|_| {
+                GatewayError::unprocessable("IMGPROXY_AZURE_KEY must be valid Base64")
+            })?;
+            builder = builder.with_access_key(config.azure_key.trim());
+        }
+
+        let built = builder.build().map_err(|err| {
+            GatewayError::unprocessable(format!("Invalid Azure configuration: {err}"))
+        })?;
+        let store: Arc<dyn ObjectStore> = Arc::new(built);
+        cache.insert(cache_key, store.clone());
+        store
+    };
     let obj_path =
         ObjectPath::parse(&key).map_err(|_| GatewayError::bad_request("Invalid Azure blob key"))?;
 
     Ok(OpenedObjectStore {
-        store: Box::new(store),
+        store,
         obj_path,
         key,
         not_found_msg: "Azure blob returned 404",
@@ -1495,6 +1615,7 @@ async fn fetch_azure_source(
     url_str: &str,
     config: &ImgproxyConfig,
     client: &Client,
+    cache: &ObjectStoreCache,
     max_bytes: usize,
 ) -> Result<FetchedSource, GatewayError> {
     let OpenedObjectStore {
@@ -1502,7 +1623,7 @@ async fn fetch_azure_source(
         obj_path,
         key,
         not_found_msg,
-    } = open_azure_store(url_str, config, client, false).await?;
+    } = open_azure_store(url_str, config, client, cache, false).await?;
     read_bounded_object_store(store.as_ref(), &obj_path, &key, max_bytes, not_found_msg).await
 }
 
@@ -1510,6 +1631,7 @@ pub async fn fetch_source(
     source: &SourceRef,
     config: &ImgproxyConfig,
     client: &Client,
+    store_cache: &ObjectStoreCache,
     allowed_sources: &AllowedSources,
     max_file_size: usize,
     hashsum: Option<&Hashsum>,
@@ -1525,11 +1647,11 @@ pub async fn fetch_source(
     } else if resolved.starts_with("local://") {
         read_local_file(&resolved, config, max_bytes).await?
     } else if resolved.starts_with("s3://") {
-        fetch_s3_source(&resolved, config, client, max_bytes).await?
+        fetch_s3_source(&resolved, config, client, store_cache, max_bytes).await?
     } else if resolved.starts_with("gs://") {
         fetch_gcs_source(&resolved, config, client, max_bytes).await?
     } else if resolved.starts_with("az://") || resolved.starts_with("azure://") {
-        fetch_azure_source(&resolved, config, client, max_bytes).await?
+        fetch_azure_source(&resolved, config, client, store_cache, max_bytes).await?
     } else if resolved.starts_with("swift://") {
         fetch_swift_source(&resolved, config, client, max_bytes).await?
     } else {
@@ -1551,6 +1673,7 @@ pub async fn fetch_raw_stream(
     config: &ImgproxyConfig,
     client: &Client,
     stream_client: &Client,
+    store_cache: &ObjectStoreCache,
     allowed_sources: &AllowedSources,
     max_file_size: usize,
     hashsum: Option<&Hashsum>,
@@ -1564,6 +1687,7 @@ pub async fn fetch_raw_stream(
             source,
             config,
             client,
+            store_cache,
             allowed_sources,
             max_file_size,
             hashsum,
@@ -1581,14 +1705,14 @@ pub async fn fetch_raw_stream(
     let idle_timeout = stream_idle_timeout(config);
 
     if resolved.starts_with("s3://") {
-        let opened = open_s3_store(&resolved, config, stream_client, true).await?;
+        let opened = open_s3_store(&resolved, config, stream_client, store_cache, true).await?;
         return read_object_store_raw_stream(opened, max_bytes, idle_timeout).await;
     }
     if resolved.starts_with("gs://") {
         return fetch_gcs_raw_stream(&resolved, config, stream_client, max_bytes).await;
     }
     if resolved.starts_with("az://") || resolved.starts_with("azure://") {
-        let opened = open_azure_store(&resolved, config, stream_client, true).await?;
+        let opened = open_azure_store(&resolved, config, stream_client, store_cache, true).await?;
         return read_object_store_raw_stream(opened, max_bytes, idle_timeout).await;
     }
     if resolved.starts_with("swift://") {
@@ -1792,7 +1916,7 @@ mod tests {
             .expect("put test object");
 
         let opened = OpenedObjectStore {
-            store: Box::new(store),
+            store: Arc::new(store),
             obj_path,
             key: "dir/sample.bin".to_string(),
             not_found_msg: "Object not found",
@@ -1832,7 +1956,7 @@ mod tests {
             .expect("put test object");
 
         let opened = OpenedObjectStore {
-            store: Box::new(store),
+            store: Arc::new(store),
             obj_path,
             key: "dir/too-big.bin".to_string(),
             not_found_msg: "Object not found",
@@ -1842,6 +1966,62 @@ mod tests {
             Err(err) => err,
         };
         assert!(err.to_string().contains("maximum allowed size"));
+    }
+
+    #[tokio::test]
+    async fn object_store_cache_reuses_s3_clients_per_configuration_and_streaming_mode() {
+        let config = ImgproxyConfig {
+            allow_loopback: true,
+            s3_endpoint: "http://127.0.0.1:9000".to_string(),
+            s3_access_key_id: "access".to_string(),
+            s3_secret_access_key: "secret".to_string(),
+            s3_path_style: true,
+            ..ImgproxyConfig::default()
+        };
+        let client = build_http_client(&config).expect("client");
+        let cache = ObjectStoreCache::default();
+
+        let first = open_s3_store("s3://bucket/images/a.png", &config, &client, &cache, false)
+            .await
+            .expect("open first object");
+        let second = open_s3_store("s3://bucket/images/b.png", &config, &client, &cache, false)
+            .await
+            .expect("open second object");
+        assert!(Arc::ptr_eq(&first.store, &second.store));
+        assert_eq!(cache.len(), 1);
+
+        let streamed = open_s3_store("s3://bucket/images/a.png", &config, &client, &cache, true)
+            .await
+            .expect("open streaming object");
+        assert!(!Arc::ptr_eq(&first.store, &streamed.store));
+        assert_eq!(cache.len(), 2);
+
+        let other_bucket =
+            open_s3_store("s3://other/images/a.png", &config, &client, &cache, false)
+                .await
+                .expect("open other bucket");
+        assert!(!Arc::ptr_eq(&first.store, &other_bucket.store));
+        assert_eq!(cache.len(), 3);
+    }
+
+    #[test]
+    fn object_store_cache_caps_entries() {
+        let cache = ObjectStoreCache::default();
+        let config = ImgproxyConfig::default();
+        for index in 0..MAX_OBJECT_STORE_CACHE_ENTRIES + 8 {
+            let key = s3_cache_key(&format!("bucket-{index}"), &config, false);
+            cache.insert(key, Arc::new(object_store::memory::InMemory::new()));
+        }
+        assert_eq!(cache.len(), MAX_OBJECT_STORE_CACHE_ENTRIES);
+
+        let existing = s3_cache_key("bucket-0", &config, false);
+        let replacement: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        cache.insert(existing.clone(), replacement.clone());
+        assert!(Arc::ptr_eq(
+            &cache.get(&existing).expect("existing entry"),
+            &replacement
+        ));
+        assert_eq!(cache.len(), MAX_OBJECT_STORE_CACHE_ENTRIES);
     }
 
     #[tokio::test]

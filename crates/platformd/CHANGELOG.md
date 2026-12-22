@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.2.0...management-api-v0.2.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **ci:** free Linux delivery acceptance ports and retry transient binds ([#3343](https://github.com/vibeunion/supacloud/issues/3343)) ([b4b01c3](https://github.com/vibeunion/supacloud/commit/b4b01c3c3781929bacdd69e9c15aebd52f2fca61))
+
 ## [0.2.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.1.0...management-api-v0.2.0) (2026-12-21)
 
 
