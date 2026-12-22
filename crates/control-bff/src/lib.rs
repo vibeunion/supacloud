@@ -6,6 +6,7 @@ pub mod orgs_and_projects;
 pub mod platform_ops;
 pub mod sql_studio;
 pub mod state;
+pub mod tencent_sms;
 pub mod vertical_domains;
 
 use axum::routing::{any, delete, get, patch, post, put};
@@ -230,6 +231,30 @@ pub const CONTROL_BFF_DOCUMENTED_ROUTES: &[DocumentedBffRoute] = &[
         openapi_path: "/v1/projects/{project_ref}/auth/users/{user_id}",
         tag: "auth",
         summary: "Delete GoTrue user with two-phase task activation fence",
+    },
+    DocumentedBffRoute {
+        method: "get",
+        openapi_path: "/v1/projects/{project_ref}/auth/sms",
+        tag: "auth",
+        summary: "Get project SMS OTP provider configuration",
+    },
+    DocumentedBffRoute {
+        method: "put",
+        openapi_path: "/v1/projects/{project_ref}/auth/sms",
+        tag: "auth",
+        summary: "Configure Tencent Cloud SMS OTP provider",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/auth/sms/test",
+        tag: "auth",
+        summary: "Send a Tencent Cloud SMS test message",
+    },
+    DocumentedBffRoute {
+        method: "post",
+        openapi_path: "/v1/projects/{project_ref}/auth/sms/tencent",
+        tag: "auth",
+        summary: "GoTrue send_sms_hook Tencent Cloud SMS receiver",
     },
     DocumentedBffRoute {
         method: "get",
@@ -585,6 +610,10 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/projects/{project_ref}/auth/sms/test",
             post(auth_surfaces::post_auth_sms_test),
+        )
+        .route(
+            "/v1/projects/{project_ref}/auth/sms/tencent",
+            post(auth_surfaces::post_auth_sms_tencent_hook),
         )
         .route(
             "/v1/projects/{project_ref}/auth/wechat",

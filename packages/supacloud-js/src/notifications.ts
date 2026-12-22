@@ -30,6 +30,9 @@ export interface SupaCloudNotificationConfigStatus {
       region: string;
       sign_name: string;
       template_id: string;
+      international_template_id?: string;
+      international_sign_name?: string;
+      international_sender_id?: string;
       sms_sdk_app_id: string;
       webhook_url?: string;
     };
@@ -73,6 +76,9 @@ export interface SupaCloudNotificationConfigPatch {
     region?: string;
     sign_name?: string;
     template_id?: string;
+    international_template_id?: string;
+    international_sign_name?: string;
+    international_sender_id?: string;
     sms_sdk_app_id?: string;
     webhook_url?: string;
     tencent_secret_id?: string;
@@ -117,6 +123,9 @@ export interface SupaCloudSendSmsInput {
   message?: string;
   code?: string;
   sign_name?: string;
+  international_template_id?: string;
+  international_sign_name?: string;
+  international_sender_id?: string;
   idempotency_key?: string;
   metadata?: Record<string, unknown>;
 }
