@@ -686,16 +686,21 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/functions",
-            get(auth_and_functions::list_edge_functions)
-                .post(auth_and_functions::deploy_edge_function),
+            get(project_functions::list_project_functions)
+                .post(auth_and_functions::deploy_edge_function)
+                .layer(DefaultBodyLimit::max(600 * 1024 * 1024)),
         )
         .route(
             "/v1/projects/{project_ref}/functions/{slug}",
-            delete(auth_and_functions::delete_edge_function),
+            get(project_functions::get_project_function)
+                .post(project_functions::deploy_project_function)
+                .delete(project_functions::delete_project_function)
+                .layer(DefaultBodyLimit::max(600 * 1024 * 1024)),
         )
         .route(
             "/v1/projects/{project_ref}/functions/{slug}/config",
-            get(project_functions::get_function_config),
+            get(project_functions::get_function_config)
+                .patch(project_functions::patch_function_config),
         )
         .route(
             "/v1/projects/{project_ref}/functions/{slug}/stage",
