@@ -23,23 +23,21 @@ write_checksum() {
   )
 }
 
+# shellcheck source=scripts/lib/rust_zig_build.sh
+source "$ROOT_DIR/scripts/lib/rust_zig_build.sh"
+
 build_one() {
   local rust_target="$1"
   local outfile="$2"
-  local cargo_args=(build --manifest-path "$MANIFEST_PATH" --locked -p supacloud-platformd)
+  local cargo_args=(--manifest-path "$MANIFEST_PATH" --locked -p supacloud-platformd)
   local profile_dir="debug"
   if [[ "$PROFILE" == "release" ]]; then
     cargo_args+=(--release)
     profile_dir="release"
   fi
-  if [[ -n "$rust_target" ]]; then
-    cargo_args+=(--target "$rust_target")
-  fi
-  CARGO_TARGET_DIR="$TARGET_DIR" cargo "${cargo_args[@]}"
-  local bin_path="$TARGET_DIR/$profile_dir/supacloud-platformd"
-  if [[ -n "$rust_target" ]]; then
-    bin_path="$TARGET_DIR/$rust_target/$profile_dir/supacloud-platformd"
-  fi
+  CARGO_TARGET_DIR="$TARGET_DIR" supacloud_cargo_build "$rust_target" "${cargo_args[@]}"
+  local bin_path
+  bin_path="$(supacloud_target_bin_path "$TARGET_DIR" "$TARGET_DIR" "$rust_target" "$profile_dir" "supacloud-platformd")"
   install -m 0755 "$bin_path" "$OUT_DIR/$outfile"
   write_checksum "$OUT_DIR" "$outfile" "SHA256SUMS.edge-gateway"
 }
@@ -54,7 +52,14 @@ if [[ -n "${EDGE_GATEWAY_BUILD_TARGETS:-}" ]]; then
         build_one "x86_64-unknown-linux-gnu" "supacloud-edge-gateway-linux-amd64"
         ;;
       linux-arm64)
-        CC_aarch64_unknown_linux_gnu="${CC_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-gcc}"         CXX_aarch64_unknown_linux_gnu="${CXX_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-g++}"         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-g++}"           build_one "aarch64-unknown-linux-gnu" "supacloud-edge-gateway-linux-arm64"
+        if supacloud_should_use_zigbuild "aarch64-unknown-linux-gnu"; then
+          build_one "aarch64-unknown-linux-gnu" "supacloud-edge-gateway-linux-arm64"
+        else
+          CC_aarch64_unknown_linux_gnu="${CC_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-gcc}" \
+          CXX_aarch64_unknown_linux_gnu="${CXX_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-g++}" \
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-g++}" \
+            build_one "aarch64-unknown-linux-gnu" "supacloud-edge-gateway-linux-arm64"
+        fi
         ;;
       host)
         OUTFILE="${SUPACLOUD_EDGE_GATEWAY_OUTFILE:-supacloud-edge-gateway}"

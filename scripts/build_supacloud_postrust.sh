@@ -131,15 +131,20 @@ src="${src_root}/postrust-${SUPACLOUD_POSTRUST_UPSTREAM_VERSION#v}"
 }
 patch -p1 --forward --batch -d "$src" -i "$patch_file"
 
+# shellcheck source=lib/rust_zig_build.sh
+source "${SCRIPT_DIR}/lib/rust_zig_build.sh"
+
 export CARGO_TERM_COLOR=never
 export CARGO_TARGET_DIR="${SUPACLOUD_POSTRUST_TARGET_DIR:-${src}/target}"
 mkdir -p "$CARGO_TARGET_DIR"
+POSTRUST_TARGET="${SUPACLOUD_POSTRUST_TARGET:-}"
 (
     cd "$src"
-    cargo build --release --locked -p postrust-server --features "$SUPACLOUD_POSTRUST_FEATURES"
+    supacloud_cargo_build "$POSTRUST_TARGET" --release --locked -p postrust-server --features "$SUPACLOUD_POSTRUST_FEATURES"
 )
 
-install -m 0755 "${CARGO_TARGET_DIR}/release/postrust" "${OUT_DIR}/postrust"
+POSTRUST_BIN="$(supacloud_target_bin_path "$CARGO_TARGET_DIR" "$CARGO_TARGET_DIR" "$POSTRUST_TARGET" "release" "postrust")"
+install -m 0755 "$POSTRUST_BIN" "${OUT_DIR}/postrust"
 printf '%s\n%s\n%s\n%s\n%s\n' \
     "$SUPACLOUD_POSTRUST_PATCH_ID" \
     "$SUPACLOUD_POSTRUST_PATCH_SHA256" \

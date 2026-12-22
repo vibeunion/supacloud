@@ -60,6 +60,9 @@ case "$TARGET" in
     bun-darwin-arm64) TARGET="aarch64-apple-darwin" ;;
 esac
 
+# shellcheck source=scripts/lib/rust_zig_build.sh
+source "${SCRIPT_DIR}/scripts/lib/rust_zig_build.sh"
+
 build_variant() {
     local variant="$1"
     local outfile="$2"
@@ -69,20 +72,9 @@ build_variant() {
     fi
 
     echo "=> Building ${outfile} (release, variant=${variant})..."
+    supacloud_cargo_build "$TARGET" --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" ${extra_args[@]+"${extra_args[@]}"}
     local target_bin
-    if [[ -n "$TARGET" ]]; then
-        cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --target "$TARGET" ${extra_args[@]+"${extra_args[@]}"}
-        target_bin="${SCRIPT_DIR}/crates/target/${TARGET}/release/supacloud-image"
-        if [[ ! -f "$target_bin" ]]; then
-            target_bin="${CRATE_DIR}/target/${TARGET}/release/supacloud-image"
-        fi
-    else
-        cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" ${extra_args[@]+"${extra_args[@]}"}
-        target_bin="${SCRIPT_DIR}/crates/target/release/supacloud-image"
-        if [[ ! -f "$target_bin" ]]; then
-            target_bin="${CRATE_DIR}/target/release/supacloud-image"
-        fi
-    fi
+    target_bin="$(supacloud_target_bin_path "${SCRIPT_DIR}/crates/target" "${CRATE_DIR}/target" "$TARGET" "release" "supacloud-image")"
 
     if [[ ! -f "$target_bin" ]]; then
         echo "Build output not found at ${target_bin}" >&2

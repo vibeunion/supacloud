@@ -12,13 +12,14 @@ if ! command -v cargo >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "=> Building supacloud-office-converter..."
-cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml"
+# shellcheck source=scripts/lib/rust_zig_build.sh
+source "${SCRIPT_DIR}/scripts/lib/rust_zig_build.sh"
 
-TARGET_BIN="${SCRIPT_DIR}/crates/target/release/supacloud-office-converter"
-if [[ ! -f "$TARGET_BIN" ]]; then
-    TARGET_BIN="${CRATE_DIR}/target/release/supacloud-office-converter"
-fi
+TARGET="${SUPACLOUD_OFFICE_TARGET:-}"
+echo "=> Building supacloud-office-converter..."
+supacloud_cargo_build "$TARGET" --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml"
+
+TARGET_BIN="$(supacloud_target_bin_path "${SCRIPT_DIR}/crates/target" "${CRATE_DIR}/target" "$TARGET" "release" "supacloud-office-converter")"
 if [[ ! -f "$TARGET_BIN" ]]; then
     echo "Build output not found at ${TARGET_BIN}" >&2
     exit 1

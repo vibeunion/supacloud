@@ -9,6 +9,37 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
+      - "crates/runtime-core/**"
+      - "crates/contracts/**"
+      - "crates/fs-authority/**"
+      - "crates/jit-gateway/**"
+      - "crates/opsd/**"
+      - "crates/data-gateway/**"
+      - "crates/worker-supervisor/**"
+      - "crates/meta-db/**"
+      - "crates/control-bff/**"
+      - "crates/studio-host/**"
+      - "crates/admin-cli/**"
+      - "crates/edge-supervisor/**"
+      - "crates/db-governance/**"
+      - "crates/cli/**"
+      - "crates/installer/**"
+      - "crates/repo-doctor/**"
+      - "crates/platformd/**"
+      - "infrastructure/systemd/supacloud-opsd.service"
+      - "infrastructure/systemd/supacloud-data-gateway.service"
+      - "infrastructure/systemd/supacloud-worker-supervisor.service"
+      - "scripts/build_supacloud_rust_ops.sh"
+      - "scripts/cutover_rust_ops.sh"
+      - "install.sh"
+      - ".github/workflows/rust-ops-release.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
       - "crates/runtime-core/**"
       - "crates/contracts/**"
       - "crates/fs-authority/**"
@@ -69,17 +100,18 @@ jobs:
             rustup target add "$target"
           done
 
-      - name: Install Linux arm64 cross linker and zstd
+      - name: Install Linux cross tooling, Zig, cargo-zigbuild, and zstd
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
           sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-aarch64-linux-gnu zstd protobuf-compiler python3-venv
-          python3 -m venv "$RUNNER_TEMP/zigbuild-venv"
-          "$RUNNER_TEMP/zigbuild-venv/bin/pip" install --quiet --no-cache-dir cargo-zigbuild ziglang
-          echo "$RUNNER_TEMP/zigbuild-venv/bin" >> "$GITHUB_PATH"
+          sudo apt-get install -y binutils zstd protobuf-compiler
+          bash scripts/ci/install_zigbuild.sh
 
-      - name: Build dual-arch Linux multicall release binaries (amd64 + arm64)
+      - name: Build dual-arch Linux multicall release binaries (amd64 + arm64, glibc 2.28)
+        env:
+          SUPACLOUD_USE_ZIGBUILD: "true"
+          SUPACLOUD_GLIBC_VERSION: "2.28"
         run: |
           mkdir -p release-assets stage-amd64 stage-arm64
           OUT_DIR=stage-amd64 \
@@ -87,7 +119,6 @@ jobs:
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
-            SUPACLOUD_RUST_OPS_GLIBC_VERSION=2.34 \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             bash scripts/build_supacloud_rust_ops.sh
           OUT_DIR=stage-arm64 \
@@ -95,10 +126,12 @@ jobs:
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
-            SUPACLOUD_RUST_OPS_GLIBC_VERSION=2.34 \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
             bash scripts/build_supacloud_rust_ops.sh
+
+          bash scripts/check_glibc_baseline.sh --max-glibc 2.28 \
+            stage-amd64/supacloud-platformd-linux-amd64 \
+            stage-arm64/supacloud-platformd-linux-arm64
 
           cp stage-amd64/supacloud-platformd-linux-amd64 release-assets/
           cp stage-arm64/supacloud-platformd-linux-arm64 release-assets/

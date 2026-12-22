@@ -169,8 +169,12 @@ jobs:
         run: |
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do rustup target add "$target"; done
 
-      - name: Install the Linux arm64 cross linker
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save; sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true; sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu protobuf-compiler pkg-config cmake clang python3-venv && python3 -m venv "$RUNNER_TEMP/zigbuild-venv" && "$RUNNER_TEMP/zigbuild-venv/bin/pip" install --quiet --no-cache-dir cargo-zigbuild ziglang && echo "$RUNNER_TEMP/zigbuild-venv/bin" >> "$GITHUB_PATH"
+      - name: Install Linux cross tooling, Zig, and cargo-zigbuild
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update && sudo apt-get install -y binutils gcc-aarch64-linux-gnu g++-aarch64-linux-gnu protobuf-compiler pkg-config cmake clang
+          bash scripts/ci/install_zigbuild.sh
 
       - name: Build web console static artifact
         run: |
@@ -180,7 +184,10 @@ jobs:
           mkdir -p ../../dist
           tar -czf ../../dist/web-console-build.tar.gz -C build .
 
-      - name: Build release binaries
+      - name: Build release binaries (glibc 2.28 baseline via cargo-zigbuild)
+        env:
+          SUPACLOUD_USE_ZIGBUILD: "true"
+          SUPACLOUD_GLIBC_VERSION: "2.28"
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -191,9 +198,6 @@ jobs:
           OUT_DIR=dist/image-arm64 \
             SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-arm64 \
-            CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
-            CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-g++ \
             bash scripts/build_supacloud_image.sh --all
           cp dist/image-amd64/supacloud-image-linux-amd64 dist/
           cp dist/image-amd64/supacloud-image-onnx-linux-amd64 dist/
@@ -207,7 +211,6 @@ jobs:
           OUT_DIR=dist/realtime-arm64 \
             SUPACLOUD_REALTIME_GATEWAY_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway-linux-arm64 \
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
             bash scripts/build_supacloud_realtime_gateway.sh
           cp dist/realtime-amd64/supacloud-realtime-gateway-linux-amd64 dist/
           cp dist/realtime-arm64/supacloud-realtime-gateway-linux-arm64 dist/
@@ -217,7 +220,6 @@ jobs:
             SUPACLOUD_EMIT_API=true \
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
-            SUPACLOUD_RUST_OPS_GLIBC_VERSION=2.34 \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
@@ -226,9 +228,7 @@ jobs:
             SUPACLOUD_EMIT_API=true \
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
-            SUPACLOUD_RUST_OPS_GLIBC_VERSION=2.34 \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-g++ \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
           cp dist/rust-ops-amd64/supacloud-*-linux-amd64 dist/
@@ -238,8 +238,14 @@ jobs:
           ln -f dist/supacloud-platformd-linux-arm64 dist/supacloud-linux-arm64
           chmod 0755 dist/supacloud-*
 
-      - name: Build Pingap Edge Gateway binaries
+      - name: Build Pingap Edge Gateway binaries (glibc 2.28 baseline)
+        env:
+          SUPACLOUD_USE_ZIGBUILD: "true"
+          SUPACLOUD_GLIBC_VERSION: "2.28"
         run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64,linux-arm64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
+
+      - name: Verify GLIBC <= 2.28 baseline on release binaries
+        run: bash scripts/check_glibc_baseline.sh --max-glibc 2.28 --skip-pattern '*onnx*' dist
 
       - name: Remove auxiliary checksum files before release staging
         run: rm -f dist/SHA256SUMS.rust-ops dist/SHA256SUMS.edge-gateway

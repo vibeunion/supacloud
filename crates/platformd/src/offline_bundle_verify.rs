@@ -257,6 +257,7 @@ pub fn verify_offline_bundle_dir(
         "systemd-template",
         "addon-archive",
         "repo-archive",
+        "runtime-archive",
     ];
 
     let mut seen_ids = BTreeSet::new();
@@ -642,7 +643,11 @@ mod tests {
         assert_eq!(verified.bundle_kind, "core");
         assert_eq!(verified.release_version, "0.159.0");
         assert!(verified.requires_backup);
-        assert_eq!(verified.component_paths.len(), 16);
+        assert_eq!(verified.component_paths.len(), 17);
+        assert!(verified
+            .component_paths
+            .iter()
+            .any(|p| p == "core/runtime-lib/glibc-runtime.tar"));
 
         fs::write(unpack_dir.join("core/bin/postrust"), b"tampered").unwrap();
         let err = verify_offline_bundle_dir(&unpack_dir, &pub_pem).unwrap_err();

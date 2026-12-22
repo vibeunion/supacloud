@@ -296,13 +296,26 @@ fn strip_legacy_role_flags(args: &[String]) -> Vec<String> {
     cleaned
 }
 
+fn resolve_effective_argv0<'a>(argv0: &'a str, env_override: Option<&'a str>) -> &'a str {
+    match env_override.map(str::trim) {
+        Some(v) if !v.is_empty() => v,
+        _ => argv0,
+    }
+}
+
 fn main() {
     ensure_default_ssl_cert_file();
     let args: Vec<String> = std::env::args().collect();
-    let argv0 = args
+    let raw_argv0 = args
         .first()
         .map(String::as_str)
         .unwrap_or("supacloud-platformd");
+    let multicall_override = std::env::var("SUPACLOUD_MULTICALL_BIN").ok();
+    if multicall_override.is_some() {
+        // Prevent child processes spawned by platformd from inheriting a stale multicall role.
+        std::env::remove_var("SUPACLOUD_MULTICALL_BIN");
+    }
+    let argv0 = resolve_effective_argv0(raw_argv0, multicall_override.as_deref());
     let first_arg = args.get(1).map(String::as_str);
 
     let (personality, consumed_subcommand) = match detect_personality(argv0, first_arg) {
@@ -622,6 +635,21 @@ mod tests {
         assert_eq!(
             detect_personality("/usr/local/bin/supacloud-edge-gateway", Some("-t")).unwrap(),
             (DaemonPersonality::EdgeGateway, false)
+        );
+        assert_eq!(
+            detect_personality(
+                resolve_effective_argv0(
+                    "/opt/supacloud/current/core/libexec/supacloud-platformd",
+                    Some("supacloud-opsd")
+                ),
+                None
+            )
+            .unwrap(),
+            (DaemonPersonality::Opsd, false)
+        );
+        assert_eq!(
+            resolve_effective_argv0("/usr/local/bin/supacloud", Some("   ")),
+            "/usr/local/bin/supacloud"
         );
         assert_eq!(
             detect_personality(

@@ -52,10 +52,18 @@ jobs:
           cargo fmt --package supacloud-office-converter -- --check
           cargo clippy --all-targets --locked -- -D warnings
 
+      - name: Install Zig and cargo-zigbuild (glibc 2.28 baseline)
+        run: bash scripts/ci/install_zigbuild.sh
+
       - name: Build supacloud-office-converter
         env:
           OUT_DIR: ${{ github.workspace }}/dist/office-${{ matrix.rid }}
+          SUPACLOUD_USE_ZIGBUILD: "true"
+          SUPACLOUD_GLIBC_VERSION: "2.28"
         run: bash scripts/build_supacloud_office.sh
+
+      - name: Verify GLIBC <= 2.28 baseline
+        run: bash scripts/check_glibc_baseline.sh --max-glibc 2.28 "${{ github.workspace }}/dist/office-${{ matrix.rid }}/supacloud-office-converter"
 
       - name: Smoke test converter CLI
         run: |

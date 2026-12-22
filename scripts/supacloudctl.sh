@@ -398,6 +398,129 @@ extract_tar_archive() {
   fi
 }
 
+find_private_runtime_loader() {
+  local rt_dir="$1"
+  local cand
+  for cand in ld-linux-x86-64.so.2 ld-linux-aarch64.so.1; do
+    if [[ -x "$rt_dir/$cand" && -f "$rt_dir/libc.so.6" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+run_with_bundle_private_runtime() {
+  local bundle_dir="$1"
+  local bin_path="$2"
+  shift 2
+  local rt_tar="$bundle_dir/core/runtime-lib/glibc-runtime.tar"
+  [[ -f "$rt_tar" ]] || return 127
+  local tmp_rt
+  tmp_rt="$(mktemp -d "${TMPDIR:-/tmp}/supacloud-rt.XXXXXX")"
+  tar -xf "$rt_tar" -C "$tmp_rt" 2>/dev/null || { rm -rf "$tmp_rt"; return 127; }
+  local loader_name=""
+  loader_name="$(find_private_runtime_loader "$tmp_rt" || true)"
+  if [[ -z "$loader_name" ]]; then
+    rm -rf "$tmp_rt"
+    return 127
+  fi
+  local rc=0
+  if "$tmp_rt/$loader_name" --help 2>&1 | grep -q -- '--argv0'; then
+    SUPACLOUD_MULTICALL_BIN="$(basename -- "$bin_path")" \
+      "$tmp_rt/$loader_name" --argv0 "$bin_path" --library-path "$tmp_rt" "$bin_path" "$@" || rc=$?
+  else
+    SUPACLOUD_MULTICALL_BIN="$(basename -- "$bin_path")" \
+      "$tmp_rt/$loader_name" --library-path "$tmp_rt" "$bin_path" "$@" || rc=$?
+  fi
+  rm -rf "$tmp_rt"
+  return "$rc"
+}
+
+is_dynamic_elf_binary() {
+  local path="$1"
+  [[ -f "$path" && ! -L "$path" ]] || return 1
+  local magic=""
+  magic="$(od -An -tx1 -N4 "$path" 2>/dev/null | tr -d ' \n' || true)"
+  [[ "$magic" == "7f454c46" ]] || return 1
+  if command -v readelf >/dev/null 2>&1; then
+    readelf -l "$path" 2>/dev/null | grep -q 'INTERP'
+    return $?
+  fi
+  LC_ALL=C grep -qa 'ld-linux' "$path" 2>/dev/null
+}
+
+activate_offline_private_runtime() {
+  local release_dir="$1"
+  [[ "${SUPACLOUD_DISABLE_PRIVATE_RUNTIME:-0}" == "1" ]] && return 0
+  local rt_dir="$release_dir/core/runtime-lib"
+  local rt_tar="$rt_dir/glibc-runtime.tar"
+  local bin_dir="$release_dir/core/bin"
+  local libexec_dir="$release_dir/core/libexec"
+  [[ -f "$rt_tar" && -d "$bin_dir" ]] || return 0
+
+  local loader_name=""
+  loader_name="$(find_private_runtime_loader "$rt_dir" || true)"
+  if [[ -z "$loader_name" ]]; then
+    tar -xf "$rt_tar" -C "$rt_dir"
+    loader_name="$(find_private_runtime_loader "$rt_dir" || true)"
+  fi
+  if [[ -z "$loader_name" ]]; then
+    log_warn "Private runtime archive present at $rt_tar but no usable ld-linux loader found; keeping host glibc execution"
+    return 0
+  fi
+
+  local loader_argv0_flag=""
+  if "$rt_dir/$loader_name" --help 2>&1 | grep -q -- '--argv0'; then
+    loader_argv0_flag="--argv0 \"\$0\" "
+  fi
+
+  mkdir -p "$libexec_dir"
+  local wrapped=0
+  local inode_map_dir
+  inode_map_dir="$(mktemp -d "${TMPDIR:-/tmp}/supacloud-inodes.XXXXXX")"
+  local f base inode dest existing
+  for f in "$bin_dir"/*; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    is_dynamic_elf_binary "$f" || continue
+    base="$(basename -- "$f")"
+    dest="$libexec_dir/$base"
+    inode="$(stat -c '%d_%i' "$f" 2>/dev/null || stat -f '%d_%i' "$f" 2>/dev/null || true)"
+    rm -f "$dest"
+    if [[ -n "$inode" && -f "$inode_map_dir/$inode" ]]; then
+      existing="$(cat "$inode_map_dir/$inode")"
+      if ! ln "$existing" "$dest" 2>/dev/null; then
+        mv -f "$f" "$dest"
+      else
+        rm -f "$f"
+      fi
+    else
+      mv -f "$f" "$dest"
+      chmod 0755 "$dest"
+      if [[ -n "$inode" ]]; then
+        printf '%s' "$dest" > "$inode_map_dir/$inode"
+      fi
+    fi
+    cat > "$f" <<WRAPPER_EOF
+#!/bin/sh
+SELF_DIR="\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)"
+RUNTIME_LIB="\$SELF_DIR/../runtime-lib"
+LOADER="\$RUNTIME_LIB/${loader_name}"
+TARGET="\$SELF_DIR/../libexec/${base}"
+if [ "\${SUPACLOUD_DISABLE_PRIVATE_RUNTIME:-0}" != "1" ] && [ -x "\$LOADER" ] && [ -f "\$RUNTIME_LIB/libc.so.6" ]; then
+  SUPACLOUD_MULTICALL_BIN="\$(basename -- "\$0")" exec "\$LOADER" ${loader_argv0_flag}--library-path "\$RUNTIME_LIB" "\$TARGET" "\$@"
+fi
+exec "\$TARGET" "\$@"
+WRAPPER_EOF
+    chmod 0755 "$f"
+    wrapped=$((wrapped + 1))
+  done
+  rm -rf "$inode_map_dir"
+  if [[ "$wrapped" -gt 0 ]]; then
+    log_info "Activated bundled private glibc runtime ($loader_name) for $wrapped dynamic binary(ies) in $release_dir"
+  fi
+}
+
 verify_bundle_directory() {
   local dir="$1"
   local required_file
@@ -451,8 +574,15 @@ verify_bundle_directory() {
   fi
 
   local manifest_meta=""
-  manifest_meta="$(OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$TRUSTED_PUBLIC_KEY_PEM" "$verifier_bin" verify-offline-bundle "$dir")" \
-    || { log_error "Offline bundle manifest validation or Ed25519 signature verification failed in $dir"; exit 1; }
+  if ! manifest_meta="$(OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$TRUSTED_PUBLIC_KEY_PEM" "$verifier_bin" verify-offline-bundle "$dir")"; then
+    if [[ -f "$dir/core/runtime-lib/glibc-runtime.tar" ]]; then
+      manifest_meta="$(OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$TRUSTED_PUBLIC_KEY_PEM" run_with_bundle_private_runtime "$dir" "$verifier_bin" verify-offline-bundle "$dir")" \
+        || { log_error "Offline bundle manifest validation or Ed25519 signature verification failed in $dir"; exit 1; }
+    else
+      log_error "Offline bundle manifest validation or Ed25519 signature verification failed in $dir"
+      exit 1
+    fi
+  fi
   IFS=$'\t' read -r VERIFIED_BUNDLE_KIND VERIFIED_RELEASE_VERSION VERIFIED_ADDON_ID VERIFIED_TARGET_COMPONENT VERIFIED_REQUIRES_BACKUP VERIFIED_COMPONENT_PATHS VERIFIED_ALL_ARM64_64K_SUPPORTED <<<"$manifest_meta"
   local host_arch host_page_size
   host_arch="$(detect_arch)"
@@ -941,6 +1071,7 @@ cmd_install() {
   rm -rf "$staging_dir"
   mkdir -p "$staging_dir"
   cp -a "$BUNDLE_ROOT/." "$staging_dir/"
+  activate_offline_private_runtime "$staging_dir"
   printf '%s\n' "$version" > "$staging_dir/VERSION"
   rm -rf "$release_dir"
   mv "$staging_dir" "$release_dir"
@@ -1147,6 +1278,7 @@ cmd_upgrade() {
       mkdir -p "$target_dir/$(dirname "$comp_path")"
       cp -a "$stage_dir/$comp_path" "$target_dir/$comp_path"
     done
+    activate_offline_private_runtime "$target_dir"
     printf '%s\n' "$version" > "$target_dir/VERSION"
     rm -rf "$stage_dir"
     switch_release_with_activation "$target_dir" "$previous_target" || exit 1
@@ -1155,6 +1287,7 @@ cmd_upgrade() {
     rm -rf "$target_dir"
     mkdir -p "$target_dir"
     cp -a "$stage_dir/." "$target_dir/"
+    activate_offline_private_runtime "$target_dir"
     printf '%s\n' "$version" > "$target_dir/VERSION"
     rm -rf "$stage_dir"
     configure_release_systemd_for_db_mode "$target_dir" "$active_db_mode"
