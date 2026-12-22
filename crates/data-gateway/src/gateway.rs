@@ -152,7 +152,7 @@ fn validate_data_plane_jwt_exp(exp: Option<u64>, now_secs: u64) -> Result<(), Da
             "JWT is missing the required exp claim".to_owned(),
         ));
     };
-    if exp <= now_secs {
+    if exp < now_secs {
         return Err(DataGatewayError::Unauthorized("JWT expired".to_owned()));
     }
     Ok(())
