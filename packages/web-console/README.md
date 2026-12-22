@@ -31,9 +31,9 @@ The production build outputs to `build/` directory. In production, the Managemen
 
 ## SVAdmin Styles
 
-The console uses `@svadmin/ui@0.150.0`, `@svadmin/core@0.92.0`,
-`@svadmin/ai-elements@0.18.0`, `@svadmin/sveltekit@0.15.2`, and
-`@svadmin/elysia@0.14.53`. List and settings pages that repeat a hand-rolled
+The console uses `@svadmin/ui@0.152.0`, `@svadmin/core@0.92.2`,
+`@svadmin/ai-elements@0.20.0`, `@svadmin/sveltekit@0.15.4`, and
+`@svadmin/elysia@0.14.55`. List and settings pages that repeat a hand-rolled
 loading, empty, and error shell use `PagePattern` and `FilterToolbar` from
 `@svadmin/ui`.
 
