@@ -158,8 +158,9 @@ describe("compileStaticResponseSerializer", () => {
       trusted: true,
     });
 
-    // Trusted mode must omit Object.keys extra-key scans, hasOwnProperty checks, regex tests, and length/range bounds
-    expect(strictCompiled.code).toContain("Object.keys(");
+    // Trusted mode must omit extra-key scans, hasOwnProperty checks, regex tests, and length/range bounds
+    expect(strictCompiled.code).toContain("__scSerOwnKeyCount(");
+    expect(trustedCompiled.code).not.toContain("__scSerOwnKeyCount(");
     expect(trustedCompiled.code).not.toContain("Object.keys(");
     expect(trustedCompiled.code).not.toContain("hasOwnProperty");
     expect(trustedCompiled.code).not.toContain(".test(");
@@ -3058,4 +3059,72 @@ describe("compileStaticResponseSerializer", () => {
       await rm(project, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("compiles DTOs containing nested opaque Json/Unknown/Any fields while keeping root opaque schemas rejected, and avoids Object.keys allocations", async () => {
+    // Root opaque schemas remain rejected
+    expect(canCompileStaticResponseSerializer(Type.Unknown())).toBe(false);
+    expect(canCompileStaticResponseSerializer(Type.Any())).toBe(false);
+
+    // Nested opaque fields (e.g. ZenStack Json columns) compile cleanly
+    const AuditDto = Type.Object(
+      {
+        id: Type.String(),
+        metadata: Type.Unknown(),
+        payload: Type.Union([Type.Any(), Type.Null()]),
+      },
+      { additionalProperties: false },
+    );
+    expect(canCompileStaticResponseSerializer(AuditDto)).toBe(true);
+
+    const code = renderInlineResponseSerializersBlock([
+      { exportName: "serAudit", schema: AuditDto },
+      { exportName: "serAuditTrusted", schema: AuditDto, trusted: true },
+    ]);
+    expect(code).toContain("__scSerOwnKeyCount");
+    expect(code).not.toContain("Object.keys(");
+
+    const compiledStrict = compileStaticResponseSerializer(AuditDto, { exportName: "serAudit" });
+    const compiledTrusted = compileStaticResponseSerializer(AuditDto, {
+      exportName: "serAuditTrusted",
+      trusted: true,
+    });
+    expect(await scanGeneratedArtifacts({ "audit-strict.ts": compiledStrict.code }, true)).toEqual([]);
+    expect(await scanGeneratedArtifacts({ "audit-trusted.ts": compiledTrusted.code }, true)).toEqual([]);
+
+    const tempDir = await mkdtemp(join(tmpdir(), "sc-opaque-nested-"));
+    try {
+      const strictPath = join(tempDir, "audit-strict.ts");
+      const trustedPath = join(tempDir, "audit-trusted.ts");
+      await writeFile(strictPath, compiledStrict.code, "utf8");
+      await writeFile(trustedPath, compiledTrusted.code, "utf8");
+      const strictMod = (await import(pathToFileURL(strictPath).href)) as {
+        serAudit: (v: unknown, normalize?: boolean) => string | undefined;
+      };
+      const trustedMod = (await import(pathToFileURL(trustedPath).href)) as {
+        serAuditTrusted: (v: unknown, normalize?: boolean) => string | undefined;
+      };
+
+      const sample = {
+        id: "evt_1",
+        metadata: { nested: [1, "two", true], flag: null },
+        payload: { raw: 42 },
+      };
+      const jsonStrict = strictMod.serAudit(sample, false);
+      expect(jsonStrict).toBeDefined();
+      expect(JSON.parse(jsonStrict!)).toEqual(sample);
+
+      const jsonTrusted = trustedMod.serAuditTrusted(sample, false);
+      expect(jsonTrusted).toBeDefined();
+      expect(JSON.parse(jsonTrusted!)).toEqual(sample);
+
+      // Strict additionalProperties: false still rejects extra keys when normalize=false and strips when normalize=true
+      const withExtra = { ...sample, extra: "leak" };
+      expect(strictMod.serAudit(withExtra, false)).toBeUndefined();
+      const jsonNormalized = strictMod.serAudit(withExtra, true);
+      expect(jsonNormalized).toBeDefined();
+      expect(JSON.parse(jsonNormalized!)).toEqual(sample);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });

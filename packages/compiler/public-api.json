@@ -346,7 +346,7 @@
     {
       "name": "canCompileStaticResponseSerializer",
       "kind": "value",
-      "signature": "export declare function canCompileStaticResponseSerializer(candidate: unknown, seen?: ReadonlySet<object>): boolean;"
+      "signature": "export declare function canCompileStaticResponseSerializer(candidate: unknown, seen?: ReadonlySet<object>, allowOpaque?: boolean): boolean;"
     },
     {
       "name": "canonicalFieldTrustSignature",

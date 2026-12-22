@@ -214,7 +214,6 @@ const CODEC_OR_TRANSFORM_METHODS = new Set<string>([
   "Iterator",
 ]);
 
-const OPAQUE_SCHEMA_METHODS = new Set<string>(["Any", "Unknown"]);
 
 const JSON_SCHEMA_KEYWORDS = new Set<string>([
   "$id",
@@ -946,9 +945,6 @@ async function evaluateBuilderCall(
   resolveIdentifier: StaticSchemaDeclarationResolver,
   seen: Set<string>,
 ): Promise<ExtractedStaticRouteSchema> {
-  if (OPAQUE_SCHEMA_METHODS.has(methodName)) {
-    return { kind: "skipped", reason: "opaque" };
-  }
   if (CODEC_OR_TRANSFORM_METHODS.has(methodName)) {
     return { kind: "skipped", reason: "codec-or-transform" };
   }
@@ -1007,6 +1003,16 @@ async function evaluateBuilderCall(
       const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
       if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
       return { kind: "resolved", schema: Type.Undefined(opts.options) };
+    }
+    case "Unknown": {
+      const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
+      if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      return { kind: "resolved", schema: Type.Unknown(opts.options) };
+    }
+    case "Any": {
+      const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
+      if (!opts.ok) return { kind: "skipped", reason: "dynamic-expression" };
+      return { kind: "resolved", schema: Type.Any(opts.options) };
     }
     case "Void": {
       const opts = await parseSchemaOptionsArg(args[0], resolveIdentifier, seen);
@@ -1416,6 +1422,13 @@ function finalizeRootRouteSchema(schema: TSchema): TSchema {
  * Reconstruct a pure JSON Schema / TypeBox `TSchema` from a TypeScript AST
  * declaration without executing user application modules.
  */
+function isOpaqueRootSchema(schema: TSchema): boolean {
+  const record = schema as Record<string, unknown>;
+  const kind = record["~kind"];
+  if (kind === "Any" || kind === "Unknown") return true;
+  return Object.keys(record).length === 0;
+}
+
 export async function extractStaticSchemaFromDeclaration(
   declaration: ts.Declaration | undefined,
   resolveIdentifier: StaticSchemaDeclarationResolver,
@@ -1429,6 +1442,9 @@ export async function extractStaticSchemaFromDeclaration(
   const seen = new Set<string>([nodeVisitKey(declaration)]);
   const extracted = await evaluateSchemaExpression(declaration.initializer, resolveIdentifier, seen);
   if (extracted.kind !== "resolved") return extracted;
+  if (isOpaqueRootSchema(extracted.schema)) {
+    return { kind: "skipped", reason: "opaque" };
+  }
   return {
     kind: "resolved",
     schema: finalizeRootRouteSchema(extracted.schema),
