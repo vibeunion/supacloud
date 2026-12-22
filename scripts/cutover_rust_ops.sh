@@ -340,14 +340,14 @@ decode_env_double_quoted_value() {
     local i=0 len=${#input}
     while (( i < len )); do
         ch="${input:i:1}"
-        if [[ "$ch" == '\' && $((i + 1)) -lt len ]]; then
+        if [[ "$ch" == "\\" && $((i + 1)) -lt len ]]; then
             nxt="${input:i+1:1}"
             case "$nxt" in
                 n) out+=$'\n' ;;
                 t) out+=$'\t' ;;
                 r) out+=$'\r' ;;
                 '"') out+='"' ;;
-                '\') out+='\' ;;
+                \\) out+="\\" ;;
                 *) out+="\\$nxt" ;;
             esac
             i=$((i + 2))
