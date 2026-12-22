@@ -1162,7 +1162,7 @@ mod tests {
         assert_eq!(projection["background_routes"], json!(["/"]));
     }
 
-    static FUNCTIONS_ROOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static FUNCTIONS_ROOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn test_state() -> Arc<ControlBffState> {
         use supacloud_meta_db::{
@@ -1209,7 +1209,7 @@ mod tests {
     #[tokio::test]
     async fn publish_release_writes_runtime_compatible_hybrid_manifest_and_updates_config_overlay()
     {
-        let _guard = FUNCTIONS_ROOT_LOCK.lock().unwrap();
+        let _guard = FUNCTIONS_ROOT_LOCK.lock().await;
         let root = tempfile::tempdir().unwrap();
         std::env::set_var("SUPACLOUD_FUNCTIONS_DIR", root.path());
         let project = root.path().join("demo");

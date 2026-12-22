@@ -14,7 +14,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-const MAX_MIGRATION_VERSION: i64 = i64::MAX;
 const MAX_INVENTORY_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
@@ -61,7 +60,7 @@ fn canonical_version(raw: &str) -> Result<String, String> {
     let parsed: i64 = trimmed.parse().map_err(|_| {
         "Migration version is outside the supported PostgreSQL bigint range".to_owned()
     })?;
-    if parsed < 1 || parsed > MAX_MIGRATION_VERSION {
+    if parsed < 1 {
         return Err(
             "Migration version is outside the supported PostgreSQL bigint range".to_owned(),
         );
@@ -1242,7 +1241,7 @@ mod tests {
         let same = calculate_migration_checksum(
             "20261021120000",
             Some("init"),
-            &vec!["CREATE TABLE public.t (id int);\r\n".to_owned()],
+            &["CREATE TABLE public.t (id int);\r\n".to_owned()],
         );
         assert_eq!(checksum, same);
         assert_ne!(
