@@ -216,17 +216,17 @@ jobs:
           cp dist/realtime-arm64/supacloud-realtime-gateway-linux-arm64 dist/
           rm -rf dist/realtime-amd64 dist/realtime-arm64
           OUT_DIR=dist/rust-ops-amd64 \
-            EMIT_PLATFORMD=true \
-            EMIT_API=true \
-            EMIT_JIT_GATEWAY=true \
+            SUPACLOUD_EMIT_PLATFORMD=true \
+            SUPACLOUD_EMIT_API=true \
+            SUPACLOUD_EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
           OUT_DIR=dist/rust-ops-arm64 \
-            EMIT_PLATFORMD=true \
-            EMIT_API=true \
-            EMIT_JIT_GATEWAY=true \
+            SUPACLOUD_EMIT_PLATFORMD=true \
+            SUPACLOUD_EMIT_API=true \
+            SUPACLOUD_EMIT_JIT_GATEWAY=true \
             SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
@@ -350,6 +350,14 @@ jobs:
         working-directory: packages/edge-runtime/dist
         run: sha256sum * > SHA256SUMS
 
+      - name: Install protobuf compiler for release manifest
+        run: |
+          # This job does not need the Microsoft repository, which may return HTTP 403.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+
       - name: Generate strict Edge Runtime release manifest
         working-directory: packages/edge-runtime
         env:
@@ -401,9 +409,34 @@ jobs:
           fi
 
 
-  stage-supacloud-lite-realtime-cores:
+  # A peer range ships verbatim in the tarball and npm refuses to install a
+  # dependant whose range excludes the installed sibling (ERESOLVE). Bun does
+  # not enforce peer ranges, so the workspace installs the mismatch happily:
+  # @supacloud/db@0.30.0 declared "@supacloud/db-zenstack":
+  # "^0.1.0 || ^0.2.0 || ^0.3.0" in the release that published
+  # @supacloud/db-zenstack@0.5.1. Run this before any publish job so a stale
+  # range blocks the release instead of shipping packages.
+  verify-npm-peers:
     needs: release-please
-    if: ${{ always() && (needs.release-please.outputs.supacloud_lite_released == 'true' || inputs.recover_npm == true) }}
+    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.x'
+
+      - name: Verify peer ranges accept the release plan
+        run: node "$GITHUB_WORKSPACE/.github/scripts/verify-npm-release-graph.mjs" --peers-only
+
+  stage-supacloud-lite-realtime-cores:
+    needs: [release-please, verify-npm-peers]
+    if: ${{ always() && needs.verify-npm-peers.result == 'success' && (needs.release-please.outputs.supacloud_lite_released == 'true' || inputs.recover_npm == true) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -551,10 +584,10 @@ jobs:
 
 
   publish-npm:
-    needs: [release-please, stage-supacloud-lite-realtime-cores]
+    needs: [release-please, stage-supacloud-lite-realtime-cores, verify-npm-peers]
     # A previous release can leave a Git tag behind after npm publication
     # fails. Allow an explicit recovery run without creating another release.
-    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    if: ${{ always() && needs.release-please.result == 'success' && needs.verify-npm-peers.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
@@ -577,17 +610,6 @@ jobs:
 
       - name: Verify npm publisher
         run: npm --version
-
-      # A peer range ships verbatim in the tarball and npm refuses to install a
-      # dependant whose range excludes the installed sibling (ERESOLVE). Bun
-      # does not enforce peer ranges, so the workspace installs the mismatch
-      # happily: @supacloud/db@0.30.0 declared
-      # "@supacloud/db-zenstack": "^0.1.0 || ^0.2.0 || ^0.3.0" in the release
-      # that published @supacloud/db-zenstack@0.5.1. Checked before the first
-      # publish so a stale range stops the release instead of shipping.
-      - name: Verify peer ranges accept the release plan
-        if: ${{ always() && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true) }}
-        run: node "$GITHUB_WORKSPACE/.github/scripts/verify-npm-release-graph.mjs" --peers-only
 
       - name: Publish delivery contracts to NPM
         id: publish_delivery

@@ -6,6 +6,35 @@ name: Rust Autonomous Ops & Data-Plane CI
 # and smoke-tests zero-Rust preflight + hardlink inode deduplication.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/Cargo.toml"
+      - "crates/Cargo.lock"
+      - "crates/runtime-core/**"
+      - "crates/contracts/**"
+      - "crates/fs-authority/**"
+      - "crates/jit-gateway/**"
+      - "crates/opsd/**"
+      - "crates/data-gateway/**"
+      - "crates/worker-supervisor/**"
+      - "crates/meta-db/**"
+      - "crates/control-bff/**"
+      - "crates/studio-host/**"
+      - "crates/admin-cli/**"
+      - "crates/edge-supervisor/**"
+      - "crates/db-governance/**"
+      - "crates/cli/**"
+      - "crates/installer/**"
+      - "crates/repo-doctor/**"
+      - "crates/platformd/**"
+      - "infrastructure/systemd/supacloud-opsd.service"
+      - "infrastructure/systemd/supacloud-data-gateway.service"
+      - "infrastructure/systemd/supacloud-worker-supervisor.service"
+      - "scripts/build_supacloud_rust_ops.sh"
+      - "scripts/cutover_rust_ops.sh"
+      - "install.sh"
+      - ".github/workflows/rust-ops-release.yml"
   pull_request:
     branches: [main]
     paths:
