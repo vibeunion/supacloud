@@ -1151,6 +1151,71 @@ fn compile_tenant_project(
         },
     );
 
+    // AI Gateway (/ai/v1 on api_hosts + SDK drop-in /v1/* on dedicated ai_gateway_hosts)
+    // Deliberately omits compression plugins so SSE token streams flush immediately, and
+    // uses long-stream read_timeout (default 600s) for reasoning models.
+    if use_rust_dg && (proj.ai_gateway_enabled || !proj.ai_gateway_hosts.is_empty()) {
+        let ai_gw_up = b.register_upstream(
+            &world.env.rust_data_gateway_internal,
+            false,
+            false,
+            None,
+            world.env.ai_gateway_proxy_timeout_sec,
+        );
+        let mut ai_plugs = vec![tenant_cors_plug.clone()];
+        ai_plugs.extend(tenant_rl_plugs.clone());
+        b.emit_location(
+            sanitize_pingap_key(&format!("loc_route_project_{ref_id}_ai_gateway")),
+            "both",
+            LocationConf {
+                host: Some(api_hosts.join(",")),
+                path: Some("/ai/v1".to_owned()),
+                upstream: Some(ai_gw_up.clone()),
+                proxy_set_headers: Some(fn_headers.clone()),
+                enable_reverse_proxy_headers: Some(true),
+                plugins: Some(ai_plugs.clone()),
+                weight: Some(33_500),
+                remark: Some(format!("@id:route-project-{ref_id}-ai-gateway")),
+                ..Default::default()
+            },
+        );
+
+        let ai_hosts = b.record_hosts(&proj.ai_gateway_hosts);
+        if !ai_hosts.is_empty() {
+            let ai_cors = b.ensure_cors_plugin("ai_gateway_wildcard", &["*".to_owned()]);
+            let mut vk_plugs = vec![ai_cors];
+            vk_plugs.extend(tenant_rl_plugs.clone());
+            let ai_host_list = ai_hosts.join(",");
+            for (slug, path) in [
+                ("chat", "/v1/chat/completions"),
+                ("responses", "/v1/responses"),
+                ("messages", "/v1/messages"),
+                ("embeddings", "/v1/embeddings"),
+                ("models", "/v1/models"),
+            ] {
+                b.emit_location(
+                    sanitize_pingap_key(&format!("loc_route_project_{ref_id}_ai_vk_{slug}")),
+                    "both",
+                    LocationConf {
+                        host: Some(ai_host_list.clone()),
+                        path: Some(path.to_owned()),
+                        upstream: Some(ai_gw_up.clone()),
+                        proxy_set_headers: Some(vec![
+                            "Host: $host".to_owned(),
+                            "X-Forwarded-Host: $host".to_owned(),
+                            "X-Forwarded-Proto: $scheme".to_owned(),
+                        ]),
+                        enable_reverse_proxy_headers: Some(true),
+                        plugins: Some(vk_plugs.clone()),
+                        weight: Some(34_500),
+                        remark: Some(format!("@id:route-project-{ref_id}-ai-vk-{slug}")),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+
     // Storage (/storage/v1/upload/resumable & /storage/v1)
     let mut storage_headers = vec![
         format!("Host: {canonical_api_host}"),
@@ -1909,6 +1974,8 @@ mod tests {
                 delivery_optimization: Default::default(),
                 allowed_ips: Vec::new(),
                 extra_data_dials: Vec::new(),
+                ai_gateway_enabled: false,
+                ai_gateway_hosts: Vec::new(),
             }],
             frontends: Vec::new(),
             applications: Vec::new(),
@@ -1964,5 +2031,34 @@ mod tests {
             !proxy_headers.iter().any(|h| h.contains("{http.request.")),
             "legacy Caddy placeholder leaked into {proxy_headers:?}"
         );
+    }
+
+    #[test]
+    fn ai_gateway_routes_compile_with_600s_timeout_and_no_compression() {
+        let mut world = minimal_world_with_custom_route(CustomGatewayRouteSpec::default());
+        world.projects[0].ai_gateway_enabled = true;
+        world.projects[0].ai_gateway_hosts = vec!["ai.example.test".to_owned()];
+        let compiled = compile_world_to_pingap(&world).expect("compile world");
+
+        let ai_loc = compiled
+            .locations
+            .get("loc_route_project_demo_ai_gateway")
+            .expect("project ai gateway location");
+        assert_eq!(ai_loc.path.as_deref(), Some("/ai/v1"));
+        let up_name = ai_loc.upstream.as_deref().expect("ai upstream");
+        let up = compiled.upstreams.get(up_name).expect("upstream conf");
+        assert_eq!(up.read_timeout, Some(Duration::from_secs(600)));
+        let plugs = ai_loc.plugins.as_deref().unwrap_or(&[]);
+        assert!(
+            !plugs.iter().any(|p| p.contains("compress")),
+            "SSE AI route must not attach compression plugins: {plugs:?}"
+        );
+
+        let vk_chat = compiled
+            .locations
+            .get("loc_route_project_demo_ai_vk_chat")
+            .expect("vk chat location");
+        assert_eq!(vk_chat.host.as_deref(), Some("ai.example.test"));
+        assert_eq!(vk_chat.path.as_deref(), Some("/v1/chat/completions"));
     }
 }

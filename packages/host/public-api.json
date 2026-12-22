@@ -4,6 +4,36 @@
   "entrypoint": ".",
   "exports": [
     {
+      "name": "AiGatewayHookHandlers",
+      "kind": "type",
+      "signature": "export interface AiGatewayHookHandlers {\n    internalToken?: string;\n    onPreRequest?: (input: AiPreRequestHookInput) => Promise<AiPreRequestDecision> | AiPreRequestDecision;\n    onPostResponse?: (input: AiPostResponseHookInput) => Promise<void> | void;\n    onUsageBatch?: (events: AiUsageEventPayload[]) => Promise<void> | void;\n    onShadowReport?: (report: AiShadowReportPayload) => Promise<void> | void;\n}"
+    },
+    {
+      "name": "AiPostResponseHookInput",
+      "kind": "type",
+      "signature": "export interface AiPostResponseHookInput {\n    requestId: string;\n    projectRef: string;\n    virtualKeyId?: string | null;\n    providerId: string;\n    model: string;\n    status: number;\n    durationMs: number;\n    promptTokens: number;\n    completionTokens: number;\n    responsePreview?: string | null;\n}"
+    },
+    {
+      "name": "AiPreRequestDecision",
+      "kind": "type",
+      "signature": "export type AiPreRequestDecision = {\n    action: \"allow\";\n} | {\n    action: \"deny\";\n    status?: number;\n    code?: string;\n    message: string;\n} | {\n    action: \"mutate\";\n    payload?: Record<string, unknown>;\n    overrideModel?: string;\n    overrideUpstreamId?: string;\n};"
+    },
+    {
+      "name": "AiPreRequestHookInput",
+      "kind": "type",
+      "signature": "export interface AiPreRequestHookInput {\n    requestId: string;\n    projectRef: string;\n    virtualKeyId?: string | null;\n    endpoint: string;\n    model: string;\n    stream: boolean;\n    payload: Record<string, unknown>;\n}"
+    },
+    {
+      "name": "AiShadowReportPayload",
+      "kind": "type",
+      "signature": "export interface AiShadowReportPayload {\n    requestId: string;\n    projectRef: string;\n    primaryUpstreamId: string;\n    shadowUpstreamId: string;\n    model: string;\n    primaryStatus: number;\n    shadowStatus: number;\n    primaryLatencyMs: number;\n    shadowLatencyMs: number;\n    error?: string | null;\n}"
+    },
+    {
+      "name": "AiUsageEventPayload",
+      "kind": "type",
+      "signature": "export interface AiUsageEventPayload {\n    requestId: string;\n    projectRef: string;\n    virtualKeyId?: string | null;\n    providerId: string;\n    providerKind: string;\n    endpoint: string;\n    model: string;\n    promptTokens: number;\n    completionTokens: number;\n    cachedTokens: number;\n    totalTokens: number;\n    ttftMs?: number | null;\n    durationMs: number;\n    status: number;\n    stream: boolean;\n    aborted: boolean;\n    shadow: boolean;\n    timestampMs: number;\n}"
+    },
+    {
       "name": "ApplicationAspect",
       "kind": "type",
       "signature": "export type ApplicationAspect = (context: ApplicationAspectContext, next: () => unknown | Promise<unknown>) => unknown | Promise<unknown>;"
@@ -497,6 +527,11 @@
       "name": "computeJobBackoffMs",
       "kind": "value",
       "signature": "export declare function computeJobBackoffMs(attempts: number, baseDelayMs?: number, maxDelayMs?: number): number;"
+    },
+    {
+      "name": "createAiGatewayHookHandler",
+      "kind": "value",
+      "signature": "export declare function createAiGatewayHookHandler(handlers: AiGatewayHookHandlers, options?: {\n    prefix?: string;\n}): (req: Request) => Promise<Response>;"
     },
     {
       "name": "createApplication",

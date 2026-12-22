@@ -1,0 +1,595 @@
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiProviderKind {
+    Openai,
+    Anthropic,
+    Gemini,
+    Deepseek,
+    Openrouter,
+    Azure,
+    Bedrock,
+    Custom,
+}
+
+impl AiProviderKind {
+    pub const fn default_base_url(self) -> &'static str {
+        match self {
+            Self::Openai => "https://api.openai.com/v1",
+            Self::Anthropic => "https://api.anthropic.com/v1",
+            Self::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai",
+            Self::Deepseek => "https://api.deepseek.com/v1",
+            Self::Openrouter => "https://openrouter.ai/api/v1",
+            Self::Azure | Self::Bedrock | Self::Custom => "",
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::Deepseek => "deepseek",
+            Self::Openrouter => "openrouter",
+            Self::Azure => "azure",
+            Self::Bedrock => "bedrock",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUpstreamEntry {
+    pub id: String,
+    pub provider: AiProviderKind,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    pub api_key: String,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default = "default_weight")]
+    pub weight: u32,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub extra_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+impl Default for AiUpstreamEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            provider: AiProviderKind::Openai,
+            base_url: None,
+            api_key: String::new(),
+            default_model: None,
+            enabled: true,
+            priority: 0,
+            weight: default_weight(),
+            models: Vec::new(),
+            extra_headers: BTreeMap::new(),
+            timeout_ms: None,
+        }
+    }
+}
+
+impl AiUpstreamEntry {
+    pub fn matches_model(&self, model: &str) -> bool {
+        if self.models.is_empty() || model.trim().is_empty() {
+            return true;
+        }
+        self.models
+            .iter()
+            .any(|pat| matches_model_pattern(pat, model))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelRouteRule {
+    pub id: String,
+    pub pattern: String,
+    #[serde(default)]
+    pub upstream_ids: Vec<String>,
+    #[serde(default)]
+    pub fallback_upstream_ids: Vec<String>,
+    #[serde(default)]
+    pub rewrite_model: Option<String>,
+    #[serde(default)]
+    pub shadow_upstream_id: Option<String>,
+    #[serde(default)]
+    pub shadow_sample_rate: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiVirtualKeyConfig {
+    pub id: String,
+    pub key_sha256: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub owner_type: Option<String>,
+    #[serde(default)]
+    pub owner_id: Option<String>,
+    #[serde(default)]
+    pub rate_limit_rpm: Option<u32>,
+    #[serde(default)]
+    pub rate_limit_tpm: Option<u64>,
+    #[serde(default)]
+    pub budget_limit_usd_micros: Option<u64>,
+    #[serde(default)]
+    pub spent_usd_micros: u64,
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
+    #[serde(default)]
+    pub hooks_enabled: bool,
+    #[serde(default)]
+    pub expires_at_ms: Option<u64>,
+}
+
+impl AiVirtualKeyConfig {
+    pub fn is_budget_exceeded(&self) -> bool {
+        self.budget_limit_usd_micros
+            .is_some_and(|limit| self.spent_usd_micros >= limit)
+    }
+
+    pub fn allows_model(&self, model: &str) -> bool {
+        if self.allowed_models.is_empty() || model.trim().is_empty() {
+            return true;
+        }
+        self.allowed_models
+            .iter()
+            .any(|pat| matches_model_pattern(pat, model))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AiHookConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub pre_request_url: Option<String>,
+    #[serde(default)]
+    pub post_response_url: Option<String>,
+    #[serde(default)]
+    pub shadow_report_url: Option<String>,
+    #[serde(default)]
+    pub usage_webhook_url: Option<String>,
+    #[serde(default)]
+    pub internal_token: Option<String>,
+    #[serde(default = "default_hook_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_enabled")]
+    pub fail_open: bool,
+}
+
+const fn default_enabled() -> bool {
+    true
+}
+
+const fn default_weight() -> u32 {
+    100
+}
+
+const fn default_rpm() -> u32 {
+    120
+}
+
+const fn default_timeout_ms() -> u64 {
+    60_000
+}
+
+const fn default_hook_timeout_ms() -> u64 {
+    1_500
+}
+
+const fn default_circuit_cooldown_ms() -> u64 {
+    30_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAiGatewayConfig {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default = "default_rpm")]
+    pub rate_limit_rpm: u32,
+    #[serde(default)]
+    pub rate_limit_tpm: Option<u64>,
+    #[serde(default = "default_timeout_ms")]
+    pub request_timeout_ms: u64,
+    #[serde(default = "default_circuit_cooldown_ms")]
+    pub circuit_breaker_cooldown_ms: u64,
+    #[serde(default)]
+    pub allow_private_upstream: bool,
+    #[serde(default)]
+    pub upstreams: Vec<AiUpstreamEntry>,
+    #[serde(default)]
+    pub routes: Vec<AiModelRouteRule>,
+    #[serde(default)]
+    pub virtual_keys: Vec<AiVirtualKeyConfig>,
+    #[serde(default)]
+    pub hooks: AiHookConfig,
+}
+
+impl Default for ProjectAiGatewayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            revision: 0,
+            rate_limit_rpm: default_rpm(),
+            rate_limit_tpm: None,
+            request_timeout_ms: default_timeout_ms(),
+            circuit_breaker_cooldown_ms: default_circuit_cooldown_ms(),
+            allow_private_upstream: false,
+            upstreams: Vec::new(),
+            routes: Vec::new(),
+            virtual_keys: Vec::new(),
+            hooks: AiHookConfig::default(),
+        }
+    }
+}
+
+/// Redacted view returned by `GET /internal/v1/projects/:ref/ai/config` so plaintext secrets never leak.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactedProjectAiGatewayConfig {
+    pub enabled: bool,
+    pub revision: u64,
+    pub rate_limit_rpm: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit_tpm: Option<u64>,
+    pub request_timeout_ms: u64,
+    pub circuit_breaker_cooldown_ms: u64,
+    pub allow_private_upstream: bool,
+    pub upstream_count: usize,
+    pub route_count: usize,
+    pub virtual_key_count: usize,
+    pub hooks_enabled: bool,
+    pub providers: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedVirtualKey {
+    pub project_ref: String,
+    pub key: AiVirtualKeyConfig,
+}
+
+pub fn hash_virtual_key(raw_key: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_key.trim().as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub fn matches_model_pattern(pattern: &str, model: &str) -> bool {
+    let pat = pattern.trim();
+    let target = model.trim();
+    if pat.is_empty() || pat == "*" {
+        return true;
+    }
+    if let Some(prefix) = pat.strip_suffix('*') {
+        target.starts_with(prefix)
+    } else {
+        target == pat
+    }
+}
+
+fn is_safe_project_ref_for_filename(project_ref: &str) -> bool {
+    !project_ref.is_empty()
+        && project_ref.len() <= 64
+        && project_ref
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub struct AiGatewayRegistry {
+    configs: DashMap<String, Arc<ProjectAiGatewayConfig>>,
+    virtual_key_index: DashMap<String, (String, String)>,
+    env_allow_private_upstream: bool,
+    persist_dir: Option<PathBuf>,
+}
+
+impl Default for AiGatewayRegistry {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl AiGatewayRegistry {
+    pub fn from_env() -> Self {
+        let env_allow_private_upstream = std::env::var("AI_GATEWAY_ALLOW_PRIVATE_UPSTREAM")
+            .ok()
+            .is_some_and(|v| {
+                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            });
+        let persist_dir = std::env::var("AI_GATEWAY_STATE_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let registry = Self {
+            configs: DashMap::new(),
+            virtual_key_index: DashMap::new(),
+            env_allow_private_upstream,
+            persist_dir,
+        };
+        registry.load_all_from_disk();
+        registry
+    }
+
+    pub fn with_persist_dir(persist_dir: PathBuf) -> Self {
+        let env_allow_private_upstream = std::env::var("AI_GATEWAY_ALLOW_PRIVATE_UPSTREAM")
+            .ok()
+            .is_some_and(|v| {
+                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            });
+        let registry = Self {
+            configs: DashMap::new(),
+            virtual_key_index: DashMap::new(),
+            env_allow_private_upstream,
+            persist_dir: Some(persist_dir),
+        };
+        registry.load_all_from_disk();
+        registry
+    }
+
+    pub fn env_allow_private_upstream(&self) -> bool {
+        self.env_allow_private_upstream
+    }
+
+    pub fn upsert_config(&self, project_ref: &str, mut cfg: ProjectAiGatewayConfig) -> u64 {
+        let prev_rev = self
+            .configs
+            .get(project_ref)
+            .map(|c| c.revision)
+            .unwrap_or(0);
+        if cfg.revision <= prev_rev {
+            cfg.revision = prev_rev.saturating_add(1);
+        }
+        cfg.rate_limit_rpm = cfg.rate_limit_rpm.clamp(1, 100_000);
+        cfg.request_timeout_ms = cfg.request_timeout_ms.clamp(1_000, 600_000);
+        cfg.circuit_breaker_cooldown_ms = cfg.circuit_breaker_cooldown_ms.clamp(1_000, 300_000);
+        cfg.hooks.timeout_ms = cfg.hooks.timeout_ms.clamp(100, 30_000);
+        for upstream in &mut cfg.upstreams {
+            upstream.weight = upstream.weight.clamp(1, 10_000);
+        }
+        cfg.upstreams.sort_by_key(|u| u.priority);
+
+        // Remove stale virtual key index entries for this project
+        if let Some(old) = self.configs.get(project_ref) {
+            for vk in &old.virtual_keys {
+                let hash_lower = vk.key_sha256.trim().to_ascii_lowercase();
+                if let Some(entry) = self.virtual_key_index.get(&hash_lower) {
+                    if entry.value().0 == project_ref {
+                        drop(entry);
+                        self.virtual_key_index.remove(&hash_lower);
+                    }
+                }
+            }
+        }
+        for vk in &cfg.virtual_keys {
+            let hash_lower = vk.key_sha256.trim().to_ascii_lowercase();
+            if !hash_lower.is_empty() {
+                self.virtual_key_index
+                    .insert(hash_lower, (project_ref.to_owned(), vk.id.clone()));
+            }
+        }
+
+        let revision = cfg.revision;
+        let arc_cfg = Arc::new(cfg);
+        self.configs
+            .insert(project_ref.to_owned(), Arc::clone(&arc_cfg));
+
+        if let Some(ref dir) = self.persist_dir {
+            let _ = persist_config_atomic(dir, project_ref, &arc_cfg);
+        }
+        revision
+    }
+
+    pub fn get_config(&self, project_ref: &str) -> Option<Arc<ProjectAiGatewayConfig>> {
+        self.configs.get(project_ref).map(|c| Arc::clone(c.value()))
+    }
+
+    pub fn resolve_virtual_key(&self, raw_key: &str, now_ms: u64) -> Option<ResolvedVirtualKey> {
+        let trimmed = raw_key.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let digest = hash_virtual_key(trimmed);
+        let (project_ref, vk_id) = self.virtual_key_index.get(&digest)?.value().clone();
+        let cfg = self.get_config(&project_ref)?;
+        let vk = cfg.virtual_keys.iter().find(|k| {
+            k.id == vk_id
+                && k.enabled
+                && k.expires_at_ms.is_none_or(|exp| exp > now_ms)
+                && bool::from(
+                    k.key_sha256
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_bytes()
+                        .ct_eq(digest.as_bytes()),
+                )
+        })?;
+        Some(ResolvedVirtualKey {
+            project_ref,
+            key: vk.clone(),
+        })
+    }
+
+    pub fn load_all_from_disk(&self) -> usize {
+        let Some(ref dir) = self.persist_dir else {
+            return 0;
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut loaded = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_safe_project_ref_for_filename(stem) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let Ok(cfg) = serde_json::from_slice::<ProjectAiGatewayConfig>(&bytes) else {
+                continue;
+            };
+            self.load_in_memory(stem, cfg);
+            loaded += 1;
+        }
+        loaded
+    }
+
+    fn load_in_memory(&self, project_ref: &str, mut cfg: ProjectAiGatewayConfig) {
+        cfg.rate_limit_rpm = cfg.rate_limit_rpm.clamp(1, 100_000);
+        cfg.request_timeout_ms = cfg.request_timeout_ms.clamp(1_000, 600_000);
+        cfg.circuit_breaker_cooldown_ms = cfg.circuit_breaker_cooldown_ms.clamp(1_000, 300_000);
+        cfg.hooks.timeout_ms = cfg.hooks.timeout_ms.clamp(100, 30_000);
+        for upstream in &mut cfg.upstreams {
+            upstream.weight = upstream.weight.clamp(1, 10_000);
+        }
+        cfg.upstreams.sort_by_key(|u| u.priority);
+        for vk in &cfg.virtual_keys {
+            let hash_lower = vk.key_sha256.trim().to_ascii_lowercase();
+            if !hash_lower.is_empty() {
+                self.virtual_key_index
+                    .insert(hash_lower, (project_ref.to_owned(), vk.id.clone()));
+            }
+        }
+        self.configs.insert(project_ref.to_owned(), Arc::new(cfg));
+    }
+
+    pub fn redacted_view(&self, project_ref: &str) -> RedactedProjectAiGatewayConfig {
+        let Some(cfg) = self.get_config(project_ref) else {
+            return RedactedProjectAiGatewayConfig {
+                enabled: false,
+                revision: 0,
+                rate_limit_rpm: default_rpm(),
+                rate_limit_tpm: None,
+                request_timeout_ms: default_timeout_ms(),
+                circuit_breaker_cooldown_ms: default_circuit_cooldown_ms(),
+                allow_private_upstream: self.env_allow_private_upstream,
+                upstream_count: 0,
+                route_count: 0,
+                virtual_key_count: 0,
+                hooks_enabled: false,
+                providers: Vec::new(),
+            };
+        };
+        RedactedProjectAiGatewayConfig {
+            enabled: cfg.enabled,
+            revision: cfg.revision,
+            rate_limit_rpm: cfg.rate_limit_rpm,
+            rate_limit_tpm: cfg.rate_limit_tpm,
+            request_timeout_ms: cfg.request_timeout_ms,
+            circuit_breaker_cooldown_ms: cfg.circuit_breaker_cooldown_ms,
+            allow_private_upstream: cfg.allow_private_upstream || self.env_allow_private_upstream,
+            upstream_count: cfg.upstreams.len(),
+            route_count: cfg.routes.len(),
+            virtual_key_count: cfg.virtual_keys.len(),
+            hooks_enabled: cfg.hooks.enabled,
+            providers: cfg
+                .upstreams
+                .iter()
+                .filter(|u| u.enabled)
+                .map(|u| format!("{}:{}", u.id, u.provider.as_str()))
+                .collect(),
+        }
+    }
+}
+
+fn persist_config_atomic(
+    dir: &Path,
+    project_ref: &str,
+    cfg: &ProjectAiGatewayConfig,
+) -> std::io::Result<()> {
+    if !is_safe_project_ref_for_filename(project_ref) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid project_ref for persistence",
+        ));
+    }
+    std::fs::create_dir_all(dir)?;
+    let target = dir.join(format!("{project_ref}.json"));
+    let tmp = dir.join(format!(
+        "{project_ref}.json.tmp.{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let bytes = serde_json::to_vec_pretty(cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, &target)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn persistent_registry_roundtrips_and_resolves_virtual_keys() {
+        let dir = TempDir::new().unwrap();
+        let reg = AiGatewayRegistry::with_persist_dir(dir.path().to_path_buf());
+        let raw_vk = "sk-ely-live-secret-999";
+        let rev = reg.upsert_config(
+            "proj_alpha",
+            ProjectAiGatewayConfig {
+                enabled: true,
+                rate_limit_rpm: 240,
+                rate_limit_tpm: Some(100_000),
+                virtual_keys: vec![AiVirtualKeyConfig {
+                    id: "vk_team_a".to_owned(),
+                    key_sha256: hash_virtual_key(raw_vk),
+                    enabled: true,
+                    owner_type: Some("team".to_owned()),
+                    owner_id: Some("team_1".to_owned()),
+                    rate_limit_rpm: Some(60),
+                    rate_limit_tpm: Some(25_000),
+                    budget_limit_usd_micros: Some(10_000_000),
+                    spent_usd_micros: 0,
+                    allowed_models: vec!["gpt-*".to_owned()],
+                    hooks_enabled: false,
+                    expires_at_ms: Some(9_999_999_999_999),
+                }],
+                ..ProjectAiGatewayConfig::default()
+            },
+        );
+        assert_eq!(rev, 1);
+
+        // Reload from disk into a fresh registry instance
+        let reloaded = AiGatewayRegistry::with_persist_dir(dir.path().to_path_buf());
+        let resolved = reloaded
+            .resolve_virtual_key(raw_vk, 1_000)
+            .expect("virtual key should resolve after reload");
+        assert_eq!(resolved.project_ref, "proj_alpha");
+        assert_eq!(resolved.key.id, "vk_team_a");
+        assert!(resolved.key.allows_model("gpt-4o-mini"));
+        assert!(!resolved.key.allows_model("claude-sonnet-4"));
+        assert!(reloaded.resolve_virtual_key("sk-wrong", 1_000).is_none());
+    }
+}

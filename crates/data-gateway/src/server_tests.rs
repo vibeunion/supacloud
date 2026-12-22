@@ -95,6 +95,8 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
     let locks: Arc<dyn DistributedLockPort> = Arc::new(InMemoryLockStore::default());
 
     let closed_loopback = format!("{}://127.0.0.1:9", "http");
+    let ai_engine = Arc::new(AiGatewayEngine::default());
+    let ai_gateway = Arc::clone(&ai_engine.registry);
     Arc::new(DataGatewayState {
         snapshots: Arc::new(SnapshotRegistry::new(store, key, snap)),
         queue: Arc::new(NoopQueue),
@@ -104,7 +106,8 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
         locks,
         rate_limiter: Arc::new(TenantGcraRateLimiter::new()),
         jwt_verifier: Arc::new(UnifiedJwtVerifier::default()),
-        ai_gateway: Arc::new(AiGatewayRegistry::default()),
+        ai_gateway,
+        ai_engine,
         frontend_plane: Arc::new(FrontendReleaseServer::new(
             tmp.path().join("frontend-deployments"),
         )),
@@ -989,6 +992,7 @@ async fn asymmetric_jwks_jwt_governor_gcra_moka_singleflight_ai_failover_sse_fro
                     default_model: Some("gpt-4o-mini".to_owned()),
                     enabled: true,
                     priority: 1,
+                    ..Default::default()
                 },
                 AiUpstreamEntry {
                     id: "backup-claude".to_owned(),
@@ -998,8 +1002,10 @@ async fn asymmetric_jwks_jwt_governor_gcra_moka_singleflight_ai_failover_sse_fro
                     default_model: Some("claude-sonnet".to_owned()),
                     enabled: true,
                     priority: 2,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         },
     );
 
@@ -1225,6 +1231,7 @@ async fn storage_security_endpoints_work_over_uds() {
         rate_limiter: Arc::new(TenantGcraRateLimiter::new()),
         jwt_verifier: Arc::new(UnifiedJwtVerifier::new(None)),
         ai_gateway: Arc::new(AiGatewayRegistry::from_env()),
+        ai_engine: Arc::new(AiGatewayEngine::default()),
         frontend_plane: Arc::new(FrontendReleaseServer::from_env(tmp.path())),
         worker_supervisor_url: format!("{}://127.0.0.1:9", "http"),
         storage_upstream_url: format!("{}://127.0.0.1:9", "http"),
@@ -1869,4 +1876,244 @@ fn resolve_project_ref_header_accepts_gateway_x_project_ref_before_host() {
         resolve_project_ref_header(&host_only).expect("host subdomain should still resolve"),
         "vxmnblbzsxzutzrjntyu"
     );
+}
+
+#[tokio::test]
+async fn ai_gateway_virtual_key_sse_usage_tap_bun_hooks_tpm_and_shadow_mirror_work() {
+    use crate::ai_gateway::{
+        hash_virtual_key, AiHookConfig, AiModelRouteRule, AiProviderKind, AiUpstreamEntry,
+        AiVirtualKeyConfig, ProjectAiGatewayConfig,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let shadow_hits = Arc::new(AtomicUsize::new(0));
+    let shadow_hits_c = Arc::clone(&shadow_hits);
+
+    let mock_router = Router::new()
+        .route(
+            "/primary/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                let model = body["model"].as_str().unwrap_or("unknown").to_owned();
+                let sse = format!(
+                    "data: {{\"id\":\"cmpl_1\",\"object\":\"chat.completion.chunk\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"hi\"}}}}]}}\n\n\
+                     data: {{\"id\":\"cmpl_1\",\"object\":\"chat.completion.chunk\",\"model\":\"{model}\",\"choices\":[],\"usage\":{{\"prompt_tokens\":12,\"completion_tokens\":5,\"total_tokens\":17}}}}\n\n\
+                     data: [DONE]\n\n"
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/shadow/chat/completions",
+            post(|| async { Json(json!({ "id": "sh_1", "choices": [] })) }),
+        )
+        .route(
+            "/hooks/pre",
+            post(|Json(input): Json<Value>| async move {
+                let prompt_txt = input["payload"]["messages"][0]["content"]
+                    .as_str()
+                    .unwrap_or("");
+                if prompt_txt.contains("BLOCK_ME") {
+                    return Json(json!({
+                        "action": "deny",
+                        "status": 403,
+                        "code": "CONTENT_POLICY_DENIED",
+                        "message": "Blocked by Bun governance hook"
+                    }));
+                }
+                Json(json!({
+                    "action": "mutate",
+                    "overrideModel": "gpt-4o-mini-rewritten"
+                }))
+            }),
+        )
+        .route(
+            "/hooks/shadow",
+            post(move |Json(_report): Json<Value>| {
+                let c = Arc::clone(&shadow_hits_c);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+    let mock_base = serve_test_router(mock_router).await;
+
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, String::new());
+    let raw_vk = "sk-supa-vk-live-001";
+    let raw_vk_exhausted = "sk-supa-vk-exhausted-002";
+
+    state.ai_gateway.upsert_config(
+        PROJECT,
+        ProjectAiGatewayConfig {
+            enabled: true,
+            rate_limit_rpm: 120,
+            rate_limit_tpm: Some(50_000),
+            request_timeout_ms: 5_000,
+            allow_private_upstream: true,
+            upstreams: vec![
+                AiUpstreamEntry {
+                    id: "up-primary".to_owned(),
+                    provider: AiProviderKind::Custom,
+                    base_url: Some(format!("{mock_base}/primary")),
+                    api_key: "sk-p".to_owned(),
+                    default_model: Some("gpt-4o-mini".to_owned()),
+                    models: vec!["gpt-*".to_owned()],
+                    priority: 1,
+                    ..Default::default()
+                },
+                AiUpstreamEntry {
+                    id: "up-shadow".to_owned(),
+                    provider: AiProviderKind::Custom,
+                    base_url: Some(format!("{mock_base}/shadow")),
+                    api_key: "sk-s".to_owned(),
+                    default_model: Some("gpt-4o-mini".to_owned()),
+                    priority: 2,
+                    ..Default::default()
+                },
+            ],
+            routes: vec![AiModelRouteRule {
+                id: "r-gpt".to_owned(),
+                pattern: "gpt-*".to_owned(),
+                upstream_ids: vec!["up-primary".to_owned()],
+                fallback_upstream_ids: vec![],
+                rewrite_model: None,
+                shadow_upstream_id: Some("up-shadow".to_owned()),
+                shadow_sample_rate: 1.0,
+            }],
+            virtual_keys: vec![
+                AiVirtualKeyConfig {
+                    id: "vk-main".to_owned(),
+                    key_sha256: hash_virtual_key(raw_vk),
+                    enabled: true,
+                    owner_type: Some("user".to_owned()),
+                    owner_id: Some("u_1".to_owned()),
+                    rate_limit_rpm: Some(60),
+                    rate_limit_tpm: Some(10_000),
+                    budget_limit_usd_micros: Some(5_000_000),
+                    spent_usd_micros: 0,
+                    allowed_models: vec!["gpt-*".to_owned()],
+                    hooks_enabled: true,
+                    expires_at_ms: None,
+                },
+                AiVirtualKeyConfig {
+                    id: "vk-broke".to_owned(),
+                    key_sha256: hash_virtual_key(raw_vk_exhausted),
+                    enabled: true,
+                    owner_type: None,
+                    owner_id: None,
+                    rate_limit_rpm: None,
+                    rate_limit_tpm: None,
+                    budget_limit_usd_micros: Some(100),
+                    spent_usd_micros: 100,
+                    allowed_models: vec![],
+                    hooks_enabled: false,
+                    expires_at_ms: None,
+                },
+            ],
+            hooks: AiHookConfig {
+                enabled: true,
+                pre_request_url: Some(format!("{mock_base}/hooks/pre")),
+                post_response_url: None,
+                shadow_report_url: Some(format!("{mock_base}/hooks/shadow")),
+                usage_webhook_url: None,
+                internal_token: Some("hook-secret".to_owned()),
+                timeout_ms: 2_000,
+                fail_open: false,
+            },
+            ..Default::default()
+        },
+    );
+
+    let gw = serve_test_router(build_data_gateway_router(state.clone())).await;
+    let client = reqwest::Client::new();
+
+    // 1. Drop-in /v1/models with Virtual Key (no x-project-ref needed)
+    let models_resp: Value = client
+        .get(format!("{gw}/v1/models"))
+        .bearer_auth(raw_vk)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(models_resp["object"], "list");
+
+    // 2. Budget-exhausted Virtual Key returns 402 Payment Required
+    let broke_resp = client
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth(raw_vk_exhausted)
+        .json(&json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "hi" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(broke_resp.status().as_u16(), 402);
+
+    // 3. Disallowed model for VK returns 403
+    let disallowed_resp = client
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth(raw_vk)
+        .json(&json!({ "model": "claude-3-5-sonnet", "messages": [{ "role": "user", "content": "hi" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disallowed_resp.status().as_u16(), 403);
+
+    // 4. Bun pre_request hook denies BLOCK_ME payload
+    let denied_resp = client
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth(raw_vk)
+        .json(&json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "BLOCK_ME" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied_resp.status().as_u16(), 403);
+
+    // 5. SSE stream via Virtual Key + pre_request mutate + usage tap + async shadow mirror
+    let ok_resp = client
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth(raw_vk)
+        .json(&json!({ "model": "gpt-4o-mini", "stream": true, "messages": [{ "role": "user", "content": "hello" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status().as_u16(), 200);
+    let sse_body = ok_resp.text().await.unwrap();
+    assert!(sse_body.contains("gpt-4o-mini-rewritten"));
+    assert!(sse_body.contains("data: [DONE]"));
+
+    // Wait briefly for async shadow mirror & SSE tap completion
+    for _ in 0..30 {
+        if shadow_hits.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(shadow_hits.load(Ordering::SeqCst) >= 1);
+
+    // 6. Verify usage event recorded in /internal/v1/projects/:ref/ai/usage/recent
+    let usage_resp: Value = client
+        .get(format!(
+            "{gw}/internal/v1/projects/{PROJECT}/ai/usage/recent?limit=10"
+        ))
+        .header("x-supacloud-internal-auth", TEST_PGREDIS_SECRET)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let events = usage_resp["events"].as_array().unwrap();
+    assert!(!events.is_empty());
+    assert_eq!(events[0]["virtualKeyId"], "vk-main");
+    assert_eq!(events[0]["promptTokens"], 12);
+    assert_eq!(events[0]["completionTokens"], 5);
+    assert_eq!(events[0]["totalTokens"], 17);
+    assert_eq!(events[0]["stream"], true);
+    assert_eq!(events[0]["aborted"], false);
 }

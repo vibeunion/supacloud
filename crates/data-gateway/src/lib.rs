@@ -153,6 +153,16 @@ pub async fn run_data_gateway_from_env() {
         .or_else(|_| std::env::var("MANAGEMENT_API_URL"))
         .unwrap_or_else(|_| "http://127.0.0.1:9090".to_owned());
 
+    let http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .build()
+        .expect("http client");
+    let ai_engine = Arc::new(ai_gateway::AiGatewayEngine::from_env_with_state_dir(
+        Some(state_dir.join("ai-gateway")),
+        http_client.clone(),
+    ));
+    let ai_gateway = Arc::clone(&ai_engine.registry);
+
     let jwt_secret_str = std::env::var("JWT_SECRET").ok().filter(|s| !s.is_empty());
     let shared_state = Arc::new(server::DataGatewayState {
         snapshots,
@@ -165,7 +175,8 @@ pub async fn run_data_gateway_from_env() {
         jwt_verifier: Arc::new(supacloud_runtime_core::jwt::UnifiedJwtVerifier::new(
             jwt_secret_str.clone(),
         )),
-        ai_gateway: Arc::new(ai_gateway::AiGatewayRegistry::from_env()),
+        ai_gateway,
+        ai_engine,
         frontend_plane: Arc::new(frontend_plane::FrontendReleaseServer::from_env(&state_dir)),
         worker_supervisor_url: std::env::var("WORKER_SUPERVISOR_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:9114".to_owned()),
@@ -192,10 +203,7 @@ pub async fn run_data_gateway_from_env() {
         jwt_secret_fallback: jwt_secret_str.map(String::into_bytes),
         internal_token,
         platform_capability_secret,
-        http: reqwest::Client::builder()
-            .timeout(Duration::from_secs(300))
-            .build()
-            .expect("http client"),
+        http: http_client,
         worker_supervisor_http: build_worker_supervisor_uds_http_client(),
     });
 

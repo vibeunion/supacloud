@@ -398,3 +398,13 @@ export type {
   BunNativeClusterWorkerReadyMessage,
   BunNativeClusterWorkerStartupMessage,
 } from "./cluster.js";
+
+export { createAiGatewayHookHandler } from "./ai-gateway-hooks.js";
+export type {
+  AiGatewayHookHandlers,
+  AiPostResponseHookInput,
+  AiPreRequestDecision,
+  AiPreRequestHookInput,
+  AiShadowReportPayload,
+  AiUsageEventPayload,
+} from "./ai-gateway-hooks.js";

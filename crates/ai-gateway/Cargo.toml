@@ -1,0 +1,31 @@
+[package]
+name = "supacloud-ai-gateway"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Production Rust AI Gateway Data-Plane: persistent multi-tenant Virtual Key snapshots, weighted model routing, failure-class circuit breakers, TPM/RPM/budget guards, multimodal/tool/reasoning protocol translation, zero-buffering SSE usage extraction, and Rust-to-Bun governance hooks & shadow mirroring"
+
+[lib]
+name = "supacloud_ai_gateway"
+path = "src/lib.rs"
+
+[dependencies]
+supacloud-runtime-core.workspace = true
+axum.workspace = true
+bytes.workspace = true
+dashmap.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+metrics.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
