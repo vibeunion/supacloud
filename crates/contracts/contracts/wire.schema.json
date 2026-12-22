@@ -67,7 +67,7 @@
         },
         "OpaqueKeyDigestEntry": {
           "additionalProperties": false,
-          "description": "SHA-256 digest record for opaque `sb_publishable_*` / `sb_secret_*` keys\nso `supacloud-data-gateway` authenticates directly without calling Management API\nor storing plaintext keys in the snapshot.",
+          "description": "SHA-256 digest of a project API key (`sb_*` or legacy `anon` / `service_role` JWT)\nso `supacloud-data-gateway` authenticates directly without calling Management API\nor storing plaintext keys in the snapshot.",
           "properties": {
             "digestSha256": {
               "type": "string"
