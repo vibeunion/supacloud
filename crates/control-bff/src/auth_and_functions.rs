@@ -114,22 +114,11 @@ fn legacy_auth_config_response(auth: &serde_json::Value) -> serde_json::Value {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(fallback)
     };
-    let integer_or = |key: &str, fallback: i64| {
-        get(key)
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(fallback)
-    };
     let integer_alias_or = |primary: &str, alias: &str, fallback: i64| {
         get_present(primary)
             .or_else(|| get_present(alias))
             .and_then(serde_json::Value::as_i64)
             .unwrap_or(fallback)
-    };
-    let string_or_empty = |key: &str| {
-        get(key)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_owned()
     };
     let nullable_or = |key: &str| get(key).cloned().unwrap_or(serde_json::Value::Null);
 
