@@ -1223,6 +1223,8 @@ async fn handle_function_dispatch(
         .filter(|q| !q.is_empty())
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
+    // The background queue and telemetry keep the original subpath shape; only
+    // direct upstream forwarding normalizes a root dispatch to avoid a trailing slash.
     let path_with_query = format!("{subpath}{query_suffix}");
     let target_path_with_query = forwarded_subpath_with_query(&subpath, &query_suffix);
 
