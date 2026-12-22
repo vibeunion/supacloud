@@ -958,6 +958,17 @@ fn copy_upstream_response_headers(upstream: &reqwest::header::HeaderMap, out: &m
     }
 }
 
+fn forwarded_subpath_with_query(subpath: &str, query_suffix: &str) -> String {
+    // Root dispatches arrive as "/"; worker-supervisor and edge-runtime root
+    // routes must not carry a trailing slash (Axum matches /dispatch/{ref}/{slug}
+    // exactly, while /dispatch/{ref}/{slug}/ returns 404).
+    if subpath == "/" {
+        query_suffix.to_owned()
+    } else {
+        format!("{subpath}{query_suffix}")
+    }
+}
+
 fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, DataGatewayError> {
     if let Some(explicit) = headers
         .get("x-supacloud-project-ref")
@@ -1212,7 +1223,10 @@ async fn handle_function_dispatch(
         .filter(|q| !q.is_empty())
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
+    // The background queue and telemetry keep the original subpath shape; only
+    // direct upstream forwarding normalizes a root dispatch to avoid a trailing slash.
     let path_with_query = format!("{subpath}{query_suffix}");
+    let target_path_with_query = forwarded_subpath_with_query(&subpath, &query_suffix);
 
     if is_background_invocation(&tenant, &slug, &subpath) {
         let task_id = Uuid::new_v4().to_string();
@@ -1277,7 +1291,7 @@ async fn handle_function_dispatch(
             "{}/functions/v1/{}{}",
             dev.upstream_origin.trim_end_matches('/'),
             slug,
-            path_with_query
+            target_path_with_query
         )
     } else {
         format!(
@@ -1285,7 +1299,7 @@ async fn handle_function_dispatch(
             state.worker_supervisor_url.trim_end_matches('/'),
             project_ref,
             slug,
-            path_with_query
+            target_path_with_query
         )
     };
 
