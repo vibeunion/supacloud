@@ -58,8 +58,7 @@ fn elapsed_ms(started: Instant) -> u64 {
 }
 
 fn first_keyword(sql: &str) -> String {
-    sql.trim()
-        .split_whitespace()
+    sql.split_whitespace()
         .next()
         .unwrap_or("SQL")
         .trim_matches(|c: char| !c.is_ascii_alphabetic())
@@ -202,15 +201,13 @@ fn outcome_from_messages(
             SimpleQueryMessage::CommandComplete(count) => {
                 row_count = count;
             }
-            SimpleQueryMessage::RowDescription(columns) => {
-                if fields.is_none() {
-                    fields = Some(
-                        columns
-                            .iter()
-                            .map(|column| column.name().to_owned())
-                            .collect(),
-                    );
-                }
+            SimpleQueryMessage::RowDescription(columns) if fields.is_none() => {
+                fields = Some(
+                    columns
+                        .iter()
+                        .map(|column| column.name().to_owned())
+                        .collect(),
+                );
             }
             _ => {}
         }

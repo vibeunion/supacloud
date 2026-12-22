@@ -822,7 +822,7 @@ pub async fn delete_project_secret(
         return resp;
     }
     if let Err(resp) =
-        delete_project_secret_names(&state, &project_ref, &[secret_name.clone()]).await
+        delete_project_secret_names(&state, &project_ref, std::slice::from_ref(&secret_name)).await
     {
         return resp;
     }
