@@ -24,7 +24,7 @@ function makeCoreManifest(arch: "amd64" | "arm64" = "arm64"): OfflineBundleManif
     const upgradeClass = classifyComponentUpgradeRisk(id);
     return {
       id,
-      version: id === "postrust" ? "3.5.0+supacloud.1" : "0.159.0",
+      version: id === "postrust" ? "3.5.0+supacloud.2" : "0.159.0",
       category: "core",
       delivery_kind:
         id === "postgres"
