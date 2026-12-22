@@ -447,6 +447,118 @@
         }
       }
     },
+    "ai": {
+      "type": "object",
+      "description": "Declarative AI gateway configuration: logical model aliases, budgets, MCP servers and outbound egress policy. Compiled into the control-bff AI Gateway control payload.",
+      "additionalProperties": false,
+      "properties": {
+        "models": {
+          "type": "object",
+          "description": "Logical model aliases referenced by applications and compiled into AI Gateway routing.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider", "model"],
+            "properties": {
+              "provider": { "type": "string", "minLength": 1 },
+              "model": { "type": "string", "minLength": 1 },
+              "fallback": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": { "type": "string", "minLength": 1 }
+                  }
+                ],
+                "description": "Logical model alias(es) to try when the primary model fails; must reference other entries in ai.models without cycles."
+              },
+              "secret_ref": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Reference to a stored secret for the provider credential. Never inline API keys."
+              },
+              "timeout_ms": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 600000
+              },
+              "declarative_adapter": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  { "type": "boolean" }
+                ],
+                "description": "Optional declarative provider adapter identifier or enable flag."
+              }
+            }
+          }
+        },
+        "budget": {
+          "type": "object",
+          "description": "Project AI usage budget and overage behavior.",
+          "additionalProperties": false,
+          "properties": {
+            "rpm_limit": { "type": "integer", "minimum": 1 },
+            "tpm_limit": { "type": "integer", "minimum": 1 },
+            "monthly_usd_limit": { "type": "number", "minimum": 0 },
+            "on_exceed": { "type": "string", "enum": ["reject", "degrade"] }
+          }
+        },
+        "mcp": {
+          "type": "object",
+          "description": "MCP servers exposed through the project AI Gateway.",
+          "additionalProperties": false,
+          "properties": {
+            "servers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["url", "transport"],
+                "properties": {
+                  "url": { "type": "string", "format": "uri", "minLength": 1 },
+                  "transport": { "type": "string", "enum": ["sse", "streamable-http"] },
+                  "secret_ref": { "type": "string", "minLength": 1 },
+                  "allowed_tools": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "denied_tools": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "egress": {
+          "type": "object",
+          "description": "Outbound network policy for AI Gateway traffic.",
+          "additionalProperties": false,
+          "properties": {
+            "allowed_hosts": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "fallback_sidecar": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "base_url"],
+              "properties": {
+                "kind": { "type": "string", "enum": ["elygate", "custom"] },
+                "base_url": { "type": "string", "format": "uri", "minLength": 1 },
+                "secret_ref": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
     "dev": {
       "type": "object",
       "description": "Remote test-server dev sync configuration.",
