@@ -143,6 +143,10 @@ fn parse_env_file(path: &Path) -> BTreeMap<String, String> {
     let Ok(content) = fs::read_to_string(path) else {
         return BTreeMap::new();
     };
+    parse_env_content(&content)
+}
+
+fn parse_env_content(content: &str) -> BTreeMap<String, String> {
     let mut values = BTreeMap::new();
     for line in content.lines() {
         let trimmed = line.trim();
@@ -156,16 +160,44 @@ fn parse_env_file(path: &Path) -> BTreeMap<String, String> {
         if key.is_empty() {
             continue;
         }
-        let mut value = raw_value.trim().to_owned();
-        if value.len() >= 2
-            && ((value.starts_with('"') && value.ends_with('"'))
-                || (value.starts_with('\'') && value.ends_with('\'')))
+        let raw_value = raw_value.trim();
+        let value = if raw_value.len() >= 2
+            && raw_value.starts_with('"')
+            && raw_value.ends_with('"')
         {
-            value = value[1..value.len() - 1].to_owned();
-        }
+            unescape_systemd_double_quoted(&raw_value[1..raw_value.len() - 1])
+        } else if raw_value.len() >= 2 && raw_value.starts_with('\'') && raw_value.ends_with('\'') {
+            raw_value[1..raw_value.len() - 1].to_owned()
+        } else {
+            raw_value.to_owned()
+        };
         values.insert(key.to_owned(), value);
     }
     values
+}
+
+fn unescape_systemd_double_quoted(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 fn opaque_key_entry(
@@ -186,12 +218,24 @@ fn opaque_key_entry(
 }
 
 fn parse_public_jwks(env: &BTreeMap<String, String>) -> Vec<JwksRsaOrEcPublicKey> {
-    let Some(raw) = env.get("JWT_KEYS") else {
-        return Vec::new();
-    };
-    let Ok(serde_json::Value::Array(keys)) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return Vec::new();
-    };
+    // Tenant env carries the public JWKS under JWT_JWKS as {"keys": [...]}
+    // (including legacy symmetric "oct" keys that must never enter the snapshot).
+    // Keep JWT_KEYS array parsing for legacy local-auth env files.
+    let keys = env
+        .get("JWT_JWKS")
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|value| match value {
+            serde_json::Value::Object(mut map) => map.remove("keys"),
+            serde_json::Value::Array(keys) => Some(serde_json::Value::Array(keys)),
+            _ => None,
+        })
+        .and_then(|value| value.as_array().cloned())
+        .or_else(|| {
+            env.get("JWT_KEYS")
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .and_then(|value| value.as_array().cloned())
+        })
+        .unwrap_or_default();
     let mut out = Vec::new();
     for key in keys {
         let Some(obj) = key.as_object() else {
@@ -206,6 +250,9 @@ fn parse_public_jwks(env: &BTreeMap<String, String>) -> Vec<JwksRsaOrEcPublicKey
         let Some(kty) = str_field("kty") else {
             continue;
         };
+        if kty != "EC" && kty != "RSA" {
+            continue;
+        }
         let Some(alg) = str_field("alg") else {
             continue;
         };
@@ -526,4 +573,62 @@ pub async fn migrate_unexpired_idempotency_keys(
         }
     }
     Ok(migrated_total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_env_content_unescapes_systemd_double_quoted_json() {
+        let env = parse_env_content(
+            r#"
+# comment
+JWT_JWKS="{\"keys\":[{\"kty\":\"EC\",\"kid\":\"k1\"}]}"
+SINGLE='{"keys":[]}'
+PLAIN=value
+"#,
+        );
+        assert_eq!(
+            env.get("JWT_JWKS").map(String::as_str),
+            Some(r#"{"keys":[{"kty":"EC","kid":"k1"}]}"#)
+        );
+        assert_eq!(
+            env.get("SINGLE").map(String::as_str),
+            Some(r#"{"keys":[]}"#)
+        );
+        assert_eq!(env.get("PLAIN").map(String::as_str), Some("value"));
+    }
+
+    #[test]
+    fn parse_public_jwks_reads_jwt_jwks_and_skips_symmetric_keys() {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "JWT_JWKS".to_owned(),
+            r#"{"keys":[{"kty":"oct","kid":"legacy-hs256","alg":"HS256","k":"secret"},{"kty":"EC","kid":"k1","alg":"ES256","crv":"P-256","x":"x1","y":"y1"}]}"#.to_owned(),
+        );
+        let keys = parse_public_jwks(&env);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].kid, "k1");
+        assert_eq!(keys[0].kty, "EC");
+        assert_eq!(keys[0].alg, "ES256");
+        assert_eq!(keys[0].crv.as_deref(), Some("P-256"));
+        assert_eq!(keys[0].x.as_deref(), Some("x1"));
+        assert_eq!(keys[0].y.as_deref(), Some("y1"));
+    }
+
+    #[test]
+    fn parse_public_jwks_falls_back_to_legacy_jwt_keys_array() {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "JWT_KEYS".to_owned(),
+            r#"[{"kty":"RSA","kid":"rsa1","alg":"RS256","n":"n1","e":"AQAB"}]"#.to_owned(),
+        );
+        let keys = parse_public_jwks(&env);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].kid, "rsa1");
+        assert_eq!(keys[0].kty, "RSA");
+        assert_eq!(keys[0].n.as_deref(), Some("n1"));
+        assert_eq!(keys[0].e.as_deref(), Some("AQAB"));
+    }
 }
