@@ -19,14 +19,14 @@ SUPACLOUD_POSTRUST_RUST_DIST_SHA256_X86_64="24ba1338a2d35c5a3247936546429e163fa6
 SUPACLOUD_POSTRUST_RUST_DIST_SHA256_AARCH64="f00ba576645cef658e1deed96fab8f707958e9d58808b16343448b5d1c4f7407"
 
 # Published temporary layer. It carries the null-RPC, form-encoded query-string
-# and GraphQL type-name fixes. scripts/build_postrust_temporary_fixes.sh
-# reproduces these digests with Rust 1.94.1. That toolchain is not
-# SUPACLOUD_POSTRUST_RUSTC_VERSION.
-SUPACLOUD_POSTRUST_TEMPORARY_VERSION="v3.5.0+supacloud.1"
-SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG="postrust-v3.5.0-supacloud.1"
-SUPACLOUD_POSTRUST_TEMPORARY_LAYER_URL="https://github.com/vibeunion/supacloud/releases/download/postrust-v3.5.0-supacloud.1/postrust-v3.5.0-supacloud.1-linux-amd64.tar.gz"
-SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256="6effe24d78562bac5642ac5cbde4bea0c654b3bad2a0e94acbe43d63395583ff"
-SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256="917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760"
+# and GraphQL type-name fixes plus the sqlx 0.9.1 pool/transaction fixes.
+# scripts/build_postrust_temporary_fixes.sh reproduces these digests with
+# Rust 1.94.1. That toolchain is not SUPACLOUD_POSTRUST_RUSTC_VERSION.
+SUPACLOUD_POSTRUST_TEMPORARY_VERSION="v3.5.0+supacloud.2"
+SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG="postrust-v3.5.0-supacloud.2"
+SUPACLOUD_POSTRUST_TEMPORARY_LAYER_URL="https://github.com/vibeunion/supacloud/releases/download/postrust-v3.5.0-supacloud.2/postrust-v3.5.0-supacloud.2-linux-amd64.tar.gz"
+SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256="a5792beff02fcde9acd15ce41bc9e381fa59f26a231ac4e332b4c621024f0cdc"
+SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256="db11b7d7f2091a5c0a84d58e81be001330ee163e48dc3f7e9a29f0bfda13daf6"
 
 # Official v3.5.0 image. SupaCloud does not install this unpatched member.
 SUPACLOUD_POSTRUST_UNPATCHED_IMAGE="docker.io/postrust/postrust:v3.5.0"

@@ -3,7 +3,7 @@
 # Postrust v3.5.0 (MIT, Copyright 2024 Postrust Contributors).
 # Official release: https://github.com/postrust/postrust/releases/tag/v3.5.0
 # The host installer default is the published temporary layer
-# v3.5.0+supacloud.1. It verifies that layer and the binary inside it.
+# v3.5.0+supacloud.2. It verifies that layer and the binary inside it.
 # POSTRUST_VERSION=v3.5.0 builds the pinned source archive and applies
 # docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch with rustc 1.98.1.
 # That path does not download the official image. Pins live in postrust_pin.sh.

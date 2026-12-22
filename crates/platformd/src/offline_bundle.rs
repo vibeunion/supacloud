@@ -66,7 +66,7 @@ const CORE_ARTIFACT_SPECS: &[CoreArtifactSpec] = &[
         id: "postrust",
         relative_path: "core/bin/postrust",
         delivery_kind: "native-binary",
-        default_version: "3.5.0+supacloud.1",
+        default_version: "3.5.0+supacloud.2",
         systemd_unit: "supacloud-postrust.service",
         follows_release_version: false,
     },

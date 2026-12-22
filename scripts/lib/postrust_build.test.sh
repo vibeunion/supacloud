@@ -73,7 +73,7 @@ if grep -Fq 'serde_json::Value::Null => String::new()' "${src}/crates/postrust-c
 fi
 
 # Verify the standalone sqlx 0.9.1 patch composes cleanly on top of the
-# temporary-fixes patch for the next v3.5.0+supacloud.2 layer release.
+# temporary-fixes patch for the published v3.5.0+supacloud.2 layer release.
 sqlx_patch="${SCRIPT_DIR}/../../docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch"
 temp_patch="${SCRIPT_DIR}/../../docs/patches/postrust-v3.5.0-temporary-fixes.patch"
 [[ -f "$sqlx_patch" && -f "$temp_patch" ]]

@@ -20,22 +20,24 @@ binary.
 ### Host installer and tenant runtime default
 
 The host installer and tenant runtime default to the published temporary layer
-`v3.5.0+supacloud.1`. It was built from the pinned v3.5.0 source plus an earlier
-revision of
-[`docs/patches/postrust-v3.5.0-temporary-fixes.patch`](./patches/postrust-v3.5.0-temporary-fixes.patch).
-The current revision of that patch carries the upstream PR follow-ups for
-`v3.5.0+supacloud.2`. The installer downloads the release asset and verifies the
-layer SHA-256 and the binary SHA-256 before installing `/usr/local/bin/postrust`.
+`v3.5.0+supacloud.2`. It was built from the pinned v3.5.0 source plus
+[`docs/patches/postrust-v3.5.0-temporary-fixes.patch`](./patches/postrust-v3.5.0-temporary-fixes.patch)
+and
+[`docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch`](./patches/postrust-v3.5.0-sqlx-0.9.1.patch).
+It carries the JSON-null, form-encoded query-string, GraphQL type-name, and
+sqlx 0.9.1 pool/transaction fixes. The installer downloads the release asset and
+verifies the layer SHA-256 and the binary SHA-256 before installing
+`/usr/local/bin/postrust`.
 
 | Item | Value |
 | --- | --- |
-| Version | `v3.5.0+supacloud.1` |
-| Release | https://github.com/vibeunion/supacloud/releases/tag/postrust-v3.5.0-supacloud.1 |
-| Layer asset | `postrust-v3.5.0-supacloud.1-linux-amd64.tar.gz` |
-| Layer SHA256 | `6effe24d78562bac5642ac5cbde4bea0c654b3bad2a0e94acbe43d63395583ff` |
+| Version | `v3.5.0+supacloud.2` |
+| Release | https://github.com/vibeunion/supacloud/releases/tag/postrust-v3.5.0-supacloud.2 |
+| Layer asset | `postrust-v3.5.0-supacloud.2-linux-amd64.tar.gz` |
+| Layer SHA256 | `a5792beff02fcde9acd15ce41bc9e381fa59f26a231ac4e332b4c621024f0cdc` |
 | Layer member | `usr/local/bin/postrust` |
-| Binary SHA256 | `917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760` |
-| Patch | `docs/patches/postrust-v3.5.0-temporary-fixes.patch` (current revision targets `v3.5.0+supacloud.2`) |
+| Binary SHA256 | `db11b7d7f2091a5c0a84d58e81be001330ee163e48dc3f7e9a29f0bfda13daf6` |
+| Patches | `docs/patches/postrust-v3.5.0-temporary-fixes.patch` and `docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch` |
 | Rebuild | `scripts/build_postrust_temporary_fixes.sh` and `.github/workflows/postrust-temporary-fixes.yml` |
 | Rebuild Rustc | 1.94.1 |
 
@@ -44,7 +46,7 @@ replace this pin. The layer is linux/amd64 only. An arm64 host does not install
 it by default.
 
 The version stamp `/usr/local/bin/postrust.postrust-version` lists
-`v3.5.0+supacloud.1` and the binary SHA-256 above. Tenant start accepts that
+`v3.5.0+supacloud.2` and the binary SHA-256 above. Tenant start accepts that
 version only when an ELF at the path has that digest.
 
 ### Explicit `POSTRUST_VERSION=v3.5.0`, Compose, Podman, and CI
@@ -127,10 +129,11 @@ instances:
   notifications on non-listening connections.
 
 The source-build path (`POSTRUST_VERSION=v3.5.0`, Compose, Podman, and CI)
-includes this fix now via `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch`.
-The standalone diff is also tracked at `docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch`
-for cutting the next temporary layer (`v3.5.0+supacloud.2`); the already-published
-`v3.5.0+supacloud.1` temporary layer predates this patch.
+includes this fix via `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch`.
+The default temporary layer `v3.5.0+supacloud.2` includes it via
+`docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch`; the earlier published
+`v3.5.0+supacloud.1` temporary layer predates this patch and must not be used as
+the default.
 
 The upstream proposals are
 [postrust/postrust#79](https://github.com/postrust/postrust/pull/79),
@@ -140,11 +143,11 @@ The upstream proposals are
 
 ## Temporary patched artifact
 
-`v3.5.0+supacloud.1` was built from the earlier revision of the temporary-fixes
-patch. The current `docs/patches/postrust-v3.5.0-temporary-fixes.patch` carries
-the upstream PR follow-ups (typed null parameters, real PostgreSQL type names in
-GraphQL scalar descriptions, and the reserved-prefix edge cases) for the next
-`v3.5.0+supacloud.2` layer:
+`v3.5.0+supacloud.2` is built from the pinned v3.5.0 source with the upstream PR
+follow-ups (typed null parameters, real PostgreSQL type names in GraphQL scalar
+descriptions, and the reserved-prefix edge cases) in
+`docs/patches/postrust-v3.5.0-temporary-fixes.patch` plus the sqlx 0.9.1 fixes
+in `docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch`:
 
 ```sh
 bash scripts/build_postrust_temporary_fixes.sh
@@ -159,13 +162,13 @@ and gzip. `.github/workflows/postrust-temporary-fixes.yml` runs the same script
 on demand.
 
 ```
-917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760  usr/local/bin/postrust
-6effe24d78562bac5642ac5cbde4bea0c654b3bad2a0e94acbe43d63395583ff  postrust-v3.5.0-supacloud.1-linux-amd64.tar.gz
+db11b7d7f2091a5c0a84d58e81be001330ee163e48dc3f7e9a29f0bfda13daf6  usr/local/bin/postrust
+a5792beff02fcde9acd15ce41bc9e381fa59f26a231ac4e332b4c621024f0cdc  postrust-v3.5.0-supacloud.2-linux-amd64.tar.gz
 ```
 
 This layer is a temporary SupaCloud artifact, not an upstream Postrust release.
 It is amd64 only. Replace it with the next official Postrust release once the
-three fixes are upstream.
+fixes are upstream.
 
 ## Recovery from pool exhaustion
 
@@ -201,9 +204,9 @@ On a production project, pass `--confirm-production <ref>` as well.
 `systemctl restart supacloud-postrust@<ref>` is the same action on a host that
 is easier to reach than the Management API, and it is what the sweep runs.
 
-The `v3.5.0+supacloud.1` temporary layer still carries `sqlx` 0.9.0. A host that
-installs it keeps the restart as its recovery until `v3.5.0+supacloud.2` is
-published; the source-build path already has the fix.
+The default `v3.5.0+supacloud.2` temporary layer and the source-build path both
+carry `sqlx` 0.9.1. A host still on the earlier `v3.5.0+supacloud.1` temporary
+layer keeps the restart as its recovery until it upgrades to `.2`.
 
 ## Rollback
 

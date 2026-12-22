@@ -2,9 +2,10 @@
 
 # Build the temporary SupaCloud Postrust v3.5.0 layer.
 #
-# This is not an upstream Postrust release. It applies the three fixes that the
-# official v3.5.0 binary still lacks, then produces a deterministic OCI-style
-# layer for the installer. The resulting binary and layer digests are pinned in
+# This is not an upstream Postrust release. It applies the three REST/GraphQL
+# fixes that the official v3.5.0 binary still lacks plus the sqlx 0.9.1
+# pool/transaction fixes, then produces a deterministic OCI-style layer for the
+# installer. The resulting binary and layer digests are pinned in
 # scripts/lib/postrust_pin.sh.
 set -euo pipefail
 
