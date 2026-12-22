@@ -19,6 +19,25 @@ pub struct VerifiedJwtClaims {
     pub extra: HashMap<String, Value>,
 }
 
+/// Metadata checks only. Callers must bind the entire token to a trusted
+/// per-project key (or its signed digest) before granting the configured role.
+pub fn legacy_project_key_expiry_ms(token: &str, project: &str, role: &str) -> Option<u64> {
+    if !matches!(role, "anon" | "service_role")
+        || decode_header(token).ok()?.alg != Algorithm::HS256
+        || token.rsplit_once('.')?.1.is_empty()
+    {
+        return None;
+    }
+    let claims = UnifiedJwtVerifier::decode_unverified(token)?;
+    if claims.role.as_deref() != Some(role)
+        || claims.extra.get("ref").is_some_and(|r| r != project)
+        || claims.sub.is_some()
+    {
+        return None;
+    }
+    claims.exp?.checked_mul(1000)
+}
+
 #[derive(Debug, Clone)]
 pub struct StructuralJwk {
     pub kid: String,

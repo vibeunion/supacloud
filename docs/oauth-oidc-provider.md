@@ -119,7 +119,24 @@ Deploy the next key first, wait for IdP metadata caches to refresh, then promote
 
 Migration keeps existing `anon` and `service_role` API keys usable.
 
-The project JWKS includes legacy HS256 verification material so PostgREST, Storage, Realtime, SDK proxy, and Management API project-token checks can continue to verify existing API keys during and after migration.
+The Rust data gateway matches each project API key against `opaqueKeys` in the
+tenant's signed snapshot. A legacy HS256 `anon` or `service_role` JWT must match
+the registered digest and pass both its own expiry and any registration expiry.
+Do not configure a global `JWT_SECRET` to restore API keys. The snapshot contains
+only public verification keys from `JWT_JWKS` (or the legacy `JWT_KEYS` fallback),
+never symmetric secrets or private JWK parameters. Storage requests carrying
+both `apikey` and `Authorization: Bearer ...` use the bearer identity.
+
+After upgrading `opsd` and the gateway, regenerate and reload the signed snapshot.
+Check that `jwksPublicKeys` contains the expected public key IDs. Migrate clients
+to `sb_publishable_*` and servers to `sb_secret_*` separately. Monitor
+`supacloud_legacy_api_key_uses_total` by project and role on the internal metrics
+endpoint. To retire both legacy registrations at the gateway, set
+`legacyApiKeysEnabled: false` in the project's runtime material
+(`SUPACLOUD_LEGACY_API_KEYS_ENABLED=false`), then regenerate and reload the
+snapshot. A missing key field during cutover retains its previous registration;
+an explicit empty value removes it. This does not revoke keys on upstreams
+accessed outside the gateway.
 
 Legacy HS256 user sessions are not a migration blocker. If an old session is rejected by Auth after ES256 migration, the user should re-enter their password to obtain a fresh ES256 token.
 

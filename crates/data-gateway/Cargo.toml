@@ -54,4 +54,6 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+supacloud-opsd.workspace = true
+supacloud-worker-supervisor.workspace = true
 tempfile.workspace = true

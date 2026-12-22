@@ -375,6 +375,8 @@ pub struct TenantRuntimeMaterialInput {
     #[serde(default)]
     pub secret_key: String,
     #[serde(default)]
+    pub legacy_api_keys_enabled: Option<bool>,
+    #[serde(default)]
     pub auth_mode: Option<String>,
     #[serde(default)]
     pub authority_project_ref: Option<String>,
@@ -1159,6 +1161,15 @@ impl TenantRuntimeHostEngine {
             .filter(|s| !s.is_empty())
             .unwrap_or(project_ref);
 
+        // Older reconcilers omit this setting. Preserve an explicit retirement.
+        let legacy_keys = match mat.legacy_api_keys_enabled {
+            Some(enabled) => enabled,
+            None => {
+                use crate::auto_ops::{legacy_api_keys_enabled, read_tenant_env};
+                let previous = read_tenant_env(&dir, project_ref).map_err(|e| e.to_string())?;
+                legacy_api_keys_enabled(&previous)
+            }
+        };
         let mut pgrst_lines = vec![
             format!(
                 "# Managed by SupaCloud Management API. Legacy shell tooling must not overwrite this file.\n# SupaCloud Tenant Postrust Runtime: {project_ref}\n# SupaCloud Edge Runtime Injection"
@@ -1168,6 +1179,10 @@ impl TenantRuntimeHostEngine {
             render_systemd_env_line("SUPABASE_SERVICE_ROLE_KEY", &mat.service_role_key)?,
             render_systemd_env_line("SUPABASE_PUBLISHABLE_KEY", &mat.publishable_key)?,
             render_systemd_env_line("SUPABASE_SECRET_KEY", &mat.secret_key)?,
+            render_systemd_env_line(
+                "SUPACLOUD_LEGACY_API_KEYS_ENABLED",
+                if legacy_keys { "true" } else { "false" },
+            )?,
         ];
         if !shared_auth {
             pgrst_lines.push(render_systemd_env_line("JWT_SECRET", &mat.jwt_secret)?);

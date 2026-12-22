@@ -513,12 +513,14 @@ async fn handle_pgredis_admin_metrics(
         .budget
         .as_ref()
         .map_or((0, 0), |b| (b.in_flight(), b.limit));
-    let body = state.pgredis.metrics.render_prometheus(
+    let mut body = state.pgredis.metrics.render_prometheus(
         &snap,
         state.pgredis.config.cross_instance_invalidation,
         in_flight,
         limit,
     );
+    body.push('\n');
+    body.push_str(&supacloud_runtime_core::observability::render_global_prometheus_metrics());
     Response::builder()
         .status(StatusCode::OK)
         .header(
@@ -1147,10 +1149,10 @@ async fn dispatch_function_root(
     method: Method,
     headers: HeaderMap,
     Path(slug): Path<String>,
-    RawQuery(query): RawQuery,
+    uri: axum::http::Uri,
     body: Bytes,
 ) -> Response {
-    handle_function_dispatch(state, method, headers, slug, "/".to_owned(), query, body).await
+    handle_function_dispatch(state, method, headers, slug, "/".to_owned(), uri, body).await
 }
 
 async fn dispatch_function_subpath(
@@ -1158,19 +1160,10 @@ async fn dispatch_function_subpath(
     method: Method,
     headers: HeaderMap,
     Path((slug, rest)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
+    uri: axum::http::Uri,
     body: Bytes,
 ) -> Response {
-    handle_function_dispatch(
-        state,
-        method,
-        headers,
-        slug,
-        format!("/{rest}"),
-        query,
-        body,
-    )
-    .await
+    handle_function_dispatch(state, method, headers, slug, format!("/{rest}"), uri, body).await
 }
 
 async fn handle_function_dispatch(
@@ -1179,10 +1172,13 @@ async fn handle_function_dispatch(
     headers: HeaderMap,
     slug: String,
     subpath: String,
-    query: Option<String>,
+    uri: axum::http::Uri,
     body: Bytes,
 ) -> Response {
     let started = Instant::now();
+    if !supacloud_runtime_core::edge_guard::is_dispatch_slug(&slug) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let now = current_epoch_ms();
     let request_id = Uuid::new_v4().to_string();
 
@@ -1218,15 +1214,14 @@ async fn handle_function_dispatch(
         Err(err) => return map_gateway_err(err),
     };
 
-    let query_suffix = query
-        .as_deref()
+    let query_suffix = uri
+        .query()
         .filter(|q| !q.is_empty())
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     // The background queue and telemetry keep the original subpath shape; only
     // direct upstream forwarding normalizes a root dispatch to avoid a trailing slash.
     let path_with_query = format!("{subpath}{query_suffix}");
-    let target_path_with_query = forwarded_subpath_with_query(&subpath, &query_suffix);
 
     if is_background_invocation(&tenant, &slug, &subpath) {
         let task_id = Uuid::new_v4().to_string();
@@ -1286,6 +1281,10 @@ async fn handle_function_dispatch(
         });
 
     let dev_routed = dev_override.is_some();
+    // Axum's Path decodes escaped delimiters. Use it for route matching only.
+    let raw_subpath = uri.path().splitn(5, '/').nth(4).unwrap_or_default();
+    let target_path_with_query =
+        forwarded_subpath_with_query(&format!("/{raw_subpath}"), &query_suffix);
     let target_url = if let Some(dev) = dev_override {
         format!(
             "{}/functions/v1/{}{}",
@@ -1452,6 +1451,53 @@ async fn proxy_storage(
     handle_storage_proxy_streaming(state, rest, query, req).await
 }
 
+fn storage_principal(
+    state: &DataGatewayState,
+    tenant: &supacloud_contracts::TenantDataPlaneProjection,
+    headers: &HeaderMap,
+) -> Result<ApiPrincipalRole, DataGatewayError> {
+    if headers.get_all("apikey").iter().count() > 1
+        || headers
+            .get_all(axum::http::header::AUTHORIZATION)
+            .iter()
+            .count()
+            > 1
+    {
+        return Err(DataGatewayError::Unauthorized(
+            "ambiguous storage credentials".into(),
+        ));
+    }
+    let now = current_epoch_ms();
+    let authenticate = |credential| {
+        authenticate_credential_with_verifier(
+            tenant,
+            credential,
+            &state.jwt_verifier,
+            state.jwt_secret_fallback.as_deref(),
+            now,
+        )
+    };
+    let api_key = headers
+        .get("apikey")
+        .map(|value| value.to_str().unwrap_or(""));
+    let Some(authorization) = headers.get(axum::http::header::AUTHORIZATION) else {
+        return authenticate(api_key.unwrap_or(""));
+    };
+    let bearer = authorization
+        .to_str()
+        .ok()
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+        .map(|(_, value)| value.trim())
+        .ok_or_else(|| DataGatewayError::Unauthorized("invalid bearer credential".to_owned()))?;
+    // supabase-js sends the project key alongside the user's access token.
+    // A rejected session must never fall back to the API key's privileges.
+    if let Some(key) = api_key.filter(|key| *key != bearer) {
+        authenticate(key)?;
+    }
+    authenticate(bearer)
+}
+
 pub async fn handle_storage_proxy_streaming(
     state: Arc<DataGatewayState>,
     rest: String,
@@ -1473,21 +1519,15 @@ pub async fn handle_storage_proxy_streaming(
     if method == Method::OPTIONS {
         return build_cors_preflight_response(&headers);
     }
-    let raw_cred = extract_raw_credential(&headers).unwrap_or("");
     let trimmed_rest = rest.trim_start_matches('/');
-    let role = if raw_cred.is_empty()
+    let role = if !headers.contains_key("apikey")
+        && !headers.contains_key(axum::http::header::AUTHORIZATION)
         && (is_public_or_presigned_storage_request(&method, trimmed_rest, query.as_deref())
             || (method == Method::GET && trimmed_rest == "status"))
     {
         ApiPrincipalRole::Anon
     } else {
-        match authenticate_credential_with_verifier(
-            &tenant,
-            raw_cred,
-            &state.jwt_verifier,
-            state.jwt_secret_fallback.as_deref(),
-            current_epoch_ms(),
-        ) {
+        match storage_principal(&state, &tenant, &headers) {
             Ok(r) => r,
             Err(err) => return map_gateway_err(err),
         }

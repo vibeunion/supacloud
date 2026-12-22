@@ -4,10 +4,11 @@ use crate::locks::InMemoryLockStore;
 use crate::pgredis::{PgredisConfig, TenantL1Options};
 use std::collections::BTreeMap;
 use supacloud_contracts::{
-    hash_opaque_api_key, DataPlaneSnapshot, OpaqueKeyDigestEntry, TenantDataPlaneProjection,
-    TenantServingStatus,
+    hash_opaque_api_key, DataPlaneSnapshot, JwksRsaOrEcPublicKey, OpaqueKeyDigestEntry,
+    TenantDataPlaneProjection, TenantServingStatus,
 };
 use supacloud_fs_authority::SnapshotFileStore;
+use supacloud_opsd::auto_ops::PlannedDowntimeCutoverEngine;
 use tempfile::TempDir;
 
 struct NoopQueue;
@@ -23,9 +24,11 @@ impl BackgroundQueuePort for NoopQueue {
 
 const TEST_PGREDIS_SECRET: &str = "pgredis-test-signing-secret-32-chars!!";
 const TEST_CAPABILITY_SECRET: &str = "platform-capability-secret-32-chars!!";
+const SNAPSHOT_KEY: &[u8] = b"test-signing-key-32-bytes-minimum!";
+const PROJECT: &str = "vxmnblbzsxzutzrjntyu";
 
 fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGatewayState> {
-    let key = b"test-signing-key-32-bytes-minimum!".to_vec();
+    let key = SNAPSHOT_KEY.to_vec();
     let mut tenants = BTreeMap::new();
     tenants.insert(
         "vxmnblbzsxzutzrjntyu".to_owned(),
@@ -613,21 +616,12 @@ async fn pgredis_zero_copy_kv_l1_ratelimit_admin_metrics_and_fencing_locks_idemp
     assert_eq!(idem_mismatch["state"], "mismatch");
 }
 
-#[tokio::test]
-async fn asymmetric_jwks_jwt_governor_gcra_moka_singleflight_ai_failover_sse_frontend_and_uds_work()
-{
-    use crate::ai_gateway::{AiProviderKind, AiUpstreamEntry, ProjectAiGatewayConfig};
-    use crate::pgredis::{TenantL1Cache, TenantL1Options};
+fn es256_token(mut payload: Value) -> (String, JwksRsaOrEcPublicKey) {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
     use ring::rand::SystemRandom;
     use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
-    use supacloud_contracts::JwksRsaOrEcPublicKey;
-    use supacloud_fs_authority::{
-        FrontendAuthorityStore, StoredFrontendActiveAuthority, FRONTEND_ACTIVE_RELEASE_SCHEMA,
-    };
 
-    // 1. Asymmetric ES256 JWKS verification via UnifiedJwtVerifier
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
     let kp =
@@ -638,14 +632,34 @@ async fn asymmetric_jwks_jwt_governor_gcra_moka_singleflight_ai_failover_sse_fro
     let y_b64 = URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]);
 
     let hdr = URL_SAFE_NO_PAD.encode(r#"{"alg":"ES256","typ":"JWT","kid":"ec-k1"}"#);
-    let exp = (current_epoch_ms() / 1000) + 600;
-    let claims = URL_SAFE_NO_PAD.encode(format!(
-        r#"{{"role":"authenticated","sub":"u1","exp":{exp}}}"#
-    ));
+    payload["exp"] = json!(current_epoch_ms() / 1000 + 600);
+    let claims = URL_SAFE_NO_PAD.encode(payload.to_string());
     let signing_input = format!("{hdr}.{claims}");
     let sig = kp.sign(&rng, signing_input.as_bytes()).unwrap();
     let es256_jwt = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()));
+    let jwk = JwksRsaOrEcPublicKey {
+        kid: "ec-k1".to_owned(),
+        kty: "EC".to_owned(),
+        alg: "ES256".to_owned(),
+        crv: Some("P-256".to_owned()),
+        x: Some(x_b64),
+        y: Some(y_b64),
+        n: None,
+        e: None,
+    };
+    (es256_jwt, jwk)
+}
 
+#[tokio::test]
+async fn asymmetric_jwks_jwt_governor_gcra_moka_singleflight_ai_failover_sse_frontend_and_uds_work()
+{
+    use crate::ai_gateway::{AiProviderKind, AiUpstreamEntry, ProjectAiGatewayConfig};
+    use crate::pgredis::{TenantL1Cache, TenantL1Options};
+    use supacloud_fs_authority::{
+        FrontendAuthorityStore, StoredFrontendActiveAuthority, FRONTEND_ACTIVE_RELEASE_SCHEMA,
+    };
+
+    let (es256_jwt, jwk) = es256_token(json!({"role":"authenticated", "sub":"u1"}));
     let tmp = TempDir::new().unwrap();
     let state = test_gateway_state(&tmp, "http://127.0.0.1:9".to_owned());
 
@@ -667,16 +681,7 @@ async fn asymmetric_jwks_jwt_governor_gcra_moka_singleflight_ai_failover_sse_fro
                     role: ApiPrincipalRole::Anon,
                     expires_at_ms: None,
                 }],
-                jwks_public_keys: vec![JwksRsaOrEcPublicKey {
-                    kid: "ec-k1".to_owned(),
-                    kty: "EC".to_owned(),
-                    alg: "ES256".to_owned(),
-                    crv: Some("P-256".to_owned()),
-                    x: Some(x_b64),
-                    y: Some(y_b64),
-                    n: None,
-                    e: None,
-                }],
+                jwks_public_keys: vec![jwk],
                 background_routes: BTreeMap::from([("api".to_owned(), vec!["/async".to_owned()])]),
                 active_function_release_id: None,
                 active_frontend_release_id: None,
@@ -1311,4 +1316,319 @@ fn root_function_dispatch_forwards_without_trailing_slash() {
         forwarded_subpath_with_query("/access-context", "?limit=1"),
         "/access-context?limit=1"
     );
+}
+
+async fn serve_test_router(router: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}")
+}
+
+const LEGACY_SECRET: &[u8] = b"fixture-only-legacy-signing-key-32-bytes";
+
+fn legacy_key(role: &str, exp: u64) -> String {
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &json!({"iss": "supabase", "role": role, "exp": exp}),
+        &jsonwebtoken::EncodingKey::from_secret(LEGACY_SECRET).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn tenant_compat_legacy_digest_cannot_bypass_expiry_or_revocation() {
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, String::new());
+    let mut tenant = (*state.snapshots.resolve_active_tenant(PROJECT).unwrap()).clone();
+    let now = current_epoch_ms();
+    let key = legacy_key("service_role", now / 1000 + 60);
+    let auth = |t: &TenantDataPlaneProjection, token: &str, at| {
+        crate::gateway::authenticate_credential(t, token, Some(LEGACY_SECRET), at)
+    };
+    let mut other = tenant.clone();
+    other.project_ref = "other".into();
+    tenant.opaque_keys = vec![OpaqueKeyDigestEntry {
+        key_id: "service_role".into(),
+        digest_sha256: hash_opaque_api_key(&key),
+        role: ApiPrincipalRole::ServiceRole,
+        expires_at_ms: None,
+    }];
+    assert_eq!(
+        auth(&tenant, &key, now).unwrap(),
+        ApiPrincipalRole::ServiceRole
+    );
+    assert!(auth(&other, &key, now).is_err());
+    assert!(auth(&tenant, &legacy_key("service_role", now / 1000 + 90), now).is_err());
+    assert!(auth(&tenant, &key, now + 60_000).is_err());
+    tenant.opaque_keys[0].expires_at_ms = Some(now);
+    assert!(auth(&tenant, &key, now).is_err());
+    tenant.opaque_keys.clear();
+    assert!(auth(&tenant, &key, now).is_err());
+    let (owner_key, shared_jwk) = es256_token(json!({"role":"service_role", "ref":PROJECT}));
+    tenant.jwks_public_keys.push(shared_jwk.clone());
+    other.jwks_public_keys.push(shared_jwk);
+    assert_eq!(
+        auth(&tenant, &owner_key, now).unwrap(),
+        ApiPrincipalRole::ServiceRole
+    );
+    assert!(auth(&other, &owner_key, now).is_err());
+}
+
+async fn apply_tenant_env(
+    tmp: &TempDir,
+    state: &DataGatewayState,
+    env: &str,
+) -> PlannedDowntimeCutoverEngine {
+    use supacloud_fs_authority::{
+        FrontendAuthorityStore, FunctionAuthorityStore, PostrustPointerStore,
+    };
+    use supacloud_opsd::mutation_store::InMemoryMutationStore;
+
+    let functions = tmp.path().join("functions");
+    std::fs::create_dir_all(functions.join(PROJECT)).unwrap();
+    std::fs::write(tmp.path().join(format!("{PROJECT}.env")), env).unwrap();
+    let cutover = PlannedDowntimeCutoverEngine {
+        mutations: Arc::new(InMemoryMutationStore::new()),
+        functions_fs: FunctionAuthorityStore::new(&functions),
+        frontend_fs: FrontendAuthorityStore::new(tmp.path().join("web")),
+        postrust_fs: PostrustPointerStore::new(tmp.path()),
+        snapshot_fs: SnapshotFileStore::new(tmp.path()),
+        snapshot_signing_key: SNAPSHOT_KEY.to_vec(),
+        tenants_root: tmp.path().to_owned(),
+    };
+    cutover
+        .execute_downtime_cutover(&functions, 3101)
+        .await
+        .unwrap();
+    state.snapshots.reload_from_disk().unwrap();
+    cutover
+}
+
+#[tokio::test]
+async fn tenant_compat_storage_uses_cutover_keys_and_user_bearer() {
+    use supacloud_opsd::tenant_runtime_env::render_systemd_env_line_double_quoted;
+
+    let upstream = Router::new().route(
+        "/storage/v1/object/inputs/source.jpg",
+        any(
+            |headers: HeaderMap, method: Method, body: Bytes| async move {
+                if method == Method::POST {
+                    assert_eq!(body.as_ref(), b"source");
+                }
+                headers["x-supacloud-role"].to_str().unwrap().to_owned()
+            },
+        ),
+    );
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, serve_test_router(upstream).await);
+    let exp = current_epoch_ms() / 1000 + 600;
+    let anon = legacy_key("anon", exp);
+    let service = legacy_key("service_role", exp);
+    let (user, jwk) = es256_token(json!({"role":"authenticated", "sub":"u1"}));
+    let jwks =
+        json!({"keys":[jwk, {"kid":"symmetric", "kty":"oct", "alg":"HS256", "k":"private"}]});
+    let env = format!(
+        "SUPABASE_ANON_KEY={anon}\nSUPABASE_SERVICE_ROLE_KEY={service}\nSUPABASE_PUBLISHABLE_KEY=sb_publishable_new\n{}\n",
+        render_systemd_env_line_double_quoted("JWT_JWKS", &jwks.to_string()).unwrap()
+    );
+    let cutover = apply_tenant_env(&tmp, &state, &env).await;
+    let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
+    assert_eq!(tenant.jwks_public_keys, [jwk.clone()]);
+    let snapshot = serde_json::to_string(tenant.as_ref()).unwrap();
+    assert!(
+        !snapshot.contains(&anon) && !snapshot.contains(&service) && !snapshot.contains("private")
+    );
+
+    // A v0.169.1 control-plane refresh has digests but no expiry or JWKS.
+    let mut refresh = state.snapshots.current().as_ref().clone();
+    refresh.generation += 1;
+    let entry = refresh.tenants.get_mut(PROJECT).unwrap();
+    entry.jwks_public_keys.clear();
+    for key in &mut entry.opaque_keys {
+        key.expires_at_ms = None;
+    }
+    cutover.publish_control_snapshot(&mut refresh).unwrap();
+    state.snapshots.reload_from_disk().unwrap();
+    assert_eq!(
+        state
+            .snapshots
+            .resolve_active_tenant(PROJECT)
+            .unwrap()
+            .jwks_public_keys,
+        [jwk]
+    );
+
+    let gateway = serve_test_router(build_data_gateway_router(state.clone())).await;
+    let url = format!("{gateway}/storage/v1/object/inputs/source.jpg");
+    let client = reqwest::Client::new();
+    for (method, api_key, bearer, role) in [
+        (Method::GET, anon.as_str(), anon.as_str(), "anon"),
+        (Method::POST, &service, &service, "service_role"),
+        (Method::GET, &service, &service, "service_role"),
+        (Method::GET, &anon, &user, "authenticated"),
+        (Method::GET, "sb_publishable_new", &user, "authenticated"),
+    ] {
+        let mut request = client
+            .request(method.clone(), &url)
+            .header("x-supacloud-project-ref", PROJECT)
+            .header("apikey", api_key)
+            .bearer_auth(bearer);
+        if method == Method::POST {
+            request = request.body("source");
+        }
+        let resp = request.send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{role}");
+        assert_eq!(resp.text().await.unwrap(), role);
+    }
+    let get = || client.get(&url).header("x-supacloud-project-ref", PROJECT);
+    for request in [get().bearer_auth(&user), get().header("apikey", &service)] {
+        assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+    }
+    for request in [
+        get().header("apikey", &anon).header("apikey", &service),
+        get()
+            .header("apikey", &service)
+            .bearer_auth(format!("{user}bad")),
+        get()
+            .header("apikey", "sb_publishable_other")
+            .bearer_auth(&user),
+    ] {
+        assert_eq!(
+            request.send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+#[tokio::test]
+async fn tenant_compat_cutover_preserves_missing_keys_but_honors_rotation_and_removal() {
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, String::new());
+    let exp = current_epoch_ms() / 1000 + 600;
+    let anon = legacy_key("anon", exp);
+    let service = legacy_key("service_role", exp);
+    let (user, jwk) = es256_token(json!({"role":"authenticated", "sub":"u1"}));
+    let env = format!(
+        "SUPABASE_ANON_KEY={anon}\nSUPABASE_SERVICE_ROLE_KEY={service}\nJWT_JWKS='{{\"keys\":[{}]}}'\n",
+        serde_json::to_string(&jwk).unwrap()
+    );
+    apply_tenant_env(&tmp, &state, &env).await;
+    let mut refresh = state.snapshots.current().as_ref().clone();
+    let accepted = |key: &str| {
+        let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
+        crate::gateway::authenticate_credential(&tenant, key, None, current_epoch_ms()).is_ok()
+    };
+    // Older installations may only have the registered hashes for legacy keys.
+    apply_tenant_env(
+        &tmp,
+        &state,
+        "SUPABASE_PUBLISHABLE_KEY=sb_publishable_new\n",
+    )
+    .await;
+    let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
+    assert!(tenant
+        .opaque_keys
+        .iter()
+        .any(|e| e.digest_sha256 == hash_opaque_api_key(&service)));
+    assert_eq!(tenant.jwks_public_keys.len(), 1);
+    apply_tenant_env(
+        &tmp,
+        &state,
+        "SUPABASE_SERVICE_ROLE_KEY=\nJWT_JWKS='{\"keys\":[]}'\n",
+    )
+    .await;
+    assert!(!accepted(&service));
+    assert!(!accepted(&user));
+    let rotated = legacy_key("anon", exp + 1);
+    let cutover = apply_tenant_env(
+        &tmp,
+        &state,
+        &format!("SUPABASE_ANON_KEY={rotated}\nSUPABASE_SERVICE_ROLE_KEY=\n"),
+    )
+    .await;
+    assert!(!accepted(&anon));
+    assert!(accepted(&rotated));
+    let mut stale = refresh.clone();
+    stale.generation = state.snapshots.current().generation + 1;
+    cutover.publish_control_snapshot(&mut stale).unwrap();
+    state.snapshots.reload_from_disk().unwrap();
+    assert!(!accepted(&anon));
+    assert!(!accepted(&service));
+
+    let cutover = apply_tenant_env(
+        &tmp,
+        &state,
+        &format!("{env}SUPABASE_PUBLISHABLE_KEY=sb_publishable_new\nSUPACLOUD_LEGACY_API_KEYS_ENABLED=false\n"),
+    )
+    .await;
+    assert!(!accepted(&anon));
+    assert!(!accepted(&service));
+    assert!(accepted("sb_publishable_new"));
+    refresh.generation = state.snapshots.current().generation + 1;
+    cutover.publish_control_snapshot(&mut refresh).unwrap();
+    state.snapshots.reload_from_disk().unwrap();
+    assert!(!accepted(&service));
+    assert!(accepted(&user));
+}
+
+#[tokio::test]
+async fn tenant_compat_function_uri_survives_gateway_and_supervisor() {
+    use supacloud_worker_supervisor::{
+        poller_wakeup::AdaptivePollerCoordinator,
+        pool::{OsSignalWorkerDriver, WorkerPoolSupervisor},
+        server::{build_supervisor_router, SupervisorHttpState},
+    };
+    let edge = Router::new().fallback(
+        |uri: axum::http::Uri, headers: HeaderMap, body: String| async move {
+            assert_eq!(headers["x-project-ref"], PROJECT);
+            assert_eq!(headers["x-supacloud-role"], "anon");
+            assert_eq!(headers["authorization"], "Bearer user-session");
+            assert_eq!(body, "payload");
+            uri.to_string()
+        },
+    );
+    let http = reqwest::Client::new();
+    let supervisor = build_supervisor_router(Arc::new(SupervisorHttpState {
+        pool: Arc::new(WorkerPoolSupervisor::new(
+            1,
+            2,
+            128 * 1024 * 1024,
+            Duration::from_secs(1),
+            Arc::new(OsSignalWorkerDriver { http: http.clone() }),
+        )),
+        bun_worker_url: serve_test_router(edge).await,
+        bun_worker_tcp_fallback_url: None,
+        http: http.clone(),
+        scheduler_metrics: Default::default(),
+        task_aborts: Default::default(),
+        scheduler_runtime: None,
+        log_pipeline_metrics: None,
+        poller_coordinator: Arc::new(AdaptivePollerCoordinator::new()),
+        bounded_admission: Default::default(),
+        internal_token: None,
+    }));
+    let tmp = TempDir::new().unwrap();
+    let mut state = test_gateway_state(&tmp, String::new());
+    Arc::get_mut(&mut state).unwrap().worker_supervisor_url = serve_test_router(supervisor).await;
+    let anon = legacy_key("anon", current_epoch_ms() / 1000 + 600);
+    apply_tenant_env(&tmp, &state, &format!("SUPABASE_ANON_KEY={anon}\n")).await;
+    let gateway = serve_test_router(build_data_gateway_router(state)).await;
+    for uri in [
+        "/functions/v1/api/login",
+        "/functions/v1/api?limit=1",
+        "/functions/v1/api/source/a%2Fb%3Fc%23d?name=a%2Bb&name=2",
+    ] {
+        let resp = http
+            .post(format!("{gateway}{uri}"))
+            .header("x-supacloud-project-ref", PROJECT)
+            .header("apikey", &anon)
+            .bearer_auth("user-session")
+            .body("payload")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), uri);
+    }
 }

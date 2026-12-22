@@ -496,7 +496,7 @@ async fn dispatch_root(
         headers,
         project_ref,
         slug,
-        append_query("/".to_owned(), query),
+        append_query(String::new(), query),
         body,
     )
     .await
@@ -506,10 +506,12 @@ async fn dispatch_subpath(
     State(state): State<Arc<SupervisorHttpState>>,
     method: Method,
     headers: HeaderMap,
-    Path((project_ref, slug, rest)): Path<(String, String, String)>,
+    Path((project_ref, slug, _)): Path<(String, String, String)>,
+    uri: axum::http::Uri,
     RawQuery(query): RawQuery,
     body: axum::body::Bytes,
 ) -> Response {
+    let rest = uri.path().splitn(5, '/').nth(4).unwrap_or_default();
     forward_to_bun_worker(
         state,
         method,
@@ -624,13 +626,12 @@ async fn forward_to_bun_worker(
         Err(err) => return map_sup_err(err),
     };
 
-    // Edge Runtime exposes `/<slug>` and reads the tenant from `x-project-ref`.
-    let target = format!(
-        "{}/{}{}",
-        state.bun_worker_url.trim_end_matches('/'),
-        slug,
-        subpath
-    );
+    if !supacloud_runtime_core::edge_guard::is_dispatch_slug(&slug) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    // Plain handlers see the public URL; router handlers normalize it in Edge Runtime.
+    let path = format!("/functions/v1/{slug}{subpath}");
+    let target = format!("{}{path}", state.bun_worker_url.trim_end_matches('/'));
     #[cfg(unix)]
     if let Ok(endpoint) = supacloud_runtime_core::uds::ServiceEndpoint::parse(&state.bun_worker_url)
     {
@@ -654,7 +655,6 @@ async fn forward_to_bun_worker(
             }
             forwarded.push(("x-project-ref", &project_ref));
             forwarded.push(("x-supacloud-project-ref", &project_ref));
-            let path = format!("/{slug}{subpath}");
             return match supacloud_runtime_core::uds::uds_http1_exchange(
                 socket_path,
                 method.as_str(),
@@ -672,8 +672,7 @@ async fn forward_to_bun_worker(
                 Err(err) => {
                     if let Some(fallback_url) = state.bun_worker_tcp_fallback_url.as_deref() {
                         tracing::warn!(error = %err, fallback_url, "UDS edge runtime failed; using explicitly enabled TCP fallback");
-                        let target =
-                            format!("{}/{slug}{}", fallback_url.trim_end_matches('/'), subpath);
+                        let target = format!("{}{path}", fallback_url.trim_end_matches('/'));
                         return forward_to_bun_worker_tcp(
                             &state,
                             &headers,

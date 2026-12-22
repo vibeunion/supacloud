@@ -15,7 +15,9 @@ use supacloud_contracts::{
     TenantServingStatus,
 };
 use supacloud_fs_authority::SnapshotFileStore;
-use supacloud_runtime_core::jwt::{StructuralJwk, UnifiedJwtVerifier};
+use supacloud_runtime_core::jwt::{
+    legacy_project_key_expiry_ms, StructuralJwk, UnifiedJwtVerifier,
+};
 use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -150,15 +152,49 @@ fn validate_data_plane_jwt_exp(exp: Option<u64>, now_secs: u64) -> Result<(), Da
             "JWT is missing the required exp claim".to_owned(),
         ));
     };
-    if exp < now_secs {
+    if exp <= now_secs {
         return Err(DataGatewayError::Unauthorized("JWT expired".to_owned()));
     }
     Ok(())
 }
 
-/// Authenticates opaque `sb_publishable_*` / `sb_secret_*` keys and project JWTs
-/// (`HS256` as well as asymmetric `ES256`/`RS256`/`EdDSA` from `tenant.jwks_public_keys`)
-/// using `UnifiedJwtVerifier`'s `moka` cached `DecodingKey` pool.
+/// Only a signed, tenant-local registration grants an API key role. Legacy
+/// claims can invalidate a registration, never assign privileges.
+fn registered_api_key(
+    tenant: &TenantDataPlaneProjection,
+    token: &str,
+    now_ms: u64,
+) -> Result<Option<ApiPrincipalRole>, DataGatewayError> {
+    let opaque = token.starts_with("sb_");
+    let digest = hash_opaque_api_key(token);
+    for entry in &tenant.opaque_keys {
+        if !bool::from(digest.as_bytes().ct_eq(entry.digest_sha256.as_bytes())) {
+            continue;
+        }
+        if entry.expires_at_ms.is_some_and(|exp| now_ms >= exp)
+            || (!opaque
+                && legacy_project_key_expiry_ms(
+                    token,
+                    &tenant.project_ref,
+                    entry.role.as_claim_str(),
+                )
+                .is_none_or(|exp| now_ms >= exp))
+        {
+            return Err(DataGatewayError::Unauthorized(
+                "invalid or expired project key".into(),
+            ));
+        }
+        return Ok(Some(entry.role));
+    }
+    if opaque {
+        return Err(DataGatewayError::Unauthorized(
+            "invalid or expired sb_* opaque API key".to_owned(),
+        ));
+    }
+    Ok(None)
+}
+
+/// Authenticate registered API keys before trying the separate user JWT path.
 pub fn authenticate_credential_with_verifier(
     tenant: &TenantDataPlaneProjection,
     raw_credential: &str,
@@ -173,25 +209,13 @@ pub fn authenticate_credential_with_verifier(
         ));
     }
 
-    if trimmed.starts_with("sb_") {
-        let candidate_digest = hash_opaque_api_key(trimmed);
-        for entry in &tenant.opaque_keys {
-            if let Some(exp) = entry.expires_at_ms {
-                if now_ms >= exp {
-                    continue;
-                }
-            }
-            let matches: bool = candidate_digest
-                .as_bytes()
-                .ct_eq(entry.digest_sha256.as_bytes())
-                .into();
-            if matches {
-                return Ok(entry.role);
-            }
+    if let Some(role) = registered_api_key(tenant, trimmed, now_ms)? {
+        if !trimmed.starts_with("sb_") {
+            metrics::counter!("supacloud_legacy_api_key_uses_total",
+                "project_ref" => tenant.project_ref.clone(), "role" => role.as_claim_str())
+            .increment(1);
         }
-        return Err(DataGatewayError::Unauthorized(
-            "invalid or expired sb_* opaque API key".to_owned(),
-        ));
+        return Ok(role);
     }
 
     let now_secs = now_ms / 1_000;
@@ -199,6 +223,15 @@ pub fn authenticate_credential_with_verifier(
         let structural = to_structural_jwks(&tenant.jwks_public_keys);
         if let Some(claims) = verifier.verify_structural_jwks(trimmed, &structural) {
             validate_data_plane_jwt_exp(claims.exp, now_secs)?;
+            // A shared Auth authority's public keys can also verify its own
+            // service tokens. Do not grant those privileges to another tenant.
+            if claims.role.as_deref() == Some("service_role")
+                && claims.extra.get("ref").and_then(Value::as_str) != Some(&tenant.project_ref)
+            {
+                return Err(DataGatewayError::Unauthorized(
+                    "service token project mismatch".into(),
+                ));
+            }
             return map_role_claim(claims.role.as_deref());
         }
     }
@@ -207,7 +240,7 @@ pub fn authenticate_credential_with_verifier(
         if let Ok(secret_str) = std::str::from_utf8(secret_bytes) {
             if let Some(claims) = verifier.verify_hs256(trimmed, Some(secret_str)) {
                 validate_data_plane_jwt_exp(claims.exp, now_secs)?;
-                return map_role_claim(claims.role.as_deref());
+                return hs256_session_role(claims.role.as_deref());
             }
             return Err(DataGatewayError::Unauthorized("JWT invalid".to_owned()));
         }
@@ -221,11 +254,21 @@ pub fn authenticate_credential_with_verifier(
         validation.validate_exp = true;
         let decoded = jsonwebtoken::decode::<RoleClaims>(trimmed, &decoding_key, &validation)
             .map_err(|e| DataGatewayError::Unauthorized(format!("JWT invalid: {e}")))?;
-        return map_role_claim(decoded.claims.role.as_deref());
+        return hs256_session_role(decoded.claims.role.as_deref());
     }
 
     Err(DataGatewayError::Unauthorized(
         "unrecognized credential format".to_owned(),
+    ))
+}
+
+fn hs256_session_role(role: Option<&str>) -> Result<ApiPrincipalRole, DataGatewayError> {
+    // A process-wide fallback must never bring back a revoked project key.
+    if role == Some("authenticated") {
+        return Ok(ApiPrincipalRole::Authenticated);
+    }
+    Err(DataGatewayError::Unauthorized(
+        "unregistered project key".into(),
     ))
 }
 
