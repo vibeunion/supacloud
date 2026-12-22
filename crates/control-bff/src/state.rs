@@ -124,7 +124,6 @@ pub struct InMemoryBffStore {
     pub auth_oauth_clients: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     pub auth_custom_providers: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     pub auth_sms_configs: BTreeMap<String, serde_json::Value>,
-    pub auth_hook_replay: BTreeMap<String, i64>,
     pub sms_hook_replays: BTreeMap<(String, String), u64>,
     pub auth_wechat_configs: BTreeMap<String, serde_json::Value>,
     pub auth_china_configs: BTreeMap<String, serde_json::Value>,

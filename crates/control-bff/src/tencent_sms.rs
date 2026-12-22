@@ -100,8 +100,7 @@ static TRUNK_ZERO_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new
     ]
 });
 static RESIDUAL_TRUNK_ZERO_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\+(?:8860|820|810|600|610|440|490|330)")
-        .expect("residual trunk zero regex")
+    Regex::new(r"^\+(?:8860|820|810|600|610|440|490|330)").expect("residual trunk zero regex")
 });
 
 type HmacSha256 = Hmac<Sha256>;
