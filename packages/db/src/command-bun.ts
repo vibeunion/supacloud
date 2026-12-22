@@ -1232,13 +1232,13 @@ export function createBunRealtimeDirtyHub(
       }
 
       try {
-        while (!state.closed && !closed) {
+        while (!state.closed) {
           while (state.queue.length > 0) {
             const next = state.queue.shift()!;
             yield next;
-            if (state.closed || closed) return;
+            if (state.closed) return;
           }
-          if (state.closed || closed || subOptions.signal?.aborted) break;
+          if (state.closed || subOptions.signal?.aborted) break;
           await new Promise<void>((resolve) => {
             state.wake = resolve;
           });

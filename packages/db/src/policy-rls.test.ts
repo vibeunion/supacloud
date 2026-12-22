@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { databaseSources, type DatabaseSourcesConfig } from "./source-contracts";
-import { diffPolicyRlsMigrationsAst, emitPolicyRls, PolicyRlsError, policyRlsDivergence } from "./policy-rls";
+import { emitPolicyRls, PolicyRlsError, policyRlsDivergence } from "./policy-rls";
 import { emitDatabaseSourceRls } from "./source-contracts";
 import { normalizePgPolicyExpr, reconcilePolicyRls } from "./reconcile";
 import type { DatabaseCatalog } from "./catalog";

@@ -1,7 +1,5 @@
-import { createHash } from "node:crypto";
-import { relative, resolve as resolvePath, sep } from "node:path";
+import { relative, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
-import { acquireIncrementalProgramSession, retainTypeServers } from "./program";
 import type {
   ApplicationGraph,
   AspectRefNode,
@@ -41,9 +39,6 @@ import type {
   TokenKind,
 } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
-import { camelName, isJobContextToken, isRequestContextToken, joinRoutePaths } from "./util";
-import { scanCommandBoundaries } from "./command-boundary";
-import { scanRuntimeDi } from "./static-di";
 import { apiOrigin } from "./api-source";
 import { extractStaticSchemaFromDeclaration, routeSchemaGraphKey } from "./route-schema-aot";
 

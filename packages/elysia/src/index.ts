@@ -858,12 +858,6 @@ function isAuthenticatedTrustedIdentity(
     && value.accessToken.length > 0;
 }
 
-function bearerToken(request: Request): string | undefined {
-  const authorization = request.headers.get("authorization");
-  const match = authorization?.match(/^Bearer\s+(.+)$/i);
-  return match?.[1] ? safeHeaderValue(match[1], 16_384) : undefined;
-}
-
 const defaultRequestContext: RequestContextFactory = createSupaCloudRequestContext;
 
 function missingGovernanceAdapter(

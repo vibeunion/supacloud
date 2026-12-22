@@ -271,22 +271,6 @@ function scanMigrationsSqlState(sqlFiles: readonly { name: string; sql: string }
     return tables;
 }
 
-function splitPolicyStatementBlocks(statements: readonly string[], qualifiedTarget: string): Array<{
-    readonly policyName?: string;
-    readonly statement: string;
-}> {
-    const blocks: Array<{ readonly policyName?: string; readonly statement: string }> = [];
-    for (const stmt of statements) {
-        if (!stmt.includes(qualifiedTarget)) continue;
-        const match = /create\s+policy\s+("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+on\s+/i.exec(stmt);
-        blocks.push({
-            ...(match?.[1] ? { policyName: unquoteIdentifier(match[1]) } : {}),
-            statement: stmt,
-        });
-    }
-    return blocks;
-}
-
 function migrationTimestamp(): string {
     return new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
 }

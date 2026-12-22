@@ -83,7 +83,7 @@ export function renderJsonSchemaToTsType(
     return [...new Set(parts)].join(" | ");
   }
 
-  let rendered = "unknown";
+  let rendered: string;
   switch (schemaType) {
     case "string":
       rendered = "string";

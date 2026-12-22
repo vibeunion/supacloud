@@ -9,16 +9,12 @@ import type {
   RouteNode,
 } from "./types";
 import {
-  camelName,
   joinRoutePaths,
 } from "./util";
 import { classifyAgentOperationSemantics } from "./agent-surface";
-import { routeSchemaGraphKey } from "./route-schema-aot";
-import { extractCatalogRouteSchemas } from "./route-schema-aot";
 import {
   HEADER,
   ImportManager,
-  isRecord,
   normalizedResponseEntries,
   pascalName,
   type GenerateOptions,

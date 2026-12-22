@@ -396,17 +396,20 @@ function renderNodeSerializerLines(
     for (let idx: number = 0; idx < branches.length; idx += 1) {
       const branch = branches[idx];
       if (!branch) continue;
-      lines.push(`if (${outJsonVar} === undefined) {`);
-      for (const sub of renderNodeSerializerLines(
+      const branchLines = renderNodeSerializerLines(
         inputExpr,
         outJsonVar,
         branch,
         `${uid}_u${String(idx)}`,
         flags,
-      )) {
-        lines.push(`  ${sub}`);
+      );
+      if (idx === 0) {
+        lines.push(...branchLines);
+      } else {
+        lines.push(`if (${outJsonVar} === undefined) {`);
+        for (const sub of branchLines) lines.push(`  ${sub}`);
+        lines.push(`}`);
       }
-      lines.push(`}`);
     }
     return lines;
   }
@@ -547,45 +550,91 @@ function renderNodeSerializerLines(
     const recordValueSchema = isPlainRecord(addl) ? addl : (catchAllPattern ?? undefined);
     const passthroughAdditional = addl === true;
 
+    const serializableProps: Array<[string, Record<string, unknown>]> = [];
+    for (const entry of propEntries) {
+      if (!entry) continue;
+      const [propName, rawPropSchema] = entry;
+      if (!isPlainRecord(rawPropSchema)) continue;
+      serializableProps.push([propName, rawPropSchema]);
+    }
+    const propInfo = serializableProps.map(([propName, rawPropSchema]) => {
+      const hasDefault = rawPropSchema["default"] !== undefined;
+      const isRequired = requiredSet.has(propName) && rawPropSchema["~kind"] !== "Optional";
+      return {
+        propName,
+        rawPropSchema,
+        hasDefault,
+        isRequired,
+        alwaysEmitted: hasDefault || isRequired,
+      };
+    });
+
+    type CommaState = "empty" | "maybe" | "nonempty";
+    const statesBefore: CommaState[] = [];
+    let commaState: CommaState = "empty";
+    for (const info of propInfo) {
+      statesBefore.push(commaState);
+      if (info.alwaysEmitted) {
+        commaState = "nonempty";
+      } else if (commaState === "empty") {
+        commaState = "maybe";
+      }
+    }
+    const hasExtraKeyLoop = !strictAdditional;
+    const extraLoopReadsComma = hasExtraKeyLoop && (commaState === "maybe" || commaState === "empty");
+    let needsCommaVar = extraLoopReadsComma;
+    for (let idx = 0; idx < propInfo.length; idx += 1) {
+      if (statesBefore[idx] === "maybe") needsCommaVar = true;
+    }
+
     lines.push(`if (__scSerIsRecord(${inputExpr})) {`);
     lines.push(`  const ${objVar}: Record<string, unknown> = ${inputExpr};`);
     lines.push(`  let ${uid}_buf: string = "{";`);
-    lines.push(`  let ${uid}_comma: boolean = false;`);
+    if (needsCommaVar) {
+      lines.push(`  let ${uid}_comma: boolean = false;`);
+    }
     lines.push(`  let ${uid}_ok: boolean = true;`);
     if (strictAdditional) {
       lines.push(`  let ${uid}_knownKeys: number = 0;`);
     }
 
-    for (let idx: number = 0; idx < propEntries.length; idx += 1) {
-      const entry = propEntries[idx];
-      if (!entry) continue;
-      const [propName, rawPropSchema] = entry;
-      if (!isPlainRecord(rawPropSchema)) continue;
+    for (let idx: number = 0; idx < propInfo.length; idx += 1) {
+      const info = propInfo[idx];
+      if (!info) continue;
+      const { propName, rawPropSchema, hasDefault, isRequired, alwaysEmitted } = info;
       const pUid = `${uid}_p${String(idx)}`;
       const keyLit = JSON.stringify(propName);
       const encodedKeyColon = JSON.stringify(`${JSON.stringify(propName)}:`);
       const encodedCommaKeyColon = JSON.stringify(`,${JSON.stringify(propName)}:`);
-      const hasDefault = rawPropSchema["default"] !== undefined;
-      const isRequired = requiredSet.has(propName) && rawPropSchema["~kind"] !== "Optional";
+      const before = statesBefore[idx] ?? "empty";
+      const separator = before === "empty"
+        ? encodedKeyColon
+        : before === "nonempty"
+          ? encodedCommaKeyColon
+          : `(${uid}_comma ? ${encodedCommaKeyColon} : ${encodedKeyColon})`;
+      const stateAfter: CommaState = alwaysEmitted
+        ? "nonempty"
+        : before === "nonempty" ? "nonempty" : "maybe";
+      const futureRead = (idx + 1 < propInfo.length && statesBefore[idx + 1] === "maybe")
+        || (extraLoopReadsComma && idx === propInfo.length - 1);
+      const markComma = needsCommaVar && stateAfter === "maybe" && futureRead;
 
-      lines.push(`  if (${uid}_ok) {`);
-      lines.push(`    const ${pUid}_own: boolean = Object.prototype.hasOwnProperty.call(${objVar}, ${keyLit});`);
+      const body: string[] = [];
+      body.push(`const ${pUid}_own: boolean = Object.prototype.hasOwnProperty.call(${objVar}, ${keyLit});`);
       if (strictAdditional) {
-        lines.push(`    if (${pUid}_own) { ${uid}_knownKeys += 1; }`);
+        body.push(`if (${pUid}_own) { ${uid}_knownKeys += 1; }`);
       }
-      lines.push(`    const ${pUid}_val: unknown = ${pUid}_own ? ${objVar}[${keyLit}] : undefined;`);
-      lines.push(`    if (${pUid}_val === undefined) {`);
+      body.push(`const ${pUid}_val: unknown = ${pUid}_own ? ${objVar}[${keyLit}] : undefined;`);
+      body.push(`if (${pUid}_val === undefined) {`);
       if (hasDefault) {
         const preSerializedDefault = JSON.stringify(JSON.stringify(rawPropSchema["default"]));
-        lines.push(
-          `      ${uid}_buf += (${uid}_comma ? ${encodedCommaKeyColon} : ${encodedKeyColon}) + ${preSerializedDefault};`,
-        );
-        lines.push(`      ${uid}_comma = true;`);
+        body.push(`  ${uid}_buf += ${separator} + ${preSerializedDefault};`);
+        if (markComma) body.push(`  ${uid}_comma = true;`);
       } else if (isRequired) {
-        lines.push(`      ${uid}_ok = false;`);
+        body.push(`  ${uid}_ok = false;`);
       }
-      lines.push(`    } else {`);
-      lines.push(`      let ${pUid}_json: string | undefined = undefined;`);
+      body.push(`} else {`);
+      body.push(`  let ${pUid}_json: string | undefined = undefined;`);
       for (const sub of renderNodeSerializerLines(
         `${pUid}_val`,
         `${pUid}_json`,
@@ -593,18 +642,23 @@ function renderNodeSerializerLines(
         pUid,
         flags,
       )) {
-        lines.push(`      ${sub}`);
+        body.push(`  ${sub}`);
       }
-      lines.push(`      if (${pUid}_json === undefined) { ${uid}_ok = false; } else {`);
-      lines.push(
-        `        ${uid}_buf += (${uid}_comma ? ${encodedCommaKeyColon} : ${encodedKeyColon}) + ${pUid}_json;`,
-      );
-      lines.push(`        ${uid}_comma = true;`);
-      lines.push(`      }`);
-      lines.push(`    }`);
-      lines.push(`  }`);
+      body.push(`  if (${pUid}_json === undefined) { ${uid}_ok = false; } else {`);
+      body.push(`    ${uid}_buf += ${separator} + ${pUid}_json;`);
+      if (markComma) body.push(`    ${uid}_comma = true;`);
+      body.push(`  }`);
+      body.push(`}`);
+      if (idx === 0) {
+        for (const line of body) lines.push(`  ${line}`);
+      } else {
+        lines.push(`  if (${uid}_ok) {`);
+        for (const line of body) lines.push(`    ${line}`);
+        lines.push(`  }`);
+      }
     }
 
+    const extraSeparator = extraLoopReadsComma ? `(${uid}_comma ? "," : "")` : `","`;
     if (strictAdditional) {
       lines.push(`  if (${uid}_ok && !normalize && Object.keys(${objVar}).length !== ${uid}_knownKeys) { ${uid}_ok = false; }`);
     } else if (recordValueSchema) {
@@ -620,8 +674,8 @@ function renderNodeSerializerLines(
         lines.push(`          ${sub}`);
       }
       lines.push(`          if (${uid}_es === undefined) { ${uid}_ok = false; break; }`);
-      lines.push(`          ${uid}_buf += (${uid}_comma ? "," : "") + __scSerJsonStr(${uid}_ek) + ":" + ${uid}_es;`);
-      lines.push(`          ${uid}_comma = true;`);
+      lines.push(`          ${uid}_buf += ${extraSeparator} + __scSerJsonStr(${uid}_ek) + ":" + ${uid}_es;`);
+      if (extraLoopReadsComma) lines.push(`          ${uid}_comma = true;`);
       lines.push(`        }`);
       lines.push(`      }`);
       lines.push(`    }`);
@@ -637,8 +691,8 @@ function renderNodeSerializerLines(
       lines.push(`        if (${uid}_ev !== undefined) {`);
       lines.push(`          const ${uid}_es: string | undefined = JSON.stringify(${uid}_ev);`);
       lines.push(`          if (${uid}_es !== undefined) {`);
-      lines.push(`            ${uid}_buf += (${uid}_comma ? "," : "") + __scSerJsonStr(${uid}_ek) + ":" + ${uid}_es;`);
-      lines.push(`            ${uid}_comma = true;`);
+      lines.push(`            ${uid}_buf += ${extraSeparator} + __scSerJsonStr(${uid}_ek) + ":" + ${uid}_es;`);
+      if (extraLoopReadsComma) lines.push(`            ${uid}_comma = true;`);
       lines.push(`          }`);
       lines.push(`        }`);
       lines.push(`      }`);

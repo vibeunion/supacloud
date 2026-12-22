@@ -18,6 +18,8 @@ export interface CompiledRouteValidators {
   readonly cookie?: CompiledValueValidator;
   readonly response?: CompiledValueValidator;
   readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
+  readonly sse?: CompiledValueValidator | Readonly<Record<string, CompiledValueValidator>>;
+  readonly ndjson?: CompiledValueValidator;
 }
 
 export interface CompiledRouteDecoders {
@@ -30,6 +32,8 @@ export interface CompiledRouteDecoders {
 export interface CompiledRouteSerializers {
   readonly response?: CompiledResponseSerializer;
   readonly responses?: Readonly<Record<string | number, CompiledResponseSerializer>>;
+  readonly sse?: CompiledResponseSerializer | Readonly<Record<string, CompiledResponseSerializer>>;
+  readonly ndjson?: CompiledResponseSerializer;
 }
 
 export interface CompiledJobValidators {
@@ -51,6 +55,8 @@ export interface CompiledRoute {
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   response?: unknown;
   responses?: Record<string | number, unknown>;
+  sse?: unknown;
+  ndjson?: unknown;
   /** Optional build-time static TypeBox Code() guards for zero-eval AOT hosts. */
   validators?: CompiledRouteValidators;
   /** Optional build-time static HTTP string-coercing params/query decoders. */
@@ -80,11 +86,11 @@ export interface CompiledRoute {
   /** Compile-time ownership and transport classification for the route boundary. */
   contract?: {
     body?: "framework" | "domain";
-    response?: "framework" | "native-json" | "binary" | "stream";
+    response?: "framework" | "trusted-json" | "native-json" | "binary" | "stream";
     evidence?: string;
   };
   /** Whether each declared schema is concrete or intentionally opaque. */
-  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response", "opaque" | "declared">>;
+  schemaKinds?: Partial<Record<"body" | "params" | "query" | "headers" | "cookie" | "response" | "sse" | "ndjson", "opaque" | "declared">>;
   /** True when the handler returns a native Response rather than a framework value. */
   nativeResponse?: boolean;
   command?: string;
@@ -300,6 +306,7 @@ export function observeCompiledAspect(observe: CompiledAspectObserver | undefine
   return observe ? observe(stage, run) : run();
 }
 
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -458,19 +465,17 @@ function __aotDecodeHeaders_WebhookHeadersSchema(headersInput: Headers | Readonl
   } else {
     for (const h_k of Object.keys(rawHeaders)) { if (!h_decl.has(h_k) && h_k !== "__proto__" && h_k !== "constructor" && h_k !== "prototype") { decoded[h_k] = rawHeaders[h_k]; } }
   }
-  if (ok) {
-    const h_0_hval: string | null = __scIsHeaders ? (rawHeaders as Headers).get("idempotency-key") : null;
-    const h_0_has: boolean = __scIsHeaders ? h_0_hval !== null : Object.prototype.hasOwnProperty.call(rawHeaders, "idempotency-key");
-    const h_0_raw: unknown = __scIsHeaders ? (h_0_hval ?? undefined) : (h_0_has ? rawHeaders["idempotency-key"] : undefined);
-    if (h_0_raw === undefined) {
-    } else {
-      let h_0_val: unknown = undefined;
-      if (typeof h_0_raw !== "string") { ok = false; } else {
-        const h_0_str: string = h_0_raw;
-        if (h_0_str.length <= 512) { h_0_val = h_0_str; } else { ok = false; }
-      }
-      if (ok) { decoded["idempotency-key"] = h_0_val; }
+  const h_0_hval: string | null = __scIsHeaders ? (rawHeaders as Headers).get("idempotency-key") : null;
+  const h_0_has: boolean = __scIsHeaders ? h_0_hval !== null : Object.prototype.hasOwnProperty.call(rawHeaders, "idempotency-key");
+  const h_0_raw: unknown = __scIsHeaders ? (h_0_hval ?? undefined) : (h_0_has ? rawHeaders["idempotency-key"] : undefined);
+  if (h_0_raw === undefined) {
+  } else {
+    let h_0_val: unknown = undefined;
+    if (typeof h_0_raw !== "string") { ok = false; } else {
+      const h_0_str: string = h_0_raw;
+      if (h_0_str.length <= 512) { h_0_val = h_0_str; } else { ok = false; }
     }
+    if (ok) { decoded["idempotency-key"] = h_0_val; }
   }
   return ok ? decoded : undefined;
 }
@@ -482,19 +487,17 @@ function __aotDecodeParams_WebhookKeySchema(rawParams: Readonly<Record<string, s
   for (const p_k of Object.keys(rawParams)) {
     if (!p_decl.has(p_k)) { decoded[p_k] = rawParams[p_k]; }
   }
-  if (ok) {
-    const p_0_has: boolean = Object.prototype.hasOwnProperty.call(rawParams, "key");
-    const p_0_raw: unknown = p_0_has ? rawParams["key"] : undefined;
-    if (p_0_raw === undefined) {
-      ok = false;
-    } else {
-      let p_0_val: unknown = undefined;
-      if (typeof p_0_raw !== "string") { ok = false; } else {
-        const p_0_str: string = p_0_raw;
-        if (p_0_str.length >= 1 && p_0_str.length <= 200) { p_0_val = p_0_str; } else { ok = false; }
-      }
-      if (ok) { decoded["key"] = p_0_val; }
+  const p_0_has: boolean = Object.prototype.hasOwnProperty.call(rawParams, "key");
+  const p_0_raw: unknown = p_0_has ? rawParams["key"] : undefined;
+  if (p_0_raw === undefined) {
+    ok = false;
+  } else {
+    let p_0_val: unknown = undefined;
+    if (typeof p_0_raw !== "string") { ok = false; } else {
+      const p_0_str: string = p_0_raw;
+      if (p_0_str.length >= 1 && p_0_str.length <= 200) { p_0_val = p_0_str; } else { ok = false; }
     }
+    if (ok) { decoded["key"] = p_0_val; }
   }
   return ok ? decoded : undefined;
 }
@@ -518,25 +521,21 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
   if (__scSerIsRecord(value)) {
     const r_obj: Record<string, unknown> = value;
     let r_buf: string = "{";
-    let r_comma: boolean = false;
     let r_ok: boolean = true;
     let r_knownKeys: number = 0;
-    if (r_ok) {
-      const r_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_obj, "tenantId");
-      if (r_p0_own) { r_knownKeys += 1; }
-      const r_p0_val: unknown = r_p0_own ? r_obj["tenantId"] : undefined;
-      if (r_p0_val === undefined) {
-        r_ok = false;
-      } else {
-        let r_p0_json: string | undefined = undefined;
-        if (typeof r_p0_val === "string") {
-          const r_p0_s: string = r_p0_val;
-          r_p0_json = __scSerJsonStr(r_p0_s);
-        }
-        if (r_p0_json === undefined) { r_ok = false; } else {
-          r_buf += (r_comma ? ",\"tenantId\":" : "\"tenantId\":") + r_p0_json;
-          r_comma = true;
-        }
+    const r_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_obj, "tenantId");
+    if (r_p0_own) { r_knownKeys += 1; }
+    const r_p0_val: unknown = r_p0_own ? r_obj["tenantId"] : undefined;
+    if (r_p0_val === undefined) {
+      r_ok = false;
+    } else {
+      let r_p0_json: string | undefined = undefined;
+      if (typeof r_p0_val === "string") {
+        const r_p0_s: string = r_p0_val;
+        r_p0_json = __scSerJsonStr(r_p0_s);
+      }
+      if (r_p0_json === undefined) { r_ok = false; } else {
+        r_buf += "\"tenantId\":" + r_p0_json;
       }
     }
     if (r_ok) {
@@ -552,8 +551,7 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
           r_p1_json = __scSerJsonStr(r_p1_s);
         }
         if (r_p1_json === undefined) { r_ok = false; } else {
-          r_buf += (r_comma ? ",\"actorId\":" : "\"actorId\":") + r_p1_json;
-          r_comma = true;
+          r_buf += ",\"actorId\":" + r_p1_json;
         }
       }
     }
@@ -567,8 +565,7 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
         let r_p2_json: string | undefined = undefined;
         if (r_p2_val === "webhook.update.v1") { r_p2_json = "\"webhook.update.v1\""; }
         if (r_p2_json === undefined) { r_ok = false; } else {
-          r_buf += (r_comma ? ",\"command\":" : "\"command\":") + r_p2_json;
-          r_comma = true;
+          r_buf += ",\"command\":" + r_p2_json;
         }
       }
     }
@@ -585,8 +582,7 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
           r_p3_json = __scSerJsonStr(r_p3_s);
         }
         if (r_p3_json === undefined) { r_ok = false; } else {
-          r_buf += (r_comma ? ",\"operationId\":" : "\"operationId\":") + r_p3_json;
-          r_comma = true;
+          r_buf += ",\"operationId\":" + r_p3_json;
         }
       }
     }
@@ -603,8 +599,7 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
           r_p4_json = __scSerJsonStr(r_p4_s);
         }
         if (r_p4_json === undefined) { r_ok = false; } else {
-          r_buf += (r_comma ? ",\"dispatchKey\":" : "\"dispatchKey\":") + r_p4_json;
-          r_comma = true;
+          r_buf += ",\"dispatchKey\":" + r_p4_json;
         }
       }
     }
@@ -618,8 +613,7 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
         let r_p5_json: string | undefined = undefined;
         if (r_p5_val === "confirmed") { r_p5_json = "\"confirmed\""; }
         if (r_p5_json === undefined) { r_ok = false; } else {
-          r_buf += (r_comma ? ",\"status\":" : "\"status\":") + r_p5_json;
-          r_comma = true;
+          r_buf += ",\"status\":" + r_p5_json;
         }
       }
     }
@@ -633,8 +627,7 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
         let r_p6_json: string | undefined = undefined;
         if (r_p6_val === "complete") { r_p6_json = "\"complete\""; }
         if (r_p6_json === undefined) { r_ok = false; } else {
-          r_buf += (r_comma ? ",\"audit\":" : "\"audit\":") + r_p6_json;
-          r_comma = true;
+          r_buf += ",\"audit\":" + r_p6_json;
         }
       }
     }
@@ -649,25 +642,21 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
         if (__scSerIsRecord(r_p7_val)) {
           const r_p7_obj: Record<string, unknown> = r_p7_val;
           let r_p7_buf: string = "{";
-          let r_p7_comma: boolean = false;
           let r_p7_ok: boolean = true;
           let r_p7_knownKeys: number = 0;
-          if (r_p7_ok) {
-            const r_p7_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_p7_obj, "id");
-            if (r_p7_p0_own) { r_p7_knownKeys += 1; }
-            const r_p7_p0_val: unknown = r_p7_p0_own ? r_p7_obj["id"] : undefined;
-            if (r_p7_p0_val === undefined) {
-              r_p7_ok = false;
-            } else {
-              let r_p7_p0_json: string | undefined = undefined;
-              if (typeof r_p7_p0_val === "string") {
-                const r_p7_p0_s: string = r_p7_p0_val;
-                if (r_p7_p0_s.length >= 1 && r_p7_p0_s.length <= 200) { r_p7_p0_json = __scSerJsonStr(r_p7_p0_s); }
-              }
-              if (r_p7_p0_json === undefined) { r_p7_ok = false; } else {
-                r_p7_buf += (r_p7_comma ? ",\"id\":" : "\"id\":") + r_p7_p0_json;
-                r_p7_comma = true;
-              }
+          const r_p7_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_p7_obj, "id");
+          if (r_p7_p0_own) { r_p7_knownKeys += 1; }
+          const r_p7_p0_val: unknown = r_p7_p0_own ? r_p7_obj["id"] : undefined;
+          if (r_p7_p0_val === undefined) {
+            r_p7_ok = false;
+          } else {
+            let r_p7_p0_json: string | undefined = undefined;
+            if (typeof r_p7_p0_val === "string") {
+              const r_p7_p0_s: string = r_p7_p0_val;
+              if (r_p7_p0_s.length >= 1 && r_p7_p0_s.length <= 200) { r_p7_p0_json = __scSerJsonStr(r_p7_p0_s); }
+            }
+            if (r_p7_p0_json === undefined) { r_p7_ok = false; } else {
+              r_p7_buf += "\"id\":" + r_p7_p0_json;
             }
           }
           if (r_p7_ok) {
@@ -680,8 +669,7 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
               let r_p7_p1_json: string | undefined = undefined;
               if (typeof r_p7_p1_val === "boolean") { r_p7_p1_json = r_p7_p1_val ? "true" : "false"; }
               if (r_p7_p1_json === undefined) { r_p7_ok = false; } else {
-                r_p7_buf += (r_p7_comma ? ",\"enabled\":" : "\"enabled\":") + r_p7_p1_json;
-                r_p7_comma = true;
+                r_p7_buf += ",\"enabled\":" + r_p7_p1_json;
               }
             }
           }
@@ -689,8 +677,7 @@ function __aotSerialize_WebhookReceiptSchema(value: unknown, normalize: boolean 
           if (r_p7_ok) { r_p7_json = r_p7_buf + "}"; }
         }
         if (r_p7_json === undefined) { r_ok = false; } else {
-          r_buf += (r_comma ? ",\"result\":" : "\"result\":") + r_p7_json;
-          r_comma = true;
+          r_buf += ",\"result\":" + r_p7_json;
         }
       }
     }
@@ -705,208 +692,186 @@ function __aotSerialize_WebhookLookupSchema(value: unknown, normalize: boolean =
   if (__scSerIsRecord(value)) {
     const r_obj: Record<string, unknown> = value;
     let r_buf: string = "{";
-    let r_comma: boolean = false;
     let r_ok: boolean = true;
     let r_knownKeys: number = 0;
-    if (r_ok) {
-      const r_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_obj, "receipt");
-      if (r_p0_own) { r_knownKeys += 1; }
-      const r_p0_val: unknown = r_p0_own ? r_obj["receipt"] : undefined;
-      if (r_p0_val === undefined) {
-        r_ok = false;
-      } else {
-        let r_p0_json: string | undefined = undefined;
-        if (r_p0_json === undefined) {
-          if (__scSerIsRecord(r_p0_val)) {
-            const r_p0_u0_obj: Record<string, unknown> = r_p0_val;
-            let r_p0_u0_buf: string = "{";
-            let r_p0_u0_comma: boolean = false;
-            let r_p0_u0_ok: boolean = true;
-            let r_p0_u0_knownKeys: number = 0;
-            if (r_p0_u0_ok) {
-              const r_p0_u0_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "tenantId");
-              if (r_p0_u0_p0_own) { r_p0_u0_knownKeys += 1; }
-              const r_p0_u0_p0_val: unknown = r_p0_u0_p0_own ? r_p0_u0_obj["tenantId"] : undefined;
-              if (r_p0_u0_p0_val === undefined) {
-                r_p0_u0_ok = false;
-              } else {
-                let r_p0_u0_p0_json: string | undefined = undefined;
-                if (typeof r_p0_u0_p0_val === "string") {
-                  const r_p0_u0_p0_s: string = r_p0_u0_p0_val;
-                  r_p0_u0_p0_json = __scSerJsonStr(r_p0_u0_p0_s);
-                }
-                if (r_p0_u0_p0_json === undefined) { r_p0_u0_ok = false; } else {
-                  r_p0_u0_buf += (r_p0_u0_comma ? ",\"tenantId\":" : "\"tenantId\":") + r_p0_u0_p0_json;
-                  r_p0_u0_comma = true;
-                }
-              }
-            }
-            if (r_p0_u0_ok) {
-              const r_p0_u0_p1_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "actorId");
-              if (r_p0_u0_p1_own) { r_p0_u0_knownKeys += 1; }
-              const r_p0_u0_p1_val: unknown = r_p0_u0_p1_own ? r_p0_u0_obj["actorId"] : undefined;
-              if (r_p0_u0_p1_val === undefined) {
-                r_p0_u0_ok = false;
-              } else {
-                let r_p0_u0_p1_json: string | undefined = undefined;
-                if (typeof r_p0_u0_p1_val === "string") {
-                  const r_p0_u0_p1_s: string = r_p0_u0_p1_val;
-                  r_p0_u0_p1_json = __scSerJsonStr(r_p0_u0_p1_s);
-                }
-                if (r_p0_u0_p1_json === undefined) { r_p0_u0_ok = false; } else {
-                  r_p0_u0_buf += (r_p0_u0_comma ? ",\"actorId\":" : "\"actorId\":") + r_p0_u0_p1_json;
-                  r_p0_u0_comma = true;
-                }
-              }
-            }
-            if (r_p0_u0_ok) {
-              const r_p0_u0_p2_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "command");
-              if (r_p0_u0_p2_own) { r_p0_u0_knownKeys += 1; }
-              const r_p0_u0_p2_val: unknown = r_p0_u0_p2_own ? r_p0_u0_obj["command"] : undefined;
-              if (r_p0_u0_p2_val === undefined) {
-                r_p0_u0_ok = false;
-              } else {
-                let r_p0_u0_p2_json: string | undefined = undefined;
-                if (r_p0_u0_p2_val === "webhook.update.v1") { r_p0_u0_p2_json = "\"webhook.update.v1\""; }
-                if (r_p0_u0_p2_json === undefined) { r_p0_u0_ok = false; } else {
-                  r_p0_u0_buf += (r_p0_u0_comma ? ",\"command\":" : "\"command\":") + r_p0_u0_p2_json;
-                  r_p0_u0_comma = true;
-                }
-              }
-            }
-            if (r_p0_u0_ok) {
-              const r_p0_u0_p3_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "operationId");
-              if (r_p0_u0_p3_own) { r_p0_u0_knownKeys += 1; }
-              const r_p0_u0_p3_val: unknown = r_p0_u0_p3_own ? r_p0_u0_obj["operationId"] : undefined;
-              if (r_p0_u0_p3_val === undefined) {
-                r_p0_u0_ok = false;
-              } else {
-                let r_p0_u0_p3_json: string | undefined = undefined;
-                if (typeof r_p0_u0_p3_val === "string") {
-                  const r_p0_u0_p3_s: string = r_p0_u0_p3_val;
-                  r_p0_u0_p3_json = __scSerJsonStr(r_p0_u0_p3_s);
-                }
-                if (r_p0_u0_p3_json === undefined) { r_p0_u0_ok = false; } else {
-                  r_p0_u0_buf += (r_p0_u0_comma ? ",\"operationId\":" : "\"operationId\":") + r_p0_u0_p3_json;
-                  r_p0_u0_comma = true;
-                }
-              }
-            }
-            if (r_p0_u0_ok) {
-              const r_p0_u0_p4_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "dispatchKey");
-              if (r_p0_u0_p4_own) { r_p0_u0_knownKeys += 1; }
-              const r_p0_u0_p4_val: unknown = r_p0_u0_p4_own ? r_p0_u0_obj["dispatchKey"] : undefined;
-              if (r_p0_u0_p4_val === undefined) {
-                r_p0_u0_ok = false;
-              } else {
-                let r_p0_u0_p4_json: string | undefined = undefined;
-                if (typeof r_p0_u0_p4_val === "string") {
-                  const r_p0_u0_p4_s: string = r_p0_u0_p4_val;
-                  r_p0_u0_p4_json = __scSerJsonStr(r_p0_u0_p4_s);
-                }
-                if (r_p0_u0_p4_json === undefined) { r_p0_u0_ok = false; } else {
-                  r_p0_u0_buf += (r_p0_u0_comma ? ",\"dispatchKey\":" : "\"dispatchKey\":") + r_p0_u0_p4_json;
-                  r_p0_u0_comma = true;
-                }
-              }
-            }
-            if (r_p0_u0_ok) {
-              const r_p0_u0_p5_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "status");
-              if (r_p0_u0_p5_own) { r_p0_u0_knownKeys += 1; }
-              const r_p0_u0_p5_val: unknown = r_p0_u0_p5_own ? r_p0_u0_obj["status"] : undefined;
-              if (r_p0_u0_p5_val === undefined) {
-                r_p0_u0_ok = false;
-              } else {
-                let r_p0_u0_p5_json: string | undefined = undefined;
-                if (r_p0_u0_p5_val === "confirmed") { r_p0_u0_p5_json = "\"confirmed\""; }
-                if (r_p0_u0_p5_json === undefined) { r_p0_u0_ok = false; } else {
-                  r_p0_u0_buf += (r_p0_u0_comma ? ",\"status\":" : "\"status\":") + r_p0_u0_p5_json;
-                  r_p0_u0_comma = true;
-                }
-              }
-            }
-            if (r_p0_u0_ok) {
-              const r_p0_u0_p6_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "audit");
-              if (r_p0_u0_p6_own) { r_p0_u0_knownKeys += 1; }
-              const r_p0_u0_p6_val: unknown = r_p0_u0_p6_own ? r_p0_u0_obj["audit"] : undefined;
-              if (r_p0_u0_p6_val === undefined) {
-                r_p0_u0_ok = false;
-              } else {
-                let r_p0_u0_p6_json: string | undefined = undefined;
-                if (r_p0_u0_p6_val === "complete") { r_p0_u0_p6_json = "\"complete\""; }
-                if (r_p0_u0_p6_json === undefined) { r_p0_u0_ok = false; } else {
-                  r_p0_u0_buf += (r_p0_u0_comma ? ",\"audit\":" : "\"audit\":") + r_p0_u0_p6_json;
-                  r_p0_u0_comma = true;
-                }
-              }
-            }
-            if (r_p0_u0_ok) {
-              const r_p0_u0_p7_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "result");
-              if (r_p0_u0_p7_own) { r_p0_u0_knownKeys += 1; }
-              const r_p0_u0_p7_val: unknown = r_p0_u0_p7_own ? r_p0_u0_obj["result"] : undefined;
-              if (r_p0_u0_p7_val === undefined) {
-                r_p0_u0_ok = false;
-              } else {
-                let r_p0_u0_p7_json: string | undefined = undefined;
-                if (__scSerIsRecord(r_p0_u0_p7_val)) {
-                  const r_p0_u0_p7_obj: Record<string, unknown> = r_p0_u0_p7_val;
-                  let r_p0_u0_p7_buf: string = "{";
-                  let r_p0_u0_p7_comma: boolean = false;
-                  let r_p0_u0_p7_ok: boolean = true;
-                  let r_p0_u0_p7_knownKeys: number = 0;
-                  if (r_p0_u0_p7_ok) {
-                    const r_p0_u0_p7_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_p7_obj, "id");
-                    if (r_p0_u0_p7_p0_own) { r_p0_u0_p7_knownKeys += 1; }
-                    const r_p0_u0_p7_p0_val: unknown = r_p0_u0_p7_p0_own ? r_p0_u0_p7_obj["id"] : undefined;
-                    if (r_p0_u0_p7_p0_val === undefined) {
-                      r_p0_u0_p7_ok = false;
-                    } else {
-                      let r_p0_u0_p7_p0_json: string | undefined = undefined;
-                      if (typeof r_p0_u0_p7_p0_val === "string") {
-                        const r_p0_u0_p7_p0_s: string = r_p0_u0_p7_p0_val;
-                        if (r_p0_u0_p7_p0_s.length >= 1 && r_p0_u0_p7_p0_s.length <= 200) { r_p0_u0_p7_p0_json = __scSerJsonStr(r_p0_u0_p7_p0_s); }
-                      }
-                      if (r_p0_u0_p7_p0_json === undefined) { r_p0_u0_p7_ok = false; } else {
-                        r_p0_u0_p7_buf += (r_p0_u0_p7_comma ? ",\"id\":" : "\"id\":") + r_p0_u0_p7_p0_json;
-                        r_p0_u0_p7_comma = true;
-                      }
-                    }
-                  }
-                  if (r_p0_u0_p7_ok) {
-                    const r_p0_u0_p7_p1_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_p7_obj, "enabled");
-                    if (r_p0_u0_p7_p1_own) { r_p0_u0_p7_knownKeys += 1; }
-                    const r_p0_u0_p7_p1_val: unknown = r_p0_u0_p7_p1_own ? r_p0_u0_p7_obj["enabled"] : undefined;
-                    if (r_p0_u0_p7_p1_val === undefined) {
-                      r_p0_u0_p7_ok = false;
-                    } else {
-                      let r_p0_u0_p7_p1_json: string | undefined = undefined;
-                      if (typeof r_p0_u0_p7_p1_val === "boolean") { r_p0_u0_p7_p1_json = r_p0_u0_p7_p1_val ? "true" : "false"; }
-                      if (r_p0_u0_p7_p1_json === undefined) { r_p0_u0_p7_ok = false; } else {
-                        r_p0_u0_p7_buf += (r_p0_u0_p7_comma ? ",\"enabled\":" : "\"enabled\":") + r_p0_u0_p7_p1_json;
-                        r_p0_u0_p7_comma = true;
-                      }
-                    }
-                  }
-                  if (r_p0_u0_p7_ok && !normalize && Object.keys(r_p0_u0_p7_obj).length !== r_p0_u0_p7_knownKeys) { r_p0_u0_p7_ok = false; }
-                  if (r_p0_u0_p7_ok) { r_p0_u0_p7_json = r_p0_u0_p7_buf + "}"; }
-                }
-                if (r_p0_u0_p7_json === undefined) { r_p0_u0_ok = false; } else {
-                  r_p0_u0_buf += (r_p0_u0_comma ? ",\"result\":" : "\"result\":") + r_p0_u0_p7_json;
-                  r_p0_u0_comma = true;
-                }
-              }
-            }
-            if (r_p0_u0_ok && !normalize && Object.keys(r_p0_u0_obj).length !== r_p0_u0_knownKeys) { r_p0_u0_ok = false; }
-            if (r_p0_u0_ok) { r_p0_json = r_p0_u0_buf + "}"; }
+    const r_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_obj, "receipt");
+    if (r_p0_own) { r_knownKeys += 1; }
+    const r_p0_val: unknown = r_p0_own ? r_obj["receipt"] : undefined;
+    if (r_p0_val === undefined) {
+      r_ok = false;
+    } else {
+      let r_p0_json: string | undefined = undefined;
+      if (__scSerIsRecord(r_p0_val)) {
+        const r_p0_u0_obj: Record<string, unknown> = r_p0_val;
+        let r_p0_u0_buf: string = "{";
+        let r_p0_u0_ok: boolean = true;
+        let r_p0_u0_knownKeys: number = 0;
+        const r_p0_u0_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "tenantId");
+        if (r_p0_u0_p0_own) { r_p0_u0_knownKeys += 1; }
+        const r_p0_u0_p0_val: unknown = r_p0_u0_p0_own ? r_p0_u0_obj["tenantId"] : undefined;
+        if (r_p0_u0_p0_val === undefined) {
+          r_p0_u0_ok = false;
+        } else {
+          let r_p0_u0_p0_json: string | undefined = undefined;
+          if (typeof r_p0_u0_p0_val === "string") {
+            const r_p0_u0_p0_s: string = r_p0_u0_p0_val;
+            r_p0_u0_p0_json = __scSerJsonStr(r_p0_u0_p0_s);
+          }
+          if (r_p0_u0_p0_json === undefined) { r_p0_u0_ok = false; } else {
+            r_p0_u0_buf += "\"tenantId\":" + r_p0_u0_p0_json;
           }
         }
-        if (r_p0_json === undefined) {
-          if (r_p0_val === null) { r_p0_json = "null"; }
+        if (r_p0_u0_ok) {
+          const r_p0_u0_p1_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "actorId");
+          if (r_p0_u0_p1_own) { r_p0_u0_knownKeys += 1; }
+          const r_p0_u0_p1_val: unknown = r_p0_u0_p1_own ? r_p0_u0_obj["actorId"] : undefined;
+          if (r_p0_u0_p1_val === undefined) {
+            r_p0_u0_ok = false;
+          } else {
+            let r_p0_u0_p1_json: string | undefined = undefined;
+            if (typeof r_p0_u0_p1_val === "string") {
+              const r_p0_u0_p1_s: string = r_p0_u0_p1_val;
+              r_p0_u0_p1_json = __scSerJsonStr(r_p0_u0_p1_s);
+            }
+            if (r_p0_u0_p1_json === undefined) { r_p0_u0_ok = false; } else {
+              r_p0_u0_buf += ",\"actorId\":" + r_p0_u0_p1_json;
+            }
+          }
         }
-        if (r_p0_json === undefined) { r_ok = false; } else {
-          r_buf += (r_comma ? ",\"receipt\":" : "\"receipt\":") + r_p0_json;
-          r_comma = true;
+        if (r_p0_u0_ok) {
+          const r_p0_u0_p2_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "command");
+          if (r_p0_u0_p2_own) { r_p0_u0_knownKeys += 1; }
+          const r_p0_u0_p2_val: unknown = r_p0_u0_p2_own ? r_p0_u0_obj["command"] : undefined;
+          if (r_p0_u0_p2_val === undefined) {
+            r_p0_u0_ok = false;
+          } else {
+            let r_p0_u0_p2_json: string | undefined = undefined;
+            if (r_p0_u0_p2_val === "webhook.update.v1") { r_p0_u0_p2_json = "\"webhook.update.v1\""; }
+            if (r_p0_u0_p2_json === undefined) { r_p0_u0_ok = false; } else {
+              r_p0_u0_buf += ",\"command\":" + r_p0_u0_p2_json;
+            }
+          }
         }
+        if (r_p0_u0_ok) {
+          const r_p0_u0_p3_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "operationId");
+          if (r_p0_u0_p3_own) { r_p0_u0_knownKeys += 1; }
+          const r_p0_u0_p3_val: unknown = r_p0_u0_p3_own ? r_p0_u0_obj["operationId"] : undefined;
+          if (r_p0_u0_p3_val === undefined) {
+            r_p0_u0_ok = false;
+          } else {
+            let r_p0_u0_p3_json: string | undefined = undefined;
+            if (typeof r_p0_u0_p3_val === "string") {
+              const r_p0_u0_p3_s: string = r_p0_u0_p3_val;
+              r_p0_u0_p3_json = __scSerJsonStr(r_p0_u0_p3_s);
+            }
+            if (r_p0_u0_p3_json === undefined) { r_p0_u0_ok = false; } else {
+              r_p0_u0_buf += ",\"operationId\":" + r_p0_u0_p3_json;
+            }
+          }
+        }
+        if (r_p0_u0_ok) {
+          const r_p0_u0_p4_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "dispatchKey");
+          if (r_p0_u0_p4_own) { r_p0_u0_knownKeys += 1; }
+          const r_p0_u0_p4_val: unknown = r_p0_u0_p4_own ? r_p0_u0_obj["dispatchKey"] : undefined;
+          if (r_p0_u0_p4_val === undefined) {
+            r_p0_u0_ok = false;
+          } else {
+            let r_p0_u0_p4_json: string | undefined = undefined;
+            if (typeof r_p0_u0_p4_val === "string") {
+              const r_p0_u0_p4_s: string = r_p0_u0_p4_val;
+              r_p0_u0_p4_json = __scSerJsonStr(r_p0_u0_p4_s);
+            }
+            if (r_p0_u0_p4_json === undefined) { r_p0_u0_ok = false; } else {
+              r_p0_u0_buf += ",\"dispatchKey\":" + r_p0_u0_p4_json;
+            }
+          }
+        }
+        if (r_p0_u0_ok) {
+          const r_p0_u0_p5_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "status");
+          if (r_p0_u0_p5_own) { r_p0_u0_knownKeys += 1; }
+          const r_p0_u0_p5_val: unknown = r_p0_u0_p5_own ? r_p0_u0_obj["status"] : undefined;
+          if (r_p0_u0_p5_val === undefined) {
+            r_p0_u0_ok = false;
+          } else {
+            let r_p0_u0_p5_json: string | undefined = undefined;
+            if (r_p0_u0_p5_val === "confirmed") { r_p0_u0_p5_json = "\"confirmed\""; }
+            if (r_p0_u0_p5_json === undefined) { r_p0_u0_ok = false; } else {
+              r_p0_u0_buf += ",\"status\":" + r_p0_u0_p5_json;
+            }
+          }
+        }
+        if (r_p0_u0_ok) {
+          const r_p0_u0_p6_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "audit");
+          if (r_p0_u0_p6_own) { r_p0_u0_knownKeys += 1; }
+          const r_p0_u0_p6_val: unknown = r_p0_u0_p6_own ? r_p0_u0_obj["audit"] : undefined;
+          if (r_p0_u0_p6_val === undefined) {
+            r_p0_u0_ok = false;
+          } else {
+            let r_p0_u0_p6_json: string | undefined = undefined;
+            if (r_p0_u0_p6_val === "complete") { r_p0_u0_p6_json = "\"complete\""; }
+            if (r_p0_u0_p6_json === undefined) { r_p0_u0_ok = false; } else {
+              r_p0_u0_buf += ",\"audit\":" + r_p0_u0_p6_json;
+            }
+          }
+        }
+        if (r_p0_u0_ok) {
+          const r_p0_u0_p7_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_obj, "result");
+          if (r_p0_u0_p7_own) { r_p0_u0_knownKeys += 1; }
+          const r_p0_u0_p7_val: unknown = r_p0_u0_p7_own ? r_p0_u0_obj["result"] : undefined;
+          if (r_p0_u0_p7_val === undefined) {
+            r_p0_u0_ok = false;
+          } else {
+            let r_p0_u0_p7_json: string | undefined = undefined;
+            if (__scSerIsRecord(r_p0_u0_p7_val)) {
+              const r_p0_u0_p7_obj: Record<string, unknown> = r_p0_u0_p7_val;
+              let r_p0_u0_p7_buf: string = "{";
+              let r_p0_u0_p7_ok: boolean = true;
+              let r_p0_u0_p7_knownKeys: number = 0;
+              const r_p0_u0_p7_p0_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_p7_obj, "id");
+              if (r_p0_u0_p7_p0_own) { r_p0_u0_p7_knownKeys += 1; }
+              const r_p0_u0_p7_p0_val: unknown = r_p0_u0_p7_p0_own ? r_p0_u0_p7_obj["id"] : undefined;
+              if (r_p0_u0_p7_p0_val === undefined) {
+                r_p0_u0_p7_ok = false;
+              } else {
+                let r_p0_u0_p7_p0_json: string | undefined = undefined;
+                if (typeof r_p0_u0_p7_p0_val === "string") {
+                  const r_p0_u0_p7_p0_s: string = r_p0_u0_p7_p0_val;
+                  if (r_p0_u0_p7_p0_s.length >= 1 && r_p0_u0_p7_p0_s.length <= 200) { r_p0_u0_p7_p0_json = __scSerJsonStr(r_p0_u0_p7_p0_s); }
+                }
+                if (r_p0_u0_p7_p0_json === undefined) { r_p0_u0_p7_ok = false; } else {
+                  r_p0_u0_p7_buf += "\"id\":" + r_p0_u0_p7_p0_json;
+                }
+              }
+              if (r_p0_u0_p7_ok) {
+                const r_p0_u0_p7_p1_own: boolean = Object.prototype.hasOwnProperty.call(r_p0_u0_p7_obj, "enabled");
+                if (r_p0_u0_p7_p1_own) { r_p0_u0_p7_knownKeys += 1; }
+                const r_p0_u0_p7_p1_val: unknown = r_p0_u0_p7_p1_own ? r_p0_u0_p7_obj["enabled"] : undefined;
+                if (r_p0_u0_p7_p1_val === undefined) {
+                  r_p0_u0_p7_ok = false;
+                } else {
+                  let r_p0_u0_p7_p1_json: string | undefined = undefined;
+                  if (typeof r_p0_u0_p7_p1_val === "boolean") { r_p0_u0_p7_p1_json = r_p0_u0_p7_p1_val ? "true" : "false"; }
+                  if (r_p0_u0_p7_p1_json === undefined) { r_p0_u0_p7_ok = false; } else {
+                    r_p0_u0_p7_buf += ",\"enabled\":" + r_p0_u0_p7_p1_json;
+                  }
+                }
+              }
+              if (r_p0_u0_p7_ok && !normalize && Object.keys(r_p0_u0_p7_obj).length !== r_p0_u0_p7_knownKeys) { r_p0_u0_p7_ok = false; }
+              if (r_p0_u0_p7_ok) { r_p0_u0_p7_json = r_p0_u0_p7_buf + "}"; }
+            }
+            if (r_p0_u0_p7_json === undefined) { r_p0_u0_ok = false; } else {
+              r_p0_u0_buf += ",\"result\":" + r_p0_u0_p7_json;
+            }
+          }
+        }
+        if (r_p0_u0_ok && !normalize && Object.keys(r_p0_u0_obj).length !== r_p0_u0_knownKeys) { r_p0_u0_ok = false; }
+        if (r_p0_u0_ok) { r_p0_json = r_p0_u0_buf + "}"; }
+      }
+      if (r_p0_json === undefined) {
+        if (r_p0_val === null) { r_p0_json = "null"; }
+      }
+      if (r_p0_json === undefined) { r_ok = false; } else {
+        r_buf += "\"receipt\":" + r_p0_json;
       }
     }
     if (r_ok && !normalize && Object.keys(r_obj).length !== r_knownKeys) { r_ok = false; }
