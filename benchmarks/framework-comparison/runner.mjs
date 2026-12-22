@@ -33,7 +33,6 @@ const output = options.output ? resolve(process.cwd(), options.output) : undefin
 const SUPACLOUD_ADAPTER_IDS = new Set([
   "supacloud-bun-native-compiled",
   "supacloud-bun-native-aot",
-  "supacloud-elysia-bun",
 ]);
 const allAdapters = [
   {
@@ -47,12 +46,6 @@ const allAdapters = [
     label: "SupaCloud native host / Bun.serve (@supacloud/host)",
     runtime: "bun",
     validation: "Compiler static TypeBox Code() AOT",
-  },
-  {
-    id: "supacloud-elysia-bun",
-    label: "SupaCloud compiled adapter / Elysia 2 / Bun",
-    runtime: "bun",
-    validation: "TypeBox native route schema + static AOT",
   },
   {
     id: "elysia-native-contract-bun",
@@ -492,14 +485,12 @@ function buildComparisons(resultItems) {
   const internalIds = new Set([
     "supacloud-bun-native-compiled",
     "supacloud-bun-native-aot",
-    "supacloud-elysia-bun",
     "elysia-native-contract-bun",
   ]);
   return scenarios.map((scenario) => {
     const forScenario = resultItems.filter((row) => row.scenario === scenario.id);
     const nativeCompiled = forScenario.find((row) => row.adapter === "supacloud-bun-native-compiled")?.summary;
     const nativeAot = forScenario.find((row) => row.adapter === "supacloud-bun-native-aot")?.summary;
-    const supacloudElysia = forScenario.find((row) => row.adapter === "supacloud-elysia-bun")?.summary;
     const nativeElysia = forScenario.find((row) => row.adapter === "elysia-native-contract-bun")?.summary;
     const honoBun = forScenario.find((row) => row.adapter === "hono-bun")?.summary;
     const externalCompetitors = forScenario.filter((row) => !internalIds.has(row.adapter));
@@ -507,11 +498,9 @@ function buildComparisons(resultItems) {
       (best, row) => !best || row.summary.requestsPerSecondMedian > best.summary.requestsPerSecondMedian ? row : best,
       undefined,
     );
-    const primarySupacloud = nativeCompiled ?? nativeAot ?? supacloudElysia;
+    const primarySupacloud = nativeCompiled ?? nativeAot;
     return {
       scenario: scenario.id,
-      nativeAotVsSupacloudElysia: comparison(nativeAot, supacloudElysia),
-      nativeCompiledVsSupacloudElysia: comparison(nativeCompiled, supacloudElysia),
       nativeAotVsNativeElysia: comparison(nativeAot, nativeElysia),
       nativeAotVsHonoBun: comparison(nativeAot, honoBun),
       supacloudVsNativeElysia: comparison(primarySupacloud, nativeElysia),
@@ -559,12 +548,6 @@ function renderMarkdown(reportData) {
     }
     const summaryComparison = reportData.comparisons.find((item) => item.scenario === scenario.id);
     const deltaParts = [];
-    if (summaryComparison?.nativeAotVsSupacloudElysia) {
-      deltaParts.push(`Bun-native AOT vs SupaCloud Elysia: RPS ${signed(summaryComparison.nativeAotVsSupacloudElysia.requestsPerSecondDeltaPercent)}%, P95 ${signed(summaryComparison.nativeAotVsSupacloudElysia.p95DeltaPercent)}%`);
-    }
-    if (summaryComparison?.nativeCompiledVsSupacloudElysia) {
-      deltaParts.push(`Compiled AOT binary vs SupaCloud Elysia: RPS ${signed(summaryComparison.nativeCompiledVsSupacloudElysia.requestsPerSecondDeltaPercent)}%, P95 ${signed(summaryComparison.nativeCompiledVsSupacloudElysia.p95DeltaPercent)}%`);
-    }
     if (summaryComparison?.nativeAotVsHonoBun) {
       deltaParts.push(`Bun-native AOT vs Hono/Bun: RPS ${signed(summaryComparison.nativeAotVsHonoBun.requestsPerSecondDeltaPercent)}%, P95 ${signed(summaryComparison.nativeAotVsHonoBun.p95DeltaPercent)}%`);
     }

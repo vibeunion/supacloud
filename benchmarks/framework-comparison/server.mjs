@@ -16,16 +16,11 @@ if (!adapter || !Number.isInteger(port) || port < 1 || port > 65_535) {
 const STATIC_RESPONSE = Object.freeze({ ok: true, value: 42 });
 const supacloudCoreVersion = async () =>
   process.env.SUPACLOUD_CORE_VERSION
-  ?? JSON.parse(await readFile(new URL(
-    adapter === "supacloud-bun-native-aot"
-      ? "../../packages/host/package.json"
-      : "../../packages/elysia/package.json",
-    import.meta.url,
-  ), "utf8")).version;
+  ?? JSON.parse(await readFile(new URL("../../packages/host/package.json", import.meta.url), "utf8")).version;
 
 const packageVersions = {
-  ...(adapter === "elysia-native-contract-bun" || adapter === "supacloud-elysia-bun" ? { elysia: "2.0.0-rc.9" } : {}),
-  ...(adapter === "supacloud-elysia-bun" || adapter === "supacloud-bun-native-aot"
+  ...(adapter === "elysia-native-contract-bun" ? { elysia: "2.0.0-rc.9" } : {}),
+  ...(adapter === "supacloud-bun-native-aot"
     ? { supacloudCore: await supacloudCoreVersion() }
     : {}),
   ...(adapter === "hono-bun" ? { hono: "4.13.18" } : {}),
@@ -193,18 +188,6 @@ async function startElysiaContract() {
   return { runtime: `bun ${Bun.version}`, close: () => server.stop(true) };
 }
 
-async function startSupaCloudElysia() {
-  if (typeof Bun === "undefined") {
-    throw new Error("supacloud-elysia-bun must be started by Bun");
-  }
-  const [{ createApplication }, { createCompiledModules }] = await Promise.all([
-    import("@supacloud/elysia"), import("./generated/application.ts"),
-  ]);
-  const app = createApplication({ modules: createCompiledModules() });
-  const server = Bun.serve({ hostname: HOST, port, fetch: app.fetch });
-  return { runtime: `bun ${Bun.version}`, close: () => server.stop(true) };
-}
-
 async function startSupaCloudBunNativeAot() {
   if (typeof Bun === "undefined") {
     throw new Error("supacloud-bun-native-aot must be started by Bun");
@@ -228,7 +211,6 @@ const starters = {
   "nestjs-node": () => startNest("node"),
   "hono-bun": startHonoBun,
   "elysia-native-contract-bun": startElysiaContract,
-  "supacloud-elysia-bun": startSupaCloudElysia,
   "supacloud-bun-native-aot": startSupaCloudBunNativeAot,
 };
 const start = starters[adapter];

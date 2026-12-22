@@ -60,7 +60,7 @@ jobs:
       ) ||
       (
         github.event_name == 'release' && (
-          startsWith(github.event.release.tag_name, 'elysia-v') ||
+          startsWith(github.event.release.tag_name, 'host-v') ||
           startsWith(github.event.release.tag_name, 'app-v') ||
           startsWith(github.event.release.tag_name, 'compiler-v') ||
           startsWith(github.event.release.tag_name, 'supacloud-v') ||
@@ -95,7 +95,7 @@ jobs:
             exit 0
           fi
           changed="$(git diff --name-only HEAD~1 HEAD -- \
-            packages/elysia/package.json \
+            packages/host/package.json \
             packages/compiler/package.json \
             packages/app/package.json \
             packages/edge-runtime/package.json \
@@ -133,10 +133,10 @@ jobs:
       - name: Build the SupaCloud compiler and runtime adapters
         if: steps.release_scope.outputs.run == 'true'
         run: |
-          for package in contracts delivery commands db compiler app host elysia; do
+          for package in contracts delivery commands db compiler app host; do
             (cd "packages/$package" && bun install --frozen-lockfile && bun run build)
           done
-          SUPACLOUD_CORE_VERSION=$(node -p "require('./packages/elysia/package.json').version")
+          SUPACLOUD_CORE_VERSION=$(node -p "require('./packages/host/package.json').version")
           echo "SUPACLOUD_CORE_VERSION=$SUPACLOUD_CORE_VERSION" >> "$GITHUB_ENV"
 
       - name: Install benchmark dependencies and run unit tests

@@ -22,13 +22,6 @@ const ADAPTER_METADATA = [
     isSupaCloud: true,
   },
   {
-    id: "supacloud-elysia-bun",
-    shortLabel: "SupaCloud Elysia 2 Adapter",
-    runtimeTemplate: (meta) => `Bun ${meta.bun} (@supacloud/elysia)`,
-    validation: "TypeBox native route schema + static AOT",
-    isSupaCloud: true,
-  },
-  {
     id: "elysia-native-contract-bun",
     shortLabel: "Elysia 2 Native",
     runtimeTemplate: (meta) => `Bun ${meta.bun} (elysia ${meta.elysia})`,
