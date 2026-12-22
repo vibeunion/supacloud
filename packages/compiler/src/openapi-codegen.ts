@@ -9,7 +9,6 @@ import type {
   RouteNode,
 } from "./types";
 import {
-  camelName,
   joinRoutePaths,
 } from "./util";
 import { classifyAgentOperationSemantics } from "./agent-surface";
@@ -22,7 +21,6 @@ import {
 import {
   HEADER,
   ImportManager,
-  isRecord,
   normalizedResponseEntries,
   pascalName,
   type GenerateOptions,

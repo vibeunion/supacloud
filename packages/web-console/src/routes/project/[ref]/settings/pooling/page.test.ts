@@ -1,12 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
-import type { BunPlugin } from "bun";
-import { JSDOM } from "jsdom";
-import { compile, compileModule, preprocess } from "svelte/compiler";
-import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
-import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { describe, expect, test } from "bun:test";
 import { parseProjectPoolingState, loadProjectPoolingState } from "../../../../../lib/project-pooling";
 import { poolingFixture } from "../../../../../lib/project-pooling.test-fixtures";
 import { buildProjectPoolingState } from "../../../../../lib/project-pooling-state";

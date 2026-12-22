@@ -26,7 +26,6 @@ import {
 import {
   HEADER,
   ImportManager,
-  isRecord,
   normalizedResponseEntries,
   pascalName,
   type GenerateOptions,

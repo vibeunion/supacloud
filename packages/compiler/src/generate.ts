@@ -18,9 +18,8 @@ import type {
 import {
   camelName,
   joinRoutePaths,
-  relativeImportPath,
 } from "./util";
-import { classifyAgentOperationSemantics, buildCompilerModelContextManifest, renderCompilerLlmsTxt } from "./agent-surface";
+import { buildCompilerModelContextManifest, renderCompilerLlmsTxt } from "./agent-surface";
 import type { AgentSurfaceOptions } from "./agent-surface";
 import { buildContractManifest, type ContractManifest } from "./contract-manifest";
 import { renderTrustAxiomsManifest } from "./trust-axioms";
@@ -66,31 +65,18 @@ import {
   extractCatalogRouteSchemas,
   type CollectedCompiledRouteValidators,
 } from "./route-schema-aot";
-import {
-  compileStaticResponseSerializer,
-  renderInlineResponseSerializersBlock,
-} from "./response-serializer-aot";
-import {
-  compileTypeBoxStaticValidator,
-  renderInlineTypeBoxValidatorsBlock,
-} from "./typebox-aot";
-import type { TSchema } from "typebox";
 import type {
   CompilerHostTarget,
   CompilerIncrementalStage,
   CompilerStageCache,
 } from "./types";
 import {
-  buildStandaloneSchemaLookup,
-  isSchemaCompletelyOptional,
-  renderJsonSchemaToTsType,
   renderWebMcpModule,
 } from "./webmcp-codegen";
 
 import {
   HEADER,
   ImportManager,
-  isRecord,
   normalizedResponseEntries,
   pascalName,
   type GenerateOptions,

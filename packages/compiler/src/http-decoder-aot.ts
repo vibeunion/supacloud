@@ -665,6 +665,7 @@ function renderObjectPropertiesDecode(
   const strictAdditional = addl === false && !catchAllPattern;
   const recordValueSchema = isPlainRecord(addl) ? addl : (catchAllPattern ?? undefined);
   const normalizedDeclKeys = propEntries.map(([k]) => (caseInsensitiveKeys ? k.toLowerCase() : k));
+  const prePropsCanFail = fieldInput !== "cookie" && (strictAdditional || recordValueSchema !== undefined);
 
   if (fieldInput === "headers") {
     if (strictAdditional) {
@@ -760,28 +761,28 @@ function renderObjectPropertiesDecode(
     const outKeyLit = lookupLit;
     const hasDefault = rawPropSchema["default"] !== undefined;
     const isRequired = requiredSet.has(propName) && rawPropSchema["~kind"] !== "Optional";
+    const body: string[] = [];
 
-    lines.push(`if (${okVar}) {`);
     if (fieldInput === "headers") {
-      lines.push(`  const ${pUid}_hval: string | null = __scIsHeaders ? (${rawMapVar} as Headers).get(${lookupLit}) : null;`);
-      lines.push(`  const ${pUid}_has: boolean = __scIsHeaders ? ${pUid}_hval !== null : Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
-      lines.push(`  const ${pUid}_raw: unknown = __scIsHeaders ? (${pUid}_hval ?? undefined) : (${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined);`);
+      body.push(`const ${pUid}_hval: string | null = __scIsHeaders ? (${rawMapVar} as Headers).get(${lookupLit}) : null;`);
+      body.push(`const ${pUid}_has: boolean = __scIsHeaders ? ${pUid}_hval !== null : Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
+      body.push(`const ${pUid}_raw: unknown = __scIsHeaders ? (${pUid}_hval ?? undefined) : (${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined);`);
     } else if (fieldInput === "cookie") {
-      lines.push(`  const ${pUid}_cval: string | undefined = __scIsCookieString ? __scCookieGet(${rawMapVar} as string, ${lookupLit}) : undefined;`);
-      lines.push(`  const ${pUid}_has: boolean = __scIsCookieString ? ${pUid}_cval !== undefined : Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
-      lines.push(`  const ${pUid}_raw: unknown = __scIsCookieString ? ${pUid}_cval : (${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined);`);
+      body.push(`const ${pUid}_cval: string | undefined = __scIsCookieString ? __scCookieGet(${rawMapVar} as string, ${lookupLit}) : undefined;`);
+      body.push(`const ${pUid}_has: boolean = __scIsCookieString ? ${pUid}_cval !== undefined : Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
+      body.push(`const ${pUid}_raw: unknown = __scIsCookieString ? ${pUid}_cval : (${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined);`);
     } else {
-      lines.push(`  const ${pUid}_has: boolean = Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
-      lines.push(`  const ${pUid}_raw: unknown = ${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined;`);
+      body.push(`const ${pUid}_has: boolean = Object.prototype.hasOwnProperty.call(${rawMapVar}, ${lookupLit});`);
+      body.push(`const ${pUid}_raw: unknown = ${pUid}_has ? ${rawMapVar}[${lookupLit}] : undefined;`);
     }
-    lines.push(`  if (${pUid}_raw === undefined) {`);
+    body.push(`if (${pUid}_raw === undefined) {`);
     if (hasDefault) {
-      lines.push(`    ${outVar}[${outKeyLit}] = ${JSON.stringify(rawPropSchema["default"])};`);
+      body.push(`  ${outVar}[${outKeyLit}] = ${JSON.stringify(rawPropSchema["default"])};`);
     } else if (isRequired) {
-      lines.push(`    ${okVar} = false;`);
+      body.push(`  ${okVar} = false;`);
     }
-    lines.push(`  } else {`);
-    lines.push(`    let ${pUid}_val: unknown = undefined;`);
+    body.push(`} else {`);
+    body.push(`  let ${pUid}_val: unknown = undefined;`);
     for (const sub of renderValueDecoderLines(
       `${pUid}_raw`,
       `${pUid}_val`,
@@ -791,11 +792,19 @@ function renderObjectPropertiesDecode(
       pUid,
       flags,
     )) {
-      lines.push(`    ${sub}`);
+      body.push(`  ${sub}`);
     }
-    lines.push(`    if (${okVar}) { ${outVar}[${outKeyLit}] = ${pUid}_val; }`);
-    lines.push(`  }`);
-    lines.push(`}`);
+    body.push(`  if (${okVar}) { ${outVar}[${outKeyLit}] = ${pUid}_val; }`);
+    body.push(`}`);
+
+    const needsGuard = idx > 0 || prePropsCanFail;
+    if (needsGuard) {
+      lines.push(`if (${okVar}) {`);
+      for (const line of body) lines.push(`  ${line}`);
+      lines.push(`}`);
+    } else {
+      lines.push(...body);
+    }
   }
 
   return lines;

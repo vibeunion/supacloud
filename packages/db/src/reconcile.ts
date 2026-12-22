@@ -345,9 +345,7 @@ function stripOuterParens(text: string): string {
 
 function foldPgArrayQuantifiers(input: string): string {
   let current = input;
-  let changed = true;
-  while (changed) {
-    changed = false;
+  for (;;) {
     const match = /(?:(=\s*any)|(<>|!=)\s*all)\s*\(\s*array\s*\[/i.exec(current);
     if (!match) break;
     const bracketStart = match.index + match[0].length - 1;
@@ -384,7 +382,6 @@ function foldPgArrayQuantifiers(input: string): string {
     const inner = current.slice(bracketStart + 1, bracketEnd).trim();
     const replacement = match[1] ? `in (${inner})` : `not in (${inner})`;
     current = `${current.slice(0, match.index)}${replacement}${current.slice(closeParen + 1)}`;
-    changed = true;
   }
   return current;
 }

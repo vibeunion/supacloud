@@ -895,7 +895,6 @@ async function onParentMessage(msg: unknown): Promise<void> {
   }
 
   if (msg.type === "preheat") {
-    let restoreFetchTlsPolicy = () => {};
     let restoreOutboundHostPolicy = () => {};
     try {
       const resolvedCompat = resolveEdgeRuntimeCompat(msg.compat, workerCompatWindow);
@@ -903,7 +902,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
       setProjectRoot(msg.projectRoot || path.dirname(msg.functionPath));
       injectEnv(env);
       setupEdgeRuntimeCompat(msg.capabilities?.background !== false, resolvedCompat);
-      restoreFetchTlsPolicy = installEdgeFetchTlsPolicy(
+      const restoreFetchTlsPolicy = installEdgeFetchTlsPolicy(
         await resolveMessageTlsPolicy(msg.tlsPolicy),
       );
       try {

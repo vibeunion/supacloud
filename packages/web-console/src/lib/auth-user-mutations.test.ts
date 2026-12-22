@@ -3,8 +3,6 @@ import { fileURLToPath } from "node:url";
 import { createAuthUserClient } from "./auth-user-mutations";
 import { apiClient, type ApiRequestInit } from "./api";
 
-const root = new URL("../../../", import.meta.url);
-
 test("form input and result types are inferred and reject unsupported fields", () => {
   const result = Bun.spawnSync([
     "./node_modules/.bin/tsc", "--ignoreConfig", "--noEmit", "--strict", "--skipLibCheck",
