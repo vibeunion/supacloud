@@ -528,7 +528,10 @@ pub fn load_gateway_environment_from_env() -> GatewayEnvironmentSpec {
         .ok()
         .map(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "false" | "0"))
         .unwrap_or(true);
-    let raw_issuer = env_str(&["SUPACLOUD_GATEWAY_TLS_ISSUER"], "");
+    let raw_issuer = env_str(
+        &["SUPACLOUD_GATEWAY_TLS_ISSUER", "SUPACLOUD_CADDY_TLS_ISSUER"],
+        "",
+    );
     let tls_issuer = match raw_issuer.to_ascii_lowercase().as_str() {
         "acme" => "acme".to_owned(),
         "internal" => "internal".to_owned(),
@@ -562,21 +565,24 @@ pub fn load_gateway_environment_from_env() -> GatewayEnvironmentSpec {
         rust_data_gateway_enabled,
         rust_data_gateway_internal: env_str(&["RUST_DATA_GATEWAY_INTERNAL"], "127.0.0.1:9112"),
         edge_runtime_internal: env_str(&["EDGE_RUNTIME_INTERNAL"], "127.0.0.1:9005"),
-        storage_data_plane_internal: env_str(&["STORAGE_DATA_PLANE_INTERNAL"], "127.0.0.1:9011"),
+        storage_data_plane_internal: env_str(&["STORAGE_DATA_PLANE_INTERNAL"], "127.0.0.1:9108"),
         edge_functions_cors_mode: env_str(&["EDGE_FUNCTIONS_CORS_MODE"], "auto"),
-        auth_runtime_owner_ref: std::env::var("AUTH_RUNTIME_OWNER_REF")
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty()),
+        auth_runtime_owner_ref: {
+            let owner = env_str(
+                &["AUTH_RUNTIME_OWNER_REF", "SUPACLOUD_AUTH_RUNTIME_OWNER_REF"],
+                "",
+            );
+            (!owner.is_empty()).then_some(owner)
+        },
         tls_enable_ssl,
         tls_issuer,
         tls_blocked_domains,
         http_listen_addr: env_str(&["SUPACLOUD_GATEWAY_HTTP_ADDR"], "0.0.0.0:80"),
         https_listen_addr: env_str(&["SUPACLOUD_GATEWAY_HTTPS_ADDR"], "0.0.0.0:443"),
-        studio_domain: std::env::var("STUDIO_DOMAIN")
-            .ok()
-            .map(|s| normalize_host(&s))
-            .filter(|s| !s.is_empty()),
+        studio_domain: {
+            let domain = normalize_host(&env_str(&["STUDIO_DOMAIN", "SUPABASE_STUDIO_DOMAIN"], ""));
+            (!domain.is_empty()).then_some(domain)
+        },
         studio_port: std::env::var("STUDIO_INTERNAL")
             .ok()
             .and_then(|s| s.rsplit(':').next()?.parse::<u16>().ok()),

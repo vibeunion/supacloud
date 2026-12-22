@@ -3604,6 +3604,7 @@ install_management_api() {
         PORT 9090 \
         MANAGEMENT_API_URL http://127.0.0.1:9090 \
         STUDIO_INTERNAL "${STUDIO_INTERNAL:-127.0.0.1:9090}" \
+        STUDIO_DOMAIN "${SUPABASE_STUDIO_DOMAIN:-}" \
         DATABASE_URL "postgresql://postgres:${encoded_postgres_password}@127.0.0.1:5432/supacloud_meta" \
         EDGE_RUNTIME_MODE "${EDGE_RUNTIME_MODE:-embedded}" \
         EDGE_RUNTIME_PORT "${EDGE_RUNTIME_PORT:-9005}" \
@@ -3690,6 +3691,8 @@ install_management_api() {
         SUPACLOUD_GATEWAY_ADMIN_URL "${SUPACLOUD_GATEWAY_ADMIN_URL:-http://127.0.0.1:2019}" \
         SUPACLOUD_GATEWAY_CONFIG_PATH "${SUPACLOUD_GATEWAY_CONFIG_PATH:-/etc/supacloud/pingap/pingap.toml}" \
         SUPACLOUD_GATEWAY_STATE_DIR "${SUPACLOUD_GATEWAY_STATE_DIR:-/var/lib/supacloud/pingap}" \
+        STORAGE_DATA_PLANE_INTERNAL "127.0.0.1:${STORAGE_DATA_PLANE_PORT:-9108}" \
+        AUTH_RUNTIME_OWNER_REF "${SUPACLOUD_AUTH_RUNTIME_OWNER_REF:-}" \
         SUPACLOUD_GATEWAY_BINARY_PATH "${SUPACLOUD_GATEWAY_BINARY_PATH:-/usr/local/bin/supacloud-edge-gateway}" \
         SUPACLOUD_ALERT_WEBHOOK_URL "${SUPACLOUD_ALERT_WEBHOOK_URL:-}" \
         SUPACLOUD_WATCHDOG_JOURNAL_WINDOW "${SUPACLOUD_WATCHDOG_JOURNAL_WINDOW:-5 minutes ago}"; then

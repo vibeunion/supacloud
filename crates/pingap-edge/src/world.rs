@@ -162,7 +162,7 @@ impl Default for GatewayEnvironmentSpec {
             rust_data_gateway_enabled: true,
             rust_data_gateway_internal: "127.0.0.1:9112".to_owned(),
             edge_runtime_internal: "127.0.0.1:9005".to_owned(),
-            storage_data_plane_internal: "127.0.0.1:9011".to_owned(),
+            storage_data_plane_internal: "127.0.0.1:9108".to_owned(),
             edge_functions_cors_mode: "auto".to_owned(),
             auth_runtime_owner_ref: None,
             tls_enable_ssl: true,
