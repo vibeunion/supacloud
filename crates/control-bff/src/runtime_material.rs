@@ -12,12 +12,16 @@ use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use p256::elliptic_curve::sec1::ToSec1Point;
+use p256::pkcs8::EncodePrivateKey;
 use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::SystemTime;
+use supacloud_fs_authority::tenant_env::{legacy_api_keys_enabled, read_tenant_env};
 use supacloud_meta_db::crypto::{
     decrypt_secret_if_needed, encrypt_secret_if_needed, hash_secret_api_key, sha256_hex,
 };
@@ -67,6 +71,8 @@ pub(crate) struct LoadedProjectMaterial {
     pub(crate) api_url: Option<String>,
     pub(crate) config: Value,
     pub(crate) from_meta_db: bool,
+    pub(crate) legacy_api_keys_enabled: bool,
+    pub(crate) tenant_env: BTreeMap<String, String>,
 }
 
 fn now_epoch_secs() -> i64 {
@@ -140,10 +146,10 @@ pub(crate) fn parse_jwt_parts(token: &str) -> Option<(&str, &str, &str, Value, V
 }
 
 fn jwt_not_expired(payload: &Value) -> bool {
-    match payload.get("exp").and_then(Value::as_i64) {
-        Some(exp) => exp > now_epoch_secs(),
-        None => true,
-    }
+    payload
+        .get("exp")
+        .and_then(Value::as_i64)
+        .is_some_and(|exp| exp > now_epoch_secs())
 }
 
 pub fn verify_hs256_project_jwt(token: &str, jwt_secret: &str) -> Option<Value> {
@@ -190,6 +196,80 @@ pub(crate) fn is_aligned_role_jwt(
         }
     }
     true
+}
+
+fn parse_jwt_keys_array(value: &Value) -> Option<Vec<Value>> {
+    match value {
+        Value::Array(items) => Some(items.clone()),
+        Value::String(raw) => serde_json::from_str::<Value>(raw)
+            .ok()
+            .and_then(|parsed| parsed.as_array().cloned()),
+        _ => None,
+    }
+}
+
+/// Signs a short-lived ES256 GoTrue admin token for managed local/owner Auth,
+/// mirroring the data-gateway admin adapter. Shared dependents never receive
+/// this signer; the broker uses it only to call the owner's loopback GoTrue.
+pub(crate) fn sign_es256_gotrue_service_token(
+    authority: &LoadedProjectMaterial,
+    now_secs: u64,
+) -> Option<String> {
+    let keys = match authority.tenant_env.get("JWT_KEYS") {
+        Some(raw) => serde_json::from_str::<Value>(raw)
+            .ok()
+            .and_then(|v| v.as_array().cloned())?,
+        None => authority
+            .config
+            .pointer("/auth/oauth_server/jwt_keys")
+            .and_then(parse_jwt_keys_array)?,
+    };
+    let jwk = keys.iter().find(|j| {
+        j["kty"] == "EC"
+            && j["alg"] == "ES256"
+            && j["crv"] == "P-256"
+            && j["d"].is_string()
+            && j.get("use").is_none_or(|v| v == "sig")
+            && j.get("key_ops").is_none_or(|ops| {
+                ops.as_array()
+                    .is_some_and(|a| a.iter().any(|op| op == "sign"))
+            })
+    })?;
+    let mut header = Header::new(Algorithm::ES256);
+    header.kid = Some(jwk["kid"].as_str().filter(|s| !s.is_empty())?.to_owned());
+    let secret =
+        p256::SecretKey::from_slice(&URL_SAFE_NO_PAD.decode(jwk["d"].as_str()?).ok()?).ok()?;
+    let point = secret.public_key().to_sec1_point(false);
+    if jwk["x"] != URL_SAFE_NO_PAD.encode(point.x()?)
+        || jwk["y"] != URL_SAFE_NO_PAD.encode(point.y()?)
+    {
+        return None;
+    }
+    let issuer = authority
+        .tenant_env
+        .get("SUPACLOUD_AUTH_ISSUER")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            authority
+                .config
+                .pointer("/auth/oauth_server/issuer")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(|s| s.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| format!("supacloud-{}", authority.project_ref));
+    let now = now_secs as i64;
+    let claims = json!({
+        "role": "service_role",
+        "ref": &authority.project_ref,
+        "iss": issuer,
+        "iat": now,
+        "exp": now + 300,
+    });
+    let der = secret.to_pkcs8_der().ok()?;
+    encode(&header, &claims, &EncodingKey::from_ec_der(der.as_bytes())).ok()
 }
 
 fn sanitize_public_jwk(jwk: &Value) -> Option<Value> {
@@ -444,6 +524,8 @@ pub(crate) async fn load_project_material(
     project_ref: &str,
 ) -> Option<LoadedProjectMaterial> {
     let legacy = legacy_secrets_key();
+    let tenant_env = read_tenant_env(&state.tenants_dir, project_ref).unwrap_or_default();
+    let legacy_enabled = legacy_api_keys_enabled(&tenant_env);
     if let Some(ref pool) = state.meta_pool {
         if let Ok(client) = pool.inner().get().await {
             if let Ok(Some(row)) = client
@@ -553,6 +635,8 @@ pub(crate) async fn load_project_material(
                     api_url: read_nonempty_str(config.get("api_url")),
                     config,
                     from_meta_db: true,
+                    legacy_api_keys_enabled: legacy_enabled,
+                    tenant_env: tenant_env.clone(),
                 });
             }
         }
@@ -624,6 +708,8 @@ pub(crate) async fn load_project_material(
         api_url: mat.api_url,
         config,
         from_meta_db: false,
+        legacy_api_keys_enabled: legacy_enabled,
+        tenant_env,
     })
 }
 
@@ -834,6 +920,7 @@ pub async fn get_internal_runtime_env(
         "SUPACLOUD_AUTH_RUNTIME_MODE",
         "SUPACLOUD_AUTH_AUTHORITY_REF",
         "SUPACLOUD_AUTH_ISSUER",
+        "SUPACLOUD_LEGACY_API_KEYS_ENABLED",
     ] {
         env.remove(reserved);
     }
@@ -894,6 +981,15 @@ pub async fn get_internal_runtime_env(
     if !project.secret_key.is_empty() {
         env.insert("SUPABASE_SECRET_KEY".to_owned(), project.secret_key.clone());
     }
+    env.insert(
+        "SUPACLOUD_LEGACY_API_KEYS_ENABLED".to_owned(),
+        if project.legacy_api_keys_enabled {
+            "true"
+        } else {
+            "false"
+        }
+        .to_owned(),
+    );
 
     match auth_mode {
         AuthRuntimeMode::Shared => {

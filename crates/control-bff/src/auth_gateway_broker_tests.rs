@@ -1,5 +1,6 @@
 use super::*;
 use crate::build_control_bff_router;
+use crate::runtime_material::is_aligned_role_jwt;
 use crate::state::ProjectRuntimeMaterialRecord;
 use axum::extract::{Path, State as AxumState};
 use axum::routing::{any, get, post};
@@ -967,4 +968,319 @@ fn normalize_auth_subpath_rejects_encoded_and_ambiguous_admin_bypasses() {
     assert!(
         parse_admin_user_id_path("/Admin/Users/11111111-1111-4111-8111-111111111111").is_some()
     );
+}
+
+fn test_state_with_tenants_dir(dir: &std::path::Path) -> Arc<ControlBffState> {
+    let mut state = build_test_bff_state(None);
+    Arc::get_mut(&mut state)
+        .expect("unique test state")
+        .tenants_dir = dir.to_path_buf();
+    state
+}
+
+fn mint_role_jwt_with_exp(
+    project_ref: &str,
+    role: &str,
+    jwt_secret: &str,
+    exp: Option<i64>,
+) -> String {
+    let now = (system_time_to_ms(SystemTime::now()) / 1000) as i64;
+    let mut claims = json!({
+        "iss": "supabase",
+        "ref": project_ref,
+        "role": role,
+        "iat": now,
+    });
+    if let Some(exp) = exp {
+        claims["exp"] = json!(exp);
+    }
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(jwt_secret.as_bytes()).unwrap(),
+    )
+    .expect("mint test token")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_tenant_auth_env(
+    dir: &std::path::Path,
+    project_ref: &str,
+    legacy_enabled: bool,
+    anon_key: Option<&str>,
+    service_role_key: Option<&str>,
+    jwt_keys: Option<&str>,
+    issuer: Option<&str>,
+) {
+    let mut lines = vec![
+        "SUPACLOUD_AUTH_RUNTIME_MODE=local".to_owned(),
+        format!("SUPACLOUD_AUTH_AUTHORITY_REF={project_ref}"),
+        format!(
+            "SUPACLOUD_LEGACY_API_KEYS_ENABLED={}",
+            if legacy_enabled { "true" } else { "false" }
+        ),
+    ];
+    if let Some(value) = anon_key {
+        lines.push(format!("SUPABASE_ANON_KEY='{value}'"));
+    }
+    if let Some(value) = service_role_key {
+        lines.push(format!("SUPABASE_SERVICE_ROLE_KEY='{value}'"));
+    }
+    if let Some(value) = jwt_keys {
+        lines.push(format!("JWT_KEYS='{value}'"));
+    }
+    if let Some(value) = issuer {
+        lines.push(format!("SUPACLOUD_AUTH_ISSUER='{value}'"));
+    }
+    std::fs::write(
+        dir.join(format!("{project_ref}.env")),
+        format!("{}\n", lines.join("\n")),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn legacy_key_classification_requires_active_registration_and_unexpired_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = test_state_with_tenants_dir(tmp.path());
+    let project_ref = "legacytestproject001";
+    let jwt_secret = "legacy-registration-jwt-secret-0123456789";
+    let keys = seed_project_in_state(
+        &state,
+        project_ref,
+        jwt_secret,
+        None,
+        None,
+        None,
+        None,
+        8100,
+        json!({}),
+    );
+    write_tenant_auth_env(
+        tmp.path(),
+        project_ref,
+        true,
+        Some(&keys.anon_key),
+        Some(&keys.service_role_key),
+        None,
+        None,
+    );
+    let material = load_project_material(&state, project_ref).await.unwrap();
+    assert_eq!(
+        classify_project_credential(&keys.anon_key, &material),
+        Ok(CredentialRole::Anon)
+    );
+    assert_eq!(
+        classify_project_credential(&keys.service_role_key, &material),
+        Ok(CredentialRole::ServiceRole)
+    );
+
+    // Any signed role JWT that is not the registered project key is rejected.
+    let now = (system_time_to_ms(SystemTime::now()) / 1000) as i64;
+    let unregistered =
+        mint_role_jwt_with_exp(project_ref, "service_role", jwt_secret, Some(now + 600));
+    assert!(classify_project_credential(&unregistered, &material).is_err());
+
+    // A registered key must still carry a valid, unexpired HS256 exp claim.
+    let expired_ref = "legacyexpiredproject";
+    let expired = mint_role_jwt_with_exp(expired_ref, "service_role", jwt_secret, Some(now - 60));
+    let expired_keys = seed_project_in_state(
+        &state,
+        expired_ref,
+        jwt_secret,
+        Some(expired.clone()),
+        None,
+        None,
+        None,
+        8101,
+        json!({}),
+    );
+    write_tenant_auth_env(
+        tmp.path(),
+        expired_ref,
+        true,
+        Some(&expired_keys.anon_key),
+        Some(&expired),
+        None,
+        None,
+    );
+    let expired_material = load_project_material(&state, expired_ref).await.unwrap();
+    assert!(classify_project_credential(&expired, &expired_material).is_err());
+
+    let no_exp_ref = "legacynoexpproject01";
+    let no_exp = mint_role_jwt_with_exp(no_exp_ref, "service_role", jwt_secret, None);
+    let no_exp_keys = seed_project_in_state(
+        &state,
+        no_exp_ref,
+        jwt_secret,
+        Some(no_exp.clone()),
+        None,
+        None,
+        None,
+        8102,
+        json!({}),
+    );
+    write_tenant_auth_env(
+        tmp.path(),
+        no_exp_ref,
+        true,
+        Some(&no_exp_keys.anon_key),
+        Some(&no_exp),
+        None,
+        None,
+    );
+    let no_exp_material = load_project_material(&state, no_exp_ref).await.unwrap();
+    assert!(classify_project_credential(&no_exp, &no_exp_material).is_err());
+
+    // Explicit tenant-env rotation supersedes the stale DB registration.
+    let rotated = mint_role_jwt_with_exp(project_ref, "service_role", jwt_secret, Some(now + 900));
+    write_tenant_auth_env(
+        tmp.path(),
+        project_ref,
+        true,
+        Some(&keys.anon_key),
+        Some(&rotated),
+        None,
+        None,
+    );
+    let rotated_material = load_project_material(&state, project_ref).await.unwrap();
+    assert!(classify_project_credential(&keys.service_role_key, &rotated_material).is_err());
+    assert_eq!(
+        classify_project_credential(&rotated, &rotated_material),
+        Ok(CredentialRole::ServiceRole)
+    );
+
+    // Retirement rejects legacy registrations while keeping opaque keys.
+    write_tenant_auth_env(
+        tmp.path(),
+        project_ref,
+        false,
+        Some(&keys.anon_key),
+        Some(&keys.service_role_key),
+        None,
+        None,
+    );
+    let retired_material = load_project_material(&state, project_ref).await.unwrap();
+    assert!(classify_project_credential(&keys.anon_key, &retired_material).is_err());
+    assert!(classify_project_credential(&keys.service_role_key, &retired_material).is_err());
+    assert_eq!(
+        classify_project_credential(&keys.publishable_key, &retired_material),
+        Ok(CredentialRole::Anon)
+    );
+}
+
+#[tokio::test]
+async fn gotrue_admin_exchange_signs_es256_for_local_authority_and_honors_retirement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = test_state_with_tenants_dir(tmp.path());
+    let owner_ref = "owneradminproject001";
+    let jwt_secret = "owner-admin-exchange-jwt-secret-0123456789";
+    let x = "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4";
+    let y = "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM";
+    let d = "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE";
+    let signer = json!({
+        "kty": "EC",
+        "crv": "P-256",
+        "alg": "ES256",
+        "use": "sig",
+        "key_ops": ["sign"],
+        "kid": "admin-ec-1",
+        "x": x,
+        "y": y,
+        "d": d,
+    });
+
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mock_capture = Arc::clone(&captured);
+    let mock_gotrue = Router::new().route(
+        "/admin/users",
+        get(move |headers: HeaderMap| {
+            let mock_capture = Arc::clone(&mock_capture);
+            async move {
+                if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                    mock_capture.lock().push(auth.to_owned());
+                }
+                Json(json!({"users": [], "total": 0}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_gotrue).await;
+    });
+
+    let keys = seed_project_in_state(
+        &state,
+        owner_ref,
+        jwt_secret,
+        None,
+        Some(loopback_url(mock_addr.port(), "")),
+        None,
+        None,
+        8100,
+        json!({}),
+    );
+    let jwt_keys = serde_json::to_string(&vec![signer]).unwrap();
+    write_tenant_auth_env(
+        tmp.path(),
+        owner_ref,
+        true,
+        Some(&keys.anon_key),
+        Some(&keys.service_role_key),
+        Some(&jwt_keys),
+        Some("https://owner.example/auth/v1/"),
+    );
+
+    let (base, bff_handle) = spawn_bff_server(Arc::clone(&state)).await;
+    let client = reqwest::Client::new();
+    let res = client
+        .get(format!("{base}/auth/v1/admin/users"))
+        .header("x-supacloud-project-ref", owner_ref)
+        .header("apikey", &keys.service_role_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    let auth = captured.lock().pop().expect("forwarded admin request");
+    let token = auth.strip_prefix("Bearer ").expect("bearer admin token");
+    let decoded = jsonwebtoken::decode::<Value>(
+        token,
+        &jsonwebtoken::DecodingKey::from_ec_components(x, y).unwrap(),
+        &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256),
+    )
+    .unwrap();
+    assert_eq!(decoded.header.kid.as_deref(), Some("admin-ec-1"));
+    assert_eq!(decoded.claims["role"], json!("service_role"));
+    assert_eq!(decoded.claims["ref"], json!(owner_ref));
+    assert_eq!(
+        decoded.claims["iss"],
+        json!("https://owner.example/auth/v1")
+    );
+    assert_eq!(
+        decoded.claims["exp"].as_i64().unwrap() - decoded.claims["iat"].as_i64().unwrap(),
+        300
+    );
+
+    // Pre-OIDC local Auth with legacy keys retired has no admin exchange token.
+    write_tenant_auth_env(tmp.path(), owner_ref, false, None, None, None, None);
+    let res = client
+        .get(format!("{base}/auth/v1/admin/users"))
+        .header("x-supacloud-project-ref", owner_ref)
+        .header("apikey", &keys.secret_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    let res = client
+        .get(format!("{base}/auth/v1/admin/users"))
+        .header("x-supacloud-project-ref", owner_ref)
+        .header("apikey", &keys.service_role_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    bff_handle.abort();
+    mock_handle.abort();
 }

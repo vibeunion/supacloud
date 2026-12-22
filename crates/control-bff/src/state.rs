@@ -5,6 +5,7 @@ use axum::Json;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use supacloud_meta_db::vertical_configs::VerticalResource;
@@ -168,6 +169,7 @@ pub struct ControlBffState {
     pub tencent_sms_endpoint: String,
     pub auth_runtime_owner_ref: Option<String>,
     pub master_token: Option<String>,
+    pub tenants_dir: PathBuf,
     pub http: reqwest::Client,
     pub ops: Arc<dyn PlatformOps>,
     pub mem: Mutex<InMemoryBffStore>,
@@ -208,6 +210,9 @@ impl ControlBffState {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
+        let tenants_dir = std::env::var_os("TENANT_CONFIG_DIR")
+            .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
+            .map_or_else(|| PathBuf::from("/etc/supabase/tenants"), PathBuf::from);
         Self {
             auth,
             meta_pool,
@@ -225,6 +230,7 @@ impl ControlBffState {
                 .unwrap_or_else(|| "https://sms.tencentcloudapi.com/".to_owned()),
             auth_runtime_owner_ref,
             master_token: inherited_master,
+            tenants_dir,
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
@@ -259,6 +265,11 @@ impl ControlBffState {
 
     pub fn with_master_token(mut self, token: Option<String>) -> Self {
         self.master_token = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        self
+    }
+
+    pub fn with_tenants_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.tenants_dir = dir.into();
         self
     }
 }
