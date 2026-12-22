@@ -7,8 +7,9 @@ pub use crate::runtime_material::{
     AuthRuntimeMode,
 };
 use crate::runtime_material::{
-    ensure_aligned_project_keys, host_from_url_str, is_aligned_role_jwt, load_project_material,
-    parse_jwt_parts, resolve_project_api_url, verify_es256_service_jwt, LoadedProjectMaterial,
+    ensure_aligned_project_keys, host_from_url_str, load_project_material, parse_jwt_parts,
+    resolve_project_api_url, sign_es256_gotrue_service_token, verify_es256_service_jwt,
+    LoadedProjectMaterial,
 };
 use crate::state::{
     json_error, now_utc_iso, ControlBffState, UserDeletionFenceRecord, UserDeletionFenceStatus,
@@ -26,6 +27,7 @@ use supacloud_meta_db::crypto::{
     hash_secret_api_key, is_opaque_api_key, sha256_hex, PUBLISHABLE_API_KEY_PREFIX,
     SECRET_API_KEY_PREFIX,
 };
+use supacloud_runtime_core::jwt::legacy_project_key_expiry_ms;
 use supacloud_runtime_core::security::{
     constant_time_str_eq, format_iso8601_utc_ms, is_valid_project_ref, system_time_to_ms,
 };
@@ -190,6 +192,74 @@ fn invalid_api_key_response() -> Response {
         .into_response()
 }
 
+fn legacy_field_for_role(role: &str) -> Option<&'static str> {
+    match role {
+        "anon" => Some("SUPABASE_ANON_KEY"),
+        "service_role" => Some("SUPABASE_SERVICE_ROLE_KEY"),
+        _ => None,
+    }
+}
+
+fn legacy_key_registered(project: &LoadedProjectMaterial, candidate: &str, role: &str) -> bool {
+    let Some(field) = legacy_field_for_role(role) else {
+        return false;
+    };
+    if project.tenant_env.get(field).is_some_and(|value| {
+        let current = value.trim();
+        !current.is_empty() && constant_time_str_eq(current, candidate)
+    }) {
+        return true;
+    }
+    let candidate_hash = sha256_hex(candidate);
+    match role {
+        "anon" => {
+            (!project.anon_key.is_empty() && constant_time_str_eq(candidate, &project.anon_key))
+                || project
+                    .anon_key_hash
+                    .as_deref()
+                    .is_some_and(|expected| constant_time_str_eq(&candidate_hash, expected))
+        }
+        "service_role" => {
+            (!project.service_role_key.is_empty()
+                && constant_time_str_eq(candidate, &project.service_role_key))
+                || project
+                    .service_role_key_hash
+                    .as_deref()
+                    .is_some_and(|expected| constant_time_str_eq(&candidate_hash, expected))
+        }
+        _ => false,
+    }
+}
+
+fn active_legacy_key(
+    project: &LoadedProjectMaterial,
+    candidate: &str,
+    role: &str,
+    now_ms: u64,
+) -> bool {
+    if !project.legacy_api_keys_enabled || !legacy_key_registered(project, candidate, role) {
+        return false;
+    }
+    let Some(expires_at_ms) = legacy_project_key_expiry_ms(candidate, &project.project_ref, role)
+    else {
+        return false;
+    };
+    if now_ms >= expires_at_ms {
+        return false;
+    }
+    let Some(field) = legacy_field_for_role(role) else {
+        return false;
+    };
+    // When the protected tenant env carries the active key field, it is the
+    // registration source of truth. A missing field retains the DB registration;
+    // an explicit empty or rotated value supersedes it.
+    match project.tenant_env.get(field).map(|value| value.trim()) {
+        Some("") => false,
+        Some(current) => constant_time_str_eq(current, candidate),
+        None => true,
+    }
+}
+
 fn classify_project_credential(
     candidate: &str,
     project: &LoadedProjectMaterial,
@@ -217,47 +287,27 @@ fn classify_project_credential(
         return Err(());
     }
 
-    if !project.anon_key.is_empty() && constant_time_str_eq(candidate, &project.anon_key) {
-        return Ok(CredentialRole::Anon);
+    let now_ms = system_time_to_ms(SystemTime::now());
+    if legacy_key_registered(project, candidate, "anon") {
+        if active_legacy_key(project, candidate, "anon", now_ms) {
+            return Ok(CredentialRole::Anon);
+        }
+        return Err(());
     }
-    if !project.service_role_key.is_empty()
-        && constant_time_str_eq(candidate, &project.service_role_key)
-    {
-        return Ok(CredentialRole::ServiceRole);
-    }
-    let cand_sha = sha256_hex(candidate);
-    if project
-        .anon_key_hash
-        .as_deref()
-        .is_some_and(|h| constant_time_str_eq(&cand_sha, h))
-    {
-        return Ok(CredentialRole::Anon);
-    }
-    if project
-        .service_role_key_hash
-        .as_deref()
-        .is_some_and(|h| constant_time_str_eq(&cand_sha, h))
-    {
-        return Ok(CredentialRole::ServiceRole);
+    if legacy_key_registered(project, candidate, "service_role") {
+        if active_legacy_key(project, candidate, "service_role", now_ms) {
+            return Ok(CredentialRole::ServiceRole);
+        }
+        return Err(());
     }
 
-    if is_aligned_role_jwt(candidate, &project.project_ref, "anon", &project.jwt_secret) {
-        return Ok(CredentialRole::Anon);
-    }
-    if is_aligned_role_jwt(
-        candidate,
-        &project.project_ref,
-        "service_role",
-        &project.jwt_secret,
-    ) {
-        return Ok(CredentialRole::ServiceRole);
-    }
     if verify_es256_service_jwt(candidate, &project.project_ref, &project.config) {
         return Ok(CredentialRole::ServiceRole);
     }
 
-    // Any JWT claiming project API roles (`anon` or `service_role`) that failed cryptographic
-    // verification for this tenant must be rejected rather than forwarded as a user bearer token.
+    // Any JWT claiming project API roles (`anon` or `service_role`) that failed
+    // exact registration/expiry validation must be rejected rather than forwarded
+    // as a user bearer token.
     if let Some((_, _, _, _, payload)) = parse_jwt_parts(candidate) {
         let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
         if matches!(role, "anon" | "service_role" | "supabase_admin") {
@@ -288,13 +338,26 @@ fn resolve_gotrue_base_url(authority: &LoadedProjectMaterial) -> Option<String> 
 }
 
 fn resolve_gotrue_admin_token(
-    state: &ControlBffState,
+    _state: &ControlBffState,
     authority: &LoadedProjectMaterial,
 ) -> Option<String> {
-    if !authority.service_role_key.is_empty() {
+    let now_secs = (system_time_to_ms(SystemTime::now()) / 1000) as u64;
+    if let Some(token) = sign_es256_gotrue_service_token(authority, now_secs) {
+        return Some(token);
+    }
+    // Pre-OIDC local Auth only accepts its registered legacy service credential.
+    if !authority.legacy_api_keys_enabled {
+        return None;
+    }
+    if !authority.service_role_key.is_empty() && !authority.service_role_key.starts_with("sb_") {
         return Some(authority.service_role_key.clone());
     }
-    state.master_token.clone()
+    authority
+        .tenant_env
+        .get("SUPABASE_SERVICE_ROLE_KEY")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty() && !value.starts_with("sb_"))
+        .map(str::to_owned)
 }
 
 fn is_ambiguous_auth_subpath(normalized: &str) -> bool {
@@ -1457,8 +1520,8 @@ pub async fn proxy_auth_v1(
     if admin_route {
         let Some(admin_token) = resolve_gotrue_admin_token(&state, &authority) else {
             return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "500",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "GOTRUE_ADMIN_CREDENTIAL_UNAVAILABLE",
                 "GoTrue authority admin credential is unavailable",
             );
         };
