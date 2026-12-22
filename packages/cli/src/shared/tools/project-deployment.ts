@@ -95,9 +95,23 @@ export async function runProjectDeployment(
         release_id: request.release_id };
     const endpoint = `/v1/projects/${encodeURIComponent(scope.project_ref)}/environments/${encodeURIComponent(scope.environment_id)}/deployments`;
     const { mutation_id, ...candidate } = request;
-    const result = await http.post(endpoint, {
+    const payload = {
         ...candidate, deployment_id: mutation_id, application_id: scope.application_id,
-    }, { timeoutMs: 120_000, maxJsonBytes: 131_072, responseTimeoutMs: 30_000 });
+    };
+    const postOptions = { timeoutMs: 120_000, maxJsonBytes: 131_072, responseTimeoutMs: 30_000 };
+    let result = await http.post(endpoint, payload, postOptions);
+    if (!result.ok && !result.transportError && !result.responseReadError
+        && isUnverifiedDeployPlanFailure(result.status, result.data)) {
+        const recovery = await ensureApplicationRuntimeReady(http, {
+            projectRef: scope.project_ref,
+            applicationId: scope.application_id,
+            environmentId: scope.environment_id,
+            verifyPostActivation: true,
+        }).catch(() => ({ recovered: false as const }));
+        if (recovery.recovered) {
+            result = await http.post(endpoint, payload, postOptions);
+        }
+    }
     if (result.ok && result.status === 202) {
         const accepted = result.data;
         if (Value.Check(acceptedSchema, accepted)
@@ -121,7 +135,8 @@ export async function runProjectDeployment(
             // A malformed success can still follow a committed write. Only read its durable state.
         }
     } else if (!result.ok && !result.transportError && !result.responseReadError
-        && result.status < 500 && result.status !== 408) {
+        && (result.status < 500 || isUnverifiedDeployPlanFailure(result.status, result.data))
+        && result.status !== 408) {
         return releaseControlMutationFailure(operation, result, identity);
     }
 
@@ -176,31 +191,94 @@ export interface StoppedRuntimeRecoveryPlan {
  * a host reboot (`ready: false`, `PROCESS_CHANGED`, `pid: 0`), unblocking
  * `ApplicationDeployPlans.read` without altering the active release or config.
  */
+function extractFailureCodeStrings(data: unknown): string[] {
+    if (typeof data === "string") return [data];
+    if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+    const record = data as Record<string, unknown>;
+    const collected: string[] = [];
+    for (const key of ["code", "failure_code", "error_code", "message"]) {
+        if (typeof record[key] === "string") collected.push(record[key]);
+    }
+    if (typeof record["error"] === "string") {
+        collected.push(record["error"]);
+    } else if (record["error"] && typeof record["error"] === "object" && !Array.isArray(record["error"])) {
+        const nested = record["error"] as Record<string, unknown>;
+        for (const key of ["code", "failure_code", "message"]) {
+            if (typeof nested[key] === "string") collected.push(nested[key]);
+        }
+    }
+    return collected;
+}
+
+export function isUnverifiedDeployPlanFailure(status: number, data: unknown): boolean {
+    if (status < 500) return false;
+    return extractFailureCodeStrings(data).some(
+        (entry) => entry === "APPLICATION_DEPLOY_PLAN_UNVERIFIED"
+            || entry.includes("APPLICATION_DEPLOY_PLAN_UNVERIFIED"),
+    );
+}
+
+function hasUnreadyTargets(targets: readonly StoppedRuntimeTargetSnapshot[] | undefined): boolean {
+    return Boolean(targets?.some((entry) => !entry.ready));
+}
+
+function formatStoppedRuntimeReasons(targets: readonly StoppedRuntimeTargetSnapshot[] | undefined): string[] {
+    const reasons = (targets ?? [])
+        .filter((entry) => !entry.ready)
+        .map((entry) => `${entry.target}:${entry.code ?? "UNREADY"}(pid=${entry.pid ?? 0})`);
+    return reasons.length > 0 ? reasons : ["ready=false"];
+}
+
+function isRuntimeStateUnready(runtime: ObservedApplicationRuntimeState): boolean {
+    return Boolean(
+        runtime.readiness && (!runtime.readiness.ready || hasUnreadyTargets(runtime.readiness.targets)),
+    );
+}
+
+export function assertRecoveredRuntimeReady(
+    runtime: ObservedApplicationRuntimeState,
+    expectedActivationId?: string,
+): void {
+    if (!runtime.readiness || !runtime.readiness.ready || hasUnreadyTargets(runtime.readiness.targets)) {
+        const detail = runtime.readiness
+            ? formatStoppedRuntimeReasons(runtime.readiness.targets).join(", ")
+            : "no active readiness report";
+        throw new Error(`Recovered application runtime is still unready (${detail})`);
+    }
+    if (expectedActivationId && runtime.readiness.activation_id !== expectedActivationId) {
+        throw new Error(
+            `Recovered application runtime activation ${runtime.readiness.activation_id} does not match expected ${expectedActivationId}`,
+        );
+    }
+}
+
 export function planStoppedRuntimeRecovery(
     runtime: ObservedApplicationRuntimeState,
     fallbackConfigurationId?: string | null,
 ): StoppedRuntimeRecoveryPlan | null {
-    if (!runtime.readiness || runtime.readiness.ready) return null;
+    if (!isRuntimeStateUnready(runtime) || !runtime.readiness) return null;
     const configurationId = runtime.configuration_id?.trim() || fallbackConfigurationId?.trim() || "";
     if (!configurationId) {
         throw new Error(
             `Active application runtime (${runtime.readiness.activation_id}) is unready without a recoverable configuration_id`,
         );
     }
-    const reasons = (runtime.readiness.targets ?? [])
-        .filter((entry) => !entry.ready)
-        .map((entry) => `${entry.target}:${entry.code ?? "UNREADY"}(pid=${entry.pid ?? 0})`);
     return {
         releaseId: runtime.readiness.release_id,
         configurationId,
         expectedActivationId: runtime.readiness.activation_id,
-        reasons: reasons.length > 0 ? reasons : ["ready=false"],
+        reasons: formatStoppedRuntimeReasons(runtime.readiness.targets),
     };
 }
 
 export async function ensureApplicationRuntimeReady(
     http: Pick<HttpTransport, "get" | "post">,
-    scope: { readonly projectRef: string; readonly applicationId: string; readonly environmentId: string },
+    scope: {
+        readonly projectRef: string;
+        readonly applicationId: string;
+        readonly environmentId: string;
+        readonly verifyPostActivation?: boolean;
+    },
 ): Promise<{ recovered: boolean; activationId: string | null; reasons?: readonly string[] }> {
     const basePath = `/v1/projects/${encodeURIComponent(scope.projectRef)}/applications/${encodeURIComponent(scope.applicationId)}/environments/${encodeURIComponent(scope.environmentId)}`;
     const runtimeRes = await http.get(`${basePath}/runtime`, { retry: false, totalTimeoutMs: 15_000, maxJsonBytes: 65_536 });
@@ -208,7 +286,7 @@ export async function ensureApplicationRuntimeReady(
         return { recovered: false, activationId: null };
     }
     const runtime = runtimeRes.data as ObservedApplicationRuntimeState;
-    if (!runtime.readiness || runtime.readiness.ready) {
+    if (!isRuntimeStateUnready(runtime) || !runtime.readiness) {
         return { recovered: false, activationId: runtime.readiness?.activation_id ?? null };
     }
     let fallbackConfigId: string | null = null;
@@ -238,6 +316,23 @@ export async function ensureApplicationRuntimeReady(
         throw new Error(
             `Failed to recover unready application runtime (${plan.reasons.join(", ")}): HTTP ${activateRes.status}`,
         );
+    }
+    if (activateRes.data && typeof activateRes.data === "object" && "readiness" in activateRes.data) {
+        const inlineReadiness = (activateRes.data as { readiness?: ObservedApplicationRuntimeState["readiness"] }).readiness;
+        if (inlineReadiness && (!inlineReadiness.ready || hasUnreadyTargets(inlineReadiness.targets))) {
+            throw new Error(
+                `Recovered application runtime is still unready (${formatStoppedRuntimeReasons(inlineReadiness.targets).join(", ")})`,
+            );
+        }
+    }
+    if (scope.verifyPostActivation) {
+        const verifiedRes = await http.get(`${basePath}/runtime`, { retry: false, totalTimeoutMs: 15_000, maxJsonBytes: 65_536 });
+        if (!verifiedRes.ok || verifiedRes.status !== 200 || !verifiedRes.data || typeof verifiedRes.data !== "object") {
+            throw new Error(
+                `Failed to verify recovered application runtime readiness: HTTP ${verifiedRes.status}`,
+            );
+        }
+        assertRecoveredRuntimeReady(verifiedRes.data as ObservedApplicationRuntimeState, recoveryActivationId);
     }
     return { recovered: true, activationId: recoveryActivationId, reasons: plan.reasons };
 }

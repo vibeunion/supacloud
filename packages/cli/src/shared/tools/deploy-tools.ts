@@ -1022,6 +1022,7 @@ export function registerDeployTools(
                     projectRef,
                     applicationId: application.id,
                     environmentId,
+                    verifyPostActivation: true,
                 });
                 const result = await options.applicationRelease({
                     action: "release",
