@@ -13,9 +13,7 @@ import {
 } from "./util";
 import { classifyAgentOperationSemantics } from "./agent-surface";
 import {
-  extractCatalogRouteSchemas,
   inspectAotCoverage,
-  routeSchemaGraphKey,
   type AotRouteCoverageEntry,
 } from "./route-schema-aot";
 import {
