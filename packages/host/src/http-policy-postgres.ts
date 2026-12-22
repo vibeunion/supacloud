@@ -1,4 +1,4 @@
-import type { HttpCacheStore, HttpRateLimitStore } from "./http-policy-stores";
+import type { HttpCacheStore, HttpRateLimitStore } from "./http-policy-stores.js";
 
 export interface HttpPolicyDatabase {
   query(text: string, parameters: readonly unknown[]): Promise<readonly Record<string, unknown>[]>;

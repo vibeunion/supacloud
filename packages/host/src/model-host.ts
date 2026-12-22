@@ -8,8 +8,8 @@ import {
   type StoredCommand,
 } from "@supacloud/contracts";
 import { createOtlpSpanExporter } from "@supacloud/commands";
-import { ApplicationError, createOtlpHttpTelemetryObserver, type CommandGovernance, type CompiledModule, type ExecutionObserver } from "./runtime-core";
-import { createBunNativeApplication as createApplication } from "./bun-native";
+import { ApplicationError, createOtlpHttpTelemetryObserver, type CommandGovernance, type CompiledModule, type ExecutionObserver } from "./runtime-core.js";
+import { createBunNativeApplication as createApplication } from "./bun-native.js";
 
 export interface ModelHostActor {
   readonly id: string;

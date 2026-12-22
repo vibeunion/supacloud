@@ -1,8 +1,8 @@
 import {
   CommandError, commandFailureMetadata, decodeCommandIdentity, type CommandIdentity, type DurableCommandReceipt,
 } from "@supacloud/contracts";
-import { ApplicationError, requireIdempotencyKey, type CommandInvocation } from "./runtime-core";
-import { commandErrorStatus } from "./command-errors";
+import { ApplicationError, requireIdempotencyKey, type CommandInvocation } from "./runtime-core.js";
+import { commandErrorStatus } from "./command-errors.js";
 
 export interface PersistentCommandHandler<Result> {
   readonly kind: "transactional" | "external";

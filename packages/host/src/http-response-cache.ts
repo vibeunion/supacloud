@@ -1,8 +1,8 @@
-import type { SupAuthRequestContext } from "./identity";
-import type { HttpPolicyFor, HttpPolicyMinimalHttpContext, HttpPolicyResponseContextFor } from "./http-policy";
-import type { HttpCacheStore } from "./http-policy-stores";
-import { ApplicationError } from "./runtime-core";
-import { policyKey, principalKey } from "./http-policy-suite";
+import type { SupAuthRequestContext } from "./identity.js";
+import type { HttpPolicyFor, HttpPolicyMinimalHttpContext, HttpPolicyResponseContextFor } from "./http-policy.js";
+import type { HttpCacheStore } from "./http-policy-stores.js";
+import { ApplicationError } from "./runtime-core.js";
+import { policyKey, principalKey } from "./http-policy-suite.js";
 
 interface CachePolicyOptions {
   store: HttpCacheStore;

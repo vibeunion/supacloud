@@ -1,4 +1,4 @@
-import { ApplicationError } from "./runtime-core";
+import { ApplicationError } from "./runtime-core.js";
 
 export interface MemoryPolicy {
   grant(subject: string, permission: string): void;

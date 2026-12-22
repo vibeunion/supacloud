@@ -4,7 +4,7 @@ import {
   createSupaCloudRequestContext,
   type SupaCloudRequestContext,
   type TrustedRequestIdentity,
-} from "./runtime-core";
+} from "./runtime-core.js";
 
 export interface SupAuthIdentity extends TrustedRequestIdentity {
   authenticated: true;

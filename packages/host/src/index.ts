@@ -24,7 +24,7 @@ export {
   requireIdempotencyKey,
   requireTrustedIdentity,
   VERIFIED_JWT_SUBJECT_HEADER,
-} from "./runtime-core";
+} from "./runtime-core.js";
 export type {
   ApplicationAspect,
   ApplicationAspectContext,
@@ -69,7 +69,7 @@ export type {
   RequestContextFactory,
   SupaCloudRequestContext,
   TrustedRequestIdentity,
-} from "./runtime-core";
+} from "./runtime-core.js";
 
 export {
   applicationErrorDictionary,
@@ -88,7 +88,7 @@ export {
   t,
   Type,
   validatedJsonResponse,
-} from "./schema";
+} from "./schema.js";
 export type {
   ApplicationErrorClass,
   ApplicationErrorDictionary,
@@ -107,19 +107,19 @@ export type {
   TSchema,
   TSchemaOptions,
   UnwrapSchema,
-} from "./schema";
+} from "./schema.js";
 
 export {
   BunNativeApplicationError,
   defaultBunNativeErrorResponse,
   executeBunNativeJob,
   executeBunNativeJob as executeJob,
-} from "./bun-native";
+} from "./bun-native.js";
 export {
   createBunNativeApplication,
   createBunNativeApplication as createApplication,
   createBunNativeApplication as createTestApp,
-} from "./command-governance-startup";
+} from "./command-governance-startup.js";
 export type {
   BunNativeApplication,
   BunNativeApplicationOptions,
@@ -151,7 +151,7 @@ export type {
   BunNativeServeOptions,
   BunNativeServer,
   BunServerTimeoutLike,
-} from "./bun-native";
+} from "./bun-native.js";
 
 export {
   BUN_NATIVE_HTTP_METHODS,
@@ -164,7 +164,7 @@ export {
   parseCookieHeader,
   parseLowercaseHeaders,
   parseNativeRouteSegments,
-} from "./router";
+} from "./router.js";
 export type {
   BunNativeCompiledPatternSegment,
   BunNativeHttpMethod,
@@ -175,12 +175,12 @@ export type {
   BunNativeRouterRouteOptions,
   ExtractBunNativeRouteParams,
   TypedValueValidator,
-} from "./router";
+} from "./router.js";
 
 export {
   buildBunNativeDocumentationRoutes,
   buildBunNativeHealthProbeRoutes,
-} from "./mounts";
+} from "./mounts.js";
 export type {
   ApplicationDocumentationOptions,
   BunNativeAuxiliaryGetRoute,
@@ -193,13 +193,13 @@ export type {
   HealthProbeFn,
   HealthProbePluginOptions,
   OpenApiDocumentationOptions,
-} from "./mounts";
+} from "./mounts.js";
 
 export {
   compileHttpPolicies,
   compileHttpPoliciesFor,
   HttpPolicyConfigurationError,
-} from "./http-policy";
+} from "./http-policy.js";
 export type {
   HttpPolicy,
   HttpPolicyContext,
@@ -212,34 +212,34 @@ export type {
   HttpPolicyResponseContext,
   HttpPolicyResponseContextFor,
   HttpPolicyRouteRef,
-} from "./http-policy";
+} from "./http-policy.js";
 
 export {
   createBodyLimitPolicy,
   createHttpPolicySuite,
-} from "./http-policy-suite";
+} from "./http-policy-suite.js";
 export type {
   BodyLimitPolicyOptions,
   BuiltinHttpPolicyDeclaration,
   HttpPolicySuiteOptions,
-} from "./http-policy-suite";
+} from "./http-policy-suite.js";
 
 export {
   createMemoryHttpCacheStore,
   createMemoryHttpRateLimitStore,
-} from "./http-policy-stores";
+} from "./http-policy-stores.js";
 export type {
   HttpCacheEntry,
   HttpCacheStore,
   HttpRateLimitResult,
   HttpRateLimitStore,
-} from "./http-policy-stores";
+} from "./http-policy-stores.js";
 
 export {
   createPostgresHttpPolicyStores,
   HTTP_POLICY_STORE_SQL,
-} from "./http-policy-postgres";
-export type { HttpPolicyDatabase } from "./http-policy-postgres";
+} from "./http-policy-postgres.js";
+export type { HttpPolicyDatabase } from "./http-policy-postgres.js";
 
 export {
   createDefaultEffectRuntime,
@@ -249,43 +249,43 @@ export {
   runCompiledEffect,
   runCompiledEffectSyncOrAsync,
   STANDARD_EFFECT_ERRORS,
-} from "./effect";
+} from "./effect.js";
 export type {
   CompiledEffectDescriptor,
   CompiledEffectError,
   SupaCloudEffectRuntime,
-} from "./effect";
+} from "./effect.js";
 
-export type { ExecutionEvent, ExecutionObserver } from "./execution";
+export type { ExecutionEvent, ExecutionObserver } from "./execution.js";
 
-export { createSupAuthRequestContext } from "./identity";
+export { createSupAuthRequestContext } from "./identity.js";
 export type {
   SupAuthAccess,
   SupAuthContextOptions,
   SupAuthIdentity,
   SupAuthRequestContext,
-} from "./identity";
+} from "./identity.js";
 
-export { assertFeatureTransition } from "./feature";
-export type { FeatureTransitionSpec } from "./feature";
+export { assertFeatureTransition } from "./feature.js";
+export type { FeatureTransitionSpec } from "./feature.js";
 
-export { bindCompiledCommand } from "./command-binding";
+export { bindCompiledCommand } from "./command-binding.js";
 export type {
   CompiledCommandBinding,
   CompiledCommandBindingOptions,
   CompiledCommandCallContext,
-} from "./command-binding";
+} from "./command-binding.js";
 
-export { createPersistentCommandAdapter } from "./persistent-command";
-export type { PersistentCommandHandler } from "./persistent-command";
+export { createPersistentCommandAdapter } from "./persistent-command.js";
+export type { PersistentCommandHandler } from "./persistent-command.js";
 
-export { createTransactionalCommandGovernance } from "./transactional-command";
-export type { TransactionalCommandGovernanceOptions } from "./transactional-command";
+export { createTransactionalCommandGovernance } from "./transactional-command.js";
+export type { TransactionalCommandGovernanceOptions } from "./transactional-command.js";
 
-export { createMemoryPolicy } from "./memory_policy";
-export type { MemoryPolicy } from "./memory_policy";
+export { createMemoryPolicy } from "./memory_policy.js";
+export type { MemoryPolicy } from "./memory_policy.js";
 
-export { createMemorySandbox } from "./memory";
+export { createMemorySandbox } from "./memory.js";
 export type {
   HandleLike as MemoryHandleLike,
   MemoryDatabase,
@@ -293,7 +293,7 @@ export type {
   MemorySandboxOptions,
   MemoryStorage,
   MemoryStorageObject,
-} from "./memory";
+} from "./memory.js";
 
 export {
   createGovernedQueueWorker,
@@ -305,7 +305,7 @@ export {
   SupaCloudWorker,
   WorkerReceiptUnconfirmedError,
   WorkerRegistrationError,
-} from "./worker";
+} from "./worker.js";
 export type {
   GovernedQueueWorker,
   GovernedQueueWorkerOptions,
@@ -336,7 +336,7 @@ export type {
   WorkerRunResult,
   WorkerState,
   WorkerTransport,
-} from "./worker";
+} from "./worker.js";
 
 export {
   computeJobBackoffMs,
@@ -349,7 +349,7 @@ export {
   createTxCommandPort,
   startJobSliceWorkerLoop,
   verifyModelHostRole,
-} from "./model-host";
+} from "./model-host.js";
 export type {
   JobSliceCommandConstructor,
   JobSlicePort,
@@ -385,16 +385,16 @@ export type {
   ModelSliceReadDelegate,
   TxCommandSlicePort,
   TxCommandSlicePortOptions,
-} from "./model-host";
+} from "./model-host.js";
 
 export {
   isReusePortSupportedPlatform,
   resolveClusterWorkerCount,
   startBunNativeCluster,
-} from "./cluster";
+} from "./cluster.js";
 export type {
   BunNativeClusterHandle,
   BunNativeClusterOptions,
   BunNativeClusterWorkerReadyMessage,
   BunNativeClusterWorkerStartupMessage,
-} from "./cluster";
+} from "./cluster.js";

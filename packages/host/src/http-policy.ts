@@ -1,4 +1,4 @@
-import type { CompiledRoute } from "./runtime-core";
+import type { CompiledRoute } from "./runtime-core.js";
 
 export interface HttpPolicyDeclaration {
   name: string;
