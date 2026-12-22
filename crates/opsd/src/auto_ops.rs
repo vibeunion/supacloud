@@ -13,6 +13,7 @@ use supacloud_fs_authority::{
     FrontendAuthorityStore, FsAuthorityError, FunctionAuthorityStore, PostrustPointerStore,
     SnapshotFileStore,
 };
+use supacloud_runtime_core::jwt::legacy_project_key_expiry_ms;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -205,21 +206,73 @@ fn unescape_systemd_double_quoted(value: &str) -> String {
     out
 }
 
-fn opaque_key_entry(
-    raw_key: &str,
-    key_id: &str,
-    role: ApiPrincipalRole,
-) -> Option<OpaqueKeyDigestEntry> {
-    let trimmed = raw_key.trim();
-    if !trimmed.starts_with("sb_") {
-        return None;
+pub(crate) fn legacy_api_keys_enabled(env: &BTreeMap<String, String>) -> bool {
+    env.get("SUPACLOUD_LEGACY_API_KEYS_ENABLED")
+        .is_none_or(|flag| matches!(flag.as_str(), "1" | "true"))
+}
+
+fn project_keys(
+    project_ref: &str,
+    env: &BTreeMap<String, String>,
+    previous: &[OpaqueKeyDigestEntry],
+) -> Vec<OpaqueKeyDigestEntry> {
+    use ApiPrincipalRole::{Anon, ServiceRole};
+    let mut keys = Vec::new();
+    for (name, id, role, prefix) in [
+        (
+            "SUPABASE_PUBLISHABLE_KEY",
+            "publishable",
+            Anon,
+            Some("sb_publishable_"),
+        ),
+        (
+            "SUPABASE_SECRET_KEY",
+            "secret",
+            ServiceRole,
+            Some("sb_secret_"),
+        ),
+        ("SUPABASE_ANON_KEY", "anon", Anon, None),
+        (
+            "SUPABASE_SERVICE_ROLE_KEY",
+            "service_role",
+            ServiceRole,
+            None,
+        ),
+    ] {
+        if prefix.is_none() && !legacy_api_keys_enabled(env) {
+            continue;
+        }
+        let old = previous.iter().filter(|k| k.key_id == id && k.role == role);
+        let Some(value) = env.get(name).map(|s| s.trim()) else {
+            // A missing field may exist only as a control-plane digest. An
+            // explicitly empty or rotated key always supersedes that digest.
+            keys.extend(old.cloned());
+            continue;
+        };
+        let mut expires_at_ms = match prefix {
+            Some(prefix) if value.starts_with(prefix) && value.len() > prefix.len() => None,
+            Some(_) => continue,
+            None => {
+                let Some(exp) = legacy_project_key_expiry_ms(value, project_ref, id) else {
+                    continue;
+                };
+                Some(exp)
+            }
+        };
+        let digest_sha256 = hash_opaque_api_key(value);
+        for prior in old.filter(|k| k.digest_sha256 == digest_sha256) {
+            if let Some(limit) = prior.expires_at_ms {
+                expires_at_ms = Some(expires_at_ms.map_or(limit, |exp| exp.min(limit)));
+            }
+        }
+        keys.push(OpaqueKeyDigestEntry {
+            key_id: id.to_owned(),
+            digest_sha256,
+            role,
+            expires_at_ms,
+        });
     }
-    Some(OpaqueKeyDigestEntry {
-        key_id: key_id.to_owned(),
-        digest_sha256: hash_opaque_api_key(trimmed),
-        role,
-        expires_at_ms: None,
-    })
+    keys
 }
 
 fn parse_jwks_key_values(raw: &str) -> Option<Vec<serde_json::Value>> {
@@ -267,12 +320,15 @@ fn parse_public_jwks(env: &BTreeMap<String, String>) -> Vec<JwksRsaOrEcPublicKey
         let Some(kty) = str_field("kty") else {
             continue;
         };
-        if kty != "EC" && kty != "RSA" {
-            continue;
-        }
         let Some(alg) = str_field("alg") else {
             continue;
         };
+        if !matches!(
+            (kty.as_str(), alg.as_str()),
+            ("EC", "ES256") | ("RSA", "RS256") | ("OKP", "EdDSA")
+        ) {
+            continue;
+        }
         out.push(JwksRsaOrEcPublicKey {
             kid,
             kty,
@@ -287,7 +343,65 @@ fn parse_public_jwks(env: &BTreeMap<String, String>) -> Vec<JwksRsaOrEcPublicKey
     out
 }
 
+pub(crate) fn read_tenant_env(
+    tenants_root: &Path,
+    project_ref: &str,
+) -> Result<BTreeMap<String, String>, AutoOpsError> {
+    if !supacloud_contracts::is_operational_project_ref(project_ref) {
+        return Err(AutoOpsError::OperationFailed(
+            "invalid project reference".to_owned(),
+        ));
+    }
+    let Some(bytes) = supacloud_fs_authority::read_confined_regular(
+        tenants_root,
+        Path::new(""),
+        &format!("{project_ref}.env"),
+    )?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let content = std::str::from_utf8(&bytes).map_err(|_| {
+        AutoOpsError::OperationFailed(format!("invalid tenant env encoding for {project_ref}"))
+    })?;
+    Ok(parse_env_content(content))
+}
+
 impl PlannedDowntimeCutoverEngine {
+    /// Older control planes publish project key digests but no verification keys.
+    /// Enrich those snapshots without restoring any removed API key registrations.
+    pub fn publish_control_snapshot(
+        &self,
+        snapshot: &mut DataPlaneSnapshot,
+    ) -> Result<std::path::PathBuf, AutoOpsError> {
+        for (project_ref, tenant) in &mut snapshot.tenants {
+            if project_ref != &tenant.project_ref {
+                return Err(AutoOpsError::OperationFailed(
+                    "tenant reference mismatch".to_owned(),
+                ));
+            }
+            let env = read_tenant_env(&self.tenants_root, project_ref)?;
+            if tenant.jwks_public_keys.is_empty() {
+                tenant.jwks_public_keys = parse_public_jwks(&env);
+            }
+            let legacy_enabled = legacy_api_keys_enabled(&env);
+            tenant.opaque_keys.retain(|key| {
+                let field = match key.key_id.as_str() {
+                    "anon" => "SUPABASE_ANON_KEY",
+                    "service_role" => "SUPABASE_SERVICE_ROLE_KEY",
+                    _ => return true,
+                };
+                legacy_enabled
+                    && env.get(field).is_none_or(|value| {
+                        !value.trim().is_empty()
+                            && hash_opaque_api_key(value.trim()) == key.digest_sha256
+                    })
+            });
+        }
+        Ok(self
+            .snapshot_fs
+            .publish_signed(snapshot, &self.snapshot_signing_key)?)
+    }
+
     pub fn discover_projects_on_disk(functions_dir: &Path) -> Vec<String> {
         let Ok(entries) = fs::read_dir(functions_dir) else {
             return Vec::new();
@@ -352,27 +466,21 @@ impl PlannedDowntimeCutoverEngine {
             .await
             .map_err(|e| AutoOpsError::OperationFailed(e.to_string()))?;
 
-        let prev_gen = self
-            .snapshot_fs
-            .load_verified(&self.snapshot_signing_key)?
-            .map_or(0, |s| s.generation);
+        let previous_snapshot = self.snapshot_fs.load_verified(&self.snapshot_signing_key)?;
+        let prev_gen = previous_snapshot.as_ref().map_or(0, |s| s.generation);
 
         // Step 1: Write quiesced barrier snapshot so data-gateway rejects writes cleanly during switch
         let mut barrier = DataPlaneSnapshot::unsigned(
             prev_gen + 1,
             "2026-12-19T00:00:00.000Z",
             true,
-            BTreeMap::new(),
+            // Keep the signed registrations available even if a retry starts at this barrier.
+            previous_snapshot.map(|s| s.tenants).unwrap_or_default(),
         );
         self.snapshot_fs
             .publish_signed(&mut barrier, &self.snapshot_signing_key)?;
 
         // Step 2: Build live projections for every discovered tenant and reopen data plane
-        let previous_snapshot = self.snapshot_fs.load_verified(&self.snapshot_signing_key)?;
-        let previous_tenants = previous_snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.tenants.clone())
-            .unwrap_or_default();
         let mut tenants = BTreeMap::new();
         for (idx, project_ref) in preflight.discovered_projects.iter().enumerate() {
             let fn_auth = self.functions_fs.read_active(project_ref)?;
@@ -381,32 +489,20 @@ impl PlannedDowntimeCutoverEngine {
                 .read_active(project_ref, "web")
                 .ok()
                 .flatten();
-            let previous = previous_tenants.get(project_ref);
-            let env = parse_env_file(&self.tenants_root.join(format!("{project_ref}.env")));
-            let mut opaque_keys = Vec::new();
-            if let Some(entry) = env
-                .get("SUPABASE_PUBLISHABLE_KEY")
-                .and_then(|v| opaque_key_entry(v, "publishable", ApiPrincipalRole::Anon))
-            {
-                opaque_keys.push(entry);
-            }
-            if let Some(entry) = env
-                .get("SUPABASE_SECRET_KEY")
-                .and_then(|v| opaque_key_entry(v, "secret", ApiPrincipalRole::ServiceRole))
-            {
-                opaque_keys.push(entry);
-            }
-            if opaque_keys.is_empty() {
-                opaque_keys = previous
-                    .map(|tenant| tenant.opaque_keys.clone())
-                    .unwrap_or_default();
-            }
-            let mut jwks_public_keys = parse_public_jwks(&env);
-            if jwks_public_keys.is_empty() {
-                jwks_public_keys = previous
+            let previous = barrier.tenants.get(project_ref);
+            let env = read_tenant_env(&self.tenants_root, project_ref)?;
+            let opaque_keys = project_keys(
+                project_ref,
+                &env,
+                previous.map_or(&[], |t| t.opaque_keys.as_slice()),
+            );
+            let jwks_public_keys = if env.contains_key("JWT_JWKS") || env.contains_key("JWT_KEYS") {
+                parse_public_jwks(&env)
+            } else {
+                previous
                     .map(|tenant| tenant.jwks_public_keys.clone())
-                    .unwrap_or_default();
-            }
+                    .unwrap_or_default()
+            };
             let postrust_port = env
                 .get("SUPACLOUD_INTERNAL_POSTRUST_PORT")
                 .and_then(|v| v.parse::<u16>().ok())
@@ -415,7 +511,7 @@ impl PlannedDowntimeCutoverEngine {
                 project_ref.clone(),
                 TenantDataPlaneProjection {
                     project_ref: project_ref.clone(),
-                    status: TenantServingStatus::Active,
+                    status: previous.map_or(TenantServingStatus::Active, |t| t.status),
                     postrust_port,
                     rate_limit_rps: 240,
                     storage_max_object_bytes: 1_073_741_824,

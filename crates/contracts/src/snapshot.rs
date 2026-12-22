@@ -36,7 +36,7 @@ impl ApiPrincipalRole {
     }
 }
 
-/// SHA-256 digest record for opaque `sb_publishable_*` / `sb_secret_*` keys
+/// SHA-256 digest of a project API key (`sb_*` or legacy `anon` / `service_role` JWT)
 /// so `supacloud-data-gateway` authenticates directly without calling Management API
 /// or storing plaintext keys in the snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]

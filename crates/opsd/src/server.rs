@@ -378,11 +378,7 @@ async fn publish_snapshot(
         )
             .into_response();
     }
-    match state
-        .cutover
-        .snapshot_fs
-        .publish_signed(&mut snapshot, &state.cutover.snapshot_signing_key)
-    {
+    match state.cutover.publish_control_snapshot(&mut snapshot) {
         Ok(path) => (
             StatusCode::OK,
             Json(json!({
