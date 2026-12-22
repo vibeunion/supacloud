@@ -13,7 +13,7 @@ use crate::world::{
     ApplicationActivationSpec, ApplicationTargetRouteSpec, CustomGatewayRouteSpec,
     DeliveryOptimizationSpec, ExternalAuthSpec, FrontendCacheRuleSpec, FrontendSiteSpec,
     GatewayEnvironmentSpec, GatewayWorldState, ManualCertificateSpec, RateLimitWindowSpec,
-    SecurityRateLimitsSpec, TenantProjectSpec, normalize_host,
+    SecurityRateLimitsSpec, StreamingRouteSpec, TenantProjectSpec, normalize_host,
 };
 use pingap_certificate::validate_servers_tls_for_backend;
 use pingap_config::{ConfigManager, PingapConfig, PingapTomlConfig};
@@ -602,7 +602,10 @@ pub fn load_gateway_environment_from_env() -> GatewayEnvironmentSpec {
             api_per_min: env_u32("RATE_LIMIT_API_PER_MIN", 100),
         },
         rest_proxy_timeout_sec: (env_u32("REST_PROXY_TIMEOUT_MS", 300_000) / 1000).max(1) as u64,
-        ai_gateway_proxy_timeout_sec: (env_u32("AI_GATEWAY_PROXY_TIMEOUT_MS", 600_000) / 1000)
+        streaming_proxy_timeout_sec: (env_u32(
+            "STREAMING_PROXY_TIMEOUT_MS",
+            env_u32("AI_GATEWAY_PROXY_TIMEOUT_MS", 600_000),
+        ) / 1000)
             .max(1) as u64,
     }
 }
@@ -832,6 +835,13 @@ pub fn parse_project_row(
 
     let allowed_ips = parse_allowed_ips(obj);
     let extra_data_dials = parse_read_replica_dials(obj, postrust_port);
+    let mut streaming_routes: Vec<StreamingRouteSpec> = obj
+        .get("streaming_routes")
+        .and_then(|v| serde_json::from_value::<Vec<StreamingRouteSpec>>(v.clone()).ok())
+        .unwrap_or_default();
+
+    // Translate AI Gateway project config into generic streaming/SSE routes so
+    // the Pingap edge compiler remains agnostic to AI-specific paths or fields.
     let ai_gateway_enabled = obj
         .get("ai_gateway_enabled")
         .and_then(Value::as_bool)
@@ -868,6 +878,38 @@ pub fn parse_project_row(
             }
         }
     }
+    if ai_gateway_enabled || !ai_gateway_hosts.is_empty() {
+        streaming_routes.push(StreamingRouteSpec {
+            id: "ai_gateway".to_owned(),
+            hosts: Vec::new(), // defaults to project api_hosts
+            paths: vec!["/ai/v1".to_owned()],
+            upstream_dial: None,
+            read_timeout_sec: None,
+            disable_compression: true,
+            cors_origins: None,
+            preserve_host_header: false,
+            weight: Some(33_500),
+        });
+        if !ai_gateway_hosts.is_empty() {
+            streaming_routes.push(StreamingRouteSpec {
+                id: "ai_vk".to_owned(),
+                hosts: ai_gateway_hosts,
+                paths: vec![
+                    "/v1/chat/completions".to_owned(),
+                    "/v1/responses".to_owned(),
+                    "/v1/messages".to_owned(),
+                    "/v1/embeddings".to_owned(),
+                    "/v1/models".to_owned(),
+                ],
+                upstream_dial: None,
+                read_timeout_sec: None,
+                disable_compression: true,
+                cors_origins: Some(vec!["*".to_owned()]),
+                preserve_host_header: true,
+                weight: Some(34_500),
+            });
+        }
+    }
 
     Some(TenantProjectSpec {
         project_ref: project_ref.to_owned(),
@@ -889,8 +931,7 @@ pub fn parse_project_row(
         delivery_optimization,
         allowed_ips,
         extra_data_dials,
-        ai_gateway_enabled,
-        ai_gateway_hosts,
+        streaming_routes,
     })
 }
 

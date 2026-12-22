@@ -1,11 +1,13 @@
+use crate::adapters::{ProviderAdapterRegistry, ProviderAdapterSpec, ProviderAuthScheme};
 use crate::circuit::{
     classify_upstream_failure, select_route_candidates, CircuitBreakerRegistry, TpmLimiter,
 };
-use crate::config::{AiGatewayRegistry, AiProviderKind, AiUpstreamEntry, AiVirtualKeyConfig};
+use crate::config::{AiGatewayRegistry, AiUpstreamEntry, AiVirtualKeyConfig};
 use crate::hooks::{
     invoke_pre_request_hook, spawn_post_response_hook, spawn_shadow_report,
     AiPostResponseHookInput, AiPreRequestDecision, AiPreRequestHookInput, AiShadowReport,
 };
+use crate::ports::{BoundedAsyncExecutor, RateLimitPort};
 use crate::protocol::{
     build_anthropic_messages_payload, normalize_anthropic_json_to_openai,
     synthesize_models_response, AiEndpointKind, AnthropicSseTranslator,
@@ -26,24 +28,77 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use supacloud_runtime_core::rate_limit::TenantGcraRateLimiter;
 use supacloud_runtime_core::ssrf::resolve_and_validate_outbound_url;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
+
+const DEFAULT_MAX_INFLIGHT_REQUESTS: usize = 512;
+const DEFAULT_MAX_CONCURRENT_HOOKS: usize = 64;
+const DEFAULT_MAX_CONCURRENT_SHADOWS: usize = 32;
+
+/// Security-sensitive and hop-by-hop headers that custom upstream `extra_headers`
+/// are never allowed to override or inject.
+pub fn is_forbidden_extra_header(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "host"
+            | "authorization"
+            | "x-api-key"
+            | "api-key"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "keep-alive"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "te"
+            | "trailer"
+            | "upgrade"
+            | "x-supacloud-internal-auth"
+            | "x-forwarded-for"
+            | "x-forwarded-host"
+            | "x-forwarded-proto"
+    )
+}
+
+/// Builds a dedicated HTTP client for AI Gateway upstream and hook traffic with
+/// redirects strictly disabled (`Policy::none()`) to prevent SSRF redirect-chain
+/// bypasses, plus isolated connection pooling from PostgREST/Storage traffic.
+pub fn build_ai_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(600))
+        .pool_max_idle_per_host(64)
+        .build()
+        .expect("ai gateway http client")
+}
 
 pub struct AiGatewayEngine {
     pub registry: Arc<AiGatewayRegistry>,
+    pub adapters: Arc<ProviderAdapterRegistry>,
     pub circuits: Arc<CircuitBreakerRegistry>,
     pub tpm: Arc<TpmLimiter>,
     pub usage_hub: Arc<UsageEventHub>,
+    pub http: reqwest::Client,
+    pub hook_executor: BoundedAsyncExecutor,
+    pub shadow_executor: BoundedAsyncExecutor,
+    pub inflight_semaphore: Arc<Semaphore>,
 }
 
 impl Default for AiGatewayEngine {
     fn default() -> Self {
+        let http = build_ai_http_client();
         Self {
             registry: Arc::new(AiGatewayRegistry::default()),
+            adapters: Arc::new(ProviderAdapterRegistry::with_builtins()),
             circuits: Arc::new(CircuitBreakerRegistry::default()),
             tpm: Arc::new(TpmLimiter::default()),
             usage_hub: Arc::new(UsageEventHub::new(512)),
+            http,
+            hook_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_HOOKS, "post_hook"),
+            shadow_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_SHADOWS, "shadow"),
+            inflight_semaphore: Arc::new(Semaphore::new(DEFAULT_MAX_INFLIGHT_REQUESTS)),
         }
     }
 }
@@ -54,18 +109,28 @@ impl AiGatewayEngine {
             Some(dir) => Arc::new(AiGatewayRegistry::with_persist_dir(dir)),
             None => Arc::new(AiGatewayRegistry::from_env()),
         };
+        let max_inflight = std::env::var("AI_GATEWAY_MAX_INFLIGHT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or(DEFAULT_MAX_INFLIGHT_REQUESTS);
         Self {
             registry,
+            adapters: Arc::new(ProviderAdapterRegistry::with_builtins()),
             circuits: Arc::new(CircuitBreakerRegistry::default()),
             tpm: Arc::new(TpmLimiter::default()),
-            usage_hub: UsageEventHub::with_webhook_flusher(1024, http),
+            usage_hub: UsageEventHub::with_webhook_flusher(1024, http.clone()),
+            http,
+            hook_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_HOOKS, "post_hook"),
+            shadow_executor: BoundedAsyncExecutor::new(DEFAULT_MAX_CONCURRENT_SHADOWS, "shadow"),
+            inflight_semaphore: Arc::new(Semaphore::new(max_inflight)),
         }
     }
 }
 
 pub struct AiDispatchContext<'a> {
     pub engine: &'a AiGatewayEngine,
-    pub rate_limiter: &'a TenantGcraRateLimiter,
+    pub rate_limiter: &'a dyn RateLimitPort,
     pub http: &'a reqwest::Client,
     pub project_ref: &'a str,
     pub virtual_key: Option<AiVirtualKeyConfig>,
@@ -122,32 +187,69 @@ fn should_sample_shadow(request_id: &str, sample_rate: f64) -> bool {
 
 fn build_upstream_request(
     http: &reqwest::Client,
+    adapter: &ProviderAdapterSpec,
     upstream: &AiUpstreamEntry,
+    resolved_api_key: &str,
     target_url: &str,
     timeout: Duration,
     outbound_json: &Value,
 ) -> reqwest::RequestBuilder {
     let mut req = http.post(target_url).timeout(timeout);
-    match upstream.provider {
-        AiProviderKind::Anthropic => {
-            req = req
-                .header("x-api-key", upstream.api_key.trim())
-                .header("anthropic-version", "2023-06-01");
+    match &adapter.auth_scheme {
+        ProviderAuthScheme::Bearer => {
+            req = req.bearer_auth(resolved_api_key.trim());
         }
-        AiProviderKind::Azure => {
-            req = req.header("api-key", upstream.api_key.trim());
-        }
-        _ => {
-            req = req.bearer_auth(upstream.api_key.trim());
+        ProviderAuthScheme::Header {
+            name,
+            static_headers,
+        } => {
+            req = req.header(name.as_str(), resolved_api_key.trim());
+            for (hk, hv) in static_headers {
+                req = req.header(hk.as_str(), hv.as_str());
+            }
         }
     }
     for (k, v) in &upstream.extra_headers {
+        if is_forbidden_extra_header(k) {
+            continue;
+        }
         req = req.header(k.as_str(), v.as_str());
     }
     req.json(outbound_json)
 }
 
+struct InflightGuard {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl InflightGuard {
+    fn acquire(sem: &Arc<Semaphore>) -> Option<Self> {
+        let permit = Arc::clone(sem).try_acquire_owned().ok()?;
+        metrics::gauge!("supacloud_ai_gateway_inflight_requests").increment(1.0);
+        Some(Self { _permit: permit })
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        metrics::gauge!("supacloud_ai_gateway_inflight_requests").decrement(1.0);
+    }
+}
+
 pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
+    let Some(_inflight_guard) = InflightGuard::acquire(&ctx.engine.inflight_semaphore) else {
+        let mut resp = ai_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "AI_GATEWAY_OVERLOADED",
+            "AI Gateway concurrency limit reached; retry shortly",
+        );
+        resp.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("2"),
+        );
+        return resp;
+    };
+
     let started = Instant::now();
     let Some(cfg) = ctx.engine.registry.get_config(ctx.project_ref) else {
         return ai_error(
@@ -233,7 +335,9 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         }
     }
 
-    // TPM limit check & pre-reservation
+    let request_id = format!("aireq_{}", Uuid::new_v4().simple());
+
+    // TPM limit check & tagged pre-reservation (bidirectionally reconciled after response)
     let estimated_tokens = estimate_prompt_tokens(ctx.raw_body.len());
     let (tpm_key, tpm_limit) = if let Some(ref vk) = ctx.virtual_key {
         (
@@ -244,11 +348,12 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         (format!("tpm:{}", ctx.project_ref), cfg.rate_limit_tpm)
     };
     if let Some(limit) = tpm_limit {
-        if !ctx
-            .engine
-            .tpm
-            .check_and_reserve(&tpm_key, estimated_tokens, limit)
-        {
+        if !ctx.engine.tpm.check_and_reserve_tagged(
+            &tpm_key,
+            Some(&request_id),
+            estimated_tokens,
+            limit,
+        ) {
             let mut resp = ai_error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "AI_GATEWAY_TPM_LIMITED",
@@ -262,7 +367,12 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         }
     }
 
-    let request_id = format!("aireq_{}", Uuid::new_v4().simple());
+    let refund_tpm = || {
+        if tpm_limit.is_some() {
+            ctx.engine.tpm.reconcile(&tpm_key, &request_id, 0);
+        }
+    };
+
     let want_stream = matches!(
         ctx.endpoint,
         AiEndpointKind::ChatCompletions | AiEndpointKind::Responses | AiEndpointKind::Messages
@@ -270,6 +380,18 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         .get("stream")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+
+    let resolved_hook_token = cfg
+        .hooks
+        .effective_token_source()
+        .and_then(|src| {
+            ctx.engine
+                .registry
+                .secret_resolver()
+                .resolve(ctx.project_ref, src)
+                .ok()
+        })
+        .filter(|s| !s.trim().is_empty());
 
     // Optional Rust -> Bun pre_request governance hook (zero-hop skipped when disabled)
     let mut override_upstream_id: Option<String> = None;
@@ -285,13 +407,21 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
             stream: want_stream,
             payload: payload.clone(),
         };
-        match invoke_pre_request_hook(ctx.http, &cfg.hooks, &hook_input).await {
+        match invoke_pre_request_hook(
+            ctx.http,
+            &cfg.hooks,
+            resolved_hook_token.as_deref(),
+            &hook_input,
+        )
+        .await
+        {
             Ok(AiPreRequestDecision::Allow) => {}
             Ok(AiPreRequestDecision::Deny {
                 status,
                 code,
                 message,
             }) => {
+                refund_tpm();
                 let st = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
                 return ai_error(st, &code, message);
             }
@@ -309,6 +439,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
                 override_upstream_id = up_id;
             }
             Err(err) => {
+                refund_tpm();
                 return ai_error(StatusCode::BAD_GATEWAY, "AI_GATEWAY_HOOK_FAILED", err);
             }
         }
@@ -333,6 +464,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
     }
 
     if candidates.is_empty() {
+        refund_tpm();
         return ai_error(
             StatusCode::BAD_GATEWAY,
             "AI_GATEWAY_NO_UPSTREAMS",
@@ -344,30 +476,56 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
     let mut last_status = StatusCode::BAD_GATEWAY;
 
     for upstream in candidates {
+        let adapter = ctx
+            .engine
+            .adapters
+            .resolve_for(upstream.adapter_id.as_deref(), upstream.provider);
+        if !adapter.supports_endpoint(ctx.endpoint) {
+            last_error = format!(
+                "upstream '{}' adapter '{}' does not support endpoint '{}'",
+                upstream.id,
+                adapter.id,
+                ctx.endpoint.as_str()
+            );
+            continue;
+        }
+
         let base_raw = upstream
             .base_url
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| upstream.provider.default_base_url())
+            .unwrap_or(adapter.default_base_url.as_str())
             .trim_end_matches('/');
         if base_raw.is_empty() {
             last_error = format!("upstream '{}' is missing baseUrl", upstream.id);
             continue;
         }
-        let target_url = format!(
-            "{base_raw}{}",
-            ctx.endpoint.upstream_path(upstream.provider)
-        );
+        let target_url = format!("{base_raw}{}", adapter.endpoint_path(ctx.endpoint));
 
         if let Err(ssrf_err) =
             resolve_and_validate_outbound_url(&target_url, allow_private, allow_private).await
         {
+            refund_tpm();
             return ai_error(
                 StatusCode::FORBIDDEN,
                 "AI_GATEWAY_SSRF_BLOCKED",
                 format!("Upstream URL rejected by SSRF policy: {ssrf_err}"),
             );
         }
+
+        let resolved_api_key = match ctx
+            .engine
+            .registry
+            .secret_resolver()
+            .resolve(ctx.project_ref, upstream.effective_secret_source())
+        {
+            Ok(k) => k,
+            Err(err) => {
+                last_error = format!("upstream '{}' secret resolution failed: {err}", upstream.id);
+                last_status = StatusCode::BAD_GATEWAY;
+                continue;
+            }
+        };
 
         let effective_model = selection
             .rewrite_model
@@ -383,16 +541,16 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
             .or_else(|| upstream.default_model.clone())
             .unwrap_or_else(|| "gpt-4o-mini".to_owned());
 
-        let translate_anthropic = upstream.provider == AiProviderKind::Anthropic
-            && ctx.endpoint == AiEndpointKind::ChatCompletions;
+        let translate_anthropic = adapter.requires_anthropic_translation(ctx.endpoint);
 
         let outbound_json = if translate_anthropic {
             build_anthropic_messages_payload(&payload, &effective_model, want_stream)
         } else {
             let mut cloned = payload.clone();
             cloned["model"] = Value::String(effective_model.clone());
-            // Auto-inject stream_options.include_usage for OpenAI-compatible SSE usage accounting
+            // Auto-inject stream_options.include_usage when supported by the adapter
             if want_stream
+                && adapter.capabilities.inject_stream_include_usage
                 && ctx.endpoint == AiEndpointKind::ChatCompletions
                 && cloned.get("stream_options").is_none()
             {
@@ -402,10 +560,17 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         };
 
         let timeout = Duration::from_millis(upstream.timeout_ms.unwrap_or(cfg.request_timeout_ms));
-        let send_res =
-            build_upstream_request(ctx.http, upstream, &target_url, timeout, &outbound_json)
-                .send()
-                .await;
+        let send_res = build_upstream_request(
+            ctx.http,
+            &adapter,
+            upstream,
+            &resolved_api_key,
+            &target_url,
+            timeout,
+            &outbound_json,
+        )
+        .send()
+        .await;
 
         let resp = match send_res {
             Ok(r) => r,
@@ -438,6 +603,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
                 last_status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
                 continue;
             }
+            refund_tpm();
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut out = Response::builder()
                 .status(status)
@@ -459,13 +625,23 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         )
         .increment(1);
 
-        // Optional async Shadow Mirror (never blocks primary response)
+        // Optional bounded async Shadow Mirror (never blocks primary response)
         if let Some(shadow_up) = selection.shadow_upstream {
             if shadow_up.id != upstream.id
                 && should_sample_shadow(&request_id, selection.shadow_sample_rate)
             {
                 let http_c = ctx.http.clone();
                 let shadow_owned = shadow_up.clone();
+                let shadow_adapter = ctx
+                    .engine
+                    .adapters
+                    .resolve_for(shadow_owned.adapter_id.as_deref(), shadow_owned.provider);
+                let shadow_key = ctx
+                    .engine
+                    .registry
+                    .secret_resolver()
+                    .resolve(ctx.project_ref, shadow_owned.effective_secret_source())
+                    .unwrap_or_default();
                 let primary_id = upstream.id.clone();
                 let req_id_c = request_id.clone();
                 let proj_c = ctx.project_ref.to_owned();
@@ -473,28 +649,27 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
                 let payload_c = payload.clone();
                 let endpoint_c = ctx.endpoint;
                 let report_url = cfg.hooks.shadow_report_url.clone();
-                let report_token = cfg.hooks.internal_token.clone();
+                let report_token = resolved_hook_token.clone();
+                let hook_exec = ctx.engine.hook_executor.clone();
                 let primary_lat = started.elapsed().as_millis() as u64;
-                tokio::spawn(async move {
+                ctx.engine.shadow_executor.try_spawn(async move {
                     let base = shadow_owned
                         .base_url
                         .as_deref()
                         .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| shadow_owned.provider.default_base_url())
+                        .unwrap_or(shadow_adapter.default_base_url.as_str())
                         .trim_end_matches('/');
                     if base.is_empty() {
                         return;
                     }
-                    let url = format!("{base}{}", endpoint_c.upstream_path(shadow_owned.provider));
+                    let url = format!("{base}{}", shadow_adapter.endpoint_path(endpoint_c));
                     if resolve_and_validate_outbound_url(&url, allow_private, allow_private)
                         .await
                         .is_err()
                     {
                         return;
                     }
-                    let shadow_body = if shadow_owned.provider == AiProviderKind::Anthropic
-                        && endpoint_c == AiEndpointKind::ChatCompletions
-                    {
+                    let shadow_body = if shadow_adapter.requires_anthropic_translation(endpoint_c) {
                         build_anthropic_messages_payload(&payload_c, &model_c, false)
                     } else {
                         let mut p = payload_c;
@@ -505,7 +680,9 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
                     let s_start = Instant::now();
                     let (shadow_status, err_msg) = match build_upstream_request(
                         &http_c,
+                        &shadow_adapter,
                         &shadow_owned,
+                        &shadow_key,
                         &url,
                         Duration::from_secs(30),
                         &shadow_body,
@@ -517,6 +694,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
                         Err(e) => (502, Some(e.to_string())),
                     };
                     spawn_shadow_report(
+                        &hook_exec,
                         http_c,
                         report_url,
                         report_token,
@@ -538,7 +716,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         }
 
         let webhook_url = cfg.hooks.usage_webhook_url.clone();
-        let webhook_token = cfg.hooks.internal_token.clone();
+        let webhook_token = resolved_hook_token.clone();
 
         if want_stream {
             let tap_meta = SseTapMetadata {
@@ -639,10 +817,15 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
             (out, usage)
         };
 
-        if tpm_limit.is_some() && usage_val.total_tokens > estimated_tokens {
+        if tpm_limit.is_some() {
+            let actual_total = usage_val.total_tokens.max(
+                usage_val
+                    .prompt_tokens
+                    .saturating_add(usage_val.completion_tokens),
+            );
             ctx.engine
                 .tpm
-                .record_actual(&tpm_key, usage_val.total_tokens - estimated_tokens);
+                .reconcile(&tpm_key, &request_id, actual_total);
         }
 
         let duration_ms = started.elapsed().as_millis() as u64;
@@ -673,8 +856,10 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
 
         if hooks_active {
             spawn_post_response_hook(
+                &ctx.engine.hook_executor,
                 ctx.http.clone(),
                 cfg.hooks.clone(),
+                resolved_hook_token,
                 AiPostResponseHookInput {
                     request_id,
                     project_ref: ctx.project_ref.to_owned(),
@@ -693,5 +878,22 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         return final_resp;
     }
 
+    refund_tpm();
     ai_error(last_status, "AI_GATEWAY_UPSTREAM_FAILED", last_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forbidden_extra_headers_are_blocked() {
+        assert!(is_forbidden_extra_header("Host"));
+        assert!(is_forbidden_extra_header("Authorization"));
+        assert!(is_forbidden_extra_header("x-api-key"));
+        assert!(is_forbidden_extra_header("x-supacloud-internal-auth"));
+        assert!(is_forbidden_extra_header("Transfer-Encoding"));
+        assert!(!is_forbidden_extra_header("x-title"));
+        assert!(!is_forbidden_extra_header("http-referer"));
+    }
 }

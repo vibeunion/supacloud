@@ -1,9 +1,10 @@
+use crate::ports::UsageSink;
 use bytes::Bytes;
 use futures_util::Stream;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -113,17 +114,28 @@ type UsageWebhookItem = (AiUsageEvent, Option<String>, Option<String>);
 
 /// Bounded asynchronous usage hub with an in-memory ring buffer for inspection
 /// and optional webhook batch forwarding to the Bun control plane.
+struct UsageRingState {
+    recent: VecDeque<AiUsageEvent>,
+    seen_ids: HashSet<String>,
+    seen_order: VecDeque<String>,
+}
+
 pub struct UsageEventHub {
-    recent: Mutex<VecDeque<AiUsageEvent>>,
+    state: Mutex<UsageRingState>,
     max_recent: usize,
     tx: Option<mpsc::Sender<UsageWebhookItem>>,
 }
 
 impl UsageEventHub {
     pub fn new(max_recent: usize) -> Self {
+        let cap = max_recent.max(16);
         Self {
-            recent: Mutex::new(VecDeque::with_capacity(max_recent.min(2048))),
-            max_recent: max_recent.max(16),
+            state: Mutex::new(UsageRingState {
+                recent: VecDeque::with_capacity(cap.min(2048)),
+                seen_ids: HashSet::with_capacity(cap.min(4096)),
+                seen_order: VecDeque::with_capacity(cap.min(4096)),
+            }),
+            max_recent: cap,
             tx: None,
         }
     }
@@ -166,9 +178,14 @@ impl UsageEventHub {
             });
         }
 
+        let cap = max_recent.max(16);
         Arc::new(Self {
-            recent: Mutex::new(VecDeque::with_capacity(max_recent.min(2048))),
-            max_recent: max_recent.max(16),
+            state: Mutex::new(UsageRingState {
+                recent: VecDeque::with_capacity(cap.min(2048)),
+                seen_ids: HashSet::with_capacity(cap.min(4096)),
+                seen_order: VecDeque::with_capacity(cap.min(4096)),
+            }),
+            max_recent: cap,
             tx: Some(tx),
         })
     }
@@ -178,28 +195,62 @@ impl UsageEventHub {
         event: AiUsageEvent,
         webhook_url: Option<String>,
         webhook_token: Option<String>,
-    ) {
+    ) -> bool {
         {
-            let mut guard = self.recent.lock();
-            if guard.len() >= self.max_recent {
-                guard.pop_front();
+            let mut guard = self.state.lock();
+            // Idempotent deduplication by request_id within the bounded window
+            if !event.request_id.is_empty() && !guard.seen_ids.insert(event.request_id.clone()) {
+                return false;
             }
-            guard.push_back(event.clone());
+            if !event.request_id.is_empty() {
+                guard.seen_order.push_back(event.request_id.clone());
+                let max_seen = self.max_recent.saturating_mul(4).max(128);
+                while guard.seen_order.len() > max_seen {
+                    if let Some(old_id) = guard.seen_order.pop_front() {
+                        guard.seen_ids.remove(&old_id);
+                    }
+                }
+            }
+            if guard.recent.len() >= self.max_recent {
+                guard.recent.pop_front();
+            }
+            guard.recent.push_back(event.clone());
+        }
+        if event.total_tokens > 0 {
+            metrics::counter!(
+                "supacloud_ai_gateway_tokens_total",
+                "provider" => event.provider_id.clone(),
+                "model" => event.model.clone()
+            )
+            .increment(event.total_tokens);
         }
         if let Some(ref tx) = self.tx {
             let _ = tx.try_send((event, webhook_url, webhook_token));
         }
+        true
     }
 
     pub fn recent_for_project(&self, project_ref: &str, limit: usize) -> Vec<AiUsageEvent> {
-        let guard = self.recent.lock();
+        let guard = self.state.lock();
         guard
+            .recent
             .iter()
             .rev()
             .filter(|e| e.project_ref == project_ref)
             .take(limit.clamp(1, 500))
             .cloned()
             .collect()
+    }
+}
+
+impl UsageSink for UsageEventHub {
+    fn record_usage(
+        &self,
+        event: AiUsageEvent,
+        webhook_url: Option<String>,
+        webhook_token: Option<String>,
+    ) {
+        let _ = self.record(event, webhook_url, webhook_token);
     }
 }
 
@@ -332,9 +383,7 @@ impl<S> SseUsageTapStream<S> {
                 .saturating_add(self.usage.completion_tokens),
         );
         if let Some(ref key) = meta.tpm_key {
-            if total > meta.estimated_tokens {
-                self.tpm.record_actual(key, total - meta.estimated_tokens);
-            }
+            self.tpm.reconcile(key, &meta.request_id, total);
         }
         self.hub.record(
             AiUsageEvent {

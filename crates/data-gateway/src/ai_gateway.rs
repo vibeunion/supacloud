@@ -8,10 +8,10 @@ use axum::response::Response;
 use bytes::Bytes;
 
 pub use supacloud_ai_gateway::{
-    hash_virtual_key, AiDispatchContext, AiEndpointKind, AiGatewayEngine, AiGatewayRegistry,
-    AiHookConfig, AiModelRouteRule, AiPostResponseHookInput, AiPreRequestDecision,
-    AiPreRequestHookInput, AiProviderKind, AiShadowReport, AiUpstreamEntry, AiUsageEvent,
-    AiVirtualKeyConfig, CircuitBreakerRegistry, FailureClass, ProjectAiGatewayConfig,
+    build_ai_http_client, hash_virtual_key, AiConfigError, AiDispatchContext, AiEndpointKind,
+    AiGatewayEngine, AiGatewayRegistry, AiHookConfig, AiModelRouteRule, AiPostResponseHookInput,
+    AiPreRequestDecision, AiPreRequestHookInput, AiProviderKind, AiShadowReport, AiUpstreamEntry,
+    AiUsageEvent, AiVirtualKeyConfig, CircuitBreakerRegistry, FailureClass, ProjectAiGatewayConfig,
     RedactedProjectAiGatewayConfig, ResolvedVirtualKey, TpmLimiter, UpstreamHealthSnapshot,
     UsageEventHub,
 };
@@ -34,8 +34,8 @@ pub async fn dispatch_ai_gateway_request_with_vk(
 ) -> Response {
     supacloud_ai_gateway::dispatch_ai_request(AiDispatchContext {
         engine: &state.ai_engine,
-        rate_limiter: &state.rate_limiter,
-        http: &state.http,
+        rate_limiter: state.rate_limiter.as_ref(),
+        http: &state.ai_engine.http,
         project_ref,
         virtual_key,
         endpoint,

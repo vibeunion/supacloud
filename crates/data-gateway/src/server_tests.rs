@@ -976,38 +976,41 @@ async fn asymmetric_jwks_jwt_governor_gcra_moka_singleflight_ai_failover_sse_fro
         let _ = axum::serve(ai_mock_listener, ai_mock).await;
     });
 
-    state.ai_gateway.upsert_config(
-        "vxmnblbzsxzutzrjntyu",
-        ProjectAiGatewayConfig {
-            enabled: true,
-            rate_limit_rpm: 120,
-            request_timeout_ms: 5_000,
-            allow_private_upstream: true,
-            upstreams: vec![
-                AiUpstreamEntry {
-                    id: "primary-openai".to_owned(),
-                    provider: AiProviderKind::Custom,
-                    base_url: Some(format!("http://{ai_mock_addr}/flaky")),
-                    api_key: "sk-primary".to_owned(),
-                    default_model: Some("gpt-4o-mini".to_owned()),
-                    enabled: true,
-                    priority: 1,
-                    ..Default::default()
-                },
-                AiUpstreamEntry {
-                    id: "backup-claude".to_owned(),
-                    provider: AiProviderKind::Anthropic,
-                    base_url: Some(format!("http://{ai_mock_addr}/anthropic")),
-                    api_key: "sk-ant".to_owned(),
-                    default_model: Some("claude-sonnet".to_owned()),
-                    enabled: true,
-                    priority: 2,
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        },
-    );
+    state
+        .ai_gateway
+        .upsert_config(
+            "vxmnblbzsxzutzrjntyu",
+            ProjectAiGatewayConfig {
+                enabled: true,
+                rate_limit_rpm: 120,
+                request_timeout_ms: 5_000,
+                allow_private_upstream: true,
+                upstreams: vec![
+                    AiUpstreamEntry {
+                        id: "primary-openai".to_owned(),
+                        provider: AiProviderKind::Custom,
+                        base_url: Some(format!("http://{ai_mock_addr}/flaky")),
+                        api_key: "sk-primary".to_owned(),
+                        default_model: Some("gpt-4o-mini".to_owned()),
+                        enabled: true,
+                        priority: 1,
+                        ..Default::default()
+                    },
+                    AiUpstreamEntry {
+                        id: "backup-claude".to_owned(),
+                        provider: AiProviderKind::Anthropic,
+                        base_url: Some(format!("http://{ai_mock_addr}/anthropic")),
+                        api_key: "sk-ant".to_owned(),
+                        default_model: Some("claude-sonnet".to_owned()),
+                        enabled: true,
+                        priority: 2,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
     let ai_resp = client
         .post(format!(
@@ -1947,87 +1950,91 @@ async fn ai_gateway_virtual_key_sse_usage_tap_bun_hooks_tpm_and_shadow_mirror_wo
     let raw_vk = "sk-supa-vk-live-001";
     let raw_vk_exhausted = "sk-supa-vk-exhausted-002";
 
-    state.ai_gateway.upsert_config(
-        PROJECT,
-        ProjectAiGatewayConfig {
-            enabled: true,
-            rate_limit_rpm: 120,
-            rate_limit_tpm: Some(50_000),
-            request_timeout_ms: 5_000,
-            allow_private_upstream: true,
-            upstreams: vec![
-                AiUpstreamEntry {
-                    id: "up-primary".to_owned(),
-                    provider: AiProviderKind::Custom,
-                    base_url: Some(format!("{mock_base}/primary")),
-                    api_key: "sk-p".to_owned(),
-                    default_model: Some("gpt-4o-mini".to_owned()),
-                    models: vec!["gpt-*".to_owned()],
-                    priority: 1,
-                    ..Default::default()
-                },
-                AiUpstreamEntry {
-                    id: "up-shadow".to_owned(),
-                    provider: AiProviderKind::Custom,
-                    base_url: Some(format!("{mock_base}/shadow")),
-                    api_key: "sk-s".to_owned(),
-                    default_model: Some("gpt-4o-mini".to_owned()),
-                    priority: 2,
-                    ..Default::default()
-                },
-            ],
-            routes: vec![AiModelRouteRule {
-                id: "r-gpt".to_owned(),
-                pattern: "gpt-*".to_owned(),
-                upstream_ids: vec!["up-primary".to_owned()],
-                fallback_upstream_ids: vec![],
-                rewrite_model: None,
-                shadow_upstream_id: Some("up-shadow".to_owned()),
-                shadow_sample_rate: 1.0,
-            }],
-            virtual_keys: vec![
-                AiVirtualKeyConfig {
-                    id: "vk-main".to_owned(),
-                    key_sha256: hash_virtual_key(raw_vk),
-                    enabled: true,
-                    owner_type: Some("user".to_owned()),
-                    owner_id: Some("u_1".to_owned()),
-                    rate_limit_rpm: Some(60),
-                    rate_limit_tpm: Some(10_000),
-                    budget_limit_usd_micros: Some(5_000_000),
-                    spent_usd_micros: 0,
-                    allowed_models: vec!["gpt-*".to_owned()],
-                    hooks_enabled: true,
-                    expires_at_ms: None,
-                },
-                AiVirtualKeyConfig {
-                    id: "vk-broke".to_owned(),
-                    key_sha256: hash_virtual_key(raw_vk_exhausted),
-                    enabled: true,
-                    owner_type: None,
-                    owner_id: None,
-                    rate_limit_rpm: None,
-                    rate_limit_tpm: None,
-                    budget_limit_usd_micros: Some(100),
-                    spent_usd_micros: 100,
-                    allowed_models: vec![],
-                    hooks_enabled: false,
-                    expires_at_ms: None,
-                },
-            ],
-            hooks: AiHookConfig {
+    state
+        .ai_gateway
+        .upsert_config(
+            PROJECT,
+            ProjectAiGatewayConfig {
                 enabled: true,
-                pre_request_url: Some(format!("{mock_base}/hooks/pre")),
-                post_response_url: None,
-                shadow_report_url: Some(format!("{mock_base}/hooks/shadow")),
-                usage_webhook_url: None,
-                internal_token: Some("hook-secret".to_owned()),
-                timeout_ms: 2_000,
-                fail_open: false,
+                rate_limit_rpm: 120,
+                rate_limit_tpm: Some(50_000),
+                request_timeout_ms: 5_000,
+                allow_private_upstream: true,
+                upstreams: vec![
+                    AiUpstreamEntry {
+                        id: "up-primary".to_owned(),
+                        provider: AiProviderKind::Custom,
+                        base_url: Some(format!("{mock_base}/primary")),
+                        api_key: "sk-p".to_owned(),
+                        default_model: Some("gpt-4o-mini".to_owned()),
+                        models: vec!["gpt-*".to_owned()],
+                        priority: 1,
+                        ..Default::default()
+                    },
+                    AiUpstreamEntry {
+                        id: "up-shadow".to_owned(),
+                        provider: AiProviderKind::Custom,
+                        base_url: Some(format!("{mock_base}/shadow")),
+                        api_key: "sk-s".to_owned(),
+                        default_model: Some("gpt-4o-mini".to_owned()),
+                        priority: 2,
+                        ..Default::default()
+                    },
+                ],
+                routes: vec![AiModelRouteRule {
+                    id: "r-gpt".to_owned(),
+                    pattern: "gpt-*".to_owned(),
+                    upstream_ids: vec!["up-primary".to_owned()],
+                    fallback_upstream_ids: vec![],
+                    rewrite_model: None,
+                    shadow_upstream_id: Some("up-shadow".to_owned()),
+                    shadow_sample_rate: 1.0,
+                }],
+                virtual_keys: vec![
+                    AiVirtualKeyConfig {
+                        id: "vk-main".to_owned(),
+                        key_sha256: hash_virtual_key(raw_vk),
+                        enabled: true,
+                        owner_type: Some("user".to_owned()),
+                        owner_id: Some("u_1".to_owned()),
+                        rate_limit_rpm: Some(60),
+                        rate_limit_tpm: Some(10_000),
+                        budget_limit_usd_micros: Some(5_000_000),
+                        spent_usd_micros: 0,
+                        allowed_models: vec!["gpt-*".to_owned()],
+                        hooks_enabled: true,
+                        expires_at_ms: None,
+                    },
+                    AiVirtualKeyConfig {
+                        id: "vk-broke".to_owned(),
+                        key_sha256: hash_virtual_key(raw_vk_exhausted),
+                        enabled: true,
+                        owner_type: None,
+                        owner_id: None,
+                        rate_limit_rpm: None,
+                        rate_limit_tpm: None,
+                        budget_limit_usd_micros: Some(100),
+                        spent_usd_micros: 100,
+                        allowed_models: vec![],
+                        hooks_enabled: false,
+                        expires_at_ms: None,
+                    },
+                ],
+                hooks: AiHookConfig {
+                    enabled: true,
+                    pre_request_url: Some(format!("{mock_base}/hooks/pre")),
+                    post_response_url: None,
+                    shadow_report_url: Some(format!("{mock_base}/hooks/shadow")),
+                    usage_webhook_url: None,
+                    internal_token: Some("hook-secret".to_owned()),
+                    timeout_ms: 2_000,
+                    fail_open: false,
+                    ..Default::default()
+                },
+                ..Default::default()
             },
-            ..Default::default()
-        },
-    );
+        )
+        .unwrap();
 
     let gw = serve_test_router(build_data_gateway_router(state.clone())).await;
     let client = reqwest::Client::new();

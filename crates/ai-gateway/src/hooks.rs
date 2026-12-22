@@ -1,4 +1,5 @@
 use crate::config::AiHookConfig;
+use crate::ports::BoundedAsyncExecutor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -81,6 +82,7 @@ pub struct AiShadowReport {
 pub async fn invoke_pre_request_hook(
     http: &reqwest::Client,
     cfg: &AiHookConfig,
+    resolved_token: Option<&str>,
     input: &AiPreRequestHookInput,
 ) -> Result<AiPreRequestDecision, String> {
     let Some(url) = cfg
@@ -94,16 +96,17 @@ pub async fn invoke_pre_request_hook(
         .post(url)
         .timeout(Duration::from_millis(cfg.timeout_ms.clamp(100, 30_000)))
         .json(input);
-    if let Some(token) = cfg
-        .internal_token
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
+    if let Some(token) = resolved_token.filter(|s| !s.trim().is_empty()) {
         req = req.header("x-supacloud-internal-auth", token);
     }
     let resp = match req.send().await {
         Ok(r) => r,
         Err(err) => {
+            metrics::counter!(
+                "supacloud_ai_gateway_pre_hook_errors_total",
+                "fail_open" => cfg.fail_open.to_string()
+            )
+            .increment(1);
             return if cfg.fail_open {
                 Ok(AiPreRequestDecision::Allow)
             } else {
@@ -112,6 +115,11 @@ pub async fn invoke_pre_request_hook(
         }
     };
     if !resp.status().is_success() {
+        metrics::counter!(
+            "supacloud_ai_gateway_pre_hook_errors_total",
+            "fail_open" => cfg.fail_open.to_string()
+        )
+        .increment(1);
         return if cfg.fail_open {
             Ok(AiPreRequestDecision::Allow)
         } else {
@@ -124,6 +132,11 @@ pub async fn invoke_pre_request_hook(
     match resp.json::<AiPreRequestDecision>().await {
         Ok(dec) => Ok(dec),
         Err(err) => {
+            metrics::counter!(
+                "supacloud_ai_gateway_pre_hook_errors_total",
+                "fail_open" => cfg.fail_open.to_string()
+            )
+            .increment(1);
             if cfg.fail_open {
                 Ok(AiPreRequestDecision::Allow)
             } else {
@@ -134,41 +147,44 @@ pub async fn invoke_pre_request_hook(
 }
 
 pub fn spawn_post_response_hook(
+    executor: &BoundedAsyncExecutor,
     http: reqwest::Client,
     cfg: AiHookConfig,
+    resolved_token: Option<String>,
     input: AiPostResponseHookInput,
-) {
+) -> bool {
     let Some(url) = cfg.post_response_url.filter(|s| !s.trim().is_empty()) else {
-        return;
+        return false;
     };
     let timeout = Duration::from_millis(cfg.timeout_ms.clamp(100, 30_000));
-    let token = cfg.internal_token.filter(|s| !s.trim().is_empty());
-    tokio::spawn(async move {
+    let token = resolved_token.filter(|s| !s.trim().is_empty());
+    executor.try_spawn(async move {
         let mut req = http.post(&url).timeout(timeout).json(&input);
         if let Some(ref t) = token {
             req = req.header("x-supacloud-internal-auth", t);
         }
         let _ = req.send().await;
-    });
+    })
 }
 
 pub fn spawn_shadow_report(
+    executor: &BoundedAsyncExecutor,
     http: reqwest::Client,
     report_url: Option<String>,
-    token: Option<String>,
+    resolved_token: Option<String>,
     report: AiShadowReport,
-) {
+) -> bool {
     let Some(url) = report_url.filter(|s| !s.trim().is_empty()) else {
-        return;
+        return false;
     };
-    tokio::spawn(async move {
+    executor.try_spawn(async move {
         let mut req = http
             .post(&url)
             .timeout(Duration::from_secs(5))
             .json(&report);
-        if let Some(ref t) = token {
+        if let Some(ref t) = resolved_token {
             req = req.header("x-supacloud-internal-auth", t);
         }
         let _ = req.send().await;
-    });
+    })
 }

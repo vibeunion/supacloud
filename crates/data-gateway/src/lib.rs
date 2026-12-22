@@ -154,12 +154,13 @@ pub async fn run_data_gateway_from_env() {
         .unwrap_or_else(|_| "http://127.0.0.1:9090".to_owned());
 
     let http_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
+        .timeout(Duration::from_secs(300))
         .build()
         .expect("http client");
+    let ai_http_client = ai_gateway::build_ai_http_client();
     let ai_engine = Arc::new(ai_gateway::AiGatewayEngine::from_env_with_state_dir(
         Some(state_dir.join("ai-gateway")),
-        http_client.clone(),
+        ai_http_client,
     ));
     let ai_gateway = Arc::clone(&ai_engine.registry);
 

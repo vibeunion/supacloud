@@ -150,12 +150,43 @@ pub struct GatewayEnvironmentSpec {
     pub hosted_auth_root: Option<String>,
     pub security_limits: SecurityRateLimitsSpec,
     pub rest_proxy_timeout_sec: u64,
-    #[serde(default = "default_ai_gateway_proxy_timeout_sec")]
-    pub ai_gateway_proxy_timeout_sec: u64,
+    #[serde(
+        default = "default_streaming_proxy_timeout_sec",
+        alias = "ai_gateway_proxy_timeout_sec"
+    )]
+    pub streaming_proxy_timeout_sec: u64,
 }
 
-const fn default_ai_gateway_proxy_timeout_sec() -> u64 {
+const fn default_streaming_proxy_timeout_sec() -> u64 {
     600
+}
+
+const fn default_true_bool() -> bool {
+    true
+}
+
+/// Generic long-lived streaming / SSE route class (unbuffered, compression-disabled
+/// by default, configurable read timeout and CORS policy). Used by AI Gateway
+/// inference streams, realtime SSE endpoints, and custom streaming APIs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct StreamingRouteSpec {
+    pub id: String,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub upstream_dial: Option<String>,
+    #[serde(default)]
+    pub read_timeout_sec: Option<u64>,
+    #[serde(default = "default_true_bool")]
+    pub disable_compression: bool,
+    #[serde(default)]
+    pub cors_origins: Option<Vec<String>>,
+    #[serde(default)]
+    pub preserve_host_header: bool,
+    #[serde(default)]
+    pub weight: Option<u16>,
 }
 
 impl Default for GatewayEnvironmentSpec {
@@ -183,7 +214,7 @@ impl Default for GatewayEnvironmentSpec {
             hosted_auth_root: None,
             security_limits: SecurityRateLimitsSpec::default(),
             rest_proxy_timeout_sec: 300,
-            ai_gateway_proxy_timeout_sec: default_ai_gateway_proxy_timeout_sec(),
+            streaming_proxy_timeout_sec: default_streaming_proxy_timeout_sec(),
         }
     }
 }
@@ -287,9 +318,7 @@ pub struct TenantProjectSpec {
     #[serde(default)]
     pub extra_data_dials: Vec<String>,
     #[serde(default)]
-    pub ai_gateway_enabled: bool,
-    #[serde(default)]
-    pub ai_gateway_hosts: Vec<String>,
+    pub streaming_routes: Vec<StreamingRouteSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

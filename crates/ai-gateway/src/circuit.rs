@@ -279,31 +279,61 @@ pub fn select_route_candidates<'a>(
     }
 }
 
-/// Sliding 60-second window TPM (Tokens Per Minute) limiter.
+/// Sliding 60-second window TPM (Tokens Per Minute) limiter with tagged
+/// pre-reservation and bidirectional post-response reconciliation.
 #[derive(Default)]
 pub struct TpmLimiter {
-    windows: DashMap<String, VecDeque<(Instant, u64)>>,
+    windows: DashMap<String, VecDeque<(Instant, Option<String>, u64)>>,
 }
 
 impl TpmLimiter {
     pub fn check_and_reserve(&self, key: &str, estimated_tokens: u64, limit_tpm: u64) -> bool {
+        self.check_and_reserve_tagged(key, None, estimated_tokens, limit_tpm)
+    }
+
+    pub fn check_and_reserve_tagged(
+        &self,
+        key: &str,
+        reservation_id: Option<&str>,
+        estimated_tokens: u64,
+        limit_tpm: u64,
+    ) -> bool {
         if limit_tpm == 0 {
             return true;
         }
         let now = Instant::now();
         let cutoff = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
         let mut guard = self.windows.entry(key.to_owned()).or_default();
-        while guard.front().is_some_and(|(ts, _)| *ts < cutoff) {
+        while guard.front().is_some_and(|(ts, _, _)| *ts < cutoff) {
             guard.pop_front();
         }
-        let current: u64 = guard.iter().map(|(_, n)| *n).sum();
+        let current: u64 = guard.iter().map(|(_, _, n)| *n).sum();
         if current.saturating_add(estimated_tokens) > limit_tpm {
             return false;
         }
         if estimated_tokens > 0 {
-            guard.push_back((now, estimated_tokens));
+            guard.push_back((now, reservation_id.map(str::to_owned), estimated_tokens));
         }
         true
+    }
+
+    /// Reconciles a tagged pre-reservation against the actual token count
+    /// reported by the upstream provider (adjusting either upward or downward,
+    /// or refunding to 0 if the request failed before consuming tokens).
+    pub fn reconcile(&self, key: &str, reservation_id: &str, actual_tokens: u64) {
+        let now = Instant::now();
+        let mut guard = self.windows.entry(key.to_owned()).or_default();
+        if let Some(slot) = guard
+            .iter_mut()
+            .rev()
+            .find(|(_, id, _)| id.as_deref() == Some(reservation_id))
+        {
+            slot.2 = actual_tokens;
+            return;
+        }
+        if actual_tokens > 0 {
+            guard.push_back((now, Some(reservation_id.to_owned()), actual_tokens));
+        }
     }
 
     pub fn record_actual(&self, key: &str, additional_tokens: u64) {
@@ -312,7 +342,7 @@ impl TpmLimiter {
         }
         let now = Instant::now();
         let mut guard = self.windows.entry(key.to_owned()).or_default();
-        guard.push_back((now, additional_tokens));
+        guard.push_back((now, None, additional_tokens));
     }
 }
 
@@ -354,28 +384,16 @@ mod tests {
                 AiUpstreamEntry {
                     id: "u1".to_owned(),
                     provider: AiProviderKind::Openai,
-                    base_url: None,
                     api_key: "k1".to_owned(),
-                    default_model: None,
-                    enabled: true,
                     priority: 1,
-                    weight: 100,
-                    models: Vec::new(),
-                    extra_headers: Default::default(),
-                    timeout_ms: None,
+                    ..AiUpstreamEntry::default()
                 },
                 AiUpstreamEntry {
                     id: "u2".to_owned(),
                     provider: AiProviderKind::Openai,
-                    base_url: None,
                     api_key: "k2".to_owned(),
-                    default_model: None,
-                    enabled: true,
                     priority: 2,
-                    weight: 100,
-                    models: Vec::new(),
-                    extra_headers: Default::default(),
-                    timeout_ms: None,
+                    ..AiUpstreamEntry::default()
                 },
             ],
             ..ProjectAiGatewayConfig::default()
@@ -384,7 +402,10 @@ mod tests {
         assert_eq!(sel.ordered_upstreams[0].id, "u2");
 
         let tpm = TpmLimiter::default();
-        assert!(tpm.check_and_reserve("vk:1", 600, 1000));
-        assert!(!tpm.check_and_reserve("vk:1", 500, 1000));
+        assert!(tpm.check_and_reserve_tagged("vk:1", Some("req_1"), 600, 1000));
+        assert!(!tpm.check_and_reserve_tagged("vk:1", Some("req_2"), 500, 1000));
+        // Downward reconciliation refunds over-estimated reservation
+        tpm.reconcile("vk:1", "req_1", 100);
+        assert!(tpm.check_and_reserve_tagged("vk:1", Some("req_2"), 500, 1000));
     }
 }
