@@ -394,10 +394,10 @@ function createMinuteRateLimiter(
   return (signal) => {
     const turn = chain.then(async () => {
       signal.throwIfAborted();
-      const waitMs = Math.max(0, nextAt - Date.now());
+      const waitMs = Math.max(0, nextAt - performance.now());
       if (waitMs > 0) await abortableDelay(waitMs, signal);
       signal.throwIfAborted();
-      nextAt = Math.max(Date.now(), nextAt) + intervalMs;
+      nextAt = Math.max(performance.now(), nextAt) + intervalMs;
     });
     chain = turn.catch(() => undefined);
     return turn;

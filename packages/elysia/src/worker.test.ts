@@ -509,7 +509,7 @@ describe("SupaCloud worker", () => {
     let index = 0;
     const queue: WorkerQueuePort<QueueMessage, unknown> = {
       receive: async () => {
-        receivedAt.push(Date.now());
+        receivedAt.push(performance.now());
         index += 1;
         return { id: `rate-${index}`, payload: {} };
       },
@@ -518,7 +518,7 @@ describe("SupaCloud worker", () => {
     };
     const governed = createQueueWorkerTransport<QueueMessage, Claim, unknown>({
       queue,
-      governance: { rateLimitPerMinute: 6000 },
+      governance: { rateLimitPerMinute: 3000 },
       decodeClaim: message => ({ id: message.id, job: "reports.run", payload: message.payload }),
       messageId: claim => claim.id,
     });
@@ -527,7 +527,7 @@ describe("SupaCloud worker", () => {
     expect(first?.id).toBe("rate-1");
     expect(second?.id).toBe("rate-2");
     expect(receivedAt).toHaveLength(2);
-    expect((receivedAt[1] ?? 0) - (receivedAt[0] ?? 0)).toBeGreaterThanOrEqual(8);
+    expect((receivedAt[1] ?? 0) - (receivedAt[0] ?? 0)).toBeGreaterThanOrEqual(15);
     const slow = createQueueWorkerTransport<QueueMessage, Claim, unknown>({
       queue,
       governance: { rateLimitPerMinute: 1 },
