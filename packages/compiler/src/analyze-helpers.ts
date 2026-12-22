@@ -35,6 +35,7 @@ import type {
   QueryNode,
   ResourceUseNode,
   RouteNode,
+  RouteReturnProvenanceNode,
   Scope,
   TokenKind,
 } from "./types";
@@ -45,6 +46,8 @@ import { extractStaticSchemaFromDeclaration, routeSchemaGraphKey } from "./route
 export const DEFAULT_INCLUDE = ["**/*.module.ts", "**/*.ts"];
 export const ROUTE_DECORATORS: Record<string, RouteNode["method"]> = {
   Get: "GET",
+  Sse: "GET",
+  Ndjson: "GET",
   Post: "POST",
   Put: "PUT",
   Patch: "PATCH",
@@ -141,6 +144,8 @@ export interface AnalysisContext {
   routeSchemas: Map<string, Record<string, unknown>>;
   /** Skip classification for non-compiled route/job schema symbols (`${importPath}:${symbol}`). */
   routeSchemaSkips: Map<string, string>;
+  /** Statically extracted handler return-type provenance for catalog auto-promotion. */
+  routeReturnProvenance: Map<string, RouteReturnProvenanceNode>;
   /** Deduplicates AST schema extraction across routes sharing a symbol. */
   routeSchemaAttempted: Set<string>;
   diagnostics: Diagnostic[];

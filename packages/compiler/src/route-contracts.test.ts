@@ -143,3 +143,61 @@ test("incremental type gates remain mandatory with empty source change hints and
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test("classifies @Ndjson as ndjson-declared and discriminated @Sse with event-level obligations", () => {
+  const streamingGraph: ApplicationGraph = {
+    externalTokens: [],
+    modules: [{
+      name: "streams",
+      className: "StreamsModule",
+      file: "streams.ts",
+      line: 1,
+      imports: [],
+      providers: [],
+      commands: [],
+      queries: [],
+      exports: [],
+      controllers: [{
+        className: "StreamsController",
+        path: "/streams",
+        scope: "application",
+        deps: [],
+        file: "streams.ts",
+        importPath: "./streams",
+        routes: [
+          {
+            method: "GET",
+            path: "/ndjson",
+            handler: "streamNdjson",
+            ndjson: "ChunkDto",
+            schemaKinds: { ndjson: "declared" },
+          },
+          {
+            method: "GET",
+            path: "/events",
+            handler: "streamEvents",
+            sse: { orderCreated: "OrderDto", heartbeat: "HeartbeatDto" },
+            schemaKinds: { sse: "declared" },
+          },
+        ],
+      }],
+    }],
+  };
+
+  expect(validateRouteContracts(streamingGraph)).toEqual([]);
+  const reports = inspectRouteContracts(streamingGraph);
+  const ndjsonReport = reports.find((r) => r.path === "/streams/ndjson");
+  expect(ndjsonReport?.validation.response).toBe("ndjson-declared");
+  expect(ndjsonReport?.validation.obligations).toContain(
+    "Verify application/x-ndjson newline-delimited chunk framing, schema decoding, and mid-stream error termination.",
+  );
+
+  const sseReport = reports.find((r) => r.path === "/streams/events");
+  expect(sseReport?.validation.response).toBe("sse-declared");
+  expect(sseReport?.validation.sseEvents).toEqual(["heartbeat", "orderCreated"]);
+  expect(
+    sseReport?.validation.obligations.some((o) =>
+      o.includes("discriminated SSE event names (heartbeat, orderCreated)"),
+    ),
+  ).toBe(true);
+});

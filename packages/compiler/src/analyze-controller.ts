@@ -2,7 +2,8 @@ import * as ts from "@supacloud/db/typescript";
 import type { ControllerNode, DependencyOptions, EffectErrorMappingNode, EffectRouteNode, HandlerParamNode, FunctionalInjectNode, ProviderNode, RouteNode, Scope } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 import { isJobContextToken, isRequestContextToken, joinRoutePaths } from "./util";
-import { routeSchemaGraphKey } from "./route-schema-aot";
+import { routeReturnProvenanceKey, routeSchemaGraphKey } from "./route-schema-aot";
+import { extractRouteReturnProvenance, type RouteStreamProvenanceMode } from "./analyze-provenance";
 import {
   type AnalysisContext,
   type CallExpression,
@@ -1349,10 +1350,27 @@ export async function parseController(
           else ctx.diagnostics.push({ severity: "error", code: "invalid-delete-body-opt-in", file,
             message: `Route ${route.handler} allowDeleteBody must be the literal true.` });
         }
-        const legacyResponseExpr = getProp(optionsObject, "response");
+        const isSseDecorator = name === "Sse";
+        const isNdjsonDecorator = name === "Ndjson";
+        const rawResponseExpr = getProp(optionsObject, "response");
         const responsesExpr = getProp(optionsObject, "responses");
-        const sseExpr = getProp(optionsObject, "sse");
-        const ndjsonExpr = getProp(optionsObject, "ndjson");
+        const rawSseExpr = getProp(optionsObject, "sse");
+        const rawNdjsonExpr = getProp(optionsObject, "ndjson");
+        const promoteSseShorthand =
+          isSseDecorator
+          && rawSseExpr === undefined
+          && rawNdjsonExpr === undefined
+          && rawResponseExpr !== undefined
+          && responsesExpr === undefined;
+        const promoteNdjsonShorthand =
+          isNdjsonDecorator
+          && rawNdjsonExpr === undefined
+          && rawSseExpr === undefined
+          && rawResponseExpr !== undefined
+          && responsesExpr === undefined;
+        const legacyResponseExpr = (promoteSseShorthand || promoteNdjsonShorthand) ? undefined : rawResponseExpr;
+        const sseExpr = promoteSseShorthand ? rawResponseExpr : rawSseExpr;
+        const ndjsonExpr = promoteNdjsonShorthand ? rawResponseExpr : rawNdjsonExpr;
         if (legacyResponseExpr !== undefined && responsesExpr !== undefined) {
           ctx.diagnostics.push({
             severity: "error",
@@ -1634,7 +1652,7 @@ export async function parseController(
           }
         }
         for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
-          const schemaExpr = getProp(optionsObject, field);
+          const schemaExpr = field === "response" ? legacyResponseExpr : getProp(optionsObject, field);
           if (schemaExpr && ts.isIdentifier(schemaExpr)) {
             route[field] = nodeText(schemaExpr);
             const importPath = (await importPathOf(schemaExpr, ctx));
@@ -1985,6 +2003,38 @@ export async function parseController(
       }
       if (routeCanDeactivate.length > 0) {
         route.canDeactivate = routeCanDeactivate;
+      }
+      const isStreamingRoute = route.sse !== undefined || route.ndjson !== undefined;
+      const hasOutputContract =
+        isStreamingRoute
+        || route.response !== undefined
+        || (route.responses !== undefined && Object.keys(route.responses).length > 0);
+      if (returnType !== undefined && hasOutputContract && (!route.nativeResponse || isStreamingRoute)) {
+        const streamMode: RouteStreamProvenanceMode =
+          route.ndjson !== undefined
+            ? "ndjson"
+            : route.sse !== undefined && typeof route.sse === "object"
+              ? "sse-map"
+              : typeof route.sse === "string"
+                ? "sse-single"
+                : "unary";
+        const provenance = await extractRouteReturnProvenance(
+          returnType,
+          method,
+          streamMode,
+          ctx,
+        );
+        if (provenance !== undefined) {
+          const controllerIdentity = {
+            file,
+            className: decl.name?.text ?? "<anonymous>",
+            path,
+          };
+          ctx.routeReturnProvenance.set(
+            routeReturnProvenanceKey(controllerIdentity, route),
+            provenance,
+          );
+        }
       }
       routes.push(route);
     }

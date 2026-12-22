@@ -9,25 +9,75 @@
  * validate types, numeric bounds, string lengths/formats/patterns, union branches,
  * tuples, records, `allOf`, defaults, and `additionalProperties: false` while
  * building the serialized JSON string in a single pass.
+ *
+ * Also supports compiler-proved field-level trust auto-promotion (`FieldTrustPlan`)
+ * backed by `DataCatalogDocument` + static TypeScript return-type provenance:
+ * eliding only checks mathematically subsumed by PostgreSQL column invariants,
+ * accepting native `Date` instances on `DateTime` columns, projecting declared DTO
+ * fields in O(K) when `normalize` is enabled, and retaining all residual TypeBox
+ * constraints on non-subsumed or computed fields.
  */
 import type { TSchema } from "typebox";
+import type { DataCatalogDocument } from "./data-catalog";
+import type { ProvenanceFieldDescriptor, RouteReturnProvenanceNode } from "./types";
+
+export interface ObjectRowTrustDescriptor {
+  readonly kind: "catalog-row";
+  readonly model: string;
+  /** Non-optional catalog properties statically guaranteed on the return type. */
+  readonly guaranteedOwnKeys: ReadonlySet<string>;
+}
+
+export interface ScalarFieldTrustDescriptor {
+  readonly kind: "catalog-scalar";
+  readonly model: string;
+  readonly field: string;
+  /** Accept JS `Date` instances (`BunPostgresDialect`) and format as ISO string/date. */
+  readonly dateEncoding?: "date-time" | "date";
+  /** Elide redundant string format check already enforced by PostgreSQL column type. */
+  readonly elideFormat?: "uuid" | "date" | "date-time";
+  /** Elide `minLength` when PostgreSQL column minimum length subsumes the schema bound. */
+  readonly elideMinLength?: boolean;
+  /** Elide `maxLength` when PostgreSQL `@db.VarChar(N)` / `@db.Uuid` / enum length subsumes it. */
+  readonly elideMaxLength?: boolean;
+  /** Skip JSON string character-by-character escaping when DB domain is pure JSON-safe ASCII. */
+  readonly guaranteedJsonSafeAscii?: boolean;
+  /** Elide runtime enum membership check when catalog enum domain is a subset of schema literals. */
+  readonly elideEnumCheck?: boolean;
+  /** Elide `minimum` check when PostgreSQL `INT4` lower bound (-2147483648) subsumes it. */
+  readonly elideMinBound?: boolean;
+  /** Elide `maximum` check when PostgreSQL `INT4` upper bound (2147483647) subsumes it. */
+  readonly elideMaxBound?: boolean;
+}
+
+export type FieldTrustDescriptor = ObjectRowTrustDescriptor | ScalarFieldTrustDescriptor;
+
+export type FieldTrustPlan = ReadonlyMap<string, FieldTrustDescriptor>;
 
 export interface StaticResponseSerializerEntry {
   readonly exportName: string;
   readonly schema: TSchema;
   /**
-   * Trusted single-pass projection mode (`contract: { response: "trusted-json" }`):
+   * Manual trusted single-pass projection mode (`contract: { response: "trusted-json" }`):
    * skips redundant runtime regex/format/length/bounds/uniqueness checks and
    * `Object.keys()` extra-key scans, projecting declared schema fields in a single
    * flat pass while still guarding `Number.isFinite` and JSON string escaping.
    */
   readonly trusted?: boolean;
+  /**
+   * Compiler-proved per-path trust plan derived from `DataCatalogDocument` and
+   * controller return-type provenance when `trusted` is not manually forced.
+   */
+  readonly trustPlan?: FieldTrustPlan;
 }
 
 export interface CompiledStaticResponseSerializer {
   readonly exportName: string;
   readonly code: string;
 }
+
+const PG_INT4_MIN = -2_147_483_648;
+const PG_INT4_MAX = 2_147_483_647;
 
 const UNSUPPORTED_SERIALIZER_KEYWORDS = new Set<string>([
   "$ref",
@@ -76,6 +126,41 @@ const SUPPORTED_STRING_FORMATS = new Set<string>([
  * control characters), so matched strings never require JSON escaping.
  */
 const SAFE_REGEX_CHARCLASS_PATTERN = /^\^\[[A-Za-z0-9._:/@+-]+\](?:\+|\*|\{\d+(?:,\d*)?\})\$$/;
+
+const SAFE_ENUM_ASCII_VALUE = /^[A-Za-z0-9._:/@+-]*$/u;
+
+export function escapeTrustPathSegment(segment: string): string {
+  return segment.replaceAll("~", "~0").replaceAll("/", "~1");
+}
+
+export function appendTrustPath(base: string, segment: string): string {
+  return `${base}/${escapeTrustPathSegment(segment)}`;
+}
+
+/**
+ * Deterministic signature of a `FieldTrustPlan`, used to deduplicate generated
+ * `__aotSerializeAuto_*` functions across routes without conflating trusted and
+ * untrusted routes that share the same response DTO schema.
+ */
+export function canonicalFieldTrustSignature(plan: FieldTrustPlan): string {
+  if (plan.size === 0) return "";
+  const entries = [...plan.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([path, desc]) => {
+      if (desc.kind === "catalog-row") {
+        return [
+          path,
+          {
+            kind: desc.kind,
+            model: desc.model,
+            guaranteedOwnKeys: [...desc.guaranteedOwnKeys].sort(),
+          },
+        ] as const;
+      }
+      return [path, desc] as const;
+    });
+  return JSON.stringify(entries);
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -156,6 +241,541 @@ function mergeSerializerAllOfObject(schema: Record<string, unknown>): Record<str
     ...(mergedRequired.size > 0 ? { required: [...mergedRequired] } : {}),
     ...(strictAdditional ? { additionalProperties: false } : {}),
   };
+}
+
+type CatalogModel = DataCatalogDocument["models"][number];
+type CatalogField = CatalogModel["fields"][number];
+
+function normalizeTrustSchemaNode(raw: Record<string, unknown>): Record<string, unknown> {
+  return isUnknownArray(raw["allOf"])
+    ? (mergeSerializerAllOfObject(raw) ?? raw)
+    : raw;
+}
+
+export function unwrapTwoBranchNullableSchema(raw: Record<string, unknown>): Record<string, unknown> {
+  const normalized = normalizeTrustSchemaNode(raw);
+  if (!isUnknownArray(normalized["anyOf"])) return normalized;
+  const branches = normalized["anyOf"].filter((b: unknown): b is Record<string, unknown> => isPlainRecord(b));
+  if (branches.length !== 2) return normalized;
+  const first = branches[0]!;
+  const second = branches[1]!;
+  const firstIsNull = first["type"] === "null";
+  const secondIsNull = second["type"] === "null";
+  if (firstIsNull === secondIsNull) return normalized;
+  return normalizeTrustSchemaNode(firstIsNull ? second : first);
+}
+
+function extractStringEnumLiteralSet(schema: Record<string, unknown>): ReadonlySet<string> | undefined {
+  if (
+    isUnknownArray(schema["enum"])
+    && schema["enum"].length > 0
+    && schema["enum"].every((v: unknown): v is string => typeof v === "string")
+  ) {
+    return new Set<string>(schema["enum"]);
+  }
+  if (isUnknownArray(schema["anyOf"])) {
+    const branches = schema["anyOf"].filter((b: unknown): b is Record<string, unknown> => isPlainRecord(b));
+    if (
+      branches.length > 0
+      && branches.every((b) => typeof b["const"] === "string")
+    ) {
+      return new Set<string>(branches.map((b) => String(b["const"])));
+    }
+  }
+  return undefined;
+}
+
+function isProvenanceCompatibleWithCatalogField(
+  tsField: ProvenanceFieldDescriptor,
+  catField: CatalogField,
+): boolean {
+  if (tsField.array !== catField.array) return false;
+  if (catField.typeName === "Json") return true;
+  if (
+    catField.kind === "enum"
+    || catField.typeName === "String"
+    || catField.typeName === "BigInt"
+    || catField.typeName === "Decimal"
+    || catField.typeName === "Bytes"
+  ) {
+    return tsField.domain === "string";
+  }
+  if (catField.typeName === "DateTime") {
+    return (
+      tsField.domain === "string"
+      || tsField.domain === "date"
+      || tsField.domain === "string-or-date"
+    );
+  }
+  if (catField.typeName === "Int" || catField.typeName === "Float") {
+    return tsField.domain === "number";
+  }
+  if (catField.typeName === "Boolean") {
+    return tsField.domain === "boolean";
+  }
+  return false;
+}
+
+function deriveScalarFieldTrust(
+  modelName: string,
+  catField: CatalogField,
+  leafSchema: Record<string, unknown>,
+  catalog: DataCatalogDocument,
+): ScalarFieldTrustDescriptor | undefined {
+  if (catField.kind === "enum") {
+    const enumDef = catalog.enums.find((e) => e.name === catField.typeName);
+    if (!enumDef || enumDef.values.length === 0) return undefined;
+    const safeAscii = enumDef.values.every((v) => SAFE_ENUM_ASCII_VALUE.test(v.value));
+    const schemaLiterals = extractStringEnumLiteralSet(leafSchema);
+    if (schemaLiterals !== undefined) {
+      const allCovered = enumDef.values.every((v) => schemaLiterals.has(v.value));
+      if (!allCovered && !safeAscii) return undefined;
+      return {
+        kind: "catalog-scalar",
+        model: modelName,
+        field: catField.name,
+        ...(allCovered ? { elideEnumCheck: true } : {}),
+        ...(safeAscii ? { guaranteedJsonSafeAscii: true } : {}),
+      };
+    }
+    if (leafSchema["type"] === "string") {
+      const lengths = enumDef.values.map((v) => v.value.length);
+      const minEnumLen = Math.min(...lengths);
+      const maxEnumLen = Math.max(...lengths);
+      const elideMinLength = typeof leafSchema["minLength"] === "number" && minEnumLen >= leafSchema["minLength"];
+      const elideMaxLength = typeof leafSchema["maxLength"] === "number" && maxEnumLen <= leafSchema["maxLength"];
+      if (!safeAscii && !elideMinLength && !elideMaxLength) return undefined;
+      return {
+        kind: "catalog-scalar",
+        model: modelName,
+        field: catField.name,
+        ...(safeAscii ? { guaranteedJsonSafeAscii: true } : {}),
+        ...(elideMinLength ? { elideMinLength: true } : {}),
+        ...(elideMaxLength ? { elideMaxLength: true } : {}),
+      };
+    }
+    return undefined;
+  }
+
+  if (catField.typeName === "DateTime") {
+    if (leafSchema["type"] !== "string") return undefined;
+    if (catField.nativeDbType === "date" && (leafSchema["format"] === "date" || leafSchema["format"] === undefined)) {
+      return {
+        kind: "catalog-scalar",
+        model: modelName,
+        field: catField.name,
+        dateEncoding: "date",
+        ...(leafSchema["format"] === "date" ? { elideFormat: "date" } : {}),
+        guaranteedJsonSafeAscii: true,
+      };
+    }
+    return {
+      kind: "catalog-scalar",
+      model: modelName,
+      field: catField.name,
+      dateEncoding: "date-time",
+      ...(leafSchema["format"] === "date-time" ? { elideFormat: "date-time" } : {}),
+    };
+  }
+
+  if (catField.typeName === "String") {
+    if (leafSchema["type"] !== "string") return undefined;
+    if (catField.nativeDbType === "uuid") {
+      const elideFormat = leafSchema["format"] === "uuid" ? ("uuid" as const) : undefined;
+      const elideMinLength = typeof leafSchema["minLength"] === "number" && leafSchema["minLength"] <= 36;
+      const elideMaxLength = typeof leafSchema["maxLength"] === "number" && leafSchema["maxLength"] >= 36;
+      return {
+        kind: "catalog-scalar",
+        model: modelName,
+        field: catField.name,
+        ...(elideFormat ? { elideFormat } : {}),
+        ...(elideMinLength ? { elideMinLength: true } : {}),
+        ...(elideMaxLength ? { elideMaxLength: true } : {}),
+        guaranteedJsonSafeAscii: true,
+      };
+    }
+    if (catField.maxChars !== undefined) {
+      const elideMaxLength = typeof leafSchema["maxLength"] === "number" && catField.maxChars <= leafSchema["maxLength"];
+      if (elideMaxLength) {
+        return {
+          kind: "catalog-scalar",
+          model: modelName,
+          field: catField.name,
+          elideMaxLength: true,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  if (catField.typeName === "Int") {
+    if (leafSchema["type"] !== "integer" && leafSchema["type"] !== "number") return undefined;
+    const elideMinBound = typeof leafSchema["minimum"] === "number" && leafSchema["minimum"] <= PG_INT4_MIN;
+    const elideMaxBound = typeof leafSchema["maximum"] === "number" && leafSchema["maximum"] >= PG_INT4_MAX;
+    if (!elideMinBound && !elideMaxBound) return undefined;
+    return {
+      kind: "catalog-scalar",
+      model: modelName,
+      field: catField.name,
+      ...(elideMinBound ? { elideMinBound: true } : {}),
+      ...(elideMaxBound ? { elideMaxBound: true } : {}),
+    };
+  }
+
+  if (catField.typeName === "BigInt" || catField.typeName === "Decimal") {
+    if (leafSchema["type"] !== "string") return undefined;
+    return {
+      kind: "catalog-scalar",
+      model: modelName,
+      field: catField.name,
+      guaranteedJsonSafeAscii: true,
+    };
+  }
+
+  return undefined;
+}
+
+/**
+ * Derive a sound per-path `FieldTrustPlan` by intersecting a route's expanded
+ * response `TSchema` with its static TypeScript return-type provenance and the
+ * compiled ZenStack `DataCatalogDocument`.
+ */
+export function buildCatalogFieldTrustPlan(
+  rawSchema: TSchema,
+  provenance: RouteReturnProvenanceNode | undefined,
+  catalog: DataCatalogDocument | undefined,
+): FieldTrustPlan {
+  const plan = new Map<string, FieldTrustDescriptor>();
+  if (!provenance || !catalog || !isPlainRecord(rawSchema)) {
+    return plan;
+  }
+
+  const activeModels = catalog.models.filter((m) => !m.ignored);
+  const activeModelByName = new Map<string, CatalogModel>(activeModels.map((m) => [m.name, m]));
+
+  const resolveCatalogModel = (
+    identity: { readonly modelName?: string; readonly dbSchema?: string; readonly dbTable?: string },
+  ): CatalogModel | undefined => {
+    if (identity.modelName !== undefined) {
+      return activeModelByName.get(identity.modelName);
+    }
+    if (identity.dbSchema !== undefined && identity.dbTable !== undefined) {
+      return activeModels.find((m) => m.schema === identity.dbSchema && m.table === identity.dbTable);
+    }
+    return undefined;
+  };
+
+  const promoteCatalogModelProjection = (
+    rawNodeSchema: Record<string, unknown>,
+    catalogModel: CatalogModel,
+    keyDomain: "field" | "column",
+    rowFields: Readonly<Record<string, ProvenanceFieldDescriptor>>,
+    nestedRelations: Readonly<
+      Record<string, { readonly node: RouteReturnProvenanceNode; readonly nullable: boolean; readonly optional: boolean }>
+    >,
+    strictStructuralProjection: boolean,
+    path: string,
+    depth: number,
+    outPlan: Map<string, FieldTrustDescriptor>,
+  ): boolean => {
+    if (depth > 8) return false;
+    const nodeSchema = unwrapTwoBranchNullableSchema(rawNodeSchema);
+    if (nodeSchema["type"] !== "object" || !isPlainRecord(nodeSchema["properties"])) {
+      return false;
+    }
+
+    if (
+      strictStructuralProjection
+      && Object.keys(rowFields).length === 0
+      && Object.keys(nestedRelations).length === 0
+    ) {
+      return false;
+    }
+
+    const catalogFieldByKey = new Map<string, CatalogField>();
+    const catalogRelationByKey = new Map<string, CatalogField>();
+    for (const field of catalogModel.fields) {
+      if (field.ignored || field.kind === "unsupported") continue;
+      if (field.kind === "relation") {
+        if (activeModelByName.has(field.typeName)) {
+          catalogRelationByKey.set(field.name, field);
+          if (keyDomain === "column") {
+            catalogRelationByKey.set(field.column, field);
+          }
+        }
+        continue;
+      }
+      const key = keyDomain === "column" ? field.column : field.name;
+      catalogFieldByKey.set(key, field);
+    }
+
+    // 1. Validate scalar fields: fail closed on any type domain conflict or scalar-on-relation contradiction.
+    for (const [key, tsField] of Object.entries(rowFields)) {
+      if (nestedRelations[key] !== undefined) {
+        const catScalar = catalogFieldByKey.get(key);
+        if (catScalar && catScalar.typeName !== "Json") {
+          return false;
+        }
+        continue;
+      }
+      const catField = catalogFieldByKey.get(key);
+      if (catField) {
+        if (!isProvenanceCompatibleWithCatalogField(tsField, catField)) {
+          return false;
+        }
+        continue;
+      }
+      if (catalogRelationByKey.has(key)) {
+        return false;
+      }
+      if (strictStructuralProjection) {
+        return false;
+      }
+    }
+
+    // 2. Validate nested relation descriptors: fail closed on cardinality or model-identity mismatches.
+    for (const [relKey, relEntry] of Object.entries(nestedRelations)) {
+      const catScalar = catalogFieldByKey.get(relKey);
+      if (catScalar) {
+        if (catScalar.typeName !== "Json") return false;
+        continue;
+      }
+      const relField = catalogRelationByKey.get(relKey);
+      if (!relField) {
+        if (strictStructuralProjection) return false;
+        continue;
+      }
+      if (relField.array && relEntry.node.kind !== "array" && relEntry.node.kind !== "empty-array") {
+        return false;
+      }
+      if (!relField.array && (relEntry.node.kind === "array" || relEntry.node.kind === "empty-array")) {
+        return false;
+      }
+      if (relEntry.node.kind === "empty-array") {
+        continue;
+      }
+      const targetNode = relField.array && relEntry.node.kind === "array"
+        ? relEntry.node.element
+        : relEntry.node;
+      if (targetNode.kind === "catalog-row") {
+        const resolvedTarget = resolveCatalogModel(targetNode);
+        if (!resolvedTarget || resolvedTarget.name !== relField.typeName) {
+          return false;
+        }
+      }
+    }
+
+    const stagedEntries = new Map<string, FieldTrustDescriptor>();
+    const guaranteedOwnKeys = new Set<string>();
+    for (const [key, tsField] of Object.entries(rowFields)) {
+      if (!tsField.optional && catalogFieldByKey.has(key) && nestedRelations[key] === undefined) {
+        guaranteedOwnKeys.add(key);
+      }
+    }
+
+    const schemaProps = nodeSchema["properties"];
+    for (const [propName, rawPropSchema] of Object.entries(schemaProps)) {
+      if (!isPlainRecord(rawPropSchema)) continue;
+      const propPath = appendTrustPath(path, propName);
+      const unwrappedProp = unwrapTwoBranchNullableSchema(rawPropSchema);
+
+      const catField = catalogFieldByKey.get(propName);
+      const tsField = rowFields[propName];
+      if (catField && tsField && nestedRelations[propName] === undefined) {
+        if (catField.array) {
+          if (
+            unwrappedProp["type"] === "array"
+            && !isUnknownArray(unwrappedProp["prefixItems"])
+            && !isUnknownArray(unwrappedProp["items"])
+            && isPlainRecord(unwrappedProp["items"])
+          ) {
+            const itemSchema = unwrapTwoBranchNullableSchema(unwrappedProp["items"]);
+            const scalarDesc = deriveScalarFieldTrust(catalogModel.name, catField, itemSchema, catalog);
+            if (scalarDesc) {
+              stagedEntries.set(`${propPath}/*`, scalarDesc);
+            }
+          }
+        } else {
+          const scalarDesc = deriveScalarFieldTrust(catalogModel.name, catField, unwrappedProp, catalog);
+          if (scalarDesc) {
+            stagedEntries.set(propPath, scalarDesc);
+          }
+        }
+        continue;
+      }
+
+      const relField = catalogRelationByKey.get(propName);
+      const relEntry = nestedRelations[propName];
+      if (!relField || !relEntry) continue;
+      const targetModel = activeModelByName.get(relField.typeName);
+      if (!targetModel) continue;
+
+      if (!relField.array) {
+        if (unwrappedProp["type"] !== "object" || !isPlainRecord(unwrappedProp["properties"])) {
+          continue;
+        }
+        const childStaged = new Map<string, FieldTrustDescriptor>();
+        const ok = promoteRelationTargetNode(
+          unwrappedProp,
+          relEntry.node,
+          targetModel,
+          propPath,
+          depth + 1,
+          childStaged,
+        );
+        if (ok) {
+          for (const [k, v] of childStaged.entries()) stagedEntries.set(k, v);
+          if (!relEntry.optional) guaranteedOwnKeys.add(propName);
+        }
+      } else if (
+        relEntry.node.kind === "empty-array"
+        && unwrappedProp["type"] === "array"
+      ) {
+        if (!relEntry.optional) guaranteedOwnKeys.add(propName);
+      } else if (
+        relEntry.node.kind === "array"
+        && unwrappedProp["type"] === "array"
+        && !isUnknownArray(unwrappedProp["prefixItems"])
+        && !isUnknownArray(unwrappedProp["items"])
+        && isPlainRecord(unwrappedProp["items"])
+      ) {
+        const itemSchema = unwrapTwoBranchNullableSchema(unwrappedProp["items"]);
+        if (itemSchema["type"] !== "object" || !isPlainRecord(itemSchema["properties"])) {
+          continue;
+        }
+        const childStaged = new Map<string, FieldTrustDescriptor>();
+        const ok = promoteRelationTargetNode(
+          itemSchema,
+          relEntry.node.element,
+          targetModel,
+          `${propPath}/*`,
+          depth + 1,
+          childStaged,
+        );
+        if (ok) {
+          for (const [k, v] of childStaged.entries()) stagedEntries.set(k, v);
+          if (!relEntry.optional) guaranteedOwnKeys.add(propName);
+        }
+      }
+    }
+
+    outPlan.set(path, {
+      kind: "catalog-row",
+      model: catalogModel.name,
+      guaranteedOwnKeys,
+    });
+    for (const [k, v] of stagedEntries.entries()) {
+      outPlan.set(k, v);
+    }
+    return true;
+  };
+
+  const promoteRelationTargetNode = (
+    targetSchema: Record<string, unknown>,
+    targetProv: RouteReturnProvenanceNode,
+    expectedModel: CatalogModel,
+    targetPath: string,
+    depth: number,
+    outPlan: Map<string, FieldTrustDescriptor>,
+  ): boolean => {
+    if (targetProv.kind === "catalog-row") {
+      const resolved = resolveCatalogModel(targetProv);
+      if (!resolved || resolved.name !== expectedModel.name) {
+        return false;
+      }
+      return promoteCatalogModelProjection(
+        targetSchema,
+        expectedModel,
+        targetProv.keyDomain,
+        targetProv.fields,
+        targetProv.relations ?? {},
+        false,
+        targetPath,
+        depth,
+        outPlan,
+      );
+    }
+    if (targetProv.kind === "object") {
+      const structuralRelations: Record<
+        string,
+        { readonly node: RouteReturnProvenanceNode; readonly nullable: boolean; readonly optional: boolean }
+      > = {};
+      for (const [propKey, childNode] of Object.entries(targetProv.properties)) {
+        const meta = targetProv.propertyMeta?.[propKey];
+        structuralRelations[propKey] = {
+          node: childNode,
+          nullable: meta?.nullable ?? Boolean(childNode.kind !== "sse-events" && childNode.nullable),
+          optional: meta?.optional ?? false,
+        };
+      }
+      return promoteCatalogModelProjection(
+        targetSchema,
+        expectedModel,
+        "field",
+        targetProv.fields ?? {},
+        structuralRelations,
+        true,
+        targetPath,
+        depth,
+        outPlan,
+      );
+    }
+    return false;
+  };
+
+  const visit = (
+    rawNodeSchema: Record<string, unknown>,
+    prov: RouteReturnProvenanceNode,
+    path: string,
+    depth: number,
+  ): void => {
+    if (depth > 8) return;
+    const nodeSchema = unwrapTwoBranchNullableSchema(rawNodeSchema);
+
+    if (prov.kind === "array") {
+      if (
+        nodeSchema["type"] === "array"
+        && !isUnknownArray(nodeSchema["prefixItems"])
+        && !isUnknownArray(nodeSchema["items"])
+        && isPlainRecord(nodeSchema["items"])
+      ) {
+        visit(nodeSchema["items"], prov.element, `${path}/*`, depth + 1);
+      }
+      return;
+    }
+
+    if (prov.kind === "object") {
+      if (nodeSchema["type"] === "object" && isPlainRecord(nodeSchema["properties"])) {
+        const props = nodeSchema["properties"];
+        for (const [propName, propProv] of Object.entries(prov.properties)) {
+          const propSchema = props[propName];
+          if (isPlainRecord(propSchema)) {
+            visit(propSchema, propProv, appendTrustPath(path, propName), depth + 1);
+          }
+        }
+      }
+      return;
+    }
+
+    if (prov.kind === "catalog-row") {
+      const catalogModel = resolveCatalogModel(prov);
+      if (!catalogModel) return;
+      promoteCatalogModelProjection(
+        nodeSchema,
+        catalogModel,
+        prov.keyDomain,
+        prov.fields,
+        prov.relations ?? {},
+        false,
+        path,
+        depth,
+        plan,
+      );
+    }
+  };
+
+  visit(rawSchema, provenance, "", 0);
+  return plan;
 }
 
 export function canCompileStaticResponseSerializer(
@@ -297,12 +917,13 @@ function renderStringValidationExpr(
   varName: string,
   schema: Record<string, unknown>,
   flags: SerializerHelperFlags,
+  scalarTrust?: ScalarFieldTrustDescriptor,
 ): string {
   const conds: string[] = [];
-  if (typeof schema["minLength"] === "number") {
+  if (typeof schema["minLength"] === "number" && !scalarTrust?.elideMinLength) {
     conds.push(`${varName}.length >= ${String(schema["minLength"])}`);
   }
-  if (typeof schema["maxLength"] === "number") {
+  if (typeof schema["maxLength"] === "number" && !scalarTrust?.elideMaxLength) {
     conds.push(`${varName}.length <= ${String(schema["maxLength"])}`);
   }
   if (typeof schema["pattern"] === "string") {
@@ -310,7 +931,7 @@ function renderStringValidationExpr(
     conds.push(`${reName}.test(${varName})`);
   }
   const format = schema["format"];
-  if (typeof format === "string") {
+  if (typeof format === "string" && scalarTrust?.elideFormat !== format) {
     if (format === "uuid") {
       flags.usesFormatUuid = true;
       conds.push(`__scSerUuid.test(${varName})`);
@@ -338,12 +959,17 @@ function renderNumberValidationExpr(
   varName: string,
   schema: Record<string, unknown>,
   isInteger: boolean,
+  scalarTrust?: ScalarFieldTrustDescriptor,
 ): string {
   const conds: string[] = [
     isInteger ? `Number.isInteger(${varName})` : `Number.isFinite(${varName})`,
   ];
-  if (typeof schema["minimum"] === "number") conds.push(`${varName} >= ${String(schema["minimum"])}`);
-  if (typeof schema["maximum"] === "number") conds.push(`${varName} <= ${String(schema["maximum"])}`);
+  if (typeof schema["minimum"] === "number" && !scalarTrust?.elideMinBound) {
+    conds.push(`${varName} >= ${String(schema["minimum"])}`);
+  }
+  if (typeof schema["maximum"] === "number" && !scalarTrust?.elideMaxBound) {
+    conds.push(`${varName} <= ${String(schema["maximum"])}`);
+  }
   if (typeof schema["exclusiveMinimum"] === "number") {
     conds.push(`${varName} > ${String(schema["exclusiveMinimum"])}`);
   }
@@ -362,11 +988,16 @@ function renderNodeSerializerLines(
   rawSchema: Record<string, unknown>,
   uid: string,
   flags: SerializerHelperFlags,
+  trustPlan?: FieldTrustPlan,
+  path: string = "",
 ): string[] {
   const schema = isUnknownArray(rawSchema["allOf"])
     ? (mergeSerializerAllOfObject(rawSchema) ?? rawSchema)
     : rawSchema;
   const lines: string[] = [];
+  const trust = trustPlan?.get(path);
+  const scalarTrust = trust?.kind === "catalog-scalar" ? trust : undefined;
+  const rowTrust = trust?.kind === "catalog-row" ? trust : undefined;
 
   if ("const" in schema) {
     const c = schema["const"];
@@ -379,6 +1010,23 @@ function renderNodeSerializerLines(
 
   if (isUnknownArray(schema["enum"])) {
     const vals = schema["enum"];
+    if (
+      scalarTrust?.elideEnumCheck
+      && vals.every((v: unknown): v is string => typeof v === "string")
+    ) {
+      const zeroEscape = scalarTrust.guaranteedJsonSafeAscii === true
+        || vals.every((v: string) => SAFE_ENUM_ASCII_VALUE.test(v));
+      if (!zeroEscape) {
+        flags.usesJsonStr = true;
+      }
+      const sVar = `${uid}_es`;
+      const encodeExpr = zeroEscape ? `'"' + ${sVar} + '"'` : `__scSerJsonStr(${sVar})`;
+      lines.push(`if (typeof ${inputExpr} === "string") {`);
+      lines.push(`  const ${sVar}: string = ${inputExpr};`);
+      lines.push(`  ${outJsonVar} = ${encodeExpr};`);
+      lines.push(`}`);
+      return lines;
+    }
     const branches: string[] = [];
     for (let idx: number = 0; idx < vals.length; idx += 1) {
       const v: unknown = vals[idx];
@@ -393,6 +1041,49 @@ function renderNodeSerializerLines(
 
   if (isUnknownArray(schema["anyOf"])) {
     const branches = schema["anyOf"].filter((b: unknown): b is Record<string, unknown> => isPlainRecord(b));
+    if (branches.length === 2) {
+      const firstBranch = branches[0]!;
+      const secondBranch = branches[1]!;
+      const firstIsNull = firstBranch["type"] === "null";
+      const secondIsNull = secondBranch["type"] === "null";
+      if (firstIsNull !== secondIsNull) {
+        const nonNullBranch = firstIsNull ? secondBranch : firstBranch;
+        lines.push(`if (${inputExpr} === null) {`);
+        lines.push(`  ${outJsonVar} = "null";`);
+        lines.push(`} else {`);
+        for (const sub of renderNodeSerializerLines(
+          inputExpr,
+          outJsonVar,
+          nonNullBranch,
+          `${uid}_nn`,
+          flags,
+          trustPlan,
+          path,
+        )) {
+          lines.push(`  ${sub}`);
+        }
+        lines.push(`}`);
+        return lines;
+      }
+    }
+    if (
+      scalarTrust?.elideEnumCheck
+      && branches.length > 0
+      && branches.every((b) => typeof b["const"] === "string")
+    ) {
+      const zeroEscape = scalarTrust.guaranteedJsonSafeAscii === true
+        || branches.every((b) => SAFE_ENUM_ASCII_VALUE.test(String(b["const"])));
+      if (!zeroEscape) {
+        flags.usesJsonStr = true;
+      }
+      const sVar = `${uid}_es`;
+      const encodeExpr = zeroEscape ? `'"' + ${sVar} + '"'` : `__scSerJsonStr(${sVar})`;
+      lines.push(`if (typeof ${inputExpr} === "string") {`);
+      lines.push(`  const ${sVar}: string = ${inputExpr};`);
+      lines.push(`  ${outJsonVar} = ${encodeExpr};`);
+      lines.push(`}`);
+      return lines;
+    }
     for (let idx: number = 0; idx < branches.length; idx += 1) {
       const branch = branches[idx];
       if (!branch) continue;
@@ -429,7 +1120,7 @@ function renderNodeSerializerLines(
 
   if (t === "integer" || t === "number") {
     const nVar = `${uid}_n`;
-    const checkExpr = renderNumberValidationExpr(nVar, schema, t === "integer");
+    const checkExpr = renderNumberValidationExpr(nVar, schema, t === "integer", scalarTrust);
     lines.push(`if (typeof ${inputExpr} === "number") {`);
     lines.push(`  const ${nVar}: number = ${inputExpr};`);
     lines.push(`  if (${checkExpr}) { ${outJsonVar} = String(${nVar}); }`);
@@ -439,8 +1130,9 @@ function renderNodeSerializerLines(
 
   if (t === "string") {
     const sVar = `${uid}_s`;
-    const checkExpr = renderStringValidationExpr(sVar, schema, flags);
-    const zeroEscape = checkExpr !== "true" && isGuaranteedJsonSafeStringSchema(schema);
+    const checkExpr = renderStringValidationExpr(sVar, schema, flags, scalarTrust);
+    const zeroEscape = scalarTrust?.guaranteedJsonSafeAscii === true
+      || (checkExpr !== "true" && isGuaranteedJsonSafeStringSchema(schema));
     if (!zeroEscape) {
       flags.usesJsonStr = true;
     }
@@ -451,6 +1143,27 @@ function renderNodeSerializerLines(
       lines.push(`  ${outJsonVar} = ${encodeExpr};`);
     } else {
       lines.push(`  if (${checkExpr}) { ${outJsonVar} = ${encodeExpr}; }`);
+    }
+    if (scalarTrust?.dateEncoding !== undefined) {
+      const msVar = `${uid}_ms`;
+      const isoVar = `${uid}_iso`;
+      const isoExpr = scalarTrust.dateEncoding === "date"
+        ? `${inputExpr}.toISOString().slice(0, 10)`
+        : `${inputExpr}.toISOString()`;
+      const dateCheckExpr = renderStringValidationExpr(isoVar, schema, flags, {
+        ...scalarTrust,
+        elideFormat: scalarTrust.dateEncoding,
+      });
+      lines.push(`} else if (${inputExpr} instanceof Date) {`);
+      lines.push(`  const ${msVar}: number = ${inputExpr}.getTime();`);
+      lines.push(`  if (Number.isFinite(${msVar})) {`);
+      lines.push(`    const ${isoVar}: string = ${isoExpr};`);
+      if (dateCheckExpr === "true") {
+        lines.push(`    ${outJsonVar} = '"' + ${isoVar} + '"';`);
+      } else {
+        lines.push(`    if (${dateCheckExpr}) { ${outJsonVar} = '"' + ${isoVar} + '"'; }`);
+      }
+      lines.push(`  }`);
     }
     lines.push(`}`);
     return lines;
@@ -477,7 +1190,15 @@ function renderNodeSerializerLines(
         const tUid = `${uid}_tup${String(tIdx)}`;
         lines.push(`    if (${uid}_ok) {`);
         lines.push(`      let ${tUid}_json: string | undefined = undefined;`);
-        for (const sub of renderNodeSerializerLines(`${arrVar}[${String(tIdx)}]`, `${tUid}_json`, tSchema, tUid, flags)) {
+        for (const sub of renderNodeSerializerLines(
+          `${arrVar}[${String(tIdx)}]`,
+          `${tUid}_json`,
+          tSchema,
+          tUid,
+          flags,
+          trustPlan,
+          `${path}/${String(tIdx)}`,
+        )) {
           lines.push(`      ${sub}`);
         }
         lines.push(`      if (${tUid}_json === undefined) { ${uid}_ok = false; } else {`);
@@ -516,6 +1237,8 @@ function renderNodeSerializerLines(
       itemSchema,
       `${uid}_it`,
       flags,
+      trustPlan,
+      `${path}/*`,
     )) {
       lines.push(`${pad}  ${sub}`);
     }
@@ -539,7 +1262,9 @@ function renderNodeSerializerLines(
     flags.usesIsRecord = true;
     const objVar = `${uid}_obj`;
     const props = isPlainRecord(schema["properties"]) ? schema["properties"] : {};
-    const propEntries = Object.entries(props);
+    const propEntries = Object.entries(props).filter(
+      (entry): entry is [string, Record<string, unknown>] => isPlainRecord(entry[1]),
+    );
     const reqArr = schema["required"];
     const requiredSet = new Set<string>(
       isUnknownArray(reqArr) ? reqArr.filter((k: unknown): k is string => typeof k === "string") : [],
@@ -550,14 +1275,7 @@ function renderNodeSerializerLines(
     const recordValueSchema = isPlainRecord(addl) ? addl : (catchAllPattern ?? undefined);
     const passthroughAdditional = addl === true;
 
-    const serializableProps: Array<[string, Record<string, unknown>]> = [];
-    for (const entry of propEntries) {
-      if (!entry) continue;
-      const [propName, rawPropSchema] = entry;
-      if (!isPlainRecord(rawPropSchema)) continue;
-      serializableProps.push([propName, rawPropSchema]);
-    }
-    const propInfo = serializableProps.map(([propName, rawPropSchema]) => {
+    const propInfo = propEntries.map(([propName, rawPropSchema]) => {
       const hasDefault = rawPropSchema["default"] !== undefined;
       const isRequired = requiredSet.has(propName) && rawPropSchema["~kind"] !== "Optional";
       return {
@@ -587,8 +1305,69 @@ function renderNodeSerializerLines(
       if (statesBefore[idx] === "maybe") needsCommaVar = true;
     }
 
+    const canUseCatalogRopeFastPath =
+      rowTrust !== undefined
+      && strictAdditional
+      && propEntries.length > 0
+      && propEntries.every(
+        ([propName, propSchema]) =>
+          requiredSet.has(propName)
+          && propSchema["~kind"] !== "Optional"
+          && propSchema["default"] === undefined
+          && rowTrust.guaranteedOwnKeys.has(propName),
+      );
+
     lines.push(`if (__scSerIsRecord(${inputExpr})) {`);
     lines.push(`  const ${objVar}: Record<string, unknown> = ${inputExpr};`);
+
+    if (canUseCatalogRopeFastPath) {
+      lines.push(`  let ${uid}_ok: boolean = true;`);
+      const ropeParts: string[] = [];
+      for (let idx: number = 0; idx < propEntries.length; idx += 1) {
+        const entry = propEntries[idx];
+        if (!entry) continue;
+        const [propName, rawPropSchema] = entry;
+        const pUid = `${uid}_p${String(idx)}`;
+        const keyLit = JSON.stringify(propName);
+        const propPath = appendTrustPath(path, propName);
+        const prefixLit = idx === 0
+          ? JSON.stringify(`{${JSON.stringify(propName)}:`)
+          : JSON.stringify(`,${JSON.stringify(propName)}:`);
+        lines.push(`  let ${pUid}_json: string | undefined = undefined;`);
+        const pad = idx === 0 ? "  " : "    ";
+        if (idx > 0) {
+          lines.push(`  if (${uid}_ok) {`);
+        }
+        lines.push(`${pad}const ${pUid}_val: unknown = ${objVar}[${keyLit}];`);
+        lines.push(`${pad}if (${pUid}_val === undefined) {`);
+        lines.push(`${pad}  ${uid}_ok = false;`);
+        lines.push(`${pad}} else {`);
+        for (const sub of renderNodeSerializerLines(
+          `${pUid}_val`,
+          `${pUid}_json`,
+          rawPropSchema,
+          pUid,
+          flags,
+          trustPlan,
+          propPath,
+        )) {
+          lines.push(`${pad}  ${sub}`);
+        }
+        lines.push(`${pad}  if (${pUid}_json === undefined) { ${uid}_ok = false; }`);
+        lines.push(`${pad}}`);
+        if (idx > 0) {
+          lines.push(`  }`);
+        }
+        ropeParts.push(`${prefixLit} + (${pUid}_json ?? "")`);
+      }
+      lines.push(
+        `  if (${uid}_ok && !normalize && Object.keys(${objVar}).length !== ${String(propEntries.length)}) { ${uid}_ok = false; }`,
+      );
+      lines.push(`  if (${uid}_ok) { ${outJsonVar} = ${ropeParts.join(" + ")} + "}"; }`);
+      lines.push(`}`);
+      return lines;
+    }
+
     lines.push(`  let ${uid}_buf: string = "{";`);
     if (needsCommaVar) {
       lines.push(`  let ${uid}_comma: boolean = false;`);
@@ -598,12 +1377,13 @@ function renderNodeSerializerLines(
       lines.push(`  let ${uid}_knownKeys: number = 0;`);
     }
 
-    for (let idx: number = 0; idx < propInfo.length; idx += 1) {
+    for (let idx = 0; idx < propInfo.length; idx += 1) {
       const info = propInfo[idx];
       if (!info) continue;
       const { propName, rawPropSchema, hasDefault, isRequired, alwaysEmitted } = info;
       const pUid = `${uid}_p${String(idx)}`;
       const keyLit = JSON.stringify(propName);
+      const propPath = appendTrustPath(path, propName);
       const encodedKeyColon = JSON.stringify(`${JSON.stringify(propName)}:`);
       const encodedCommaKeyColon = JSON.stringify(`,${JSON.stringify(propName)}:`);
       const before = statesBefore[idx] ?? "empty";
@@ -618,13 +1398,18 @@ function renderNodeSerializerLines(
       const futureRead = (idx + 1 < propInfo.length && statesBefore[idx + 1] === "maybe")
         || (extraLoopReadsComma && idx === propInfo.length - 1);
       const markComma = needsCommaVar && stateAfter === "maybe" && futureRead;
+      const canElideHasOwn = rowTrust?.guaranteedOwnKeys.has(propName) === true && !strictAdditional;
 
       const body: string[] = [];
-      body.push(`const ${pUid}_own: boolean = Object.prototype.hasOwnProperty.call(${objVar}, ${keyLit});`);
-      if (strictAdditional) {
-        body.push(`if (${pUid}_own) { ${uid}_knownKeys += 1; }`);
+      if (canElideHasOwn) {
+        body.push(`const ${pUid}_val: unknown = ${objVar}[${keyLit}];`);
+      } else {
+        body.push(`const ${pUid}_own: boolean = Object.prototype.hasOwnProperty.call(${objVar}, ${keyLit});`);
+        if (strictAdditional) {
+          body.push(`if (${pUid}_own) { ${uid}_knownKeys += 1; }`);
+        }
+        body.push(`const ${pUid}_val: unknown = ${pUid}_own ? ${objVar}[${keyLit}] : undefined;`);
       }
-      body.push(`const ${pUid}_val: unknown = ${pUid}_own ? ${objVar}[${keyLit}] : undefined;`);
       body.push(`if (${pUid}_val === undefined) {`);
       if (hasDefault) {
         const preSerializedDefault = JSON.stringify(JSON.stringify(rawPropSchema["default"]));
@@ -641,6 +1426,8 @@ function renderNodeSerializerLines(
         rawPropSchema,
         pUid,
         flags,
+        trustPlan,
+        propPath,
       )) {
         body.push(`  ${sub}`);
       }
@@ -707,8 +1494,6 @@ function renderNodeSerializerLines(
 
   return lines;
 }
-
-const SAFE_ENUM_ASCII_VALUE = /^[A-Za-z0-9._:/@+-]*$/u;
 
 function renderTrustedNodeSerializerLines(
   inputExpr: string,
@@ -781,6 +1566,22 @@ function renderTrustedNodeSerializerLines(
         lines.push(`}`);
         return lines;
       }
+    }
+    if (
+      branches.length > 0
+      && branches.every((b) => typeof b["const"] === "string")
+    ) {
+      const zeroEscape: boolean = branches.every((b) => SAFE_ENUM_ASCII_VALUE.test(String(b["const"])));
+      if (!zeroEscape) {
+        flags.usesJsonStr = true;
+      }
+      const sVar: string = `${uid}_es`;
+      const encodeExpr: string = zeroEscape ? `'"' + ${sVar} + '"'` : `__scSerJsonStr(${sVar})`;
+      lines.push(`if (typeof ${inputExpr} === "string") {`);
+      lines.push(`  const ${sVar}: string = ${inputExpr};`);
+      lines.push(`  ${outJsonVar} = ${encodeExpr};`);
+      lines.push(`}`);
+      return lines;
     }
     return renderNodeSerializerLines(inputExpr, outJsonVar, schema, uid, flags);
   }
@@ -1073,10 +1874,11 @@ function assembleSerializersBlock(
     const isTrusted: boolean = entry.trusted === true;
     const bodyLines = isTrusted
       ? renderTrustedNodeSerializerLines("value", "outJson", entry.schema, "r", flags)
-      : renderNodeSerializerLines("value", "outJson", entry.schema, "r", flags);
-    const paramSig: string = isTrusted
-      ? "value: unknown, _normalize: boolean = false"
-      : "value: unknown, normalize: boolean = false";
+      : renderNodeSerializerLines("value", "outJson", entry.schema, "r", flags, entry.trustPlan, "");
+    const usesNormalizeParam: boolean = !isTrusted && bodyLines.some((line) => /\bnormalize\b/.test(line));
+    const paramSig: string = usesNormalizeParam
+      ? "value: unknown, normalize: boolean = false"
+      : "value: unknown, _normalize: boolean = false";
     fnBlocks.push(
       [
         `${fnKeyword} ${entry.exportName}(${paramSig}): string | undefined {`,
@@ -1154,7 +1956,11 @@ function assembleSerializersBlock(
  */
 export function compileStaticResponseSerializer(
   schema: TSchema,
-  options: { readonly exportName?: string; readonly trusted?: boolean } = {},
+  options: {
+    readonly exportName?: string;
+    readonly trusted?: boolean;
+    readonly trustPlan?: FieldTrustPlan;
+  } = {},
 ): CompiledStaticResponseSerializer {
   const exportName = options.exportName ?? "SerializeResponse";
   const code = assembleSerializersBlock(
@@ -1163,6 +1969,7 @@ export function compileStaticResponseSerializer(
         exportName,
         schema,
         ...(options.trusted !== undefined ? { trusted: options.trusted } : {}),
+        ...(options.trustPlan !== undefined ? { trustPlan: options.trustPlan } : {}),
       },
     ],
     {

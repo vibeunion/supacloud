@@ -478,6 +478,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "i18n.ts": rendered.i18nCode,
       "office-contracts.ts": rendered.officeContractsCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
+      "trust-axioms.manifest.json": rendered.trustAxiomsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
     }, options.strict ?? false, options.cache)));
@@ -651,6 +652,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
     "app.manifest.json": rendered.manifestJson,
     "contracts.manifest.json": rendered.contractsManifestJson,
   };
+  if (rendered.trustAxiomsManifestJson) {
+    expectedFiles["trust-axioms.manifest.json"] = rendered.trustAxiomsManifestJson;
+  }
   if (rendered.validatorsCode) {
     expectedFiles["validators.ts"] = rendered.validatorsCode;
   }

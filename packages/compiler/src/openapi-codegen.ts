@@ -13,6 +13,12 @@ import {
 } from "./util";
 import { classifyAgentOperationSemantics } from "./agent-surface";
 import {
+  extractCatalogRouteSchemas,
+  inspectAotCoverage,
+  routeSchemaGraphKey,
+  type AotRouteCoverageEntry,
+} from "./route-schema-aot";
+import {
   HEADER,
   ImportManager,
   normalizedResponseEntries,
@@ -24,6 +30,14 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
   const rootDir = options?.rootDir ?? process.cwd();
   const outDir = options?.outDir ?? process.cwd();
   const snapshots = options?.openApi?.snapshots !== false;
+  const includeAotMetadata = options?.openApi?.includeAotMetadata === true;
+  const aotCoverageByRoute = new Map<string, AotRouteCoverageEntry>();
+  if (includeAotMetadata) {
+    const coverage = inspectAotCoverage(graph, options?.catalog ? { catalog: options.catalog } : {});
+    for (const r of coverage.routes) {
+      aotCoverageByRoute.set(`${r.method} ${r.path}`, r);
+    }
+  }
   const imports = new ImportManager();
   const schemaLocals = new Map<string, string>();
   const schemaComponents = new Map<string, string>();
@@ -189,6 +203,38 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
           ...(route.contract === undefined ? {} : { contract: route.contract }),
           ...(route.data === undefined ? {} : { data: route.data }),
           ...(requiresAuth ? { requiresAuth: true } : {}),
+          ...(isSseRoute
+            ? {
+                streaming: {
+                  protocol: "w3c-sse",
+                  discriminated: Boolean(sseEventComponents),
+                  ...(sseEventComponents ? { events: Object.keys(sseEventComponents) } : {}),
+                  midStreamErrorFraming: "sse-error-event",
+                },
+              }
+            : isNdjsonRoute
+              ? {
+                  streaming: {
+                    protocol: "ndjson",
+                    discriminated: false,
+                    midStreamErrorFraming: "connection-abort",
+                  },
+                }
+              : {}),
+          ...(() => {
+            if (!includeAotMetadata) return {};
+            const cov = aotCoverageByRoute.get(`${route.method} ${fullPath}`);
+            if (!cov) return {};
+            return {
+              aot: {
+                executionMode: cov.executionMode,
+                ...(cov.serializerTrustMode ? { serializerTrustMode: cov.serializerTrustMode } : {}),
+                ...(cov.sseEventTrustModes ? { sseEventTrustModes: cov.sseEventTrustModes } : {}),
+                promotedPathCount: cov.autoPromotedPaths?.length ?? 0,
+                fallbackCount: cov.fallbacks.length,
+              },
+            };
+          })(),
           agent: (() => {
             const effectiveCommandName = governedCommand?.name ?? route.command ?? featureTransition?.command;
             return classifyAgentOperationSemantics({
@@ -282,6 +328,8 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  allowDeleteBody?: true;",
     "  data?: Record<string, unknown>;",
     "  requiresAuth?: boolean;",
+    "  streaming?: Record<string, unknown>;",
+    "  aot?: Record<string, unknown>;",
     "  agent: Record<string, unknown>;",
     "};",
     "",
@@ -604,6 +652,8 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "      ...(definition.parse ? { parse: definition.parse } : {}),",
     "      ...(definition.allowDeleteBody ? { allowDeleteBody: true } : {}),",
     "      ...(definition.data ? { data: definition.data } : {}),",
+    "      ...(definition.streaming ? { streaming: definition.streaming } : {}),",
+    "      ...(definition.aot ? { aot: definition.aot } : {}),",
     "      agent: definition.agent,",
     "    },",
     "  };",

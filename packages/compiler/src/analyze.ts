@@ -68,6 +68,7 @@ import {
   parseProvider,
   scanEffectRuntimeEscapes,
 } from "./analyze-controller";
+import { collectModuleRouteReturnProvenance } from "./analyze-provenance";
 
 /**
  * Analyzes source code under rootDir via the native TypeScript Program API.
@@ -312,6 +313,7 @@ async function analyzeProjectNow(
     infraResourceClasses: new Map(),
     routeSchemas: new Map(),
     routeSchemaSkips: new Map(),
+    routeReturnProvenance: new Map(),
     routeSchemaAttempted: new Set(),
     diagnostics: [],
     effectOptions: {
@@ -474,6 +476,9 @@ async function analyzeProjectNow(
         for (const [skipKey, skipReason] of Object.entries(entry.routeSchemaSkips ?? {})) {
           ctx.routeSchemaSkips.set(skipKey, skipReason);
         }
+        for (const [provKey, provNode] of Object.entries(entry.routeReturnProvenance ?? {})) {
+          ctx.routeReturnProvenance.set(provKey, provNode);
+        }
         if (entry.diagnostics) finalDiagnostics.push(...cloneDiagnostics(entry.diagnostics));
       }
     }
@@ -499,6 +504,7 @@ async function analyzeProjectNow(
         handlerFiles: ctx.moduleHandlerFiles.get(parsed.name) ?? [],
         routeSchemas: collectModuleRouteSchemas(parsed, ctx.routeSchemas),
         routeSchemaSkips: collectModuleRouteSchemaSkips(parsed, ctx.routeSchemaSkips),
+        routeReturnProvenance: collectModuleRouteReturnProvenance(parsed, ctx.routeReturnProvenance),
         ownedFiles: [...ownedFiles],
         fileHashes,
         diagnostics: moduleDiagnostics,
@@ -823,6 +829,7 @@ async function analyzeProjectNow(
     tokenNames,
     ...(ctx.routeSchemas.size > 0 ? { routeSchemas: Object.fromEntries(ctx.routeSchemas) } : {}),
     ...(ctx.routeSchemaSkips.size > 0 ? { routeSchemaSkips: Object.fromEntries(ctx.routeSchemaSkips) } : {}),
+    ...(ctx.routeReturnProvenance.size > 0 ? { routeReturnProvenance: Object.fromEntries(ctx.routeReturnProvenance) } : {}),
     moduleHandlerFiles: Object.fromEntries(ctx.moduleHandlerFiles),
     ...(cache ? { cacheStats: { reusedModules, reanalyzedModules } } : {}),
   };

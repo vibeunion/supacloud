@@ -1254,6 +1254,11 @@
       "signature": "export interface NavigationExtras {\n    status?: number;\n    skipLocationChange?: boolean;\n    queryParams?: Record<string, unknown>;\n    headers?: Record<string, string>;\n}"
     },
     {
+      "name": "Ndjson",
+      "kind": "value",
+      "signature": "export declare function Ndjson<const Schemas extends RouteContractSchemas = RouteContractSchemas>(path?: string, options?: RouteOptions<Schemas>): MethodDecorator;"
+    },
+    {
       "name": "normalizeAuthzBatchCheck",
       "kind": "value",
       "signature": "export declare function normalizeAuthzBatchCheck(raw: unknown, context?: {\n    readonly requestId?: string;\n}): AuthzBatchCheckOutcome;"
@@ -1812,6 +1817,11 @@
       "name": "SqlResourceSubjectsPortOptions",
       "kind": "type",
       "signature": "export interface SqlResourceSubjectsPortOptions {\n    readonly schema?: string;\n    readonly functionName?: string;\n}"
+    },
+    {
+      "name": "Sse",
+      "kind": "value",
+      "signature": "export declare function Sse<const Schemas extends RouteContractSchemas = RouteContractSchemas>(path?: string, options?: RouteOptions<Schemas>): MethodDecorator;"
     },
     {
       "name": "sseEvent",

@@ -42,7 +42,7 @@ const ContextSchema = Type.Object({
     module: text, method: Type.Union([Type.Literal("GET"), Type.Literal("POST"), Type.Literal("PUT"), Type.Literal("PATCH"), Type.Literal("DELETE"), Type.Literal("HEAD"), Type.Literal("OPTIONS")]),
     path: text, controller: text, handler: text, command: Type.Optional(text), idempotency: Type.Optional(mode), aspects: texts,
     schemaKinds: Type.Optional(Type.Object({
-      body: schemaKind, params: schemaKind, query: schemaKind, headers: schemaKind, cookie: schemaKind, response: schemaKind,
+      body: schemaKind, params: schemaKind, query: schemaKind, headers: schemaKind, cookie: schemaKind, response: schemaKind, sse: schemaKind, ndjson: schemaKind,
     }, closed)),
   }, closed), { maxItems: APPLICATION_DEVELOPMENT_LIMITS.routes }),
   commands: Type.Array(Type.Object({

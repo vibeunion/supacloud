@@ -22,6 +22,7 @@ import {
 import { buildCompilerModelContextManifest, renderCompilerLlmsTxt } from "./agent-surface";
 import type { AgentSurfaceOptions } from "./agent-surface";
 import { buildContractManifest, type ContractManifest } from "./contract-manifest";
+import { renderTrustAxiomsManifest } from "./trust-axioms";
 import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import type { PiiRedactorSpec } from "./types";
@@ -586,6 +587,7 @@ export interface RenderedArtifacts {
   officeContractsCode?: string;
   aiDigestMarkdown?: string;
   contractSnapshotJson?: string;
+  trustAxiomsManifestJson?: string;
   llmsTxt?: string;
   modelContextManifestJson?: string;
 }
@@ -812,6 +814,8 @@ export function renderApplication(
     modules: validatorModulesProjection,
     routeSchemas: graph.routeSchemas ?? null,
     routeSchemaSkips: graph.routeSchemaSkips ?? null,
+    routeReturnProvenance: graph.routeReturnProvenance ?? null,
+    catalogHash,
     catalogRouteSchemasHash,
     effectiveGenerateRouteValidators,
     generateRouteDecoders: options.generateRouteDecoders ?? null,
@@ -866,6 +870,9 @@ export function renderApplication(
 
   // Stage 4: Public Contracts (SDK client.ts, OpenAPI 3.1, llms.txt, model-context.json, commands.ts, cache-tags.ts, api-smoke.ts)
   const contractStageHash = computeContractStageSignature(graph);
+  const shouldEmitTrustAxioms =
+    options.generateTrustAxioms === true
+    || (options.generateTrustAxioms !== false && existsSync(join(options.outDir, "trust-axioms.manifest.json")));
   const publicContractStageHash = digest(canonical({
     contractStageHash,
     rootDir: options.rootDir,
@@ -880,9 +887,15 @@ export function renderApplication(
     generateCommandContracts: Boolean(options.generateCommandContracts),
     generateCacheTags: Boolean(options.generateCacheTags),
     generateApiSmoke: Boolean(options.generateApiSmoke),
+    shouldEmitTrustAxioms,
+    routeReturnProvenance:
+      (shouldEmitTrustAxioms || Boolean(options.generateOpenApi && options.openApi?.includeAotMetadata))
+        ? (graph.routeReturnProvenance ?? null)
+        : null,
     catalogHash,
   }));
   let contractsManifestJson: string;
+  let trustAxiomsManifestJson: string | undefined;
   let clientCode: string | undefined;
   let webMcpCode: string | undefined;
   let openApiCode: string | undefined;
@@ -894,6 +907,7 @@ export function renderApplication(
   if (stageCache?.publicContracts?.stageHash === publicContractStageHash) {
     const cachedPublic = stageCache.publicContracts;
     contractsManifestJson = cachedPublic.contractsManifestJson;
+    trustAxiomsManifestJson = cachedPublic.trustAxiomsManifestJson;
     clientCode = cachedPublic.clientCode;
     webMcpCode = cachedPublic.webMcpCode;
     openApiCode = cachedPublic.openApiCode;
@@ -925,6 +939,9 @@ export function renderApplication(
       permissions: Boolean(options.generatePermissions),
     });
     contractsManifestJson = JSON.stringify(contractsManifest, null, 2) + "\n";
+    trustAxiomsManifestJson = shouldEmitTrustAxioms
+      ? renderTrustAxiomsManifest(graph, options.catalog ? { catalog: options.catalog } : {})
+      : undefined;
     const agentSurfaceOptions: AgentSurfaceOptions = {
       ...(options.openApi?.title === undefined ? {} : { name: options.openApi.title }),
       ...(options.openApi?.version === undefined ? {} : { version: options.openApi.version }),
@@ -942,6 +959,7 @@ export function renderApplication(
       stageCache.publicContracts = {
         stageHash: publicContractStageHash,
         contractsManifestJson,
+        ...(trustAxiomsManifestJson === undefined ? {} : { trustAxiomsManifestJson }),
         ...(clientCode === undefined ? {} : { clientCode }),
         ...(webMcpCode === undefined ? {} : { webMcpCode }),
         ...(openApiCode === undefined ? {} : { openApiCode }),
@@ -1376,6 +1394,7 @@ export function renderApplication(
     ...(officeContractsCode === undefined ? {} : { officeContractsCode }),
     ...(aiDigestMarkdown === undefined ? {} : { aiDigestMarkdown }),
     ...(contractSnapshotJson === undefined ? {} : { contractSnapshotJson }),
+    ...(trustAxiomsManifestJson === undefined ? {} : { trustAxiomsManifestJson }),
     ...(llmsTxt === undefined ? {} : { llmsTxt }),
     ...(modelContextManifestJson === undefined ? {} : { modelContextManifestJson }),
   };
@@ -1407,6 +1426,12 @@ export async function writeRenderedApplication(
     { path: manifestPath, content: rendered.manifestJson },
     { path: contractsManifestPath, content: rendered.contractsManifestJson },
   ];
+  if (rendered.trustAxiomsManifestJson) {
+    writeCandidates.push({
+      path: join(options.outDir, "trust-axioms.manifest.json"),
+      content: rendered.trustAxiomsManifestJson,
+    });
+  }
   if (rendered.validatorsCode) {
     writeCandidates.push({ path: join(options.outDir, "validators.ts"), content: rendered.validatorsCode });
   }

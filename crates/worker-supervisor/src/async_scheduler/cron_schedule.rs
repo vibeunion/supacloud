@@ -16,6 +16,25 @@ use tokio_postgres::{AsyncMessage, Client, NoTls};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+// Explicit casts pin PostgreSQL parameter types for INSERT ... SELECT: the
+// untyped SELECT values otherwise conflict with varchar/uuid columns in
+// PostgreSQL's type inference (SQLSTATE 42P08).
+const OVERLAP_ENQUEUE_SQL: &str = "INSERT INTO public.scheduled_function_runs (
+       project_ref, schedule_id, schedule_name, scheduled_for,
+       status, attempt, max_attempts, next_attempt_at,
+       trigger_source, timezone, misfire_delay_ms
+     )
+     SELECT $1::character varying, $2::uuid, $3::text, $4::timestamptz, 'pending', 0, $5::integer, NOW(), $6::character varying, $7::text, $8::integer
+     WHERE (
+       SELECT COUNT(*)
+       FROM public.scheduled_function_runs
+       WHERE project_ref = $1
+         AND schedule_id = $2
+         AND status IN ('pending', 'running', 'retry_scheduled')
+     ) < $9::bigint
+     ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING
+     RETURNING id";
+
 impl AsyncSchedulerRuntime {
     pub(super) async fn run_scheduled_cron_loop(self: Arc<Self>) {
         let mut projection_backfilled = false;
@@ -511,21 +530,7 @@ impl AsyncSchedulerRuntime {
                 .map_err(|e| e.to_string())?;
             let inserted = tx
                 .query(
-                    "INSERT INTO public.scheduled_function_runs (
-                       project_ref, schedule_id, schedule_name, scheduled_for,
-                       status, attempt, max_attempts, next_attempt_at,
-                       trigger_source, timezone, misfire_delay_ms
-                     )
-                     SELECT $1, $2, $3, $4, 'pending', 0, $5, NOW(), $6, $7, $8
-                     WHERE (
-                       SELECT COUNT(*)
-                       FROM public.scheduled_function_runs
-                       WHERE project_ref = $1
-                         AND schedule_id = $2
-                         AND status IN ('pending', 'running', 'retry_scheduled')
-                     ) < $9
-                     ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING
-                     RETURNING id",
+                    OVERLAP_ENQUEUE_SQL,
                     &[
                         &project_ref,
                         &schedule_uuid,
@@ -602,5 +607,30 @@ impl AsyncSchedulerRuntime {
             .map_err(|e| e.to_string())?;
         }
         tx.commit().await.map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OVERLAP_ENQUEUE_SQL;
+
+    #[test]
+    fn overlap_enqueue_sql_pins_postgres_parameter_types() {
+        for cast in [
+            "$1::character varying",
+            "$2::uuid",
+            "$3::text",
+            "$4::timestamptz",
+            "$5::integer",
+            "$6::character varying",
+            "$7::text",
+            "$8::integer",
+            "$9::bigint",
+        ] {
+            assert!(
+                OVERLAP_ENQUEUE_SQL.contains(cast),
+                "overlap enqueue SQL must include explicit cast {cast}"
+            );
+        }
     }
 }
