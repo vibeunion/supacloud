@@ -18,8 +18,9 @@ pub use safe_fs::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
     use std::collections::BTreeMap;
-    use supacloud_contracts::DataPlaneSnapshot;
+    use supacloud_contracts::{stable_sha256, DataPlaneSnapshot};
     use tempfile::tempdir;
 
     #[test]
@@ -144,5 +145,183 @@ mod tests {
         assert!(snap_store
             .load_verified(b"wrong-key-with-16-bytes!!")
             .is_err());
+    }
+
+    #[test]
+    fn project_release_reads_legacy_edge_format_and_writes_dual_format() {
+        let root = tempdir().expect("tempdir");
+        let functions_root = root.path().join("functions");
+        let store = FunctionAuthorityStore::new(&functions_root);
+        let project_ref = "vxmnblbzsxzutzrjntyu";
+        let mut1 = "11111111-1111-4111-8111-111111111111";
+        let mut2 = "22222222-2222-4222-8222-222222222222";
+        let artifact1 = "c".repeat(64);
+        let release = json!({
+            "schema": PROJECT_FUNCTION_RELEASE_SCHEMA,
+            "project_ref": project_ref,
+            "mutation_id": mut1,
+            "request_fingerprint": "a".repeat(64),
+            "members": {
+                "api": {
+                    "config": {
+                        "verify_jwt": false,
+                        "version": "7",
+                        "framework": "fetch",
+                        "bytecode": "off"
+                    },
+                    "authority": {
+                        "schema": "supacloud.edge-function-activation.v1",
+                        "activation_id": mut1,
+                        "activation_generation": 3,
+                        "previous_activation_id": null,
+                        "target_state": "active",
+                        "artifact_sha256": artifact1
+                    }
+                }
+            }
+        });
+        let release_hash = stable_sha256(&release).unwrap();
+        let mut legacy = release.clone();
+        legacy.as_object_mut().unwrap().insert(
+            "_supacloud_activation".to_owned(),
+            json!({
+                "schema": "supacloud.edge-function-activation.v1",
+                "activation_id": mut1,
+                "activation_generation": 3,
+                "previous_activation_id": null,
+                "target_state": "active",
+                "artifact_sha256": release_hash
+            }),
+        );
+        let project_dir = functions_root.join(project_ref);
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(
+            project_dir.join(PROJECT_FUNCTION_RELEASE_FILE),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = store
+            .read_active(project_ref)
+            .unwrap()
+            .expect("legacy release");
+        assert_eq!(loaded.mutation_id, mut1);
+        assert_eq!(loaded.activation_generation, 3);
+        assert_eq!(loaded.previous_release_id, None);
+        assert_eq!(loaded.members["api"].version, "7");
+        assert_eq!(loaded.members["api"].activation_id, mut1);
+        assert_eq!(loaded.members["api"].artifact_sha256, artifact1);
+
+        let web_metadata_dir = project_dir.join(".versions/web/8");
+        std::fs::create_dir_all(&web_metadata_dir).unwrap();
+        std::fs::write(
+            web_metadata_dir.join(".supacloud-version.json"),
+            serde_json::to_vec(&json!({
+                "version": "8",
+                "verify_jwt": true,
+                "framework": "elysia",
+                "bytecode": "off"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut members = BTreeMap::new();
+        members.insert(
+            "api".to_owned(),
+            StoredFunctionMemberEntry {
+                slug: "api".to_owned(),
+                version: "7".to_owned(),
+                activation_id: mut1.to_owned(),
+                artifact_sha256: artifact1.clone(),
+            },
+        );
+        members.insert(
+            "web".to_owned(),
+            StoredFunctionMemberEntry {
+                slug: "web".to_owned(),
+                version: "8".to_owned(),
+                activation_id: mut2.to_owned(),
+                artifact_sha256: "d".repeat(64),
+            },
+        );
+        let next = StoredFunctionReleaseAuthority::build(
+            project_ref,
+            mut2,
+            Some(&loaded),
+            &"b".repeat(64),
+            members,
+        )
+        .unwrap();
+        store
+            .compare_and_swap_active(Some(mut1), &next)
+            .expect("dual-format CAS write");
+
+        let written: Value = serde_json::from_slice(
+            &std::fs::read(project_dir.join(PROJECT_FUNCTION_RELEASE_FILE)).unwrap(),
+        )
+        .unwrap();
+        let authority = written["_supacloud_activation"].as_object().unwrap();
+        assert_eq!(authority["activation_id"], json!(mut2));
+        assert_eq!(authority["activation_generation"], json!(4));
+        assert_eq!(authority["previous_activation_id"], json!(mut1));
+        assert_eq!(
+            written["members"]["api"]["config"]["verify_jwt"],
+            json!(false)
+        );
+        assert_eq!(
+            written["members"]["web"]["config"]["framework"],
+            json!("elysia")
+        );
+        assert_eq!(written["members"]["web"]["config"]["version"], json!("8"));
+        let mut release_only = written.clone();
+        release_only
+            .as_object_mut()
+            .unwrap()
+            .remove("_supacloud_activation");
+        assert_eq!(
+            stable_sha256(&release_only).unwrap(),
+            authority["artifact_sha256"].as_str().unwrap()
+        );
+        let restored = store.read_active(project_ref).unwrap().unwrap();
+        assert_eq!(restored.members["api"].version, "7");
+        assert_eq!(restored.members["web"].version, "8");
+        assert_eq!(restored.previous_release_id.as_deref(), Some(mut1));
+    }
+
+    #[test]
+    fn project_release_still_reads_legacy_flat_rust_format() {
+        let root = tempdir().expect("tempdir");
+        let functions_root = root.path().join("functions");
+        let store = FunctionAuthorityStore::new(&functions_root);
+        let project_ref = "vxmnblbzsxzutzrjntyu";
+        let mutation_id = "11111111-1111-4111-8111-111111111111";
+        let flat = json!({
+            "schema": PROJECT_FUNCTION_RELEASE_SCHEMA,
+            "project_ref": project_ref,
+            "mutation_id": mutation_id,
+            "previous_release_id": null,
+            "activation_generation": 1,
+            "request_fingerprint": "a".repeat(64),
+            "manifest_sha256": "b".repeat(64),
+            "members": {
+                "api": {
+                    "slug": "api",
+                    "version": "7",
+                    "activation_id": mutation_id,
+                    "artifact_sha256": "c".repeat(64)
+                }
+            }
+        });
+        let project_dir = functions_root.join(project_ref);
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(
+            project_dir.join(PROJECT_FUNCTION_RELEASE_FILE),
+            serde_json::to_vec_pretty(&flat).unwrap(),
+        )
+        .unwrap();
+        let loaded = store.read_active(project_ref).unwrap().unwrap();
+        assert_eq!(loaded.manifest_sha256, "b".repeat(64));
+        assert_eq!(loaded.members["api"].version, "7");
+        assert_eq!(loaded.members["api"].artifact_sha256, "c".repeat(64));
     }
 }
