@@ -94,7 +94,11 @@ impl DeclarativeProviderSpec {
         self
     }
 
-    pub fn with_default_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+    pub fn with_default_header(
+        mut self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
         self.default_headers.insert(name.into(), value.into());
         self
     }
@@ -144,10 +148,16 @@ impl fmt::Display for DeclarativeError {
                 "declarative provider has no base_url_template and no fallback sidecar"
             ),
             Self::InvalidBaseUrlScheme(url) => {
-                write!(f, "declarative base_url_template must start with http:// or https://: {url}")
+                write!(
+                    f,
+                    "declarative base_url_template must start with http:// or https://: {url}"
+                )
             }
             Self::InvalidSidecarUrlScheme(url) => {
-                write!(f, "fallback sidecar URL must start with http:// or https://: {url}")
+                write!(
+                    f,
+                    "fallback sidecar URL must start with http:// or https://: {url}"
+                )
             }
             Self::InvalidBody(msg) => write!(f, "invalid upstream JSON body: {msg}"),
         }
@@ -241,7 +251,11 @@ pub struct ResolvedUpstreamRequest {
 }
 
 /// Renders `template` by substituting supported `{placeholder}` tokens.
-fn render_template(template: &str, ctx: &UpstreamResolveContext<'_>, model: Option<&str>) -> String {
+fn render_template(
+    template: &str,
+    ctx: &UpstreamResolveContext<'_>,
+    model: Option<&str>,
+) -> String {
     template
         .replace("{api_key}", ctx.api_key)
         .replace("{project_ref}", ctx.project_ref)
@@ -348,7 +362,10 @@ pub fn resolve_upstream_request(
         );
     }
     if use_sidecar {
-        headers.insert(HEADER_SIDECAR_UPSTREAM_URL.to_owned(), rendered_upstream_url);
+        headers.insert(
+            HEADER_SIDECAR_UPSTREAM_URL.to_owned(),
+            rendered_upstream_url,
+        );
         headers.insert(
             HEADER_SIDECAR_UPSTREAM_BASE.to_owned(),
             rendered_base.clone(),
@@ -430,10 +447,22 @@ mod tests {
             resolved.url,
             "https://proj_a.vllm.example.com/v1/chat/completions"
         );
-        assert_eq!(resolved.upstream_base_url, "https://proj_a.vllm.example.com/v1");
-        assert_eq!(resolved.headers.get("x-api-key").map(String::as_str), Some("sk-live"));
-        assert_eq!(resolved.headers.get("x-tenant").map(String::as_str), Some("supacloud"));
-        assert_eq!(resolved.headers.get("x-request-id").map(String::as_str), Some("req_123"));
+        assert_eq!(
+            resolved.upstream_base_url,
+            "https://proj_a.vllm.example.com/v1"
+        );
+        assert_eq!(
+            resolved.headers.get("x-api-key").map(String::as_str),
+            Some("sk-live")
+        );
+        assert_eq!(
+            resolved.headers.get("x-tenant").map(String::as_str),
+            Some("supacloud")
+        );
+        assert_eq!(
+            resolved.headers.get("x-request-id").map(String::as_str),
+            Some("req_123")
+        );
         assert_eq!(resolved.model.as_deref(), Some("Qwen/Qwen2.5-7B-Instruct"));
         assert!(resolved.model_rewritten);
         assert!(!resolved.used_fallback_sidecar);
@@ -449,7 +478,10 @@ mod tests {
         let ctx = UpstreamResolveContext::new("proj_b", "chat/completions", "sk-raw")
             .with_body(json!({"model": "gpt-4o-mini"}));
         let resolved = resolve_upstream_request(&spec, &ctx).expect("resolve");
-        assert_eq!(resolved.headers.get("x-api-key").map(String::as_str), Some("sk-raw"));
+        assert_eq!(
+            resolved.headers.get("x-api-key").map(String::as_str),
+            Some("sk-raw")
+        );
         assert!(!resolved.headers.contains_key("Authorization"));
         let body = resolved.body.expect("body");
         assert_eq!(body["temperature"], 0.2);
@@ -468,7 +500,10 @@ mod tests {
             .with_protocol_builtin_supported(false);
         let resolved = resolve_upstream_request(&spec, &ctx).expect("resolve");
         assert!(resolved.used_fallback_sidecar);
-        assert_eq!(resolved.url, "https://elygate-go.internal:8080/proxy/messages");
+        assert_eq!(
+            resolved.url,
+            "https://elygate-go.internal:8080/proxy/messages"
+        );
         assert_eq!(
             resolved
                 .headers
@@ -484,10 +519,16 @@ mod tests {
             Some("https://proj_c.vllm.example.com/v1")
         );
         assert_eq!(
-            resolved.headers.get(HEADER_SIDECAR_PROVIDER_ID).map(String::as_str),
+            resolved
+                .headers
+                .get(HEADER_SIDECAR_PROVIDER_ID)
+                .map(String::as_str),
             Some("vllm-regional")
         );
-        assert_eq!(resolved.headers.get("x-api-key").map(String::as_str), Some("sk-secret"));
+        assert_eq!(
+            resolved.headers.get("x-api-key").map(String::as_str),
+            Some("sk-secret")
+        );
     }
 
     #[test]
@@ -532,8 +573,8 @@ mod tests {
 
         let with_defaults = DeclarativeProviderSpec::new("d", "https://api.example.com")
             .with_default_body_param("foo", json!("bar"));
-        let bad_body_ctx = UpstreamResolveContext::new("p", "/chat", "k")
-            .with_body(json!(["not-an-object"]));
+        let bad_body_ctx =
+            UpstreamResolveContext::new("p", "/chat", "k").with_body(json!(["not-an-object"]));
         assert!(matches!(
             resolve_upstream_request(&with_defaults, &bad_body_ctx),
             Err(DeclarativeError::InvalidBody(_))

@@ -186,10 +186,7 @@ impl UsageSink for AsyncBatchUsageSink {
         match result {
             Ok(()) => {
                 self.counters.enqueued.fetch_add(1, Ordering::Relaxed);
-                metrics::counter!(
-                    "supacloud_ai_gateway_usage_batch_enqueued_total"
-                )
-                .increment(1);
+                metrics::counter!("supacloud_ai_gateway_usage_batch_enqueued_total").increment(1);
             }
             Err(mpsc::error::TrySendError::Full(_)) => self.record_drop("queue_full"),
             Err(mpsc::error::TrySendError::Closed(_)) => self.record_drop("closed"),
@@ -223,8 +220,7 @@ fn flush_batch(
                 batch_size = count,
                 "async usage batch flush failed"
             );
-            metrics::counter!("supacloud_ai_gateway_usage_batch_flush_failures_total")
-                .increment(1);
+            metrics::counter!("supacloud_ai_gateway_usage_batch_flush_failures_total").increment(1);
         }
     }
 }
@@ -359,11 +355,12 @@ mod tests {
             sink.record_usage(sample_event(i), None, None);
         }
         wait_until(|| flusher.batch_count() >= 1).await;
-        let batches = flusher.batches.lock();
-        assert_eq!(batches.len(), 1);
-        assert_eq!(batches[0].len(), 3);
-        assert_eq!(batches[0][0].event.request_id, "req_0");
-        drop(batches);
+        {
+            let batches = flusher.batches.lock();
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].len(), 3);
+            assert_eq!(batches[0][0].event.request_id, "req_0");
+        }
 
         let metrics = sink.metrics();
         assert_eq!(metrics.enqueued, 3);
@@ -438,7 +435,11 @@ mod tests {
             },
         );
         sink.record_usage(sample_event(7), None, None);
-        sink.record_usage(sample_event(8), Some("https://hooks.test/usage".to_owned()), None);
+        sink.record_usage(
+            sample_event(8),
+            Some("https://hooks.test/usage".to_owned()),
+            None,
+        );
         sink.shutdown_and_wait().await;
         let batches = flusher.batches.lock();
         assert_eq!(batches.len(), 1);
