@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { checkProject } from "./compile";
-import { checkMigrationDependencies, migrationDependencies } from "./migration-policy";
+import { checkMigrationDependencies, resolveMigrationDependencies } from "./migration-policy";
 import { diffOpenApiDocuments, readOpenApiJson, type OpenApiDiffResult } from "./openapi-tools";
 import type { CompileOptions, Diagnostic } from "./types";
 
@@ -306,6 +306,7 @@ export async function assessMigration(options: MigrationAssessmentOptions): Prom
     outDir: resolve(options.compile.outDir),
   };
   const findings: MigrationAssessmentFinding[] = [];
+  const expectedDependencies = await resolveMigrationDependencies(projectDir);
   const dependencyProblems = await checkMigrationDependencies(projectDir);
   if (dependencyProblems.length > 0) {
     findings.push({
@@ -465,7 +466,7 @@ export async function assessMigration(options: MigrationAssessmentOptions): Prom
       guidance: "Keep the application's existing CSR, SPA, SSR or edge topology; use trusted adapters only for governed server operations.",
     },
     dependencies: {
-      expected: migrationDependencies(),
+      expected: expectedDependencies,
       problems: dependencyProblems,
     },
     compiler,
