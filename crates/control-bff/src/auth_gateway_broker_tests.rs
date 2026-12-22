@@ -893,18 +893,34 @@ async fn shared_gotrue_admin_broker_allows_tenant_scoped_generate_link_and_block
     assert!(fence.should_soft_delete);
 
     mock_gotrue.calls.lock().clear();
+    let authority = base.strip_prefix("http://").unwrap_or(&base);
     for bad_path in [
         "/auth/v1/%61dmin/users",
         "/auth/v1/settings/%2e%2e/admin/users",
     ] {
-        let ambig_res = client
-            .get(format!("{base}{bad_path}"))
-            .header("x-supacloud-project-ref", owner_ref)
-            .header("apikey", &owner_keys.secret_key)
-            .send()
+        // Send the raw request target so the HTTP client does not normalize
+        // URL dot segments before the server can reject the ambiguous path.
+        let mut stream = tokio::net::TcpStream::connect(authority).await.unwrap();
+        let request = format!(
+            "GET {bad_path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nx-supacloud-project-ref: {owner_ref}\r\napikey: {}\r\n\r\n",
+            owner_keys.secret_key
+        );
+        tokio::io::AsyncWriteExt::write_all(&mut stream, request.as_bytes())
             .await
             .unwrap();
-        assert_eq!(ambig_res.status(), reqwest::StatusCode::BAD_REQUEST);
+        let mut raw = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut raw)
+            .await
+            .unwrap();
+        let response = String::from_utf8_lossy(&raw);
+        let status = response
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
+            .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "path {bad_path}");
     }
     let dbl_slash = client
         .get(format!("{base}/auth/v1//admin/users"))
