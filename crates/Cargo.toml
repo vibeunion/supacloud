@@ -109,6 +109,7 @@ metrics-exporter-prometheus = { version = "0.19", default-features = false }
 backon = "1.7"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json", "http2"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+p256 = { version = "0.14", default-features = false, features = ["arithmetic", "pkcs8", "alloc"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 parking_lot = "0.12"

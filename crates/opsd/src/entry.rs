@@ -687,7 +687,8 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         }
     }
     let tenants_root = PathBuf::from(
-        std::env::var("SUPACLOUD_TENANTS_DIR")
+        std::env::var("TENANT_CONFIG_DIR")
+            .or_else(|_| std::env::var("SUPACLOUD_TENANTS_DIR"))
             .unwrap_or_else(|_| "/etc/supabase/tenants".to_owned()),
     );
     let signing_key = std::env::var("SUPACLOUD_SNAPSHOT_SIGNING_KEY")
