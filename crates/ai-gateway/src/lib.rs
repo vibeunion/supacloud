@@ -12,10 +12,13 @@
 //! - Bounded Rust -> Bun governance hooks (`pre_request`/`post_response`) and async shadow mirroring (`hooks`)
 
 pub mod adapters;
+pub mod batch_sink;
 pub mod circuit;
 pub mod config;
+pub mod declarative;
 pub mod dispatch;
 pub mod hooks;
+pub mod mcp;
 pub mod ports;
 pub mod protocol;
 pub mod usage;
@@ -24,15 +27,27 @@ pub use adapters::{
     ProviderAdapterRegistry, ProviderAdapterSpec, ProviderAuthScheme, ProviderCapabilities,
     ProviderWireFormat,
 };
+pub use batch_sink::{
+    AsyncBatchUsageSink, BatchSinkConfig, BatchSinkMetrics, BatchUsageFlusher, BatchUsageRecord,
+};
 pub use circuit::{CircuitBreakerRegistry, FailureClass, TpmLimiter, UpstreamHealthSnapshot};
 pub use config::{
     hash_virtual_key, AiConfigError, AiGatewayRegistry, AiHookConfig, AiModelRouteRule,
     AiProviderKind, AiUpstreamEntry, AiVirtualKeyConfig, ProjectAiGatewayConfig,
     RedactedProjectAiGatewayConfig, ResolvedVirtualKey,
 };
+pub use declarative::{
+    resolve_upstream_request, DeclarativeError, DeclarativeProviderSpec, ResolvedUpstreamRequest,
+    UpstreamResolveContext, HEADER_SIDECAR_PROVIDER_ID, HEADER_SIDECAR_UPSTREAM_BASE,
+    HEADER_SIDECAR_UPSTREAM_URL,
+};
 pub use dispatch::{build_ai_http_client, dispatch_ai_request, AiDispatchContext, AiGatewayEngine};
 pub use hooks::{
     AiPostResponseHookInput, AiPreRequestDecision, AiPreRequestHookInput, AiShadowReport,
+};
+pub use mcp::{
+    evaluate_mcp_jsonrpc, matches_tool_pattern, McpDenyReason, McpGuardDecision, McpServerRoute,
+    McpToolPolicy,
 };
 pub use ports::{
     BoundedAsyncExecutor, CompositeUsageSink, DefaultSecretResolver, OtelTracingUsageSink,
