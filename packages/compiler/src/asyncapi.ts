@@ -1,11 +1,36 @@
+import type { TSchema } from "typebox";
 import type { DataCatalogDocument } from "./data-catalog";
+import { featureTransitionForRoute } from "./feature";
+import {
+  expandNonRecursiveJsonRefs,
+  extractCatalogRouteSchemas,
+  inspectAotCoverage,
+  routeSchemaGraphKey,
+  type AotRouteCoverageEntry,
+  type ResponseSerializerTrustMode,
+} from "./route-schema-aot";
+import { buildTrustAxiomsManifest, type AutoPromotedRouteProof } from "./trust-axioms";
 import type { ApplicationGraph } from "./types";
+import { joinRoutePaths } from "./util";
 
 export interface AsyncApiOptions {
   readonly title?: string;
   readonly version?: string;
   readonly serverUrl?: string;
   readonly catalog?: DataCatalogDocument;
+  /** Attach sanitized compile-time AOT & catalog auto-promotion metadata (`x-supacloud-aot`) on streaming messages. */
+  readonly includeAotMetadata?: boolean;
+}
+
+export interface AsyncApiMessageAotMetadata {
+  readonly trustMode: ResponseSerializerTrustMode;
+  readonly proofSelector: string;
+  readonly schemaSymbol: string;
+  readonly staticValidator: boolean;
+  readonly staticSerializer: boolean;
+  readonly promotedFieldCount: number;
+  readonly dateConvertedPaths: readonly string[];
+  readonly retainedResidualCheckCount: number;
 }
 
 export interface AsyncApiMessage {
@@ -13,12 +38,14 @@ export interface AsyncApiMessage {
   readonly title?: string;
   readonly contentType: string;
   readonly payload: Record<string, unknown>;
+  readonly "x-supacloud-aot"?: AsyncApiMessageAotMetadata;
 }
 
 export interface AsyncApiChannel {
   readonly address: string;
   readonly description?: string;
   readonly messages: Record<string, AsyncApiMessage>;
+  readonly "x-supacloud"?: Record<string, unknown>;
 }
 
 export interface AsyncApiOperation {
@@ -80,9 +107,39 @@ function mapCatalogTypeToJsonSchema(typeName: string, array: boolean): Record<st
   return array ? { type: "array", items: base } : base;
 }
 
+const STREAM_VALIDATION_ERROR_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    ok: { const: false },
+    code: { type: "string" },
+    message: { type: "string" },
+    status: { type: "integer" },
+  },
+  required: ["ok", "code", "message"],
+  additionalProperties: true,
+};
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sanitizeJsonSchemaNode(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sanitizeJsonSchemaNode);
+  }
+  if (!isPlainRecord(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key.startsWith("~") || typeof item === "function" || typeof item === "symbol") continue;
+    out[key] = sanitizeJsonSchemaNode(item);
+  }
+  return out;
+}
+
 /**
  * Generates an AsyncAPI 3.0.0 specification from compiled `@Job` queues, `@Command`
- * completion events, and optional `DataCatalogDocument` Realtime CDC channels.
+ * completion events, HTTP server-push `@Sse` / `@Ndjson` streaming routes, and
+ * optional `DataCatalogDocument` Realtime CDC channels.
  */
 export function renderAsyncApi(
   graph: ApplicationGraph,
@@ -90,6 +147,79 @@ export function renderAsyncApi(
 ): AsyncApiDocument {
   const channels: Record<string, AsyncApiChannel> = {};
   const operations: Record<string, AsyncApiOperation> = {};
+  const catalogSchemas = options.catalog ? extractCatalogRouteSchemas(options.catalog) : undefined;
+  const externalRefIndex = new Map<string, TSchema>();
+  if (catalogSchemas) {
+    for (const [sym, schema] of catalogSchemas.entries()) externalRefIndex.set(sym, schema);
+  }
+  for (const [graphKey, raw] of Object.entries(graph.routeSchemas ?? {})) {
+    if (!isPlainRecord(raw)) continue;
+    const colon = graphKey.lastIndexOf(":");
+    const sym = colon >= 0 ? graphKey.slice(colon + 1) : graphKey;
+    if (sym.length > 0 && !externalRefIndex.has(sym)) externalRefIndex.set(sym, raw as TSchema);
+    const schemaId = raw["$id"];
+    if (typeof schemaId === "string" && schemaId.length > 0) externalRefIndex.set(schemaId, raw as TSchema);
+  }
+
+  const resolveRouteJsonSchema = (importPath: string | undefined, symbol: string): Record<string, unknown> => {
+    const exactKey = routeSchemaGraphKey(importPath, symbol);
+    const raw = graph.routeSchemas?.[exactKey]
+      ?? graph.routeSchemas?.[routeSchemaGraphKey(undefined, symbol)]
+      ?? catalogSchemas?.get(symbol);
+    const expanded = raw ? expandNonRecursiveJsonRefs(raw as TSchema, externalRefIndex) : undefined;
+    const cleaned = expanded ? sanitizeJsonSchemaNode(expanded) : (raw ? sanitizeJsonSchemaNode(raw) : undefined);
+    return isPlainRecord(cleaned) && Object.keys(cleaned).length > 0
+      ? cleaned
+      : { type: "object", additionalProperties: true };
+  };
+
+  const includeAot = options.includeAotMetadata === true;
+  const coverageByRoute = new Map<string, AotRouteCoverageEntry>();
+  const proofByRouteSelector = new Map<string, AutoPromotedRouteProof>();
+  if (includeAot) {
+    const coverage = inspectAotCoverage(graph, options.catalog ? { catalog: options.catalog } : {});
+    for (const r of coverage.routes) coverageByRoute.set(`${r.method} ${r.path}`, r);
+    const axioms = buildTrustAxiomsManifest(graph, options.catalog ? { catalog: options.catalog } : {});
+    for (const p of axioms.autoPromotedRoutes) proofByRouteSelector.set(`${p.method} ${p.path}::${p.selector}`, p);
+  }
+
+  const buildMessageAot = (
+    routeKey: string,
+    selector: string,
+    schemaSymbol: string,
+    eventName?: string,
+  ): AsyncApiMessageAotMetadata | undefined => {
+    if (!includeAot) return undefined;
+    const cov = coverageByRoute.get(routeKey);
+    const proof = proofByRouteSelector.get(`${routeKey}::${selector}`);
+    const validatorBoundary = eventName ? `sse.${eventName}` : selector;
+    const trustMode: ResponseSerializerTrustMode = eventName
+      ? (cov?.sseEventTrustModes?.[eventName]
+          ?? (cov?.serializerTrustMode === "manual-trusted" ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict")))
+      : (cov?.serializerTrustMode === "manual-trusted"
+          ? "manual-trusted"
+          : (proof ? "catalog-auto-trusted" : "strict"));
+    const dateConvertedPaths: string[] = [];
+    const retained = new Set<string>();
+    for (const fp of proof?.fieldProofs ?? []) {
+      if (fp.dateEncoding) dateConvertedPaths.push(fp.jsonPath);
+      for (const r of fp.retainedResidualChecks) retained.add(r);
+    }
+    return {
+      trustMode,
+      proofSelector: selector,
+      schemaSymbol,
+      staticValidator: cov?.staticValidators.includes(validatorBoundary) ?? false,
+      staticSerializer: cov?.staticSerializers.includes(validatorBoundary) ?? false,
+      promotedFieldCount: proof?.fieldProofs.length ?? 0,
+      dateConvertedPaths,
+      retainedResidualCheckCount: retained.size,
+    };
+  };
+
+  const commandByRef = new Map(
+    graph.modules.flatMap((m) => m.commands.flatMap((c) => [[c.className, c] as const, [c.name, c] as const])),
+  );
 
   for (const mod of [...graph.modules].sort((a, b) => a.name.localeCompare(b.name))) {
     for (const job of [...(mod.jobs ?? [])].sort((a, b) => a.name.localeCompare(b.name))) {
@@ -171,6 +301,133 @@ export function renderAsyncApi(
           permission: cmd.permission ?? null,
         },
       };
+    }
+
+    for (const ctrl of [...mod.controllers].sort((a, b) => a.className.localeCompare(b.className))) {
+      for (const route of [...ctrl.routes].sort((a, b) => a.handler.localeCompare(b.handler))) {
+        if (route.sse === undefined && route.ndjson === undefined) continue;
+        const fullPath = joinRoutePaths(ctrl.path, route.path);
+        const routeKey = `${route.method} ${fullPath}`;
+        const boundCmd = route.command ? commandByRef.get(route.command) : undefined;
+        const ft = featureTransitionForRoute(mod, ctrl, route);
+        const ftCmd = ft?.command ? commandByRef.get(ft.command) : undefined;
+        const effectivePermission = route.permission ?? boundCmd?.permission ?? ftCmd?.permission ?? ft?.permission ?? null;
+
+        if (route.sse !== undefined) {
+          const channelId = sanitizeKey(`sse.${mod.name}.${ctrl.className}.${route.handler}`);
+          const messages: Record<string, AsyncApiMessage> = {};
+          const isDiscriminated = typeof route.sse === "object";
+          if (typeof route.sse === "string") {
+            const aotMeta = buildMessageAot(routeKey, "sse", route.sse);
+            messages[route.sse] = {
+              name: route.sse,
+              title: route.title ?? `SSE frame (${route.sse})`,
+              contentType: "text/event-stream",
+              payload: resolveRouteJsonSchema(ctrl.schemaImports?.[route.sse], route.sse),
+              ...(aotMeta === undefined ? {} : { "x-supacloud-aot": aotMeta }),
+            };
+          } else {
+            for (const [eventName, sym] of Object.entries(route.sse).sort(([a], [b]) => a.localeCompare(b))) {
+              const aotMeta = buildMessageAot(routeKey, `sse.${eventName}`, sym, eventName);
+              messages[eventName] = {
+                name: eventName,
+                title: `${eventName} (${sym})`,
+                contentType: "text/event-stream",
+                payload: resolveRouteJsonSchema(ctrl.schemaImports?.[sym], sym),
+                ...(aotMeta === undefined ? {} : { "x-supacloud-aot": aotMeta }),
+              };
+            }
+          }
+          messages["__error"] = {
+            name: "__error",
+            title: "W3C SSE mid-stream validation error frame",
+            contentType: "text/event-stream",
+            payload: STREAM_VALIDATION_ERROR_SCHEMA,
+          };
+          const cov = includeAot ? coverageByRoute.get(routeKey) : undefined;
+          channels[channelId] = {
+            address: fullPath,
+            description: `HTTP ${route.method} Server-Sent Events stream for ${ctrl.className}.${route.handler}`,
+            messages,
+            "x-supacloud": {
+              module: mod.name,
+              controller: ctrl.className,
+              handler: route.handler,
+              method: route.method,
+              protocol: "w3c-sse",
+              discriminated: isDiscriminated,
+              midStreamErrorFraming: "sse-error-event",
+              ...(cov?.executionMode ? { executionMode: cov.executionMode } : {}),
+            },
+          };
+          const opId = sanitizeKey(`stream_sse_${mod.name}_${ctrl.className}_${route.handler}`);
+          operations[opId] = {
+            action: "send",
+            channel: { $ref: `#/channels/${channelId}` },
+            summary: route.title ?? `Stream SSE events from ${route.method} ${fullPath}`,
+            messages: Object.keys(messages).map((m) => ({ $ref: `#/channels/${channelId}/messages/${m}` })),
+            "x-supacloud": {
+              module: mod.name,
+              controller: ctrl.className,
+              handler: route.handler,
+              method: route.method,
+              path: fullPath,
+              protocol: "w3c-sse",
+              discriminated: isDiscriminated,
+              midStreamErrorFraming: "sse-error-event",
+              permission: effectivePermission,
+            },
+          };
+        }
+
+        if (route.ndjson !== undefined) {
+          const channelId = sanitizeKey(`ndjson.${mod.name}.${ctrl.className}.${route.handler}`);
+          const aotMeta = buildMessageAot(routeKey, "ndjson", route.ndjson);
+          const messages: Record<string, AsyncApiMessage> = {
+            [route.ndjson]: {
+              name: route.ndjson,
+              title: route.title ?? `NDJSON chunk (${route.ndjson})`,
+              contentType: "application/x-ndjson",
+              payload: resolveRouteJsonSchema(ctrl.schemaImports?.[route.ndjson], route.ndjson),
+              ...(aotMeta === undefined ? {} : { "x-supacloud-aot": aotMeta }),
+            },
+          };
+          const cov = includeAot ? coverageByRoute.get(routeKey) : undefined;
+          channels[channelId] = {
+            address: fullPath,
+            description: `HTTP ${route.method} NDJSON stream for ${ctrl.className}.${route.handler}`,
+            messages,
+            "x-supacloud": {
+              module: mod.name,
+              controller: ctrl.className,
+              handler: route.handler,
+              method: route.method,
+              protocol: "ndjson",
+              discriminated: false,
+              midStreamErrorFraming: "connection-abort",
+              ...(cov?.executionMode ? { executionMode: cov.executionMode } : {}),
+            },
+          };
+          const opId = sanitizeKey(`stream_ndjson_${mod.name}_${ctrl.className}_${route.handler}`);
+          operations[opId] = {
+            action: "send",
+            channel: { $ref: `#/channels/${channelId}` },
+            summary: route.title ?? `Stream NDJSON chunks from ${route.method} ${fullPath}`,
+            messages: [{ $ref: `#/channels/${channelId}/messages/${route.ndjson}` }],
+            "x-supacloud": {
+              module: mod.name,
+              controller: ctrl.className,
+              handler: route.handler,
+              method: route.method,
+              path: fullPath,
+              protocol: "ndjson",
+              discriminated: false,
+              midStreamErrorFraming: "connection-abort",
+              permission: effectivePermission,
+            },
+          };
+        }
+      }
     }
   }
 

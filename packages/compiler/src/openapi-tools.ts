@@ -125,6 +125,28 @@ function addChange(
   changes.push(change);
 }
 
+function extractDiscriminatedSseEventMap(
+  schema: OpenApiObject,
+  document: OpenApiDocument,
+): Map<string, unknown> | undefined {
+  const variantsRaw = Array.isArray(schema["oneOf"])
+    ? schema["oneOf"]
+    : Array.isArray(schema["anyOf"])
+      ? schema["anyOf"]
+      : undefined;
+  if (!variantsRaw || variantsRaw.length === 0) return undefined;
+  const events = new Map<string, unknown>();
+  for (const rawVariant of variantsRaw) {
+    const variant = resolveSchema(rawVariant, document);
+    const props = schemaProperties(variant);
+    const eventProp = recordValue(props?.["event"]);
+    const eventConst = stringValue(eventProp?.["const"]);
+    if (!eventConst || props?.["data"] === undefined) return undefined;
+    events.set(eventConst, props["data"]);
+  }
+  return events.size > 0 ? events : undefined;
+}
+
 function compareSchema(
   baseValue: unknown,
   currentValue: unknown,
@@ -142,6 +164,53 @@ function compareSchema(
   const pair = `${path}|${JSON.stringify(baseSchema)}|${JSON.stringify(currentSchema)}`;
   if (seen.has(pair)) return;
   seen.add(pair);
+
+  if (direction === "output") {
+    const baseSseEvents = extractDiscriminatedSseEventMap(baseSchema, baseDocument);
+    const currentSseEvents = extractDiscriminatedSseEventMap(currentSchema, currentDocument);
+    if (baseSseEvents && currentSseEvents) {
+      for (const [evName, baseData] of [...baseSseEvents.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+        if (!currentSseEvents.has(evName)) {
+          addChange(changes, {
+            kind: "breaking",
+            code: "sse-event-removed",
+            path: `${path}.events.${evName}`,
+            message: `SSE event '${evName}' was removed from the streaming contract.`,
+          });
+          continue;
+        }
+        compareSchema(
+          baseData,
+          currentSseEvents.get(evName),
+          baseDocument,
+          currentDocument,
+          `${path}.events.${evName}.data`,
+          "output",
+          changes,
+          seen,
+        );
+      }
+      for (const evName of [...currentSseEvents.keys()].sort()) {
+        if (baseSseEvents.has(evName)) continue;
+        addChange(changes, {
+          kind: "non-breaking",
+          code: "sse-event-added",
+          path: `${path}.events.${evName}`,
+          message: `SSE event '${evName}' was added to the streaming contract.`,
+        });
+      }
+      return;
+    }
+    if (baseSseEvents && !currentSseEvents) {
+      addChange(changes, {
+        kind: "breaking",
+        code: "schema-type-changed",
+        path,
+        message: "Discriminated SSE event union was replaced with an incompatible schema.",
+      });
+      return;
+    }
+  }
 
   if (schemaType(baseSchema) !== undefined && schemaType(currentSchema) !== undefined
     && !sameJson(schemaType(baseSchema), schemaType(currentSchema))) {
@@ -412,6 +481,11 @@ function compareResponses(
         compareSchema(
           baseMedia["schema"], currentMedia["schema"], baseDocument, currentDocument,
           `${path}.responses.${status}.content.${mediaType}.schema`, "output", changes,
+        );
+      } else if (baseMedia["itemSchema"] !== undefined && currentMedia["itemSchema"] !== undefined) {
+        compareSchema(
+          baseMedia["itemSchema"], currentMedia["itemSchema"], baseDocument, currentDocument,
+          `${path}.responses.${status}.content.${mediaType}.itemSchema`, "output", changes,
         );
       }
     }

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::net::IpAddr;
 
 const MMDB_METADATA_MARKER: &[u8] = &[
@@ -34,35 +35,88 @@ pub struct MmdbLookupRecord {
     pub raw: Value,
 }
 
+/// Stack-only bit-register representation eliminating per-query `Vec<u8>` heap allocations.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum IpBits {
+    V4(u32),
+    V6(u128),
+}
+
+impl IpBits {
+    #[inline]
+    fn from_ip_for_tree(ip: IpAddr, tree_ip_version: u16) -> Option<Self> {
+        match ip {
+            IpAddr::V4(v4) => {
+                let word = u32::from(v4);
+                if tree_ip_version == 4 {
+                    Some(Self::V4(word))
+                } else {
+                    // MaxMind IPv6 trees map IPv4 addresses beneath 96 leading zero bits.
+                    Some(Self::V6(u128::from(word)))
+                }
+            }
+            IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    let word = u32::from(mapped);
+                    return if tree_ip_version == 4 {
+                        Some(Self::V4(word))
+                    } else {
+                        Some(Self::V6(u128::from(word)))
+                    };
+                }
+                if tree_ip_version == 4 {
+                    None
+                } else {
+                    Some(Self::V6(u128::from(v6)))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum MmdbRecordSize {
+    Bits24,
+    Bits28,
+    Bits32,
+}
+
+impl MmdbRecordSize {
+    #[inline]
+    const fn from_bits(bits: usize) -> Option<Self> {
+        match bits {
+            24 => Some(Self::Bits24),
+            28 => Some(Self::Bits28),
+            32 => Some(Self::Bits32),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    const fn node_byte_width(self) -> usize {
+        match self {
+            Self::Bits24 => 6,
+            Self::Bits28 => 7,
+            Self::Bits32 => 8,
+        }
+    }
+}
+
+/// Compatibility helper used by offline synthetic MMDB builders.
 pub fn ip_to_bits(raw_ip: &str) -> Option<Vec<u8>> {
     let parsed: IpAddr = raw_ip.trim().parse().ok()?;
     match parsed {
         IpAddr::V4(v4) => {
-            let mut bits = Vec::with_capacity(32);
-            for byte in v4.octets() {
-                for shift in (0..8).rev() {
-                    bits.push((byte >> shift) & 1);
-                }
-            }
-            Some(bits)
+            let word = u32::from(v4);
+            Some((0..32u32).rev().map(|s| ((word >> s) & 1) as u8).collect())
         }
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
-                let mut bits = Vec::with_capacity(32);
-                for byte in mapped.octets() {
-                    for shift in (0..8).rev() {
-                        bits.push((byte >> shift) & 1);
-                    }
-                }
-                return Some(bits);
+                let word = u32::from(mapped);
+                return Some((0..32u32).rev().map(|s| ((word >> s) & 1) as u8).collect());
             }
-            let mut bits = Vec::with_capacity(128);
-            for byte in v6.octets() {
-                for shift in (0..8).rev() {
-                    bits.push((byte >> shift) & 1);
-                }
-            }
-            Some(bits)
+            let word = u128::from(v6);
+            Some((0..128u32).rev().map(|s| ((word >> s) & 1) as u8).collect())
         }
     }
 }
@@ -80,7 +134,9 @@ fn read_be_uint(buf: &[u8], offset: usize, len: usize) -> Result<u64, String> {
 
 pub struct MmdbBinaryReader {
     buffer: Vec<u8>,
+    tree_byte_len: usize,
     data_section_start: usize,
+    record_size_kind: MmdbRecordSize,
     pub metadata: MmdbMetadata,
 }
 
@@ -95,10 +151,12 @@ impl MmdbBinaryReader {
         let Some(meta_obj) = meta_val.as_object() else {
             return Err("Invalid MMDB metadata object".to_owned());
         };
-        let node_count = meta_obj
+        let node_count_u64 = meta_obj
             .get("node_count")
             .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
+            .unwrap_or(0);
+        let node_count = usize::try_from(node_count_u64)
+            .map_err(|_| "MMDB node_count overflows usize".to_owned())?;
         let record_size = meta_obj
             .get("record_size")
             .and_then(Value::as_u64)
@@ -107,11 +165,20 @@ impl MmdbBinaryReader {
             .get("ip_version")
             .and_then(Value::as_u64)
             .unwrap_or(4) as u16;
-        if node_count == 0 || !matches!(record_size, 24 | 28 | 32) {
+        let Some(record_size_kind) = MmdbRecordSize::from_bits(record_size) else {
             return Err("Unsupported MMDB node_count or record_size".to_owned());
+        };
+        if node_count == 0 || !matches!(ip_version, 4 | 6) {
+            return Err("Unsupported MMDB node_count or ip_version".to_owned());
         }
-        let tree_size = (node_count * record_size) / 4;
-        if tree_size.saturating_add(MMDB_DATA_SEPARATOR_BYTES) > buffer.len() {
+        // Pre-validate the search tree byte span once so hot-loop chunk indexing has zero bounds overhead.
+        let tree_byte_len = node_count
+            .checked_mul(record_size_kind.node_byte_width())
+            .ok_or_else(|| "MMDB search tree byte size overflow".to_owned())?;
+        let data_section_start = tree_byte_len
+            .checked_add(MMDB_DATA_SEPARATOR_BYTES)
+            .ok_or_else(|| "MMDB data section offset overflow".to_owned())?;
+        if data_section_start > marker_pos || data_section_start > buffer.len() {
             return Err("Truncated MMDB search tree".to_owned());
         }
         let database_type = meta_obj
@@ -121,7 +188,9 @@ impl MmdbBinaryReader {
             .to_owned();
         Ok(Self {
             buffer,
-            data_section_start: tree_size + MMDB_DATA_SEPARATOR_BYTES,
+            tree_byte_len,
+            data_section_start,
+            record_size_kind,
             metadata: MmdbMetadata {
                 node_count,
                 record_size,
@@ -131,66 +200,103 @@ impl MmdbBinaryReader {
         })
     }
 
-    fn read_node_record(&self, node_index: usize, side: u8) -> Result<usize, String> {
-        let rec_size = self.metadata.record_size;
-        let node_offset = (node_index * rec_size) / 4;
-        match rec_size {
-            24 => {
-                let off = node_offset + if side == 0 { 0 } else { 3 };
-                Ok(read_be_uint(&self.buffer, off, 3)? as usize)
-            }
-            28 => {
-                let mid = *self
-                    .buffer
-                    .get(node_offset + 3)
-                    .ok_or_else(|| "MMDB 28-bit node out of bounds".to_owned())?
-                    as usize;
-                if side == 0 {
-                    let low = read_be_uint(&self.buffer, node_offset, 3)? as usize;
-                    Ok(((mid & 0xf0) << 20) | low)
-                } else {
-                    let low = read_be_uint(&self.buffer, node_offset + 4, 3)? as usize;
-                    Ok(((mid & 0x0f) << 24) | low)
-                }
-            }
-            32 => {
-                let off = node_offset + if side == 0 { 0 } else { 4 };
-                Ok(read_be_uint(&self.buffer, off, 4)? as usize)
-            }
-            _ => Err("Unsupported MMDB record_size".to_owned()),
-        }
-    }
-
-    pub fn lookup(&self, ip: &str) -> Result<Option<MmdbLookupRecord>, String> {
-        let Some(bits) = ip_to_bits(ip) else {
-            return Ok(None);
-        };
-        if self.metadata.ip_version == 4 && bits.len() != 32 {
-            return Ok(None);
-        }
+    /// Traverses the pre-sliced MMDB binary trie in registers without per-hop heap allocations
+    /// or inner `record_size` match / dynamic buffer bounds checks.
+    #[inline]
+    fn traverse_to_data_offset(&self, bits: IpBits) -> Result<Option<usize>, String> {
+        let tree_slice = &self.buffer[..self.tree_byte_len];
         let node_count = self.metadata.node_count;
         let mut node = 0usize;
-        if self.metadata.ip_version == 6 && bits.len() == 32 {
-            for _ in 0..96 {
-                if node >= node_count {
-                    break;
+
+        macro_rules! walk_chunks {
+            ($chunk_len:literal, $decode_pair:expr) => {{
+                let (nodes, _remainder) = tree_slice.as_chunks::<$chunk_len>();
+                debug_assert_eq!(nodes.len(), node_count);
+                match bits {
+                    IpBits::V4(word) => {
+                        for shift in (0..32u32).rev() {
+                            let Some(rec) = nodes.get(node) else {
+                                break;
+                            };
+                            let (left, right) = $decode_pair(rec);
+                            node = if ((word >> shift) & 1) == 0 {
+                                left
+                            } else {
+                                right
+                            };
+                        }
+                    }
+                    IpBits::V6(word) => {
+                        for shift in (0..128u32).rev() {
+                            let Some(rec) = nodes.get(node) else {
+                                break;
+                            };
+                            let (left, right) = $decode_pair(rec);
+                            node = if ((word >> shift) & 1) == 0 {
+                                left
+                            } else {
+                                right
+                            };
+                        }
+                    }
                 }
-                node = self.read_node_record(node, 0)?;
+            }};
+        }
+
+        match self.record_size_kind {
+            MmdbRecordSize::Bits24 => {
+                walk_chunks!(6, |c: &[u8; 6]| {
+                    let left = ((c[0] as usize) << 16) | ((c[1] as usize) << 8) | (c[2] as usize);
+                    let right = ((c[3] as usize) << 16) | ((c[4] as usize) << 8) | (c[5] as usize);
+                    (left, right)
+                });
+            }
+            MmdbRecordSize::Bits28 => {
+                walk_chunks!(7, |c: &[u8; 7]| {
+                    let mid = c[3] as usize;
+                    let left = ((mid & 0xf0) << 20)
+                        | ((c[0] as usize) << 16)
+                        | ((c[1] as usize) << 8)
+                        | (c[2] as usize);
+                    let right = ((mid & 0x0f) << 24)
+                        | ((c[4] as usize) << 16)
+                        | ((c[5] as usize) << 8)
+                        | (c[6] as usize);
+                    (left, right)
+                });
+            }
+            MmdbRecordSize::Bits32 => {
+                walk_chunks!(8, |c: &[u8; 8]| {
+                    let left = u32::from_be_bytes([c[0], c[1], c[2], c[3]]) as usize;
+                    let right = u32::from_be_bytes([c[4], c[5], c[6], c[7]]) as usize;
+                    (left, right)
+                });
             }
         }
-        for bit in bits {
-            if node >= node_count {
-                break;
-            }
-            node = self.read_node_record(node, bit)?;
-        }
+
         if node <= node_count {
             return Ok(None);
         }
         let rel_data_offset = (node - node_count)
             .checked_sub(MMDB_DATA_SEPARATOR_BYTES)
             .ok_or_else(|| "Invalid MMDB data section pointer".to_owned())?;
-        let abs_offset = self.data_section_start + rel_data_offset;
+        let abs_offset = self
+            .data_section_start
+            .checked_add(rel_data_offset)
+            .ok_or_else(|| "MMDB data pointer overflow".to_owned())?;
+        if abs_offset >= self.buffer.len() {
+            return Err("MMDB data pointer out of bounds".to_owned());
+        }
+        Ok(Some(abs_offset))
+    }
+
+    pub fn lookup_ip(&self, parsed_ip: IpAddr) -> Result<Option<MmdbLookupRecord>, String> {
+        let Some(bits) = IpBits::from_ip_for_tree(parsed_ip, self.metadata.ip_version) else {
+            return Ok(None);
+        };
+        let Some(abs_offset) = self.traverse_to_data_offset(bits)? else {
+            return Ok(None);
+        };
         let (raw_val, _) = decode_mmdb_value(&self.buffer, abs_offset, self.data_section_start, 0)?;
         let Some(obj) = raw_val.as_object() else {
             return Ok(None);
@@ -250,6 +356,13 @@ impl MmdbBinaryReader {
             raw: raw_val,
         }))
     }
+
+    pub fn lookup(&self, ip: &str) -> Result<Option<MmdbLookupRecord>, String> {
+        let Ok(parsed_ip) = ip.trim().parse::<IpAddr>() else {
+            return Ok(None);
+        };
+        self.lookup_ip(parsed_ip)
+    }
 }
 
 fn decode_mmdb_value(
@@ -290,7 +403,10 @@ fn decode_mmdb_value(
                 v
             }
         };
-        let (pointed, _) = decode_mmdb_value(buf, base_offset + ptr_val, base_offset, depth + 1)?;
+        let target = base_offset
+            .checked_add(ptr_val)
+            .ok_or_else(|| "MMDB pointer target overflow".to_owned())?;
+        let (pointed, _) = decode_mmdb_value(buf, target, base_offset, depth + 1)?;
         return Ok((pointed, cursor));
     }
     if type_num == 0 {
@@ -320,23 +436,29 @@ fn decode_mmdb_value(
 
     match type_num {
         2 => {
-            if cursor + size > buf.len() {
+            let end = cursor
+                .checked_add(size)
+                .ok_or_else(|| "MMDB UTF-8 string length overflow".to_owned())?;
+            if end > buf.len() {
                 return Err("MMDB UTF-8 string out of bounds".to_owned());
             }
-            let s = String::from_utf8_lossy(&buf[cursor..cursor + size]).into_owned();
-            Ok((Value::String(s), cursor + size))
+            let s = String::from_utf8_lossy(&buf[cursor..end]).into_owned();
+            Ok((Value::String(s), end))
         }
         3 => {
             let bits = read_be_uint(buf, cursor, 8)?;
             Ok((json!(f64::from_bits(bits)), cursor + 8))
         }
         4 => {
-            if cursor + size > buf.len() {
+            let end = cursor
+                .checked_add(size)
+                .ok_or_else(|| "MMDB bytes length overflow".to_owned())?;
+            if end > buf.len() {
                 return Err("MMDB bytes out of bounds".to_owned());
             }
             Ok((
-                Value::String(BASE64_STANDARD.encode(&buf[cursor..cursor + size])),
-                cursor + size,
+                Value::String(BASE64_STANDARD.encode(&buf[cursor..end])),
+                end,
             ))
         }
         5 | 6 | 9 => {
@@ -344,7 +466,7 @@ fn decode_mmdb_value(
             Ok((json!(v), cursor + size))
         }
         7 => {
-            let mut map = Map::with_capacity(size);
+            let mut map = Map::with_capacity(size.min(256));
             let mut cur = cursor;
             for _ in 0..size {
                 let (k, next_k) = decode_mmdb_value(buf, cur, base_offset, depth + 1)?;
@@ -361,7 +483,7 @@ fn decode_mmdb_value(
             Ok((json!(v), cursor + size))
         }
         11 => {
-            let mut arr = Vec::with_capacity(size);
+            let mut arr = Vec::with_capacity(size.min(256));
             let mut cur = cursor;
             for _ in 0..size {
                 let (item, next_cur) = decode_mmdb_value(buf, cur, base_offset, depth + 1)?;
@@ -432,7 +554,9 @@ fn encode_mmdb_value(val: &Value) -> Vec<u8> {
         Value::Object(map) => {
             let mut out = encode_mmdb_ctrl(7, map.len());
             for (k, v) in map {
-                out.extend_from_slice(&encode_mmdb_value(&Value::String(k.clone())));
+                let key_bytes = k.as_bytes();
+                out.extend_from_slice(&encode_mmdb_ctrl(2, key_bytes.len()));
+                out.extend_from_slice(key_bytes);
                 out.extend_from_slice(&encode_mmdb_value(v));
             }
             out
@@ -461,6 +585,25 @@ struct SyntheticNode {
 }
 
 pub fn build_synthetic_mmdb(entries: &[SyntheticMmdbEntry]) -> Result<Vec<u8>, String> {
+    build_synthetic_mmdb_with_options(entries, 24, 4)
+}
+
+pub fn build_synthetic_mmdb_with_options(
+    entries: &[SyntheticMmdbEntry],
+    record_size: usize,
+    ip_version: u16,
+) -> Result<Vec<u8>, String> {
+    let Some(rec_kind) = MmdbRecordSize::from_bits(record_size) else {
+        return Err(format!(
+            "Unsupported synthetic MMDB record_size: {record_size}"
+        ));
+    };
+    if !matches!(ip_version, 4 | 6) {
+        return Err(format!(
+            "Unsupported synthetic MMDB ip_version: {ip_version}"
+        ));
+    }
+
     let mut nodes = vec![SyntheticNode {
         left: TrieRef::Empty,
         right: TrieRef::Empty,
@@ -473,14 +616,59 @@ pub fn build_synthetic_mmdb(entries: &[SyntheticMmdbEntry]) -> Result<Vec<u8>, S
         let Some((ip_part, prefix_part)) = entry.cidr.split_once('/') else {
             return Err(format!("Invalid CIDR for synthetic MMDB: {}", entry.cidr));
         };
-        let bits = ip_to_bits(ip_part)
-            .ok_or_else(|| format!("Invalid CIDR IP for synthetic MMDB: {}", entry.cidr))?;
-        let prefix: usize = prefix_part
+        let parsed_ip: IpAddr = ip_part
+            .trim()
+            .parse()
+            .map_err(|_| format!("Invalid CIDR IP for synthetic MMDB: {}", entry.cidr))?;
+        let raw_prefix: usize = prefix_part
             .parse()
             .map_err(|_| format!("Invalid CIDR prefix: {}", entry.cidr))?;
-        if prefix == 0 || prefix > bits.len() {
-            return Err(format!("Out-of-range CIDR prefix: {}", entry.cidr));
-        }
+
+        let (bits_vec, effective_prefix): (Vec<u8>, usize) = match (parsed_ip, ip_version) {
+            (IpAddr::V4(v4), 4) => {
+                if raw_prefix == 0 || raw_prefix > 32 {
+                    return Err(format!("Out-of-range CIDR prefix: {}", entry.cidr));
+                }
+                let word = u32::from(v4);
+                (
+                    (0..32u32).rev().map(|s| ((word >> s) & 1) as u8).collect(),
+                    raw_prefix,
+                )
+            }
+            (IpAddr::V4(v4), 6) => {
+                if raw_prefix == 0 || raw_prefix > 32 {
+                    return Err(format!("Out-of-range CIDR prefix: {}", entry.cidr));
+                }
+                let word = u128::from(u32::from(v4));
+                (
+                    (0..128u32).rev().map(|s| ((word >> s) & 1) as u8).collect(),
+                    96 + raw_prefix,
+                )
+            }
+            (IpAddr::V6(v6), 6) => {
+                if raw_prefix == 0 || raw_prefix > 128 {
+                    return Err(format!("Out-of-range CIDR prefix: {}", entry.cidr));
+                }
+                let word = u128::from(v6);
+                (
+                    (0..128u32).rev().map(|s| ((word >> s) & 1) as u8).collect(),
+                    raw_prefix,
+                )
+            }
+            (IpAddr::V6(_), 4) => {
+                return Err(format!(
+                    "IPv6 CIDR cannot be inserted into IPv4 MMDB: {}",
+                    entry.cidr
+                ));
+            }
+            (_, other) => {
+                return Err(format!(
+                    "Unsupported MMDB IP version {other} for CIDR: {}",
+                    entry.cidr
+                ));
+            }
+        };
+
         let encoded = encode_mmdb_value(&entry.data);
         let data_idx = data_offsets.len();
         data_offsets.push(data_cursor);
@@ -488,8 +676,8 @@ pub fn build_synthetic_mmdb(entries: &[SyntheticMmdbEntry]) -> Result<Vec<u8>, S
         data_chunks.push(encoded);
 
         let mut cur = 0usize;
-        for (i, &bit) in bits.iter().take(prefix).enumerate() {
-            let is_leaf = i + 1 == prefix;
+        for (i, &bit) in bits_vec.iter().take(effective_prefix).enumerate() {
+            let is_leaf = i + 1 == effective_prefix;
             if is_leaf {
                 if bit == 0 {
                     nodes[cur].left = TrieRef::Data(data_idx);
@@ -524,7 +712,8 @@ pub fn build_synthetic_mmdb(entries: &[SyntheticMmdbEntry]) -> Result<Vec<u8>, S
     }
 
     let node_count = nodes.len();
-    let mut out = vec![0u8; node_count * 6];
+    let width = rec_kind.node_byte_width();
+    let mut out = vec![0u8; node_count * width];
     let encode_ref = |r: &TrieRef| -> usize {
         match r {
             TrieRef::Empty => node_count,
@@ -534,15 +723,32 @@ pub fn build_synthetic_mmdb(entries: &[SyntheticMmdbEntry]) -> Result<Vec<u8>, S
     };
 
     for (idx, n) in nodes.iter().enumerate() {
-        let off = idx * 6;
+        let off = idx * width;
         let l = encode_ref(&n.left);
         let r = encode_ref(&n.right);
-        out[off] = ((l >> 16) & 0xff) as u8;
-        out[off + 1] = ((l >> 8) & 0xff) as u8;
-        out[off + 2] = (l & 0xff) as u8;
-        out[off + 3] = ((r >> 16) & 0xff) as u8;
-        out[off + 4] = ((r >> 8) & 0xff) as u8;
-        out[off + 5] = (r & 0xff) as u8;
+        match rec_kind {
+            MmdbRecordSize::Bits24 => {
+                out[off] = ((l >> 16) & 0xff) as u8;
+                out[off + 1] = ((l >> 8) & 0xff) as u8;
+                out[off + 2] = (l & 0xff) as u8;
+                out[off + 3] = ((r >> 16) & 0xff) as u8;
+                out[off + 4] = ((r >> 8) & 0xff) as u8;
+                out[off + 5] = (r & 0xff) as u8;
+            }
+            MmdbRecordSize::Bits28 => {
+                out[off] = ((l >> 16) & 0xff) as u8;
+                out[off + 1] = ((l >> 8) & 0xff) as u8;
+                out[off + 2] = (l & 0xff) as u8;
+                out[off + 3] = ((((l >> 24) & 0x0f) << 4) | ((r >> 24) & 0x0f)) as u8;
+                out[off + 4] = ((r >> 16) & 0xff) as u8;
+                out[off + 5] = ((r >> 8) & 0xff) as u8;
+                out[off + 6] = (r & 0xff) as u8;
+            }
+            MmdbRecordSize::Bits32 => {
+                out[off..off + 4].copy_from_slice(&(l as u32).to_be_bytes());
+                out[off + 4..off + 8].copy_from_slice(&(r as u32).to_be_bytes());
+            }
+        }
     }
 
     out.extend_from_slice(&[0u8; MMDB_DATA_SEPARATOR_BYTES]);
@@ -552,8 +758,8 @@ pub fn build_synthetic_mmdb(entries: &[SyntheticMmdbEntry]) -> Result<Vec<u8>, S
     out.extend_from_slice(MMDB_METADATA_MARKER);
     let meta = json!({
         "node_count": node_count,
-        "record_size": 24,
-        "ip_version": 4,
+        "record_size": record_size,
+        "ip_version": ip_version,
         "database_type": "SupaCloud-Test-MMDB",
     });
     out.extend_from_slice(&encode_mmdb_value(&meta));
@@ -564,31 +770,60 @@ pub fn build_synthetic_mmdb(entries: &[SyntheticMmdbEntry]) -> Result<Vec<u8>, S
 // 2. Formula-Injection-Safe RFC4180 CSV Serializer & State-Machine Parser
 // ---------------------------------------------------------------------------
 
-fn sanitize_csv_formula(text: &str) -> String {
-    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{text}")
-    } else {
-        text.to_owned()
-    }
+#[inline]
+fn starts_with_csv_formula_trigger(raw: &str) -> bool {
+    raw.starts_with(['=', '+', '-', '@', '\t', '\r'])
 }
 
-fn format_csv_cell(val: Option<&Value>, sanitize_formulas: bool) -> String {
-    let raw = match val {
-        None | Some(Value::Null) => return String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        Some(other) => serde_json::to_string(other).unwrap_or_default(),
-    };
-    let safe = if sanitize_formulas {
-        sanitize_csv_formula(&raw)
-    } else {
-        raw
-    };
-    if safe.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", safe.replace('"', "\"\""))
-    } else {
-        safe
+/// Streams a single RFC4180 cell directly into `out` without per-cell `String` clones or `.replace()`.
+fn write_escaped_csv_str(out: &mut String, raw: &str, sanitize_formulas: bool) {
+    let prefix_apostrophe = sanitize_formulas && starts_with_csv_formula_trigger(raw);
+    let has_csv_special = raw
+        .bytes()
+        .any(|b| matches!(b, b',' | b'"' | b'\r' | b'\n'));
+
+    if !has_csv_special {
+        if prefix_apostrophe {
+            out.push('\'');
+        }
+        out.push_str(raw);
+        return;
+    }
+
+    out.push('"');
+    if prefix_apostrophe {
+        out.push('\'');
+    }
+    let mut rest = raw;
+    while let Some(q_pos) = rest.find('"') {
+        out.push_str(&rest[..q_pos]);
+        out.push_str("\"\"");
+        rest = &rest[q_pos + 1..];
+    }
+    out.push_str(rest);
+    out.push('"');
+}
+
+fn write_csv_cell_into(
+    out: &mut String,
+    val: Option<&Value>,
+    sanitize_formulas: bool,
+    json_scratch: &mut String,
+) {
+    match val {
+        None | Some(Value::Null) => {}
+        Some(Value::String(s)) => write_escaped_csv_str(out, s, sanitize_formulas),
+        Some(Value::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+        Some(Value::Number(n)) => {
+            json_scratch.clear();
+            let _ = write!(json_scratch, "{n}");
+            write_escaped_csv_str(out, json_scratch, sanitize_formulas);
+        }
+        Some(other) => {
+            if let Ok(serialized) = serde_json::to_string(other) {
+                write_escaped_csv_str(out, &serialized, sanitize_formulas);
+            }
+        }
     }
 }
 
@@ -597,25 +832,37 @@ pub fn serialize_csv_safe(
     rows: &[Map<String, Value>],
     sanitize_formulas: bool,
 ) -> String {
-    let mut lines = Vec::with_capacity(rows.len() + 1);
-    let header_vals: Vec<Value> = headers.iter().cloned().map(Value::String).collect();
-    lines.push(
-        header_vals
-            .iter()
-            .map(|h| format_csv_cell(Some(h), sanitize_formulas))
-            .collect::<Vec<_>>()
-            .join(","),
-    );
-    for row in rows {
-        lines.push(
-            headers
-                .iter()
-                .map(|h| format_csv_cell(row.get(h), sanitize_formulas))
-                .collect::<Vec<_>>()
-                .join(","),
-        );
+    let estimated_cap = rows
+        .len()
+        .saturating_add(1)
+        .saturating_mul(headers.len().max(1))
+        .saturating_mul(16);
+    let mut out = String::with_capacity(estimated_cap);
+    let mut num_scratch = String::with_capacity(32);
+
+    for (col_idx, header) in headers.iter().enumerate() {
+        if col_idx > 0 {
+            out.push(',');
+        }
+        write_escaped_csv_str(&mut out, header, sanitize_formulas);
     }
-    format!("{}\n", lines.join("\n"))
+    out.push('\n');
+
+    for row in rows {
+        for (col_idx, header) in headers.iter().enumerate() {
+            if col_idx > 0 {
+                out.push(',');
+            }
+            write_csv_cell_into(
+                &mut out,
+                row.get(header),
+                sanitize_formulas,
+                &mut num_scratch,
+            );
+        }
+        out.push('\n');
+    }
+    out
 }
 
 pub fn parse_csv_records(input: &str) -> Vec<Vec<String>> {
@@ -724,50 +971,49 @@ fn split_headers_and_body(raw: &str) -> (&str, &str) {
 }
 
 fn parse_unfolded_headers(header_block: &str) -> BTreeMap<String, String> {
-    let mut unfolded: Vec<String> = Vec::new();
-    for line in header_block.lines() {
-        let clean = line.trim_end_matches('\r');
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    let mut active_key: Option<String> = None;
+
+    for raw_line in header_block.lines() {
+        let clean = raw_line.trim_end_matches('\r');
         if clean.starts_with([' ', '\t']) {
-            if let Some(last) = unfolded.last_mut() {
-                last.push(' ');
-                last.push_str(clean.trim());
+            if let Some(ref key) = active_key {
+                if let Some(existing) = map.get_mut(key) {
+                    existing.push(' ');
+                    existing.push_str(clean.trim());
+                }
             }
-        } else if !clean.is_empty() {
-            unfolded.push(clean.to_owned());
-        }
-    }
-    let mut map = BTreeMap::new();
-    for entry in unfolded {
-        if let Some((k, v)) = entry.split_once(':') {
+        } else if let Some((k, v)) = clean.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_owned();
-            map.entry(key)
+            let val = v.trim();
+            map.entry(key.clone())
                 .and_modify(|existing: &mut String| {
                     existing.push_str(", ");
-                    existing.push_str(&val);
+                    existing.push_str(val);
                 })
-                .or_insert(val);
+                .or_insert_with(|| val.to_owned());
+            active_key = Some(key);
         }
     }
     map
 }
 
-fn decode_quoted_printable(input: &str) -> Vec<u8> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+fn decode_quoted_printable_into(input: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(input.len());
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'=' {
-            if i + 2 < bytes.len() && bytes[i + 1] == b'\r' && bytes[i + 2] == b'\n' {
+    while i < input.len() {
+        if input[i] == b'=' {
+            if i + 2 < input.len() && input[i + 1] == b'\r' && input[i + 2] == b'\n' {
                 i += 3;
                 continue;
             }
-            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            if i + 1 < input.len() && input[i + 1] == b'\n' {
                 i += 2;
                 continue;
             }
-            if i + 2 < bytes.len() {
-                if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+            if i + 2 < input.len() {
+                if let Ok(hex_str) = std::str::from_utf8(&input[i + 1..i + 3]) {
                     if let Ok(val) = u8::from_str_radix(hex_str, 16) {
                         out.push(val);
                         i += 3;
@@ -776,23 +1022,42 @@ fn decode_quoted_printable(input: &str) -> Vec<u8> {
                 }
             }
         }
-        out.push(bytes[i]);
+        out.push(input[i]);
         i += 1;
     }
-    out
 }
 
-fn decode_transfer_body(body: &str, encoding: &str) -> Vec<u8> {
-    match encoding.trim().to_ascii_lowercase().as_str() {
-        "base64" => {
-            let cleaned: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-            BASE64_STANDARD
-                .decode(cleaned)
-                .unwrap_or_else(|_| body.as_bytes().to_vec())
+/// Decodes `base64` or `quoted-printable` transfer bodies using reusable byte scratch buffers,
+/// avoiding multi-MB `body.chars().filter(...).collect::<String>()` copies.
+fn decode_transfer_body_slice<'a>(
+    body: &'a str,
+    encoding: &str,
+    compact_b64_scratch: &mut Vec<u8>,
+    decoded_scratch: &'a mut Vec<u8>,
+) -> &'a [u8] {
+    let enc = encoding.trim();
+    if enc.eq_ignore_ascii_case("base64") {
+        compact_b64_scratch.clear();
+        compact_b64_scratch.reserve(body.len());
+        for &b in body.as_bytes() {
+            if !b.is_ascii_whitespace() {
+                compact_b64_scratch.push(b);
+            }
         }
-        "quoted-printable" => decode_quoted_printable(body),
-        _ => body.as_bytes().to_vec(),
+        decoded_scratch.clear();
+        if BASE64_STANDARD
+            .decode_vec(compact_b64_scratch, decoded_scratch)
+            .is_ok()
+        {
+            return decoded_scratch.as_slice();
+        }
+        return body.as_bytes();
     }
+    if enc.eq_ignore_ascii_case("quoted-printable") {
+        decode_quoted_printable_into(body.as_bytes(), decoded_scratch);
+        return decoded_scratch.as_slice();
+    }
+    body.as_bytes()
 }
 
 fn extract_header_param(header_val: &str, param_name: &str) -> Option<String> {
@@ -850,9 +1115,19 @@ fn parse_auth_verdict(raw: Option<&str>, key: &str) -> String {
     }
 }
 
-fn walk_mime_part(
-    raw_part: &str,
+#[inline]
+fn has_attachment_disposition_prefix(disposition: &str) -> bool {
+    let trimmed = disposition.trim_start();
+    trimmed.len() >= 10 && trimmed.as_bytes()[..10].eq_ignore_ascii_case(b"attachment")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_mime_part_with_parsed_headers(
+    headers: &BTreeMap<String, String>,
+    body_str: &str,
     depth: usize,
+    compact_b64_scratch: &mut Vec<u8>,
+    decoded_scratch: &mut Vec<u8>,
     text_body: &mut Option<String>,
     html_body: &mut Option<String>,
     attachments: &mut Vec<ParsedMimeAttachmentWire>,
@@ -860,12 +1135,10 @@ fn walk_mime_part(
     if depth > 8 {
         return;
     }
-    let (hdr_str, body_str) = split_headers_and_body(raw_part);
-    let headers = parse_unfolded_headers(hdr_str);
     let content_type_full = headers
         .get("content-type")
-        .cloned()
-        .unwrap_or_else(|| "text/plain; charset=utf-8".to_owned());
+        .map(String::as_str)
+        .unwrap_or("text/plain; charset=utf-8");
     let mime_type = content_type_full
         .split(';')
         .next()
@@ -874,44 +1147,55 @@ fn walk_mime_part(
         .to_ascii_lowercase();
     let disposition = headers
         .get("content-disposition")
-        .cloned()
-        .unwrap_or_default();
+        .map(String::as_str)
+        .unwrap_or("");
     let transfer_enc = headers
         .get("content-transfer-encoding")
-        .cloned()
-        .unwrap_or_default();
+        .map(String::as_str)
+        .unwrap_or("");
 
     if mime_type.starts_with("multipart/") {
-        if let Some(boundary) = extract_header_param(&content_type_full, "boundary") {
+        if let Some(boundary) = extract_header_param(content_type_full, "boundary") {
             let delim = format!("--{boundary}");
             for section in body_str.split(&delim).skip(1) {
-                let trimmed_start = section
-                    .strip_prefix("\r\n")
-                    .or_else(|| section.strip_prefix('\n'));
                 if section.starts_with("--") {
                     break;
                 }
+                let trimmed_start = section
+                    .strip_prefix("\r\n")
+                    .or_else(|| section.strip_prefix('\n'));
                 if let Some(part_payload) = trimmed_start {
                     let clean_end = part_payload
                         .strip_suffix("\r\n")
                         .or_else(|| part_payload.strip_suffix('\n'))
                         .unwrap_or(part_payload);
-                    walk_mime_part(clean_end, depth + 1, text_body, html_body, attachments);
+                    let (sub_hdr_str, sub_body_str) = split_headers_and_body(clean_end);
+                    let sub_headers = parse_unfolded_headers(sub_hdr_str);
+                    walk_mime_part_with_parsed_headers(
+                        &sub_headers,
+                        sub_body_str,
+                        depth + 1,
+                        compact_b64_scratch,
+                        decoded_scratch,
+                        text_body,
+                        html_body,
+                        attachments,
+                    );
                 }
             }
         }
         return;
     }
 
-    let filename = extract_header_param(&disposition, "filename")
-        .or_else(|| extract_header_param(&content_type_full, "name"));
-    let is_attachment =
-        disposition.to_ascii_lowercase().starts_with("attachment") || filename.is_some();
+    let filename = extract_header_param(disposition, "filename")
+        .or_else(|| extract_header_param(content_type_full, "name"));
+    let is_attachment = has_attachment_disposition_prefix(disposition) || filename.is_some();
 
-    let decoded = decode_transfer_body(body_str, &transfer_enc);
+    let decoded =
+        decode_transfer_body_slice(body_str, transfer_enc, compact_b64_scratch, decoded_scratch);
     if is_attachment {
         let mut hasher = Sha256::new();
-        hasher.update(&decoded);
+        hasher.update(decoded);
         let sha256 = hex::encode(hasher.finalize());
         attachments.push(ParsedMimeAttachmentWire {
             filename: filename.unwrap_or_else(|| "attachment.bin".to_owned()),
@@ -919,16 +1203,16 @@ fn walk_mime_part(
             content_id: headers
                 .get("content-id")
                 .map(|s| s.trim_matches(['<', '>']).to_owned()),
-            content_base64: BASE64_STANDARD.encode(&decoded),
+            content_base64: BASE64_STANDARD.encode(decoded),
             size_bytes: decoded.len(),
             sha256,
         });
     } else if mime_type == "text/html" {
         if html_body.is_none() {
-            *html_body = Some(String::from_utf8_lossy(&decoded).into_owned());
+            *html_body = Some(String::from_utf8_lossy(decoded).into_owned());
         }
     } else if text_body.is_none() {
-        *text_body = Some(String::from_utf8_lossy(&decoded).into_owned());
+        *text_body = Some(String::from_utf8_lossy(decoded).into_owned());
     }
 }
 
@@ -936,7 +1220,8 @@ pub fn parse_rfc5322_inbound_email(raw_mime: &str) -> Result<ParsedInboundEmailW
     if raw_mime.trim().is_empty() {
         return Err("Inbound MIME payload is empty".to_owned());
     }
-    let (hdr_block, _) = split_headers_and_body(raw_mime);
+    // Parse root headers once and reuse them directly for top-level MIME traversal.
+    let (hdr_block, root_body) = split_headers_and_body(raw_mime);
     let headers = parse_unfolded_headers(hdr_block);
     let from_list = headers
         .get("from")
@@ -965,9 +1250,14 @@ pub fn parse_rfc5322_inbound_email(raw_mime: &str) -> Result<ParsedInboundEmailW
     let mut text_body = None;
     let mut html_body = None;
     let mut attachments = Vec::new();
-    walk_mime_part(
-        raw_mime,
+    let mut compact_b64_scratch = Vec::new();
+    let mut decoded_scratch = Vec::new();
+    walk_mime_part_with_parsed_headers(
+        &headers,
+        root_body,
         0,
+        &mut compact_b64_scratch,
+        &mut decoded_scratch,
         &mut text_body,
         &mut html_body,
         &mut attachments,
@@ -994,27 +1284,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_and_queries_synthetic_mmdb_binary_trie() {
-        let mmdb = build_synthetic_mmdb(&[SyntheticMmdbEntry {
-            cidr: "198.41.0.0/24".to_owned(),
-            data: json!({
-                "country": { "iso_code": "KR" },
-                "city": { "names": { "en": "Seoul" } },
-                "autonomous_system_number": 4766,
-                "autonomous_system_organization": "KT Corp"
-            }),
-        }])
-        .expect("synthetic MMDB should build");
+    fn builds_and_queries_synthetic_mmdb_binary_trie_across_24_28_32_bit_and_ipv6_trees() {
+        for rec_size in [24usize, 28, 32] {
+            let mmdb = build_synthetic_mmdb_with_options(
+                &[SyntheticMmdbEntry {
+                    cidr: "198.41.0.0/24".to_owned(),
+                    data: json!({
+                        "country": { "iso_code": "KR" },
+                        "city": { "names": { "en": "Seoul" } },
+                        "autonomous_system_number": 4766,
+                        "autonomous_system_organization": "KT Corp"
+                    }),
+                }],
+                rec_size,
+                4,
+            )
+            .expect("synthetic MMDB should build");
 
-        let reader = MmdbBinaryReader::from_bytes(mmdb).expect("reader should open");
-        let hit = reader
-            .lookup("198.41.0.42")
-            .unwrap()
-            .expect("IP inside /24 should match");
-        assert_eq!(hit.country_code.as_deref(), Some("KR"));
-        assert_eq!(hit.city.as_deref(), Some("Seoul"));
-        assert_eq!(hit.asn.as_deref(), Some("AS4766 KT Corp"));
-        assert!(reader.lookup("8.8.8.8").unwrap().is_none());
+            let reader = MmdbBinaryReader::from_bytes(mmdb).expect("reader should open");
+            let hit = reader
+                .lookup("198.41.0.42")
+                .unwrap()
+                .expect("IP inside /24 should match");
+            assert_eq!(hit.country_code.as_deref(), Some("KR"));
+            assert_eq!(hit.city.as_deref(), Some("Seoul"));
+            assert_eq!(hit.asn.as_deref(), Some("AS4766 KT Corp"));
+            assert!(reader.lookup("8.8.8.8").unwrap().is_none());
+            // IPv6 query against an IPv4-only tree must cleanly return None
+            assert!(reader.lookup("2001:4860:4860::8888").unwrap().is_none());
+        }
+
+        // Verify IPv6 MMDB tree serving both native IPv6 and IPv4 / IPv4-mapped lookups
+        let ipv6_mmdb = build_synthetic_mmdb_with_options(
+            &[
+                SyntheticMmdbEntry {
+                    cidr: "2001:db8:abcd::/48".to_owned(),
+                    data: json!({ "country": { "iso_code": "JP" } }),
+                },
+                SyntheticMmdbEntry {
+                    cidr: "203.0.113.0/24".to_owned(),
+                    data: json!({ "country": { "iso_code": "SG" } }),
+                },
+            ],
+            28,
+            6,
+        )
+        .expect("IPv6 synthetic MMDB should build");
+        let v6_reader = MmdbBinaryReader::from_bytes(ipv6_mmdb).expect("IPv6 reader should open");
+        assert_eq!(
+            v6_reader
+                .lookup("2001:db8:abcd::1")
+                .unwrap()
+                .and_then(|r| r.country_code)
+                .as_deref(),
+            Some("JP")
+        );
+        assert_eq!(
+            v6_reader
+                .lookup("203.0.113.9")
+                .unwrap()
+                .and_then(|r| r.country_code)
+                .as_deref(),
+            Some("SG")
+        );
+        assert_eq!(
+            v6_reader
+                .lookup("::ffff:203.0.113.9")
+                .unwrap()
+                .and_then(|r| r.country_code)
+                .as_deref(),
+            Some("SG")
+        );
     }
 
     #[test]

@@ -106,15 +106,20 @@ export {
   assessGovernanceUpgrade,
   doctorProject,
   explainGraph,
+  formatAotTrustReportText,
   formatAspectInspectionText,
   formatDoctorCheck,
   formatGovernancePrSummaryMarkdown,
   formatGraph,
+  inspectAotTrustReport,
   inspectApplicationAspects,
   exportGraphDot,
   exportGraphMermaid,
 } from "./inspect";
 export type {
+  AotTrustInspectionReport,
+  AotTrustRouteInspection,
+  AotTrustSelectorInspection,
   AspectInspectionReport,
   AspectOperationInspection,
   GovernanceUpgradeAssessment,
@@ -270,6 +275,10 @@ export type {
   OpenApiOptions,
   OpenApiSecurityScheme,
   OpenApiServer,
+  ProvenanceFieldDescriptor,
+  ProvenanceNestedProperty,
+  ProvenanceScalarDomain,
+  RouteReturnProvenanceNode,
 } from "./types";
 export { inspectRouteContracts, validateRouteContracts } from "./route-contracts";
 export { validateEffectPolicies, validateJobPolicies } from "./effect-governance";
@@ -310,7 +319,7 @@ export {
   parseDataCatalogDocument,
   renderDataCatalog,
 } from "./data-catalog";
-export type { CompileDataCatalogInput, DataCatalogConfig, DataCatalogDocument, DataCatalogGap, RestExecutionSurface } from "./data-catalog";
+export type { CatalogNativeDbType, CompileDataCatalogInput, DataCatalogConfig, DataCatalogDocument, DataCatalogGap, RestExecutionSurface } from "./data-catalog";
 export {
   emitCatalogGrants,
   generateEnvModule,
@@ -353,6 +362,7 @@ export type {
   AsyncApiDiffResult,
   AsyncApiDocument,
   AsyncApiMessage,
+  AsyncApiMessageAotMetadata,
   AsyncApiOperation,
   AsyncApiOptions,
 } from "./asyncapi";
@@ -409,8 +419,30 @@ export type {
 export { SLICE_HYGIENE_DIAGNOSTIC_CODES, lintSliceHygiene } from "./slice-hygiene";
 export { CLIENT_QUERY_DIAGNOSTIC_CODES, lintClientDataQueries } from "./client-query-lint";
 export type { LintClientDataQueriesInput } from "./client-query-lint";
-export { checkGovernanceRatchet, runGitGovernanceRatchet } from "./governance-ratchet";
-export type { GovernanceRatchetInput, GovernanceRatchetResult } from "./governance-ratchet";
+export {
+  checkAotCoverageRatchet,
+  checkGovernanceRatchet,
+  checkSchemaContractRatchet,
+  detectSchemaContractWeakening,
+  runGitGovernanceRatchet,
+} from "./governance-ratchet";
+export type {
+  GovernanceRatchetInput,
+  GovernanceRatchetResult,
+  SchemaWeakeningFinding,
+} from "./governance-ratchet";
+export { buildTrustAxiomsManifest, renderTrustAxiomsManifest } from "./trust-axioms";
+export type {
+  AotFallbackAxiom,
+  AutoPromotedFieldProofEntry,
+  AutoPromotedRouteProof,
+  BuildTrustAxiomsOptions,
+  ExternalBoundaryAxiom,
+  ManualTrustedRouteAxiom,
+  OpaqueBoundaryAxiom,
+  SkippedAspectAxiom,
+  TrustAxiomsManifest,
+} from "./trust-axioms";
 export { resolveDefaultAspects } from "./default-aspects";
 export { runDeepGovernanceChecks } from "./deep-governance";
 export {
@@ -531,12 +563,20 @@ export type {
   StaticHttpDecoderKind,
 } from "./http-decoder-aot";
 export {
+  appendTrustPath,
+  buildCatalogFieldTrustPlan,
   canCompileStaticResponseSerializer,
+  canonicalFieldTrustSignature,
   compileStaticResponseSerializer,
+  escapeTrustPathSegment,
   renderInlineResponseSerializersBlock,
 } from "./response-serializer-aot";
 export type {
   CompiledStaticResponseSerializer,
+  FieldTrustDescriptor,
+  FieldTrustPlan,
+  ObjectRowTrustDescriptor,
+  ScalarFieldTrustDescriptor,
   StaticResponseSerializerEntry,
 } from "./response-serializer-aot";
 export {
@@ -578,6 +618,7 @@ export {
   extractCatalogRouteSchemas,
   extractStaticSchemaFromDeclaration,
   inspectAotCoverage,
+  routeReturnProvenanceKey,
   routeSchemaGraphKey,
 } from "./route-schema-aot";
 export type {
@@ -590,6 +631,7 @@ export type {
   CollectedCompiledRouteValidators,
   ExtractedStaticRouteSchema,
   JobContractBoundary,
+  ResponseSerializerTrustMode,
   RouteContractBoundary,
   StaticRouteSchemaSkipReason,
   StaticSchemaDeclarationResolver,

@@ -799,6 +799,46 @@ export const Head = createRouteDecorator("HEAD");
 export const Options = createRouteDecorator("OPTIONS");
 
 /**
+ * Declares a strongly-typed Server-Sent Events (`GET`, `text/event-stream`) route.
+ * Accepts `{ sse: EventChunkSchema | EventSchemaMap }` (or `{ response: EventChunkSchema }` shorthand).
+ */
+export function Sse<const Schemas extends RouteContractSchemas = RouteContractSchemas>(
+  path = "/",
+  options: RouteOptions<Schemas> = {} as RouteOptions<Schemas>,
+): MethodDecorator {
+  if (
+    options.sse === undefined
+    && options.ndjson === undefined
+    && options.response !== undefined
+    && options.responses === undefined
+  ) {
+    const { response, ...rest } = options;
+    return Get(path, { ...rest, sse: response } as RouteOptions<Schemas>);
+  }
+  return Get(path, options);
+}
+
+/**
+ * Declares a strongly-typed newline-delimited JSON (`GET`, `application/x-ndjson`) streaming route.
+ * Accepts `{ ndjson: ChunkSchema }` (or `{ response: ChunkSchema }` shorthand).
+ */
+export function Ndjson<const Schemas extends RouteContractSchemas = RouteContractSchemas>(
+  path = "/",
+  options: RouteOptions<Schemas> = {} as RouteOptions<Schemas>,
+): MethodDecorator {
+  if (
+    options.ndjson === undefined
+    && options.sse === undefined
+    && options.response !== undefined
+    && options.responses === undefined
+  ) {
+    const { response, ...rest } = options;
+    return Get(path, { ...rest, ndjson: response } as RouteOptions<Schemas>);
+  }
+  return Get(path, options);
+}
+
+/**
  * Sets a route title. Modeled after Angular Route.title.
  */
 export function Title(title: string): MethodDecorator {
