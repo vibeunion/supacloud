@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
 pub mod auth_and_functions;
+pub mod auth_gateway_broker;
 pub mod auth_surfaces;
 pub mod orgs_and_projects;
 pub mod platform_ops;
+pub mod runtime_material;
 pub mod sql_studio;
 pub mod state;
 pub mod tencent_sms;
@@ -441,6 +443,10 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             post(orgs_and_projects::rotate_project_api_keys),
         )
         .route(
+            "/v1/projects/{project_ref}/internal/runtime-env",
+            get(auth_gateway_broker::get_internal_runtime_env),
+        )
+        .route(
             "/v1/projects/{project_ref}/secrets",
             get(orgs_and_projects::list_project_secrets)
                 .post(orgs_and_projects::upsert_project_secrets),
@@ -735,10 +741,9 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             "/rest/v1/{*rest}",
             any(auth_and_functions::proxy_dataplane_compat),
         )
-        .route(
-            "/auth/v1/{*rest}",
-            any(auth_and_functions::proxy_dataplane_compat),
-        )
+        .route("/auth/v1", any(auth_gateway_broker::proxy_auth_v1))
+        .route("/auth/v1/", any(auth_gateway_broker::proxy_auth_v1))
+        .route("/auth/v1/{*rest}", any(auth_gateway_broker::proxy_auth_v1))
         .route(
             "/functions/v1/{*rest}",
             any(auth_and_functions::proxy_dataplane_compat),

@@ -480,4 +480,67 @@ mod tests {
         verify_application_activation_absent(&compiled_absent, &app_spec)
             .expect("app absence verified");
     }
+
+    #[test]
+    fn custom_functions_rate_limit_preserves_rust_data_gateway_project_ref_header() {
+        let mut custom_rl = BTreeMap::new();
+        custom_rl.insert(
+            "/functions/v1/nocr-lims-auth/*".to_owned(),
+            RateLimitWindowSpec {
+                second: 20,
+                minute: 200,
+                hour: 2_000,
+            },
+        );
+        let world = GatewayWorldState {
+            env: GatewayEnvironmentSpec {
+                base_domain: "supacloud.internal".to_owned(),
+                tls_issuer: "internal".to_owned(),
+                rust_data_gateway_enabled: true,
+                ..Default::default()
+            },
+            projects: vec![TenantProjectSpec {
+                project_ref: "demo".to_owned(),
+                postrust_port: 3001,
+                gotrue_port: 9999,
+                active_data_plane: "postrust".to_owned(),
+                dataplane_port: None,
+                rust_data_gateway_enabled: Some(true),
+                api_hosts: vec![
+                    "demo.api.supacloud.internal".to_owned(),
+                    "nocr.ai.xigu.team".to_owned(),
+                ],
+                auth_hosts: vec!["auth.demo.supacloud.internal".to_owned()],
+                studio_hosts: Vec::new(),
+                cors_origins_override: None,
+                rate_limit: None,
+                custom_path_rate_limits: custom_rl,
+                custom_gateway_routes: Vec::new(),
+                external_auth: None,
+                delivery_optimization: Default::default(),
+                allowed_ips: Vec::new(),
+                extra_data_dials: Vec::new(),
+            }],
+            frontends: Vec::new(),
+            applications: Vec::new(),
+            certificates: Vec::new(),
+            global_custom_routes: Vec::new(),
+        };
+
+        let compiled = compile_world_to_pingap(&world).expect("compile world");
+        let custom_loc = compiled
+            .locations
+            .iter()
+            .find(|(name, _)| name.starts_with("loc_custom_rl_demo_"))
+            .map(|(_, loc)| loc)
+            .expect("custom rate-limit location");
+        let headers = custom_loc
+            .proxy_set_headers
+            .as_ref()
+            .expect("proxy_set_headers");
+        assert!(
+            headers.iter().any(|h| h == "x-supacloud-project-ref: demo"),
+            "expected x-supacloud-project-ref header in {headers:?}"
+        );
+    }
 }

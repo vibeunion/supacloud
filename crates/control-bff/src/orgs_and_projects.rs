@@ -1,6 +1,7 @@
 use crate::state::{
     authorize_admin, authorize_project_route, json_error, now_utc_iso, ControlBffState,
-    OrganizationItem, OrganizationMemberItem, OrganizationTeamItem, SecretMetadataItem,
+    OrganizationItem, OrganizationMemberItem, OrganizationTeamItem, ProjectRuntimeMaterialRecord,
+    SecretMetadataItem,
 };
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -399,10 +400,29 @@ pub async fn create_project(
     if guard.projects.contains_key(&project_ref) {
         return json_error(StatusCode::CONFLICT, "409", "Project ref already exists");
     }
+    let jwt_secret = format!("jwt_{}_{}", project_ref, Uuid::new_v4().simple());
+    let anon_key =
+        crate::auth_gateway_broker::mint_hs256_project_role_jwt(&project_ref, "anon", &jwt_secret);
+    let service_role_key = crate::auth_gateway_broker::mint_hs256_project_role_jwt(
+        &project_ref,
+        "service_role",
+        &jwt_secret,
+    );
     guard.projects.insert(project_ref.clone(), entry.clone());
     guard
         .project_api_keys
         .insert(project_ref.clone(), (pub_key.clone(), sec_key.clone()));
+    guard.project_runtime_materials.insert(
+        project_ref.clone(),
+        ProjectRuntimeMaterialRecord {
+            jwt_secret,
+            anon_key,
+            service_role_key,
+            publishable_key: pub_key.clone(),
+            secret_key: sec_key.clone(),
+            ..ProjectRuntimeMaterialRecord::default()
+        },
+    );
 
     (
         StatusCode::CREATED,
@@ -540,6 +560,10 @@ pub async fn rotate_project_api_keys(
     guard
         .project_api_keys
         .insert(project_ref.clone(), (next_pub.clone(), next_sec.clone()));
+    if let Some(mat) = guard.project_runtime_materials.get_mut(&project_ref) {
+        mat.publishable_key = next_pub.clone();
+        mat.secret_key = next_sec.clone();
+    }
     Json(serde_json::json!({
         "ref": project_ref,
         "publishable_key": next_pub,

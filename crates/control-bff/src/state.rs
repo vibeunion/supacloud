@@ -102,6 +102,22 @@ pub struct NotebookItem {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProjectRuntimeMaterialRecord {
+    pub jwt_secret: String,
+    pub anon_key: String,
+    pub service_role_key: String,
+    pub publishable_key: String,
+    pub secret_key: String,
+    pub gotrue_url: Option<String>,
+    pub postrust_port: Option<u16>,
+    pub gotrue_port: Option<u16>,
+    pub site_url: Option<String>,
+    pub uri_allow_list: Option<String>,
+    pub api_url: Option<String>,
+    pub config: serde_json::Value,
+}
+
 #[derive(Default)]
 pub struct InMemoryBffStore {
     pub organizations: BTreeMap<String, OrganizationItem>,
@@ -109,6 +125,7 @@ pub struct InMemoryBffStore {
     pub org_teams: BTreeMap<String, Vec<OrganizationTeamItem>>,
     pub projects: BTreeMap<String, ProjectCatalogEntry>,
     pub project_api_keys: BTreeMap<String, (String, String)>,
+    pub project_runtime_materials: BTreeMap<String, ProjectRuntimeMaterialRecord>,
     pub project_secrets: BTreeMap<String, BTreeMap<String, (String, String)>>,
     pub control_secrets: BTreeMap<String, BTreeMap<(String, String), String>>,
     pub auth_configs: BTreeMap<String, serde_json::Value>,
@@ -149,6 +166,8 @@ pub struct ControlBffState {
     pub data_gateway_url: String,
     pub opsd_url: String,
     pub tencent_sms_endpoint: String,
+    pub auth_runtime_owner_ref: Option<String>,
+    pub master_token: Option<String>,
     pub http: reqwest::Client,
     pub ops: Arc<dyn PlatformOps>,
     pub mem: Mutex<InMemoryBffStore>,
@@ -177,6 +196,18 @@ impl ControlBffState {
                 created_at: now_iso,
             },
         );
+        let inherited_master = auth.master_token().map(str::to_owned).or_else(|| {
+            std::env::var("SUPACLOUD_GOTRUE_OPERATOR_TOKEN")
+                .or_else(|_| std::env::var("MASTER_TOKEN"))
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
+        let auth_runtime_owner_ref = std::env::var("SUPACLOUD_AUTH_RUNTIME_OWNER_REF")
+            .or_else(|_| std::env::var("AUTH_RUNTIME_OWNER_REF"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
         Self {
             auth,
             meta_pool,
@@ -192,6 +223,8 @@ impl ControlBffState {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| "https://sms.tencentcloudapi.com/".to_owned()),
+            auth_runtime_owner_ref,
+            master_token: inherited_master,
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
@@ -214,6 +247,18 @@ impl ControlBffState {
 
     pub fn with_tencent_sms_endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.tencent_sms_endpoint = endpoint.into();
+        self
+    }
+
+    pub fn with_auth_runtime_owner_ref(mut self, owner_ref: Option<String>) -> Self {
+        self.auth_runtime_owner_ref = owner_ref
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    pub fn with_master_token(mut self, token: Option<String>) -> Self {
+        self.master_token = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         self
     }
 }

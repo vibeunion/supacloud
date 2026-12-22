@@ -49,12 +49,24 @@ pub async fn get_auth_runtime(
         .keys()
         .filter(|(p, _)| p == &project_ref)
         .count();
+    let owner_ref = state.auth_runtime_owner_ref.clone();
+    let (mode, authority_ref) = match owner_ref.as_deref() {
+        None => ("local", project_ref.clone()),
+        Some(owner) if owner == project_ref => ("owner", project_ref.clone()),
+        Some(owner) => ("shared", owner.to_owned()),
+    };
+    let shared = mode == "shared";
     Json(json!({
         "project_ref": project_ref,
+        "mode": mode,
+        "authority_project_ref": authority_ref,
+        "owner_project_ref": owner_ref,
+        "local_gotrue_enabled": !shared,
+        "public_auth_route": if shared { "owner_proxy" } else { "local_gotrue" },
         "engine": "gotrue",
         "status": "ACTIVE_HEALTHY",
         "jwt_aud": "authenticated",
-        "issuer": format!("/auth/v1"),
+        "issuer": "/auth/v1",
         "active_deletion_fences": fence_count,
     }))
     .into_response()

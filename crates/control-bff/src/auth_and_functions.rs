@@ -318,7 +318,7 @@ pub async fn delete_auth_user_fenced(
     .into_response()
 }
 
-async fn persist_deletion_fence(
+pub(crate) async fn persist_deletion_fence(
     state: &ControlBffState,
     record: &UserDeletionFenceRecord,
     request_id: &str,
