@@ -8083,7 +8083,7 @@ dependencies = [
 
 [[package]]
 name = "supacloud-platformd"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "hex",

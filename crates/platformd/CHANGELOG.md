@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.2.1...management-api-v0.2.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **postrust:** default host installs to v3.5.0+supacloud.2 ([#3375](https://github.com/vibeunion/supacloud/issues/3375)) ([9799ece](https://github.com/vibeunion/supacloud/commit/9799ecee7bdbd2484999f0868f841c2e17d74c2a))
+
 ## [0.2.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.2.0...management-api-v0.2.1) (2026-12-22)
 
 
