@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.40.0...delivery-v0.40.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **postrust:** default host installs to v3.5.0+supacloud.2 ([#3375](https://github.com/vibeunion/supacloud/issues/3375)) ([9799ece](https://github.com/vibeunion/supacloud/commit/9799ecee7bdbd2484999f0868f841c2e17d74c2a))
+
 ## [0.40.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.39.0...delivery-v0.40.0) (2026-12-22)
 
 

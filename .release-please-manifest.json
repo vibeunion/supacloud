@@ -12,7 +12,7 @@
   "packages/commands": "0.20.0",
   "packages/app-svelte": "0.15.0",
   "packages/app": "0.55.0",
-  "packages/delivery": "0.40.0",
+  "packages/delivery": "0.40.1",
   "packages/compiler": "0.92.1",
   "packages/elysia": "0.60.2",
   "packages/db": "0.42.2",
@@ -22,5 +22,5 @@
   "packages/approval": "0.4.0",
   "packages/worker": "0.6.0",
   "packages/host": "0.6.1",
-  "crates/platformd": "0.2.1"
+  "crates/platformd": "0.2.2"
 }
