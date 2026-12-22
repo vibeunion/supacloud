@@ -30,6 +30,20 @@ fn short_sha256(input: &str) -> String {
     hex_str[..8].to_owned()
 }
 
+/// Legacy Caddy Syntax placeholders that may still be present in persisted
+/// custom gateway route headers are normalized to the exact Pingap dynamic
+/// header tags (`$host`, `$scheme`). Pingap only substitutes a header value
+/// when the whole value is a recognized tag; anything else is forwarded as a
+/// literal and rejected by strict upstreams (for example GoTrue's Host check).
+fn normalize_custom_route_header_value(raw: &str) -> String {
+    match raw.trim() {
+        "{http.request.host}" => "$host".to_owned(),
+        "{http.request.scheme}" => "$scheme".to_owned(),
+        "{http.request.remote_addr}" => "$remote_addr".to_owned(),
+        _ => raw.to_owned(),
+    }
+}
+
 fn convert_path_pattern(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "/*" || trimmed == "*" {
@@ -1607,10 +1621,14 @@ fn compile_custom_gateway_route(
     } else {
         return;
     };
-    let explicit_host = route
+    let normalized_headers: BTreeMap<String, String> = route
         .headers
+        .iter()
+        .map(|(k, v)| (k.clone(), normalize_custom_route_header_value(v)))
+        .collect();
+    let explicit_host = normalized_headers
         .get("Host")
-        .or_else(|| route.headers.get("host"));
+        .or_else(|| normalized_headers.get("host"));
     let up_name = b.register_upstream(
         &dial,
         route.upstream_tls,
@@ -1624,7 +1642,7 @@ fn compile_custom_gateway_route(
         "X-Forwarded-Host: $host".to_owned(),
         "X-Forwarded-Proto: $scheme".to_owned(),
     ];
-    for (k, v) in &route.headers {
+    for (k, v) in &normalized_headers {
         if !k.eq_ignore_ascii_case("host") {
             proxy_headers.push(format!("{k}: {v}"));
         }
@@ -1858,6 +1876,93 @@ fn compile_application_activation(b: &mut ConfigBuilder, app: &ApplicationActiva
                 remark: Some(format!("@id:{child_id}")),
                 ..Default::default()
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{GatewayEnvironmentSpec, TenantProjectSpec};
+
+    fn minimal_world_with_custom_route(route: CustomGatewayRouteSpec) -> GatewayWorldState {
+        GatewayWorldState {
+            env: GatewayEnvironmentSpec {
+                base_domain: "supacloud.internal".to_owned(),
+                ..Default::default()
+            },
+            projects: vec![TenantProjectSpec {
+                project_ref: "demo".to_owned(),
+                postrust_port: 3001,
+                gotrue_port: 3002,
+                active_data_plane: "postrust".to_owned(),
+                dataplane_port: None,
+                rust_data_gateway_enabled: None,
+                api_hosts: vec!["demo.api.supacloud.internal".to_owned()],
+                auth_hosts: vec!["auth.demo.supacloud.internal".to_owned()],
+                studio_hosts: Vec::new(),
+                cors_origins_override: None,
+                rate_limit: None,
+                custom_path_rate_limits: BTreeMap::new(),
+                custom_gateway_routes: vec![route],
+                external_auth: None,
+                delivery_optimization: Default::default(),
+                allowed_ips: Vec::new(),
+                extra_data_dials: Vec::new(),
+            }],
+            frontends: Vec::new(),
+            applications: Vec::new(),
+            certificates: Vec::new(),
+            global_custom_routes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn custom_route_headers_normalize_legacy_caddy_placeholders() {
+        let mut headers = BTreeMap::new();
+        headers.insert("Host".to_owned(), "{http.request.host}".to_owned());
+        headers.insert(
+            "X-Forwarded-Host".to_owned(),
+            "{http.request.host}".to_owned(),
+        );
+        headers.insert(
+            "X-Forwarded-Proto".to_owned(),
+            "{http.request.scheme}".to_owned(),
+        );
+        let route = CustomGatewayRouteSpec {
+            id: "supauth-gotrue".to_owned(),
+            hosts: vec!["auth.example.test".to_owned()],
+            paths: vec!["/auth/v1*".to_owned()],
+            upstream_dial: Some("127.0.0.1:3367".to_owned()),
+            headers,
+            enabled: true,
+            ..Default::default()
+        };
+        let compiled = compile_world_to_pingap(&minimal_world_with_custom_route(route))
+            .expect("compile world");
+        let location = compiled
+            .locations
+            .iter()
+            .find(|(name, _)| name.contains("route-custom-gateway-demo-supauth-gotrue"))
+            .map(|(_, loc)| loc)
+            .expect("custom route location");
+        let proxy_headers = location
+            .proxy_set_headers
+            .as_ref()
+            .expect("proxy_set_headers");
+        assert!(
+            proxy_headers.iter().any(|h| h == "Host: $host"),
+            "expected normalized Host header in {proxy_headers:?}"
+        );
+        assert!(
+            proxy_headers
+                .iter()
+                .any(|h| h == "X-Forwarded-Proto: $scheme"),
+            "expected normalized proto header in {proxy_headers:?}"
+        );
+        assert!(
+            !proxy_headers.iter().any(|h| h.contains("{http.request.")),
+            "legacy Caddy placeholder leaked into {proxy_headers:?}"
         );
     }
 }
