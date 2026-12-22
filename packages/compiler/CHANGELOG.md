@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.92.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.91.0...compiler-v0.92.0) (2026-12-22)
+
+
+### Features
+
+* **app,compiler,data-gateway:** add @Sse/@Ndjson catalog AOT promotion, P0-P3 projections, SC4234-SC4236 ratchet & zero-alloc data kernels ([#3355](https://github.com/vibeunion/supacloud/issues/3355)) ([6e57615](https://github.com/vibeunion/supacloud/commit/6e5761568dac853e7a8c83225273ff0e7ca25081))
+
+
+### Bug Fixes
+
+* **compiler:** drop unused route-schema-aot imports from OpenAPI codegen ([dee3aef](https://github.com/vibeunion/supacloud/commit/dee3aef8649650e3fc746f172adc7fa1ee6db05b))
+* **quality:** resolve open GitHub Code Quality findings ([#3359](https://github.com/vibeunion/supacloud/issues/3359)) ([1268ece](https://github.com/vibeunion/supacloud/commit/1268ece07da64a007ad17e8b80cb0d38dbb164b2))
+
 ## [0.91.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.90.0...compiler-v0.91.0) (2026-12-22)
 
 
