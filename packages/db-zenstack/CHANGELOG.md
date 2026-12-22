@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.9.0...db-zenstack-v0.9.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.9 in peer range and block npm publish on mismatch ([#3365](https://github.com/vibeunion/supacloud/issues/3365)) ([bcbe619](https://github.com/vibeunion/supacloud/commit/bcbe619c01faacdc53580e95309dd75b82fbffdb))
+
 ## [0.9.0](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.8.1...db-zenstack-v0.9.0) (2026-12-21)
 
 
