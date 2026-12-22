@@ -67,6 +67,34 @@ describe("edge-runtime outbound egress policy", () => {
     expect(isBlockedEdgeOutboundAddress("8.8.8.8")).toBe(false);
   });
 
+  test("rejects explicit policy denials before DNS lookup", async () => {
+    const lookedUp: string[] = [];
+    const lookupImpl = async (host: string) => {
+      lookedUp.push(host);
+      throw new Error("DNS lookup should not run for a denied host");
+    };
+
+    const capabilityFetcher = createEdgeOutboundFetch(
+      (async () => new Response("ok")) as typeof globalThis.fetch,
+      { allowedHosts: ["allowed.example.com"], lookupImpl },
+    );
+    await expect(capabilityFetcher("https://blocked.example.com/")).rejects.toThrow("Function capability policy");
+
+    const allowlistFetcher = createEdgeOutboundFetch(
+      (async () => new Response("ok")) as typeof globalThis.fetch,
+      { mode: "allowlist", policyAllowedHosts: ["allowed.example.com"], lookupImpl },
+    );
+    await expect(allowlistFetcher("https://blocked.example.com/")).rejects.toThrow("allowlist");
+
+    const denylistFetcher = createEdgeOutboundFetch(
+      (async () => new Response("ok")) as typeof globalThis.fetch,
+      { deniedHosts: ["blocked.example.com"], lookupImpl },
+    );
+    await expect(denylistFetcher("https://blocked.example.com/")).rejects.toThrow("denied");
+
+    expect(lookedUp).toEqual([]);
+  });
+
   test("enforces project egress mode allowlist, deniedHosts, and allowedPorts", async () => {
     const safeFetch = createEdgeOutboundFetch(
       (async () => new Response("ok", { status: 200 })) as typeof globalThis.fetch,

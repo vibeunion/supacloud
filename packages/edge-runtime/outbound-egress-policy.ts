@@ -187,25 +187,19 @@ export async function validateEdgeOutboundUrl(
     }
   }
 
+  const literalFamily = isIP(hostname);
   if (!options.allowPrivate && !isTrustedOrigin) {
     if (BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost")) {
       throw new Error(`Outbound private or local host is blocked by egress policy: ${url.hostname}`);
     }
 
-    const literalFamily = isIP(hostname);
-    if (literalFamily) {
-      if (isBlockedEdgeOutboundAddress(hostname)) {
-        throw new Error(`Outbound private IP is blocked by egress policy: ${hostname}`);
-      }
-    } else {
-      const dnsLookup = options.lookupImpl ?? (async (host: string) => lookup(host, { all: true, verbatim: true }));
-      const resolved = await dnsLookup(hostname).catch(() => [] as Array<{ address: string }>);
-      if (resolved.some((entry) => isBlockedEdgeOutboundAddress(entry.address))) {
-        throw new Error(`Outbound host resolved to a blocked private address: ${hostname}`);
-      }
+    if (literalFamily && isBlockedEdgeOutboundAddress(hostname)) {
+      throw new Error(`Outbound private IP is blocked by egress policy: ${hostname}`);
     }
   }
 
+  // Reject explicit policy denials before resolving DNS. This avoids waiting on
+  // hostname resolution (or leaking lookups) for hosts the policy already forbids.
   if (!isTrustedOrigin && options.deniedHosts && options.deniedHosts.length > 0) {
     if (options.deniedHosts.some((pattern) => matchesHostPattern(hostname, pattern))) {
       throw new Error(`Outbound host is denied by project egress policy: ${url.hostname}`);
@@ -223,6 +217,14 @@ export async function validateEdgeOutboundUrl(
     const permitted = options.allowedHosts.some((pattern) => matchesHostPattern(hostname, pattern));
     if (!permitted) {
       throw new Error(`Outbound host is not allowed by Function capability policy: ${url.hostname}`);
+    }
+  }
+
+  if (!options.allowPrivate && !isTrustedOrigin && !literalFamily) {
+    const dnsLookup = options.lookupImpl ?? (async (host: string) => lookup(host, { all: true, verbatim: true }));
+    const resolved = await dnsLookup(hostname).catch(() => [] as Array<{ address: string }>);
+    if (resolved.some((entry) => isBlockedEdgeOutboundAddress(entry.address))) {
+      throw new Error(`Outbound host resolved to a blocked private address: ${hostname}`);
     }
   }
 
