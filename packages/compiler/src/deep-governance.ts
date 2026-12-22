@@ -156,10 +156,21 @@ export async function runDeepGovernanceChecks(input: {
         for (const f of sqlFiles) migrationChunks.push(f.content);
       }
       const combinedMigrationSql = migrationChunks.join("\n");
+      let policyRlsDeferred = false;
+      const databaseSourcesPath = join(projectRoot, "database.sources.json");
+      if (existsSync(databaseSourcesPath)) {
+        try {
+          const parsedSources = JSON.parse(await readFile(databaseSourcesPath, "utf8")) as { policyRls?: unknown };
+          policyRlsDeferred = parsedSources?.policyRls === "deferred";
+        } catch {
+          // Invalid database.sources.json is validated by @supacloud/db check.
+        }
+      }
       const rlsInputHash = sha256Hex(JSON.stringify({
         relZmodel,
         zmodelText,
         hasSqlDir,
+        policyRlsDeferred,
         combinedMigrationSql,
         hasCatalogModels: Boolean(catalog?.models?.length),
       }));
@@ -167,18 +178,20 @@ export async function runDeepGovernanceChecks(input: {
         diagnostics.push(...cloneDiagnostics(stageCache.rlsIndexLint.diagnostics));
       } else {
         let projectedPolicies: RlsIndexLintPolicyInput[] = [];
-        try {
-          const { emitPolicyRls } = await import("@supacloud/db/source-contracts");
-          const emitted = emitPolicyRls(zmodelText, { roles: ["anon", "authenticated"] });
-          projectedPolicies = [...emitted.policies];
-        } catch {
-          // Policy projection syntax errors are reported by source-contracts / catalog compilation.
+        if (!policyRlsDeferred) {
+          try {
+            const { emitPolicyRls } = await import("@supacloud/db/source-contracts");
+            const emitted = emitPolicyRls(zmodelText, { roles: ["anon", "authenticated"] });
+            projectedPolicies = [...emitted.policies];
+          } catch {
+            // Policy projection syntax errors are reported by source-contracts / catalog compilation.
+          }
         }
         const lintInput = {
           file: relZmodel,
           zmodelText,
           ...(catalog?.models ? { models: catalog.models } : {}),
-          ...(hasSqlDir && projectedPolicies.length > 0 ? { policies: projectedPolicies } : {}),
+          ...(hasSqlDir && !policyRlsDeferred && projectedPolicies.length > 0 ? { policies: projectedPolicies } : {}),
           ...(combinedMigrationSql ? { indexSql: combinedMigrationSql, policySql: combinedMigrationSql } : {}),
         };
         const rlsDiagnostics = [

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { runDeepGovernanceChecks } from "./deep-governance";
-import { extractPredicateColumnsFromRlsExpr, lintRlsIndexes } from "./rls-index-lint";
+import { extractPredicateColumnsFromRlsExpr, lintRlsIndexes, lintSplinterRules } from "./rls-index-lint";
 
 test("lintRlsIndexes flags unindexed RLS predicate columns and spares PK/unique/leading indexed columns", () => {
   const zmodel = `
@@ -140,6 +140,100 @@ model Ticket {
     const sc4101After = afterIndex.filter((d) => d.errorCode === "SC4101");
     expect(sc4101After).toHaveLength(1);
     expect(sc4101After[0]?.message).toContain('"owner_id"');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("lintRlsIndexes skips platform-managed schemas such as storage.objects", () => {
+  const diagnostics = lintRlsIndexes({
+    file: "zenstack/schema.zmodel",
+    policySql: `
+      CREATE POLICY starter_attachment_read ON storage.objects FOR SELECT TO authenticated
+        USING (bucket_id = 'review-attachments');
+      CREATE POLICY starter_attachment_owner_fence ON storage.objects AS RESTRICTIVE FOR ALL TO authenticated
+        USING (bucket_id <> 'review-attachments' OR split_part(name, '/', 1) = (SELECT auth.uid())::text);
+    `,
+  });
+
+  expect(diagnostics.filter((d) => d.code === "database-rls-missing-index")).toHaveLength(0);
+});
+
+test("lintSplinterRules scopes SC4237 to exposed client roles and exempts restrictive-fenced row-lock UPDATE policies", () => {
+  const diagnostics = lintSplinterRules({
+    file: "zenstack/schema.zmodel",
+    policySql: `
+      -- Internal NOLOGIN backend roles should not trigger client-exposed 0024_rls_policy_always_true
+      CREATE POLICY backend_insert ON public.starter_attachments FOR INSERT TO starter_review_http WITH CHECK (true);
+      CREATE POLICY backend_update ON public.starter_reviews FOR UPDATE TO starter_review_http, starter_review_worker USING (true);
+
+      -- Exposed role UPDATE USING (true) fenced by AS RESTRICTIVE ... WITH CHECK (false) is a read-only row lock
+      CREATE POLICY auth_lock ON public.starter_application FOR UPDATE TO authenticated USING (true);
+      CREATE POLICY auth_lock_immutable ON public.starter_application AS RESTRICTIVE FOR UPDATE TO authenticated USING (true) WITH CHECK (false);
+
+      -- Genuine exposed client always-true write bypass must still trigger SC4237
+      CREATE POLICY public_open_insert ON public.notes FOR INSERT TO authenticated WITH CHECK (true);
+    `,
+  });
+
+  const alwaysTrue = diagnostics.filter((d) => d.code === "database-rls-policy-always-true");
+  expect(alwaysTrue).toHaveLength(1);
+  expect(alwaysTrue[0]?.message).toContain('"public_open_insert"');
+  expect(alwaysTrue[0]?.message).toContain('role "authenticated"');
+});
+
+test("runDeepGovernance skips projected ZModel policies when database.sources.json sets policyRls to deferred", async () => {
+  const root = await mkdtemp(join(tmpdir(), "supacloud-rls-deferred-"));
+  try {
+    await mkdir(join(root, "src"), { recursive: true });
+    await mkdir(join(root, "zenstack"), { recursive: true });
+    await mkdir(join(root, "migrations"), { recursive: true });
+    await writeFile(
+      join(root, "database.sources.json"),
+      JSON.stringify({ version: 1, policyRls: "deferred" }, null, 2),
+      "utf8",
+    );
+    await writeFile(
+      join(root, "zenstack/schema.zmodel"),
+      `
+        model Review {
+          id String @id
+          ownerId String @map("owner_id")
+          @@map("starter_reviews")
+          @@allow("read", auth() != null)
+        }
+      `,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "migrations/001_rls.sql"),
+      `
+        CREATE POLICY starter_review_read ON public.starter_reviews FOR SELECT TO authenticated
+          USING (owner_id = (SELECT auth.uid())::text);
+      `,
+      "utf8",
+    );
+
+    const emptyGraph: ApplicationGraph = {
+      modules: [],
+      externalTokens: [],
+      tokenNames: {},
+      entry: "src/application.ts",
+    };
+
+    const diagnostics = await runDeepGovernanceChecks({
+      graph: emptyGraph,
+      options: {
+        rootDir: join(root, "src"),
+        outDir: join(root, "generated"),
+        zmodel: "zenstack/schema.zmodel",
+      },
+    });
+
+    const multiplePermissive = diagnostics.filter(
+      (d) => d.code === "database-rls-multiple-permissive-policies",
+    );
+    expect(multiplePermissive).toHaveLength(0);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

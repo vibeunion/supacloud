@@ -526,8 +526,19 @@ export function lintRlsIndexes(input: LintRlsIndexesInput): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const emittedKeys = new Set<string>();
 
+  const PLATFORM_MANAGED_SCHEMAS = new Set([
+    "storage",
+    "auth",
+    "realtime",
+    "vault",
+    "pgmq",
+    "pg_catalog",
+    "information_schema",
+  ]);
+
   for (const policy of allPolicies) {
     const schema = normalizeIdent(policy.schema || "public");
+    if (PLATFORM_MANAGED_SCHEMAS.has(schema.toLowerCase())) continue;
     const table = normalizeIdent(policy.table);
     const key = tableKey(schema, table);
     const knownColumns = columnsByTable.get(key);
@@ -623,6 +634,24 @@ function isTriviallyAlwaysTrueSqlPredicate(rawExpr: string | undefined): boolean
     || normalized === "true::bool"
     || normalized === "1 = 1"
     || normalized === "1=1"
+  );
+}
+
+function isTriviallyAlwaysFalseSqlPredicate(rawExpr: string | undefined): boolean {
+  if (!rawExpr) return false;
+  let s = stripSqlCommentsOnly(rawExpr).trim();
+  while (s.startsWith("(") && s.endsWith(")")) {
+    const balanced = extractBalancedParen(s, 0);
+    if (!balanced || balanced.endIndex !== s.length - 1) break;
+    s = balanced.content.trim();
+  }
+  const normalized = s.replace(/\s+/g, " ").toLowerCase();
+  return (
+    normalized === "false"
+    || normalized === "false::boolean"
+    || normalized === "false::bool"
+    || normalized === "1 = 0"
+    || normalized === "1=0"
   );
 }
 
@@ -873,23 +902,45 @@ export function lintSplinterRules(input: LintRlsIndexesInput): Diagnostic[] {
   }
 
   // Rule 4: 0024_rls_policy_always_true (SC4237)
+  // Align with Supabase Splinter 0024: only flag client-exposed / public roles
+  // (anon, authenticated, public, authenticator), not internal NOLOGIN backend roles,
+  // and exempt UPDATE USING (true) row-lock policies fenced by AS RESTRICTIVE ... WITH CHECK (false).
+  const EXPOSED_CLIENT_RLS_ROLES = new Set(["public", "anon", "authenticated", "authenticator"]);
+  const hasRestrictiveWriteDeny = (schema: string, table: string, role: string, cmd: RlsPolicySqlCommand): boolean => {
+    const targetCmds = expandPolicyCommands(cmd).filter((c) => c !== "select");
+    return dedupedPolicies.some((candidate) => {
+      if (candidate.permissive !== false) return false;
+      if ((candidate.schema ?? "public") !== schema || candidate.table !== table) return false;
+      const candRole = (candidate.role ?? "public").toLowerCase();
+      if (candRole !== role && candRole !== "public") return false;
+      const candCmds = expandPolicyCommands(candidate.command);
+      if (!targetCmds.every((c) => candCmds.includes(c))) return false;
+      return isTriviallyAlwaysFalseSqlPredicate(candidate.checkExpr);
+    });
+  };
+
   for (const policy of dedupedPolicies) {
     if (policy.permissive === false) continue;
     const role = (policy.role ?? "public").toLowerCase();
-    if (role === "service_role" || role === "postgres" || role === "supabase_admin") continue;
+    if (!EXPOSED_CLIENT_RLS_ROLES.has(role)) continue;
     const cmd = policy.command ?? "all";
     if (cmd === "select") continue;
 
+    const schema = policy.schema ?? "public";
+    const table = policy.table;
     const usingAlwaysTrue = isTriviallyAlwaysTrueSqlPredicate(policy.usingExpr);
     const checkAlwaysTrue = isTriviallyAlwaysTrueSqlPredicate(policy.checkExpr);
+    const fencedRowLockUpdate =
+      cmd === "update" && usingAlwaysTrue && !checkAlwaysTrue && hasRestrictiveWriteDeny(schema, table, role, "update");
     const triggered =
-      (cmd === "insert" && checkAlwaysTrue)
-      || (cmd === "delete" && usingAlwaysTrue)
-      || ((cmd === "update" || cmd === "all") && (usingAlwaysTrue || checkAlwaysTrue));
+      !fencedRowLockUpdate
+      && (
+        (cmd === "insert" && checkAlwaysTrue)
+        || (cmd === "delete" && usingAlwaysTrue)
+        || ((cmd === "update" || cmd === "all") && (usingAlwaysTrue || checkAlwaysTrue))
+      );
 
     if (triggered) {
-      const schema = policy.schema ?? "public";
-      const table = policy.table;
       diagnostics.push({
         severity: "warn",
         code: "database-rls-policy-always-true",
