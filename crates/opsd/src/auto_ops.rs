@@ -146,6 +146,9 @@ fn parse_env_file(path: &Path) -> BTreeMap<String, String> {
     parse_env_content(&content)
 }
 
+// Applies systemd EnvironmentFile quote semantics to every key: double quoted
+// values decode the standard escapes handled by systemd, while single quoted
+// values are literal. Existing unquoted values are preserved as-is.
 fn parse_env_content(content: &str) -> BTreeMap<String, String> {
     let mut values = BTreeMap::new();
     for line in content.lines() {
@@ -176,6 +179,8 @@ fn parse_env_content(content: &str) -> BTreeMap<String, String> {
     values
 }
 
+// Mirrors systemd's double-quote unescaping (\\, \", \n, \t, \r); unknown
+// escapes and a trailing backslash are preserved verbatim.
 fn unescape_systemd_double_quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars();
@@ -217,25 +222,37 @@ fn opaque_key_entry(
     })
 }
 
+fn parse_jwks_key_values(raw: &str) -> Option<Vec<serde_json::Value>> {
+    let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    match value {
+        serde_json::Value::Object(mut map) => map.remove("keys")?.as_array().cloned(),
+        serde_json::Value::Array(keys) => Some(keys),
+        _ => None,
+    }
+}
+
 fn parse_public_jwks(env: &BTreeMap<String, String>) -> Vec<JwksRsaOrEcPublicKey> {
     // Tenant env carries the public JWKS under JWT_JWKS as {"keys": [...]}
     // (including legacy symmetric "oct" keys that must never enter the snapshot).
-    // Keep JWT_KEYS array parsing for legacy local-auth env files.
-    let keys = env
-        .get("JWT_JWKS")
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|value| match value {
-            serde_json::Value::Object(mut map) => map.remove("keys"),
-            serde_json::Value::Array(keys) => Some(serde_json::Value::Array(keys)),
-            _ => None,
-        })
-        .and_then(|value| value.as_array().cloned())
-        .or_else(|| {
-            env.get("JWT_KEYS")
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-                .and_then(|value| value.as_array().cloned())
-        })
-        .unwrap_or_default();
+    // Keep JWT_KEYS array parsing for legacy local-auth env files, but surface a
+    // malformed JWT_JWKS rather than silently masking it with legacy keys.
+    let keys = match env.get("JWT_JWKS") {
+        Some(raw) => match parse_jwks_key_values(raw) {
+            Some(keys) => keys,
+            None => {
+                tracing::warn!(
+                    "JWT_JWKS is present but malformed; falling back to legacy JWT_KEYS"
+                );
+                env.get("JWT_KEYS")
+                    .and_then(|raw| parse_jwks_key_values(raw))
+                    .unwrap_or_default()
+            }
+        },
+        None => env
+            .get("JWT_KEYS")
+            .and_then(|raw| parse_jwks_key_values(raw))
+            .unwrap_or_default(),
+    };
     let mut out = Vec::new();
     for key in keys {
         let Some(obj) = key.as_object() else {
@@ -601,6 +618,18 @@ PLAIN=value
     }
 
     #[test]
+    fn parse_env_content_preserves_unknown_escapes_and_literal_single_quotes() {
+        let env = parse_env_content(
+            r#"
+DOUBLE="a\qb\\c\"d"
+SINGLE='C:\temp\n'
+"#,
+        );
+        assert_eq!(env.get("DOUBLE").map(String::as_str), Some(r#"a\qb\c"d"#));
+        assert_eq!(env.get("SINGLE").map(String::as_str), Some(r#"C:\temp\n"#));
+    }
+
+    #[test]
     fn parse_public_jwks_reads_jwt_jwks_and_skips_symmetric_keys() {
         let mut env = BTreeMap::new();
         env.insert(
@@ -630,5 +659,22 @@ PLAIN=value
         assert_eq!(keys[0].kty, "RSA");
         assert_eq!(keys[0].n.as_deref(), Some("n1"));
         assert_eq!(keys[0].e.as_deref(), Some("AQAB"));
+    }
+
+    #[test]
+    fn parse_public_jwks_falls_back_when_jwt_jwks_is_malformed() {
+        let mut env = BTreeMap::new();
+        env.insert("JWT_JWKS".to_owned(), "{not-json".to_owned());
+        env.insert(
+            "JWT_KEYS".to_owned(),
+            r#"[{"kty":"EC","kid":"k2","alg":"ES256","crv":"P-256","x":"x2","y":"y2"}]"#.to_owned(),
+        );
+        let keys = parse_public_jwks(&env);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].kid, "k2");
+
+        let mut malformed_only = BTreeMap::new();
+        malformed_only.insert("JWT_JWKS".to_owned(), "{not-json".to_owned());
+        assert!(parse_public_jwks(&malformed_only).is_empty());
     }
 }
