@@ -5,12 +5,17 @@ pub mod auth_gateway_broker;
 pub mod auth_surfaces;
 pub mod orgs_and_projects;
 pub mod platform_ops;
+pub mod project_frontend;
+pub mod project_functions;
+pub mod project_migrations;
+pub mod project_schedules;
 pub mod runtime_material;
 pub mod sql_studio;
 pub mod state;
 pub mod tencent_sms;
 pub mod vertical_domains;
 
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{any, delete, get, patch, post, put};
 use axum::Router;
 use std::sync::Arc;
@@ -490,7 +495,16 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/database/migrations",
-            get(sql_studio::list_database_migrations),
+            get(project_migrations::list_database_migrations)
+                .post(project_migrations::apply_database_migration),
+        )
+        .route(
+            "/v1/projects/{project_ref}/database/migrations/baseline",
+            post(project_migrations::baseline_database_migrations),
+        )
+        .route(
+            "/v1/projects/{project_ref}/database/migrations/repair",
+            post(project_migrations::repair_database_migration),
         )
         .route(
             "/v1/projects/{project_ref}/auth/config",
@@ -658,6 +672,23 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             delete(auth_and_functions::delete_edge_function),
         )
         .route(
+            "/v1/projects/{project_ref}/functions/{slug}/config",
+            get(project_functions::get_function_config),
+        )
+        .route(
+            "/v1/projects/{project_ref}/functions/{slug}/stage",
+            post(project_functions::stage_function_version),
+        )
+        .route(
+            "/v1/projects/{project_ref}/function-releases",
+            get(project_functions::get_function_release)
+                .post(project_functions::publish_function_release),
+        )
+        .route(
+            "/v1/projects/{project_ref}/function-releases/{mutation_id}",
+            get(project_functions::get_function_release_mutation),
+        )
+        .route(
             "/v1/projects/{project_ref}/applications",
             get(vertical_domains::list_project_applications)
                 .post(vertical_domains::forward_opsd_applications),
@@ -668,8 +699,59 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/frontend/deployments",
-            get(vertical_domains::list_frontend_deployments)
-                .post(vertical_domains::forward_opsd_frontend),
+            get(project_frontend::list_frontend_deployments)
+                .post(project_frontend::create_frontend_deployment),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}",
+            get(project_frontend::get_frontend_deployment),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/env",
+            put(project_frontend::update_frontend_env),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/active-release",
+            get(project_frontend::get_active_frontend_release),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/rollback-release",
+            get(project_frontend::get_rollback_frontend_release),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/releases",
+            get(project_frontend::list_frontend_releases)
+                .post(project_frontend::create_frontend_release)
+                .layer(DefaultBodyLimit::max(600 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/releases/plan",
+            post(project_frontend::plan_frontend_release),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/releases/blobs/gc",
+            post(project_frontend::gc_frontend_blobs),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/releases/prune",
+            post(project_frontend::prune_frontend_releases),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/releases/assemble",
+            post(project_frontend::assemble_frontend_release),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/releases/blobs/{blob_sha}",
+            put(project_frontend::upload_frontend_blob)
+                .layer(DefaultBodyLimit::max(600 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/releases/{release_id}",
+            get(project_frontend::get_frontend_release),
+        )
+        .route(
+            "/v1/projects/{project_ref}/frontend/deployments/{deployment_id}/releases/{release_id}/activate",
+            post(project_frontend::activate_frontend_release),
         )
         .route(
             "/v1/projects/{project_ref}/frontend/{*rest}",
@@ -689,7 +771,14 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/scheduled-functions",
-            get(vertical_domains::list_scheduled_functions),
+            get(project_schedules::list_scheduled_functions)
+                .post(project_schedules::create_scheduled_function),
+        )
+        .route(
+            "/v1/projects/{project_ref}/scheduled-functions/{schedule_id}",
+            get(project_schedules::get_scheduled_function)
+                .patch(project_schedules::update_scheduled_function)
+                .delete(project_schedules::delete_scheduled_function),
         )
         .route(
             "/v1/projects/{project_ref}/webhooks",

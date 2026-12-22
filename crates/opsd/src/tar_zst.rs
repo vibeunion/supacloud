@@ -127,11 +127,52 @@ pub fn validate_frontend_manifest_entries(
     Ok(by_path.into_values().collect())
 }
 
+/// ASCII primary collation weights matching JavaScript `String.prototype.localeCompare`
+/// under the default ICU `en-US` collation used by the CLI when it computes a
+/// frontend manifest tree digest. Punctuation sorts before digits, then letters
+/// case-insensitively; case is a tertiary tie-break (`a` < `A`).
+fn js_locale_primary_weight(ch: char) -> u32 {
+    const PUNCTUATION: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    if let Some(pos) = PUNCTUATION.find(ch) {
+        return pos as u32;
+    }
+    if ch.is_ascii_digit() {
+        return 100 + u32::from(ch as u8 - b'0');
+    }
+    if ch.is_ascii_alphabetic() {
+        return 200 + u32::from(ch.to_ascii_lowercase() as u8 - b'a');
+    }
+    10_000 + ch as u32
+}
+
+fn js_locale_tertiary_weight(ch: char) -> u32 {
+    if ch.is_ascii_uppercase() {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn js_locale_compare_paths(a: &str, b: &str) -> std::cmp::Ordering {
+    let a_primary: Vec<u32> = a.chars().map(js_locale_primary_weight).collect();
+    let b_primary: Vec<u32> = b.chars().map(js_locale_primary_weight).collect();
+    match a_primary.cmp(&b_primary) {
+        std::cmp::Ordering::Equal => {}
+        order => return order,
+    }
+    let a_tertiary: Vec<u32> = a.chars().map(js_locale_tertiary_weight).collect();
+    let b_tertiary: Vec<u32> = b.chars().map(js_locale_tertiary_weight).collect();
+    match a_tertiary.cmp(&b_tertiary) {
+        std::cmp::Ordering::Equal => a.cmp(b),
+        order => order,
+    }
+}
+
 pub fn compute_frontend_tree_sha256(
     entries: &[FrontendManifestFileEntry],
 ) -> Result<String, String> {
     let mut sorted = entries.to_vec();
-    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    sorted.sort_by(|a, b| js_locale_compare_paths(&a.path, &b.path));
     let mut hasher = Sha256::new();
     for file in &sorted {
         let path_bytes = file.path.as_bytes();
@@ -709,4 +750,51 @@ pub fn build_deterministic_tar_zst_from_memory(
         return Err("Frontend compressed archive exceeds release limits".to_owned());
     }
     Ok(compressed)
+}
+
+#[cfg(test)]
+mod js_locale_collation_tests {
+    use super::js_locale_compare_paths;
+
+    #[test]
+    fn matches_cli_locale_compare_ordering_for_frontend_paths() {
+        let mut paths = vec![
+            "assets/foo.js",
+            "assets/foo_bar.js",
+            "assets/foo-bar.js",
+            "assets/foo.bar.js",
+            "assets/Foo.js",
+            "assets/ETHK-B5-H-10.bcmap",
+            "assets/ETHK-B5-H-1MLb5v9x.bcmap",
+            "assets/ar-EG-xBxPWalx.js",
+            "assets/Adobe-CNS1-UCS2-fO900upv.bcmap",
+            ".well-known/model-context.json",
+            "index.html",
+            "aB",
+            "Ab",
+            "ab",
+            "AB",
+        ];
+        paths.sort_by(|a, b| js_locale_compare_paths(a, b));
+        assert_eq!(
+            paths,
+            vec![
+                ".well-known/model-context.json",
+                "ab",
+                "aB",
+                "Ab",
+                "AB",
+                "assets/Adobe-CNS1-UCS2-fO900upv.bcmap",
+                "assets/ar-EG-xBxPWalx.js",
+                "assets/ETHK-B5-H-10.bcmap",
+                "assets/ETHK-B5-H-1MLb5v9x.bcmap",
+                "assets/foo_bar.js",
+                "assets/foo-bar.js",
+                "assets/foo.bar.js",
+                "assets/foo.js",
+                "assets/Foo.js",
+                "index.html",
+            ]
+        );
+    }
 }
