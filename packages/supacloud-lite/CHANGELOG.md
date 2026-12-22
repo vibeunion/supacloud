@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.60.0...supacloud-lite-v0.60.1) (2026-12-22)
+
+
+### Miscellaneous Chores
+
+* release main ([#3361](https://github.com/vibeunion/supacloud/issues/3361)) ([9683ae1](https://github.com/vibeunion/supacloud/commit/9683ae17dcbfd66b5f82198e1b2eb80f4d3e1ccd))
+
 ## [0.60.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.59.1...supacloud-lite-v0.60.0) (2026-12-21)
 
 
