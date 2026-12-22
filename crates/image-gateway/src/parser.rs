@@ -618,8 +618,9 @@ fn parse_filters(content: &str, options: &mut TransformOptions) {
                 options.disable_animation = parse_bool_default_true(&args);
             }
             "page" => {
+                // Thumbor/imagor `page(n)` is 1-based while TransformOptions.page is 0-based.
                 if let Ok(p) = args.trim().parse::<u32>() {
-                    options.page = p;
+                    options.page = p.saturating_sub(1);
                 }
             }
             "dpi" | "pdf_dpi" => {
@@ -771,7 +772,7 @@ mod tests {
         assert_eq!(options.height, None);
         assert!(options.fit_in);
         assert_eq!(options.format, Some(TargetFormat::Webp));
-        assert_eq!(options.page, 2);
+        assert_eq!(options.page, 1);
         assert_eq!(options.pdf_dpi, Some(180));
     }
 
