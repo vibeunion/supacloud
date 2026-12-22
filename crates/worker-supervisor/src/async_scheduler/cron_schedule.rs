@@ -516,7 +516,7 @@ impl AsyncSchedulerRuntime {
                        status, attempt, max_attempts, next_attempt_at,
                        trigger_source, timezone, misfire_delay_ms
                      )
-                     SELECT $1, $2, $3, $4, 'pending', 0, $5, NOW(), $6, $7, $8
+                     SELECT $1::character varying, $2::uuid, $3, $4, 'pending', 0, $5, NOW(), $6, $7, $8
                      WHERE (
                        SELECT COUNT(*)
                        FROM public.scheduled_function_runs
