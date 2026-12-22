@@ -345,6 +345,63 @@ export interface PermissionGovernanceOptions {
   readonly syntax?: PermissionSyntax;
 }
 
+export type ProvenanceScalarDomain =
+  | "string"
+  | "number"
+  | "boolean"
+  | "date"
+  | "string-or-date"
+  | "unknown";
+
+export interface ProvenanceFieldDescriptor {
+  readonly domain: ProvenanceScalarDomain;
+  readonly array: boolean;
+  readonly nullable: boolean;
+  readonly optional: boolean;
+}
+
+export interface ProvenanceNestedProperty {
+  readonly node: RouteReturnProvenanceNode;
+  readonly nullable: boolean;
+  readonly optional: boolean;
+}
+
+export type RouteReturnProvenanceNode =
+  | {
+      readonly kind: "catalog-row";
+      readonly modelName?: string;
+      readonly dbSchema?: string;
+      readonly dbTable?: string;
+      readonly keyDomain: "field" | "column";
+      readonly fields: Readonly<Record<string, ProvenanceFieldDescriptor>>;
+      /** Nested object or array properties on a catalog row (e.g. ZenStack 1:1 / 1:N `include` or `select` relation projections). */
+      readonly relations?: Readonly<Record<string, ProvenanceNestedProperty>>;
+      readonly nullable?: boolean;
+    }
+  | {
+      readonly kind: "array";
+      readonly element: RouteReturnProvenanceNode;
+      readonly nullable?: boolean;
+    }
+  | {
+      readonly kind: "empty-array";
+      readonly nullable?: boolean;
+    }
+  | {
+      readonly kind: "object";
+      readonly properties: Readonly<Record<string, RouteReturnProvenanceNode>>;
+      /** Scalar leaf descriptors on an unbranded object (used to verify anonymous ZenStack `select`/`include` relation projections). */
+      readonly fields?: Readonly<Record<string, ProvenanceFieldDescriptor>>;
+      /** Nullability and optionality metadata for nested `properties`. */
+      readonly propertyMeta?: Readonly<Record<string, { readonly nullable: boolean; readonly optional: boolean }>>;
+      readonly nullable?: boolean;
+    }
+  | {
+      /** Per-event catalog provenance for discriminated Server-Sent Events (`sse: { [eventName]: Schema }`). */
+      readonly kind: "sse-events";
+      readonly events: Readonly<Record<string, RouteReturnProvenanceNode>>;
+    };
+
 export interface RouteNode {
   permission?: string;
   /** Explicit auth classification; public/authenticated routes may omit permission. */
@@ -763,6 +820,11 @@ export interface ApplicationGraph {
    * Omitted from app.manifest.json.
    */
   routeSchemaSkips?: Record<string, string>;
+  /**
+   * Static TypeScript return-type catalog provenance keyed by route lookup identity.
+   * Omitted from app.manifest.json.
+   */
+  routeReturnProvenance?: Record<string, RouteReturnProvenanceNode>;
   /** Incremental cache statistics (modules reused vs reanalyzed). */
   cacheStats?: {
     reusedModules: string[];
@@ -822,6 +884,8 @@ export interface CompileOptions {
   openApi?: OpenApiOptions;
   /** Generate typed permissions registry in permissions.ts (default: false). */
   generatePermissions?: boolean;
+  /** Emit deterministic trust-axioms.manifest.json recording user axioms and catalog proofs (default: false). */
+  generateTrustAxioms?: boolean;
   /** Generate Terminus-style static health check manifest in health.ts (default: false). */
   generateHealth?: boolean;
   /** Compile zero-reflection PII redactors into pii.ts. */
@@ -981,6 +1045,8 @@ export interface WebMcpOptions {
 export interface OpenApiOptions {
   /** Emit eager document and JSON snapshots for compatibility. Set false for factory-only imports. Defaults to true. */
   snapshots?: boolean;
+  /** Attach sanitized compile-time AOT & streaming event trust summaries under `x-supacloud.aot` (default: false). */
+  includeAotMetadata?: boolean;
   title?: string;
   version?: string;
   description?: string;
@@ -1187,6 +1253,8 @@ export interface CachedModuleEntry {
   routeSchemas?: Record<string, Record<string, unknown>>;
   /** Skip classification for route/job schemas owned by this module. */
   routeSchemaSkips?: Record<string, string>;
+  /** Static return-type catalog provenance for routes owned by this module. */
+  routeReturnProvenance?: Record<string, RouteReturnProvenanceNode>;
   /** Files owned by this module (normalized relative paths). */
   ownedFiles: string[];
   /** File hash mapping for owned files. */
@@ -1273,6 +1341,7 @@ export interface CompilerStageCache {
   publicContracts?: {
     readonly stageHash: string;
     readonly contractsManifestJson: string;
+    readonly trustAxiomsManifestJson?: string;
     readonly clientCode?: string;
     readonly webMcpCode?: string;
     readonly openApiCode?: string;

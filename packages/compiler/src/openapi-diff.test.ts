@@ -283,4 +283,113 @@ describe("OpenAPI contract tools", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  test("diffs discriminated SSE oneOf event maps (removed event, added event, weakened event payload, and itemSchema)", () => {
+    const makeSseDoc = (opts: {
+      events: Record<string, string>;
+      orderProps: Record<string, unknown>;
+      orderRequired: string[];
+      itemSchemaOnly?: boolean;
+    }): OpenApiDocument => {
+      const streamUnion = {
+        oneOf: Object.entries(opts.events).map(([evName, refName]) => ({
+          type: "object",
+          properties: {
+            event: { const: evName },
+            data: { $ref: `#/components/schemas/${refName}` },
+            id: { type: "string" },
+          },
+          required: ["event", "data"],
+          additionalProperties: false,
+        })),
+      };
+      return document({
+        paths: {
+          "/orders/events": {
+            get: {
+              responses: {
+                "200": {
+                  description: "Streaming response",
+                  content: {
+                    "text/event-stream": opts.itemSchemaOnly
+                      ? { itemSchema: streamUnion }
+                      : { itemSchema: streamUnion, schema: streamUnion },
+                  },
+                },
+              },
+            },
+          },
+        },
+        components: {
+          schemas: {
+            OrderChunk: {
+              type: "object",
+              properties: opts.orderProps,
+              required: opts.orderRequired,
+            },
+            Heartbeat: {
+              type: "object",
+              properties: { seq: { type: "integer" } },
+              required: ["seq"],
+            },
+          },
+        },
+      });
+    };
+
+    const base = makeSseDoc({
+      events: { orderCreated: "OrderChunk", heartbeat: "Heartbeat" },
+      orderProps: { id: { type: "string" }, total: { type: "integer" } },
+      orderRequired: ["id", "total"],
+    });
+    const current = makeSseDoc({
+      events: { orderCreated: "OrderChunk", orderArchived: "OrderChunk" },
+      orderProps: { id: { type: "string" }, total: { type: "integer" } },
+      orderRequired: ["id"],
+    });
+
+    const diff = diffOpenApiDocuments(base, current);
+    expect(diff.ok).toBe(false);
+    expect(diff.changes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "breaking",
+          code: "sse-event-removed",
+          path: "paths./orders/events.get.responses.200.content.text/event-stream.schema.events.heartbeat",
+        }),
+        expect.objectContaining({
+          kind: "non-breaking",
+          code: "sse-event-added",
+          path: "paths./orders/events.get.responses.200.content.text/event-stream.schema.events.orderArchived",
+        }),
+        expect.objectContaining({
+          kind: "breaking",
+          code: "response-property-optional",
+          path: "paths./orders/events.get.responses.200.content.text/event-stream.schema.events.orderCreated.data.required",
+        }),
+      ]),
+    );
+
+    // Pure OpenAPI 3.1 itemSchema (without redundant schema mirror) is also diffed cleanly
+    const itemOnlyBase = makeSseDoc({
+      events: { orderCreated: "OrderChunk", heartbeat: "Heartbeat" },
+      orderProps: { id: { type: "string" } },
+      orderRequired: ["id"],
+      itemSchemaOnly: true,
+    });
+    const itemOnlyCurrent = makeSseDoc({
+      events: { orderCreated: "OrderChunk" },
+      orderProps: { id: { type: "string" } },
+      orderRequired: ["id"],
+      itemSchemaOnly: true,
+    });
+    const itemOnlyDiff = diffOpenApiDocuments(itemOnlyBase, itemOnlyCurrent);
+    expect(itemOnlyDiff.ok).toBe(false);
+    expect(itemOnlyDiff.breaking).toContainEqual(
+      expect.objectContaining({
+        code: "sse-event-removed",
+        path: "paths./orders/events.get.responses.200.content.text/event-stream.itemSchema.events.heartbeat",
+      }),
+    );
+  });
 });

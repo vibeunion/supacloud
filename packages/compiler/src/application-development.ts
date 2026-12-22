@@ -140,7 +140,7 @@ export function parseApplicationDevelopmentContext(input: unknown): ApplicationD
 const schemaKinds = (route: ApplicationGraph["modules"][number]["controllers"][number]["routes"][number]): Record<string, DevelopmentSchemaKind> | undefined => {
   if (!route.schemaKinds) return undefined;
   const entries = Object.entries(route.schemaKinds)
-    .filter(([key]) => ["body", "params", "query", "headers", "cookie", "response"].includes(key))
+    .filter(([key]) => ["body", "params", "query", "headers", "cookie", "response", "sse", "ndjson"].includes(key))
     .filter((entry): entry is [string, DevelopmentSchemaKind] => entry[1] === "opaque" || entry[1] === "declared");
   return entries.length > 0 ? Object.fromEntries(entries.sort(([left], [right]) => left.localeCompare(right, "en"))) : undefined;
 };

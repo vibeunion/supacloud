@@ -5,6 +5,7 @@ import {
   ApplicationDevelopmentError,
   createApplicationDevelopmentContext,
   formatApplicationDevelopmentContext,
+  parseApplicationDevelopmentContext,
 } from "./application-development";
 import type { ApplicationGraph, CommandNode, ModuleNode } from "./types";
 
@@ -151,4 +152,28 @@ test("formats a human-readable summary", () => {
   expect(text).toContain("APPLICATION supacloud.application-development.v1");
   expect(text).toContain("POST /orders -> OrdersController.create (orders)");
   expect(text).toContain("orders-db:database");
+});
+
+test("preserves sse and ndjson schemaKinds across compiler projection and delivery wire parser", () => {
+  const source = graph();
+  source.modules[0]!.controllers[0]!.routes.push(
+    {
+      method: "GET",
+      path: "/events",
+      handler: "events",
+      sse: "OrderEvent",
+      schemaKinds: { sse: "declared" },
+    },
+    {
+      method: "GET",
+      path: "/ndjson",
+      handler: "ndjson",
+      ndjson: "OpaqueChunk",
+      schemaKinds: { ndjson: "opaque" },
+    },
+  );
+  const projected = createApplicationDevelopmentContext(source);
+  const parsed = parseApplicationDevelopmentContext(projected);
+  expect(parsed.routes.find((r) => r.path === "/orders/events")?.schemaKinds).toEqual({ sse: "declared" });
+  expect(parsed.routes.find((r) => r.path === "/orders/ndjson")?.schemaKinds).toEqual({ ndjson: "opaque" });
 });

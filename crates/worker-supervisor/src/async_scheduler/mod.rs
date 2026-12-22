@@ -226,9 +226,15 @@ impl AsyncSchedulerConfig {
         let master_token = std::env::var("MASTER_TOKEN")
             .or_else(|_| std::env::var("WORKER_SUPERVISOR_INTERNAL_TOKEN"))
             .unwrap_or_default();
-        let edge_runtime_url = std::env::var("EDGE_RUNTIME_URL")
-            .or_else(|_| std::env::var("DATA_GATEWAY_INTERNAL_URL"))
-            .unwrap_or_else(|_| "http://127.0.0.1:9112".to_owned());
+        // Foreground cron sends the project's legacy service_role JWT; target the
+        // local edge runtime by default (matching the background lane) instead of
+        // the data-gateway, which cannot verify per-project HS256 JWT secrets.
+        // EDGE_RUNTIME_URL and DATA_GATEWAY_INTERNAL_URL remain explicit overrides.
+        let edge_runtime_url = resolve_edge_runtime_url(
+            bun_worker_url,
+            std::env::var("EDGE_RUNTIME_URL").ok(),
+            std::env::var("DATA_GATEWAY_INTERNAL_URL").ok(),
+        );
         let bg_concurrency_per_project = std::env::var("BACKGROUND_TASKS_PER_PROJECT")
             .ok()
             .and_then(|s| s.parse::<i32>().ok())
@@ -265,7 +271,7 @@ impl AsyncSchedulerConfig {
             database_url,
             master_token,
             bun_worker_url: bun_worker_url.trim_end_matches('/').to_owned(),
-            edge_runtime_url: edge_runtime_url.trim_end_matches('/').to_owned(),
+            edge_runtime_url,
             worker_id: format!(
                 "rust-sup-{}-{}",
                 std::process::id(),
@@ -279,6 +285,23 @@ impl AsyncSchedulerConfig {
             webhook_allow_private_ip,
         })
     }
+}
+
+fn resolve_edge_runtime_url(
+    bun_worker_url: &str,
+    explicit_edge_runtime_url: Option<String>,
+    data_gateway_internal_url: Option<String>,
+) -> String {
+    for candidate in [explicit_edge_runtime_url, data_gateway_internal_url]
+        .into_iter()
+        .flatten()
+    {
+        let trimmed = candidate.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    bun_worker_url.trim_end_matches('/').to_owned()
 }
 
 pub fn replace_dsn_database_name(base_dsn: &str, target_db_name: &str) -> Option<String> {
@@ -451,5 +474,42 @@ impl AsyncSchedulerRuntime {
         self.stop_flag.store(true, Ordering::Relaxed);
         self.bg_wake.notify_waiters();
         self.lifecycle.shutdown_and_drain(timeout).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_edge_runtime_url;
+
+    #[test]
+    fn foreground_cron_defaults_to_local_edge_runtime() {
+        assert_eq!(
+            resolve_edge_runtime_url("http://127.0.0.1:9005/", None, None),
+            "http://127.0.0.1:9005"
+        );
+        assert_eq!(
+            resolve_edge_runtime_url("http://127.0.0.1:9005", Some(" ".to_owned()), None),
+            "http://127.0.0.1:9005"
+        );
+    }
+
+    #[test]
+    fn foreground_cron_honors_explicit_overrides() {
+        assert_eq!(
+            resolve_edge_runtime_url(
+                "http://127.0.0.1:9005",
+                Some("http://127.0.0.1:9112/".to_owned()),
+                Some("http://127.0.0.1:9113".to_owned()),
+            ),
+            "http://127.0.0.1:9112"
+        );
+        assert_eq!(
+            resolve_edge_runtime_url(
+                "http://127.0.0.1:9005",
+                None,
+                Some("http://127.0.0.1:9113/".to_owned()),
+            ),
+            "http://127.0.0.1:9113"
+        );
     }
 }

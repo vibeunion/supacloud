@@ -78,6 +78,8 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateDevPersonas?: boolean;
   /** Maintain .supacloud/contract-snapshot.json for breaking change detection. */
   generateContractSnapshot?: boolean;
+  /** Emit generated/trust-axioms.manifest.json recording manual trusted-json axioms and catalog field proofs. */
+  generateTrustAxioms?: boolean;
   generateCacheTags?: boolean;
   generateQueryBridge?: boolean;
   generateOutboxEvents?: boolean;

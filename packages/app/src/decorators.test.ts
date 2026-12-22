@@ -8,6 +8,7 @@ import {
   Injectable,
   Job,
   Module,
+  Ndjson,
   Optional,
   Options,
   Post,
@@ -15,6 +16,7 @@ import {
   Host,
   Self,
   SkipSelf,
+  Sse,
   UseGuards,
   getCommandMeta,
   getControllerMeta,
@@ -360,6 +362,38 @@ describe("@Controller and route decorators", () => {
     const routes = getRoutes(RedirectController);
     expect(routes[0]?.redirectTo).toBe("/cases/active");
     expect(routes[0]?.pathMatch).toBe("full");
+  });
+
+  test("@Sse and @Ndjson register GET streaming routes with explicit contracts, discriminated SSE maps, and response shorthand", () => {
+    const ChunkSchema = { type: "object" };
+    const EventMap = { orderCreated: ChunkSchema, heartbeat: { type: "object" } };
+
+    @Controller("/orders")
+    class StreamController {
+      @Sse("/events", { sse: ChunkSchema })
+      streamExplicit() {}
+
+      @Sse("/events-map", { sse: EventMap })
+      streamMap() {}
+
+      @Sse("/shorthand", { response: ChunkSchema })
+      streamShorthand() {}
+
+      @Ndjson("/rows", { ndjson: ChunkSchema })
+      ndjsonExplicit() {}
+
+      @Ndjson("/rows-shorthand", { response: ChunkSchema })
+      ndjsonShorthand() {}
+    }
+
+    const routes = getRoutes(StreamController);
+    expect(routes).toEqual([
+      { method: "GET", path: "/events", handler: "streamExplicit", sse: ChunkSchema },
+      { method: "GET", path: "/events-map", handler: "streamMap", sse: EventMap },
+      { method: "GET", path: "/shorthand", handler: "streamShorthand", sse: ChunkSchema },
+      { method: "GET", path: "/rows", handler: "ndjsonExplicit", ndjson: ChunkSchema },
+      { method: "GET", path: "/rows-shorthand", handler: "ndjsonShorthand", ndjson: ChunkSchema },
+    ]);
   });
 });
 

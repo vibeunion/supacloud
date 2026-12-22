@@ -140,6 +140,17 @@ export async function scanSourceSemantics(
   return diagnostics;
 }
 
+const STANDARD_LIB_ITERATOR_NAMES = new Set<string>([
+  "Iterable",
+  "Iterator",
+  "IterableIterator",
+  "Generator",
+  "AsyncIterable",
+  "AsyncIterator",
+  "AsyncIterableIterator",
+  "AsyncGenerator",
+]);
+
 async function containsAny(
   type: ts.Type,
   checker: ts.TypeChecker,
@@ -151,11 +162,17 @@ async function containsAny(
   seen.add(type);
   if ((type.isUnionType() || type.isIntersectionType())) return (await ts.asyncSome((await type.getTypes()), async (part) => (await containsAny(part, checker, seen, rootDir))));
   // Imported class instances are opaque handles, not application data transfer objects.
-  const declarations = (await ts.declarationsOf((await type.getSymbol())));
+  const symbol = (await type.getSymbol());
+  const declarations = (await ts.declarationsOf(symbol));
   if (declarations.some((declaration) => ts.isClassDeclaration(declaration)
     && (declaration.getSourceFile().isDeclarationFile
       || declaration.getSourceFile().fileName.replaceAll("\\", "/").includes("/node_modules/")))) return false;
-  const arguments_ = isTypeReference(type) ? (await checker.getTypeArguments(type)) : (await type.getAliasTypeArguments()) ?? [];
+  const rawArguments = isTypeReference(type) ? (await checker.getTypeArguments(type)) : (await type.getAliasTypeArguments()) ?? [];
+  const isStdLibIterator = symbol !== undefined
+    && STANDARD_LIB_ITERATOR_NAMES.has(symbol.name)
+    && declarations.length > 0
+    && declarations.every((d) => d.getSourceFile().isDeclarationFile);
+  const arguments_ = isStdLibIterator && rawArguments.length > 1 ? rawArguments.slice(0, 1) : rawArguments;
   if ((await ts.asyncSome(arguments_, async (argument) => (await containsAny(argument, checker, seen, rootDir))))) return true;
   if ((await ts.asyncSome((await checker.getSignaturesOfType(type, ts.SignatureKind.Call)), async (signature) => {
     const declaration = await signature.declaration?.resolve();

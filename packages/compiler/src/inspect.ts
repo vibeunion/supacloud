@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import type {
@@ -15,9 +15,19 @@ import type {
 import type { ArchitectureRule } from "./architecture-governance";
 import { checkProject } from "./compile";
 import { compileOptionsFromConfig, type SupaCloudConfig } from "./config";
+import type { DataCatalogDocument } from "./data-catalog";
 import { inspectRouteContracts } from "./route-contracts";
+import {
+  inspectAotCoverage,
+  type AotCoverageReport,
+  type AotFallbackEntry,
+  type AotPipelineReason,
+  type ResponseSerializerTrustMode,
+} from "./route-schema-aot";
 import { featureTransitionForRoute } from "./feature";
 import { createSemanticSnapshot, type SemanticSnapshot } from "./semantic";
+import { buildTrustAxiomsManifest, type TrustAxiomsManifest } from "./trust-axioms";
+import { joinRoutePaths } from "./util";
 
 export interface ExecutionPlan {
   module: string;
@@ -507,6 +517,7 @@ export function doctorProject(
   graph: ApplicationGraph,
   upToDate: boolean,
   diagnostics: Diagnostic[] = [],
+  options?: { readonly catalog?: DataCatalogDocument },
 ): DoctorResult {
   const checks: DoctorCheck[] = [
     {
@@ -534,6 +545,27 @@ export function doctorProject(
       layer: "artifact",
     },
   ];
+  const trustAxiomsPath = join(outDir, "trust-axioms.manifest.json");
+  if (existsSync(trustAxiomsPath)) {
+    let trustOk = false;
+    let trustDetail = "trust-axioms.manifest.json is invalid or stale";
+    try {
+      const onDisk = JSON.parse(readFileSync(trustAxiomsPath, "utf8")) as { digest?: unknown };
+      const expected = buildTrustAxiomsManifest(graph, options?.catalog ? { catalog: options.catalog } : {});
+      trustOk = typeof onDisk.digest === "string" && onDisk.digest === expected.digest;
+      trustDetail = trustOk
+        ? `trust-axioms.manifest.json verified (digest=${expected.digest.slice(0, 12)}, auto=${expected.summary.autoPromotedRouteCount}, manual=${expected.summary.manualAxiomCount})`
+        : `trust-axioms.manifest.json digest mismatch (disk=${String(onDisk.digest ?? "missing").slice(0, 12)}, expected=${expected.digest.slice(0, 12)})`;
+    } catch {
+      trustOk = false;
+    }
+    checks.push({
+      name: "trust-axioms-manifest",
+      ok: trustOk,
+      detail: trustDetail,
+      layer: "artifact",
+    });
+  }
   const allDiagnostics = [...(graph.diagnostics ?? []), ...diagnostics];
   return {
     checks,
@@ -760,6 +792,8 @@ export function formatGovernancePrSummaryMarkdown(input: {
   readonly ratchetOk: boolean;
   readonly ratchetSkipped?: boolean;
   readonly aspectReport?: AspectInspectionReport;
+  readonly aotCoverage?: AotCoverageReport;
+  readonly trustAxioms?: TrustAxiomsManifest;
 }): string {
   const errors = input.diagnostics.filter((d) => d.severity === "error");
   const warnings = input.diagnostics.filter((d) => d.severity === "warn");
@@ -772,6 +806,38 @@ export function formatGovernancePrSummaryMarkdown(input: {
     `- **Changed Files**: ${input.changedFiles && input.changedFiles.length > 0 ? input.changedFiles.map((f) => `\`${f}\``).join(", ") : "(none)"}`,
     `- **Affected Modules**: ${input.affectedModules && input.affectedModules.length > 0 ? input.affectedModules.map((m) => `\`${m}\``).join(", ") : "(none)"}`,
   ];
+
+  if (input.aotCoverage || input.trustAxioms) {
+    const cov = input.aotCoverage;
+    const ax = input.trustAxioms;
+    const parts: string[] = [];
+    if (cov) {
+      parts.push(`static=${cov.summary.fullyStaticRoutes}/${cov.summary.totalRoutes} route(s)`);
+      parts.push(`direct=${cov.summary.directFastRoutes}`);
+    }
+    if (ax) {
+      parts.push(`catalog-auto-trusted=${ax.summary.autoPromotedRouteCount} selector(s) (${ax.summary.autoPromotedFieldCount} path proofs)`);
+      parts.push(`manual-axioms=${ax.summary.manualAxiomCount}`);
+      parts.push(`fallbacks=${ax.summary.aotFallbackCount}`);
+    } else if (cov) {
+      parts.push(`auto-promoted=${cov.summary.autoPromotedRoutes ?? 0}`);
+      parts.push(`manual-trusted=${cov.summary.manualTrustedRoutes ?? 0}`);
+      parts.push(`fallbacks=${cov.summary.fallbackRoutes}`);
+    }
+    lines.push(`- **Static AOT & Streaming Trust**: ${parts.join(", ")}`);
+    if (ax && ax.manualTrustedRoutes.length > 0) {
+      lines.push("", "| Module | Route | Manual Contract Axiom | Evidence |", "| --- | --- | --- | --- |");
+      for (const m of ax.manualTrustedRoutes) {
+        lines.push(`| \`${m.module}\` | \`${m.method} ${m.path}\` | \`${m.contractResponse}\` | ${m.evidence ? `\`${m.evidence}\`` : "(none)"} |`);
+      }
+    }
+    if (ax && ax.aotFallbacks.length > 0) {
+      lines.push("", "| Owner | Boundary | Schema | Fallback Reason |", "| --- | --- | --- | --- |");
+      for (const fb of ax.aotFallbacks) {
+        lines.push(`| \`${fb.owner}\` | \`${fb.boundary}\` | \`${fb.schemaSymbol}\` | \`${fb.reason}\` |`);
+      }
+    }
+  }
 
   if (input.aspectReport) {
     const ar = input.aspectReport;
@@ -799,7 +865,7 @@ export function formatGovernancePrSummaryMarkdown(input: {
     ["SC4220", "SC4221", "SC4222"].includes(d.errorCode ?? ""),
   ).length;
   const ratchetCount = input.diagnostics.filter((d) =>
-    ["SC4230", "SC4231", "SC4232", "SC4233"].includes(d.errorCode ?? ""),
+    ["SC4230", "SC4231", "SC4232", "SC4233", "SC4234", "SC4235", "SC4236"].includes(d.errorCode ?? ""),
   ).length;
   const autofixableCount = input.diagnostics.filter((d) => Boolean(d.fix)).length;
   lines.push(
@@ -916,4 +982,241 @@ export async function assessGovernanceUpgrade(input: {
     compactSliceTargets,
     nextSteps,
   };
+}
+
+export interface AotTrustSelectorInspection {
+  readonly selector: string;
+  readonly schemaSymbol: string;
+  readonly trustMode: ResponseSerializerTrustMode;
+  readonly catalogModels: readonly string[];
+  readonly promotedPathCount: number;
+  readonly dateConvertedPaths: readonly string[];
+  readonly elidedChecks: readonly string[];
+  readonly retainedResidualChecks: readonly string[];
+}
+
+export interface AotTrustRouteInspection {
+  readonly module: string;
+  readonly controller: string;
+  readonly handler: string;
+  readonly method: string;
+  readonly path: string;
+  readonly executionMode: "direct" | "pipeline";
+  readonly pipelineReasons: readonly AotPipelineReason[];
+  readonly staticValidators: readonly string[];
+  readonly staticDecoders: readonly string[];
+  readonly staticSerializers: readonly string[];
+  readonly serializerTrustMode?: ResponseSerializerTrustMode;
+  readonly manualContract?: {
+    readonly response: string;
+    readonly evidence: string | null;
+  };
+  readonly selectors: readonly AotTrustSelectorInspection[];
+  readonly fallbacks: readonly AotFallbackEntry[];
+}
+
+export interface AotTrustInspectionReport {
+  readonly catalogDigest: string | null;
+  readonly trustManifestDigest: string;
+  readonly summary: {
+    readonly totalRoutes: number;
+    readonly directFastRoutes: number;
+    readonly fullyStaticRoutes: number;
+    readonly autoPromotedRoutes: number;
+    readonly autoPromotedSelectorCount: number;
+    readonly autoPromotedFieldCount: number;
+    readonly manualAxiomCount: number;
+    readonly fallbackCount: number;
+  };
+  readonly routes: readonly AotTrustRouteInspection[];
+}
+
+/**
+ * Builds a developer-facing AOT & streaming field-trust inspection report joining
+ * `inspectAotCoverage` with `buildTrustAxiomsManifest` proofs per route and per
+ * output/streaming event selector (`200`, `ndjson`, `sse`, `sse.<eventName>`).
+ */
+export function inspectAotTrustReport(
+  graph: ApplicationGraph,
+  options: { readonly catalog?: DataCatalogDocument; readonly target?: string } = {},
+): AotTrustInspectionReport {
+  const coverage = inspectAotCoverage(graph, options.catalog ? { catalog: options.catalog } : {});
+  const axioms = buildTrustAxiomsManifest(graph, options.catalog ? { catalog: options.catalog } : {});
+  const filter = options.target?.trim().toLowerCase();
+
+  const proofsByRouteSelector = new Map<string, typeof axioms.autoPromotedRoutes[number]>();
+  for (const proof of axioms.autoPromotedRoutes) {
+    proofsByRouteSelector.set(`${proof.method} ${proof.path}::${proof.selector}`, proof);
+  }
+  const manualByRoute = new Map<string, typeof axioms.manualTrustedRoutes[number]>();
+  for (const man of axioms.manualTrustedRoutes) {
+    manualByRoute.set(`${man.method} ${man.path}`, man);
+  }
+  const routeNodeByKey = new Map<string, ModuleNode["controllers"][number]["routes"][number]>();
+  for (const mod of graph.modules) {
+    for (const ctrl of mod.controllers) {
+      for (const r of ctrl.routes) {
+        routeNodeByKey.set(`${r.method} ${joinRoutePaths(ctrl.path, r.path)}`, r);
+      }
+    }
+  }
+
+  const routes: AotTrustRouteInspection[] = [];
+  for (const cov of coverage.routes) {
+    const routeKey = `${cov.method} ${cov.path}`;
+    if (
+      filter
+      && !cov.module.toLowerCase().includes(filter)
+      && !cov.controller.toLowerCase().includes(filter)
+      && !routeKey.toLowerCase().includes(filter)
+      && !cov.handler.toLowerCase().includes(filter)
+    ) {
+      continue;
+    }
+    const routeNode = routeNodeByKey.get(routeKey);
+    const manual = manualByRoute.get(routeKey);
+    const isManualTrusted = cov.serializerTrustMode === "manual-trusted";
+    const declaredSelectors: Array<{ selector: string; symbol: string; trustMode: ResponseSerializerTrustMode }> = [];
+
+    if (routeNode) {
+      if (routeNode.responses && Object.keys(routeNode.responses).length > 0) {
+        for (const [sel, sym] of Object.entries(routeNode.responses).sort(([a], [b]) => a.localeCompare(b))) {
+          const norm = /^([1-5])(?:xx|XX)$/u.exec(sel);
+          const normalizedSel = norm ? `${norm[1]}XX` : sel;
+          const proof = proofsByRouteSelector.get(`${routeKey}::${normalizedSel}`) ?? proofsByRouteSelector.get(`${routeKey}::${sel}`);
+          declaredSelectors.push({
+            selector: normalizedSel,
+            symbol: sym,
+            trustMode: isManualTrusted ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict"),
+          });
+        }
+      } else if (routeNode.response && routeNode.sse === undefined && routeNode.ndjson === undefined) {
+        const proof = proofsByRouteSelector.get(`${routeKey}::200`);
+        declaredSelectors.push({
+          selector: "200",
+          symbol: routeNode.response,
+          trustMode: isManualTrusted ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict"),
+        });
+      }
+      if (routeNode.ndjson) {
+        const proof = proofsByRouteSelector.get(`${routeKey}::ndjson`);
+        declaredSelectors.push({
+          selector: "ndjson",
+          symbol: routeNode.ndjson,
+          trustMode: isManualTrusted ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict"),
+        });
+      }
+      if (typeof routeNode.sse === "string") {
+        const proof = proofsByRouteSelector.get(`${routeKey}::sse`);
+        declaredSelectors.push({
+          selector: "sse",
+          symbol: routeNode.sse,
+          trustMode: isManualTrusted ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict"),
+        });
+      } else if (routeNode.sse && typeof routeNode.sse === "object") {
+        for (const [ev, sym] of Object.entries(routeNode.sse).sort(([a], [b]) => a.localeCompare(b))) {
+          const sel = `sse.${ev}`;
+          const proof = proofsByRouteSelector.get(`${routeKey}::${sel}`);
+          const evMode = cov.sseEventTrustModes?.[ev]
+            ?? (isManualTrusted ? "manual-trusted" : (proof ? "catalog-auto-trusted" : "strict"));
+          declaredSelectors.push({
+            selector: sel,
+            symbol: sym,
+            trustMode: evMode,
+          });
+        }
+      }
+    }
+
+    const selectors: AotTrustSelectorInspection[] = declaredSelectors.map((entry) => {
+      const proof = proofsByRouteSelector.get(`${routeKey}::${entry.selector}`);
+      const models = new Set<string>();
+      const dates: string[] = [];
+      const elided = new Set<string>();
+      const retained = new Set<string>();
+      for (const fp of proof?.fieldProofs ?? []) {
+        models.add(fp.catalogModel);
+        if (fp.dateEncoding) dates.push(`${fp.jsonPath}(${fp.dateEncoding})`);
+        for (const e of fp.elidedChecks) elided.add(e);
+        for (const r of fp.retainedResidualChecks) retained.add(r);
+      }
+      return {
+        selector: entry.selector,
+        schemaSymbol: entry.symbol,
+        trustMode: entry.trustMode,
+        catalogModels: [...models].sort(),
+        promotedPathCount: proof?.fieldProofs.length ?? 0,
+        dateConvertedPaths: dates,
+        elidedChecks: [...elided].sort(),
+        retainedResidualChecks: [...retained].sort(),
+      };
+    });
+
+    routes.push({
+      module: cov.module,
+      controller: cov.controller,
+      handler: cov.handler,
+      method: cov.method,
+      path: cov.path,
+      executionMode: cov.executionMode,
+      pipelineReasons: cov.pipelineReasons,
+      staticValidators: cov.staticValidators,
+      staticDecoders: cov.staticDecoders,
+      staticSerializers: cov.staticSerializers,
+      ...(cov.serializerTrustMode === undefined ? {} : { serializerTrustMode: cov.serializerTrustMode }),
+      ...(manual === undefined ? {} : { manualContract: { response: manual.contractResponse, evidence: manual.evidence } }),
+      selectors,
+      fallbacks: cov.fallbacks,
+    });
+  }
+
+  return {
+    catalogDigest: axioms.catalogDigest,
+    trustManifestDigest: axioms.digest,
+    summary: {
+      totalRoutes: coverage.summary.totalRoutes,
+      directFastRoutes: coverage.summary.directFastRoutes,
+      fullyStaticRoutes: coverage.summary.fullyStaticRoutes,
+      autoPromotedRoutes: coverage.summary.autoPromotedRoutes ?? 0,
+      autoPromotedSelectorCount: axioms.summary.autoPromotedRouteCount,
+      autoPromotedFieldCount: axioms.summary.autoPromotedFieldCount,
+      manualAxiomCount: axioms.summary.manualAxiomCount,
+      fallbackCount: axioms.summary.aotFallbackCount,
+    },
+    routes,
+  };
+}
+
+/** Formats `AotTrustInspectionReport` as concise developer-readable CLI text. */
+export function formatAotTrustReportText(report: AotTrustInspectionReport): string {
+  const s = report.summary;
+  const lines: string[] = [
+    `AOT & Streaming Field-Trust Report (trustDigest=${report.trustManifestDigest.slice(0, 12)}, catalog=${report.catalogDigest ? report.catalogDigest.slice(0, 12) : "none"})`,
+    `  summary: routes=${s.totalRoutes}, static=${s.fullyStaticRoutes}, direct=${s.directFastRoutes}, autoPromotedRoutes=${s.autoPromotedRoutes}, autoSelectors=${s.autoPromotedSelectorCount} (${s.autoPromotedFieldCount} paths), manualAxioms=${s.manualAxiomCount}, fallbacks=${s.fallbackCount}`,
+  ];
+  for (const r of report.routes) {
+    const modeLabel = r.serializerTrustMode ? `, trust=${r.serializerTrustMode}` : "";
+    lines.push(`  - [${r.module}] ${r.method} ${r.path} -> ${r.controller}.${r.handler} (${r.executionMode}${modeLabel})`);
+    if (r.manualContract) {
+      lines.push(`      manual-axiom: contract.response=${r.manualContract.response} (evidence=${r.manualContract.evidence ?? "none"})`);
+    }
+    for (const sel of r.selectors) {
+      if (sel.trustMode === "catalog-auto-trusted") {
+        lines.push(
+          `      [${sel.selector}] ${sel.schemaSymbol} -> catalog-auto-trusted (models=${sel.catalogModels.join(",") || "-"}, paths=${sel.promotedPathCount})`,
+        );
+        if (sel.dateConvertedPaths.length > 0) {
+          lines.push(`        dates: ${sel.dateConvertedPaths.join(", ")}`);
+        }
+        lines.push(`        elided: ${sel.elidedChecks.join(", ") || "(none)"}`);
+        lines.push(`        retained-residual: ${sel.retainedResidualChecks.join(", ") || "(none)"}`);
+      } else {
+        lines.push(`      [${sel.selector}] ${sel.schemaSymbol} -> ${sel.trustMode}`);
+      }
+    }
+    for (const fb of r.fallbacks) {
+      lines.push(`      fallback: ${fb.boundary} (${fb.symbol}) -> ${fb.reason}`);
+    }
+  }
+  return lines.join("\n");
 }
