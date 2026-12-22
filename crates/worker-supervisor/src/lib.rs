@@ -1131,4 +1131,120 @@ mod tests {
 
         cancel.cancel();
     }
+
+    #[tokio::test]
+    async fn dispatch_preserves_functions_v1_prefix_without_spurious_root_trailing_slash() {
+        use axum::{
+            extract::Request,
+            http::{HeaderMap, StatusCode},
+            routing::any,
+            Json, Router,
+        };
+
+        let edge_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let edge_addr = edge_listener.local_addr().unwrap();
+        let mock_edge = Router::new()
+            .route(
+                "/health",
+                axum::routing::get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "control_health_collision": true })),
+                    )
+                }),
+            )
+            .fallback(any(|headers: HeaderMap, req: Request| async move {
+                let uri = req.uri().to_string();
+                let proj = headers
+                    .get("x-project-ref")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                let apikey = headers
+                    .get("apikey")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "observed_uri": uri,
+                        "project_ref": proj,
+                        "apikey": apikey,
+                    })),
+                )
+            }));
+        tokio::spawn(async move {
+            let _ = axum::serve(edge_listener, mock_edge).await;
+        });
+
+        let driver = Arc::new(MockDriver {
+            hang_destroy: AtomicBool::new(false),
+            kills: AtomicUsize::new(0),
+        });
+        let pool = Arc::new(WorkerPoolSupervisor::new(
+            2,
+            8,
+            128 * 1024 * 1024,
+            Duration::from_millis(50),
+            driver,
+        ));
+        let app = build_supervisor_router(Arc::new(SupervisorHttpState {
+            pool,
+            bun_worker_url: format!("http://{edge_addr}"),
+            bun_worker_tcp_fallback_url: None,
+            http: reqwest::Client::new(),
+            scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
+            task_aborts: Arc::new(ActiveTaskAbortRegistry::default()),
+            scheduler_runtime: None,
+            log_pipeline_metrics: None,
+            poller_coordinator: Arc::new(crate::poller_wakeup::AdaptivePollerCoordinator::new()),
+            bounded_admission: Arc::new(
+                crate::hotpath_admission::BoundedAdmissionController::default(),
+            ),
+            internal_token: None,
+        }));
+        let sup_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sup_addr = sup_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(sup_listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 1. Subpath dispatch: /dispatch/<ref>/nocr-lims-auth/login?mode=lims -> /functions/v1/nocr-lims-auth/login?mode=lims
+        let sub_resp: Value = client
+            .post(format!(
+                "http://{sup_addr}/dispatch/pylvwssudhwghrgmdbyn/nocr-lims-auth/login?mode=lims"
+            ))
+            .header("apikey", "sb_publishable_nocr_key")
+            .body(r#"{"username":"alice"}"#)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            sub_resp["observed_uri"],
+            "/functions/v1/nocr-lims-auth/login?mode=lims"
+        );
+        assert_eq!(sub_resp["project_ref"], "pylvwssudhwghrgmdbyn");
+        assert_eq!(sub_resp["apikey"], "sb_publishable_nocr_key");
+
+        // 2. Root dispatch on slug "health": must arrive as /functions/v1/health (no trailing slash, no /health collision!)
+        let root_resp: Value = client
+            .get(format!(
+                "http://{sup_addr}/dispatch/pylvwssudhwghrgmdbyn/health"
+            ))
+            .header("apikey", "sb_publishable_nocr_key")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(root_resp["observed_uri"], "/functions/v1/health");
+        assert!(root_resp.get("control_health_collision").is_none());
+    }
 }

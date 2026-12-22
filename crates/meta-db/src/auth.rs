@@ -215,6 +215,10 @@ impl ControlPlaneAuthResolver {
         &self.sessions
     }
 
+    pub fn master_token(&self) -> Option<&str> {
+        self.master_token.as_deref()
+    }
+
     pub async fn resolve_request(
         &self,
         method: &Method,

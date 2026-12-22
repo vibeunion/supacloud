@@ -1,0 +1,989 @@
+//! Unified `/auth/v1` GoTrue proxy, `GET /v1/projects/{project_ref}/internal/runtime-env`
+//! attested materializer, and Tenant-Scoped Shared GoTrue Admin Broker.
+//!
+//! Bridges opaque `sb_publishable_*` / `sb_secret_*`, aligned HS256 `anon` / `service_role`
+//! JWTs, and ES256 service JWTs across `local`, `owner`, and `shared` auth runtime modes.
+
+use crate::state::{json_error, ControlBffState};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use hmac::{Hmac, Mac};
+use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
+use serde_json::{json, Map, Value};
+use sha2::Sha256;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::SystemTime;
+use supacloud_meta_db::crypto::{
+    decrypt_secret_if_needed, encrypt_secret_if_needed, hash_secret_api_key, sha256_hex,
+};
+use supacloud_meta_db::AuthPrincipal;
+use supacloud_runtime_core::security::{
+    constant_time_str_eq, decode_b64url_opt, system_time_to_ms,
+};
+use url::Url;
+
+type HmacSha256 = Hmac<Sha256>;
+
+const MASKED_SECRET_VALUE: &str = "********";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthRuntimeMode {
+    Local,
+    Owner,
+    Shared,
+}
+
+impl AuthRuntimeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Owner => "owner",
+            Self::Shared => "shared",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LoadedProjectMaterial {
+    pub(crate) project_ref: String,
+    pub(crate) status: String,
+    pub(crate) jwt_secret: String,
+    pub(crate) anon_key: String,
+    pub(crate) anon_key_hash: Option<String>,
+    pub(crate) service_role_key: String,
+    pub(crate) service_role_key_hash: Option<String>,
+    pub(crate) publishable_key: String,
+    pub(crate) secret_key: String,
+    pub(crate) secret_key_hash: Option<String>,
+    pub(crate) gotrue_url: Option<String>,
+    pub(crate) postrust_port: Option<u16>,
+    pub(crate) gotrue_port: Option<u16>,
+    pub(crate) site_url: Option<String>,
+    pub(crate) uri_allow_list: Option<String>,
+    pub(crate) api_url: Option<String>,
+    pub(crate) config: Value,
+    pub(crate) from_meta_db: bool,
+}
+
+fn now_epoch_secs() -> i64 {
+    (system_time_to_ms(SystemTime::now()) / 1000) as i64
+}
+
+fn legacy_secrets_key() -> Option<String> {
+    std::env::var("SECRETS_ENCRYPTION_KEY_PREVIOUS")
+        .or_else(|_| std::env::var("LEGACY_SECRETS_ENCRYPTION_KEY"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.len() >= 32)
+}
+
+fn decrypt_opt(raw: Option<String>, active_key: &str, legacy_key: Option<&str>) -> Option<String> {
+    let val = raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())?;
+    decrypt_secret_if_needed(&val, active_key, legacy_key)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
+pub fn resolve_auth_runtime_mode(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> (AuthRuntimeMode, String) {
+    match state.auth_runtime_owner_ref.as_deref() {
+        None => (AuthRuntimeMode::Local, project_ref.to_owned()),
+        Some(owner) if owner == project_ref => (AuthRuntimeMode::Owner, project_ref.to_owned()),
+        Some(owner) => (AuthRuntimeMode::Shared, owner.to_owned()),
+    }
+}
+
+pub fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC accepts arbitrary key len");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// Mints a durable HS256 Supabase project role JWT (`anon` or `service_role`).
+pub fn mint_hs256_project_role_jwt(project_ref: &str, role: &str, jwt_secret: &str) -> String {
+    let now = now_epoch_secs();
+    let header_b64 = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#.as_bytes());
+    let payload = json!({
+        "iss": "supabase",
+        "ref": project_ref,
+        "role": role,
+        "iat": now,
+        "exp": now + 315_360_000,
+    });
+    let payload_bytes = serde_json::to_vec(&payload).expect("serialize JWT payload");
+    let payload_b64 = URL_SAFE_NO_PAD.encode(payload_bytes);
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let sig = hmac_sha256_bytes(jwt_secret.as_bytes(), signing_input.as_bytes());
+    let sig_b64 = URL_SAFE_NO_PAD.encode(sig);
+    format!("{signing_input}.{sig_b64}")
+}
+
+pub(crate) fn parse_jwt_parts(token: &str) -> Option<(&str, &str, &str, Value, Value)> {
+    let mut iter = token.split('.');
+    let h = iter.next()?;
+    let p = iter.next()?;
+    let s = iter.next()?;
+    if iter.next().is_some() || h.is_empty() || p.is_empty() || s.is_empty() {
+        return None;
+    }
+    let header_bytes = decode_b64url_opt(h)?;
+    let payload_bytes = decode_b64url_opt(p)?;
+    let header: Value = serde_json::from_slice(&header_bytes).ok()?;
+    let payload: Value = serde_json::from_slice(&payload_bytes).ok()?;
+    Some((h, p, s, header, payload))
+}
+
+fn jwt_not_expired(payload: &Value) -> bool {
+    match payload.get("exp").and_then(Value::as_i64) {
+        Some(exp) => exp > now_epoch_secs(),
+        None => true,
+    }
+}
+
+pub fn verify_hs256_project_jwt(token: &str, jwt_secret: &str) -> Option<Value> {
+    if jwt_secret.is_empty() {
+        return None;
+    }
+    let (h, p, s, header, payload) = parse_jwt_parts(token)?;
+    if header.get("alg").and_then(Value::as_str) != Some("HS256") {
+        return None;
+    }
+    let signing_input = format!("{h}.{p}");
+    let expected_sig = URL_SAFE_NO_PAD.encode(hmac_sha256_bytes(
+        jwt_secret.as_bytes(),
+        signing_input.as_bytes(),
+    ));
+    if !constant_time_str_eq(s, &expected_sig) {
+        return None;
+    }
+    if !jwt_not_expired(&payload) {
+        return None;
+    }
+    Some(payload)
+}
+
+pub(crate) fn is_aligned_role_jwt(
+    candidate: &str,
+    project_ref: &str,
+    expected_role: &str,
+    jwt_secret: &str,
+) -> bool {
+    let Some(payload) = verify_hs256_project_jwt(candidate, jwt_secret) else {
+        return false;
+    };
+    if payload.get("role").and_then(Value::as_str) != Some(expected_role) {
+        return false;
+    }
+    if let Some(claim_ref) = payload
+        .get("ref")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        if claim_ref != project_ref {
+            return false;
+        }
+    }
+    true
+}
+
+fn sanitize_public_jwk(jwk: &Value) -> Option<Value> {
+    let obj = jwk.as_object()?;
+    let kty = obj.get("kty")?.as_str()?;
+    let mut clean = Map::new();
+    for field in [
+        "kty", "crv", "alg", "use", "kid", "x", "y", "n", "e", "key_ops",
+    ] {
+        if let Some(val) = obj.get(field) {
+            if !val.is_null() {
+                clean.insert(field.to_owned(), val.clone());
+            }
+        }
+    }
+    if kty == "oct" {
+        return None;
+    }
+    Some(Value::Object(clean))
+}
+
+fn extract_public_jwks_keys(config: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen_kids = BTreeSet::new();
+    let oauth = config
+        .get("auth")
+        .and_then(|a| a.get("oauth_server"))
+        .unwrap_or(&Value::Null);
+    let mut candidates: Vec<&Value> = Vec::new();
+    if let Some(arr) = oauth
+        .get("jwt_jwks")
+        .and_then(|j| j.get("keys"))
+        .and_then(Value::as_array)
+    {
+        candidates.extend(arr.iter());
+    }
+    if let Some(arr) = oauth.get("jwt_keys").and_then(Value::as_array) {
+        candidates.extend(arr.iter());
+    }
+    if let Some(arr) = config
+        .get("service_jwt_jwks")
+        .and_then(|j| j.get("keys"))
+        .and_then(Value::as_array)
+    {
+        candidates.extend(arr.iter());
+    }
+    for item in candidates {
+        let Some(pub_jwk) = sanitize_public_jwk(item) else {
+            continue;
+        };
+        let dedup_key = pub_jwk
+            .get("kid")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| pub_jwk.to_string());
+        if seen_kids.insert(dedup_key) {
+            out.push(pub_jwk);
+        }
+    }
+    out
+}
+
+fn build_service_jwt_verifier(project_ref: &str, config: &Value) -> Option<Value> {
+    let ec_keys: Vec<Value> = extract_public_jwks_keys(config)
+        .into_iter()
+        .filter(|k| {
+            k.get("kty").and_then(Value::as_str) == Some("EC")
+                && k.get("crv").and_then(Value::as_str) == Some("P-256")
+                && k.get("x").and_then(Value::as_str).is_some()
+                && k.get("y").and_then(Value::as_str).is_some()
+        })
+        .collect();
+    if ec_keys.is_empty() {
+        return None;
+    }
+    let issuer = config
+        .get("service_jwt_issuer")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("supacloud:service:{project_ref}"));
+    Some(json!({
+        "schema": "supacloud.service-jwt-verifier.v1",
+        "project_ref": project_ref,
+        "issuer": issuer,
+        "algorithm": "ES256",
+        "jwks": { "keys": ec_keys },
+    }))
+}
+
+pub(crate) fn verify_es256_service_jwt(token: &str, project_ref: &str, config: &Value) -> bool {
+    let Some((h, p, s, header, payload)) = parse_jwt_parts(token) else {
+        return false;
+    };
+    if header.get("alg").and_then(Value::as_str) != Some("ES256") {
+        return false;
+    }
+    if !jwt_not_expired(&payload) {
+        return false;
+    }
+    if payload.get("role").and_then(Value::as_str) != Some("service_role") {
+        return false;
+    }
+    if let Some(claim_ref) = payload
+        .get("ref")
+        .and_then(Value::as_str)
+        .filter(|r| !r.is_empty())
+    {
+        if claim_ref != project_ref {
+            return false;
+        }
+    }
+    let Some(sig_bytes) = decode_b64url_opt(s).filter(|b| b.len() == 64) else {
+        return false;
+    };
+    let kid = header.get("kid").and_then(Value::as_str);
+    let signing_input = format!("{h}.{p}");
+    for jwk in extract_public_jwks_keys(config) {
+        if jwk.get("kty").and_then(Value::as_str) != Some("EC")
+            || jwk.get("crv").and_then(Value::as_str) != Some("P-256")
+        {
+            continue;
+        }
+        if let (Some(req_kid), Some(key_kid)) = (kid, jwk.get("kid").and_then(Value::as_str)) {
+            if req_kid != key_kid {
+                continue;
+            }
+        }
+        let (Some(x_b64), Some(y_b64)) = (
+            jwk.get("x").and_then(Value::as_str),
+            jwk.get("y").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (decode_b64url_opt(x_b64), decode_b64url_opt(y_b64)) else {
+            continue;
+        };
+        if x.len() != 32 || y.len() != 32 {
+            continue;
+        }
+        let mut uncompressed = Vec::with_capacity(65);
+        uncompressed.push(0x04);
+        uncompressed.extend_from_slice(&x);
+        uncompressed.extend_from_slice(&y);
+        let pub_key = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, uncompressed);
+        if pub_key.verify(signing_input.as_bytes(), &sig_bytes).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Computes `x-supacloud-runtime-env-revision` matching `runtimeEnvRevision()` in
+/// `packages/management-api/src/services/runtime-revision.ts`.
+pub fn compute_runtime_env_revision(
+    secrets_encryption_key: &str,
+    project_ref: &str,
+    env: &BTreeMap<String, String>,
+) -> String {
+    let pairs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let canonical = serde_json::to_string(&pairs).expect("serialize canonical runtime env");
+    let mut mac =
+        <HmacSha256 as Mac>::new_from_slice(secrets_encryption_key.as_bytes()).expect("HMAC key");
+    mac.update(b"supacloud:runtime-env:v1\0");
+    mac.update(project_ref.as_bytes());
+    mac.update(b"\0");
+    mac.update(canonical.as_bytes());
+    format!("hmac-sha256:{}", hex::encode(mac.finalize().into_bytes()))
+}
+
+fn read_u16_value(v: Option<&Value>) -> Option<u16> {
+    let v = v?;
+    if let Some(n) = v.as_u64() {
+        return u16::try_from(n).ok().filter(|p| *p > 0);
+    }
+    v.as_str()?.trim().parse::<u16>().ok().filter(|p| *p > 0)
+}
+
+fn read_nonempty_str(v: Option<&Value>) -> Option<String> {
+    v?.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn normalize_origin_or_domain(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
+pub(crate) fn resolve_project_api_url(mat: &LoadedProjectMaterial) -> String {
+    if let Some(ref explicit) = mat.api_url {
+        return normalize_origin_or_domain(explicit);
+    }
+    for key in ["api_url", "custom_domain", "api_domain"] {
+        if let Some(val) = read_nonempty_str(mat.config.get(key)) {
+            return normalize_origin_or_domain(&val);
+        }
+    }
+    if let Ok(template) =
+        std::env::var("SUPACLOUD_API_EXTERNAL_URL").or_else(|_| std::env::var("API_EXTERNAL_URL"))
+    {
+        let trimmed = template.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    let base_domain = std::env::var("SUPACLOUD_BASE_DOMAIN")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "localhost".to_owned());
+    if base_domain == "localhost" || base_domain.starts_with("127.0.0.1") {
+        format!("http://{}.localhost", mat.project_ref)
+    } else {
+        format!("https://{}.{}", mat.project_ref, base_domain)
+    }
+}
+
+pub(crate) fn host_from_url_str(raw: &str) -> String {
+    Url::parse(raw)
+        .ok()
+        .and_then(|u| match (u.host_str(), u.port()) {
+            (Some(h), Some(p)) => Some(format!("{h}:{p}")),
+            (Some(h), None) => Some(h.to_owned()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn resolve_shared_auth_issuer(owner: &LoadedProjectMaterial) -> String {
+    if let Some(explicit) = owner
+        .config
+        .get("auth")
+        .and_then(|a| a.get("oauth_server"))
+        .and_then(|o| read_nonempty_str(o.get("issuer")))
+    {
+        return explicit.trim_end_matches('/').to_owned();
+    }
+    if let Some(auth_dom) = read_nonempty_str(owner.config.get("auth_domain")) {
+        return format!("{}/auth/v1", normalize_origin_or_domain(&auth_dom));
+    }
+    format!("{}/auth/v1", resolve_project_api_url(owner))
+}
+
+pub(crate) async fn load_project_material(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Option<LoadedProjectMaterial> {
+    let legacy = legacy_secrets_key();
+    if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            if let Ok(Some(row)) = client
+                .query_opt(
+                    "SELECT ref,
+                            COALESCE(status, 'active') AS status,
+                            jwt_secret,
+                            jwt_secret_encrypted,
+                            anon_key,
+                            anon_key_encrypted,
+                            anon_key_hash,
+                            service_role_key,
+                            service_role_key_encrypted,
+                            service_role_key_hash,
+                            publishable_key,
+                            secret_key_hash,
+                            secret_key_encrypted,
+                            postrust_port,
+                            COALESCE(config, '{}'::jsonb) AS config
+                     FROM projects
+                     WHERE ref = $1 AND deleted_at IS NULL
+                     LIMIT 1",
+                    &[&project_ref],
+                )
+                .await
+            {
+                let config: Value = row.get("config");
+                let jwt_secret = decrypt_opt(
+                    row.get("jwt_secret_encrypted"),
+                    &state.secrets_encryption_key,
+                    legacy.as_deref(),
+                )
+                .or_else(|| {
+                    decrypt_opt(
+                        row.get("jwt_secret"),
+                        &state.secrets_encryption_key,
+                        legacy.as_deref(),
+                    )
+                })
+                .unwrap_or_default();
+                let anon_key = decrypt_opt(
+                    row.get("anon_key_encrypted"),
+                    &state.secrets_encryption_key,
+                    legacy.as_deref(),
+                )
+                .or_else(|| {
+                    decrypt_opt(
+                        row.get("anon_key"),
+                        &state.secrets_encryption_key,
+                        legacy.as_deref(),
+                    )
+                })
+                .unwrap_or_default();
+                let service_role_key = decrypt_opt(
+                    row.get("service_role_key_encrypted"),
+                    &state.secrets_encryption_key,
+                    legacy.as_deref(),
+                )
+                .or_else(|| {
+                    decrypt_opt(
+                        row.get("service_role_key"),
+                        &state.secrets_encryption_key,
+                        legacy.as_deref(),
+                    )
+                })
+                .unwrap_or_default();
+                let secret_key = decrypt_opt(
+                    row.get("secret_key_encrypted"),
+                    &state.secrets_encryption_key,
+                    legacy.as_deref(),
+                )
+                .unwrap_or_default();
+                let col_postrust: Option<i32> = row.get("postrust_port");
+                let postrust_port = col_postrust
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|p| *p > 0)
+                    .or_else(|| read_u16_value(config.get("postrust_port")))
+                    .or_else(|| read_u16_value(config.get("postgrest_port")))
+                    .or_else(|| read_u16_value(config.get("pgrst_port")));
+                let gotrue_port = read_u16_value(config.get("gotrue_port"))
+                    .or_else(|| read_u16_value(config.get("auth_port")));
+                let site_url = read_nonempty_str(config.get("site_url")).or_else(|| {
+                    read_nonempty_str(config.get("auth").and_then(|a| a.get("site_url")))
+                });
+                let uri_allow_list =
+                    read_nonempty_str(config.get("uri_allow_list")).or_else(|| {
+                        read_nonempty_str(config.get("auth").and_then(|a| a.get("uri_allow_list")))
+                    });
+                return Some(LoadedProjectMaterial {
+                    project_ref: row.get("ref"),
+                    status: row.get("status"),
+                    jwt_secret,
+                    anon_key,
+                    anon_key_hash: row.get("anon_key_hash"),
+                    service_role_key,
+                    service_role_key_hash: row.get("service_role_key_hash"),
+                    publishable_key: row
+                        .get::<_, Option<String>>("publishable_key")
+                        .unwrap_or_default(),
+                    secret_key,
+                    secret_key_hash: row.get("secret_key_hash"),
+                    gotrue_url: read_nonempty_str(config.get("gotrue_url")),
+                    postrust_port,
+                    gotrue_port,
+                    site_url,
+                    uri_allow_list,
+                    api_url: read_nonempty_str(config.get("api_url")),
+                    config,
+                    from_meta_db: true,
+                });
+            }
+        }
+    }
+
+    let guard = state.mem.lock();
+    let entry = guard.projects.get(project_ref)?;
+    let api_keys = guard.project_api_keys.get(project_ref).cloned();
+    let mat = guard
+        .project_runtime_materials
+        .get(project_ref)
+        .cloned()
+        .unwrap_or_default();
+    let auth_cfg = guard.auth_configs.get(project_ref);
+    let publishable_key = if !mat.publishable_key.is_empty() {
+        mat.publishable_key
+    } else {
+        api_keys.as_ref().map(|k| k.0.clone()).unwrap_or_default()
+    };
+    let secret_key = if !mat.secret_key.is_empty() {
+        mat.secret_key
+    } else {
+        api_keys.as_ref().map(|k| k.1.clone()).unwrap_or_default()
+    };
+    let site_url = mat
+        .site_url
+        .or_else(|| read_nonempty_str(mat.config.get("site_url")))
+        .or_else(|| read_nonempty_str(auth_cfg.and_then(|c| c.get("SITE_URL"))));
+    let uri_allow_list = mat
+        .uri_allow_list
+        .or_else(|| read_nonempty_str(mat.config.get("uri_allow_list")))
+        .or_else(|| read_nonempty_str(auth_cfg.and_then(|c| c.get("URI_ALLOW_LIST"))));
+    let postrust_port = mat
+        .postrust_port
+        .or_else(|| read_u16_value(mat.config.get("postrust_port")))
+        .or_else(|| read_u16_value(mat.config.get("pgrst_port")));
+    let gotrue_port = mat
+        .gotrue_port
+        .or_else(|| read_u16_value(mat.config.get("gotrue_port")));
+    let gotrue_url = mat
+        .gotrue_url
+        .or_else(|| read_nonempty_str(mat.config.get("gotrue_url")));
+    let config = if mat.config.is_object() {
+        mat.config
+    } else {
+        json!({})
+    };
+
+    Some(LoadedProjectMaterial {
+        project_ref: entry.project_ref.clone(),
+        status: entry.status.clone(),
+        jwt_secret: mat.jwt_secret,
+        anon_key: mat.anon_key.clone(),
+        anon_key_hash: (!mat.anon_key.is_empty()).then(|| sha256_hex(&mat.anon_key)),
+        service_role_key: mat.service_role_key.clone(),
+        service_role_key_hash: (!mat.service_role_key.is_empty())
+            .then(|| sha256_hex(&mat.service_role_key)),
+        publishable_key,
+        secret_key: secret_key.clone(),
+        secret_key_hash: entry
+            .secret_key_hash
+            .clone()
+            .or_else(|| (!secret_key.is_empty()).then(|| hash_secret_api_key(&secret_key))),
+        gotrue_url,
+        postrust_port,
+        gotrue_port,
+        site_url,
+        uri_allow_list,
+        api_url: mat.api_url,
+        config,
+        from_meta_db: false,
+    })
+}
+
+pub(crate) async fn ensure_aligned_project_keys(
+    state: &ControlBffState,
+    mat: &mut LoadedProjectMaterial,
+) -> Result<(), String> {
+    if mat.jwt_secret.trim().is_empty() {
+        if mat.from_meta_db {
+            return Err(format!(
+                "Project {} has no valid jwt_secret",
+                mat.project_ref
+            ));
+        }
+        mat.jwt_secret = format!("jwt_{}_auto", mat.project_ref);
+    }
+
+    let mut changed = false;
+    if !is_aligned_role_jwt(&mat.anon_key, &mat.project_ref, "anon", &mat.jwt_secret) {
+        mat.anon_key = mint_hs256_project_role_jwt(&mat.project_ref, "anon", &mat.jwt_secret);
+        mat.anon_key_hash = Some(sha256_hex(&mat.anon_key));
+        changed = true;
+    }
+    if !is_aligned_role_jwt(
+        &mat.service_role_key,
+        &mat.project_ref,
+        "service_role",
+        &mat.jwt_secret,
+    ) {
+        mat.service_role_key =
+            mint_hs256_project_role_jwt(&mat.project_ref, "service_role", &mat.jwt_secret);
+        mat.service_role_key_hash = Some(sha256_hex(&mat.service_role_key));
+        changed = true;
+    }
+
+    if !changed {
+        return Ok(());
+    }
+
+    if mat.from_meta_db {
+        if let Some(ref pool) = state.meta_pool {
+            let client = pool
+                .inner()
+                .get()
+                .await
+                .map_err(|e| format!("meta_pool unavailable during key alignment: {e}"))?;
+            let anon_enc = encrypt_secret_if_needed(&mat.anon_key, &state.secrets_encryption_key)
+                .map_err(|e| e.to_string())?;
+            let sr_enc =
+                encrypt_secret_if_needed(&mat.service_role_key, &state.secrets_encryption_key)
+                    .map_err(|e| e.to_string())?;
+            let anon_hash = sha256_hex(&mat.anon_key);
+            let sr_hash = sha256_hex(&mat.service_role_key);
+            client
+                .execute(
+                    "UPDATE projects
+                     SET anon_key = NULL,
+                         anon_key_encrypted = $2,
+                         anon_key_hash = $3,
+                         service_role_key = NULL,
+                         service_role_key_encrypted = $4,
+                         service_role_key_hash = $5,
+                         updated_at = NOW()
+                     WHERE ref = $1 AND deleted_at IS NULL",
+                    &[&mat.project_ref, &anon_enc, &anon_hash, &sr_enc, &sr_hash],
+                )
+                .await
+                .map_err(|e| format!("failed to persist aligned project keys: {e}"))?;
+        }
+    } else {
+        let mut guard = state.mem.lock();
+        let rec = guard
+            .project_runtime_materials
+            .entry(mat.project_ref.clone())
+            .or_default();
+        rec.jwt_secret = mat.jwt_secret.clone();
+        rec.anon_key = mat.anon_key.clone();
+        rec.service_role_key = mat.service_role_key.clone();
+        if rec.publishable_key.is_empty() {
+            rec.publishable_key = mat.publishable_key.clone();
+        }
+        if rec.secret_key.is_empty() {
+            rec.secret_key = mat.secret_key.clone();
+        }
+    }
+    Ok(())
+}
+
+async fn load_custom_project_secrets(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let legacy = legacy_secrets_key();
+    if let Some(ref pool) = state.meta_pool {
+        if let Ok(client) = pool.inner().get().await {
+            if let Ok(rows) = client
+                .query(
+                    "SELECT name, value FROM project_secrets WHERE project_ref = $1 ORDER BY name ASC",
+                    &[&project_ref],
+                )
+                .await
+            {
+                for r in rows {
+                    let name: String = r.get("name");
+                    let raw: String = r.get("value");
+                    if let Ok(plain) =
+                        decrypt_secret_if_needed(&raw, &state.secrets_encryption_key, legacy.as_deref())
+                    {
+                        if plain.trim() != MASKED_SECRET_VALUE {
+                            out.insert(name, plain);
+                        }
+                    }
+                }
+                return out;
+            }
+        }
+    }
+    let guard = state.mem.lock();
+    if let Some(map) = guard.project_secrets.get(project_ref) {
+        for (name, (enc_val, _)) in map {
+            if let Ok(plain) =
+                decrypt_secret_if_needed(enc_val, &state.secrets_encryption_key, legacy.as_deref())
+            {
+                if plain.trim() != MASKED_SECRET_VALUE {
+                    out.insert(name.clone(), plain);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `GET /v1/projects/{project_ref}/internal/runtime-env`
+///
+/// Master-only endpoint consumed by `packages/edge-runtime/tenant-env.ts`.
+pub async fn get_internal_runtime_env(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match state
+        .auth
+        .resolve_request(
+            &method,
+            uri.path(),
+            &headers,
+            uri.scheme_str(),
+            uri.authority().map(|a| a.as_str()),
+        )
+        .await
+    {
+        Ok(p) => p,
+        Err(f) => {
+            let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::UNAUTHORIZED);
+            return json_error(status, &f.status.to_string(), f.error);
+        }
+    };
+    if principal != AuthPrincipal::Master {
+        return json_error(StatusCode::FORBIDDEN, "403", "Master token required");
+    }
+
+    let Some(mut project) = load_project_material(&state, &project_ref).await else {
+        return json_error(StatusCode::NOT_FOUND, "404", "Project not found");
+    };
+    if let Err(err) = ensure_aligned_project_keys(&state, &mut project).await {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "RUNTIME_ENV_KEY_ALIGNMENT_FAILED",
+            err,
+        );
+    }
+
+    let (auth_mode, authority_ref) = resolve_auth_runtime_mode(&state, &project_ref);
+    let mut owner_material: Option<LoadedProjectMaterial> = None;
+    if auth_mode == AuthRuntimeMode::Shared {
+        let Some(mut owner) = load_project_material(&state, &authority_ref).await else {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "AUTH_RUNTIME_OWNER_UNAVAILABLE",
+                format!("Cannot find active SupAuth owner project {authority_ref}"),
+            );
+        };
+        if !matches!(
+            owner.status.to_ascii_lowercase().as_str(),
+            "active" | "creating" | "active_healthy"
+        ) {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "AUTH_RUNTIME_OWNER_UNAVAILABLE",
+                format!("SupAuth owner project {authority_ref} is not active"),
+            );
+        }
+        let _ = ensure_aligned_project_keys(&state, &mut owner).await;
+        owner_material = Some(owner);
+    }
+
+    let mut env = load_custom_project_secrets(&state, &project_ref).await;
+    // Strip any reserved keys injected via user secrets before writing authoritative runtime env.
+    for reserved in [
+        "JWT_SECRET",
+        "JWT_KEYS",
+        "JWT_JWKS",
+        "SUPACLOUD_THIRD_PARTY_JWT_POLICY",
+        "SUPACLOUD_SERVICE_JWT_VERIFIER",
+        "SUPACLOUD_AUTH_RUNTIME_MODE",
+        "SUPACLOUD_AUTH_AUTHORITY_REF",
+        "SUPACLOUD_AUTH_ISSUER",
+    ] {
+        env.remove(reserved);
+    }
+
+    let supabase_url = resolve_project_api_url(&project);
+    let api_host = host_from_url_str(&supabase_url);
+    let internal_supabase_url = std::env::var("SUPACLOUD_INTERNAL_SUPABASE_URL")
+        .or_else(|_| std::env::var("INTERNAL_SUPABASE_URL"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1".to_owned());
+    let internal_rest_url = std::env::var("SUPACLOUD_INTERNAL_REST_URL")
+        .or_else(|_| std::env::var("INTERNAL_REST_URL"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match project.postrust_port {
+            Some(port) => format!("http://127.0.0.1:{port}"),
+            None => format!("{internal_supabase_url}/rest/v1"),
+        });
+    let auth_gotrue_port = owner_material
+        .as_ref()
+        .and_then(|o| o.gotrue_port)
+        .or(project.gotrue_port);
+    let internal_auth_url = std::env::var("SUPACLOUD_INTERNAL_AUTH_URL")
+        .or_else(|_| std::env::var("INTERNAL_AUTH_URL"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match (auth_mode, auth_gotrue_port) {
+            // Shared subordinate projects route /auth/v1 through the tenant-scoped broker.
+            (AuthRuntimeMode::Shared, _) => format!("{internal_supabase_url}/auth/v1"),
+            (_, Some(port)) => format!("http://127.0.0.1:{port}"),
+            (_, None) => format!("{internal_supabase_url}/auth/v1"),
+        });
+
+    let service_verifier = build_service_jwt_verifier(&project_ref, &project.config)
+        .and_then(|v| serde_json::to_string(&v).ok())
+        .unwrap_or_default();
+
+    env.insert("SUPABASE_URL".to_owned(), supabase_url);
+    env.insert("SUPABASE_ANON_KEY".to_owned(), project.anon_key.clone());
+    env.insert(
+        "SUPABASE_SERVICE_ROLE_KEY".to_owned(),
+        project.service_role_key.clone(),
+    );
+    env.insert(
+        "SUPACLOUD_SERVICE_JWT_VERIFIER".to_owned(),
+        service_verifier,
+    );
+    if !project.publishable_key.is_empty() {
+        env.insert(
+            "SUPABASE_PUBLISHABLE_KEY".to_owned(),
+            project.publishable_key.clone(),
+        );
+    }
+    if !project.secret_key.is_empty() {
+        env.insert("SUPABASE_SECRET_KEY".to_owned(), project.secret_key.clone());
+    }
+
+    match auth_mode {
+        AuthRuntimeMode::Shared => {
+            if let Some(ref owner) = owner_material {
+                env.insert(
+                    "SUPACLOUD_AUTH_ISSUER".to_owned(),
+                    resolve_shared_auth_issuer(owner),
+                );
+                let mut jwks_keys = extract_public_jwks_keys(&owner.config);
+                for k in extract_public_jwks_keys(&project.config) {
+                    if !jwks_keys.contains(&k) {
+                        jwks_keys.push(k);
+                    }
+                }
+                if !jwks_keys.is_empty() {
+                    env.insert(
+                        "JWT_JWKS".to_owned(),
+                        json!({ "keys": jwks_keys }).to_string(),
+                    );
+                }
+            }
+        }
+        AuthRuntimeMode::Local | AuthRuntimeMode::Owner => {
+            env.insert("JWT_SECRET".to_owned(), project.jwt_secret.clone());
+            if let Some(jwt_keys) = project
+                .config
+                .get("auth")
+                .and_then(|a| a.get("oauth_server"))
+                .and_then(|o| o.get("jwt_keys"))
+                .filter(|v| v.is_array())
+            {
+                env.insert("JWT_KEYS".to_owned(), jwt_keys.to_string());
+            }
+            let jwks_keys = extract_public_jwks_keys(&project.config);
+            if !jwks_keys.is_empty() {
+                env.insert(
+                    "JWT_JWKS".to_owned(),
+                    json!({ "keys": jwks_keys }).to_string(),
+                );
+            }
+            if let Some(third_party) = project
+                .config
+                .get("auth")
+                .and_then(|a| a.get("third_party_auth"))
+                .filter(|v| v.is_object() || v.is_array())
+            {
+                env.insert(
+                    "SUPACLOUD_THIRD_PARTY_JWT_POLICY".to_owned(),
+                    third_party.to_string(),
+                );
+            }
+        }
+    }
+
+    env.insert(
+        "SUPACLOUD_AUTH_RUNTIME_MODE".to_owned(),
+        auth_mode.as_str().to_owned(),
+    );
+    env.insert("SUPACLOUD_AUTH_AUTHORITY_REF".to_owned(), authority_ref);
+    env.insert(
+        "SUPACLOUD_INTERNAL_SUPABASE_URL".to_owned(),
+        internal_supabase_url,
+    );
+    env.insert("SUPACLOUD_INTERNAL_AUTH_URL".to_owned(), internal_auth_url);
+    env.insert("SUPACLOUD_INTERNAL_REST_URL".to_owned(), internal_rest_url);
+    if let Some(port) = project.postrust_port {
+        env.insert(
+            "SUPACLOUD_INTERNAL_POSTRUST_PORT".to_owned(),
+            port.to_string(),
+        );
+    }
+    if let Some(port) = auth_gotrue_port {
+        env.insert(
+            "SUPACLOUD_INTERNAL_GOTRUE_PORT".to_owned(),
+            port.to_string(),
+        );
+    }
+    env.insert("SUPACLOUD_PROJECT_REF".to_owned(), project_ref.clone());
+    if !api_host.is_empty() {
+        env.insert("SUPACLOUD_PROJECT_API_HOST".to_owned(), api_host);
+    }
+    env.insert("X_PROJECT_REF".to_owned(), project_ref.clone());
+
+    let revision = compute_runtime_env_revision(&state.secrets_encryption_key, &project_ref, &env);
+    let mut resp = Json(env).into_response();
+    if let Ok(hv) = HeaderValue::from_str(&revision) {
+        resp.headers_mut().insert(
+            HeaderName::from_static("x-supacloud-runtime-env-revision"),
+            hv,
+        );
+    }
+    resp
+}

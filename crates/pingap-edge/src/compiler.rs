@@ -1128,7 +1128,7 @@ fn compile_tenant_project(
             upstream: Some(fn_primary.clone()),
             fallback_upstream: fn_fallback.clone(),
             max_retries: fn_fallback.as_ref().map(|_| 1),
-            proxy_set_headers: Some(fn_headers),
+            proxy_set_headers: Some(fn_headers.clone()),
             enable_reverse_proxy_headers: Some(true),
             plugins: Some(fn_plugs.clone()),
             weight: Some(27_000),
@@ -1419,7 +1419,7 @@ fn compile_tenant_project(
                 (
                     fn_primary.clone(),
                     fn_fallback.clone(),
-                    std_headers.clone(),
+                    fn_headers.clone(),
                     None,
                 )
             } else if normalized_path.starts_with("/storage/v1") {
