@@ -241,6 +241,10 @@
           "type": "json",
           "path": "/packages/cli/src/shared/tools/starter-metadata.json",
           "jsonpath": "$.packages.host.version"
+        },
+        {
+          "type": "generic",
+          "path": "/packages/compiler/src/migration-host-version.ts"
         }
       ]
     },

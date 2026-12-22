@@ -38,7 +38,7 @@
     "directory": "packages/model-tooling"
   },
   "dependencies": {
-    "@supacloud/db-zenstack": "^0.3.0"
+    "@supacloud/db-zenstack": "^0.9.1"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",

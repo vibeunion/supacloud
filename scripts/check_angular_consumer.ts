@@ -31,7 +31,7 @@ const run = (args: string[], cwd = project): Promise<string> => runStarterComman
 try {
   for (const directory of [project, env["HOME"], env["BUN_TMPDIR"]]) await mkdir(directory, { recursive: true });
   const overrides: Record<string, string> = {};
-  for (const directory of ["contracts", "app", "testing", "delivery", "compiler", "commands", "db", "host", "elysia"]) {
+  for (const directory of ["contracts", "app", "testing", "delivery", "compiler", "commands", "db", "host"]) {
     const root = join(repo, "packages", directory);
     const metadata = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     await readFile(join(root, metadata.module ?? metadata.main));
@@ -101,10 +101,11 @@ console.log("Packed diagnostic report and editor adapter share the compiler payl
   }, null, 2));
   await writeFile(join(project, "consumer-host.ts"), hostConsumerSource());
   await installStarterConsumer(project, run);
-  for (const name of ["@angular/core", "rxjs", "typescript", "elysia"]) {
+  for (const name of ["@angular/core", "rxjs", "typescript", "@supacloud/host"]) {
     const installed = JSON.parse(await readFile(join(project, "node_modules", name, "package.json"), "utf8"));
     console.log(`Tested packed consumer dependency: ${name}@${installed.version}`);
   }
+  assert.equal(await Bun.file(join(project, "node_modules/elysia/package.json")).exists(), false, "Angular host consumer must not install elysia");
   console.log(await run(["check", "--no-script", "--project", "tsconfig.json", "--pretty", "false"]));
   console.log(await run(["consumer.ts"]));
   // A separate process prevents production mode leaking into other tests.
@@ -212,7 +213,7 @@ console.log("Packed HTTP identity, actual injector hierarchy, request verificati
 
 function hostConsumerSource(): string {
   return `import { strict as assert } from "node:assert";
-import { createApplication, createWorker, type CompiledModule } from "@supacloud/elysia";
+import { createApplication, createWorker, type CompiledModule } from "@supacloud/host";
 import { PendingWorkTimeoutError } from "@supacloud/app/pending-work";
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { resolve, promise }; }
 const entered = deferred(), release = deferred();
