@@ -79,13 +79,6 @@
       "isSupaCloud": true
     },
     {
-      "id": "supacloud-elysia-bun",
-      "shortLabel": "SupaCloud Elysia 2 Adapter",
-      "runtimeLabel": "Bun 1.5.0 (@supacloud/elysia)",
-      "validation": "TypeBox native route schema + static AOT",
-      "isSupaCloud": true
-    },
-    {
       "id": "elysia-native-contract-bun",
       "shortLabel": "Elysia 2 Native",
       "runtimeLabel": "Bun 1.5.0 (elysia 2.0.0-rc.9)",
@@ -149,13 +142,6 @@
         "p50Ms": 0.595,
         "p95Ms": 1.934,
         "p99Ms": 3.205,
-        "errors": 0
-      },
-      "supacloud-elysia-bun": {
-        "rps": 73571.381,
-        "p50Ms": 0.755,
-        "p95Ms": 2.037,
-        "p99Ms": 2.989,
         "errors": 0
       },
       "elysia-native-contract-bun": {
@@ -223,13 +209,6 @@
         "p99Ms": 3.105,
         "errors": 0
       },
-      "supacloud-elysia-bun": {
-        "rps": 72720.863,
-        "p50Ms": 0.772,
-        "p95Ms": 2.057,
-        "p99Ms": 3.006,
-        "errors": 0
-      },
       "elysia-native-contract-bun": {
         "rps": 80190.922,
         "p50Ms": 0.634,
@@ -293,13 +272,6 @@
         "p50Ms": 0.793,
         "p95Ms": 2.164,
         "p99Ms": 2.951,
-        "errors": 0
-      },
-      "supacloud-elysia-bun": {
-        "rps": 56968.39,
-        "p50Ms": 0.923,
-        "p95Ms": 2.582,
-        "p99Ms": 3.752,
         "errors": 0
       },
       "elysia-native-contract-bun": {

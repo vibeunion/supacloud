@@ -188,7 +188,7 @@ procedure and a quiesced cutover window.
 <!-- section:benchmarks -->
 ## Framework overhead benchmark
 
-![Cloud CI benchmark comparing 10 frameworks on POST /echo with equivalent TypeBox or validator request contracts over 5 rotated rounds of 10,000 requests.](docs/assets/readme/framework-benchmark.en.svg)
+![Cloud CI benchmark comparing 9 frameworks on POST /echo with equivalent TypeBox or validator request contracts over 5 rotated rounds of 10,000 requests.](docs/assets/readme/framework-benchmark.en.svg)
 
 <!-- benchmark-table:start -->
 Cloud CI baseline (2026-12-22, commit `18803fd9f`, 4-vCPU AMD EPYC 9V45 96-Core Processor on `linux/x64`, 5 rotated rounds × 10,000 requests/scenario, Go keep-alive loadgen concurrency 64, warmup 1,000, 0 errors):
@@ -200,7 +200,6 @@ Cloud CI baseline (2026-12-22, commit `18803fd9f`, 4-vCPU AMD EPYC 9V45 96-Core 
 | **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 69,034 (2.16 ms) | 78,447 | 87,295 |
 | Hono 4 | `Bun 1.5.0 (hono 4.13.18)` | 65,503 (2.04 ms) | 71,587 | 80,164 |
 | Gin | `Go version binary (gin 1.11.0, 28.70 MiB)` | 59,355 (3.11 ms) | 66,805 | 68,787 |
-| **SupaCloud Elysia 2 Adapter** | `Bun 1.5.0 (@supacloud/elysia)` | 56,968 (2.58 ms) | 72,721 | 73,571 |
 | Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 39,400 (2.56 ms) | 56,804 | 43,624 |
 | NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 26,858 (3.53 ms) | 35,209 | 58,011 |
 | Express 5 | `Node 24.22.3 (express 5.3.0)` | 19,103 (4.82 ms) | 23,506 | 25,859 |

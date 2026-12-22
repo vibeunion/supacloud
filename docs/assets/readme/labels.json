@@ -113,14 +113,14 @@
     },
     "framework-benchmark": {
       "title": "Same-contract HTTP validation throughput",
-      "description": "Cloud CI benchmark comparing 10 frameworks on POST /echo with equivalent TypeBox or validator request contracts over 5 rotated rounds of 10,000 requests at concurrency 64 on a 4-vCPU Ubuntu 24.04 runner.",
+      "description": "Cloud CI benchmark comparing 9 frameworks on POST /echo with equivalent TypeBox or validator request contracts over 5 rotated rounds of 10,000 requests at concurrency 64 on a 4-vCPU Ubuntu 24.04 runner.",
       "subtitle": "POST /echo (JSON parse + contract validation + serialization) · 5 x 10,000 requests median · Go keep-alive loadgen (c=64).",
       "lane": "CLOUD CI RUNNER: UBUNTU 24.04 / 4 VCPU AMD EPYC 9V74 · HIGHER THROUGHPUT & LOWER P95 ARE BETTER",
       "cards": [
         [
           "Zero-overhead static AOT host",
           "Native AOT binary: 52,839 req/s, P95 2.48 ms (#1 lowest tail)",
-          "+21.1% RPS and -24.3% P95 vs legacy SupaCloud Elysia adapter",
+          "Bun.serve host and standalone binary share the same static AOT route validators",
           "63,722 req/s on GET /params/:id (within 0.7% of bare runtime)"
         ],
         [
@@ -247,14 +247,14 @@
     },
     "framework-benchmark": {
       "title": "同契约 HTTP 请求校验吞吐对比",
-      "description": "云端 CI 在 4 核 Ubuntu 24.04 Runner 上以 64 并发、5 轮轮换顺序 x 10,000 请求测量 10 项框架在 POST /echo 等价 TypeBox 契约校验下的吞吐与尾延迟中位数。",
+      "description": "云端 CI 在 4 核 Ubuntu 24.04 Runner 上以 64 并发、5 轮轮换顺序 x 10,000 请求测量 9 项框架在 POST /echo 等价 TypeBox 契约校验下的吞吐与尾延迟中位数。",
       "subtitle": "POST /echo（JSON 解析 + 静态契约校验 + 序列化）· 5 轮 x 10,000 请求中位数 · Go keep-alive 压测（64 并发）。",
       "lane": "云端 CI 固定环境：UBUNTU 24.04 / 4 核 AMD EPYC 9V74 · 吞吐越高、P95 越低越好",
       "cards": [
         [
           "零额外开销静态 AOT 宿主",
           "独立 AOT 二进制：52,839 req/s，P95 2.48 ms（全场最低尾延迟）",
-          "较旧版 SupaCloud Elysia 适配器吞吐 +21.1%、P95 降低 24.3%",
+          "Bun.serve 宿主与独立二进制共用同一套静态 AOT 路由校验器",
           "GET /params/:id 达 63,722 req/s（距裸运行时上限仅差 0.7%）"
         ],
         [
@@ -381,14 +381,14 @@
     },
     "framework-benchmark": {
       "title": "Rendimiento HTTP con validación de contrato equivalente",
-      "description": "Benchmark en CI cloud comparando 10 frameworks en POST /echo con validación TypeBox o equivalente durante 5 rondas rotadas de 10.000 solicitudes con concurrencia 64 en Ubuntu 24.04 de 4 vCPU.",
+      "description": "Benchmark en CI cloud comparando 9 frameworks en POST /echo con validación TypeBox o equivalente durante 5 rondas rotadas de 10.000 solicitudes con concurrencia 64 en Ubuntu 24.04 de 4 vCPU.",
       "subtitle": "POST /echo (parseo JSON + validación de contrato + serialización) · mediana de 5 x 10.000 solicitudes · Go loadgen (c=64).",
       "lane": "RUNNER CI CLOUD: UBUNTU 24.04 / 4 VCPU AMD EPYC 9V74 · MAYOR RPS Y MENOR P95 SON MEJORES",
       "cards": [
         [
           "Host estático AOT sin sobrecarga",
           "Binario nativo AOT: 52.839 req/s, P95 2,48 ms (#1 menor latencia)",
-          "+21,1% RPS y -24,3% P95 frente al adaptador SupaCloud Elysia",
+          "El host Bun.serve y el binario autónomo comparten los mismos validadores AOT estáticos",
           "63.722 req/s en GET /params/:id (a 0,7% del runtime nativo puro)"
         ],
         [
