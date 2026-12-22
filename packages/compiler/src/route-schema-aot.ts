@@ -28,8 +28,11 @@ import {
   type StaticHttpDecoderKind,
 } from "./http-decoder-aot";
 import {
+  buildCatalogFieldTrustPlan,
   canCompileStaticResponseSerializer,
+  canonicalFieldTrustSignature,
   renderInlineResponseSerializersBlock,
+  type FieldTrustPlan,
   type StaticResponseSerializerEntry,
 } from "./response-serializer-aot";
 import {
@@ -37,7 +40,14 @@ import {
   renderTypeBoxValidatorsModule,
   type TypeBoxStaticValidatorEntry,
 } from "./typebox-aot";
-import type { ApplicationGraph, ControllerNode, JobNode, ModuleNode, RouteNode } from "./types";
+import type {
+  ApplicationGraph,
+  ControllerNode,
+  JobNode,
+  ModuleNode,
+  RouteNode,
+  RouteReturnProvenanceNode,
+} from "./types";
 
 export type StaticRouteSchemaSkipReason =
   | "opaque"
@@ -122,6 +132,11 @@ export interface AotFallbackEntry {
   readonly reason: StaticRouteSchemaSkipReason;
 }
 
+export type ResponseSerializerTrustMode =
+  | "strict"
+  | "manual-trusted"
+  | "catalog-auto-trusted";
+
 export interface AotRouteCoverageEntry {
   readonly module: string;
   readonly controller: string;
@@ -133,6 +148,10 @@ export interface AotRouteCoverageEntry {
   readonly staticValidators: readonly string[];
   readonly staticDecoders: readonly StaticHttpDecoderKind[];
   readonly staticSerializers: readonly string[];
+  readonly serializerTrustMode?: ResponseSerializerTrustMode;
+  /** Per-event serializer trust mode for discriminated `sse: { [eventName]: Schema }` routes. */
+  readonly sseEventTrustModes?: Readonly<Record<string, ResponseSerializerTrustMode>>;
+  readonly autoPromotedPaths?: readonly string[];
   readonly fallbacks: readonly AotFallbackEntry[];
 }
 
@@ -150,9 +169,18 @@ export interface AotCoverageSummary {
   readonly pipelineRoutes: number;
   readonly fullyStaticRoutes: number;
   readonly fallbackRoutes: number;
+  readonly autoPromotedRoutes?: number;
+  readonly manualTrustedRoutes?: number;
   readonly totalJobs: number;
   readonly fullyStaticJobs: number;
   readonly fallbackJobs: number;
+}
+
+export function routeReturnProvenanceKey(
+  controller: Pick<ControllerNode, "file" | "className" | "path">,
+  route: Pick<RouteNode, "method" | "path" | "handler">,
+): string {
+  return `${controller.file ?? ""}\0${controller.className}\0${controller.path}\0${route.method}\0${route.path}\0${route.handler}`;
 }
 
 export interface AotCoverageReport {
@@ -1775,7 +1803,7 @@ export function classifyNativeRoutePipelineReasons(
  * and optional standalone `generated/validators.ts` source.
  */
 export function collectCompiledRouteValidators(
-  graph: Pick<ApplicationGraph, "routeSchemas" | "routeSchemaSkips">,
+  graph: Pick<ApplicationGraph, "routeSchemas" | "routeSchemaSkips" | "routeReturnProvenance">,
   modules: ApplicationGraph["modules"],
   options: {
     readonly generateRouteValidators?: boolean;
@@ -1810,6 +1838,7 @@ export function collectCompiledRouteValidators(
   const catalogSchemas = options.catalog ? extractCatalogRouteSchemas(options.catalog) : undefined;
   const routeSchemas = graph.routeSchemas ?? {};
   const routeSchemaSkips = graph.routeSchemaSkips ?? {};
+  const routeReturnProvenance = graph.routeReturnProvenance ?? {};
   const externalRefIndex = buildExternalRefSchemaIndex(routeSchemas, catalogSchemas);
 
   const inlineNameBySchemaKey = new Map<string, string>();
@@ -1923,26 +1952,40 @@ export function collectCompiledRouteValidators(
     importPath: string | undefined,
     symbol: string,
     trusted: boolean = false,
+    returnProvenance?: RouteReturnProvenanceNode,
   ): string | undefined => {
     if (!enableInlineSerializers) return undefined;
-    const key = `${trusted ? "trusted:" : "strict:"}${routeSchemaGraphKey(importPath, symbol)}`;
+    const schema = resolveExpandedSchema(importPath, symbol);
+    if (!schema || !canCompileStaticResponseSerializer(schema)) {
+      return undefined;
+    }
+    const trustPlan: FieldTrustPlan | undefined =
+      !trusted
+      && options.catalog !== undefined
+      && returnProvenance !== undefined
+      && returnProvenance.kind !== "sse-events"
+        ? buildCatalogFieldTrustPlan(schema, returnProvenance, options.catalog)
+        : undefined;
+    const trustSig = trustPlan && trustPlan.size > 0 ? canonicalFieldTrustSignature(trustPlan) : "";
+    const modePrefix = trusted
+      ? "trusted:"
+      : (trustSig.length > 0 ? `auto:${trustSig}:` : "strict:");
+    const key = `${modePrefix}${routeSchemaGraphKey(importPath, symbol)}`;
     const existing = serializerNameBySchemaKey.get(key);
     if (existing !== undefined) {
       return existing.length > 0 ? existing : undefined;
     }
-    const schema = resolveExpandedSchema(importPath, symbol);
-    if (!schema || !canCompileStaticResponseSerializer(schema)) {
-      serializerNameBySchemaKey.set(key, "");
-      return undefined;
-    }
     const pascal = sanitizeIdentifierPart(symbol);
-    const prefix = trusted ? "__aotSerializeTrusted_" : "__aotSerialize_";
+    const prefix = trusted
+      ? "__aotSerializeTrusted_"
+      : (trustSig.length > 0 ? "__aotSerializeAuto_" : "__aotSerialize_");
     const fnName = uniqueName(`${prefix}${pascal}`, usedInlineNames);
     serializerNameBySchemaKey.set(key, fnName);
     serializerEntries.push({
       exportName: fnName,
       schema,
       ...(trusted ? { trusted: true } : {}),
+      ...(trustPlan && trustSig.length > 0 ? { trustPlan } : {}),
     });
     return fnName;
   };
@@ -1965,6 +2008,13 @@ export function collectCompiledRouteValidators(
     for (const controller of mod.controllers) {
       for (const route of controller.routes) {
         const rKey = routeLookupKey(controller, route);
+        const pKey = routeReturnProvenanceKey(controller, route);
+        const returnProvenance = routeReturnProvenance[pKey];
+        const isStreamingRoute = route.sse !== undefined || route.ndjson !== undefined;
+        const unaryProvenance =
+          !isStreamingRoute && returnProvenance?.kind !== "sse-events" ? returnProvenance : undefined;
+        const singleStreamProvenance =
+          isStreamingRoute && returnProvenance?.kind !== "sse-events" ? returnProvenance : undefined;
         const responseEntries = normalizedResponsePairs(route.responses);
         const hasResponseMap = responseEntries.length > 0;
         const isTrustedResponse: boolean = route.contract?.response === "trusted-json";
@@ -1996,7 +2046,12 @@ export function collectCompiledRouteValidators(
             }
           }
           if (field === "response" && route.nativeResponse !== true) {
-            const serName = registerResponseSerializer(importPath, symbol, isTrustedResponse);
+            const serName = registerResponseSerializer(
+              importPath,
+              symbol,
+              isTrustedResponse,
+              unaryProvenance,
+            );
             if (serName) {
               serializerProps.push(`response: ${serName}`);
               fieldCovered = true;
@@ -2029,9 +2084,15 @@ export function collectCompiledRouteValidators(
             if (valName && enableInlineValidators) {
               responseValProps.push(`${JSON.stringify(selector)}: ${valName}`);
             }
+            const is2xxSelector = /^2(?:\d{2}|XX)$/u.test(selector);
             const serName = route.nativeResponse === true
               ? undefined
-              : registerResponseSerializer(importPath, symbol, isTrustedResponse);
+              : registerResponseSerializer(
+                  importPath,
+                  symbol,
+                  isTrustedResponse,
+                  is2xxSelector ? unaryProvenance : undefined,
+                );
             if (serName) {
               responseSerProps.push(`${JSON.stringify(selector)}: ${serName}`);
             }
@@ -2060,7 +2121,12 @@ export function collectCompiledRouteValidators(
           } else {
             const importPath = controller.schemaImports?.[route.ndjson];
             const valName = registerSchemaValidator(importPath, route.ndjson);
-            const serName = registerResponseSerializer(importPath, route.ndjson, isTrustedResponse);
+            const serName = registerResponseSerializer(
+              importPath,
+              route.ndjson,
+              isTrustedResponse,
+              singleStreamProvenance,
+            );
             if (valName && enableInlineValidators) {
               validatorProps.push(`ndjson: ${valName}`);
             }
@@ -2079,7 +2145,12 @@ export function collectCompiledRouteValidators(
           } else {
             const importPath = controller.schemaImports?.[route.sse];
             const valName = registerSchemaValidator(importPath, route.sse);
-            const serName = registerResponseSerializer(importPath, route.sse, isTrustedResponse);
+            const serName = registerResponseSerializer(
+              importPath,
+              route.sse,
+              isTrustedResponse,
+              singleStreamProvenance,
+            );
             if (valName && enableInlineValidators) {
               validatorProps.push(`sse: ${valName}`);
             }
@@ -2103,8 +2174,17 @@ export function collectCompiledRouteValidators(
               eventCoverage.set(eventName, "opaque");
               continue;
             }
+            const eventProvenance =
+              returnProvenance?.kind === "sse-events"
+                ? returnProvenance.events[eventName]
+                : undefined;
             const valName = registerSchemaValidator(importPath, symbol);
-            const serName = registerResponseSerializer(importPath, symbol, isTrustedResponse);
+            const serName = registerResponseSerializer(
+              importPath,
+              symbol,
+              isTrustedResponse,
+              eventProvenance,
+            );
             if (valName && enableInlineValidators) {
               sseValProps.push(`${JSON.stringify(eventName)}: ${valName}`);
             }
@@ -2234,13 +2314,24 @@ function joinInspectionRoutePath(prefix: string, sub: string): string {
  * `pipeline` reasons, and schema fallback reasons across an `ApplicationGraph`.
  */
 export function inspectAotCoverage(
-  graph: Pick<ApplicationGraph, "modules" | "routeSchemas" | "routeSchemaSkips">,
+  graph: Pick<ApplicationGraph, "modules" | "routeSchemas" | "routeSchemaSkips" | "routeReturnProvenance">,
   options: { readonly catalog?: DataCatalogDocument } = {},
 ): AotCoverageReport {
   const catalogSchemas = options.catalog ? extractCatalogRouteSchemas(options.catalog) : undefined;
   const routeSchemas = graph.routeSchemas ?? {};
   const routeSchemaSkips = graph.routeSchemaSkips ?? {};
+  const routeReturnProvenance = graph.routeReturnProvenance ?? {};
   const externalRefIndex = buildExternalRefSchemaIndex(routeSchemas, catalogSchemas);
+
+  const lookupExpandedForInspection = (
+    importPath: string | undefined,
+    symbol: string,
+  ): TSchema | undefined => {
+    const exactKey = routeSchemaGraphKey(importPath, symbol);
+    const fromGraph = routeSchemas[exactKey] ?? routeSchemas[routeSchemaGraphKey(undefined, symbol)];
+    const raw = isTSchemaRecord(fromGraph) ? fromGraph : catalogSchemas?.get(symbol);
+    return raw ? expandNonRecursiveJsonRefs(raw, externalRefIndex) : undefined;
+  };
 
   const classifySymbol = (
     importPath: string | undefined,
@@ -2294,11 +2385,40 @@ export function inspectAotCoverage(
         const pipelineReasons = classifyNativeRoutePipelineReasons(mod, controller, route);
         const responseEntries = normalizedResponsePairs(route.responses);
         const hasResponseMap = responseEntries.length > 0;
+        const isManualTrusted = route.contract?.response === "trusted-json";
+        const returnProvenance = routeReturnProvenance[routeReturnProvenanceKey(controller, route)];
+        const isStreamingRoute = route.sse !== undefined || route.ndjson !== undefined;
+        const unaryProvenance =
+          !isStreamingRoute && returnProvenance?.kind !== "sse-events" ? returnProvenance : undefined;
+        const singleStreamProvenance =
+          isStreamingRoute && returnProvenance?.kind !== "sse-events" ? returnProvenance : undefined;
 
         const staticValidators: string[] = [];
         const staticDecoders: StaticHttpDecoderKind[] = [];
         const staticSerializers: string[] = [];
+        const autoPromotedPathSet = new Set<string>();
+        const sseEventTrustModes: Record<string, ResponseSerializerTrustMode> = {};
         const fallbacks: AotFallbackEntry[] = [];
+
+        const collectAutoPromotedPaths = (
+          importPath: string | undefined,
+          symbol: string,
+          provNode: RouteReturnProvenanceNode | undefined,
+          pathPrefix = "",
+        ): number => {
+          if (isManualTrusted || !options.catalog || !provNode || provNode.kind === "sse-events") return 0;
+          const expanded = lookupExpandedForInspection(importPath, symbol);
+          if (!expanded || !canCompileStaticResponseSerializer(expanded)) return 0;
+          const plan = buildCatalogFieldTrustPlan(expanded, provNode, options.catalog);
+          for (const p of plan.keys()) {
+            if (pathPrefix.length > 0) {
+              autoPromotedPathSet.add(p === "" ? pathPrefix : `${pathPrefix}${p}`);
+            } else {
+              autoPromotedPathSet.add(p === "" ? "/" : p);
+            }
+          }
+          return plan.size;
+        };
 
         for (const field of ["body", "params", "query", "headers", "cookie", "response"] as const) {
           if (field === "response" && hasResponseMap) continue;
@@ -2335,7 +2455,10 @@ export function inspectAotCoverage(
             const serCheck = route.nativeResponse === true
               ? { ok: false as const, reason: "unsupported-json-schema" as const }
               : classifySymbol(importPath, symbol, "response-serializer");
-            if (serCheck.ok) staticSerializers.push("response");
+            if (serCheck.ok) {
+              staticSerializers.push("response");
+              collectAutoPromotedPaths(importPath, symbol, unaryProvenance);
+            }
             if (!valCheck.ok && !serCheck.ok) {
               fallbacks.push({ boundary: "response", symbol, reason: valCheck.reason });
             }
@@ -2361,7 +2484,12 @@ export function inspectAotCoverage(
             const serCheck = route.nativeResponse === true
               ? { ok: false as const, reason: "unsupported-json-schema" as const }
               : classifySymbol(importPath, symbol, "response-serializer");
-            if (serCheck.ok) staticSerializers.push(`responses.${selector}`);
+            if (serCheck.ok) {
+              staticSerializers.push(`responses.${selector}`);
+              if (/^2(?:\d{2}|XX)$/u.test(selector)) {
+                collectAutoPromotedPaths(importPath, symbol, unaryProvenance);
+              }
+            }
             if (!valCheck.ok && !serCheck.ok) {
               // If the symbol was not recorded in routeSchemas and has no skipReason (because analyze skipped isOpaqueSchema), treat as opaque
               const hasRecorded = routeSchemas[exactKey] !== undefined || skipReason !== undefined || catalogSchemas?.has(symbol) === true;
@@ -2381,7 +2509,10 @@ export function inspectAotCoverage(
           const valCheck = classifySymbol(importPath, route.ndjson, "validator");
           if (valCheck.ok) staticValidators.push("ndjson");
           const serCheck = classifySymbol(importPath, route.ndjson, "response-serializer");
-          if (serCheck.ok) staticSerializers.push("ndjson");
+          if (serCheck.ok) {
+            staticSerializers.push("ndjson");
+            collectAutoPromotedPaths(importPath, route.ndjson, singleStreamProvenance);
+          }
           if (!valCheck.ok && !serCheck.ok) {
             fallbacks.push({ boundary: "ndjson", symbol: route.ndjson, reason: valCheck.reason });
           }
@@ -2391,7 +2522,10 @@ export function inspectAotCoverage(
           const valCheck = classifySymbol(importPath, route.sse, "validator");
           if (valCheck.ok) staticValidators.push("sse");
           const serCheck = classifySymbol(importPath, route.sse, "response-serializer");
-          if (serCheck.ok) staticSerializers.push("sse");
+          if (serCheck.ok) {
+            staticSerializers.push("sse");
+            collectAutoPromotedPaths(importPath, route.sse, singleStreamProvenance);
+          }
           if (!valCheck.ok && !serCheck.ok) {
             fallbacks.push({ boundary: "sse", symbol: route.sse, reason: valCheck.reason });
           }
@@ -2404,12 +2538,39 @@ export function inspectAotCoverage(
             const valCheck = classifySymbol(importPath, symbol, "validator");
             if (valCheck.ok) staticValidators.push(`sse.${eventName}`);
             const serCheck = classifySymbol(importPath, symbol, "response-serializer");
-            if (serCheck.ok) staticSerializers.push(`sse.${eventName}`);
+            if (serCheck.ok) {
+              staticSerializers.push(`sse.${eventName}`);
+              const eventProv =
+                returnProvenance?.kind === "sse-events"
+                  ? returnProvenance.events[eventName]
+                  : undefined;
+              const promotedCount = collectAutoPromotedPaths(
+                importPath,
+                symbol,
+                eventProv,
+                `/sse.${eventName}`,
+              );
+              sseEventTrustModes[eventName] = isManualTrusted
+                ? "manual-trusted"
+                : promotedCount > 0
+                  ? "catalog-auto-trusted"
+                  : "strict";
+            }
             if (!valCheck.ok && !serCheck.ok) {
               fallbacks.push({ boundary: `sse.${eventName}`, symbol, reason: valCheck.reason });
             }
           }
         }
+
+        const autoPromotedPaths = [...autoPromotedPathSet].sort();
+        const serializerTrustMode: ResponseSerializerTrustMode | undefined =
+          staticSerializers.length === 0
+            ? undefined
+            : isManualTrusted
+              ? "manual-trusted"
+              : autoPromotedPaths.length > 0
+                ? "catalog-auto-trusted"
+                : "strict";
 
         routes.push({
           module: mod.name,
@@ -2422,6 +2583,9 @@ export function inspectAotCoverage(
           staticValidators,
           staticDecoders,
           staticSerializers,
+          ...(serializerTrustMode !== undefined ? { serializerTrustMode } : {}),
+          ...(Object.keys(sseEventTrustModes).length > 0 ? { sseEventTrustModes } : {}),
+          ...(autoPromotedPaths.length > 0 ? { autoPromotedPaths } : {}),
           fallbacks,
         });
       }
@@ -2454,6 +2618,8 @@ export function inspectAotCoverage(
 
   const directFastRoutes = routes.filter((r) => r.executionMode === "direct").length;
   const fallbackRoutes = routes.filter((r) => r.fallbacks.length > 0).length;
+  const autoPromotedRoutes = routes.filter((r) => r.serializerTrustMode === "catalog-auto-trusted").length;
+  const manualTrustedRoutes = routes.filter((r) => r.serializerTrustMode === "manual-trusted").length;
   const fallbackJobs = jobs.filter((j) => j.fallbacks.length > 0).length;
 
   return {
@@ -2465,6 +2631,8 @@ export function inspectAotCoverage(
       pipelineRoutes: routes.length - directFastRoutes,
       fullyStaticRoutes: routes.length - fallbackRoutes,
       fallbackRoutes,
+      autoPromotedRoutes,
+      manualTrustedRoutes,
       totalJobs: jobs.length,
       fullyStaticJobs: jobs.length - fallbackJobs,
       fallbackJobs,

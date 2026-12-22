@@ -1,9 +1,19 @@
 #!/usr/bin/env node
-import { resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
-import { createContextPack, doctorProject, explainGraph, formatDoctorCheck, formatGraph } from "./inspect";
+import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
+import {
+  createContextPack,
+  doctorProject,
+  explainGraph,
+  formatAotTrustReportText,
+  formatDoctorCheck,
+  formatGraph,
+  inspectAotTrustReport,
+} from "./inspect";
 import { buildHealthCheckGraph } from "./health-graph";
 import { createExecutionContextPack, readExecutionMetadata, ExecutionContextError } from "./execution-context";
 import { createApplicationDevelopmentContext, formatApplicationDevelopmentContext } from "./application-development";
@@ -80,6 +90,7 @@ Usage:
   supacloud-compiler health-graph [rootDir] [--json]
   supacloud-compiler explain <name> [rootDir] [options]
   supacloud-compiler context <name> [rootDir] [options]
+  supacloud-compiler aot [rootDir] [--target <name>] [--zmodel <path>] [--json] [options]
   supacloud-compiler lens [rootDir] [--target <name>] [--detail] [options]
   supacloud-compiler semantic-diff <base.json> <current.json> [--json]
   supacloud-compiler preview-fix --production <dir> --preview <dir> --preview-id <uuid> --project-ref <ref> --application-id <id> --environment-id <id> --property transaction|idempotency --value required|none [--json]
@@ -112,6 +123,7 @@ Commands:
   graph               Print the discovered application graph
   explain             Explain a module, provider, or external token
   context             Extract an AI-sized module context pack
+  aot                 Inspect static AOT coverage and streaming/route catalog field-trust proofs
   lens                Print a read-only semantic lens over the compiler graph
   semantic-diff       Compare two persisted semantic snapshots
   preview-fix         Edit, compile, invoke, and record a timeline inside one isolated preview. Does not deploy or write production.
@@ -388,7 +400,7 @@ async function run(): Promise<void> {
     }
     return;
   }
-  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "health-graph", "explain", "context", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
+  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "health-graph", "explain", "context", "aot", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
     console.error(`Error: unknown command "${command}"`);
     printUsage();
     process.exit(1);
@@ -396,6 +408,7 @@ async function run(): Promise<void> {
 
   let rootDir: string | undefined;
   let outDir: string | undefined;
+  let zmodelOverride: string | undefined;
   let strict: boolean | undefined;
   let generateClient: boolean | undefined;
   let generateOpenApi: boolean | undefined;
@@ -549,8 +562,12 @@ async function run(): Promise<void> {
       detail = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
+    } else if (arg === "--zmodel") {
+      const val = args[++i];
+      if (!val || val.startsWith("-")) throw new Error("--zmodel requires a file path");
+      zmodelOverride = val;
     } else if (arg === "--write") {
-      if (command === "context" || command === "dev-context" || command === "diagnostics" || command === "environment-bindings") throw new Error(`${command} is read-only; --write is not supported`);
+      if (command === "context" || command === "aot" || command === "dev-context" || command === "diagnostics" || command === "environment-bindings") throw new Error(`${command} is read-only; --write is not supported`);
       if (command === "plan" || command === "migration-assess") throw new Error(`${command} is read-only; --write is not supported`);
       dryRun = false;
     } else if (arg === "--baseline-openapi" || arg === "--current-openapi") {
@@ -589,7 +606,7 @@ async function run(): Promise<void> {
       if ((command === "explain" || command === "context" || command === "fix") && !query) query = arg;
       else rootDir = arg;
     } else if (arg === "--target") {
-      if (command !== "lens") throw new Error("--target is only supported by lens");
+      if (command !== "lens" && command !== "aot") throw new Error("--target is only supported by lens and aot");
       query = args[++i];
       if (!query || query.startsWith("-")) throw new Error("--target requires a value");
     } else if (!arg.startsWith("-") && (command === "explain" || command === "context" || command === "fix") && !query) {
@@ -730,10 +747,40 @@ async function run(): Promise<void> {
   }, process.cwd());
   const compileDefaults = {
     ...configured,
+    ...(zmodelOverride === undefined ? {} : { zmodel: zmodelOverride }),
     ...(generateHealth === undefined ? {} : { generateHealth }),
     ...(generateValidators === undefined ? {} : { generateValidators }),
     ...(generateRouteValidators === undefined ? {} : { generateRouteValidators }),
     ...(preset ? { moduleBoundaryPreset: preset } : {}),
+  };
+
+  const loadCliCatalog = async (autoDiscover: boolean): Promise<DataCatalogDocument | undefined> => {
+    const projectRoot = dirname(compileDefaults.outDir) === compileDefaults.rootDir
+      ? compileDefaults.rootDir
+      : dirname(compileDefaults.rootDir);
+    let candidatePath: string | undefined;
+    if (compileDefaults.zmodel) {
+      candidatePath = isAbsolute(compileDefaults.zmodel)
+        ? compileDefaults.zmodel
+        : resolve(projectRoot, compileDefaults.zmodel);
+    } else if (autoDiscover) {
+      for (const rel of ["schema.zmodel", "zenstack/schema.zmodel", "prisma/schema.zmodel"]) {
+        const probe = resolve(projectRoot, rel);
+        if (existsSync(probe)) {
+          candidatePath = probe;
+          break;
+        }
+      }
+    }
+    if (!candidatePath || !existsSync(candidatePath)) return undefined;
+    const source = await readFile(candidatePath, "utf8");
+    const relPath = relative(projectRoot, candidatePath).replaceAll("\\", "/") || "schema.zmodel";
+    return compileDataCatalog({
+      source,
+      schemaPath: relPath.startsWith("..") ? "schema.zmodel" : relPath,
+      restExecution: "postrust",
+      emitRestTypes: true,
+    });
   };
 
   if (deliveryCommand) {
@@ -1001,6 +1048,22 @@ async function run(): Promise<void> {
       }
       process.exit(1);
     }
+  } else if (command === "aot") {
+    try {
+      const [graph, catalog] = await Promise.all([
+        analyzeProject(resolvedRoot, compileDefaults.include, undefined, undefined, compileDefaults.effect, resolvedOut),
+        loadCliCatalog(true),
+      ]);
+      const report = inspectAotTrustReport(graph, {
+        ...(catalog === undefined ? {} : { catalog }),
+        ...(query === undefined ? {} : { target: query }),
+      });
+      if (json) console.log(JSON.stringify(report, null, 2));
+      else console.log(formatAotTrustReportText(report));
+    } catch (error) {
+      console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
   } else if (command === "lens") {
     try {
       const result = await checkProject(compileDefaults);
@@ -1018,8 +1081,18 @@ async function run(): Promise<void> {
       process.exit(1);
     }
   } else {
-    const result = await checkProject(compileDefaults);
-    const doctor = doctorProject(resolvedRoot, resolvedOut, result.graph, result.upToDate, result.diagnostics);
+    const [result, catalog] = await Promise.all([
+      checkProject(compileDefaults),
+      loadCliCatalog(false),
+    ]);
+    const doctor = doctorProject(
+      resolvedRoot,
+      resolvedOut,
+      result.graph,
+      result.upToDate,
+      result.diagnostics,
+      catalog ? { catalog } : undefined,
+    );
     if (json) {
       console.log(JSON.stringify(doctor, null, 2));
     } else {

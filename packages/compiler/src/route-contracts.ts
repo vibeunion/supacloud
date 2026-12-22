@@ -21,9 +21,13 @@ export function inspectRouteContracts(graph: ApplicationGraph) {
       const body = !route.body ? "missing" : route.contract?.body === "domain" ? "domain"
         : route.schemaKinds?.body === "opaque" ? "opaque" : "framework-declared";
       const streamOpaque = route.schemaKinds?.sse === "opaque" || route.schemaKinds?.ndjson === "opaque";
+      const isDiscriminatedSse = Boolean(route.sse && typeof route.sse === "object");
+      const sseEvents = isDiscriminatedSse && route.sse && typeof route.sse === "object"
+        ? Object.keys(route.sse).sort()
+        : undefined;
       const response = route.contract?.response ?? (
         hasTypedStream
-          ? (streamOpaque ? "opaque" : (route.sse ? "sse-declared" : "framework-declared"))
+          ? (streamOpaque ? "opaque" : (route.sse ? "sse-declared" : "ndjson-declared"))
           : route.nativeResponse
             ? "native-response-unclassified"
             : route.schemaKinds?.response === "opaque"
@@ -49,6 +53,7 @@ export function inspectRouteContracts(graph: ApplicationGraph) {
           body,
           response,
           schemas: route.schemaKinds ?? {},
+          ...(sseEvents ? { sseEvents } : {}),
           evidence: route.contract?.evidence ?? null,
           verified: false as const,
           obligations: [
@@ -60,7 +65,16 @@ export function inspectRouteContracts(graph: ApplicationGraph) {
             ...(response === "trusted-json"
               ? ["Ensure handler output originates from strongly-typed trusted domain/SQL models matching the declared schema."] : []),
             ...(response === "sse-declared"
-              ? ["Verify text/event-stream chunk framing, schema decoding, and stream cancellation cleanup."] : []),
+              ? [
+                  "Verify text/event-stream chunk framing, schema decoding, and stream cancellation cleanup.",
+                  ...(isDiscriminatedSse
+                    ? [`Verify discriminated SSE event names (${(sseEvents ?? []).join(", ")}), per-event payload schemas, and __error mid-stream error frames.`]
+                    : []),
+                ]
+              : []),
+            ...(response === "ndjson-declared"
+              ? ["Verify application/x-ndjson newline-delimited chunk framing, schema decoding, and mid-stream error termination."]
+              : []),
             ...(["binary", "stream"].includes(response) ? ["Test transport headers, access and bytes without JSON decoding."] : []),
           ],
         },

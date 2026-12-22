@@ -75,6 +75,16 @@ const closed = { additionalProperties: false } as const;
 const hashString = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const sqlName = Type.String({ minLength: 1, maxLength: 63 });
 
+const nativeDbTypeSchema = Type.Union([
+  Type.Literal("uuid"),
+  Type.Literal("date"),
+  Type.Literal("timestamptz"),
+  Type.Literal("varchar"),
+  Type.Literal("char"),
+]);
+
+export type CatalogNativeDbType = Static<typeof nativeDbTypeSchema>;
+
 const fieldSchema = Type.Object({
   name: sqlName,
   column: sqlName,
@@ -90,6 +100,8 @@ const fieldSchema = Type.Object({
   id: Type.Boolean(),
   unique: Type.Boolean(),
   ignored: Type.Boolean(),
+  nativeDbType: Type.Optional(nativeDbTypeSchema),
+  maxChars: Type.Optional(Type.Integer({ minimum: 1 })),
 }, closed);
 
 const modelSchema = Type.Object({
@@ -475,6 +487,41 @@ interface ParsedField {
   id: boolean;
   unique: boolean;
   ignored: boolean;
+  nativeDbType?: CatalogNativeDbType;
+  maxChars?: number;
+}
+
+function parseNativeDbMetadata(
+  statement: string,
+  typeName: string,
+): { nativeDbType?: CatalogNativeDbType; maxChars?: number } {
+  const clean = withoutStrings(statement);
+  if (typeName === "String") {
+    if (/(?:^|[^A-Za-z0-9_@])@db\.Uuid\b/.test(clean)) {
+      return { nativeDbType: "uuid" };
+    }
+    const varcharMatch = /(?:^|[^A-Za-z0-9_@])@db\.(VarChar|Char)\(\s*(\d+)\s*\)/.exec(clean);
+    if (varcharMatch) {
+      const maxChars = Number(varcharMatch[2]);
+      if (Number.isSafeInteger(maxChars) && maxChars >= 1) {
+        return {
+          nativeDbType: varcharMatch[1] === "VarChar" ? "varchar" : "char",
+          maxChars,
+        };
+      }
+    }
+  } else if (typeName === "DateTime") {
+    if (/(?:^|[^A-Za-z0-9_@])@db\.Date\b/.test(clean)) {
+      return { nativeDbType: "date" };
+    }
+    if (
+      /(?:^|[^A-Za-z0-9_@])@db\.Timestamptz(?:\(\s*\d+\s*\))?\b/.test(clean)
+      || /(?:^|[^A-Za-z0-9_@])@db\.Timestamp(?:\(\s*\d+\s*\))?\b/.test(clean)
+    ) {
+      return { nativeDbType: "timestamptz" };
+    }
+  }
+  return {};
 }
 
 function parseField(statement: string, label: string): ParsedField {
@@ -530,8 +577,9 @@ function parseField(statement: string, label: string): ParsedField {
     if (depth !== 0) fail(`${label}.${name} has an unterminated Unsupported type`);
   }
   const rest = statement.slice(index);
-  if (rest.trim() && !/^\s@/.test(rest)) fail(`${label}.${name} has unsupported field syntax`);
+  if (rest.trim() && !/^\s+@/.test(rest)) fail(`${label}.${name} has unsupported field syntax`);
   const column = mappedColumn(statement, `${label}.${name}`) ?? name;
+  const nativeMeta = parseNativeDbMetadata(statement, typeName);
   return {
     name,
     column,
@@ -541,6 +589,8 @@ function parseField(statement: string, label: string): ParsedField {
     id: hasAttribute(statement, "id"),
     unique: hasAttribute(statement, "unique"),
     ignored: hasAttribute(statement, "ignore"),
+    ...(nativeMeta.nativeDbType !== undefined ? { nativeDbType: nativeMeta.nativeDbType } : {}),
+    ...(nativeMeta.maxChars !== undefined ? { maxChars: nativeMeta.maxChars } : {}),
   };
 }
 

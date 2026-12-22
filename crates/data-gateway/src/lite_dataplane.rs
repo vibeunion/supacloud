@@ -2,7 +2,7 @@
 //!
 //! Serves a PostgREST-compatible subset for native PostgreSQL deployments: binds
 //! `DATA_PLANE_HOST:DATA_PLANE_PORT`, verifies project HS256 JWTs (`anon`,
-//! `authenticated`, `service_role`), enforces transactional `SET LOCAL ROLE` +
+//! `authenticated`, `service_role`), enforces transactional `set_config('role', ...)` +
 //! `request.jwt.claims` RLS without superuser bypass, hot-reloads schema catalogs
 //! via `LISTEN pgrst` / `LISTEN supacloud_schema_reload`, and serves
 //! `/rest/v1/{table}` + `/health`.
@@ -18,18 +18,55 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use deadpool_postgres::{Config as PoolConfig, Pool, Runtime};
-use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use parking_lot::RwLock;
+use ring::hmac;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::json;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio_postgres::{AsyncMessage, NoTls};
 
 pub const LITE_DATAPLANE_VERSION: &str = "0.59.0-rust";
-const ALLOWED_ROLES: &[&str] = &["anon", "authenticated", "service_role"];
+const JWT_EXP_LEEWAY_SECS: i64 = 60;
+const INIT_RLS_SESSION_SQL: &str =
+    "SELECT set_config('role', $1, true), set_config('request.jwt.claims', $2, true)";
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DataplaneRole {
+    #[serde(rename = "anon")]
+    Anon,
+    #[serde(rename = "authenticated")]
+    Authenticated,
+    #[serde(rename = "service_role")]
+    ServiceRole,
+}
+
+impl DataplaneRole {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Anon => "anon",
+            Self::Authenticated => "authenticated",
+            Self::ServiceRole => "service_role",
+        }
+    }
+
+    #[inline]
+    pub fn parse_claim(raw: &str) -> Result<Self, String> {
+        match raw {
+            "anon" => Ok(Self::Anon),
+            "authenticated" => Ok(Self::Authenticated),
+            "service_role" => Ok(Self::ServiceRole),
+            other => Err(format!("disallowed PostgreSQL role '{other}' in JWT")),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct LiteDataplaneConfig {
@@ -89,31 +126,132 @@ impl LiteDataplaneConfig {
     }
 }
 
+/// Pre-indexed, immutable table metadata shared via `Arc` across concurrent requests
+/// so hot-path lookups perform zero `String` allocations and zero `BTreeSet` clones.
+#[derive(Debug, Clone)]
+pub struct TableCatalogEntry {
+    /// Pre-quoted `"\"schema\".\"table\""` SQL identifier.
+    pub fq_sql_ident: Box<str>,
+    /// Raw column name -> pre-quoted `"\"column\""` SQL identifier.
+    pub quoted_columns: HashMap<Box<str>, Box<str>>,
+}
+
+impl TableCatalogEntry {
+    pub fn new(schema: &str, table: &str, columns: impl IntoIterator<Item = String>) -> Self {
+        let fq_sql_ident = format!("{}.{}", quote_ident(schema), quote_ident(table)).into_boxed_str();
+        let quoted_columns = columns
+            .into_iter()
+            .map(|c| {
+                let quoted = quote_ident(&c).into_boxed_str();
+                (c.into_boxed_str(), quoted)
+            })
+            .collect();
+        Self {
+            fq_sql_ident,
+            quoted_columns,
+        }
+    }
+}
+
+/// Zero-allocation `&str` column lookup trait implemented for both `TableCatalogEntry`
+/// (returning borrowed pre-quoted identifiers) and `BTreeSet<String>` (test/standalone helper).
+pub trait ColumnCatalogLookup {
+    fn has_column(&self, column: &str) -> bool;
+    fn quoted_column(&self, column: &str) -> Option<Cow<'_, str>>;
+}
+
+impl ColumnCatalogLookup for TableCatalogEntry {
+    #[inline]
+    fn has_column(&self, column: &str) -> bool {
+        self.quoted_columns.contains_key(column)
+    }
+
+    #[inline]
+    fn quoted_column(&self, column: &str) -> Option<Cow<'_, str>> {
+        self.quoted_columns
+            .get(column)
+            .map(|q| Cow::Borrowed(q.as_ref()))
+    }
+}
+
+impl ColumnCatalogLookup for BTreeSet<String> {
+    #[inline]
+    fn has_column(&self, column: &str) -> bool {
+        self.contains(column)
+    }
+
+    #[inline]
+    fn quoted_column(&self, column: &str) -> Option<Cow<'_, str>> {
+        if self.contains(column) {
+            Some(Cow::Owned(quote_ident(column)))
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SchemaCatalogCache {
-    /// `(schema, table)` -> ordered set of column names
-    pub tables: BTreeMap<(String, String), BTreeSet<String>>,
+    /// Two-level `schema -> table -> Arc<TableCatalogEntry>` map queried with borrowed `&str`.
+    pub tables: HashMap<Box<str>, HashMap<Box<str>, Arc<TableCatalogEntry>>>,
+    pub table_count: usize,
     pub reload_generations: u64,
+}
+
+impl SchemaCatalogCache {
+    #[inline]
+    pub fn lookup(&self, schema: &str, table: &str) -> Option<Arc<TableCatalogEntry>> {
+        self.tables
+            .get(schema)
+            .and_then(|by_table| by_table.get(table))
+            .cloned()
+    }
 }
 
 pub struct LiteDataplaneState {
     pub config: LiteDataplaneConfig,
+    pub jwt_hmac_key: hmac::Key,
     pub pool: Option<Pool>,
     pub catalog: RwLock<SchemaCatalogCache>,
     pub listen_active: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VerifiedDataplanePrincipal {
-    pub role: String,
-    pub claims_json: String,
+impl LiteDataplaneState {
+    pub fn new(config: LiteDataplaneConfig, pool: Option<Pool>, listen_active: bool) -> Self {
+        let jwt_hmac_key = hmac::Key::new(hmac::HMAC_SHA256, config.jwt_secret.as_bytes());
+        Self {
+            config,
+            jwt_hmac_key,
+            pool,
+            catalog: RwLock::new(SchemaCatalogCache::default()),
+            listen_active,
+        }
+    }
 }
 
-pub fn verify_dataplane_request_jwt(
-    headers: &HeaderMap,
-    jwt_secret: &str,
-) -> Result<VerifiedDataplanePrincipal, String> {
-    let token = headers
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedDataplanePrincipal {
+    pub pg_role: DataplaneRole,
+    pub role: Cow<'static, str>,
+    pub claims_json: Cow<'static, str>,
+}
+
+#[derive(Deserialize)]
+struct MinimalJwtHeader<'a> {
+    #[serde(borrow)]
+    alg: &'a str,
+}
+
+#[derive(Deserialize)]
+struct MinimalJwtClaims<'a> {
+    #[serde(borrow)]
+    role: Option<&'a str>,
+    exp: Option<i64>,
+    nbf: Option<i64>,
+}
+
+fn extract_bearer_or_apikey(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| {
@@ -129,39 +267,107 @@ pub fn verify_dataplane_request_jwt(
                 .get("apikey")
                 .and_then(|v| v.to_str().ok())
                 .map(str::trim)
-        });
+        })
+        .filter(|s| !s.is_empty())
+}
 
-    let Some(raw) = token.filter(|s| !s.is_empty()) else {
+/// Fast zero-DOM HS256 JWT verifier backed by a precomputed `ring::hmac::Key`.
+/// Avoids rebuilding `DecodingKey`, avoids allocating a `serde_json::Value` DOM tree,
+/// and avoids re-serializing claims back into JSON on every request.
+pub fn verify_dataplane_request_jwt_with_key(
+    headers: &HeaderMap,
+    hmac_key: &hmac::Key,
+) -> Result<VerifiedDataplanePrincipal, String> {
+    let Some(raw) = extract_bearer_or_apikey(headers) else {
         return Ok(VerifiedDataplanePrincipal {
-            role: "anon".to_owned(),
-            claims_json: "{\"role\":\"anon\"}".to_owned(),
+            pg_role: DataplaneRole::Anon,
+            role: Cow::Borrowed(DataplaneRole::Anon.as_str()),
+            claims_json: Cow::Borrowed("{\"role\":\"anon\"}"),
         });
     };
 
-    let mut validation = Validation::new(Algorithm::HS256);
-    validation.validate_exp = true;
-    validation.validate_aud = false;
-    let decoding_key = DecodingKey::from_secret(jwt_secret.as_bytes())
-        .map_err(|e| format!("JWT key error: {e}"))?;
-    let decoded = decode::<Value>(raw, &decoding_key, &validation)
-        .map_err(|e| format!("JWT verification failed: {e}"))?;
+    let mut segments = raw.split('.');
+    let (Some(header_b64), Some(payload_b64), Some(sig_b64), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return Err("JWT verification failed: malformed token format".to_owned());
+    };
 
-    let role = decoded
-        .claims
-        .get("role")
-        .and_then(Value::as_str)
-        .unwrap_or("anon");
-    if !ALLOWED_ROLES.contains(&role) {
-        return Err(format!("disallowed PostgreSQL role '{role}' in JWT"));
+    let mut header_buf = [0u8; 512];
+    let header_len = URL_SAFE_NO_PAD
+        .decode_slice(header_b64, &mut header_buf)
+        .map_err(|_| "JWT verification failed: invalid header base64".to_owned())?;
+    let parsed_header: MinimalJwtHeader<'_> = serde_json::from_slice(&header_buf[..header_len])
+        .map_err(|_| "JWT verification failed: invalid header JSON".to_owned())?;
+    if parsed_header.alg != "HS256" {
+        return Err(format!(
+            "JWT verification failed: unsupported algorithm '{}'",
+            parsed_header.alg
+        ));
     }
-    let claims_json = serde_json::to_string(&decoded.claims).unwrap_or_else(|_| "{}".to_owned());
+
+    let mut sig_buf = [0u8; 64];
+    let sig_len = URL_SAFE_NO_PAD
+        .decode_slice(sig_b64, &mut sig_buf)
+        .map_err(|_| "JWT verification failed: invalid signature base64".to_owned())?;
+    let signing_input_len = header_b64.len() + 1 + payload_b64.len();
+    hmac::verify(hmac_key, &raw.as_bytes()[..signing_input_len], &sig_buf[..sig_len])
+        .map_err(|_| "JWT verification failed: invalid signature".to_owned())?;
+
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .map_err(|_| "JWT verification failed: invalid payload base64".to_owned())?;
+    let payload_json = String::from_utf8(payload_bytes)
+        .map_err(|_| "JWT verification failed: payload is not valid UTF-8".to_owned())?;
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    let pg_role = {
+        let minimal: MinimalJwtClaims<'_> = serde_json::from_str(&payload_json)
+            .map_err(|e| format!("JWT verification failed: invalid claims JSON ({e})"))?;
+        let Some(exp) = minimal.exp else {
+            return Err("JWT verification failed: missing required 'exp' claim".to_owned());
+        };
+        if now_secs > exp.saturating_add(JWT_EXP_LEEWAY_SECS) {
+            return Err("JWT verification failed: ExpiredSignature".to_owned());
+        }
+        if let Some(nbf) = minimal.nbf {
+            if now_secs.saturating_add(JWT_EXP_LEEWAY_SECS) < nbf {
+                return Err("JWT verification failed: ImmatureSignature".to_owned());
+            }
+        }
+        DataplaneRole::parse_claim(minimal.role.unwrap_or("anon"))?
+    };
+
     Ok(VerifiedDataplanePrincipal {
-        role: role.to_owned(),
-        claims_json,
+        pg_role,
+        role: Cow::Borrowed(pg_role.as_str()),
+        claims_json: Cow::Owned(payload_json),
     })
 }
 
+pub fn verify_dataplane_request_jwt(
+    headers: &HeaderMap,
+    jwt_secret: &str,
+) -> Result<VerifiedDataplanePrincipal, String> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, jwt_secret.as_bytes());
+    verify_dataplane_request_jwt_with_key(headers, &key)
+}
+
 fn quote_ident(s: &str) -> String {
+    if !s.contains('"') {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        out.push_str(s);
+        out.push('"');
+        return out;
+    }
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
@@ -352,14 +558,14 @@ pub fn unsupported_insert_preference(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-/// Compiles query-string filters into parameterized SQL fragments.
+/// Compiles query-string filters into parameterized SQL fragments using pre-quoted column metadata.
 ///
 /// Any unrecognized query parameter (including an unknown column or a filter
 /// expression we cannot compile) is rejected instead of silently dropped, so a
 /// `DELETE` can never widen beyond the caller's request.
-pub fn parse_postgrest_query(
+pub fn parse_postgrest_query<C: ColumnCatalogLookup>(
     query: Option<&str>,
-    valid_cols: &BTreeSet<String>,
+    valid_cols: &C,
     max_rows: Option<usize>,
     allow_mutation_params: bool,
 ) -> Result<ParsedPostgrestQuery, String> {
@@ -396,17 +602,19 @@ pub fn parse_postgrest_query(
             "columns" if allow_mutation_params => {
                 let columns = parse_pg_column_list(v)?;
                 for column in &columns {
-                    if !valid_cols.contains(column) {
+                    if !valid_cols.has_column(column) {
                         return Err(format!("unknown column '{column}' in 'columns'"));
                     }
                 }
                 parsed.insert_columns = Some(columns);
             }
-            col if valid_cols.contains(col) => {
+            col => {
+                let Some(q_col) = valid_cols.quoted_column(col) else {
+                    return Err(format!("unknown filter column '{col}'"));
+                };
                 let op = parse_postgrest_filter_expr(v).ok_or_else(|| {
                     format!("unsupported filter expression for column '{col}': '{v}'")
                 })?;
-                let q_col = quote_ident(col);
                 match op {
                     RestFilterOp::IsNull(true) => {
                         parsed.where_clauses.push(format!("{q_col} IS NULL"));
@@ -452,7 +660,6 @@ pub fn parse_postgrest_query(
                     }
                 }
             }
-            other => return Err(format!("unknown filter column '{other}'")),
         }
     }
     Ok(parsed)
@@ -520,7 +727,7 @@ async fn dataplane_health_handler(State(state): State<Arc<LiteDataplaneState>>) 
                 "version": LITE_DATAPLANE_VERSION,
                 "projectRef": state.config.project_ref,
                 "exposedSchemas": state.config.exposed_schemas,
-                "cachedTables": cat.tables.len(),
+                "cachedTables": cat.table_count,
                 "reloadGenerations": cat.reload_generations,
                 "schemaReload": if state.listen_active { "listening" } else { "unavailable" },
             })),
@@ -546,15 +753,38 @@ async fn reload_schema_catalog(
     else {
         return;
     };
-    let mut tables: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut grouped: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
     for row in rows {
         let s: String = row.get(0);
         let t: String = row.get(1);
         let c: String = row.get(2);
-        tables.entry((s, t)).or_default().insert(c);
+        grouped
+            .entry(s)
+            .or_default()
+            .entry(t)
+            .or_default()
+            .push(c);
     }
+
+    let mut table_count = 0usize;
+    let tables: HashMap<Box<str>, HashMap<Box<str>, Arc<TableCatalogEntry>>> = grouped
+        .into_iter()
+        .map(|(schema, by_table)| {
+            let entries: HashMap<Box<str>, Arc<TableCatalogEntry>> = by_table
+                .into_iter()
+                .map(|(table, cols)| {
+                    table_count += 1;
+                    let entry = Arc::new(TableCatalogEntry::new(&schema, &table, cols));
+                    (table.into_boxed_str(), entry)
+                })
+                .collect();
+            (schema.into_boxed_str(), entries)
+        })
+        .collect();
+
     let mut guard = cache.write();
     guard.tables = tables;
+    guard.table_count = table_count;
     guard.reload_generations += 1;
 }
 
@@ -570,7 +800,7 @@ async fn dataplane_table_handler(
         return with_postgrest_cors(StatusCode::NO_CONTENT.into_response());
     }
 
-    let principal = match verify_dataplane_request_jwt(&headers, &state.config.jwt_secret) {
+    let principal = match verify_dataplane_request_jwt_with_key(&headers, &state.jwt_hmac_key) {
         Ok(p) => p,
         Err(msg) => {
             return with_postgrest_cors(
@@ -588,15 +818,14 @@ async fn dataplane_table_handler(
     } else {
         "content-profile"
     };
-    let schema = headers
+    let schema: &str = headers
         .get(profile_header)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| state.config.exposed_schemas[0].as_str())
-        .to_owned();
+        .unwrap_or_else(|| state.config.exposed_schemas[0].as_str());
 
-    if !state.config.exposed_schemas.contains(&schema) {
+    if !state.config.exposed_schemas.iter().any(|s| s == schema) {
         return with_postgrest_cors(
             (
                 StatusCode::NOT_ACCEPTABLE,
@@ -609,13 +838,8 @@ async fn dataplane_table_handler(
         );
     }
 
-    let allowed_cols = state
-        .catalog
-        .read()
-        .tables
-        .get(&(schema.clone(), table.clone()))
-        .cloned();
-    let Some(valid_cols) = allowed_cols else {
+    // Zero-allocation `&str` table lookup returning `Arc<TableCatalogEntry>` (single atomic increment).
+    let Some(table_entry) = state.catalog.read().lookup(schema, &table) else {
         return with_postgrest_cors(
             (
                 StatusCode::NOT_FOUND,
@@ -626,6 +850,24 @@ async fn dataplane_table_handler(
             )
                 .into_response(),
         );
+    };
+
+    let parsed = match parse_postgrest_query(
+        uri.query(),
+        table_entry.as_ref(),
+        state.config.max_rows,
+        matches!(method, Method::POST),
+    ) {
+        Ok(p) => p,
+        Err(message) => {
+            return with_postgrest_cors(
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "code": "PGRST100", "message": message })),
+                )
+                    .into_response(),
+            );
+        }
     };
 
     let Some(pool) = &state.pool else {
@@ -651,6 +893,20 @@ async fn dataplane_table_handler(
         }
     };
 
+    // Pre-fetch cached statement on pooled connection before opening transaction, then execute in 1 round-trip.
+    let init_stmt = match conn.prepare_cached(INIT_RLS_SESSION_SQL).await {
+        Ok(s) => s,
+        Err(e) => {
+            return with_postgrest_cors(
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "message": e.to_string() })),
+                )
+                    .into_response(),
+            );
+        }
+    };
+
     let tx = match conn.transaction().await {
         Ok(t) => t,
         Err(e) => {
@@ -664,50 +920,19 @@ async fn dataplane_table_handler(
         }
     };
 
-    let role_sql = format!("SET LOCAL ROLE {}", quote_ident(&principal.role));
-    if let Err(e) = tx.batch_execute(&role_sql).await {
+    let role_str = principal.pg_role.as_str();
+    let claims_str = principal.claims_json.as_ref();
+    if let Err(e) = tx.execute(&init_stmt, &[&role_str, &claims_str]).await {
         return with_postgrest_cors(
             (
                 StatusCode::FORBIDDEN,
-                Json(json!({ "message": format!("role switch failed: {e}") })),
-            )
-                .into_response(),
-        );
-    }
-    if let Err(e) = tx
-        .query(
-            "SELECT set_config('request.jwt.claims', $1, true)",
-            &[&principal.claims_json],
-        )
-        .await
-    {
-        return with_postgrest_cors(
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "message": e.to_string() })),
+                Json(json!({ "message": format!("RLS session initialization failed: {e}") })),
             )
                 .into_response(),
         );
     }
 
-    let fq_table = format!("{}.{}", quote_ident(&schema), quote_ident(&table));
-    let parsed = match parse_postgrest_query(
-        uri.query(),
-        &valid_cols,
-        state.config.max_rows,
-        matches!(method, Method::POST),
-    ) {
-        Ok(p) => p,
-        Err(message) => {
-            return with_postgrest_cors(
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "code": "PGRST100", "message": message })),
-                )
-                    .into_response(),
-            );
-        }
-    };
+    let fq_table = table_entry.fq_sql_ident.as_ref();
     let bind_values = &parsed.bind_values;
     let where_sql = if parsed.where_clauses.is_empty() {
         String::new()
@@ -782,7 +1007,7 @@ async fn dataplane_table_handler(
                 );
             }
             let raw_json = match std::str::from_utf8(&body) {
-                Ok(s) if !s.trim().is_empty() => s.to_owned(),
+                Ok(s) if !s.trim().is_empty() => s,
                 _ => {
                     return with_postgrest_cors(
                         (
@@ -803,7 +1028,7 @@ async fn dataplane_table_handler(
                 Some(columns) => {
                     let cols = columns
                         .iter()
-                        .map(|c| quote_ident(c))
+                        .filter_map(|c| table_entry.quoted_columns.get(c.as_str()).map(AsRef::as_ref))
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!(
@@ -846,17 +1071,10 @@ pub async fn run_lite_dataplane_from_env() -> Result<(), String> {
         .create_pool(Some(Runtime::Tokio1), NoTls)
         .map_err(|e| format!("failed to build PostgreSQL pool: {e}"))?;
 
-    let mut listen_active = false;
     if let Ok((client, mut connection)) = tokio_postgres::connect(&cfg.database_url, NoTls).await {
-        listen_active = true;
         let state_pool = pool.clone();
         let schemas = cfg.exposed_schemas.clone();
-        let state = Arc::new(LiteDataplaneState {
-            config: cfg.clone(),
-            pool: Some(pool.clone()),
-            catalog: RwLock::new(SchemaCatalogCache::default()),
-            listen_active,
-        });
+        let state = Arc::new(LiteDataplaneState::new(cfg.clone(), Some(pool.clone()), true));
         reload_schema_catalog(&pool, &cfg.exposed_schemas, &state.catalog).await;
 
         let state_for_listen = state.clone();
@@ -876,12 +1094,7 @@ pub async fn run_lite_dataplane_from_env() -> Result<(), String> {
         return serve_lite_dataplane_router(&cfg, state).await;
     }
 
-    let state = Arc::new(LiteDataplaneState {
-        config: cfg.clone(),
-        pool: Some(pool.clone()),
-        catalog: RwLock::new(SchemaCatalogCache::default()),
-        listen_active,
-    });
+    let state = Arc::new(LiteDataplaneState::new(cfg.clone(), Some(pool.clone()), false));
     reload_schema_catalog(&pool, &cfg.exposed_schemas, &state.catalog).await;
     serve_lite_dataplane_router(&cfg, state).await
 }
@@ -910,44 +1123,64 @@ async fn serve_lite_dataplane_router(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jsonwebtoken::{encode, EncodingKey, Header};
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 
     #[test]
-    fn verifies_allowed_rls_roles_rejects_superuser_and_parses_postgrest_filters() {
+    fn verifies_allowed_rls_roles_rejects_superuser_and_expired_jwt_zero_dom() {
         let secret = "lite-dataplane-jwt-secret-with-32-chars";
+        let precomputed_key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
         let mut hdrs = HeaderMap::new();
-        // No header defaults to anon
-        let anon = verify_dataplane_request_jwt(&hdrs, secret).unwrap();
-        assert_eq!(anon.role, "anon");
 
-        // Forged postgres superuser role inside validly signed JWT must be rejected!
+        // No header defaults to borrowed static anon without heap allocation
+        let anon = verify_dataplane_request_jwt_with_key(&hdrs, &precomputed_key).unwrap();
+        assert_eq!(anon.pg_role, DataplaneRole::Anon);
+        assert_eq!(anon.role, "anon");
+        assert!(matches!(anon.role, Cow::Borrowed("anon")));
+        assert!(matches!(anon.claims_json, Cow::Borrowed("{\"role\":\"anon\"}")));
+
+        // Forged postgres superuser role inside validly signed JWT must be rejected
+        let encoding_key = EncodingKey::from_secret(secret.as_bytes()).unwrap();
         let bad_jwt = encode(
             &Header::new(Algorithm::HS256),
             &json!({ "role": "postgres", "exp": 4_102_444_800_u64 }),
-            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+            &encoding_key,
         )
         .unwrap();
         hdrs.insert(
             "authorization",
             HeaderValue::from_str(&format!("Bearer {bad_jwt}")).unwrap(),
         );
-        assert!(verify_dataplane_request_jwt(&hdrs, secret).is_err());
+        assert!(verify_dataplane_request_jwt_with_key(&hdrs, &precomputed_key).is_err());
 
-        // Authenticated role succeeds
+        // Expired JWT must be rejected
+        let expired_jwt = encode(
+            &Header::new(Algorithm::HS256),
+            &json!({ "role": "authenticated", "exp": 1_000_000_u64 }),
+            &encoding_key,
+        )
+        .unwrap();
+        hdrs.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {expired_jwt}")).unwrap(),
+        );
+        assert!(verify_dataplane_request_jwt_with_key(&hdrs, &precomputed_key).is_err());
+
+        // Authenticated role succeeds and preserves raw claims JSON verbatim
         let ok_jwt = encode(
             &Header::new(Algorithm::HS256),
             &json!({ "role": "authenticated", "sub": "u-1", "exp": 4_102_444_800_u64 }),
-            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+            &encoding_key,
         )
         .unwrap();
         hdrs.insert(
             "authorization",
             HeaderValue::from_str(&format!("Bearer {ok_jwt}")).unwrap(),
         );
-        assert_eq!(
-            verify_dataplane_request_jwt(&hdrs, secret).unwrap().role,
-            "authenticated"
-        );
+        let verified = verify_dataplane_request_jwt_with_key(&hdrs, &precomputed_key).unwrap();
+        assert_eq!(verified.pg_role, DataplaneRole::Authenticated);
+        assert_eq!(verified.role, "authenticated");
+        let parsed_claims: serde_json::Value = serde_json::from_str(&verified.claims_json).unwrap();
+        assert_eq!(parsed_claims["sub"], "u-1");
 
         assert_eq!(
             parse_postgrest_filter_expr("eq.paid"),
@@ -960,12 +1193,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_columns_and_malformed_filters_instead_of_widening_deletes() {
-        let cols: BTreeSet<String> = ["id".to_owned(), "status".to_owned()].into_iter().collect();
+    fn rejects_unknown_columns_and_supports_zero_alloc_table_catalog_entry() {
+        let entry = Arc::new(TableCatalogEntry::new(
+            "public",
+            "orders",
+            vec!["id".to_owned(), "status".to_owned()],
+        ));
+        let mut cache = SchemaCatalogCache::default();
+        let mut public_tables = HashMap::new();
+        public_tables.insert("orders".to_owned().into_boxed_str(), entry.clone());
+        cache.tables.insert("public".to_owned().into_boxed_str(), public_tables);
+        cache.table_count = 1;
+
+        let looked_up = cache.lookup("public", "orders").expect("orders should resolve by &str");
+        assert_eq!(looked_up.fq_sql_ident.as_ref(), "\"public\".\"orders\"");
+        assert!(cache.lookup("public", "missing").is_none());
 
         let parsed = parse_postgrest_query(
             Some("status=eq.paid&limit=10&select=id"),
-            &cols,
+            looked_up.as_ref(),
             Some(100),
             false,
         )
@@ -975,28 +1221,33 @@ mod tests {
         assert_eq!(parsed.limit, Some(10));
 
         // Unsupported operator must fail rather than dropping the clause.
-        assert!(parse_postgrest_query(Some("status=like.p%25"), &cols, None, false).is_err());
+        assert!(parse_postgrest_query(Some("status=like.p%25"), looked_up.as_ref(), None, false).is_err());
         // Unknown filter column must fail rather than being ignored.
-        assert!(parse_postgrest_query(Some("bogus=eq.1"), &cols, None, false).is_err());
+        assert!(parse_postgrest_query(Some("bogus=eq.1"), looked_up.as_ref(), None, false).is_err());
         // Mutation-only parameters are accepted on POST (validated against known columns)
         // but still rejected on reads/deletes.
-        assert!(parse_postgrest_query(Some("columns=id,status"), &cols, None, false).is_err());
-        assert!(parse_postgrest_query(Some("columns=id,status"), &cols, None, true).is_ok());
-        assert!(parse_postgrest_query(Some("columns=id,bogus"), &cols, None, true).is_err());
-        let quoted =
-            parse_postgrest_query(Some("columns=%22id%22%2C%22status%22"), &cols, None, true)
-                .unwrap();
+        assert!(parse_postgrest_query(Some("columns=id,status"), looked_up.as_ref(), None, false).is_err());
+        assert!(parse_postgrest_query(Some("columns=id,status"), looked_up.as_ref(), None, true).is_ok());
+        assert!(parse_postgrest_query(Some("columns=id,bogus"), looked_up.as_ref(), None, true).is_err());
+        let quoted = parse_postgrest_query(
+            Some("columns=%22id%22%2C%22status%22"),
+            looked_up.as_ref(),
+            None,
+            true,
+        )
+        .unwrap();
         assert_eq!(
             quoted.insert_columns,
             Some(vec!["id".to_owned(), "status".to_owned()])
         );
         // Upsert semantics are not implemented; reject instead of downgrading to a plain insert.
-        assert!(parse_postgrest_query(Some("on_conflict=id"), &cols, None, true).is_err());
+        assert!(parse_postgrest_query(Some("on_conflict=id"), looked_up.as_ref(), None, true).is_err());
         assert_eq!(
             parse_pg_column_list("\"status \"").unwrap(),
             vec!["status ".to_owned()]
         );
         assert!(parse_pg_column_list("").is_err());
+
         let mut headers = HeaderMap::new();
         headers.append("prefer", HeaderValue::from_static("return=representation"));
         assert!(unsupported_insert_preference(&headers).is_none());
@@ -1020,9 +1271,8 @@ mod tests {
             HeaderValue::from_static("return=representation;note=\"id,missing=default;ok\""),
         );
         assert!(unsupported_insert_preference(&quoted_param).is_none());
-        // Default (no filter) still works for a deliberately unfiltered request.
         assert_eq!(
-            parse_postgrest_query(None, &cols, None, false).unwrap(),
+            parse_postgrest_query(None, looked_up.as_ref(), None, false).unwrap(),
             ParsedPostgrestQuery::default()
         );
     }
