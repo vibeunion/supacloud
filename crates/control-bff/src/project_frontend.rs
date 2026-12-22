@@ -509,7 +509,15 @@ async fn opsd_rpc(
 }
 
 fn temporary_upload_path() -> PathBuf {
-    std::env::temp_dir().join(format!("supacloud-control-bff-upload-{}", Uuid::new_v4()))
+    // opsd runs with PrivateTmp=yes, so staging files under /tmp would be
+    // invisible to the opsd RPC process. Use a shared, configurable directory.
+    let dir = std::env::var("SUPACLOUD_CONTROL_BFF_UPLOAD_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/supacloud/upload-staging"));
+    let _ = fs::create_dir_all(&dir);
+    dir.join(format!("supacloud-control-bff-upload-{}", Uuid::new_v4()))
 }
 
 #[derive(Debug, Default, Deserialize)]
