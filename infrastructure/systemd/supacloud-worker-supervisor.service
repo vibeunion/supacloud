@@ -21,6 +21,7 @@ Environment=EDGE_RUNTIME_MIN_COMPAT_EPOCH=1
 Environment=EDGE_RUNTIME_MAX_COMPAT_EPOCH=2
 Environment=WORKER_MAX_CONCURRENT_PER_TENANT=64
 Environment=WORKER_DRAIN_TIMEOUT_MS=5000
+EnvironmentFile=-/etc/supabase/management-api.env
 EnvironmentFile=-/etc/supabase/worker-supervisor.env
 ExecStartPre=/bin/sh -ec 'test -x "$${WORKER_SUPERVISOR_BINARY}"'
 ExecStart=/bin/sh -ec 'exec "$${WORKER_SUPERVISOR_BINARY}"'
