@@ -191,20 +191,20 @@ procedure and a quiesced cutover window.
 ![Cloud CI benchmark comparing 10 frameworks on POST /echo with equivalent TypeBox or validator request contracts over 5 rotated rounds of 10,000 requests.](docs/assets/readme/framework-benchmark.en.svg)
 
 <!-- benchmark-table:start -->
-Cloud CI baseline (2026-12-22, commit `5b32eecec`, 4-vCPU AMD EPYC 7763 64-Core Processor on `linux/x64`, 5 rotated rounds × 10,000 requests/scenario, Go keep-alive loadgen concurrency 64, warmup 1,000, 0 errors):
+Cloud CI baseline (2026-12-22, commit `18803fd9f`, 4-vCPU AMD EPYC 9V45 96-Core Processor on `linux/x64`, 5 rotated rounds × 10,000 requests/scenario, Go keep-alive loadgen concurrency 64, warmup 1,000, 0 errors):
 
 | Path | Runtime / artifact | `POST /echo` req/s (P95) | `GET /params/:id` req/s | `GET /json` req/s |
 | --- | --- | ---: | ---: | ---: |
-| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 28,982 (4.17 ms) | 37,854 | 40,652 |
-| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 86.48 MiB)` | 28,390 (4.26 ms) | 35,521 | 40,155 |
-| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 28,374 (4.27 ms) | 37,038 | 41,833 |
-| Hono 4 | `Bun 1.5.0 (hono 4.13.18)` | 27,153 (4.23 ms) | 34,775 | 38,404 |
-| Gin | `Go version binary (gin 1.11.0, 28.70 MiB)` | 26,766 (6.55 ms) | 30,115 | 30,948 |
-| **SupaCloud Elysia 2 Adapter** | `Bun 1.5.0 (@supacloud/elysia)` | 23,706 (5.02 ms) | 30,433 | 31,793 |
-| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 10,236 (6.81 ms) | 16,292 | 13,132 |
-| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 8,271 (9.65 ms) | 10,934 | 16,258 |
-| Express 5 | `Node 24.22.3 (express 5.3.0)` | 6,239 (10.85 ms) | 7,565 | 7,891 |
-| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 5,173 (14.08 ms) | 7,343 | 8,256 |
+| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 86.48 MiB)` | 73,246 (2.00 ms) | 75,100 | 85,777 |
+| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 70,953 (2.16 ms) | 80,191 | 81,428 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 69,034 (2.16 ms) | 78,447 | 87,295 |
+| Hono 4 | `Bun 1.5.0 (hono 4.13.18)` | 65,503 (2.04 ms) | 71,587 | 80,164 |
+| Gin | `Go version binary (gin 1.11.0, 28.70 MiB)` | 59,355 (3.11 ms) | 66,805 | 68,787 |
+| **SupaCloud Elysia 2 Adapter** | `Bun 1.5.0 (@supacloud/elysia)` | 56,968 (2.58 ms) | 72,721 | 73,571 |
+| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 39,400 (2.56 ms) | 56,804 | 43,624 |
+| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 26,858 (3.53 ms) | 35,209 | 58,011 |
+| Express 5 | `Node 24.22.3 (express 5.3.0)` | 19,103 (4.82 ms) | 23,506 | 25,859 |
+| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 13,253 (6.99 ms) | 25,046 | 27,453 |
 <!-- benchmark-table:end -->
 
 Every path validates the same request contract and boundary probes before timing; bare unvalidated transport is excluded. Numbers come from [framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json) and are refreshed automatically via a CI sync pull request after core framework releases. See the [benchmark harness guide](benchmarks/framework-comparison/README.md) for reproduction commands and dual load-driver (`go-loadgen` vs `node-fetch`) methodology. These figures measure relative loopback framework overhead only, excluding database, TLS, authentication and production I/O.
