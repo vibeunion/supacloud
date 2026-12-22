@@ -29,6 +29,7 @@ regex.workspace = true
 bytes.workspace = true
 url.workspace = true
 jiff.workspace = true
+croner.workspace = true
 uuid.workspace = true
 tracing.workspace = true
 tempfile.workspace = true

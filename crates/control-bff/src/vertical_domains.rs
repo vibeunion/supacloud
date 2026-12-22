@@ -1172,7 +1172,6 @@ pub const DIRECT_CANONICAL_VERTICAL_DOMAINS: &[&str] = &[
 pub const BESPOKE_LIST_VERTICAL_ITEM_DOMAINS: &[&str] = &[
     "mutations",
     "tasks",
-    "scheduled-functions",
     "webhooks",
     "audit",
     "diagnostics",

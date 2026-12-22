@@ -365,10 +365,10 @@ fn is_canonical_sha256(candidate: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-async fn invoke_edge_runtime_bundler(
+pub(crate) async fn bundle_function_source(
     edge_runtime_bin: &str,
     source_code: &str,
-) -> Result<(String, usize), String> {
+) -> Result<(String, String, usize), String> {
     let dir = tempfile::tempdir().map_err(|e| format!("tempdir failed: {e}"))?;
     let entry_path = dir.path().join("index.ts");
     let out_dir = dir.path().join("out");
@@ -413,7 +413,9 @@ async fn invoke_edge_runtime_bundler(
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| "bundle-function receipt missing sizeBytes".to_owned())?;
-    Ok((sha, size))
+    let code = std::fs::read_to_string(out_dir.join("index.js"))
+        .map_err(|e| format!("read bundled artifact failed: {e}"))?;
+    Ok((sha, code, size))
 }
 
 pub async fn list_edge_functions(
@@ -480,8 +482,8 @@ pub async fn deploy_edge_function(
         }
         (actual_sha, body.code.len())
     } else {
-        match invoke_edge_runtime_bundler(&state.edge_runtime_bin, &body.code).await {
-            Ok(pair) => pair,
+        match bundle_function_source(&state.edge_runtime_bin, &body.code).await {
+            Ok((sha, _code, size)) => (sha, size),
             Err(err) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, "BUNDLE_FAILED", err),
         }
     };
