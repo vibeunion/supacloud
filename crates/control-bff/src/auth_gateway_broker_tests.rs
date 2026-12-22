@@ -892,6 +892,63 @@ async fn shared_gotrue_admin_broker_allows_tenant_scoped_generate_link_and_block
     assert_eq!(fence.status, UserDeletionFenceStatus::Deleted);
     assert!(fence.should_soft_delete);
 
+    mock_gotrue.calls.lock().clear();
+    for bad_path in [
+        "/auth/v1/%61dmin/users",
+        "/auth/v1/settings/%2e%2e/admin/users",
+    ] {
+        let ambig_res = client
+            .get(format!("{base}{bad_path}"))
+            .header("x-supacloud-project-ref", owner_ref)
+            .header("apikey", &owner_keys.secret_key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ambig_res.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
+    let dbl_slash = client
+        .get(format!("{base}/auth/v1//admin/users"))
+        .header("x-supacloud-project-ref", owner_ref)
+        .header("apikey", &owner_keys.secret_key)
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(
+        dbl_slash.status(),
+        reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::NOT_FOUND
+    ));
+    let mixed_admin = client
+        .get(format!("{base}/auth/v1/admin/users"))
+        .header("x-supacloud-project-ref", owner_ref)
+        .header("apikey", &owner_keys.secret_key)
+        .header("authorization", "Bearer end-user-session-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mixed_admin.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(mock_gotrue.calls.lock().is_empty());
+
     bff_handle.abort();
     mock_gotrue.handle.abort();
+}
+
+#[test]
+fn normalize_auth_subpath_rejects_encoded_and_ambiguous_admin_bypasses() {
+    for invalid in [
+        "/auth/v1/%61dmin/users",
+        "/auth/v1//admin/users",
+        "/auth/v1/admin//users",
+        "/auth/v1/settings/%2e%2e/admin",
+        "/auth/v1/admin\\users",
+    ] {
+        assert!(
+            normalize_auth_subpath(invalid).is_err(),
+            "expected {invalid} to be rejected"
+        );
+    }
+    assert!(is_admin_subpath("/admin/users"));
+    assert!(is_admin_subpath("/Admin/users"));
+    assert!(
+        parse_admin_user_id_path("/Admin/Users/11111111-1111-4111-8111-111111111111").is_some()
+    );
 }

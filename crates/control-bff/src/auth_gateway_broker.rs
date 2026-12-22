@@ -297,13 +297,34 @@ fn resolve_gotrue_admin_token(
     state.master_token.clone()
 }
 
+fn is_ambiguous_auth_subpath(normalized: &str) -> bool {
+    if !normalized.starts_with('/') || normalized.contains('\\') {
+        return true;
+    }
+    if normalized != "/" && normalized.contains("//") {
+        return true;
+    }
+    if normalized
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .is_some_and(|seg| seg.contains('%'))
+    {
+        return true;
+    }
+    normalized.split('/').any(|seg| {
+        seg.contains('\0')
+            || matches!(
+                seg.to_ascii_lowercase().as_str(),
+                "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
+            )
+    })
+}
+
 fn normalize_auth_subpath(uri_path: &str) -> Result<String, Response> {
     let raw = uri_path.strip_prefix("/auth/v1").unwrap_or(uri_path);
     let normalized = if raw.is_empty() { "/" } else { raw };
-    if normalized
-        .split('/')
-        .any(|seg| seg == ".." || seg.contains('\0'))
-    {
+    if is_ambiguous_auth_subpath(normalized) {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "INVALID_AUTH_PATH",
@@ -314,14 +335,24 @@ fn normalize_auth_subpath(uri_path: &str) -> Result<String, Response> {
 }
 
 fn is_admin_subpath(subpath: &str) -> bool {
-    let trimmed = subpath.trim_end_matches('/');
-    trimmed == "/admin" || trimmed.starts_with("/admin/")
+    subpath
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .is_some_and(|seg| seg.eq_ignore_ascii_case("admin"))
 }
 
 fn parse_admin_user_id_path(subpath: &str) -> Option<String> {
     let trimmed = subpath.trim_end_matches('/');
-    let rest = trimmed.strip_prefix("/admin/users/")?;
-    if rest.contains('/') {
+    let mut parts = trimmed.trim_start_matches('/').split('/');
+    if !parts.next()?.eq_ignore_ascii_case("admin") {
+        return None;
+    }
+    if !parts.next()?.eq_ignore_ascii_case("users") {
+        return None;
+    }
+    let rest = parts.next()?;
+    if parts.next().is_some() {
         return None;
     }
     Uuid::parse_str(rest).ok().map(|u| u.to_string())
@@ -1393,8 +1424,10 @@ pub async fn proxy_auth_v1(
 
     let has_service_role = apikey_role == Some(CredentialRole::ServiceRole)
         || bearer_role == Some(CredentialRole::ServiceRole);
+    let has_user_bearer = apikey_role == Some(CredentialRole::UserBearer)
+        || bearer_role == Some(CredentialRole::UserBearer);
     let admin_route = is_admin_subpath(&subpath);
-    if admin_route && !has_service_role {
+    if admin_route && (!has_service_role || has_user_bearer) {
         return invalid_api_key_response();
     }
 
