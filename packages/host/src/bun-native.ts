@@ -759,9 +759,102 @@ interface ResponseSchemaEntry {
   readonly defaultSchema: TSchema | undefined;
 }
 
+function fastCleanAgainstSchema(schema: Record<string, unknown>, value: unknown): unknown {
+  if (
+    "anyOf" in schema
+    || "oneOf" in schema
+    || "allOf" in schema
+    || "not" in schema
+    || "$ref" in schema
+    || "patternProperties" in schema
+    || "if" in schema
+    || "then" in schema
+    || "else" in schema
+    || "prefixItems" in schema
+    || "contains" in schema
+  ) {
+    return undefined;
+  }
+
+  const schemaType = schema["type"];
+  if (schemaType === "array") {
+    if (!Array.isArray(value)) return value;
+    const itemSchema = schema["items"];
+    if (!isRecord(itemSchema)) return undefined;
+    let cloned: unknown[] | undefined;
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      if (!isRecord(item) && !Array.isArray(item)) continue;
+      const cleaned = fastCleanAgainstSchema(itemSchema, item);
+      if (cleaned === undefined) return undefined;
+      if (cleaned !== item) {
+        if (cloned === undefined) cloned = value.slice();
+        cloned[i] = cleaned;
+      }
+    }
+    return cloned ?? value;
+  }
+
+  if (schemaType === "object") {
+    if (!isRecord(value)) return value;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return undefined;
+    const addl = schema["additionalProperties"];
+    if (addl !== undefined && addl !== false) return undefined;
+    const props = schema["properties"];
+    if (!isRecord(props)) return undefined;
+
+    let cloned: Record<string, unknown> | undefined;
+    for (const key in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      if (!Object.prototype.hasOwnProperty.call(props, key)) {
+        if (cloned === undefined) {
+          cloned = {};
+          for (const prevKey in value) {
+            if (prevKey === key) break;
+            if (Object.prototype.hasOwnProperty.call(value, prevKey)) {
+              cloned[prevKey] = value[prevKey];
+            }
+          }
+        }
+        continue;
+      }
+      const propSchema = props[key];
+      const propVal = value[key];
+      if (isRecord(propSchema) && (isRecord(propVal) || Array.isArray(propVal))) {
+        const cleaned = fastCleanAgainstSchema(propSchema, propVal);
+        if (cleaned === undefined) return undefined;
+        if (cleaned !== propVal) {
+          if (cloned === undefined) {
+            cloned = {};
+            for (const prevKey in value) {
+              if (prevKey === key) break;
+              if (Object.prototype.hasOwnProperty.call(value, prevKey)) {
+                cloned[prevKey] = value[prevKey];
+              }
+            }
+          }
+          cloned[key] = cleaned;
+          continue;
+        }
+      }
+      if (cloned !== undefined) {
+        cloned[key] = propVal;
+      }
+    }
+    return cloned ?? value;
+  }
+
+  return value;
+}
+
 function cleanResponseValue(schema: TSchema | undefined, value: unknown): unknown {
   if (IS_PURE_AOT || schema === undefined) return value;
   if (!isRecord(value) && !Array.isArray(value)) return value;
+  if (isRecord(schema)) {
+    const fast = fastCleanAgainstSchema(schema, value);
+    if (fast !== undefined) return fast;
+  }
   try {
     return Value.Clean(schema, structuredClone(value));
   } catch {
@@ -1406,6 +1499,9 @@ function serializeResultToResponse(
       status,
       ...(hasCustomHeaders ? { headers: stringifySetHeaders(set.headers) } : {}),
     });
+  }
+  if (!hasCustomHeaders && method !== "HEAD") {
+    return Response.json(value, { status });
   }
   const body = JSON.stringify(value);
   const headers = hasCustomHeaders
@@ -2552,10 +2648,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
         || route.inputFields === undefined
         || route.inputFields.includes("context");
 
+      const hasPendingWorkTracking = options.pendingWork !== undefined;
       const directEligible = canUseDirectRoute(compiled, controller, route)
         && policies.length === 0
-        && options.onExecution === undefined
-        && options.pendingWork === undefined;
+        && options.onExecution === undefined;
       const needsQuery = staticQueryDecoder !== undefined
         || validateQuery !== undefined
         || effectiveQueryTransforms !== undefined
@@ -2961,7 +3057,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
         };
 
         try {
-          const maybeReqCtx = resolveRequestContext(request, baseCtx, request.signal);
+          const fastSignal = hasPendingWorkTracking
+            ? AbortSignal.any([request.signal, pendingWork.signal])
+            : request.signal;
+          const maybeReqCtx = resolveRequestContext(request, baseCtx, fastSignal);
           if (isPromiseLike(maybeReqCtx)) {
             return maybeReqCtx.then(
               (resolved) => afterContextResolved(resolved),
@@ -2971,6 +3070,60 @@ export function createBunNativeApplication<RequestContext = unknown>(
           return afterContextResolved(maybeReqCtx);
         } catch (ctxErr) {
           return mapFailure(ctxErr, undefined, request, undefined);
+        }
+      };
+
+      const executeFastRoute = (
+        request: Request,
+        params: Record<string, unknown>,
+        query: Record<string, unknown>,
+        body: unknown,
+        headers: Record<string, string>,
+        cookie: Record<string, string>,
+        handlerHeaders: Record<string, unknown>,
+        handlerCookie: Record<string, unknown>,
+      ): Response | Promise<Response> => {
+        if (!hasPendingWorkTracking) {
+          return executeFastSyncOrAsync(request, params, query, body, headers, cookie, handlerHeaders, handlerCookie);
+        }
+        if (pendingWork.closed) {
+          return mapFailure(
+            new BunNativeApplicationError("Application is stopping", {
+              status: 503,
+              code: "APPLICATION_STOPPING",
+            }),
+            "APPLICATION_STOPPING",
+            request,
+            undefined,
+          );
+        }
+        let completeWork: () => void;
+        try {
+          completeWork = pendingWork.add({ name: "http.request", kind: "request" });
+        } catch (error) {
+          if (error instanceof PendingWorkCapacityError) {
+            return mapFailure(
+              new BunNativeApplicationError("Application work capacity exceeded", {
+                status: 503,
+                code: error.code,
+              }),
+              error.code,
+              request,
+              undefined,
+            );
+          }
+          throw error;
+        }
+        try {
+          const outcome = executeFastSyncOrAsync(request, params, query, body, headers, cookie, handlerHeaders, handlerCookie);
+          if (isPromiseLike(outcome)) {
+            return outcome.finally(completeWork);
+          }
+          completeWork();
+          return outcome;
+        } catch (error) {
+          completeWork();
+          throw error;
         }
       };
 
@@ -3395,6 +3548,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
       const canUseUltraZeroArgRoute =
         directEligible
+        && !hasPendingWorkTracking
         && canUsePositionalFastDispatch
         && zeroArgInvoker !== undefined
         && !parseBodyEnabled
@@ -3481,7 +3635,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
 
         if (!parseBodyEnabled) {
           return directEligible
-            ? executeFastSyncOrAsync(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie)
+            ? executeFastRoute(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie)
             : executeGovernedPipeline(request, params, query, undefined, headers, cookie, handlerHeaders, handlerCookie, server);
         }
 
@@ -3490,7 +3644,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
         if (isJson && validateBody !== undefined) {
           return request.json().then(
             (parsedBody: unknown) => directEligible
-              ? executeFastSyncOrAsync(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
+              ? executeFastRoute(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
               : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie, server),
             (parseError: unknown) => mapFailure(parseError, "PARSE", request, undefined),
           );
@@ -3514,7 +3668,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
               parsedBody = rawText;
             }
             return directEligible
-              ? executeFastSyncOrAsync(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
+              ? executeFastRoute(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie)
               : executeGovernedPipeline(request, params, query, parsedBody, headers, cookie, handlerHeaders, handlerCookie, server);
           },
           (readError: unknown) => mapFailure(readError, "PARSE", request, undefined),

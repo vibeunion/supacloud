@@ -781,10 +781,12 @@ export function buildCatalogFieldTrustPlan(
 export function canCompileStaticResponseSerializer(
   candidate: unknown,
   seen: ReadonlySet<object> = new Set<object>(),
+  allowOpaque: boolean = false,
 ): boolean {
   if (!isPlainRecord(candidate)) return false;
   if (seen.has(candidate)) return false;
-  if (hasRuntimeCodec(candidate) || isOpaqueSchemaNode(candidate)) return false;
+  if (hasRuntimeCodec(candidate)) return false;
+  if (isOpaqueSchemaNode(candidate)) return allowOpaque;
 
   for (const key of Object.keys(candidate)) {
     if (UNSUPPORTED_SERIALIZER_KEYWORDS.has(key)) return false;
@@ -801,7 +803,7 @@ export function canCompileStaticResponseSerializer(
 
   if (isUnknownArray(candidate["allOf"])) {
     const merged = mergeSerializerAllOfObject(candidate);
-    return merged !== undefined && canCompileStaticResponseSerializer(merged, nextSeen);
+    return merged !== undefined && canCompileStaticResponseSerializer(merged, nextSeen, allowOpaque);
   }
 
   if ("const" in candidate) {
@@ -819,7 +821,7 @@ export function canCompileStaticResponseSerializer(
     return branches.every((b: unknown) => {
       if (!isPlainRecord(b)) return false;
       if (b["~kind"] === "Undefined" || b["type"] === "undefined") return false;
-      return canCompileStaticResponseSerializer(b, nextSeen);
+      return canCompileStaticResponseSerializer(b, nextSeen, allowOpaque);
     });
   }
 
@@ -833,14 +835,14 @@ export function canCompileStaticResponseSerializer(
       if (prefixItems.length === 0) return false;
       const items = candidate["items"];
       if (items !== undefined && typeof items !== "boolean" && !isPlainRecord(items)) return false;
-      if (isPlainRecord(items) && !canCompileStaticResponseSerializer(items, nextSeen)) return false;
-      return prefixItems.every((el: unknown) => canCompileStaticResponseSerializer(el, nextSeen));
+      if (isPlainRecord(items) && !canCompileStaticResponseSerializer(items, nextSeen, true)) return false;
+      return prefixItems.every((el: unknown) => canCompileStaticResponseSerializer(el, nextSeen, true));
     }
     const items = candidate["items"];
     if (isUnknownArray(items)) {
-      return items.length > 0 && items.every((el: unknown) => canCompileStaticResponseSerializer(el, nextSeen));
+      return items.length > 0 && items.every((el: unknown) => canCompileStaticResponseSerializer(el, nextSeen, true));
     }
-    return isPlainRecord(items) && canCompileStaticResponseSerializer(items, nextSeen);
+    return isPlainRecord(items) && canCompileStaticResponseSerializer(items, nextSeen, true);
   }
   if (t === "object") {
     if (typeof candidate["minProperties"] === "number" || typeof candidate["maxProperties"] === "number") {
@@ -848,12 +850,12 @@ export function canCompileStaticResponseSerializer(
     }
     const catchAllPattern = extractCatchAllPatternRecord(candidate);
     if (catchAllPattern === null) return false;
-    if (catchAllPattern !== undefined && !canCompileStaticResponseSerializer(catchAllPattern, nextSeen)) {
+    if (catchAllPattern !== undefined && !canCompileStaticResponseSerializer(catchAllPattern, nextSeen, true)) {
       return false;
     }
     const addl = candidate["additionalProperties"];
     if (addl !== undefined && typeof addl !== "boolean") {
-      if (!isPlainRecord(addl) || !canCompileStaticResponseSerializer(addl, nextSeen)) {
+      if (!isPlainRecord(addl) || !canCompileStaticResponseSerializer(addl, nextSeen, true)) {
         return false;
       }
     }
@@ -863,7 +865,7 @@ export function canCompileStaticResponseSerializer(
     }
     if (!isPlainRecord(props)) return false;
     for (const propSchema of Object.values(props)) {
-      if (!canCompileStaticResponseSerializer(propSchema, nextSeen)) return false;
+      if (!canCompileStaticResponseSerializer(propSchema, nextSeen, true)) return false;
     }
     return true;
   }
@@ -874,6 +876,7 @@ export function canCompileStaticResponseSerializer(
 interface SerializerHelperFlags {
   usesJsonStr: boolean;
   usesIsRecord: boolean;
+  usesOwnKeyCount: boolean;
   usesFormatUuid: boolean;
   usesFormatEmail: boolean;
   usesFormatUri: boolean;
@@ -998,6 +1001,12 @@ function renderNodeSerializerLines(
   const trust = trustPlan?.get(path);
   const scalarTrust = trust?.kind === "catalog-scalar" ? trust : undefined;
   const rowTrust = trust?.kind === "catalog-row" ? trust : undefined;
+
+  if (isOpaqueSchemaNode(schema)) {
+    lines.push(`const ${uid}_opq: string | undefined = JSON.stringify(${inputExpr});`);
+    lines.push(`if (${uid}_opq !== undefined) { ${outJsonVar} = ${uid}_opq; }`);
+    return lines;
+  }
 
   if ("const" in schema) {
     const c = schema["const"];
@@ -1360,8 +1369,9 @@ function renderNodeSerializerLines(
         }
         ropeParts.push(`${prefixLit} + (${pUid}_json ?? "")`);
       }
+      flags.usesOwnKeyCount = true;
       lines.push(
-        `  if (${uid}_ok && !normalize && Object.keys(${objVar}).length !== ${String(propEntries.length)}) { ${uid}_ok = false; }`,
+        `  if (${uid}_ok && !normalize && __scSerOwnKeyCount(${objVar}) !== ${String(propEntries.length)}) { ${uid}_ok = false; }`,
       );
       lines.push(`  if (${uid}_ok) { ${outJsonVar} = ${ropeParts.join(" + ")} + "}"; }`);
       lines.push(`}`);
@@ -1447,13 +1457,14 @@ function renderNodeSerializerLines(
 
     const extraSeparator = extraLoopReadsComma ? `(${uid}_comma ? "," : "")` : `","`;
     if (strictAdditional) {
-      lines.push(`  if (${uid}_ok && !normalize && Object.keys(${objVar}).length !== ${uid}_knownKeys) { ${uid}_ok = false; }`);
+      flags.usesOwnKeyCount = true;
+      lines.push(`  if (${uid}_ok && !normalize && __scSerOwnKeyCount(${objVar}) !== ${uid}_knownKeys) { ${uid}_ok = false; }`);
     } else if (recordValueSchema) {
       flags.usesJsonStr = true;
       const setIdent = registerSerializerKeySet(flags, propEntries.map(([k]) => k));
       lines.push(`  if (${uid}_ok) {`);
-      lines.push(`    for (const ${uid}_ek of Object.keys(${objVar})) {`);
-      lines.push(`      if (!${setIdent}.has(${uid}_ek)) {`);
+      lines.push(`    for (const ${uid}_ek in ${objVar}) {`);
+      lines.push(`      if (Object.hasOwn(${objVar}, ${uid}_ek) && !${setIdent}.has(${uid}_ek)) {`);
       lines.push(`        const ${uid}_ev: unknown = ${objVar}[${uid}_ek];`);
       lines.push(`        if (${uid}_ev !== undefined) {`);
       lines.push(`          let ${uid}_es: string | undefined = undefined;`);
@@ -1472,8 +1483,8 @@ function renderNodeSerializerLines(
       const setIdent = registerSerializerKeySet(flags, propEntries.map(([k]) => k));
       const condExpr = passthroughAdditional ? `${uid}_ok` : `${uid}_ok && !normalize`;
       lines.push(`  if (${condExpr}) {`);
-      lines.push(`    for (const ${uid}_ek of Object.keys(${objVar})) {`);
-      lines.push(`      if (!${setIdent}.has(${uid}_ek)) {`);
+      lines.push(`    for (const ${uid}_ek in ${objVar}) {`);
+      lines.push(`      if (Object.hasOwn(${objVar}, ${uid}_ek) && !${setIdent}.has(${uid}_ek)) {`);
       lines.push(`        const ${uid}_ev: unknown = ${objVar}[${uid}_ek];`);
       lines.push(`        if (${uid}_ev !== undefined) {`);
       lines.push(`          const ${uid}_es: string | undefined = JSON.stringify(${uid}_ev);`);
@@ -1506,6 +1517,12 @@ function renderTrustedNodeSerializerLines(
     ? (mergeSerializerAllOfObject(rawSchema) ?? rawSchema)
     : rawSchema;
   const lines: string[] = [];
+
+  if (isOpaqueSchemaNode(schema)) {
+    lines.push(`const ${uid}_opq: string | undefined = JSON.stringify(${inputExpr});`);
+    lines.push(`if (${uid}_opq !== undefined) { ${outJsonVar} = ${uid}_opq; }`);
+    return lines;
+  }
 
   if ("const" in schema) {
     const c: unknown = schema["const"];
@@ -1803,8 +1820,8 @@ function renderTrustedNodeSerializerLines(
       flags.usesJsonStr = true;
       const setIdent: string = registerSerializerKeySet(flags, propEntries.map(([k]) => k));
       lines.push(`  if (${uid}_ok) {`);
-      lines.push(`    for (const ${uid}_ek of Object.keys(${objVar})) {`);
-      lines.push(`      if (!${setIdent}.has(${uid}_ek)) {`);
+      lines.push(`    for (const ${uid}_ek in ${objVar}) {`);
+      lines.push(`      if (Object.hasOwn(${objVar}, ${uid}_ek) && !${setIdent}.has(${uid}_ek)) {`);
       lines.push(`        const ${uid}_ev: unknown = ${objVar}[${uid}_ek];`);
       lines.push(`        if (${uid}_ev !== undefined) {`);
       lines.push(`          let ${uid}_es: string | undefined = undefined;`);
@@ -1822,8 +1839,8 @@ function renderTrustedNodeSerializerLines(
       flags.usesJsonStr = true;
       const setIdent: string = registerSerializerKeySet(flags, propEntries.map(([k]) => k));
       lines.push(`  if (${uid}_ok) {`);
-      lines.push(`    for (const ${uid}_ek of Object.keys(${objVar})) {`);
-      lines.push(`      if (!${setIdent}.has(${uid}_ek)) {`);
+      lines.push(`    for (const ${uid}_ek in ${objVar}) {`);
+      lines.push(`      if (Object.hasOwn(${objVar}, ${uid}_ek) && !${setIdent}.has(${uid}_ek)) {`);
       lines.push(`        const ${uid}_ev: unknown = ${objVar}[${uid}_ek];`);
       lines.push(`        if (${uid}_ev !== undefined) {`);
       lines.push(`          const ${uid}_es: string | undefined = JSON.stringify(${uid}_ev);`);
@@ -1852,6 +1869,7 @@ function assembleSerializersBlock(
   const flags: SerializerHelperFlags = {
     usesJsonStr: false,
     usesIsRecord: false,
+    usesOwnKeyCount: false,
     usesFormatUuid: false,
     usesFormatEmail: false,
     usesFormatUri: false,
@@ -1897,6 +1915,11 @@ function assembleSerializersBlock(
   if (flags.usesIsRecord) {
     helpers.push(
       `function __scSerIsRecord(v: unknown): v is Record<string, unknown> {\n  return typeof v === "object" && v !== null && !Array.isArray(v);\n}`,
+    );
+  }
+  if (flags.usesOwnKeyCount) {
+    helpers.push(
+      `function __scSerOwnKeyCount(v: Record<string, unknown>): number {\n  let n: number = 0;\n  for (const k in v) {\n    if (Object.hasOwn(v, k)) n += 1;\n  }\n  return n;\n}`,
     );
   }
   if (flags.usesJsonStr) {
