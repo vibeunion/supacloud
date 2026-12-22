@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { runDeepGovernanceChecks } from "./deep-governance";
 import { extractPredicateColumnsFromRlsExpr, lintRlsIndexes, lintSplinterRules } from "./rls-index-lint";
+import type { ApplicationGraph } from "./types";
 
 test("lintRlsIndexes flags unindexed RLS predicate columns and spares PK/unique/leading indexed columns", () => {
   const zmodel = `
@@ -218,7 +219,6 @@ test("runDeepGovernance skips projected ZModel policies when database.sources.js
       modules: [],
       externalTokens: [],
       tokenNames: {},
-      entry: "src/application.ts",
     };
 
     const diagnostics = await runDeepGovernanceChecks({
