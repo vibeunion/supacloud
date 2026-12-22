@@ -973,12 +973,14 @@ fn forwarded_subpath_with_query(subpath: &str, query_suffix: &str) -> String {
 }
 
 pub(crate) fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, DataGatewayError> {
-    if let Some(explicit) = headers
-        .get("x-supacloud-project-ref")
-        .and_then(|v| v.to_str().ok())
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Ok(explicit.trim().to_owned());
+    for name in ["x-supacloud-project-ref", "x-project-ref"] {
+        if let Some(explicit) = headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Ok(explicit.trim().to_owned());
+        }
     }
     if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
         if let Some((subdomain, _)) = host.split_once('.') {

@@ -542,6 +542,26 @@ const HOP_HEADERS: &[&str] = &[
     "upgrade",
 ];
 
+fn compat_project_ref(headers: &HeaderMap) -> Option<String> {
+    for name in ["x-supacloud-project-ref", "x-project-ref"] {
+        if let Some(explicit) = headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(explicit.to_owned());
+        }
+    }
+    let host = headers.get("host").and_then(|v| v.to_str().ok())?;
+    let hostname = host.split(':').next().unwrap_or(host).trim();
+    if hostname.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let (subdomain, _) = hostname.split_once('.')?;
+    supacloud_contracts::is_operational_project_ref(subdomain).then(|| subdomain.to_owned())
+}
+
 /// Unified `:8080` SDK & Storage compatibility reverse proxy forwarding `/storage/v1/*`,
 /// `/rest/v1/*`, `/auth/v1/*`, and `/functions/v1/*` to `supacloud-data-gateway`.
 pub async fn proxy_dataplane_compat(
@@ -577,12 +597,28 @@ pub async fn proxy_dataplane_compat(
         .unwrap_or(uri.path());
     let target = format!("{base}{path_and_query}");
 
+    // The edge gateway stamps `X-Project-Ref` on routed requests, but the
+    // Host header is stripped before forwarding to data-gateway. Preserve the
+    // project context explicitly so data-gateway never falls back to parsing
+    // the internal upstream address (`127.0.0.1`) as a project reference.
+    let project_ref = compat_project_ref(&headers);
     let mut req = state.http.request(method.clone(), &target);
     for (k, v) in &headers {
         let lower = k.as_str().to_ascii_lowercase();
-        if !HOP_HEADERS.contains(&lower.as_str()) {
-            req = req.header(k, v);
+        if HOP_HEADERS.contains(&lower.as_str()) {
+            continue;
         }
+        if project_ref.is_some()
+            && matches!(lower.as_str(), "x-project-ref" | "x-supacloud-project-ref")
+        {
+            continue;
+        }
+        req = req.header(k, v);
+    }
+    if let Some(project_ref) = project_ref {
+        req = req
+            .header("x-supacloud-project-ref", &project_ref)
+            .header("x-project-ref", project_ref);
     }
     if !matches!(method, Method::GET | Method::HEAD) && !body.is_empty() {
         req = req.body(body);
@@ -629,4 +665,46 @@ pub fn fence_snapshot_for_test(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compat_project_ref_prefers_headers_and_falls_back_to_host() {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
+        headers.insert(
+            "x-project-ref",
+            HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
+        );
+        assert_eq!(
+            compat_project_ref(&headers).as_deref(),
+            Some("vxmnblbzsxzutzrjntyu")
+        );
+
+        headers.insert(
+            "x-supacloud-project-ref",
+            HeaderValue::from_static("stmiwixcxpdjuftnjxqu"),
+        );
+        assert_eq!(
+            compat_project_ref(&headers).as_deref(),
+            Some("stmiwixcxpdjuftnjxqu")
+        );
+
+        let mut host_only = HeaderMap::new();
+        host_only.insert(
+            "host",
+            HeaderValue::from_static("vxmnblbzsxzutzrjntyu.api.example.test"),
+        );
+        assert_eq!(
+            compat_project_ref(&host_only).as_deref(),
+            Some("vxmnblbzsxzutzrjntyu")
+        );
+
+        let mut internal = HeaderMap::new();
+        internal.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
+        assert_eq!(compat_project_ref(&internal), None);
+    }
 }

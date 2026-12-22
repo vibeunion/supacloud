@@ -1836,3 +1836,37 @@ async fn tenant_compat_function_uri_survives_gateway_and_supervisor() {
         assert_eq!(resp.text().await.unwrap(), uri);
     }
 }
+
+#[test]
+fn resolve_project_ref_header_accepts_gateway_x_project_ref_before_host() {
+    use crate::server::resolve_project_ref_header;
+    let mut headers = HeaderMap::new();
+    headers.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
+    headers.insert(
+        "x-project-ref",
+        HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
+    );
+    assert_eq!(
+        resolve_project_ref_header(&headers).expect("x-project-ref should resolve"),
+        "vxmnblbzsxzutzrjntyu"
+    );
+
+    headers.insert(
+        "x-supacloud-project-ref",
+        HeaderValue::from_static("stmiwixcxpdjuftnjxqu"),
+    );
+    assert_eq!(
+        resolve_project_ref_header(&headers).expect("explicit project ref should win"),
+        "stmiwixcxpdjuftnjxqu"
+    );
+
+    let mut host_only = HeaderMap::new();
+    host_only.insert(
+        "host",
+        HeaderValue::from_static("vxmnblbzsxzutzrjntyu.api.example.test"),
+    );
+    assert_eq!(
+        resolve_project_ref_header(&host_only).expect("host subdomain should still resolve"),
+        "vxmnblbzsxzutzrjntyu"
+    );
+}
