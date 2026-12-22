@@ -514,16 +514,15 @@ pub fn parse_tencent_sms_hook_payload(
                 .unwrap_or_default(),
             string_value(root.get("phone")),
         ];
-        let mut found = None;
-        for candidate in candidates.into_iter().filter(|c| !c.is_empty()) {
-            found = Some(normalize_gotrue_phone(&candidate)?);
-            break;
-        }
-        found.ok_or_else(|| {
-            TencentSmsHookPayloadError(
-                "Tencent SMS hook payload must contain an E.164 phone number".to_owned(),
-            )
-        })?
+        let candidate = candidates
+            .into_iter()
+            .find(|c| !c.is_empty())
+            .ok_or_else(|| {
+                TencentSmsHookPayloadError(
+                    "Tencent SMS hook payload must contain an E.164 phone number".to_owned(),
+                )
+            })?;
+        normalize_gotrue_phone(&candidate)?
     };
     let code = extract_code(sms.and_then(|m| m.get("otp")))
         .or_else(|| extract_code(sms.and_then(|m| m.get("code"))))
@@ -731,10 +730,16 @@ pub async fn send_tencent_sms(
         .headers
         .insert("Authorization".to_owned(), signed.authorization.clone());
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(TENCENT_SMS_TIMEOUT_SECONDS))
-        .build()
-        .map_err(|e| TencentSmsError::Transport(format!("Tencent SMS HTTP client error: {e}")))?;
+    static HTTP_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(TENCENT_SMS_TIMEOUT_SECONDS))
+            .build()
+            .map_err(|e| format!("Tencent SMS HTTP client error: {e}"))
+    });
+    let client = HTTP_CLIENT
+        .as_ref()
+        .map_err(|message| TencentSmsError::Transport(message.clone()))?;
     let mut builder = client.post(&endpoint).body(payload);
     for (name, value) in &signed.headers {
         builder = builder.header(name.as_str(), value.as_str());
@@ -1036,18 +1041,31 @@ async fn read_config_response(state: &ControlBffState, project_ref: &str) -> Val
     )
 }
 
-fn decode_signing_keys(configured_secrets: &str) -> Result<Vec<Vec<u8>>, ()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TencentSmsWebhookVerifyError;
+
+impl std::fmt::Display for TencentSmsWebhookVerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Invalid SMS hook signature")
+    }
+}
+
+impl std::error::Error for TencentSmsWebhookVerifyError {}
+
+fn decode_signing_keys(
+    configured_secrets: &str,
+) -> Result<Vec<Vec<u8>>, TencentSmsWebhookVerifyError> {
     let secrets: Vec<&str> = configured_secrets
         .split('|')
         .filter(|s| !s.is_empty())
         .collect();
     if secrets.is_empty() {
-        return Err(());
+        return Err(TencentSmsWebhookVerifyError);
     }
     let mut keys = Vec::with_capacity(secrets.len());
     for secret in secrets {
         let Some(encoded) = secret.strip_prefix("v1,whsec_") else {
-            return Err(());
+            return Err(TencentSmsWebhookVerifyError);
         };
         if encoded.len() < 32
             || encoded.len() > 88
@@ -1056,11 +1074,13 @@ fn decode_signing_keys(configured_secrets: &str) -> Result<Vec<Vec<u8>>, ()> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
         {
-            return Err(());
+            return Err(TencentSmsWebhookVerifyError);
         }
-        let key = BASE64_STANDARD.decode(encoded).map_err(|_| ())?;
+        let key = BASE64_STANDARD
+            .decode(encoded)
+            .map_err(|_| TencentSmsWebhookVerifyError)?;
         if key.len() < 24 || key.len() > 64 || BASE64_STANDARD.encode(&key) != encoded {
-            return Err(());
+            return Err(TencentSmsWebhookVerifyError);
         }
         keys.push(key);
     }
@@ -1072,7 +1092,7 @@ pub fn verify_standard_webhook(
     raw_body: &[u8],
     configured_secrets: &str,
     now: i64,
-) -> Result<(), ()> {
+) -> Result<(), TencentSmsWebhookVerifyError> {
     let header_str =
         |name: &str| -> Option<&str> { headers.get(name).and_then(|v| v.to_str().ok()) };
     let webhook_id = header_str("webhook-id").unwrap_or("");
@@ -1080,19 +1100,21 @@ pub fn verify_standard_webhook(
     let signature = header_str("webhook-signature").unwrap_or("");
     if !WEBHOOK_ID_PATTERN.is_match(webhook_id) || timestamp_raw.is_empty() || signature.is_empty()
     {
-        return Err(());
+        return Err(TencentSmsWebhookVerifyError);
     }
     if !timestamp_raw
         .bytes()
         .enumerate()
         .all(|(i, b)| b.is_ascii_digit() || (i == 0 && (b == b'+' || b == b'-')))
     {
-        return Err(());
+        return Err(TencentSmsWebhookVerifyError);
     }
-    let timestamp: i64 = timestamp_raw.parse().map_err(|_| ())?;
+    let timestamp: i64 = timestamp_raw
+        .parse()
+        .map_err(|_| TencentSmsWebhookVerifyError)?;
     if now - timestamp > MAX_TIMESTAMP_SKEW_SECONDS || timestamp > now + MAX_TIMESTAMP_SKEW_SECONDS
     {
-        return Err(());
+        return Err(TencentSmsWebhookVerifyError);
     }
     let candidates: Vec<&[u8]> = signature
         .split(' ')
@@ -1106,7 +1128,7 @@ pub fn verify_standard_webhook(
         })
         .collect();
     if candidates.is_empty() {
-        return Err(());
+        return Err(TencentSmsWebhookVerifyError);
     }
     let mut content = format!("{webhook_id}.{timestamp}.").into_bytes();
     content.extend_from_slice(raw_body);
@@ -1124,11 +1146,12 @@ pub fn verify_standard_webhook(
     if matched {
         Ok(())
     } else {
-        Err(())
+        Err(TencentSmsWebhookVerifyError)
     }
 }
 
 const REPLAY_CLEANUP_TTL_SECONDS: u64 = 600;
+const MAX_REPLAY_CACHE_ENTRIES: usize = 16_384;
 
 async fn consume_webhook_id(state: &ControlBffState, project_ref: &str, webhook_id: &str) -> bool {
     if !WEBHOOK_ID_PATTERN.is_match(webhook_id) {
@@ -1141,6 +1164,16 @@ async fn consume_webhook_id(state: &ControlBffState, project_ref: &str, webhook_
     let key = (project_ref.to_owned(), webhook_id.to_owned());
     if mem.sms_hook_replays.contains_key(&key) {
         return false;
+    }
+    if mem.sms_hook_replays.len() >= MAX_REPLAY_CACHE_ENTRIES {
+        if let Some(oldest_key) = mem
+            .sms_hook_replays
+            .iter()
+            .min_by_key(|(_, seen)| **seen)
+            .map(|(existing_key, _)| existing_key.clone())
+        {
+            mem.sms_hook_replays.remove(&oldest_key);
+        }
     }
     mem.sms_hook_replays.insert(key, now);
     true
