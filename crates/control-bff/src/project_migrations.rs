@@ -31,7 +31,7 @@ fn normalize_statement(statement: &str) -> String {
         .to_owned()
 }
 
-fn calculate_migration_checksum(
+pub(crate) fn calculate_migration_checksum(
     version: &str,
     name: Option<&str>,
     statements: &[String],
@@ -441,12 +441,12 @@ async fn ensure_ledger_tables(client: &Object) -> Result<(), tokio_postgres::Err
 }
 
 #[derive(Debug, Clone)]
-struct LedgerRow {
-    version: String,
-    name: Option<String>,
-    statements: Vec<String>,
-    checksum: String,
-    applied_at: Option<String>,
+pub(crate) struct LedgerRow {
+    pub(crate) version: String,
+    pub(crate) name: Option<String>,
+    pub(crate) statements: Vec<String>,
+    pub(crate) checksum: String,
+    pub(crate) applied_at: Option<String>,
 }
 
 fn normalize_ledger_row(
@@ -513,7 +513,7 @@ async fn read_ledger_table(client: &Object, canonical: bool) -> Result<Vec<Ledge
     Ok(out)
 }
 
-async fn read_migration_ledger(client: &Object) -> Result<Vec<LedgerRow>, String> {
+pub(crate) async fn read_migration_ledger(client: &Object) -> Result<Vec<LedgerRow>, String> {
     let canonical = read_ledger_table(client, true).await?;
     if !canonical.is_empty() {
         return Ok(canonical);
