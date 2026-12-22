@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.76.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.75.0...web-console-v0.76.0) (2026-12-22)
+
+
+### Features
+
+* **auth:** support Tencent Cloud international SMS routing and multi-country trunk-zero normalization ([#3348](https://github.com/vibeunion/supacloud/issues/3348)) ([db30266](https://github.com/vibeunion/supacloud/commit/db30266e49147347af37f87599fca0023847ffc3))
+
 ## [0.75.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.74.0...web-console-v0.75.0) (2026-12-21)
 
 
