@@ -710,7 +710,7 @@ impl Plugin for SupacloudAdminPlugin {
             .is_some_and(|v| v.contains("application/toml"));
 
         if path.starts_with("/api/v1/projects/")
-            || path.starts_with("/api/v1/gateway/")
+            || (path.starts_with("/api/v1/gateway/") && path != "/api/v1/gateway/reconcile")
             || path == "/api/v1/applications/validate-route"
         {
             let body = match Self::read_body_bytes(session, 4 * 1024 * 1024).await {
@@ -730,7 +730,9 @@ impl Plugin for SupacloudAdminPlugin {
         let resp = match (method, path.as_str()) {
             (Method::GET, "/health") | (Method::GET, "/api/basic") => self.handle_get_basic().await,
             (Method::GET, "/ping") => HttpResponse::text("pong"),
-            (Method::POST, "/api/v1/reconcile") => self.handle_reconcile(session).await,
+            (Method::POST, "/api/v1/reconcile") | (Method::POST, "/api/v1/gateway/reconcile") => {
+                self.handle_reconcile(session).await
+            }
             (Method::POST, "/api/v1/applications/verify") => {
                 self.handle_verify_application(session, false).await
             }
