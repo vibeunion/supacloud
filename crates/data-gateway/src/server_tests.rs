@@ -1434,7 +1434,10 @@ async fn tenant_compat_storage_uses_cutover_keys_and_user_bearer() {
     );
     let cutover = apply_tenant_env(&tmp, &state, &env).await;
     let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
-    assert_eq!(tenant.jwks_public_keys, [jwk.clone()]);
+    assert_eq!(
+        tenant.jwks_public_keys.as_slice(),
+        std::slice::from_ref(&jwk)
+    );
     let snapshot = serde_json::to_string(tenant.as_ref()).unwrap();
     assert!(
         !snapshot.contains(&anon) && !snapshot.contains(&service) && !snapshot.contains("private")
