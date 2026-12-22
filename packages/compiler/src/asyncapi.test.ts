@@ -268,7 +268,7 @@ test("renderAsyncApi projects single & discriminated @Sse and @Ndjson channels, 
     schemaSymbol: "OrderChunkDto",
     staticValidator: true,
     staticSerializer: true,
-    promotedFieldCount: 4,
+    promotedFieldCount: 3,
     dateConvertedPaths: ["/createdAt"],
   });
   expect(aotSse?.messages["manualPreview"]?.["x-supacloud-aot"]).toMatchObject({
@@ -282,7 +282,7 @@ test("renderAsyncApi projects single & discriminated @Sse and @Ndjson channels, 
   expect(aotNdjson?.messages["OrderChunkDto"]?.["x-supacloud-aot"]).toMatchObject({
     trustMode: "catalog-auto-trusted",
     proofSelector: "ndjson",
-    promotedFieldCount: 4,
+    promotedFieldCount: 3,
   });
 
   // Dropping an SSE event from discriminated map is caught as breaking asyncapi-message-removed

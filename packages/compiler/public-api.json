@@ -69,6 +69,21 @@
       "signature": "export interface AotRouteCoverageEntry {\n    readonly module: string;\n    readonly controller: string;\n    readonly method: RouteNode[\"method\"];\n    readonly path: string;\n    readonly handler: string;\n    readonly executionMode: \"direct\" | \"pipeline\";\n    readonly pipelineReasons: readonly AotPipelineReason[];\n    readonly staticValidators: readonly string[];\n    readonly staticDecoders: readonly StaticHttpDecoderKind[];\n    readonly staticSerializers: readonly string[];\n    readonly serializerTrustMode?: ResponseSerializerTrustMode;\n    readonly sseEventTrustModes?: Readonly<Record<string, ResponseSerializerTrustMode>>;\n    readonly autoPromotedPaths?: readonly string[];\n    readonly fallbacks: readonly AotFallbackEntry[];\n}"
     },
     {
+      "name": "AotTrustInspectionReport",
+      "kind": "type",
+      "signature": "export interface AotTrustInspectionReport {\n    readonly catalogDigest: string | null;\n    readonly trustManifestDigest: string;\n    readonly summary: {\n        readonly totalRoutes: number;\n        readonly directFastRoutes: number;\n        readonly fullyStaticRoutes: number;\n        readonly autoPromotedRoutes: number;\n        readonly autoPromotedSelectorCount: number;\n        readonly autoPromotedFieldCount: number;\n        readonly manualAxiomCount: number;\n        readonly fallbackCount: number;\n    };\n    readonly routes: readonly AotTrustRouteInspection[];\n}"
+    },
+    {
+      "name": "AotTrustRouteInspection",
+      "kind": "type",
+      "signature": "export interface AotTrustRouteInspection {\n    readonly module: string;\n    readonly controller: string;\n    readonly handler: string;\n    readonly method: string;\n    readonly path: string;\n    readonly executionMode: \"direct\" | \"pipeline\";\n    readonly pipelineReasons: readonly AotPipelineReason[];\n    readonly staticValidators: readonly string[];\n    readonly staticDecoders: readonly string[];\n    readonly staticSerializers: readonly string[];\n    readonly serializerTrustMode?: ResponseSerializerTrustMode;\n    readonly manualContract?: {\n        readonly response: string;\n        readonly evidence: string | null;\n    };\n    readonly selectors: readonly AotTrustSelectorInspection[];\n    readonly fallbacks: readonly AotFallbackEntry[];\n}"
+    },
+    {
+      "name": "AotTrustSelectorInspection",
+      "kind": "type",
+      "signature": "export interface AotTrustSelectorInspection {\n    readonly selector: string;\n    readonly schemaSymbol: string;\n    readonly trustMode: ResponseSerializerTrustMode;\n    readonly catalogModels: readonly string[];\n    readonly promotedPathCount: number;\n    readonly dateConvertedPaths: readonly string[];\n    readonly elidedChecks: readonly string[];\n    readonly retainedResidualChecks: readonly string[];\n}"
+    },
+    {
       "name": "appendTrustPath",
       "kind": "value",
       "signature": "export declare function appendTrustPath(base: string, segment: string): string;"
@@ -206,7 +221,7 @@
     {
       "name": "AsyncApiChannel",
       "kind": "type",
-      "signature": "export interface AsyncApiChannel {\n    readonly address: string;\n    readonly description?: string;\n    readonly messages: Record<string, AsyncApiMessage>;\n}"
+      "signature": "export interface AsyncApiChannel {\n    readonly address: string;\n    readonly description?: string;\n    readonly messages: Record<string, AsyncApiMessage>;\n    readonly \"x-supacloud\"?: Record<string, unknown>;\n}"
     },
     {
       "name": "AsyncApiDiffChange",
@@ -226,7 +241,12 @@
     {
       "name": "AsyncApiMessage",
       "kind": "type",
-      "signature": "export interface AsyncApiMessage {\n    readonly name: string;\n    readonly title?: string;\n    readonly contentType: string;\n    readonly payload: Record<string, unknown>;\n}"
+      "signature": "export interface AsyncApiMessage {\n    readonly name: string;\n    readonly title?: string;\n    readonly contentType: string;\n    readonly payload: Record<string, unknown>;\n    readonly \"x-supacloud-aot\"?: AsyncApiMessageAotMetadata;\n}"
+    },
+    {
+      "name": "AsyncApiMessageAotMetadata",
+      "kind": "type",
+      "signature": "export interface AsyncApiMessageAotMetadata {\n    readonly trustMode: ResponseSerializerTrustMode;\n    readonly proofSelector: string;\n    readonly schemaSymbol: string;\n    readonly staticValidator: boolean;\n    readonly staticSerializer: boolean;\n    readonly promotedFieldCount: number;\n    readonly dateConvertedPaths: readonly string[];\n    readonly retainedResidualCheckCount: number;\n}"
     },
     {
       "name": "AsyncApiOperation",
@@ -236,7 +256,7 @@
     {
       "name": "AsyncApiOptions",
       "kind": "type",
-      "signature": "export interface AsyncApiOptions {\n    readonly title?: string;\n    readonly version?: string;\n    readonly serverUrl?: string;\n    readonly catalog?: DataCatalogDocument;\n}"
+      "signature": "export interface AsyncApiOptions {\n    readonly title?: string;\n    readonly version?: string;\n    readonly serverUrl?: string;\n    readonly catalog?: DataCatalogDocument;\n    readonly includeAotMetadata?: boolean;\n}"
     },
     {
       "name": "AutoPromotedFieldProofEntry",
@@ -1071,7 +1091,7 @@
     {
       "name": "doctorProject",
       "kind": "value",
-      "signature": "export declare function doctorProject(rootDir: string, outDir: string, graph: ApplicationGraph, upToDate: boolean, diagnostics?: Diagnostic[]): DoctorResult;"
+      "signature": "export declare function doctorProject(rootDir: string, outDir: string, graph: ApplicationGraph, upToDate: boolean, diagnostics?: Diagnostic[], options?: {\n    readonly catalog?: DataCatalogDocument;\n}): DoctorResult;"
     },
     {
       "name": "DoctorResult",
@@ -1384,6 +1404,11 @@
       "signature": "export interface FlattenedWebMcpToolSpec {\n    readonly module: ModuleNode;\n    readonly controller: ControllerNode;\n    readonly route: RouteNode;\n    readonly controllerKey: string;\n    readonly toolName: string;\n    readonly description: string;\n    readonly method: RouteNode[\"method\"];\n    readonly fullPath: string;\n    readonly auth: \"public\" | \"authenticated\" | \"permission\";\n    readonly permission?: string;\n    readonly requiresIdempotency: boolean;\n    readonly readOnlyHint: boolean;\n    readonly destructiveHint: boolean;\n    readonly idempotentHint: boolean;\n    readonly consequentialHint: boolean;\n    readonly requiresConfirmation: boolean;\n    readonly paramKeys: readonly string[];\n    readonly queryKeys: readonly string[];\n    readonly bodyKeys: readonly string[];\n    readonly wrappedBodyKey?: string;\n    readonly hasRouteInput: boolean;\n    readonly inputOptional: boolean;\n    readonly inputSchema: {\n        readonly type: \"object\";\n        readonly properties: Record<string, Record<string, unknown>>;\n        readonly required?: readonly string[];\n        readonly additionalProperties: false;\n    };\n    readonly collisions: ReadonlyArray<{\n        readonly key: string;\n        readonly firstBoundary: \"params\" | \"query\" | \"body\";\n        readonly secondBoundary: \"params\" | \"query\" | \"body\";\n    }>;\n}"
     },
     {
+      "name": "formatAotTrustReportText",
+      "kind": "value",
+      "signature": "export declare function formatAotTrustReportText(report: AotTrustInspectionReport): string;"
+    },
+    {
       "name": "formatApplicationDevelopmentContext",
       "kind": "value",
       "signature": "export declare function formatApplicationDevelopmentContext(context: ApplicationDevelopmentContext): string;"
@@ -1421,7 +1446,7 @@
     {
       "name": "formatGovernancePrSummaryMarkdown",
       "kind": "value",
-      "signature": "export declare function formatGovernancePrSummaryMarkdown(input: {\n    readonly ok: boolean;\n    readonly profile?: GovernanceProfileName;\n    readonly changedFiles?: readonly string[];\n    readonly affectedModules?: readonly string[];\n    readonly diagnostics: readonly Diagnostic[];\n    readonly ratchetOk: boolean;\n    readonly ratchetSkipped?: boolean;\n    readonly aspectReport?: AspectInspectionReport;\n}): string;"
+      "signature": "export declare function formatGovernancePrSummaryMarkdown(input: {\n    readonly ok: boolean;\n    readonly profile?: GovernanceProfileName;\n    readonly changedFiles?: readonly string[];\n    readonly affectedModules?: readonly string[];\n    readonly diagnostics: readonly Diagnostic[];\n    readonly ratchetOk: boolean;\n    readonly ratchetSkipped?: boolean;\n    readonly aspectReport?: AspectInspectionReport;\n    readonly aotCoverage?: AotCoverageReport;\n    readonly trustAxioms?: TrustAxiomsManifest;\n}): string;"
     },
     {
       "name": "formatGraph",
@@ -1779,6 +1804,11 @@
       "signature": "export declare function inspectAotCoverage(graph: Pick<ApplicationGraph, \"modules\" | \"routeSchemas\" | \"routeSchemaSkips\" | \"routeReturnProvenance\">, options?: {\n    readonly catalog?: DataCatalogDocument;\n}): AotCoverageReport;"
     },
     {
+      "name": "inspectAotTrustReport",
+      "kind": "value",
+      "signature": "export declare function inspectAotTrustReport(graph: ApplicationGraph, options?: {\n    readonly catalog?: DataCatalogDocument;\n    readonly target?: string;\n}): AotTrustInspectionReport;"
+    },
+    {
       "name": "inspectApplicationAspects",
       "kind": "value",
       "signature": "export declare function inspectApplicationAspects(graph: ApplicationGraph, governanceOptions?: ContextPackGovernanceOptions, filterTarget?: string): AspectInspectionReport;"
@@ -2096,7 +2126,7 @@
     {
       "name": "OpenApiOptions",
       "kind": "type",
-      "signature": "export interface OpenApiOptions {\n    snapshots?: boolean;\n    title?: string;\n    version?: string;\n    description?: string;\n    servers?: readonly OpenApiServer[];\n    securitySchemes?: Record<string, OpenApiSecurityScheme>;\n}"
+      "signature": "export interface OpenApiOptions {\n    snapshots?: boolean;\n    includeAotMetadata?: boolean;\n    title?: string;\n    version?: string;\n    description?: string;\n    servers?: readonly OpenApiServer[];\n    securitySchemes?: Record<string, OpenApiSecurityScheme>;\n}"
     },
     {
       "name": "OpenApiSecurityScheme",
