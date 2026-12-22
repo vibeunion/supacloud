@@ -1115,6 +1115,19 @@ pub async fn forward_project_opsd(
     {
         return resp;
     }
+    if let Some(response) = crate::project_applications::try_dispatch_application_route(
+        &state,
+        &project_ref,
+        &rest,
+        &method,
+        &uri,
+        &headers,
+        body.clone(),
+    )
+    .await
+    {
+        return response;
+    }
     let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
     let target = format!(
         "/v1/projects/{project_ref}/{}{}",

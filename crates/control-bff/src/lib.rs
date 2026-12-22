@@ -6,6 +6,7 @@ pub mod auth_surfaces;
 pub mod database_sql;
 pub mod orgs_and_projects;
 pub mod platform_ops;
+pub mod project_applications;
 pub mod project_frontend;
 pub mod project_functions;
 pub mod project_migrations;
@@ -723,7 +724,12 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/applications/{*rest}",
-            any(vertical_domains::forward_project_opsd),
+            any(vertical_domains::forward_project_opsd)
+                .layer(DefaultBodyLimit::max(520 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/projects/{project_ref}/environments/{environment_id}/deployments/protocol",
+            get(project_applications::deployment_protocol),
         )
         .route(
             "/v1/projects/{project_ref}/frontend/deployments",
