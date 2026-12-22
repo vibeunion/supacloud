@@ -99,6 +99,280 @@ pub async fn patch_auth_config(
     Json(entry.clone()).into_response()
 }
 
+fn legacy_auth_config_response(auth: &serde_json::Value) -> serde_json::Value {
+    let object = auth.as_object();
+    let get = |key: &str| object.and_then(|map| map.get(key));
+    let get_present = |key: &str| get(key).filter(|value| !value.is_null());
+    let bool_or = |key: &str, fallback: bool| {
+        get(key)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(fallback)
+    };
+    let bool_alias_or = |primary: &str, alias: &str, fallback: bool| {
+        get_present(primary)
+            .or_else(|| get_present(alias))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(fallback)
+    };
+    let integer_or = |key: &str, fallback: i64| {
+        get(key)
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(fallback)
+    };
+    let integer_alias_or = |primary: &str, alias: &str, fallback: i64| {
+        get_present(primary)
+            .or_else(|| get_present(alias))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(fallback)
+    };
+    let string_or_empty = |key: &str| {
+        get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let nullable_or = |key: &str| get(key).cloned().unwrap_or(serde_json::Value::Null);
+
+    let enable_signup = bool_alias_or("enable_signup", "enable_signups", true);
+    let disable_signup = bool_alias_or("disable_signup", "disable_signups", false);
+    let site_url = get_present("site_url")
+        .or_else(|| get_present("SITE_URL"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let uri_allow_list = get_present("uri_allow_list")
+        .or_else(|| get_present("URI_ALLOW_LIST"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let jwt_expiry = integer_alias_or("jwt_expiry", "jwt_exp", 3600);
+    let password_min_length = get("password_min_length")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|value| (6..=128).contains(value))
+        .unwrap_or(8);
+    let password_required_characters = get("password_required_characters")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+
+    serde_json::json!({
+        "enable_signup": enable_signup,
+        "enable_signups": enable_signup,
+        "enable_confirmations": bool_or("enable_confirmations", false),
+        "double_confirm_changes": bool_or("double_confirm_changes", true),
+        "manual_linking_enabled": bool_alias_or("manual_linking_enabled", "enable_manual_linking", false),
+        "jwt_exp": jwt_expiry,
+        "jwt_expiry": jwt_expiry,
+        "disable_signup": disable_signup,
+        "disable_signups": disable_signup,
+        "mailer_autoconfirm": bool_or("mailer_autoconfirm", false),
+        "mail_autoconfirm": bool_or("mailer_autoconfirm", false),
+        "sms_autoconfirm": bool_or("sms_autoconfirm", false),
+        "phone_autoconfirm": bool_or("sms_autoconfirm", false),
+        "uri_allow_list": uri_allow_list,
+        "site_url": site_url,
+        "password_min_length": password_min_length,
+        "password_required_characters": password_required_characters,
+        "refresh_token_rotation_enabled": bool_alias_or(
+            "refresh_token_rotation_enabled",
+            "security_refresh_token_rotation_enabled",
+            true,
+        ),
+        "security_refresh_token_reuse_interval": integer_alias_or(
+            "security_refresh_token_reuse_interval",
+            "security_refresh_token_rotation_reuse_interval",
+            10,
+        ),
+        "security_update_password_require_reauthentication": bool_or(
+            "security_update_password_require_reauthentication",
+            true,
+        ),
+        "sessions_inactivity_timeout": nullable_or("sessions_inactivity_timeout"),
+        "sessions_single_per_user": bool_or("sessions_single_per_user", false),
+        "sessions_timebox": nullable_or("sessions_timebox"),
+        "external_email_enabled": get("external_email_enabled").cloned().unwrap_or(serde_json::Value::Null),
+        "external_phone_enabled": get("external_phone_enabled").cloned().unwrap_or(serde_json::Value::Null),
+        "external_anonymous_users_enabled": get("external_anonymous_users_enabled").cloned().unwrap_or(serde_json::Value::Null),
+        "saml_enabled": get("saml_enabled").cloned().unwrap_or(serde_json::Value::Null),
+        "security_captcha_enabled": get("security_captcha_enabled").cloned().unwrap_or(serde_json::Value::Null),
+        "security_captcha_provider": get("security_captcha_provider").cloned().unwrap_or_else(|| serde_json::json!("hcaptcha")),
+        "experimental": get("experimental").cloned().unwrap_or_else(|| serde_json::json!({})),
+    })
+}
+
+fn strip_auth_secret_fields(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, entry) in map {
+                if matches!(
+                    key.as_str(),
+                    "client_secret"
+                        | "secrets"
+                        | "security_captcha_secret"
+                        | "private_key"
+                        | "private_key_next"
+                        | "pass"
+                        | "smtp_pass"
+                ) {
+                    continue;
+                }
+                out.insert(key.clone(), strip_auth_secret_fields(entry));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(strip_auth_secret_fields).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn merge_json_objects(
+    target: &mut serde_json::Map<String, serde_json::Value>,
+    patch: &serde_json::Map<String, serde_json::Value>,
+) {
+    for (key, value) in patch {
+        match (target.get_mut(key), value) {
+            (Some(serde_json::Value::Object(existing)), serde_json::Value::Object(incoming)) => {
+                merge_json_objects(existing, incoming)
+            }
+            _ => {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+async fn load_project_auth_settings(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Result<serde_json::Value, Response> {
+    if let Some(ref pool) = state.meta_pool {
+        let client = pool.inner().get().await.map_err(|e| {
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "503",
+                format!("control-plane database unavailable: {e}"),
+            )
+        })?;
+        let row = client
+            .query_opt(
+                "SELECT COALESCE(config->'auth', '{}'::jsonb)
+                 FROM public.projects
+                 WHERE ref = $1 AND deleted_at IS NULL",
+                &[&project_ref],
+            )
+            .await
+            .map_err(|e| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("failed to load project auth config: {e}"),
+                )
+            })?;
+        return match row {
+            Some(row) => Ok(row.get::<_, serde_json::Value>(0)),
+            None => Err(json_error(
+                StatusCode::NOT_FOUND,
+                "404",
+                "Project not found",
+            )),
+        };
+    }
+    Ok(state
+        .mem
+        .lock()
+        .auth_configs
+        .get(project_ref)
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({})))
+}
+
+/// Legacy Studio-compatible `GET /v1/projects/{ref}/config/auth` contract.
+/// SupAuth reads this route to resolve password policy and signup settings.
+pub async fn get_legacy_auth_config(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    match load_project_auth_settings(&state, &project_ref).await {
+        Ok(auth) => Json(legacy_auth_config_response(&auth)).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+/// Legacy Studio-compatible `PATCH /v1/projects/{ref}/config/auth` contract.
+pub async fn patch_legacy_auth_config(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(patch): Json<serde_json::Value>,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    let serde_json::Value::Object(patch_map) = patch else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "Auth config patch must be a JSON object",
+        );
+    };
+    let sanitized_patch = strip_auth_secret_fields(&serde_json::Value::Object(patch_map));
+    let current = match load_project_auth_settings(&state, &project_ref).await {
+        Ok(auth) => auth,
+        Err(resp) => return resp,
+    };
+    let mut merged = current.as_object().cloned().unwrap_or_default();
+    if let serde_json::Value::Object(patch_object) = sanitized_patch {
+        merge_json_objects(&mut merged, &patch_object);
+    }
+    let merged_value = serde_json::Value::Object(merged);
+    if let Some(ref pool) = state.meta_pool {
+        let client = match pool.inner().get().await {
+            Ok(client) => client,
+            Err(e) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    format!("control-plane database unavailable: {e}"),
+                )
+            }
+        };
+        if let Err(e) = client
+            .execute(
+                "UPDATE public.projects
+                 SET config = jsonb_set(COALESCE(config, '{}'::jsonb), '{auth}', $2::jsonb, true),
+                     updated_at = NOW()
+                 WHERE ref = $1 AND deleted_at IS NULL",
+                &[&project_ref, &merged_value],
+            )
+            .await
+        {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500",
+                format!("failed to update project auth config: {e}"),
+            );
+        }
+    } else {
+        state
+            .mem
+            .lock()
+            .auth_configs
+            .insert(project_ref.clone(), merged_value.clone());
+    }
+    Json(legacy_auth_config_response(&merged_value)).into_response()
+}
+
 pub async fn list_auth_providers(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -706,5 +980,38 @@ mod tests {
         let mut internal = HeaderMap::new();
         internal.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
         assert_eq!(compat_project_ref(&internal), None);
+    }
+
+    #[test]
+    fn legacy_auth_config_defaults_include_valid_password_policy() {
+        let response = legacy_auth_config_response(&serde_json::json!({
+            "enable_signup": false,
+            "disable_signup": true,
+            "password_required_characters": "abcdefghijklmnopqrstuvwxyz:ABCDEFGHIJKLMNOPQRSTUVWXYZ:0123456789",
+            "site_url": "https://auth.example.test",
+        }));
+        assert_eq!(response["enable_signup"], serde_json::json!(false));
+        assert_eq!(response["disable_signup"], serde_json::json!(true));
+        assert_eq!(response["password_min_length"], serde_json::json!(8));
+        assert_eq!(
+            response["password_required_characters"],
+            serde_json::json!("abcdefghijklmnopqrstuvwxyz:ABCDEFGHIJKLMNOPQRSTUVWXYZ:0123456789")
+        );
+        assert_eq!(
+            response["site_url"],
+            serde_json::json!("https://auth.example.test")
+        );
+    }
+
+    #[test]
+    fn legacy_auth_config_patch_strips_secret_fields() {
+        let patch = strip_auth_secret_fields(&serde_json::json!({
+            "password_min_length": 10,
+            "security_captcha_secret": "secret",
+            "external": { "github": { "client_secret": "secret", "enabled": true } },
+        }));
+        assert_eq!(patch["password_min_length"], serde_json::json!(10));
+        assert!(patch.get("security_captcha_secret").is_none());
+        assert!(patch["external"]["github"].get("client_secret").is_none());
     }
 }

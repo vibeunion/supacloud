@@ -528,6 +528,11 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             get(auth_and_functions::get_auth_config).patch(auth_and_functions::patch_auth_config),
         )
         .route(
+            "/v1/projects/{project_ref}/config/auth",
+            get(auth_and_functions::get_legacy_auth_config)
+                .patch(auth_and_functions::patch_legacy_auth_config),
+        )
+        .route(
             "/v1/projects/{project_ref}/auth/providers",
             get(auth_and_functions::list_auth_providers),
         )
