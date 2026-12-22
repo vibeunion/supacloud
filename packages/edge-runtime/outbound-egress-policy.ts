@@ -84,6 +84,45 @@ export interface EdgeProjectEgressPolicy {
   max_redirects: number;
 }
 
+export function parseEdgeProjectEgressPolicyPayload(
+  payload: unknown,
+  fallback: EdgeProjectEgressPolicy,
+): EdgeProjectEgressPolicy & { channel_edge_fetch_domains?: string[] } {
+  const root = payload && typeof payload === "object" && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : null;
+  if (!root) return { ...fallback, allowed_domains: [...fallback.allowed_domains], denied_domains: [...fallback.denied_domains], allowed_ports: [...fallback.allowed_ports] };
+  const wrapped = root.policy && typeof root.policy === "object" && !Array.isArray(root.policy)
+    ? root.policy as Record<string, unknown>
+    : root;
+  const overrides = wrapped.channel_overrides && typeof wrapped.channel_overrides === "object"
+    ? wrapped.channel_overrides as Record<string, unknown>
+    : {};
+  const edgeFetchOverride = overrides.edge_fetch && typeof overrides.edge_fetch === "object"
+    ? overrides.edge_fetch as Record<string, unknown>
+    : {};
+  const channelDomains = Array.isArray(edgeFetchOverride.allowed_domains)
+    ? edgeFetchOverride.allowed_domains.filter((item): item is string => typeof item === "string")
+    : [];
+  const baseDomains = Array.isArray(wrapped.allowed_domains)
+    ? wrapped.allowed_domains.filter((item): item is string => typeof item === "string")
+    : fallback.allowed_domains;
+  return {
+    enabled: wrapped.enabled !== false,
+    mode: wrapped.mode === "allowlist" ? "allowlist" : "denylist_private_only",
+    allowed_domains: [...baseDomains],
+    denied_domains: Array.isArray(wrapped.denied_domains)
+      ? wrapped.denied_domains.filter((item): item is string => typeof item === "string")
+      : [...fallback.denied_domains],
+    allowed_ports: Array.isArray(wrapped.allowed_ports)
+      ? wrapped.allowed_ports.filter((item): item is number => typeof item === "number")
+      : [...fallback.allowed_ports],
+    allow_private_addresses: wrapped.allow_private_addresses === true,
+    max_redirects: typeof wrapped.max_redirects === "number" ? wrapped.max_redirects : fallback.max_redirects,
+    channel_edge_fetch_domains: channelDomains,
+  };
+}
+
 export type EdgeOutboundPolicyOptions = {
   allowedHosts?: string[];
   policyAllowedHosts?: string[];

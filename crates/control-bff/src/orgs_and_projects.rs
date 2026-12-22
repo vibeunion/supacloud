@@ -1,13 +1,12 @@
 use crate::state::{
     authorize_admin, authorize_project_route, json_error, now_utc_iso, ControlBffState,
     OrganizationItem, OrganizationMemberItem, OrganizationTeamItem, ProjectRuntimeMaterialRecord,
-    SecretMetadataItem,
 };
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use supacloud_meta_db::crypto::{
     encrypt_secret_if_needed, generate_publishable_api_key, generate_secret_api_key,
@@ -610,6 +609,76 @@ pub async fn rotate_project_api_keys(
     .into_response()
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct MaskedSecretItem {
+    name: String,
+    value: String,
+    updated_at: String,
+}
+
+impl MaskedSecretItem {
+    fn new(name: String, updated_at: String) -> Self {
+        Self {
+            name,
+            value: "********".to_owned(),
+            updated_at,
+        }
+    }
+}
+
+async fn load_project_secret_rows(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Result<Vec<MaskedSecretItem>, Response> {
+    if let Some(ref pool) = state.meta_pool {
+        let client = pool.inner().get().await.map_err(|e| {
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "503",
+                format!("control-plane database unavailable: {e}"),
+            )
+        })?;
+        let rows = client
+            .query(
+                "SELECT name, to_char(updated_at AT TIME ZONE 'UTC',
+                     'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at
+                 FROM public.project_secrets
+                 WHERE project_ref = $1
+                 ORDER BY name ASC",
+                &[&project_ref],
+            )
+            .await
+            .map_err(|e| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "500",
+                    format!("failed to list project secrets: {e}"),
+                )
+            })?;
+        return Ok(rows
+            .iter()
+            .map(|r| {
+                MaskedSecretItem::new(
+                    r.get("name"),
+                    r.get::<_, Option<String>>("updated_at").unwrap_or_default(),
+                )
+            })
+            .collect());
+    }
+    let guard = state.mem.lock();
+    Ok(guard
+        .project_secrets
+        .get(project_ref)
+        .map(|m| {
+            m.iter()
+                .map(|(name, (_, updated_at))| {
+                    MaskedSecretItem::new(name.clone(), updated_at.clone())
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 pub async fn list_project_secrets(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -621,44 +690,68 @@ pub async fn list_project_secrets(
     {
         return resp;
     }
+    match load_project_secret_rows(&state, &project_ref).await {
+        Ok(list) => Json(list).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn upsert_project_secret_items(
+    state: &ControlBffState,
+    project_ref: &str,
+    items: Vec<UpsertSecretItem>,
+) -> Result<usize, Response> {
+    let now = now_utc_iso();
+    let mut encrypted_pairs = Vec::with_capacity(items.len());
+    for item in items {
+        let name = item.name.trim().to_owned();
+        if name.is_empty() || name.len() > 256 {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "400",
+                "Secret name cannot be empty or exceed 256 characters",
+            ));
+        }
+        let enc = encrypt_secret_if_needed(&item.value, &state.secrets_encryption_key)
+            .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", e.to_string()))?;
+        encrypted_pairs.push((name, enc));
+    }
     if let Some(ref pool) = state.meta_pool {
-        if let Ok(client) = pool.inner().get().await {
-            if let Ok(rows) = client
-                .query(
-                    "SELECT name, to_char(updated_at AT TIME ZONE 'UTC',
-                         'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at
-                     FROM public.project_secrets
-                     WHERE project_ref = $1
-                     ORDER BY name ASC",
-                    &[&project_ref],
+        let client = pool.inner().get().await.map_err(|e| {
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "503",
+                format!("control-plane database unavailable: {e}"),
+            )
+        })?;
+        for (name, enc) in &encrypted_pairs {
+            client
+                .execute(
+                    "INSERT INTO public.project_secrets (project_ref, name, value, updated_at)
+                     VALUES ($1, $2, $3, NOW())
+                     ON CONFLICT (project_ref, name)
+                     DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+                    &[&project_ref, name, enc],
                 )
                 .await
-            {
-                let list: Vec<SecretMetadataItem> = rows
-                    .iter()
-                    .map(|r| SecretMetadataItem {
-                        name: r.get("name"),
-                        updated_at: r.get::<_, Option<String>>("updated_at").unwrap_or_default(),
-                    })
-                    .collect();
-                return Json(list).into_response();
-            }
+                .map_err(|e| {
+                    json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "500",
+                        format!("failed to persist project secret '{name}': {e}"),
+                    )
+                })?;
         }
     }
-    let guard = state.mem.lock();
-    let list: Vec<SecretMetadataItem> = guard
+    let mut guard = state.mem.lock();
+    let map = guard
         .project_secrets
-        .get(&project_ref)
-        .map(|m| {
-            m.iter()
-                .map(|(name, (_, updated_at))| SecretMetadataItem {
-                    name: name.clone(),
-                    updated_at: updated_at.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Json(list).into_response()
+        .entry(project_ref.to_owned())
+        .or_default();
+    for (name, enc) in &encrypted_pairs {
+        map.insert(name.clone(), (enc.clone(), now.clone()));
+    }
+    Ok(encrypted_pairs.len())
 }
 
 pub async fn upsert_project_secrets(
@@ -673,29 +766,48 @@ pub async fn upsert_project_secrets(
     {
         return resp;
     }
-    let now = now_utc_iso();
-    let mut encrypted_pairs = Vec::with_capacity(items.len());
-    for item in items {
-        let name = item.name.trim().to_owned();
-        if name.is_empty() {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "400",
-                "Secret name cannot be empty",
-            );
+    match upsert_project_secret_items(&state, &project_ref, items).await {
+        Ok(saved) => Json(serde_json::json!({ "saved": saved })).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn delete_project_secret_names(
+    state: &ControlBffState,
+    project_ref: &str,
+    names: &[String],
+) -> Result<(), Response> {
+    if let Some(ref pool) = state.meta_pool {
+        let client = pool.inner().get().await.map_err(|e| {
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "503",
+                format!("control-plane database unavailable: {e}"),
+            )
+        })?;
+        for name in names {
+            client
+                .execute(
+                    "DELETE FROM public.project_secrets WHERE project_ref = $1 AND name = $2",
+                    &[&project_ref, name],
+                )
+                .await
+                .map_err(|e| {
+                    json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "500",
+                        format!("failed to delete project secret '{name}': {e}"),
+                    )
+                })?;
         }
-        let enc = match encrypt_secret_if_needed(&item.value, &state.secrets_encryption_key) {
-            Ok(v) => v,
-            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "500", e.to_string()),
-        };
-        encrypted_pairs.push((name, enc));
     }
     let mut guard = state.mem.lock();
-    let map = guard.project_secrets.entry(project_ref).or_default();
-    for (name, enc) in &encrypted_pairs {
-        map.insert(name.clone(), (enc.clone(), now.clone()));
+    if let Some(map) = guard.project_secrets.get_mut(project_ref) {
+        for name in names {
+            map.remove(name);
+        }
     }
-    Json(serde_json::json!({ "saved": encrypted_pairs.len() })).into_response()
+    Ok(())
 }
 
 pub async fn delete_project_secret(
@@ -709,14 +821,193 @@ pub async fn delete_project_secret(
     {
         return resp;
     }
-    let removed = state
-        .mem
-        .lock()
-        .project_secrets
-        .get_mut(&project_ref)
-        .and_then(|m| m.remove(&secret_name))
-        .is_some();
-    Json(serde_json::json!({ "deleted": removed, "name": secret_name })).into_response()
+    if let Err(resp) =
+        delete_project_secret_names(&state, &project_ref, &[secret_name.clone()]).await
+    {
+        return resp;
+    }
+    Json(serde_json::json!({ "deleted": true, "name": secret_name })).into_response()
+}
+
+fn function_secret_prefix(slug: Option<&str>) -> Result<String, Response> {
+    match slug {
+        None => Ok("EDGEFN_".to_owned()),
+        Some(slug) => {
+            let trimmed = slug.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 64
+                || !trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "400",
+                    "Invalid function slug",
+                ));
+            }
+            Ok(format!("EDGEFN_{}_", trimmed.to_ascii_uppercase()))
+        }
+    }
+}
+
+async fn list_masked_function_secrets(
+    state: &ControlBffState,
+    project_ref: &str,
+    prefix: &str,
+) -> Result<Vec<MaskedSecretItem>, Response> {
+    let all = load_project_secret_rows(state, project_ref).await?;
+    Ok(all
+        .into_iter()
+        .filter(|secret| secret.name.starts_with(prefix))
+        .collect())
+}
+
+async fn upsert_function_secret_items(
+    state: &ControlBffState,
+    project_ref: &str,
+    prefix: &str,
+    items: Vec<UpsertSecretItem>,
+) -> Result<usize, Response> {
+    let prefixed = items
+        .into_iter()
+        .map(|item| UpsertSecretItem {
+            name: format!("{prefix}{}", item.name.trim()),
+            value: item.value,
+        })
+        .collect();
+    upsert_project_secret_items(state, project_ref, prefixed).await
+}
+
+async fn delete_function_secret_names(
+    state: &ControlBffState,
+    project_ref: &str,
+    prefix: &str,
+    names: Vec<String>,
+) -> Result<(), Response> {
+    let prefixed: Vec<String> = names
+        .into_iter()
+        .map(|name| format!("{prefix}{}", name.trim()))
+        .collect();
+    delete_project_secret_names(state, project_ref, &prefixed).await
+}
+
+pub async fn list_project_function_secrets(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    match list_masked_function_secrets(&state, &project_ref, "EDGEFN_").await {
+        Ok(list) => Json(list).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+pub async fn upsert_project_function_secrets(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(items): Json<Vec<UpsertSecretItem>>,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    match upsert_function_secret_items(&state, &project_ref, "EDGEFN_", items).await {
+        Ok(saved) => Json(serde_json::json!({ "saved": saved })).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+pub async fn delete_project_function_secrets(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(names): Json<Vec<String>>,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    match delete_function_secret_names(&state, &project_ref, "EDGEFN_", names).await {
+        Ok(()) => Json(serde_json::json!({})).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+pub async fn list_function_secrets(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, slug)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    let prefix = match function_secret_prefix(Some(&slug)) {
+        Ok(prefix) => prefix,
+        Err(resp) => return resp,
+    };
+    match list_masked_function_secrets(&state, &project_ref, &prefix).await {
+        Ok(list) => Json(list).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+pub async fn upsert_function_secrets(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, slug)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(items): Json<Vec<UpsertSecretItem>>,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    let prefix = match function_secret_prefix(Some(&slug)) {
+        Ok(prefix) => prefix,
+        Err(resp) => return resp,
+    };
+    match upsert_function_secret_items(&state, &project_ref, &prefix, items).await {
+        Ok(saved) => Json(serde_json::json!({ "saved": saved })).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+pub async fn delete_function_secrets(
+    State(state): State<Arc<ControlBffState>>,
+    Path((project_ref, slug)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(names): Json<Vec<String>>,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    let prefix = match function_secret_prefix(Some(&slug)) {
+        Ok(prefix) => prefix,
+        Err(resp) => return resp,
+    };
+    match delete_function_secret_names(&state, &project_ref, &prefix, names).await {
+        Ok(()) => Json(serde_json::json!({})).into_response(),
+        Err(resp) => resp,
+    }
 }
 
 pub async fn upsert_control_secret(
@@ -912,5 +1203,31 @@ pub async fn build_offline_package(
             "OFFLINE_BUNDLE_FAILED",
             err,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn function_secret_prefix_matches_legacy_route_contract() {
+        assert_eq!(function_secret_prefix(None).unwrap(), "EDGEFN_");
+        assert_eq!(
+            function_secret_prefix(Some("supauth")).unwrap(),
+            "EDGEFN_SUPAUTH_"
+        );
+        assert!(function_secret_prefix(Some("../escape")).is_err());
+        let masked = MaskedSecretItem::new(
+            "EDGEFN_SUPAUTH_SUPAOAUTH_BFF_SIGNING_SECRET".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+        );
+        let encoded = serde_json::to_value(&masked).unwrap();
+        assert_eq!(
+            encoded["name"],
+            "EDGEFN_SUPAUTH_SUPAOAUTH_BFF_SIGNING_SECRET"
+        );
+        assert_eq!(encoded["value"], "********");
+        assert_eq!(encoded["updated_at"], "2026-01-01T00:00:00.000Z");
     }
 }

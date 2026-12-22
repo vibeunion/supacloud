@@ -3,6 +3,7 @@
 pub mod auth_and_functions;
 pub mod auth_gateway_broker;
 pub mod auth_surfaces;
+pub mod database_sql;
 pub mod orgs_and_projects;
 pub mod platform_ops;
 pub mod project_frontend;
@@ -461,6 +462,18 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             delete(orgs_and_projects::delete_project_secret),
         )
         .route(
+            "/v1/projects/{project_ref}/functions/secrets",
+            get(orgs_and_projects::list_project_function_secrets)
+                .post(orgs_and_projects::upsert_project_function_secrets)
+                .delete(orgs_and_projects::delete_project_function_secrets),
+        )
+        .route(
+            "/v1/projects/{project_ref}/functions/{slug}/secrets",
+            get(orgs_and_projects::list_function_secrets)
+                .post(orgs_and_projects::upsert_function_secrets)
+                .delete(orgs_and_projects::delete_function_secrets),
+        )
+        .route(
             "/v1/projects/{project_ref}/control-secrets",
             post(orgs_and_projects::upsert_control_secret),
         )
@@ -476,6 +489,10 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/projects/{project_ref}/database/query",
             post(sql_studio::execute_sql_studio_query),
+        )
+        .route(
+            "/v1/projects/{project_ref}/database/sql",
+            post(database_sql::execute_project_sql),
         )
         .route(
             "/v1/projects/{project_ref}/pg-meta/schemas",
@@ -806,6 +823,11 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             "/v1/projects/{project_ref}/egress-policies",
             get(vertical_domains::get_project_egress_policy)
                 .put(vertical_domains::put_project_egress_policy),
+        )
+        .route(
+            "/v1/projects/{project_ref}/egress-policy",
+            get(vertical_domains::get_project_egress_policy_legacy)
+                .put(vertical_domains::put_project_egress_policy_legacy),
         )
         .route(
             "/v1/projects/{project_ref}/errors",
