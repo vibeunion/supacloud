@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.51.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.51.0...edge-runtime-v0.51.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **auth:** restore tenant-scoped GoTrue admin and Edge key migration ([#3360](https://github.com/vibeunion/supacloud/issues/3360)) ([4b480df](https://github.com/vibeunion/supacloud/commit/4b480df63b7a2bad771c1924d026e2168b0ac919))
+* **control-bff,pingap-edge,edge-runtime:** broker tenant-scoped shared GoTrue admin API and preserve function route headers ([#3362](https://github.com/vibeunion/supacloud/issues/3362)) ([5285a66](https://github.com/vibeunion/supacloud/commit/5285a66df4c42100ef4f830c255cc08efa6f3e00))
+* **edge-runtime:** reject outbound policy denials before DNS lookup ([e427637](https://github.com/vibeunion/supacloud/commit/e42763770f5084cd25a497e800fa01be1129ff95))
+* **quality:** resolve open GitHub Code Quality findings ([#3359](https://github.com/vibeunion/supacloud/issues/3359)) ([1268ece](https://github.com/vibeunion/supacloud/commit/1268ece07da64a007ad17e8b80cb0d38dbb164b2))
+
 ## [0.51.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.50.0...edge-runtime-v0.51.0) (2026-12-21)
 
 

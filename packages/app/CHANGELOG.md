@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.55.0](https://github.com/vibeunion/supacloud/compare/app-v0.54.0...app-v0.55.0) (2026-12-22)
+
+
+### Features
+
+* **app,compiler,data-gateway:** add @Sse/@Ndjson catalog AOT promotion, P0-P3 projections, SC4234-SC4236 ratchet & zero-alloc data kernels ([#3355](https://github.com/vibeunion/supacloud/issues/3355)) ([6e57615](https://github.com/vibeunion/supacloud/commit/6e5761568dac853e7a8c83225273ff0e7ca25081))
+
 ## [0.54.0](https://github.com/vibeunion/supacloud/compare/app-v0.53.0...app-v0.54.0) (2026-12-22)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.1](https://github.com/vibeunion/supacloud/compare/elysia-v0.60.0...elysia-v0.60.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **quality:** resolve open GitHub Code Quality findings ([#3359](https://github.com/vibeunion/supacloud/issues/3359)) ([1268ece](https://github.com/vibeunion/supacloud/commit/1268ece07da64a007ad17e8b80cb0d38dbb164b2))
+
 ## [0.60.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.59.0...elysia-v0.60.0) (2026-12-22)
 
 
