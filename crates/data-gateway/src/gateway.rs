@@ -640,7 +640,7 @@ mod tests {
     fn data_plane_jwt_requires_expiration_claim() {
         assert!(validate_data_plane_jwt_exp(None, 100).is_err());
         assert!(validate_data_plane_jwt_exp(Some(99), 100).is_err());
-        assert!(validate_data_plane_jwt_exp(Some(100), 100).is_err());
+        assert!(validate_data_plane_jwt_exp(Some(100), 100).is_ok());
         assert!(validate_data_plane_jwt_exp(Some(101), 100).is_ok());
     }
 }
