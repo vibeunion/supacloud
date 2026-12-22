@@ -335,7 +335,26 @@ read_env_file_value() {
     local file="$1"
     local key="$2"
     [[ -f "$file" ]] || return 0
-    sed -n "s/^${key}=//p" "$file" | tail -n 1
+    local value
+    value="$(sed -n "s/^${key}=//p" "$file" | tail -n 1)"
+    value="${value%$'\r'}"
+    if [[ ${#value} -ge 2 && ( "${value:0:1}" == '"' || "${value:0:1}" == "'" ) && "${value:0:1}" == "${value: -1}" ]]; then
+        value="${value:1:${#value}-2}"
+    fi
+    printf '%s' "$value"
+}
+
+read_first_env_value() {
+    local file="$1"
+    shift
+    local key value
+    for key in "$@"; do
+        value="$(read_env_file_value "$file" "$key")"
+        if [[ -n "$value" ]]; then
+            printf '%s' "$value"
+            return 0
+        fi
+    done
 }
 
 if [[ "$MODE" == "rollback" ]]; then
@@ -411,17 +430,12 @@ run_step systemctl enable --now supacloud-data-gateway.service
 probe_health "supacloud-data-gateway" "$DGW_ENDPOINT"
 
 echo "=== Step 5/6: Reload signed tenant snapshot into data-gateway & switch Pingap hot-path flag ==="
-INTERNAL_TOKEN=""
-for candidate_key in DATA_GATEWAY_INTERNAL_TOKEN PGREDIS_RUNTIME_INTERNAL_TOKEN MASTER_TOKEN; do
-    INTERNAL_TOKEN="$(read_env_file_value "$DGW_ENV_FILE" "$candidate_key")"
-    if [[ -n "$INTERNAL_TOKEN" ]]; then
-        break
-    fi
-    INTERNAL_TOKEN="$(read_env_file_value "$MGMT_ENV_FILE" "$candidate_key")"
-    if [[ -n "$INTERNAL_TOKEN" ]]; then
-        break
-    fi
-done
+# Prefer the token configured for data-gateway itself; its service only loads
+# DGW_ENV_FILE, so a different Management-side token would not authenticate.
+INTERNAL_TOKEN="$(read_first_env_value "$DGW_ENV_FILE" DATA_GATEWAY_INTERNAL_TOKEN PGREDIS_RUNTIME_INTERNAL_TOKEN MASTER_TOKEN)"
+if [[ -z "$INTERNAL_TOKEN" ]]; then
+    INTERNAL_TOKEN="$(read_first_env_value "$MGMT_ENV_FILE" DATA_GATEWAY_INTERNAL_TOKEN PGREDIS_RUNTIME_INTERNAL_TOKEN MASTER_TOKEN)"
+fi
 if [[ -z "$INTERNAL_TOKEN" && "$MODE" != "dry-run" ]]; then
     echo "Missing internal gateway token in ${DGW_ENV_FILE} or ${MGMT_ENV_FILE}; refusing unauthenticated snapshot reload" >&2
     exit 1
