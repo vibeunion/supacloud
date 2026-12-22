@@ -1,9 +1,21 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { access, readFile, realpath } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { promisify } from "node:util";
 import { checkProject } from "./compile";
 import { checkMigrationDependencies, migrationDependencies } from "./migration-policy";
-import { diffOpenApiDocuments, readOpenApiJson, type OpenApiDiffResult } from "./openapi-tools";
+import {
+  diffOpenApiDocuments,
+  loadGeneratedOpenApiDocument,
+  parseOpenApiDocument,
+  readOpenApiJson,
+  serializeOpenApiJson,
+  type OpenApiDiffResult,
+  type OpenApiDocument,
+} from "./openapi-tools";
+
+const execFileAsync = promisify(execFile);
 import type { CompileOptions, Diagnostic } from "./types";
 
 export type MigrationAssessmentStatus =
@@ -27,6 +39,7 @@ export interface MigrationAssessmentOptions {
   projectDir: string;
   compile: CompileOptions;
   baselineOpenApiPath?: string;
+  baselineGitRef?: string;
   currentOpenApiPath?: string;
   renderMode?: MigrationRenderMode;
 }
@@ -267,29 +280,121 @@ function validJobInventory(value: unknown): value is unknown[] {
 }
 
 function validRpcInventory(value: unknown, commandInventory: readonly unknown[]): value is unknown[] {
-  const commandNames = new Set<string>();
-  const adapters = new Set<string>();
+  const commandKeys = new Set<string>();
   return Array.isArray(value) && value.every((rpc) => {
     if (!isRecord(rpc)
       || typeof rpc["command"] !== "string" || rpc["command"].trim() === ""
       || typeof rpc["adapter"] !== "string" || rpc["adapter"].trim() === "") return false;
-    if (commandNames.has(rpc["command"]) || adapters.has(rpc["adapter"])) return false;
-    const command = commandInventory.find((candidate) =>
-      isRecord(candidate) && candidate["name"] === rpc["command"] && candidate["rpc"] === rpc["adapter"],
-    );
-    if (!isRecord(command)) return false;
-    commandNames.add(rpc["command"]);
-    adapters.add(rpc["adapter"]);
+    if (commandKeys.has(rpc["command"])) return false;
+    const matched = commandInventory.some((candidate) => {
+      if (!isRecord(candidate) || typeof candidate["name"] !== "string") return false;
+      if (candidate["name"] === rpc["command"] && candidate["rpc"] === rpc["adapter"]) return true;
+      if (!Array.isArray(candidate["branches"])) return false;
+      return candidate["branches"].some((branch) =>
+        isRecord(branch)
+        && typeof branch["when"] === "string"
+        && `${candidate["name"]} [${branch["when"]}]` === rpc["command"]
+        && branch["adapter"] === rpc["adapter"],
+      );
+    });
+    if (!matched) return false;
+    commandKeys.add(rpc["command"]);
     return true;
   }) && commandInventory.every((command) => {
-    if (!isRecord(command) || command["rpc"] === undefined) return true;
-    return value.some((rpc) => isRecord(rpc)
-      && rpc["command"] === command["name"] && rpc["adapter"] === command["rpc"]);
+    if (!isRecord(command) || typeof command["name"] !== "string") return true;
+    const primaryOk = command["rpc"] === undefined || value.some((rpc) =>
+      isRecord(rpc) && rpc["command"] === command["name"] && rpc["adapter"] === command["rpc"],
+    );
+    if (!primaryOk) return false;
+    if (!Array.isArray(command["branches"])) return true;
+    return command["branches"].every((branch) =>
+      !isRecord(branch)
+      || typeof branch["when"] !== "string"
+      || typeof branch["adapter"] !== "string"
+      || value.some((rpc) =>
+        isRecord(rpc)
+        && rpc["command"] === `${command["name"]} [${branch["when"]}]`
+        && rpc["adapter"] === branch["adapter"],
+      ),
+    );
   });
 }
 
+function sha256Text(content: string | Buffer): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
 async function sha256(path: string): Promise<string> {
-  return createHash("sha256").update(await readFile(path)).digest("hex");
+  return sha256Text(await readFile(path));
+}
+
+async function readBaselineOpenApiFromGitRef(
+  projectDir: string,
+  outDir: string,
+  gitRef: string,
+): Promise<{ baselinePath: string; baselineSha256: string; document: OpenApiDocument }> {
+  const ref = gitRef.trim();
+  if (!ref || ref.startsWith("-") || ref.includes("\0")) {
+    throw new Error("Invalid baseline git ref");
+  }
+  const { stdout: topLevelStdout } = await execFileAsync(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd: projectDir, maxBuffer: 1024 * 1024 },
+  );
+  const gitRoot = await realpath(topLevelStdout.trim()).catch(() => resolve(topLevelStdout.trim()));
+  const resolvedOutDir = await realpath(outDir).catch(async () => {
+    const parent = await realpath(dirname(outDir)).catch(() => resolve(dirname(outDir)));
+    return join(parent, basename(outDir));
+  });
+  const openApiJsonPath = join(resolvedOutDir, "openapi.json");
+  const relativeJsonPath = relative(gitRoot, openApiJsonPath).replaceAll("\\", "/");
+  if (!relativeJsonPath || relativeJsonPath.startsWith("..")) {
+    throw new Error("Generated openapi.json lies outside the git repository");
+  }
+  const spec = `${ref}:${relativeJsonPath}`;
+  const { stdout: rawJson } = await execFileAsync(
+    "git",
+    ["show", spec],
+    { cwd: gitRoot, maxBuffer: 64 * 1024 * 1024 },
+  );
+  return {
+    baselinePath: spec,
+    baselineSha256: sha256Text(rawJson),
+    document: parseOpenApiDocument(JSON.parse(rawJson)),
+  };
+}
+
+async function loadCurrentOpenApiForRefComparison(
+  projectDir: string,
+  outDir: string,
+  explicitCurrentPath?: string,
+): Promise<{ currentPath: string; currentSha256: string; document: OpenApiDocument }> {
+  if (explicitCurrentPath) {
+    const currentPath = resolve(projectDir, explicitCurrentPath);
+    return {
+      currentPath,
+      currentSha256: await sha256(currentPath),
+      document: await readOpenApiJson(currentPath),
+    };
+  }
+  const modulePath = join(outDir, "openapi.ts");
+  try {
+    await access(modulePath);
+    const document = await loadGeneratedOpenApiDocument(modulePath);
+    return {
+      currentPath: modulePath,
+      currentSha256: sha256Text(serializeOpenApiJson(document)),
+      document,
+    };
+  } catch {
+    const jsonPath = join(outDir, "openapi.json");
+    return {
+      currentPath: jsonPath,
+      currentSha256: await sha256(jsonPath),
+      document: await readOpenApiJson(jsonPath),
+    };
+  }
 }
 
 function overallStatus(findings: readonly MigrationAssessmentFinding[]): MigrationAssessmentStatus {
@@ -398,7 +503,50 @@ export async function assessMigration(options: MigrationAssessmentOptions): Prom
   }
 
   let openApi: MigrationAssessmentResult["artifacts"]["openApi"];
-  if (options.baselineOpenApiPath && options.currentOpenApiPath) {
+  if (options.baselineGitRef !== undefined && options.baselineOpenApiPath !== undefined) {
+    findings.push({
+      code: "openapi-diff-not-proven",
+      status: "not-proven",
+      message: "Cannot combine --baseline-ref with --baseline-openapi.",
+      remediation: "Supply either --baseline-ref <git-ref> or an explicit --baseline-openapi/--current-openapi pair.",
+    });
+  } else if (options.baselineGitRef !== undefined) {
+    try {
+      const [baselineLoaded, currentLoaded] = await Promise.all([
+        readBaselineOpenApiFromGitRef(projectDir, compile.outDir, options.baselineGitRef),
+        loadCurrentOpenApiForRefComparison(projectDir, compile.outDir, options.currentOpenApiPath),
+      ]);
+      const diff = diffOpenApiDocuments(baselineLoaded.document, currentLoaded.document);
+      openApi = {
+        baselinePath: baselineLoaded.baselinePath,
+        baselineSha256: baselineLoaded.baselineSha256,
+        currentPath: currentLoaded.currentPath,
+        currentSha256: currentLoaded.currentSha256,
+        diff,
+      };
+      if (!diff.ok) {
+        findings.push({
+          code: "openapi-breaking-change",
+          status: "breaking",
+          message: `OpenAPI contains ${diff.breaking.length} breaking change(s).`,
+          remediation: "Review and explicitly approve or redesign each breaking contract change.",
+        });
+      } else if (diff.changes.length > 0) {
+        findings.push({
+          code: "openapi-compatible-change-review",
+          status: "needs-review",
+          message: `OpenAPI contains ${diff.changes.length} non-breaking change(s) requiring release review.`,
+        });
+      }
+    } catch {
+      findings.push({
+        code: "openapi-diff-not-proven",
+        status: "not-proven",
+        message: "The OpenAPI git baseline or current generated document could not be loaded.",
+        remediation: "Ensure <outDir>/openapi.json exists at --baseline-ref and <outDir>/openapi.ts (or --current-openapi) is compiled.",
+      });
+    }
+  } else if (options.baselineOpenApiPath && options.currentOpenApiPath) {
     const baselinePath = resolve(projectDir, options.baselineOpenApiPath);
     const currentPath = resolve(projectDir, options.currentOpenApiPath);
     try {
@@ -440,7 +588,7 @@ export async function assessMigration(options: MigrationAssessmentOptions): Prom
       code: "openapi-baseline-not-proven",
       status: "not-proven",
       message: "No complete OpenAPI baseline/current pair was supplied.",
-      remediation: "Provide both --baseline-openapi and --current-openapi for compatibility evidence.",
+      remediation: "Provide --baseline-ref <git-ref> or both --baseline-openapi and --current-openapi for compatibility evidence.",
     });
   }
 

@@ -166,6 +166,7 @@ Options:
   --write             Apply a fix or migration to disk (preview-only by default)
   --from-version      Migration source-format checkpoint (requires --to-version)
   --to-version        Migration target checkpoint; verifies installed dependencies
+  --baseline-ref <ref> Git ref providing baseline <outDir>/openapi.json for migration-assess
   --baseline-openapi  OpenAPI baseline JSON for migration-assess
   --current-openapi   Current OpenAPI JSON for migration-assess
   --render-mode       Optional browser | ssr | edge | trusted-server label; SSR is never required
@@ -426,6 +427,7 @@ async function run(): Promise<void> {
   let checkSchema = false;
   let offline = process.env.SUPACLOUD_OFFLINE === "1" || process.env.SUPACLOUD_OFFLINE === "true";
   let deliveryPath: string | undefined;
+  let baselineGitRef: string | undefined;
   let baselineOpenApi: string | undefined;
   let currentOpenApi: string | undefined;
   let renderMode: MigrationRenderMode = "unspecified";
@@ -553,6 +555,11 @@ async function run(): Promise<void> {
       if (command === "context" || command === "dev-context" || command === "diagnostics" || command === "environment-bindings") throw new Error(`${command} is read-only; --write is not supported`);
       if (command === "plan" || command === "migration-assess") throw new Error(`${command} is read-only; --write is not supported`);
       dryRun = false;
+    } else if (arg === "--baseline-ref") {
+      if (command !== "migration-assess") throw new Error("--baseline-ref is only supported by migration-assess");
+      const value = args[++i];
+      if (!value || value.startsWith("-")) throw new Error("--baseline-ref requires a git ref");
+      baselineGitRef = value;
     } else if (arg === "--baseline-openapi" || arg === "--current-openapi") {
       if (command !== "migration-assess") throw new Error(`${arg} is only supported by migration-assess`);
       const value = args[++i];
@@ -781,9 +788,13 @@ async function run(): Promise<void> {
       : `GraphQL schema drift: ${result.path}. Export the role-scoped snapshot and compile before promotion.`);
     if (!result.upToDate) process.exit(1);
   } else if (command === "migration-assess") {
+    if (baselineGitRef !== undefined && baselineOpenApi !== undefined) {
+      throw new Error("migration-assess accepts either --baseline-ref or --baseline-openapi, not both");
+    }
     const result = await assessMigration({
       projectDir: process.cwd(),
       compile: compileDefaults,
+      ...(baselineGitRef === undefined ? {} : { baselineGitRef }),
       ...(baselineOpenApi === undefined ? {} : { baselineOpenApiPath: baselineOpenApi }),
       ...(currentOpenApi === undefined ? {} : { currentOpenApiPath: currentOpenApi }),
       renderMode,

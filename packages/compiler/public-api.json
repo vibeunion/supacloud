@@ -1856,7 +1856,7 @@
     {
       "name": "MigrationAssessmentOptions",
       "kind": "type",
-      "signature": "export interface MigrationAssessmentOptions {\n    projectDir: string;\n    compile: CompileOptions;\n    baselineOpenApiPath?: string;\n    currentOpenApiPath?: string;\n    renderMode?: MigrationRenderMode;\n}"
+      "signature": "export interface MigrationAssessmentOptions {\n    projectDir: string;\n    compile: CompileOptions;\n    baselineOpenApiPath?: string;\n    baselineGitRef?: string;\n    currentOpenApiPath?: string;\n    renderMode?: MigrationRenderMode;\n}"
     },
     {
       "name": "MigrationAssessmentResult",

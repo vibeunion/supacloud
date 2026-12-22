@@ -519,3 +519,189 @@ test("CLI exposes the read-only assessment with an explicit non-SSR boundary", a
   expect(result.status).toBe("not-proven");
   expect(result.rendering).toMatchObject({ selected: "browser", ssrRequired: false });
 });
+
+test("migration assessment accepts N:1 shared persistent RPC adapters across multiple commands and branches", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "supacloud-migration-assess-shared-rpc-"));
+  await writeFixtureProject(rootDir, GOOD_PROJECT_FILES);
+  await writeInstalledTuple(rootDir);
+  const outDir = join(rootDir, "generated");
+  const { compileProject } = await import("./compile");
+  await compileProject({ rootDir, outDir });
+  const baselinePath = join(rootDir, "openapi-baseline.json");
+  const currentPath = join(rootDir, "openapi-current.json");
+  await writeFile(baselinePath, JSON.stringify(OPENAPI_DOCUMENT), "utf8");
+  await writeFile(currentPath, JSON.stringify(OPENAPI_DOCUMENT), "utf8");
+
+  await writeFile(join(outDir, "contracts.manifest.json"), JSON.stringify({
+    version: 1,
+    commands: [
+      {
+        name: "case.create",
+        className: "CreateCaseCommand",
+        module: "case",
+        permission: "case.create",
+        rpc: "shared-zenstack",
+        transaction: "required",
+        idempotency: "required",
+        tenantScope: "required",
+        auditEvent: "case.command",
+      },
+      {
+        name: "case.archive",
+        className: "ArchiveCaseCommand",
+        module: "case",
+        permission: "case.archive",
+        rpc: "shared-zenstack",
+        transaction: "required",
+        idempotency: "required",
+        tenantScope: "required",
+        auditEvent: "case.command",
+        branches: [
+          {
+            when: "cold-storage",
+            adapter: "shared-zenstack",
+            transaction: "required",
+            idempotency: "required",
+            auditEvent: "case.command",
+          },
+        ],
+      },
+    ],
+    queries: [],
+    routes: [],
+    permissions: ["case.create", "case.archive"],
+    jobs: [],
+    rpc: [
+      { command: "case.create", adapter: "shared-zenstack" },
+      { command: "case.archive", adapter: "shared-zenstack" },
+      { command: "case.archive [cold-storage]", adapter: "shared-zenstack" },
+    ],
+    features: [],
+  }), "utf8");
+
+  const result = await assessMigration({
+    projectDir: rootDir,
+    compile: { rootDir, outDir },
+    baselineOpenApiPath: baselinePath,
+    currentOpenApiPath: currentPath,
+    renderMode: "browser",
+  });
+
+  expect(result.findings.map((finding) => finding.code)).not.toContain("contract-manifest-not-proven");
+  expect(result.artifacts.contractsManifest.present).toBe(true);
+  expect(result.artifacts.contractsManifest.commands).toBe(2);
+  expect(result.ok).toBe(true);
+});
+
+test("migration assessment --baseline-ref compares committed git OpenAPI baseline against current generated openapi.ts without disk writes", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "supacloud-migration-assess-git-ref-"));
+  await writeFixtureProject(rootDir, GOOD_PROJECT_FILES);
+  await writeInstalledTuple(rootDir);
+  const outDir = join(rootDir, "generated");
+  const { exportGeneratedOpenApiJson } = await import("./openapi-tools");
+  const cliCompile = Bun.spawn([
+    process.execPath,
+    "--no-env-file",
+    join(import.meta.dir, "cli.ts"),
+    "compile",
+    rootDir,
+    "--out",
+    outDir,
+    "--openapi",
+  ], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
+  expect(await cliCompile.exited).toBe(0);
+  await exportGeneratedOpenApiJson({
+    modulePath: join(outDir, "openapi.ts"),
+    outputPath: join(outDir, "openapi.json"),
+  });
+
+  const runGit = async (gitArgs: string[]) => {
+    const proc = Bun.spawn(["git", ...gitArgs], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
+    if ((await proc.exited) !== 0) {
+      throw new Error(await new Response(proc.stderr).text());
+    }
+  };
+  await runGit(["init"]);
+  await runGit(["config", "user.email", "test@supacloud.local"]);
+  await runGit(["config", "user.name", "SupaCloud Test"]);
+  await runGit(["add", "generated/openapi.json"]);
+  await runGit(["commit", "-m", "baseline openapi"]);
+
+  // 1. Identical contract via CLI --baseline-ref HEAD --openapi
+  const cliOk = Bun.spawn([
+    process.execPath,
+    "--no-env-file",
+    join(import.meta.dir, "cli.ts"),
+    "migration-assess",
+    rootDir,
+    "--out",
+    outDir,
+    "--openapi",
+    "--baseline-ref",
+    "HEAD",
+    "--json",
+    "--render-mode",
+    "browser",
+  ], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
+  const [okStatus, okStdout] = await Promise.all([
+    cliOk.exited,
+    new Response(cliOk.stdout).text(),
+  ]);
+  expect(okStatus).toBe(0);
+  const okParsed = JSON.parse(okStdout) as {
+    ok: boolean;
+    status: string;
+    writesPerformed: boolean;
+    artifacts: { openApi?: { baselinePath: string; diff: { ok: boolean; changes: unknown[] } } };
+  };
+  expect(okParsed.ok).toBe(true);
+  expect(okParsed.status).toBe("compatible");
+  expect(okParsed.writesPerformed).toBe(false);
+  expect(okParsed.artifacts.openApi?.baselinePath).toBe("HEAD:generated/openapi.json");
+  expect(okParsed.artifacts.openApi?.diff.ok).toBe(true);
+  expect(okParsed.artifacts.openApi?.diff.changes).toHaveLength(0);
+
+  // 2. Breaking change against HEAD baseline fails with status "breaking" and exit code 1
+  const emptyCurrentPath = join(rootDir, "breaking-current.json");
+  await writeFile(emptyCurrentPath, JSON.stringify({
+    openapi: "3.1.0",
+    info: { title: "fixture", version: "1" },
+    paths: {},
+  }), "utf8");
+  // Baseline with an existing GET /items route so emptyCurrentPath is a breaking path removal
+  await writeFile(join(outDir, "openapi.json"), JSON.stringify({
+    openapi: "3.1.0",
+    info: { title: "fixture", version: "1" },
+    paths: {
+      "/items": {
+        get: { responses: { "200": { description: "ok" } } },
+      },
+    },
+  }), "utf8");
+  await runGit(["add", "generated/openapi.json"]);
+  await runGit(["commit", "-m", "baseline with /items"]);
+
+  const cliBreak = Bun.spawn([
+    process.execPath,
+    "--no-env-file",
+    join(import.meta.dir, "cli.ts"),
+    "migration-assess",
+    rootDir,
+    "--out",
+    outDir,
+    "--openapi",
+    "--baseline-ref",
+    "HEAD",
+    "--current-openapi",
+    emptyCurrentPath,
+    "--json",
+  ], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
+  const [breakStatus, breakStdout] = await Promise.all([
+    cliBreak.exited,
+    new Response(cliBreak.stdout).text(),
+  ]);
+  expect(breakStatus).toBe(1);
+  const breakParsed = JSON.parse(breakStdout) as { status: string; findings: Array<{ code: string }> };
+  expect(breakParsed.status).toBe("breaking");
+  expect(breakParsed.findings.map((f) => f.code)).toContain("openapi-breaking-change");
+});
