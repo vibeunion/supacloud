@@ -785,6 +785,67 @@ pub async fn list_project_collaborators(
     Json(json!({ "project_ref": project_ref, "collaborators": [] })).into_response()
 }
 
+async fn load_project_egress_policy(state: &ControlBffState, project_ref: &str) -> Value {
+    if let Some(pool) = state.meta_pool.as_ref() {
+        if let Ok(client) = pool.inner().get().await {
+            if let Ok(Some(row)) = client
+                .query_opt(
+                    "SELECT policy FROM project_egress_policies WHERE project_ref = $1",
+                    &[&project_ref],
+                )
+                .await
+            {
+                return row.get::<_, Value>(0);
+            }
+        }
+    }
+    state
+        .mem
+        .lock()
+        .egress_policies
+        .get(project_ref)
+        .cloned()
+        .unwrap_or_else(|| json!({ "mode": "allow_all_public", "allowlist": [] }))
+}
+
+async fn store_project_egress_policy(
+    state: &ControlBffState,
+    project_ref: &str,
+    policy: &Value,
+) -> Result<(), Response> {
+    if let Some(pool) = state.meta_pool.as_ref() {
+        let client = pool.inner().get().await.map_err(|e| {
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PROJECT_EGRESS_POLICY_UNAVAILABLE",
+                format!("control-plane database unavailable: {e}"),
+            )
+        })?;
+        client
+            .execute(
+                "INSERT INTO project_egress_policies (project_ref, policy, updated_at)
+                 VALUES ($1, $2, NOW())
+                 ON CONFLICT (project_ref)
+                 DO UPDATE SET policy = EXCLUDED.policy, updated_at = NOW()",
+                &[&project_ref, policy],
+            )
+            .await
+            .map_err(|e| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "PROJECT_EGRESS_POLICY_WRITE_FAILED",
+                    format!("failed to persist project egress policy: {e}"),
+                )
+            })?;
+    }
+    state
+        .mem
+        .lock()
+        .egress_policies
+        .insert(project_ref.to_owned(), policy.clone());
+    Ok(())
+}
+
 pub async fn get_project_egress_policy(
     State(state): State<Arc<ControlBffState>>,
     Path(project_ref): Path<String>,
@@ -796,27 +857,7 @@ pub async fn get_project_egress_policy(
     {
         return resp;
     }
-    if let Some(pool) = state.meta_pool.as_ref() {
-        if let Ok(client) = pool.inner().get().await {
-            if let Ok(Some(row)) = client
-                .query_opt(
-                    "SELECT policy FROM project_egress_policies WHERE project_ref = $1",
-                    &[&project_ref],
-                )
-                .await
-            {
-                return Json(row.get::<_, Value>(0)).into_response();
-            }
-        }
-    }
-    let policy = state
-        .mem
-        .lock()
-        .egress_policies
-        .get(&project_ref)
-        .cloned()
-        .unwrap_or_else(|| json!({ "mode": "allow_all_public", "allowlist": [] }));
-    Json(policy).into_response()
+    Json(load_project_egress_policy(&state, &project_ref).await).into_response()
 }
 
 pub async fn put_project_egress_policy(
@@ -838,29 +879,53 @@ pub async fn put_project_egress_policy(
             "Egress policy must be a JSON object",
         );
     }
-    if let Some(pool) = state.meta_pool.as_ref() {
-        if let Ok(client) = pool.inner().get().await {
-            if client
-                .execute(
-                    "INSERT INTO project_egress_policies (project_ref, policy, updated_at)
-                     VALUES ($1, $2, NOW())
-                     ON CONFLICT (project_ref)
-                     DO UPDATE SET policy = EXCLUDED.policy, updated_at = NOW()",
-                    &[&project_ref, &policy],
-                )
-                .await
-                .is_ok()
-            {
-                return Json(policy).into_response();
-            }
-        }
+    if let Err(resp) = store_project_egress_policy(&state, &project_ref, &policy).await {
+        return resp;
     }
-    state
-        .mem
-        .lock()
-        .egress_policies
-        .insert(project_ref, policy.clone());
     Json(policy).into_response()
+}
+
+/// Legacy `GET /egress-policy` contract consumed by Edge Runtime 0.48.x.
+/// Returns `{ project_ref, policy }` as the retired Management API did.
+pub async fn get_project_egress_policy_legacy(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    let policy = load_project_egress_policy(&state, &project_ref).await;
+    Json(json!({ "project_ref": project_ref, "policy": policy })).into_response()
+}
+
+/// Legacy `PUT /egress-policy` contract consumed by Edge Runtime and older CLI.
+pub async fn put_project_egress_policy_legacy(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(policy): Json<Value>,
+) -> Response {
+    if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
+    {
+        return resp;
+    }
+    if !policy.is_object() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "Egress policy must be a JSON object",
+        );
+    }
+    if let Err(resp) = store_project_egress_policy(&state, &project_ref, &policy).await {
+        return resp;
+    }
+    Json(json!({ "project_ref": project_ref, "policy": policy })).into_response()
 }
 
 pub async fn list_project_error_groups(

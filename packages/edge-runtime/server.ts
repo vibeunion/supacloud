@@ -71,7 +71,7 @@ import { createHash } from "node:crypto";
 import type { PgredisRuntimeEndpointConfig } from "./internal-bindings";
 import { createPgredisCapability } from "./pgredis-capability";
 import { createPlatformCapability, type PlatformCapabilityScope } from "./platform-capability";
-import type { EdgeProjectEgressPolicy } from "./outbound-egress-policy";
+import { parseEdgeProjectEgressPolicyPayload, type EdgeProjectEgressPolicy } from "./outbound-egress-policy";
 import {
   EDGE_RUNTIME_PREHEAT_ATTESTATION_SCHEMA,
   type EdgeRuntimePreheatIdentity,
@@ -176,41 +176,20 @@ async function loadEdgeProjectEgressPolicy(
     };
     if (INTERNAL_TOKEN && MGMT_API) {
       try {
-        const res = await fetch(`${MGMT_API.replace(/\/+$/, "")}/v1/projects/${encodeURIComponent(projectRef)}/egress-policy`, {
-          headers: { authorization: `Bearer ${INTERNAL_TOKEN}` },
-          signal: AbortSignal.timeout(2_000),
-        });
-        if (res.ok) {
-          const json = await res.json() as { policy?: Record<string, unknown> };
-          const raw = json.policy;
-          if (raw && typeof raw === "object") {
-            const overrides = raw.channel_overrides && typeof raw.channel_overrides === "object"
-              ? (raw.channel_overrides as Record<string, unknown>)
-              : {};
-            const edgeFetchOverride = overrides.edge_fetch && typeof overrides.edge_fetch === "object"
-              ? (overrides.edge_fetch as Record<string, unknown>)
-              : {};
-            const channelDomains = Array.isArray(edgeFetchOverride.allowed_domains)
-              ? edgeFetchOverride.allowed_domains.filter((item): item is string => typeof item === "string")
-              : [];
-            const baseDomains = Array.isArray(raw.allowed_domains)
-              ? raw.allowed_domains.filter((item): item is string => typeof item === "string")
-              : [];
-            policy = {
-              enabled: raw.enabled !== false,
-              mode: raw.mode === "allowlist" ? "allowlist" : "denylist_private_only",
-              allowed_domains: baseDomains,
-              denied_domains: Array.isArray(raw.denied_domains)
-                ? raw.denied_domains.filter((item): item is string => typeof item === "string")
-                : [],
-              allowed_ports: Array.isArray(raw.allowed_ports)
-                ? raw.allowed_ports.filter((item): item is number => typeof item === "number")
-                : [80, 443],
-              allow_private_addresses: raw.allow_private_addresses === true,
-              max_redirects: typeof raw.max_redirects === "number" ? raw.max_redirects : 5,
-              channel_edge_fetch_domains: channelDomains,
-            };
+        const base = MGMT_API.replace(/\/+$/, "");
+        // Control BFF exposes plural `/egress-policies`; legacy Management API
+        // and old Edge Runtime use singular `/egress-policy`. Try plural first
+        // and fall back to singular so mixed-version rollouts keep working.
+        for (const path of ["egress-policies", "egress-policy"]) {
+          const res = await fetch(`${base}/v1/projects/${encodeURIComponent(projectRef)}/${path}`, {
+            headers: { authorization: `Bearer ${INTERNAL_TOKEN}` },
+            signal: AbortSignal.timeout(2_000),
+          });
+          if (res.ok) {
+            policy = parseEdgeProjectEgressPolicyPayload(await res.json(), policy);
+            break;
           }
+          if (res.status !== 404 && res.status !== 405) break;
         }
       } catch {
         // Safe default private-IP deny policy on management API fetch failure

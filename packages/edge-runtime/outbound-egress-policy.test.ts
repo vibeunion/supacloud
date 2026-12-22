@@ -5,12 +5,43 @@ import { join } from "node:path";
 import {
   createEdgeOutboundFetch,
   isBlockedEdgeOutboundAddress,
+  parseEdgeProjectEgressPolicyPayload,
   parseTrustedEgressOrigins,
   trustedOriginsFromEnv,
 } from "./outbound-egress-policy";
 import { WorkerPool } from "./worker-pool";
 
 describe("edge-runtime outbound egress policy", () => {
+  test("parses both legacy wrapped and plural raw egress policy payloads", () => {
+    const fallback = {
+      enabled: true,
+      mode: "denylist_private_only" as const,
+      allowed_domains: [],
+      denied_domains: [],
+      allowed_ports: [80, 443],
+      allow_private_addresses: false,
+      max_redirects: 5,
+    };
+    const rawPolicy = {
+      enabled: true,
+      mode: "denylist_private_only",
+      allowed_domains: ["api.example.com"],
+      denied_domains: [],
+      allowed_ports: [80, 443, 4018],
+      allow_private_addresses: true,
+      max_redirects: 3,
+      channel_overrides: {
+        edge_fetch: { allowed_domains: ["fetch.example.com"] },
+      },
+    };
+    const raw = parseEdgeProjectEgressPolicyPayload(rawPolicy, fallback);
+    expect(raw.allowed_ports).toEqual([80, 443, 4018]);
+    expect(raw.channel_edge_fetch_domains).toEqual(["fetch.example.com"]);
+    const wrapped = parseEdgeProjectEgressPolicyPayload({ policy: rawPolicy }, fallback);
+    expect(wrapped.allowed_ports).toEqual([80, 443, 4018]);
+    expect(wrapped.channel_edge_fetch_domains).toEqual(["fetch.example.com"]);
+  });
+
   test("blocks private IP literals, metadata hosts, and DNS rebinding by default", async () => {
     const called: string[] = [];
     const safeFetch = createEdgeOutboundFetch(

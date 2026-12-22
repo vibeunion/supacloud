@@ -275,7 +275,7 @@ pub(crate) fn split_sql_statements(sql: &str) -> Result<Vec<String>, String> {
     Ok(statements)
 }
 
-fn strip_outer_transaction(statements: &[String]) -> Vec<String> {
+pub(crate) fn strip_outer_transaction(statements: &[String]) -> Vec<String> {
     if statements.len() < 2 {
         return statements.to_vec();
     }
@@ -326,7 +326,7 @@ fn strip_outer_transaction(statements: &[String]) -> Vec<String> {
     }
 }
 
-async fn resolve_tenant_client(
+pub(crate) async fn resolve_tenant_client(
     state: &ControlBffState,
     project_ref: &str,
 ) -> Result<Object, Response> {
