@@ -2,6 +2,7 @@
 
 pub mod authority;
 pub mod safe_fs;
+pub mod tenant_env;
 
 pub use authority::{
     FrontendAuthorityStore, FunctionAuthorityStore, PostrustPointerStore, SnapshotFileStore,

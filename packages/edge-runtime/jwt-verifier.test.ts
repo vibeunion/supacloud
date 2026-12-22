@@ -150,6 +150,36 @@ describe("verifyEdgeRuntimeJwt", () => {
     }, "Bearer service-role-key")).toBe(true);
   });
 
+  test("retires exact legacy project keys without disabling publishable or secret keys", async () => {
+    const jwtSecret = "legacy-secret-with-at-least-32-characters";
+    const sign = (ref: string, exp: number) => new SignJWT({ role: "service_role", ref })
+      .setProtectedHeader({ alg: "HS256" })
+      .setExpirationTime(exp)
+      .sign(new TextEncoder().encode(jwtSecret));
+    const now = Math.floor(Date.now() / 1000);
+    const service = await sign("local-project", now + 60);
+    const env = {
+      SUPACLOUD_AUTH_RUNTIME_MODE: "local",
+      SUPACLOUD_PROJECT_REF: "local-project",
+      SUPABASE_SERVICE_ROLE_KEY: service,
+      SUPABASE_PUBLISHABLE_KEY: "sb_publishable_new",
+      SUPABASE_SECRET_KEY: "sb_secret_new",
+      JWT_SECRET: jwtSecret,
+    };
+    const active = readEdgeRuntimeProjectSecrets(env)!;
+    expect(await verifyEdgeRuntimeJwt(active, `Bearer ${service}`)).toBe(true);
+    for (const key of [await sign("another-project", now + 60), await sign("local-project", now)]) {
+      expect(await verifyEdgeRuntimeJwt({ ...active, serviceRoleKey: key }, `Bearer ${key}`)).toBe(false);
+    }
+    const retired = readEdgeRuntimeProjectSecrets({ ...env, SUPACLOUD_LEGACY_API_KEYS_ENABLED: "false" })!;
+    expect(await verifyEdgeRuntimeJwt(retired, null, service)).toBe(false);
+    expect(await verifyEdgeRuntimeJwt(retired, `Bearer ${service}`, "sb_secret_new")).toBe(false);
+    expect(await verifyEdgeRuntimeJwtContext(retired, null, "sb_publishable_new"))
+      .toEqual({ verified: true, source: "anon_key" });
+    expect(await verifyEdgeRuntimeJwtContext(retired, "Bearer sb_secret_new"))
+      .toEqual({ verified: true, source: "service_role_key" });
+  });
+
   test("verifies a user bearer JWT even when supabase-js also sends the anon apikey", async () => {
     const jwtSecret = "legacy-secret-with-at-least-32-characters";
     const token = await new SignJWT({ role: "authenticated" })

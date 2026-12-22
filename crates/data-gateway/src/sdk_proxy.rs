@@ -47,8 +47,33 @@ async fn forward_upstream(
 ) -> Response {
     let (parts, body) = req.into_parts();
     let method = parts.method;
-    let headers = parts.headers;
-    let upstream = upstream_for(state, kind).trim_end_matches('/').to_owned();
+    let mut headers = parts.headers;
+    let suffix = path_suffix.trim_start_matches('/');
+    let admin = kind == "auth" && (suffix == "admin" || suffix.starts_with("admin/"));
+    if admin && method == Method::OPTIONS {
+        return crate::server::build_cors_preflight_response(&headers);
+    }
+    let (client, upstream) = if admin {
+        let port = match state
+            .auth_admin
+            .prepare(&state.snapshots, &mut headers)
+            .await
+        {
+            Ok(port) => port,
+            Err(status) => return status.into_response(),
+        };
+        (&state.auth_admin.http, format!("http://127.0.0.1:{port}"))
+    } else {
+        let base = upstream_for(state, kind).trim_end_matches('/');
+        (
+            &state.http,
+            if base.is_empty() {
+                String::new()
+            } else {
+                format!("{base}/{kind}/v1")
+            },
+        )
+    };
     if upstream.is_empty() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -60,11 +85,10 @@ async fn forward_upstream(
             .into_response();
     }
 
-    let suffix = path_suffix.trim_start_matches('/');
     let path = if suffix.is_empty() {
-        format!("{upstream}/{kind}/v1")
+        upstream
     } else {
-        format!("{upstream}/{kind}/v1/{suffix}")
+        format!("{upstream}/{suffix}")
     };
     let target = match query.filter(|q| !q.is_empty()) {
         Some(q) => format!("{path}?{q}"),
@@ -74,7 +98,7 @@ async fn forward_upstream(
     let method_str = method.as_str().to_owned();
     let method_obj =
         reqwest::Method::from_bytes(method_str.as_bytes()).unwrap_or(reqwest::Method::GET);
-    let mut outbound = state.http.request(method_obj, &target);
+    let mut outbound = client.request(method_obj, &target);
     for (k, v) in &headers {
         let lower = k.as_str().to_ascii_lowercase();
         if !HOP_HEADERS.contains(&lower.as_str()) {
@@ -149,6 +173,21 @@ pub async fn proxy_auth_root(
     req: Request<Body>,
 ) -> Response {
     let (path, query) = split_path(req.uri().path(), "/auth/v1");
+    // Route selection must not change when the upstream URL is normalized.
+    if path
+        .split('/')
+        .next()
+        .is_some_and(|segment| segment.contains('%'))
+        || path.contains('\\')
+        || path.split('/').any(|segment| {
+            matches!(
+                segment.to_ascii_lowercase().as_str(),
+                "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
+            )
+        })
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let query = query.or_else(|| req.uri().query().map(str::to_owned));
     forward_upstream(&state, "auth", &path, query.as_deref(), req).await
 }

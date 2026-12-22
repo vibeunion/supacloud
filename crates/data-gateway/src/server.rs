@@ -125,6 +125,7 @@ pub struct DataGatewayState {
     pub storage_upstream_url: String,
     pub storage_cfg: crate::storage_plane::StorageDataPlaneConfig,
     pub auth_upstream_url: String,
+    pub auth_admin: crate::auth_admin::AuthAdmin,
     pub rest_upstream_url: String,
     pub realtime_upstream_url: String,
     pub graphql_upstream_url: String,
@@ -971,7 +972,7 @@ fn forwarded_subpath_with_query(subpath: &str, query_suffix: &str) -> String {
     }
 }
 
-fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, DataGatewayError> {
+pub(crate) fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, DataGatewayError> {
     if let Some(explicit) = headers
         .get("x-supacloud-project-ref")
         .and_then(|v| v.to_str().ok())
@@ -1372,7 +1373,7 @@ async fn handle_function_dispatch(
 const DEFAULT_CORS_ALLOW_HEADERS: &str = "authorization, apikey, content-type, x-client-info, x-upsert, tus-resumable, upload-length, upload-offset, upload-metadata, upload-defer-length, upload-concat, range, cache-control, x-supacloud-dev-session, x-supacloud-capability";
 const DEFAULT_CORS_EXPOSE_HEADERS: &str = "tus-resumable, upload-offset, upload-length, upload-expires, location, content-range, x-supacloud-request-id";
 
-fn build_cors_preflight_response(headers: &HeaderMap) -> Response {
+pub(crate) fn build_cors_preflight_response(headers: &HeaderMap) -> Response {
     let origin = headers
         .get(axum::http::header::ORIGIN)
         .and_then(|v| v.to_str().ok())

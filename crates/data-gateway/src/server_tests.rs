@@ -118,6 +118,7 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
             compat_bind_host: "127.0.0.1".to_owned(),
         },
         auth_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        auth_admin: crate::auth_admin::AuthAdmin::new(tmp.path().to_owned()),
         rest_upstream_url: format!("{}://127.0.0.1:9", "http"),
         realtime_upstream_url: format!("{}://127.0.0.1:9", "http"),
         graphql_upstream_url: format!("{}://127.0.0.1:9", "http"),
@@ -132,6 +133,192 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
         http: reqwest::Client::new(),
         worker_supervisor_http: None,
     })
+}
+
+#[tokio::test]
+async fn legacy_admin_exchanges_only_same_project_server_credentials() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use p256::elliptic_curve::sec1::ToSec1Point;
+    let secret = p256::SecretKey::from_slice(&[7; 32]).unwrap();
+    let public = secret.public_key().to_sec1_point(false);
+    let x = URL_SAFE_NO_PAD.encode(public.x().unwrap());
+    let y = URL_SAFE_NO_PAD.encode(public.y().unwrap());
+    let d = URL_SAFE_NO_PAD.encode(secret.to_bytes());
+    let jwk = json!({"kty":"EC","crv":"P-256","alg":"ES256","kid":"local","x":x,"y":y});
+    let mut signer = jwk.clone();
+    signer["d"] = json!(d);
+    let local = serve_test_router(Router::new().route(
+        "/admin/users",
+        get(|headers: HeaderMap, uri: axum::http::Uri| async move {
+            assert!(!headers.contains_key("apikey"));
+            assert_eq!(uri.query(), Some("page=2"));
+            Json(json!({"auth":headers["authorization"].to_str().unwrap()}))
+        }),
+    ))
+    .await;
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, String::new());
+    let exp = current_epoch_ms() / 1000 + 600;
+    let service = legacy_key("service_role", exp);
+    let env = format!(
+        r#"SUPACLOUD_AUTH_RUNTIME_MODE=local
+SUPACLOUD_AUTH_AUTHORITY_REF={PROJECT}
+SUPACLOUD_INTERNAL_GOTRUE_PORT={}
+SUPACLOUD_AUTH_ISSUER=https://test.invalid/auth/v1
+SUPABASE_SERVICE_ROLE_KEY={service}
+SUPABASE_SECRET_KEY=sb_secret_new
+JWT_KEYS='[{signer}]'
+JWT_JWKS='{{"keys":[{jwk},{{"kid":"hidden","kty":"oct","alg":"HS256","k":"secret"}}]}}'
+"#,
+        url::Url::parse(&local).unwrap().port().unwrap()
+    );
+    apply_tenant_env(&tmp, &state, &env).await;
+    let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
+    assert_eq!(tenant.jwks_public_keys.len(), 1);
+    let snapshot = serde_json::to_string(&*tenant).unwrap();
+    assert!(!snapshot.contains(&d) && !snapshot.contains(&service));
+    let gw = serve_test_router(build_data_gateway_router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let admin = || {
+        client
+            .get(format!("{gw}/auth/v1/admin/users?page=2"))
+            .header("x-supacloud-project-ref", PROJECT)
+    };
+    for request in [
+        admin().bearer_auth(&service),
+        admin().header("apikey", "sb_secret_new"),
+        admin().header("apikey", &service).bearer_auth(&service),
+    ] {
+        let res = request.send().await.unwrap();
+        assert_eq!(res.status(), 200);
+        let body = res.json::<Value>().await.unwrap();
+        let jwt = body["auth"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("Bearer ")
+            .unwrap();
+        let claims = jsonwebtoken::decode::<Value>(
+            jwt,
+            &jsonwebtoken::DecodingKey::from_ec_components(&x, &y).unwrap(),
+            &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256),
+        )
+        .unwrap();
+        assert_eq!(claims.header.kid.as_deref(), Some("local"));
+        assert_eq!(claims.claims["ref"], PROJECT);
+        assert_eq!(claims.claims["role"], "service_role");
+        assert_eq!(claims.claims["iss"], "https://test.invalid/auth/v1");
+        assert_eq!(
+            claims.claims["exp"].as_u64().unwrap() - claims.claims["iat"].as_u64().unwrap(),
+            300
+        );
+        let mut dependent = tenant.as_ref().clone();
+        dependent.project_ref = "dependent".into();
+        assert!(
+            crate::gateway::authenticate_credential(&dependent, jwt, None, current_epoch_ms())
+                .is_err()
+        );
+    }
+    for request in [
+        admin(),
+        admin().bearer_auth(legacy_key("service_role", exp + 1)),
+        admin()
+            .header("apikey", &service)
+            .header("apikey", &service),
+        admin()
+            .header("apikey", "sb_secret_new")
+            .bearer_auth("user-session"),
+    ] {
+        assert_eq!(request.send().await.unwrap().status(), 401);
+    }
+    let encoded = client
+        .get(format!("{gw}/auth/v1/%61dmin/users"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(encoded.status(), 400);
+    std::fs::write(
+        tmp.path().join(format!("{PROJECT}.env")),
+        env.replace("sb_secret_new", "sb_secret_rotated"),
+    )
+    .unwrap();
+    assert_eq!(
+        admin()
+            .header("apikey", "sb_secret_new")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let retired = format!("{env}SUPACLOUD_LEGACY_API_KEYS_ENABLED=false\n");
+    apply_tenant_env(&tmp, &state, &retired).await;
+    assert_eq!(
+        admin().bearer_auth(&service).send().await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        admin()
+            .bearer_auth("sb_secret_new")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let marker = tmp.path().join(format!("{PROJECT}_gotrue.shared"));
+    std::fs::write(&marker, "owner").unwrap();
+    assert_eq!(
+        admin()
+            .bearer_auth("sb_secret_new")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    std::fs::remove_file(marker).unwrap();
+    let pre_oidc = env.split_once("JWT_KEYS=").unwrap().0;
+    apply_tenant_env(&tmp, &state, pre_oidc).await;
+    let forwarded = admin()
+        .header("apikey", "sb_secret_new")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(forwarded["auth"], format!("Bearer {service}"));
+    std::fs::write(
+        tmp.path().join(format!("{PROJECT}.env")),
+        format!("{pre_oidc}SUPACLOUD_LEGACY_API_KEYS_ENABLED=false\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        admin()
+            .bearer_auth("sb_secret_new")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        503
+    );
+    let shared = env
+        .replace("MODE=local", "MODE=shared")
+        .replace(&format!("REF={PROJECT}"), "REF=owner");
+    apply_tenant_env(&tmp, &state, &shared).await;
+    assert_eq!(
+        admin().bearer_auth(&service).send().await.unwrap().status(),
+        403
+    );
+    assert_eq!(
+        admin()
+            .header("apikey", "sb_secret_new")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
 }
 
 #[tokio::test]
@@ -1043,6 +1230,7 @@ async fn storage_security_endpoints_work_over_uds() {
         storage_upstream_url: format!("{}://127.0.0.1:9", "http"),
         storage_cfg: crate::storage_plane::StorageDataPlaneConfig::from_env(),
         auth_upstream_url: format!("{}://127.0.0.1:9", "http"),
+        auth_admin: crate::auth_admin::AuthAdmin::new(tmp.path().to_owned()),
         rest_upstream_url: format!("{}://127.0.0.1:9", "http"),
         realtime_upstream_url: format!("{}://127.0.0.1:9", "http"),
         graphql_upstream_url: format!("{}://127.0.0.1:9", "http"),
@@ -1211,8 +1399,8 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream_listener.local_addr().unwrap();
     let upstream = Router::new().route(
-        "/auth/v1/admin/users",
-        get(|| async { Json(json!({"users": [], "aud": "authenticated"})) }),
+        "/auth/v1/settings",
+        get(|| async { Json(json!({"aud": "authenticated"})) }),
     );
     tokio::spawn(async move {
         let _ = axum::serve(upstream_listener, upstream).await;
@@ -1287,7 +1475,7 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
 
     // sdk-proxy /auth/v1 upstream forwarding
     let proxied = client
-        .get(format!("{base}/auth/v1/admin/users"))
+        .get(format!("{base}/auth/v1/settings"))
         .send()
         .await
         .unwrap();
@@ -1361,6 +1549,9 @@ fn tenant_compat_legacy_digest_cannot_bypass_expiry_or_revocation() {
     assert!(auth(&other, &key, now).is_err());
     assert!(auth(&tenant, &legacy_key("service_role", now / 1000 + 90), now).is_err());
     assert!(auth(&tenant, &key, now + 60_000).is_err());
+    tenant.opaque_keys[0].key_id = "secret".into();
+    assert!(auth(&tenant, &key, now).is_err());
+    tenant.opaque_keys[0].key_id = "service_role".into();
     tenant.opaque_keys[0].expires_at_ms = Some(now);
     assert!(auth(&tenant, &key, now).is_err());
     tenant.opaque_keys.clear();
@@ -1615,17 +1806,27 @@ async fn tenant_compat_function_uri_survives_gateway_and_supervisor() {
     let mut state = test_gateway_state(&tmp, String::new());
     Arc::get_mut(&mut state).unwrap().worker_supervisor_url = serve_test_router(supervisor).await;
     let anon = legacy_key("anon", current_epoch_ms() / 1000 + 600);
-    apply_tenant_env(&tmp, &state, &format!("SUPABASE_ANON_KEY={anon}\n")).await;
+    apply_tenant_env(
+        &tmp,
+        &state,
+        &format!("SUPABASE_ANON_KEY={anon}\nSUPABASE_PUBLISHABLE_KEY=sb_publishable_new\n"),
+    )
+    .await;
     let gateway = serve_test_router(build_data_gateway_router(state)).await;
-    for uri in [
-        "/functions/v1/api/login",
-        "/functions/v1/api?limit=1",
-        "/functions/v1/api/source/a%2Fb%3Fc%23d?name=a%2Bb&name=2",
+    for (uri, key) in [
+        ("/functions/v1/api/login", anon.as_str()),
+        ("/functions/v1/api/login", "sb_publishable_new"),
+        ("/functions/v1/api?limit=1", &anon),
+        ("/functions/v1/api?limit=1", "sb_publishable_new"),
+        (
+            "/functions/v1/api/source/a%2Fb%3Fc%23d?name=a%2Bb&name=2",
+            &anon,
+        ),
     ] {
         let resp = http
             .post(format!("{gateway}{uri}"))
             .header("x-supacloud-project-ref", PROJECT)
-            .header("apikey", &anon)
+            .header("apikey", key)
             .bearer_auth("user-session")
             .body("payload")
             .send()
