@@ -63,6 +63,46 @@ static CN_PHONE_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\+861[3-9]\d{9}$").expect("cn mobile regex"));
 static KR_PHONE_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\+82(?:10\d{8}|1[16-9]\d{7,8})$").expect("kr mobile regex"));
+static TRUNK_ZERO_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    vec![
+        (
+            Regex::new(r"^\+8860(9\d{8})$").expect("tw trunk regex"),
+            "+886",
+        ),
+        (
+            Regex::new(r"^\+820(10\d{8}|1[16-9]\d{7,8})$").expect("kr trunk regex"),
+            "+82",
+        ),
+        (
+            Regex::new(r"^\+810([6-9]0\d{8})$").expect("jp trunk regex"),
+            "+81",
+        ),
+        (
+            Regex::new(r"^\+600(1\d{8,9})$").expect("my trunk regex"),
+            "+60",
+        ),
+        (
+            Regex::new(r"^\+610(4\d{8})$").expect("au trunk regex"),
+            "+61",
+        ),
+        (
+            Regex::new(r"^\+440(7[1-9]\d{8})$").expect("gb trunk regex"),
+            "+44",
+        ),
+        (
+            Regex::new(r"^\+490(1[5-7]\d{8,9})$").expect("de trunk regex"),
+            "+49",
+        ),
+        (
+            Regex::new(r"^\+330([67]\d{8})$").expect("fr trunk regex"),
+            "+33",
+        ),
+    ]
+});
+static RESIDUAL_TRUNK_ZERO_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\+(?:8860|820|810|600|610|440|490|330)")
+        .expect("residual trunk zero regex")
+});
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -302,22 +342,28 @@ pub fn validate_tencent_sms_config(config: &TencentSmsConfig) -> Result<TencentS
     Ok(config)
 }
 
-/// Strips a single Korean domestic trunk `0` after `+82`, e.g. `+8201012345678` -> `+821012345678`.
-pub fn normalize_korean_phone(phone: &str) -> String {
-    if let Some(rest) = phone.strip_prefix("+820") {
-        if rest
-            .as_bytes()
-            .first()
-            .is_some_and(|b| (b'1'..=b'9').contains(b))
-        {
-            return format!("+82{rest}");
+/// Strips a single domestic trunk prefix `0` only when the remainder exactly
+/// matches the region's valid mobile prefix and length, so `00` double zeros
+/// and countries that keep `0` (for example Italy `+390...`) are untouched.
+pub fn normalize_international_trunk_zero(phone: &str) -> String {
+    for (pattern, country_prefix) in TRUNK_ZERO_PATTERNS.iter() {
+        if let Some(captures) = pattern.captures(phone) {
+            if let Some(national) = captures.get(1) {
+                return format!("{country_prefix}{}", national.as_str());
+            }
         }
     }
     phone.to_owned()
 }
 
+/// Compatibility wrapper for the Korean `+82` trunk-prefix normalization.
+pub fn normalize_korean_phone(phone: &str) -> String {
+    normalize_international_trunk_zero(phone)
+}
+
 /// Normalizes a GoTrue/Tencent phone number to E.164, stripping separators and
-/// the Korean domestic trunk `0` (e.g. `8201012345678` -> `+821012345678`).
+/// regional domestic trunk `0` prefixes (TW/KR/JP/MY/AU/GB/DE/FR), e.g.
+/// `8201012345678` -> `+821012345678` and `+8109012345678` -> `+819012345678`.
 pub fn normalize_sms_phone(raw: &str) -> Result<String, String> {
     let cleaned: String = raw
         .chars()
@@ -337,7 +383,13 @@ pub fn normalize_sms_phone(raw: &str) -> Result<String, String> {
         }
         format!("+{cleaned}")
     };
-    let normalized = normalize_korean_phone(&with_plus);
+    let normalized = normalize_international_trunk_zero(&with_plus);
+    if RESIDUAL_TRUNK_ZERO_PATTERN.is_match(&normalized) {
+        return Err(
+            "Phone number must not contain a duplicate trunk prefix 0 after the country code"
+                .to_owned(),
+        );
+    }
     if normalized.starts_with("+82") {
         if !KR_PHONE_PATTERN.is_match(&normalized) {
             return Err(

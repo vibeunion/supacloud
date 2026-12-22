@@ -282,6 +282,33 @@ fn normalizes_korean_numbers_with_and_without_trunk_zero() {
     assert!(normalize_destination_phone("+82212345678").is_err());
 }
 
+#[test]
+fn normalizes_international_trunk_zero_for_supported_regions() {
+    for (raw, expected) in [
+        ("8860912345678", "+886912345678"),
+        ("8201012345678", "+821012345678"),
+        ("+8109012345678", "+819012345678"),
+        ("600123456789", "+60123456789"),
+        ("+610412345678", "+61412345678"),
+        ("4407911123456", "+447911123456"),
+        ("+49015112345678", "+4915112345678"),
+        ("+330612345678", "+33612345678"),
+    ] {
+        assert_eq!(
+            normalize_destination_phone(raw).unwrap(),
+            expected,
+            "raw={raw}"
+        );
+    }
+    // Italy keeps its leading 0 after the +39 country code.
+    assert_eq!(
+        normalize_destination_phone("+390612345678").unwrap(),
+        "+390612345678"
+    );
+    // Double zero must not be treated as a single trunk prefix.
+    assert!(normalize_destination_phone("+81009012345678").is_err());
+}
+
 #[tokio::test]
 async fn domestic_86_uses_domestic_sign_and_template_without_sender_id() {
     let mock = spawn_mock_sms_server().await;

@@ -48,7 +48,14 @@
     try {
       const response = await apiClient(`/v1/projects/${encodeURIComponent(projectRef)}/auth/sms`);
       if (!response.ok) throw new Error("加载短信配置失败");
-      config = await response.json() as SmsConfig;
+      const loaded = (await response.json()) as Partial<SmsConfig>;
+      config = {
+        ...config,
+        ...loaded,
+        international_template_id: loaded.international_template_id ?? "",
+        international_sign_name: loaded.international_sign_name ?? "",
+        international_sender_id: loaded.international_sender_id ?? "",
+      };
     } catch (error) {
       message = { success: false, text: error instanceof Error ? error.message : "加载短信配置失败" };
     } finally {
@@ -85,10 +92,23 @@
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.message || "保存短信配置失败");
-      config = result as SmsConfig;
+      const saved = result as Partial<SmsConfig>;
+      config = {
+        ...config,
+        ...saved,
+        international_template_id: saved.international_template_id ?? "",
+        international_sign_name: saved.international_sign_name ?? "",
+        international_sender_id: saved.international_sender_id ?? "",
+      };
       secretId = "";
       secretKey = "";
-      message = { success: true, text: "腾讯云短信配置已保存，手机 OTP 已同步启用" };
+      message = {
+        success: true,
+        text:
+          config.provider === "none"
+            ? "短信服务商已停用，手机 OTP 已同步关闭"
+            : "腾讯云短信配置已保存，手机 OTP 已同步启用",
+      };
     } catch (error) {
       message = { success: false, text: error instanceof Error ? error.message : "保存短信配置失败" };
     } finally {
@@ -177,6 +197,11 @@
               <label class="space-y-1.5 md:col-span-2"><span class="text-xs font-medium">国际/港澳台模板 ID</span><input bind:value={config.international_template_id} placeholder="例如 2345678" class="w-full rounded-md border bg-background px-3 py-2 text-sm" /><span class="text-[10px] text-muted-foreground">发往韩国 <code>+82</code>、港澳台、新加坡、欧美等境外号码时自动分流至该模板，避免国内模板报 <code>ChineseMainlandTemplateToGlobalPhone</code>。</span></label>
               <label class="space-y-1.5"><span class="text-xs font-medium">国际短信签名（可选）</span><input bind:value={config.international_sign_name} placeholder="留空则不传 SignName" class="w-full rounded-md border bg-background px-3 py-2 text-sm" /><span class="text-[10px] text-muted-foreground">留空则不传 <code>SignName</code>。</span></label>
               <label class="space-y-1.5"><span class="text-xs font-medium">国际 Sender ID（可选）</span><input bind:value={config.international_sender_id} placeholder="数字或已注册 Sender ID" class="w-full rounded-md border bg-background px-3 py-2 text-sm" /><span class="text-[10px] text-muted-foreground">韩国 <code>+82</code> 走数字 Sender ID 免注册可留空；已申请独立 Sender ID 的地区可填写。</span></label>
+              <div class="md:col-span-2 rounded-lg border bg-muted/40 p-3 space-y-2 text-[11px] text-muted-foreground">
+                <p>号码归一化：平台自动对台湾 (<code>+886</code>)、韩国 (<code>+82</code>)、日本 (<code>+81</code>)、马来西亚 (<code>+60</code>)、澳大利亚 (<code>+61</code>)、英国 (<code>+44</code>)、德国 (<code>+49</code>)、法国 (<code>+33</code>) 的本地前导 <code>0</code> 做 E.164 归一化（例如 <code>+8109012345678</code> → <code>+819012345678</code>），不会误伤双零 <code>00</code> 或意大利 <code>+390...</code>。</p>
+                <p>腾讯云 Sender ID 合规分层：日本、韩国、中国澳门、中国台湾、德国、法国免注册专属 Sender ID；中国香港、英国、澳大利亚需注册字母 Sender ID；美国、加拿大需 10 位长码；新加坡需完成 SSIR 注册并加白。</p>
+                <p>防盗刷建议：请在腾讯云控制台开启“国际港澳台短信发送限制”，仅配置业务需要的地区白名单并设置地区限额，防范高单价地区盗刷。</p>
+              </div>
             </div>
           </div>
         </div>
