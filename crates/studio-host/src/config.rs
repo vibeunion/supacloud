@@ -36,8 +36,8 @@ impl Default for StudioHostConfig {
             secrets_encryption_key: "supacloud-default-dev-encryption-key-change-me".to_owned(),
             metrics_token: None,
             grafana_upstream_url: None,
-            data_gateway_url: "http://127.0.0.1:9091".to_owned(),
-            opsd_url: "http://127.0.0.1:9090".to_owned(),
+            data_gateway_url: "http://127.0.0.1:9112".to_owned(),
+            opsd_url: "http://127.0.0.1:9110".to_owned(),
             edge_runtime_bin: "supacloud-edge-runtime".to_owned(),
             bootstrap_setup_completed: true,
             rate_limit_max: 600,
@@ -111,12 +111,22 @@ impl StudioHostConfig {
         let data_gateway_url = std::env::var("SUPACLOUD_DATA_GATEWAY_URL")
             .ok()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "http://127.0.0.1:9091".to_owned());
+            .or_else(|| {
+                std::env::var("DATA_GATEWAY_INTERNAL_URL")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .unwrap_or_else(|| "http://127.0.0.1:9112".to_owned());
 
         let opsd_url = std::env::var("SUPACLOUD_OPSD_URL")
             .ok()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "http://127.0.0.1:9090".to_owned());
+            .or_else(|| {
+                std::env::var("OPSD_INTERNAL_URL")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .unwrap_or_else(|| "http://127.0.0.1:9110".to_owned());
 
         let edge_runtime_bin = std::env::var("SUPACLOUD_EDGE_RUNTIME_BIN")
             .ok()
@@ -176,4 +186,17 @@ pub fn resolve_web_console_dir(explicit: Option<&str>) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_upstream_ports_match_opsd_and_data_gateway_daemons() {
+        let cfg = StudioHostConfig::default();
+        assert_eq!(cfg.opsd_url, "http://127.0.0.1:9110");
+        assert_eq!(cfg.data_gateway_url, "http://127.0.0.1:9112");
+        assert!(!cfg.opsd_url.ends_with(":9090"));
+    }
 }
