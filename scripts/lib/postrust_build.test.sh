@@ -18,7 +18,7 @@ actual_patch=$(sha256sum "$patch_file" | awk '{print $1}' | tr '[:upper:]' '[:lo
 [[ "$actual_patch" == "$SUPACLOUD_POSTRUST_PATCH_SHA256" ]]
 
 grep -Fq 'supacloud_build_patched_postrust' "$upgrade_script"
-grep -Fq 'cargo build --release --locked -p postrust-server' "$build_script"
+grep -Fq 'supacloud_cargo_build "$POSTRUST_TARGET" --release --locked -p postrust-server' "$build_script"
 grep -Fq "$SUPACLOUD_POSTRUST_PATCH_ID" "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq 'org.supacloud.postrust.patch="postrust-v3.5.0-null-rpc-plus-query"' "$dockerfile"
 grep -Fq 'SUPACLOUD_POSTRUST_SKIP_RUST_INSTALL=1' "$dockerfile"

@@ -5,6 +5,7 @@
  * zero-daemon TypeScript unit tests (ReBAC conformance, ZModel DDL/RLS diff,
  * single-RTT CTE ledger, and BunPostgresDialect verification).
  */
+import { mkdirSync } from "node:fs";
 import { PGMQ_PUBLIC_SQL, PGMQ_SQL } from "./pgmq-sql";
 
 export interface PgliteQueryResults<T = Record<string, unknown>> {
@@ -339,6 +340,9 @@ export async function createPgliteTestEngine(dataDir?: string): Promise<PgliteTe
   };
 
   const normalizedDir = !dataDir || dataDir === "memory://" ? undefined : dataDir;
+  if (normalizedDir) {
+    mkdirSync(normalizedDir, { recursive: true });
+  }
   const pg = new PGlite({
     ...(normalizedDir ? { dataDir: normalizedDir } : {}),
     extensions,
