@@ -146,6 +146,7 @@ pub struct DataGatewayState {
     pub jwt_secret_fallback: Option<Vec<u8>>,
     pub internal_token: Option<String>,
     pub platform_capability_secret: Option<String>,
+    pub function_auth: crate::function_auth::FunctionAuthPolicy,
     pub http: reqwest::Client,
     pub worker_supervisor_http: Option<reqwest::Client>,
 }
@@ -1240,16 +1241,24 @@ async fn handle_function_dispatch(
             limit_rps: tenant.rate_limit_rps,
         });
     }
-    let raw_cred = extract_raw_credential(&headers).unwrap_or("");
-    let role = match authenticate_credential_with_verifier(
-        &tenant,
-        raw_cred,
-        &state.jwt_verifier,
-        state.jwt_secret_fallback.as_deref(),
-        now,
-    ) {
-        Ok(r) => r,
-        Err(err) => return map_gateway_err(err),
+    let requires_jwt = state.function_auth.requires_jwt(&project_ref, &slug);
+    let role = if requires_jwt {
+        let raw_cred = extract_raw_credential(&headers).unwrap_or("");
+        match authenticate_credential_with_verifier(
+            &tenant,
+            raw_cred,
+            &state.jwt_verifier,
+            state.jwt_secret_fallback.as_deref(),
+            now,
+        ) {
+            Ok(r) => r,
+            Err(err) => return map_gateway_err(err),
+        }
+    } else {
+        // The active function config disables gateway JWT verification. Pass
+        // through to the function so it can validate its own headers (e.g.
+        // X-AI-TOKEN); Edge Runtime applies the same verify_jwt policy.
+        ApiPrincipalRole::Anon
     };
 
     let query_suffix = uri

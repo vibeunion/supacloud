@@ -5,6 +5,7 @@ pub mod auth_admin;
 pub mod capability;
 pub mod data_kernels;
 pub mod frontend_plane;
+pub mod function_auth;
 pub mod gateway;
 pub mod locks;
 pub mod pgredis;
@@ -202,6 +203,7 @@ pub async fn run_data_gateway_from_env() {
         jwt_secret_fallback: jwt_secret_str.map(String::into_bytes),
         internal_token,
         platform_capability_secret,
+        function_auth: function_auth::FunctionAuthPolicy::from_env(),
         http: http_client,
         worker_supervisor_http: build_worker_supervisor_uds_http_client(),
     });
