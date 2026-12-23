@@ -90,11 +90,9 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         "sql-impact" | "supacloud-sql-impact" => Some(DaemonPersonality::SqlImpact),
         "db-governance" | "supacloud-db" => Some(DaemonPersonality::DbGovernance),
         "project-cli" | "supacloud-cli" => Some(DaemonPersonality::ProjectCli),
-        "standalone"
-        | "supacloud-standalone"
-        | "supacloud-lite"
-        | "lite-dataplane"
-        | "supacloud-dataplane" => Some(DaemonPersonality::Standalone),
+        "standalone" | "supacloud-standalone" | "supacloud-dataplane" => {
+            Some(DaemonPersonality::Standalone)
+        }
         "host-installer" | "supacloud-installer" => Some(DaemonPersonality::HostInstaller),
         "build-offline-bundle" => Some(DaemonPersonality::BuildOfflineBundle),
         "verify-offline-bundle" => Some(DaemonPersonality::VerifyOfflineBundle),
@@ -152,7 +150,7 @@ fn detect_personality(
         "supacloud-sql-impact" => return Ok((DaemonPersonality::SqlImpact, false)),
         "supacloud-db" => return Ok((DaemonPersonality::DbGovernance, false)),
         "supacloud-cli" => return Ok((DaemonPersonality::ProjectCli, false)),
-        "supacloud-standalone" | "supacloud-lite" | "supacloud-dataplane" => {
+        "supacloud-standalone" | "supacloud-dataplane" => {
             return Ok((DaemonPersonality::Standalone, false))
         }
         "supacloud-installer" => return Ok((DaemonPersonality::HostInstaller, false)),
@@ -204,7 +202,7 @@ fn detect_personality(
             Ok((DaemonPersonality::EdgeGateway, true))
         }
         other => Err(format!(
-            "Usage: supacloud-platformd <api|init-db|opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|edge-supervisor|supacloudctl|postrust-watchdog|pg-major-upgrade|admin-cli|sql-impact|db-governance|project-cli|lite-dataplane|build-offline-bundle|verify-offline-bundle|...> [args...] (got '{other}')"
+            "Usage: supacloud-platformd <api|init-db|opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|edge-supervisor|supacloudctl|postrust-watchdog|pg-major-upgrade|admin-cli|sql-impact|db-governance|project-cli|standalone|build-offline-bundle|verify-offline-bundle|...> [args...] (got '{other}')"
         )),
     }
 }

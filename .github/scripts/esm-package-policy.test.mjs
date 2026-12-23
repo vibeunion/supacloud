@@ -57,12 +57,12 @@ test('missing public JS, types and bin targets fail the pack check', () => {
   assert.match(checkEsmPack({ ...manifest(), bin: { example: './dist/cli.js' } }, files).join('\n'), /published target is missing/);
 });
 
-test('Lite launcher must be ESM, with no CommonJS bin or pack exception', () => {
-  const lite = { ...manifest(), name: '@supacloud/lite', bin: { 'supacloud-lite': 'dist/launcher.mjs' } };
-  assert.deepEqual(checkEsmPack(lite, [...files, 'dist/launcher.mjs']), []);
-  const legacy = { ...lite, bin: { 'supacloud-lite': 'dist/launcher.cjs' } };
+test('CLI launcher must be ESM, with no CommonJS bin or pack exception', () => {
+  const cli = { ...manifest(), name: '@supacloud/cli', bin: { supacloud: 'bin/supacloud.mjs' } };
+  assert.deepEqual(checkEsmPack(cli, [...files, 'bin/supacloud.mjs']), []);
+  const legacy = { ...cli, bin: { supacloud: 'bin/supacloud.cjs' } };
   assert.match(checkEsmManifest(legacy).join('\n'), /CommonJS launcher/);
-  assert.match(checkEsmPack(legacy, [...files, 'dist/launcher.cjs']).join('\n'), /unexpected CommonJS artifact/);
+  assert.match(checkEsmPack(legacy, [...files, 'bin/supacloud.cjs']).join('\n'), /unexpected CommonJS artifact/);
 });
 
 test('owned private and unscoped executables cannot bypass the policy', () => {
@@ -77,7 +77,7 @@ test('owned private and unscoped executables cannot bypass the policy', () => {
 
 test('source guard rejects CJS/CTS files but preserves dependency and compatibility fixtures', () => {
   assert.equal(checkEsmSourcePaths(['scripts/tool.cjs', 'packages/app/src/index.cts']).length, 2);
-  assert.deepEqual(checkEsmSourcePaths(['packages/lite/src/launcher.mjs', 'packages/app/test/fixtures/legacy.cjs', 'node_modules/legacy/index.cjs']), []);
+  assert.deepEqual(checkEsmSourcePaths(['packages/cli/bin/supacloud.mjs', 'packages/app/test/fixtures/legacy.cjs', 'node_modules/legacy/index.cjs']), []);
 });
 
 test('wildcard exports fail explicitly instead of silently skipping artifact validation', () => {

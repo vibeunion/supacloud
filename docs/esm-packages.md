@@ -17,7 +17,7 @@ the two explicit dual-format exceptions described below.
 
 ESM-only is a publication format, not a blanket prohibition on CommonJS:
 
-- `@supacloud/lite` now publishes `dist/launcher.mjs` as its Node-to-Bun **bin**.
+- `@supacloud/cli` and `@supacloud/admin` publish `.mjs` Node-to-Bun **bin** launchers.
   There is no CommonJS launcher exception and no shipped `.cjs` fallback.
   Startup errors, argv, signal forwarding and child exit codes are preserved.
 - Edge Runtime's guarded loading of third-party CommonJS dependencies, their
@@ -39,24 +39,11 @@ Repeated loads within a format and the SDK/shared Contracts facade preserve
 identity; cross-format `instanceof` is not promised. See the
 [SDK compatibility contract](../packages/supacloud-js/COMPATIBILITY.md).
 
-## Lite launcher migration
+## Standalone runtime resolution
 
-The supported command remains `supacloud-lite`; use the installed executable
-rather than hard-coding a `dist` path. Custom scripts using `dist/launcher.cjs`
-must switch to `dist/launcher.mjs` or the package executable.
+The single-file standalone runtime ships as the native `supacloud-standalone` binary (built from `crates/standalone` with an embedded compiled BunJS worker) rather than an npm package.
 
-`supacloud lite` now resolves `bin["supacloud-lite"]` from the locally
-installed `@supacloud/lite/package.json`, not a hard-coded extension. Explicit
-`SUPACLOUD_LITE_CLI_BIN` still has priority. When no local package is installed,
-resolution falls back to PATH.
-A corrupt manifest, escaping bin path or missing local bin is an error, not a
-reason to silently invoke an unrelated global installation. This also permits
-an older installed release to run through its own declared bin; it does not
-publish or generate a new CommonJS implementation.
-
-Upgrade the Project CLI together with Lite. Older CLI versions hard-code the
-old launcher path; use `supacloud-lite` directly while upgrading. This section
-supersedes legacy launcher-path examples in the Project CLI README.
+`supacloud lite` resolves `SUPACLOUD_STANDALONE_BIN` first, then `SUPACLOUD_LITE_CLI_BIN`, then a repo-local `supacloud-standalone` build when running inside a SupaCloud checkout, and finally `supacloud-standalone` on `PATH`.
 
 ## Consumer migration and release
 
@@ -102,10 +89,9 @@ casting callers or erasing their client/database generic type.
 ```sh
 npm run test:esm
 node .github/scripts/esm-package-policy.mjs
-# After the app/Lite builds; also checked by their publication lifecycles:
+# After the app/SDK builds; also checked by their publication lifecycles:
 bun run --cwd packages/app check:package
 bun run --cwd packages/supacloud-js check:package
-bun run --cwd packages/supacloud-lite check:package
 # After building contracts, delivery, app, supacloud-js and compiler:
 node .github/scripts/esm-package.acceptance.mjs
 ```

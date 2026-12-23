@@ -298,7 +298,7 @@ const supabase = createClient(
           </button>
         </div>
         {#if showLiteGuide}
-          {@const liteScript = `bunx @supacloud/lite start\nbunx @supacloud/lite db diff\nbun run db:check\nbunx @supacloud/cli db plan --project-ref ${projectRef} --dir migrations`}
+          {@const liteScript = `supacloud-standalone start\nsupacloud-standalone migrate\nbun run db:check\nbunx @supacloud/cli db plan --project-ref ${projectRef} --dir migrations`}
           <div class="space-y-2">
             <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto leading-relaxed"><code>{liteScript}</code></pre>
             <button
