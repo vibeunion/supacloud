@@ -1411,7 +1411,8 @@ async fn storage_security_endpoints_work_over_uds() {
 #[tokio::test]
 async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
     let tmp = TempDir::new().unwrap();
-    let uploaded_obj: Arc<tokio::sync::Mutex<Vec<u8>>> = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let uploaded_obj: Arc<tokio::sync::Mutex<Vec<u8>>> =
+        Arc::new(tokio::sync::Mutex::new(Vec::new()));
     let uploaded_for_put = Arc::clone(&uploaded_obj);
     let uploaded_for_get = Arc::clone(&uploaded_obj);
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

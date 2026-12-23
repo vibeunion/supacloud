@@ -402,7 +402,9 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
 
             let parsed_env = serde_json::from_str::<Value>(&payload_utf8)
                 .ok()
-                .filter(|v| v.get("__supacloud_bg_envelope").and_then(Value::as_bool) == Some(true));
+                .filter(|v| {
+                    v.get("__supacloud_bg_envelope").and_then(Value::as_bool) == Some(true)
+                });
             let (headers_val, auth_val, body_str, trace_id) = if let Some(env) = parsed_env {
                 (
                     env.get("headers").cloned().unwrap_or_else(|| json!({})),
@@ -455,7 +457,13 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                 })?;
             db.execute(
                 &stmt,
-                &[&task_uuid, &item.project_ref, &item.function_slug, &task_payload, &trace_id],
+                &[
+                    &task_uuid,
+                    &item.project_ref,
+                    &item.function_slug,
+                    &task_payload,
+                    &trace_id,
+                ],
             )
             .await
             .map_err(|e| {

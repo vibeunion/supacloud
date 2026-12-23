@@ -184,8 +184,14 @@ fn storage_error(status: StatusCode, message: &str) -> Response {
 fn authenticate_storage_compat_request(
     state: &DataGatewayState,
     headers: &HeaderMap,
-) -> Result<(String, Arc<supacloud_contracts::TenantDataPlaneProjection>, ApiPrincipalRole), Response>
-{
+) -> Result<
+    (
+        String,
+        Arc<supacloud_contracts::TenantDataPlaneProjection>,
+        ApiPrincipalRole,
+    ),
+    Response,
+> {
     let project_ref = resolve_project_ref_header(headers).map_err(map_gateway_err)?;
     let tenant = state
         .snapshots
@@ -209,7 +215,10 @@ fn apply_upstream_storage_auth(
 
     let tenant_jwt = read_tenant_jwt_for_role(project_ref, role);
     if let Some(auth) = explicit_auth.filter(|s| !s.is_empty()) {
-        if let Some(bearer) = auth.strip_prefix("Bearer ").filter(|b| b.starts_with("sb_")) {
+        if let Some(bearer) = auth
+            .strip_prefix("Bearer ")
+            .filter(|b| b.starts_with("sb_"))
+        {
             let _ = bearer;
             if let Some(ref jwt) = tenant_jwt {
                 req = req.header("authorization", format!("Bearer {jwt}"));
@@ -492,19 +501,19 @@ pub async fn tus_patch(
     let new_offset = current_offset + body.len() as u64;
     let is_final = new_offset == total_size;
 
-    let finalize_meta = if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id)
-    {
-        upload.offset = new_offset;
-        if is_final {
-            upload.state = "finalizing".to_owned();
-            Some(upload.clone())
+    let finalize_meta =
+        if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
+            upload.offset = new_offset;
+            if is_final {
+                upload.state = "finalizing".to_owned();
+                Some(upload.clone())
+            } else {
+                upload.state = "pending".to_owned();
+                None
+            }
         } else {
-            upload.state = "pending".to_owned();
             None
-        }
-    } else {
-        None
-    };
+        };
 
     if let Some(meta) = finalize_meta {
         let upstream = state.storage_upstream_url.trim_end_matches('/');
@@ -545,8 +554,8 @@ pub async fn tus_patch(
                 let _ = tokio::fs::remove_file(&meta.spool_path).await;
             }
             Ok(resp) => {
-                let code = StatusCode::from_u16(resp.status().as_u16())
-                    .unwrap_or(StatusCode::BAD_GATEWAY);
+                let code =
+                    StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
                 let msg = resp
                     .text()
                     .await
@@ -910,39 +919,38 @@ pub async fn put_signed_upload(
     };
     let req_project_ref = resolve_project_ref_header(&headers).ok();
 
-    let (project_ref, upsert) = if let Some(claims) =
-        state.storage_compat.verify_stateless_token(&token)
-    {
-        if claims.kind != "upload"
-            || claims.bucket != bucket
-            || claims.object_name != object_path
-            || claims.expires_at <= now_epoch_secs()
-            || req_project_ref
+    let (project_ref, upsert) =
+        if let Some(claims) = state.storage_compat.verify_stateless_token(&token) {
+            if claims.kind != "upload"
+                || claims.bucket != bucket
+                || claims.object_name != object_path
+                || claims.expires_at <= now_epoch_secs()
+                || req_project_ref
+                    .as_deref()
+                    .is_some_and(|p| p != claims.project_ref)
+            {
+                return storage_error(StatusCode::UNAUTHORIZED, "Invalid or expired signed URL");
+            }
+            (claims.project_ref, claims.upsert)
+        } else if let Some(record) = state
+            .storage_compat
+            .signed_uploads
+            .get(&token)
+            .map(|r| r.clone())
+        {
+            if req_project_ref
                 .as_deref()
-                .is_some_and(|p| p != claims.project_ref)
-        {
+                .is_some_and(|p| p != record.project_ref)
+                || record.bucket != bucket
+                || record.object_name != object_path
+                || record.expires_at <= now_epoch_secs()
+            {
+                return storage_error(StatusCode::UNAUTHORIZED, "Invalid or expired signed URL");
+            }
+            (record.project_ref, record.upsert)
+        } else {
             return storage_error(StatusCode::UNAUTHORIZED, "Invalid or expired signed URL");
-        }
-        (claims.project_ref, claims.upsert)
-    } else if let Some(record) = state
-        .storage_compat
-        .signed_uploads
-        .get(&token)
-        .map(|r| r.clone())
-    {
-        if req_project_ref
-            .as_deref()
-            .is_some_and(|p| p != record.project_ref)
-            || record.bucket != bucket
-            || record.object_name != object_path
-            || record.expires_at <= now_epoch_secs()
-        {
-            return storage_error(StatusCode::UNAUTHORIZED, "Invalid or expired signed URL");
-        }
-        (record.project_ref, record.upsert)
-    } else {
-        return storage_error(StatusCode::UNAUTHORIZED, "Invalid or expired signed URL");
-    };
+        };
 
     let upstream = state.storage_upstream_url.trim_end_matches('/');
     let target = format!("{upstream}/storage/v1/object/{bucket}/{object_path}");

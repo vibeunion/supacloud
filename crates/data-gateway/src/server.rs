@@ -250,13 +250,11 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         )
         .route(
             "/ai/v1/projects/{ref}/responses",
-            post(handle_ai_responses)
-                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+            post(handle_ai_responses).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
         .route(
             "/ai/v1/projects/{ref}/messages",
-            post(handle_ai_messages)
-                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+            post(handle_ai_messages).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
         .route(
             "/ai/v1/projects/{ref}/embeddings",

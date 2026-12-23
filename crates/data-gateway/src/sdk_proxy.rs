@@ -44,8 +44,9 @@ pub(crate) fn read_tenant_jwt_for_role(
     project_ref: &str,
     role: ApiPrincipalRole,
 ) -> Option<String> {
-    let env = supacloud_fs_authority::tenant_env::read_tenant_env(&tenants_config_dir(), project_ref)
-        .ok()?;
+    let env =
+        supacloud_fs_authority::tenant_env::read_tenant_env(&tenants_config_dir(), project_ref)
+            .ok()?;
     let key_name = match role {
         ApiPrincipalRole::ServiceRole => "SUPABASE_SERVICE_ROLE_KEY",
         ApiPrincipalRole::Anon | ApiPrincipalRole::Authenticated => "SUPABASE_ANON_KEY",
@@ -91,7 +92,11 @@ fn resolve_sdk_tenant(
     let raw_key = extract_header_api_key(headers);
 
     // 1. Explicit project ref header or Host subdomain
-    for name in ["x-supacloud-project-ref", "x-project-ref", "x-supabase-project"] {
+    for name in [
+        "x-supacloud-project-ref",
+        "x-project-ref",
+        "x-supabase-project",
+    ] {
         if let Some(pref) = headers
             .get(name)
             .and_then(|v| v.to_str().ok())

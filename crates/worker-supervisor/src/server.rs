@@ -135,13 +135,11 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
         .route("/v1/logs/redact", post(redact_log_message_endpoint))
         .route(
             "/dispatch/{project_ref}/{slug}",
-            any(dispatch_root)
-                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+            any(dispatch_root).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
         .route(
             "/dispatch/{project_ref}/{slug}/{*rest}",
-            any(dispatch_subpath)
-                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+            any(dispatch_subpath).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)

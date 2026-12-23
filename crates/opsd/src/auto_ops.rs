@@ -291,7 +291,12 @@ pub fn discover_project_background_routes(
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned))
+                    .filter_map(|item| {
+                        item.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    })
                     .collect()
             })
             .unwrap_or_default()

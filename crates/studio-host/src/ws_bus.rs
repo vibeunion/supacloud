@@ -348,7 +348,11 @@ async fn handle_task_ws_session(
 }
 
 fn resolve_realtime_project_ref(headers: &HeaderMap) -> Option<String> {
-    for name in ["x-project-ref", "x-supacloud-project-ref", "x-supabase-project"] {
+    for name in [
+        "x-project-ref",
+        "x-supacloud-project-ref",
+        "x-supabase-project",
+    ] {
         if let Some(val) = headers
             .get(name)
             .and_then(|v| v.to_str().ok())
@@ -358,7 +362,10 @@ fn resolve_realtime_project_ref(headers: &HeaderMap) -> Option<String> {
             return Some(val.to_owned());
         }
     }
-    if let Some(host) = headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()) {
+    if let Some(host) = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+    {
         if let Some((sub, _)) = host.split_once('.') {
             if supacloud_contracts::is_operational_project_ref(sub) {
                 return Some(sub.to_owned());
@@ -470,30 +477,37 @@ pub async fn get_realtime_v1_bridge(
 
     let project_ref = resolve_realtime_project_ref(&headers);
     let query_suffix = rewrite_realtime_query(uri.query(), project_ref.as_deref());
-    let upstream_url = build_realtime_ws_upstream_url(&state.config.realtime_upstream_url, &query_suffix);
+    let upstream_url =
+        build_realtime_ws_upstream_url(&state.config.realtime_upstream_url, &query_suffix);
 
-    let mut req_builder = match tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
-        upstream_url.as_str(),
-    ) {
-        Ok(r) => r,
-        Err(err) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({
-                    "error": "REALTIME_UPSTREAM_INVALID",
-                    "message": format!("Invalid realtime upstream URL: {err}"),
-                })),
-            )
-                .into_response();
-        }
-    };
+    let mut req_builder =
+        match tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+            upstream_url.as_str(),
+        ) {
+            Ok(r) => r,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({
+                        "error": "REALTIME_UPSTREAM_INVALID",
+                        "message": format!("Invalid realtime upstream URL: {err}"),
+                    })),
+                )
+                    .into_response();
+            }
+        };
 
     if let Some(ref pref) = project_ref {
         if let Ok(hv) = http::HeaderValue::from_str(pref) {
             req_builder.headers_mut().insert("x-project-ref", hv);
         }
     }
-    for fwd_name in ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "sec-websocket-protocol"] {
+    for fwd_name in [
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "sec-websocket-protocol",
+    ] {
         if let Some(val) = headers.get(fwd_name) {
             if let (Ok(hn), Ok(hv)) = (
                 http::HeaderName::from_bytes(fwd_name.as_bytes()),
@@ -512,7 +526,10 @@ pub async fn get_realtime_v1_bridge(
             req_builder.headers_mut().insert("apikey", hv);
         }
     }
-    if let Some(raw_auth) = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+    if let Some(raw_auth) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
         let effective = if let Some(bearer) = raw_auth.strip_prefix("Bearer ") {
             project_ref
                 .as_deref()
