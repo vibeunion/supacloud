@@ -660,11 +660,15 @@ mod tests {
         .unwrap();
         assert!(state.attest_cached(&fn_file, &d1).is_err());
 
-        // Acquire RAII lease and drop without explicit release -> active workers returns to 0!
+        // Acquire RAII lease and drop without explicit release -> in_flight_requests returns to 0
+        // immediately, and idle eviction scales active workers back to 0!
         {
             let _guard = WorkerLeaseGuard::acquire(&state, "p1", "fn", 1_000).unwrap();
+            assert_eq!(state.pool.lock().snapshot()["p1/fn"].in_flight_requests, 1);
             assert_eq!(state.pool.lock().total_active_workers(), 1);
         }
+        assert_eq!(state.pool.lock().snapshot()["p1/fn"].in_flight_requests, 0);
+        assert_eq!(state.pool.lock().evict_idle(u64::MAX), 1);
         assert_eq!(state.pool.lock().total_active_workers(), 0);
     }
 
