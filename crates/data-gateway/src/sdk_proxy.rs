@@ -84,11 +84,14 @@ fn extract_header_api_key(headers: &HeaderMap) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+type ResolvedSdkTenant = (Arc<TenantDataPlaneProjection>, Option<ApiPrincipalRole>);
+type SdkTenantResolution = Result<Option<ResolvedSdkTenant>, DataGatewayError>;
+
 fn resolve_sdk_tenant(
     state: &DataGatewayState,
     headers: &HeaderMap,
     now_ms: u64,
-) -> Result<Option<(Arc<TenantDataPlaneProjection>, Option<ApiPrincipalRole>)>, DataGatewayError> {
+) -> SdkTenantResolution {
     let raw_key = extract_header_api_key(headers);
 
     // 1. Explicit project ref header or Host subdomain
@@ -152,10 +155,7 @@ fn verify_opaque_key_for_tenant(
         return registered_api_key(tenant, key, now_ms);
     }
     // Registered legacy key or user JWT (Postrust verifies user JWTs directly)
-    match registered_api_key(tenant, key, now_ms) {
-        Ok(role) => Ok(role),
-        Err(err) => Err(err),
-    }
+    registered_api_key(tenant, key, now_ms)
 }
 
 fn translate_opaque_headers(
@@ -285,17 +285,18 @@ async fn forward_upstream(
             Err(err) => return map_gateway_err(err),
         };
         if let Some((tenant, resolved_role)) = resolved {
-            if kind == "rest" && suffix.is_empty() {
-                if resolved_role != Some(ApiPrincipalRole::ServiceRole) {
-                    return (
-                        StatusCode::FORBIDDEN,
-                        Json(json!({
-                            "code": "OPENAPI_SCHEMA_FORBIDDEN",
-                            "message": "OpenAPI schema root requires service_role privileges"
-                        })),
-                    )
-                        .into_response();
-                }
+            if kind == "rest"
+                && suffix.is_empty()
+                && resolved_role != Some(ApiPrincipalRole::ServiceRole)
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "code": "OPENAPI_SCHEMA_FORBIDDEN",
+                        "message": "OpenAPI schema root requires service_role privileges"
+                    })),
+                )
+                    .into_response();
             }
             translate_opaque_headers(&mut headers, &tenant.project_ref, &tenant, now_ms);
             if let Ok(hv) = HeaderValue::from_str(&tenant.project_ref) {
