@@ -275,7 +275,9 @@ export async function startStarterLite(
 
   const resolveRequestAuth = async (
     request: Request,
-  ): Promise<{ role: "anon" | "authenticated" | "service_role"; sub: string } | Response> => {
+  ): Promise<
+    { role: "anon" | "authenticated" | "service_role"; sub: string; externalSub?: string } | Response
+  > => {
     const authHeader = request.headers.get("authorization");
     const bearer = authHeader?.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : null;
     const token = bearer ?? request.headers.get("apikey");
@@ -297,18 +299,23 @@ export async function startStarterLite(
       if (!localSub) {
         return Response.json({ message: "Subject denied" }, { status: 403 });
       }
-      return { role: "authenticated", sub: localSub };
+      return { role: "authenticated", sub: localSub, externalSub: verified.identity.subject };
     } catch {
       return Response.json({ message: "External access denied" }, { status: 401 });
     }
   };
 
   const runScoped = async <T>(
-    auth: { role: "anon" | "authenticated" | "service_role"; sub: string },
+    auth: { role: "anon" | "authenticated" | "service_role"; sub: string; externalSub?: string },
     fn: (tx: SqlTxRunner) => Promise<T>,
   ): Promise<T> => {
     const claims = auth.sub
-      ? JSON.stringify({ role: auth.role, sub: auth.sub, aud: auth.role })
+      ? JSON.stringify({
+          role: auth.role,
+          sub: auth.sub,
+          aud: auth.role,
+          ...(auth.externalSub ? { external_sub: auth.externalSub } : {}),
+        })
       : JSON.stringify({ role: auth.role });
     return current().transaction(async (tx) => {
       await tx.query(
