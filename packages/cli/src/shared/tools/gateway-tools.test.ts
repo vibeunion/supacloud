@@ -55,6 +55,26 @@ describe("gateway CLI tool — schema coercion", () => {
         expect(parsed.headers).toEqual({ "X-Team": "core" });
         expect(parsed.managed_upstream).toBe("edge-functions");
     });
+
+    test("validates application managed_upstream target syntax", () => {
+        const { schema } = captureGatewayTool({});
+        const appManaged = parseToolArguments(schema, {
+            action: "update_route",
+            route_id: "nocr-web",
+            hosts: "localhost",
+            paths: "/*",
+            managed_upstream: "application:nocr:staging:api",
+        });
+        expect(appManaged.managed_upstream).toBe("application:nocr:staging:api");
+
+        expect(() => parseToolArguments(schema, {
+            action: "update_route",
+            route_id: "nocr-web",
+            hosts: "localhost",
+            paths: "/*",
+            managed_upstream: "application:nocr:missing-target",
+        })).toThrow();
+    });
 });
 
 describe("gateway CLI tool — actions", () => {
