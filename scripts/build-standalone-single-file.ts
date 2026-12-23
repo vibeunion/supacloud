@@ -1,17 +1,34 @@
 #!/usr/bin/env bun
 /**
- * Builds the single-file SupaCloud Standalone executable (`dist/supacloud`)
- * with an embedded compiled BunJS Edge Function runtime (`SCR1` Zstd payload inside `.rodata`),
- * plus optional `postrust` and `postgres` (`--postrust-bin`, `--postgres-dir`).
+ * Builds the Full-Parity Single-File SupaCloud Standalone executable (`dist/supacloud`)
+ * with an embedded Zstd `SCR1` runtime archive inside `.rodata`:
+ * - Compiled BunJS Edge Function + Passwordless Studio Worker (`supacloud-standalone-worker`)
+ * - Optional / auto-staged Relocatable PostgreSQL 18 (`bin/postgres`, `bin/initdb`, `lib/`
+ *   with SONAME symlinks & non-libc shared libs, `share/` with BKI & extensions like `pgvector`)
+ * - Optional / pinned `postrust` (`v3.5.0+supacloud.2` `/rest/v1/*` + `/graphql/v1`)
+ * - Optional / pinned `gotrue` (`v2.200.0` `/auth/v1/*` full GoTrue sidecar)
  *
  * Because the `SCR1` bundle is embedded at Rust compile time via `crates/standalone/build.rs`
  * (`SUPACLOUD_EMBED_RUNTIME_BUNDLE`), the resulting binary carries a valid native Mach-O
  * `LC_CODE_SIGNATURE` on macOS Apple Silicon and survives `strip = true` across all platforms.
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
+import { arch, platform, tmpdir } from "node:os";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 
 function argVal(flag: string): string | undefined {
   const eq = `${flag}=`;
@@ -19,6 +36,10 @@ function argVal(flag: string): string | undefined {
   if (inline) return inline.slice(eq.length);
   const idx = Bun.argv.indexOf(flag);
   return idx >= 0 ? Bun.argv[idx + 1] : undefined;
+}
+
+function hasFlag(flag: string): boolean {
+  return Bun.argv.includes(flag);
 }
 
 function runChecked(cmd: string[], cwd: string, env?: NodeJS.ProcessEnv): void {
@@ -33,8 +54,325 @@ function runChecked(cmd: string[], cwd: string, env?: NodeJS.ProcessEnv): void {
   }
 }
 
+function sha256File(filePath: string): string {
+  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+}
+
+function parseShellVars(scriptPath: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!existsSync(scriptPath)) return out;
+  for (const rawLine of readFileSync(scriptPath, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^([A-Z0-9_]+)="([^"$]*)"$/.exec(line);
+    if (m && m[1] && m[2] !== undefined) {
+      out[m[1]] = m[2];
+    }
+  }
+  return out;
+}
+
+function hostPresetName(): string | undefined {
+  const p = platform();
+  const a = arch();
+  if (p === "linux" && a === "x64") return "linux-x64";
+  if (p === "linux" && a === "arm64") return "linux-arm64";
+  if (p === "darwin" && a === "arm64") return "darwin-arm64";
+  if (p === "darwin" && a === "x64") return "darwin-x64";
+  return undefined;
+}
+
+function discoverHostPostgresDir(): string | undefined {
+  const candidates = [
+    process.env["SUPACLOUD_POSTGRES_DIR"],
+    "/opt/homebrew/opt/postgresql@18",
+    "/opt/homebrew/opt/postgresql@19",
+    "/opt/homebrew/opt/postgresql",
+    "/usr/local/opt/postgresql@18",
+    "/usr/lib/postgresql/18",
+    "/usr/lib/postgresql/17",
+    "/usr/lib/postgresql/16",
+    "/usr/lib/postgresql/15",
+  ].filter((c): c is string => Boolean(c && c.trim()));
+
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "bin", "postgres")) && existsSync(join(dir, "bin", "initdb"))) {
+      return dir;
+    }
+  }
+  return undefined;
+}
+
+const CORE_GLIBC_PREFIXES = [
+  "linux-vdso.so",
+  "ld-linux",
+  "libc.so",
+  "libm.so",
+  "libpthread.so",
+  "libdl.so",
+  "librt.so",
+  "libresolv.so",
+  "libgcc_s.so",
+  "libstdc++.so",
+];
+
+function isCoreSystemSharedLib(fileName: string): boolean {
+  return CORE_GLIBC_PREFIXES.some((p) => fileName.startsWith(p));
+}
+
+function harvestLinuxSharedDeps(elfPath: string, destLibDir: string): void {
+  if (platform() !== "linux") return;
+  const res = Bun.spawnSync(["ldd", elfPath], { stdout: "pipe", stderr: "ignore" });
+  if (res.exitCode !== 0) return;
+  const text = new TextDecoder().decode(res.stdout);
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*([^\s]+)\s*=>\s*([^\s]+)\s*\(/.exec(line);
+    if (!m || !m[1] || !m[2]) continue;
+    const soname = basename(m[1]);
+    const resolvedPath = m[2];
+    if (isCoreSystemSharedLib(soname) || !existsSync(resolvedPath)) continue;
+    const targetOut = join(destLibDir, soname);
+    if (!existsSync(targetOut)) {
+      copyFileSync(resolvedPath, targetOut);
+      chmodSync(targetOut, 0o755);
+    }
+  }
+}
+
+function harvestDarwinSharedDeps(machoPath: string, destLibDir: string, visited = new Set<string>()): void {
+  if (platform() !== "darwin" || visited.has(machoPath)) return;
+  visited.add(machoPath);
+  const res = Bun.spawnSync(["otool", "-L", machoPath], { stdout: "pipe", stderr: "ignore" });
+  if (res.exitCode !== 0) return;
+  const text = new TextDecoder().decode(res.stdout);
+  const lines = text.split(/\r?\n/).slice(1);
+  for (const line of lines) {
+    const m = /^\s*([^\s]+)\s+\(compatibility version/.exec(line);
+    if (!m || !m[1]) continue;
+    const depPath = m[1].trim();
+    if (
+      depPath.startsWith("/usr/lib/") ||
+      depPath.startsWith("/System/") ||
+      depPath.startsWith("@")
+    ) {
+      continue;
+    }
+    if (!existsSync(depPath)) continue;
+    const dylibName = basename(depPath);
+    const targetOut = join(destLibDir, dylibName);
+    if (!existsSync(targetOut)) {
+      copyFileSync(depPath, targetOut);
+      chmodSync(targetOut, 0o755);
+    }
+    harvestDarwinSharedDeps(depPath, destLibDir, visited);
+  }
+}
+
+function copyFilteredPgSubtree(srcRoot: string, curSrc: string, dstRoot: string): void {
+  for (const name of readdirSync(curSrc)) {
+    if (name === "pgxs" || name === "pkgconfig" || name === "doc" || name === "man" || name.endsWith(".dSYM")) {
+      continue;
+    }
+    const fullSrc = join(curSrc, name);
+    const rel = relative(srcRoot, fullSrc);
+    const fullDst = join(dstRoot, rel);
+    const lst = lstatSync(fullSrc);
+
+    if (lst.isSymbolicLink()) {
+      const linkTarget = readlinkSync(fullSrc);
+      const absTarget = isAbsolute(linkTarget) ? linkTarget : resolve(dirname(fullSrc), linkTarget);
+      if (!existsSync(absTarget)) continue;
+      const targetStat = statSync(absTarget);
+      if (targetStat.isDirectory()) continue;
+      if (name.endsWith(".a")) continue;
+      mkdirSync(dirname(fullDst), { recursive: true });
+      if (!isAbsolute(linkTarget) && absTarget.startsWith(resolve(srcRoot))) {
+        symlinkSync(linkTarget, fullDst);
+      } else {
+        copyFileSync(absTarget, fullDst);
+        chmodSync(fullDst, targetStat.mode & 0o111 ? 0o755 : 0o644);
+      }
+      continue;
+    }
+
+    if (lst.isDirectory()) {
+      copyFilteredPgSubtree(srcRoot, fullSrc, dstRoot);
+    } else if (lst.isFile()) {
+      if (extname(name) === ".a" || extname(name) === ".h" || extname(name) === ".bc") {
+        continue;
+      }
+      mkdirSync(dirname(fullDst), { recursive: true });
+      copyFileSync(fullSrc, fullDst);
+      const execBit = rel.startsWith("bin/") || name.includes(".so") || name.endsWith(".dylib");
+      chmodSync(fullDst, execBit ? 0o755 : 0o644);
+    }
+  }
+}
+
+/**
+ * Stages a pruned, relocatable PostgreSQL tree (`bin`, `lib`, `share`) suitable for
+ * `SCR1` single-file embedding (including `/usr/share/postgresql/<ver>` on Debian/Ubuntu
+ * when `--prefix=/usr/lib/postgresql/<ver>` splits `share` into `/usr/share/postgresql/<ver>`).
+ */
+function stagePortablePostgresTree(sourcePgDir: string, stageDir: string): string {
+  const outPg = join(stageDir, "portable-pg");
+  mkdirSync(join(outPg, "bin"), { recursive: true });
+  mkdirSync(join(outPg, "lib"), { recursive: true });
+  mkdirSync(join(outPg, "share"), { recursive: true });
+
+  const darwinVisited = new Set<string>();
+  for (const binName of ["postgres", "initdb", "pg_isready"]) {
+    const srcBin = join(sourcePgDir, "bin", binName);
+    if (existsSync(srcBin)) {
+      const dstBin = join(outPg, "bin", binName);
+      copyFileSync(srcBin, dstBin);
+      chmodSync(dstBin, 0o755);
+      harvestLinuxSharedDeps(dstBin, join(outPg, "lib"));
+      harvestDarwinSharedDeps(srcBin, join(outPg, "lib"), darwinVisited);
+    }
+  }
+
+  const libCandidates = [join(sourcePgDir, "lib"), "/opt/homebrew/opt/pgvector/lib"];
+  const verMatch = /\/postgresql\/(\d+)\/?$/.exec(sourcePgDir);
+  if (verMatch?.[1]) {
+    const debLib = `/usr/lib/postgresql/${verMatch[1]}/lib`;
+    if (existsSync(debLib) && !libCandidates.includes(debLib)) libCandidates.push(debLib);
+  }
+  for (const libSrc of libCandidates) {
+    if (existsSync(libSrc)) {
+      copyFilteredPgSubtree(libSrc, libSrc, join(outPg, "lib"));
+    }
+  }
+
+  const shareCandidates = [join(sourcePgDir, "share"), "/opt/homebrew/opt/pgvector/share"];
+  if (verMatch?.[1]) {
+    const debShare = `/usr/share/postgresql/${verMatch[1]}`;
+    if (existsSync(debShare)) shareCandidates.push(debShare);
+  }
+  for (const shareSrc of shareCandidates) {
+    if (existsSync(shareSrc)) {
+      copyFilteredPgSubtree(shareSrc, shareSrc, join(outPg, "share"));
+    }
+  }
+
+  if (platform() === "linux") {
+    for (const entry of readdirSync(join(outPg, "lib"))) {
+      const p = join(outPg, "lib", entry);
+      if (lstatSync(p).isFile() && entry.includes(".so")) {
+        harvestLinuxSharedDeps(p, join(outPg, "lib"));
+      }
+    }
+  } else if (platform() === "darwin") {
+    const scanDarwinDir = (dir: string) => {
+      if (!existsSync(dir)) return;
+      for (const entry of readdirSync(dir)) {
+        const p = join(dir, entry);
+        const lst = lstatSync(p);
+        if (lst.isDirectory()) scanDarwinDir(p);
+        else if (lst.isFile() && entry.endsWith(".dylib")) {
+          harvestDarwinSharedDeps(p, join(outPg, "lib"), darwinVisited);
+        }
+      }
+    };
+    scanDarwinDir(join(outPg, "lib"));
+  }
+
+  return outPg;
+}
+
+function fetchVerifiedPinnedSidecars(
+  repoRoot: string,
+  target: string | undefined,
+  workDir: string,
+): { postrust?: string; gotrue?: string } {
+  const effectiveTarget = target ?? hostPresetName();
+  const result: { postrust?: string; gotrue?: string } = {};
+
+  if (effectiveTarget === "linux-x64") {
+    const postrustPins = parseShellVars(join(repoRoot, "scripts", "lib", "postrust_pin.sh"));
+    const layerUrl = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_LAYER_URL"];
+    const releaseTag = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_RELEASE_TAG"];
+    const layerSha = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256"];
+    const binSha = postrustPins["SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256"];
+    if (layerUrl && layerSha && binSha) {
+      const tarPath = join(workDir, "postrust-layer.tar.gz");
+      const ghDl = releaseTag
+        ? Bun.spawnSync(
+            [
+              "gh",
+              "release",
+              "download",
+              releaseTag,
+              "--repo",
+              "vibeunion/supacloud",
+              "--pattern",
+              basename(layerUrl),
+              "--output",
+              tarPath,
+              "--clobber",
+            ],
+            { cwd: workDir, env: process.env, stdout: "inherit", stderr: "ignore" },
+          )
+        : { exitCode: 1 };
+      if (ghDl.exitCode !== 0 || !existsSync(tarPath)) {
+        runChecked(["curl", "-fsSL", "-o", tarPath, layerUrl], workDir);
+      }
+      if (sha256File(tarPath) !== layerSha.toLowerCase()) {
+        throw new Error("Pinned Postrust layer archive SHA-256 mismatch");
+      }
+      const extractDir = join(workDir, "postrust-extract");
+      mkdirSync(extractDir, { recursive: true });
+      runChecked(["tar", "-xzf", tarPath, "-C", extractDir], workDir);
+      const cand = join(extractDir, "usr", "local", "bin", "postrust");
+      const alt = join(extractDir, "postrust");
+      const found = existsSync(cand) ? cand : existsSync(alt) ? alt : undefined;
+      if (!found || sha256File(found) !== binSha.toLowerCase()) {
+        throw new Error("Pinned Postrust binary SHA-256 mismatch");
+      }
+      chmodSync(found, 0o755);
+      result.postrust = found;
+    }
+  }
+
+  if (effectiveTarget === "linux-x64" || effectiveTarget === "linux-arm64") {
+    const gotruePins = parseShellVars(join(repoRoot, "scripts", "lib", "gotrue_upgrade.sh"));
+    const ver = gotruePins["SUPACLOUD_GOTRUE_DEFAULT_VERSION"];
+    const isArm = effectiveTarget === "linux-arm64";
+    const archLabel = isArm ? "arm64" : "amd64";
+    const expectedSha = isArm
+      ? gotruePins["SUPACLOUD_GOTRUE_ARM64_SHA256"]
+      : gotruePins["SUPACLOUD_GOTRUE_AMD64_SHA256"];
+    if (ver && expectedSha) {
+      const ghHost = "github.com";
+      const asset = `auth-${ver}-${archLabel}.tar.xz`;
+      const downloadUrl = `https://${ghHost}/supabase/auth/releases/download/${ver}/${asset}`;
+      const tarPath = join(workDir, asset);
+      runChecked(["curl", "-fsSL", "-o", tarPath, downloadUrl], workDir);
+      if (sha256File(tarPath) !== expectedSha.toLowerCase()) {
+        throw new Error(`Pinned GoTrue (${archLabel}) archive SHA-256 mismatch`);
+      }
+      const extractDir = join(workDir, "gotrue-extract");
+      mkdirSync(extractDir, { recursive: true });
+      runChecked(["tar", "-xJf", tarPath, "-C", extractDir], workDir);
+      const bin = existsSync(join(extractDir, "auth"))
+        ? join(extractDir, "auth")
+        : join(extractDir, "gotrue");
+      if (!existsSync(bin)) {
+        throw new Error("Extracted GoTrue archive did not contain 'auth' binary");
+      }
+      chmodSync(bin, 0o755);
+      result.gotrue = bin;
+    }
+  }
+
+  return result;
+}
+
 const repoRoot = resolve(import.meta.dir, "..");
 const cratesDir = join(repoRoot, "crates");
+const cargoTargetDir = process.env["CARGO_TARGET_DIR"]
+  ? resolve(process.env["CARGO_TARGET_DIR"])
+  : join(cratesDir, "target");
 const isWin = process.platform === "win32";
 const exeExt = isWin ? ".exe" : "";
 const outPath = resolve(
@@ -56,14 +394,34 @@ if (targetName && !targetPreset) {
 }
 const bunTarget = argVal("--bun-target") ?? targetPreset?.bunTarget;
 const rustTarget = argVal("--rust-target") ?? targetPreset?.rustTarget;
-const postrustBin = argVal("--postrust-bin");
-const postgresDir = argVal("--postgres-dir");
 const zstdLevel = argVal("--zstd-level") ?? "9";
+const isNativeTarget = !targetName || targetName === hostPresetName();
 
 const workDir = mkdtempSync(join(tmpdir(), "supacloud-single-build-"));
 
 try {
-  // 1. Compile the self-contained BunJS Edge Function Worker (`standalone-worker.ts`)
+  let postrustBin = argVal("--postrust-bin");
+  let gotrueBin = argVal("--gotrue-bin");
+  let postgresDir = argVal("--postgres-dir");
+
+  if (hasFlag("--fetch-sidecars")) {
+    console.log("[0/4] Fetching SHA-256 verified pinned Postrust / GoTrue sidecars...");
+    const fetched = fetchVerifiedPinnedSidecars(repoRoot, targetName, workDir);
+    if (!postrustBin && fetched.postrust) postrustBin = fetched.postrust;
+    if (!gotrueBin && fetched.gotrue) gotrueBin = fetched.gotrue;
+  }
+
+  if (!postgresDir && hasFlag("--auto-stage-postgres") && isNativeTarget) {
+    const hostPg = discoverHostPostgresDir();
+    if (hostPg) {
+      console.log(`[0/4] Staging relocatable portable PostgreSQL + extensions from ${hostPg}...`);
+      postgresDir = stagePortablePostgresTree(hostPg, workDir);
+    }
+  } else if (postgresDir && hasFlag("--stage-postgres")) {
+    postgresDir = stagePortablePostgresTree(resolve(postgresDir), workDir);
+  }
+
+  // 1. Compile the self-contained BunJS Edge Function + Studio Worker (`standalone-worker.ts`)
   const workerEntry = join(repoRoot, "packages", "edge-runtime", "standalone-worker.ts");
   const compiledWorker = join(workDir, `supacloud-standalone-worker${exeExt}`);
   const bunBuildCmd = [
@@ -79,7 +437,7 @@ try {
   if (bunTarget) {
     bunBuildCmd.push("--target", bunTarget);
   }
-  console.log("[1/4] Compiling standalone BunJS Edge Worker runtime...");
+  console.log("[1/4] Compiling standalone BunJS Edge Worker + Studio runtime...");
   runChecked(bunBuildCmd, repoRoot);
 
   // 2. Build the host packer tool (`supacloud-standalone` without embedded bundle)
@@ -89,9 +447,9 @@ try {
     cratesDir,
     { SUPACLOUD_EMBED_RUNTIME_BUNDLE: "" },
   );
-  const hostPacker = join(cratesDir, "target", "release", `supacloud-standalone${exeExt}`);
+  const hostPacker = join(cargoTargetDir, "release", `supacloud-standalone${exeExt}`);
 
-  // 3. Pack compiled BunJS worker (+ optional postrust / postgres) into Zstd SCR1 payload
+  // 3. Pack compiled BunJS worker (+ postrust / gotrue / portable postgres) into Zstd SCR1 payload
   const bundlePath = join(workDir, "embedded_runtime.scr1");
   const packCmd = [
     hostPacker,
@@ -107,11 +465,15 @@ try {
     if (!existsSync(postrustBin)) throw new Error(`--postrust-bin not found: ${postrustBin}`);
     packCmd.push("--postrust-bin", resolve(postrustBin));
   }
+  if (gotrueBin) {
+    if (!existsSync(gotrueBin)) throw new Error(`--gotrue-bin not found: ${gotrueBin}`);
+    packCmd.push("--gotrue-bin", resolve(gotrueBin));
+  }
   if (postgresDir) {
     if (!existsSync(postgresDir)) throw new Error(`--postgres-dir not found: ${postgresDir}`);
     packCmd.push("--postgres-dir", resolve(postgresDir));
   }
-  console.log("[3/4] Packing Zstd SCR1 embedded runtime archive...");
+  console.log("[3/4] Packing Zstd SCR1 full-parity embedded runtime archive...");
   runChecked(packCmd, repoRoot);
 
   // 4. Re-link final single-file Rust binary with SCR1 embedded in `.rodata`
@@ -125,12 +487,12 @@ try {
   });
 
   const builtBin = rustTarget
-    ? join(cratesDir, "target", rustTarget, "release", `supacloud-standalone${exeExt}`)
-    : join(cratesDir, "target", "release", `supacloud-standalone${exeExt}`);
+    ? join(cargoTargetDir, rustTarget, "release", `supacloud-standalone${exeExt}`)
+    : join(cargoTargetDir, "release", `supacloud-standalone${exeExt}`);
 
   mkdirSync(dirname(outPath), { recursive: true });
   copyFileSync(builtBin, outPath);
-  const sha = createHash("sha256").update(readFileSync(outPath)).digest("hex");
+  const sha = sha256File(outPath);
   const sizeMiB = (readFileSync(outPath).byteLength / (1024 * 1024)).toFixed(2);
   console.log(
     JSON.stringify(
@@ -141,6 +503,7 @@ try {
         sha256: sha,
         embeddedBunWorker: true,
         embeddedPostrust: Boolean(postrustBin),
+        embeddedGotrue: Boolean(gotrueBin),
         embeddedPostgres: Boolean(postgresDir),
       },
       null,

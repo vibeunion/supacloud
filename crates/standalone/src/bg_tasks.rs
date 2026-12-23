@@ -1,0 +1,1026 @@
+//! Dynamic Edge Function metadata (`verify_jwt`, `version`, `background_routes`, `schedule`)
+//! and in-process PostgreSQL `public.project_tasks` async queue + `croner` cron scheduler
+//! for `supacloud-standalone`.
+//!
+//! Provides 100% hosted contract parity with `supacloud-data-gateway` (`202 Accepted`,
+//! `x-supacloud-task-id`, `idempotency-key` deduplication, `SECRETS_ENCRYPTION_KEY`
+//! `encrypt_secret_v1` envelope protection) and `supacloud-worker-supervisor` (exponential
+//! backoff retries + scheduled cron dispatch).
+
+use crate::project_state::ResolvedStandaloneCredential;
+use crate::worker_host::WorkerHostState;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use croner::parser::{CronParser, Seconds};
+use croner::Cron;
+use deadpool_postgres::Pool;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use supacloud_runtime_core::proxy_stream::sanitize_proxy_request_headers;
+use supacloud_runtime_core::security::{decrypt_secret_v1, encrypt_secret_v1};
+use tokio::sync::Notify;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FunctionPolicySpec {
+    pub verify_jwt: bool,
+    pub version: String,
+    pub background_routes: Vec<String>,
+    pub schedule: Option<String>,
+}
+
+impl FunctionPolicySpec {
+    pub fn default_secure() -> Self {
+        Self {
+            verify_jwt: true,
+            version: "1".to_owned(),
+            background_routes: Vec::new(),
+            schedule: None,
+        }
+    }
+}
+
+pub fn normalize_route_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return "/".to_owned();
+    }
+    let with_slash = if trimmed.starts_with('/') {
+        trimmed.to_owned()
+    } else {
+        format!("/{trimmed}")
+    };
+    let stripped = with_slash.trim_end_matches('/');
+    if stripped.is_empty() {
+        "/".to_owned()
+    } else {
+        stripped.to_owned()
+    }
+}
+
+pub fn route_pattern_matches(subpath: &str, pattern: &str) -> bool {
+    let clean_sub = normalize_route_path(subpath);
+    if let Some(prefix) = pattern.trim().strip_suffix("/*") {
+        let norm_prefix = normalize_route_path(prefix);
+        if norm_prefix == "/" {
+            return true;
+        }
+        return clean_sub == norm_prefix || clean_sub.starts_with(&format!("{norm_prefix}/"));
+    }
+    let norm_pat = normalize_route_path(pattern);
+    if norm_pat == "/" {
+        return clean_sub == "/";
+    }
+    clean_sub == norm_pat || clean_sub.starts_with(&format!("{norm_pat}/"))
+}
+
+/// Resolves merged function policies across `supabase/config.toml`,
+/// `<functions_dir>/.project-release.json`, `<functions_dir>/<slug>.config.json`,
+/// and `<functions_dir>/<slug>/function.json`.
+pub fn load_project_function_policies(
+    project_dir: &Path,
+    functions_dir: &Path,
+) -> BTreeMap<String, FunctionPolicySpec> {
+    let mut map = parse_config_toml_functions(project_dir);
+
+    // 1. `.project-release.json`
+    let release_candidates = [
+        functions_dir.join(".project-release.json"),
+        project_dir.join(".project-release.json"),
+    ];
+    for rel_path in release_candidates {
+        if let Ok(raw) = fs::read_to_string(&rel_path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                merge_release_json(&mut map, &val);
+            }
+        }
+    }
+
+    // 2. Per-function `<slug>.config.json` and `<slug>/function.json`
+    if let Ok(entries) = fs::read_dir(functions_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            if let Some(slug) = fname.strip_suffix(".config.json") {
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                        merge_single_function_json(&mut map, slug, &val);
+                    }
+                }
+            } else if p.is_dir() && !fname.starts_with('.') && !fname.starts_with('_') {
+                let fn_json = p.join("function.json");
+                if let Ok(raw) = fs::read_to_string(&fn_json) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                        merge_single_function_json(&mut map, &fname, &val);
+                    }
+                }
+            }
+        }
+    }
+
+    map
+}
+
+fn merge_release_json(out: &mut BTreeMap<String, FunctionPolicySpec>, root: &Value) {
+    if let Some(members) = root.get("members").and_then(Value::as_array) {
+        for item in members {
+            let slug = item
+                .get("slug")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !slug.is_empty() {
+                merge_single_function_json(out, slug, item);
+            }
+        }
+    }
+    if let Some(fns) = root.get("functions").and_then(Value::as_object) {
+        for (slug, cfg) in fns {
+            merge_single_function_json(out, slug, cfg);
+        }
+    }
+}
+
+fn merge_single_function_json(
+    out: &mut BTreeMap<String, FunctionPolicySpec>,
+    slug: &str,
+    val: &Value,
+) {
+    let entry = out
+        .entry(slug.to_owned())
+        .or_insert_with(FunctionPolicySpec::default_secure);
+    let inner = val.get("config").unwrap_or(val);
+
+    if let Some(vj) = inner
+        .get("verify_jwt")
+        .or_else(|| inner.get("verifyJwt"))
+        .or_else(|| val.get("verify_jwt"))
+        .and_then(Value::as_bool)
+    {
+        entry.verify_jwt = vj;
+    }
+    if let Some(ver) = val
+        .get("version")
+        .or_else(|| inner.get("version"))
+        .and_then(|v| {
+            v.as_str()
+                .map(ToOwned::to_owned)
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+        })
+    {
+        if !ver.trim().is_empty() {
+            entry.version = ver;
+        }
+    }
+    if let Some(arr) = inner
+        .get("background_routes")
+        .or_else(|| inner.get("backgroundRoutes"))
+        .or_else(|| val.get("background_routes"))
+        .and_then(Value::as_array)
+    {
+        let routes: Vec<String> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if !routes.is_empty() {
+            entry.background_routes = routes;
+        }
+    }
+    if let Some(sched) = inner
+        .get("schedule")
+        .or_else(|| inner.get("cron"))
+        .or_else(|| val.get("schedule"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        entry.schedule = Some(sched.to_owned());
+    }
+}
+
+fn parse_config_toml_functions(project_dir: &Path) -> BTreeMap<String, FunctionPolicySpec> {
+    let mut out = BTreeMap::new();
+    let cfg_path = project_dir.join("supabase").join("config.toml");
+    let Ok(raw) = fs::read_to_string(cfg_path) else {
+        return out;
+    };
+    let mut current_fn: Option<String> = None;
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let section = trimmed[1..trimmed.len() - 1].trim();
+            current_fn = section
+                .strip_prefix("functions.")
+                .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_owned());
+            if let Some(ref slug) = current_fn {
+                out.entry(slug.clone())
+                    .or_insert_with(FunctionPolicySpec::default_secure);
+            }
+            continue;
+        }
+        let Some(ref slug) = current_fn else {
+            continue;
+        };
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        let entry = out
+            .entry(slug.clone())
+            .or_insert_with(FunctionPolicySpec::default_secure);
+        match key {
+            "verify_jwt" => {
+                entry.verify_jwt = val != "false";
+            }
+            "schedule" | "cron" => {
+                let s = val.trim_matches('"').trim_matches('\'').trim();
+                if !s.is_empty() {
+                    entry.schedule = Some(s.to_owned());
+                }
+            }
+            "background_routes" => {
+                if let Some(inner) = val.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    let routes: Vec<String> = inner
+                        .split(',')
+                        .map(|item| item.trim().trim_matches('"').trim_matches('\'').trim())
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    if !routes.is_empty() {
+                        entry.background_routes = routes;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn parse_vixie_cron(expr: &str) -> Option<Cron> {
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return None;
+    }
+    CronParser::builder()
+        .seconds(Seconds::Disallowed)
+        .dom_and_dow(false)
+        .build()
+        .parse(&fields.join(" "))
+        .ok()
+}
+
+pub struct BackgroundTaskEngine {
+    pub pool: Pool,
+    pub project_dir: PathBuf,
+    pub functions_dir: PathBuf,
+    pub project_ref: String,
+    pub notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl BackgroundTaskEngine {
+    pub fn new(
+        pool: Pool,
+        project_dir: PathBuf,
+        functions_dir: PathBuf,
+        project_ref: String,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            project_dir,
+            functions_dir,
+            project_ref,
+            notify: Arc::new(Notify::new()),
+            stopped: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        self.notify.notify_waiters();
+    }
+
+    pub fn start_loops(self: &Arc<Self>, worker: Arc<WorkerHostState>) {
+        let engine_q = self.clone();
+        let worker_q = worker.clone();
+        tokio::spawn(async move {
+            loop {
+                if engine_q.stopped.load(Ordering::Relaxed) {
+                    break;
+                }
+                let processed = engine_q.drain_ready_tasks(&worker_q).await;
+                if processed == 0 {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(750),
+                        engine_q.notify.notified(),
+                    )
+                    .await;
+                }
+            }
+        });
+
+        let engine_c = self.clone();
+        tokio::spawn(async move {
+            let mut last_checked_minute: u64 = 0;
+            loop {
+                if engine_c.stopped.load(Ordering::Relaxed) {
+                    break;
+                }
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let cur_min = now_ms / 60_000;
+                if cur_min != last_checked_minute {
+                    last_checked_minute = cur_min;
+                    engine_c.evaluate_cron_schedules(cur_min * 60_000).await;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+    }
+
+    async fn evaluate_cron_schedules(&self, aligned_ms: u64) {
+        let Ok(ms_i64) = i64::try_from(aligned_ms) else {
+            return;
+        };
+        let Ok(ts) = Timestamp::from_millisecond(ms_i64) else {
+            return;
+        };
+        let zdt = ZonedDateTime::new(ts, TimeZone::UTC);
+        let policies = load_project_function_policies(&self.project_dir, &self.functions_dir);
+        let mut fired_any = false;
+
+        for (slug, spec) in policies {
+            let Some(ref expr) = spec.schedule else {
+                continue;
+            };
+            let Some(cron) = parse_vixie_cron(expr) else {
+                continue;
+            };
+            if !cron.is_time_matching(&zdt).unwrap_or(false) {
+                continue;
+            }
+            let idem = format!("cron:{slug}:{}", aligned_ms / 60_000);
+            let task_id = Uuid::new_v4().to_string();
+            let envelope = json!({
+                "__supacloud_bg_envelope": true,
+                "function_version": spec.version,
+                "idempotency_key": idem,
+                "scheduled": true,
+                "schedule": expr,
+                "headers": { "content-type": "application/json", "x-supacloud-scheduled": "true" },
+                "auth": { "kind": "service_role", "invoker_role": "service_role" },
+                "body": json!({ "scheduled_at": ts.to_string(), "function": slug }).to_string(),
+            })
+            .to_string();
+
+            if let Ok(db) = self.pool.get().await {
+                let inserted = db
+                    .execute(
+                        "INSERT INTO public.project_tasks (
+                            id, project_ref, task_type, function_slug, function_version,
+                            method, path, status, attempt, max_attempts, timeout_sec,
+                            idempotency_key, invoker_role, payload
+                         )
+                         VALUES ($1::text::uuid, $2, 'scheduled_function', $3, $4, 'POST', '/', 'pending', 0, 3, 300, $5, 'service_role', $6::text::jsonb)
+                         ON CONFLICT DO NOTHING",
+                        &[
+                            &task_id,
+                            &self.project_ref,
+                            &slug,
+                            &spec.version,
+                            &idem,
+                            &envelope,
+                        ],
+                    )
+                    .await
+                    .unwrap_or(0);
+                if inserted > 0 {
+                    fired_any = true;
+                }
+            }
+        }
+        if fired_any {
+            self.notify.notify_one();
+        }
+    }
+
+    pub async fn drain_ready_tasks(&self, worker: &WorkerHostState) -> usize {
+        let Ok(mut conn) = self.pool.get().await else {
+            return 0;
+        };
+        let mut count = 0usize;
+
+        while count < 16 {
+            let claimed = {
+                let Ok(tx) = conn.transaction().await else {
+                    break;
+                };
+                let row_opt = tx
+                    .query_opt(
+                        "WITH next_task AS (
+                           SELECT id
+                           FROM public.project_tasks
+                           WHERE project_ref = $1
+                             AND status = 'pending'
+                             AND next_run_at <= now()
+                           ORDER BY created_at ASC
+                           LIMIT 1
+                           FOR UPDATE SKIP LOCKED
+                         )
+                         UPDATE public.project_tasks t
+                         SET status = 'running',
+                             attempt = t.attempt + 1,
+                             started_at = COALESCE(t.started_at, now()),
+                             updated_at = now()
+                         FROM next_task
+                         WHERE t.id = next_task.id
+                         RETURNING t.id::text, t.function_slug, t.method, t.path, t.attempt, t.max_attempts, t.payload::text",
+                        &[&self.project_ref],
+                    )
+                    .await
+                    .ok()
+                    .flatten();
+                let _ = tx.commit().await;
+                row_opt
+            };
+
+            let Some(row) = claimed else {
+                break;
+            };
+            count += 1;
+
+            let task_id: String = row.get(0);
+            let slug: String = row.get(1);
+            let method_str: String = row.get(2);
+            let path_with_q: String = row.get(3);
+            let attempt: i32 = row.get(4);
+            let max_attempts: i32 = row.get(5);
+            let payload_raw: String = row.get(6);
+
+            let exec_res = execute_claimed_task(
+                worker,
+                &task_id,
+                &slug,
+                &method_str,
+                &path_with_q,
+                &payload_raw,
+            )
+            .await;
+
+            match exec_res {
+                Ok(http_status) if (200..400).contains(&http_status) => {
+                    let _ = conn
+                        .execute(
+                            "UPDATE public.project_tasks
+                             SET status = 'completed',
+                                 result_status = $2,
+                                 last_error = NULL,
+                                 completed_at = now(),
+                                 updated_at = now()
+                             WHERE id = $1::text::uuid",
+                            &[&task_id, &i32::from(http_status)],
+                        )
+                        .await;
+                }
+                Ok(http_status) => {
+                    let err_msg = format!("Edge function returned HTTP {http_status}");
+                    let retryable = http_status >= 500 || http_status == 429;
+                    self.record_task_failure(
+                        &conn,
+                        &task_id,
+                        attempt,
+                        max_attempts,
+                        Some(i32::from(http_status)),
+                        &err_msg,
+                        retryable,
+                    )
+                    .await;
+                }
+                Err(err_msg) => {
+                    self.record_task_failure(
+                        &conn,
+                        &task_id,
+                        attempt,
+                        max_attempts,
+                        None,
+                        &err_msg,
+                        true,
+                    )
+                    .await;
+                }
+            }
+        }
+        count
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_task_failure(
+        &self,
+        conn: &deadpool_postgres::Object,
+        task_id: &str,
+        attempt: i32,
+        max_attempts: i32,
+        status_code: Option<i32>,
+        err_msg: &str,
+        retryable: bool,
+    ) {
+        if retryable && attempt < max_attempts {
+            let backoff_secs = (1_i32 << attempt.clamp(0, 6)).min(60);
+            let _ = conn
+                .execute(
+                    "UPDATE public.project_tasks
+                     SET status = 'pending',
+                         result_status = $2,
+                         last_error = $3,
+                         next_run_at = now() + make_interval(secs => $4),
+                         updated_at = now()
+                     WHERE id = $1::text::uuid",
+                    &[&task_id, &status_code, &err_msg, &backoff_secs],
+                )
+                .await;
+        } else {
+            let _ = conn
+                .execute(
+                    "UPDATE public.project_tasks
+                     SET status = 'failed',
+                         result_status = $2,
+                         last_error = $3,
+                         completed_at = now(),
+                         updated_at = now()
+                     WHERE id = $1::text::uuid",
+                    &[&task_id, &status_code, &err_msg],
+                )
+                .await;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enqueue_http_background_invocation(
+        &self,
+        slug: &str,
+        function_version: &str,
+        method: &Method,
+        path_with_query: &str,
+        headers: &HeaderMap,
+        cred: &ResolvedStandaloneCredential,
+        body: &Bytes,
+    ) -> Response {
+        let max_bg_bytes = std::env::var("SUPACLOUD_BG_MAX_PAYLOAD_BYTES")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|n| n.clamp(1024, 4 * 1024 * 1024))
+            .unwrap_or(256 * 1024);
+        if body.len() > max_bg_bytes {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({
+                    "error_code": "PAYLOAD_TOO_LARGE",
+                    "message": format!("Background payload exceeds {max_bg_bytes} bytes")
+                })),
+            )
+                .into_response();
+        }
+
+        let idempotency_key = headers
+            .get("idempotency-key")
+            .or_else(|| headers.get("x-supacloud-idempotency-key"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if idempotency_key.is_some_and(|s| s.len() > 255) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error_code": "INVALID_IDEMPOTENCY_KEY",
+                    "message": "Idempotency key must not exceed 255 characters"
+                })),
+            )
+                .into_response();
+        }
+
+        let correlation_id = headers
+            .get("x-supacloud-correlation-id")
+            .or_else(|| headers.get("x-correlation-id"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let business_task_id = headers
+            .get("x-supacloud-business-task-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let metadata_val = if let Some(raw_meta) = headers
+            .get("x-supacloud-task-metadata")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if raw_meta.len() > 64 * 1024 {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error_code": "INVALID_TASK_METADATA",
+                        "message": "Task metadata header exceeds 64 KiB"
+                    })),
+                )
+                    .into_response();
+            }
+            let Some(obj) = serde_json::from_str::<Value>(raw_meta)
+                .ok()
+                .filter(Value::is_object)
+            else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error_code": "INVALID_TASK_METADATA",
+                        "message": "x-supacloud-task-metadata must be a valid JSON object"
+                    })),
+                )
+                    .into_response();
+            };
+            obj
+        } else {
+            json!({})
+        };
+
+        let Ok(db) = self.pool.get().await else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+
+        let request_id = Uuid::new_v4().to_string();
+        if let Some(idem) = idempotency_key {
+            if let Ok(Some(existing)) = db
+                .query_opt(
+                    "SELECT id::text, status, attempt, max_attempts
+                     FROM public.project_tasks
+                     WHERE project_ref = $1
+                       AND task_type = 'edge_function'
+                       AND idempotency_key = $2
+                     ORDER BY created_at DESC
+                     LIMIT 1",
+                    &[&self.project_ref, &idem],
+                )
+                .await
+            {
+                let existing_id: String = existing.get(0);
+                let st: String = existing.get(1);
+                let att: i32 = existing.get(2);
+                let max_att: i32 = existing.get(3);
+                return build_accepted_task_response(
+                    &existing_id,
+                    &request_id,
+                    &st,
+                    &self.project_ref,
+                    slug,
+                    function_version,
+                    att,
+                    max_att,
+                );
+            }
+        }
+
+        let mut fwd_headers = serde_json::Map::new();
+        let mut sanitized = HeaderMap::new();
+        sanitize_proxy_request_headers(headers, &mut sanitized);
+        for (name, val) in &sanitized {
+            let lower = name.as_str().to_ascii_lowercase();
+            if matches!(lower.as_str(), "authorization" | "apikey" | "cookie") {
+                continue;
+            }
+            if let Ok(vs) = val.to_str() {
+                fwd_headers.insert(lower, Value::String(vs.to_owned()));
+            }
+        }
+
+        let enc_key = std::env::var("SECRETS_ENCRYPTION_KEY")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| s.len() >= 32);
+        let maybe_encrypt = |plain: &str| -> String {
+            if let Some(ref k) = enc_key {
+                encrypt_secret_v1(plain, k).unwrap_or_else(|_| plain.to_owned())
+            } else {
+                plain.to_owned()
+            }
+        };
+
+        let mut auth_obj = serde_json::Map::new();
+        auth_obj.insert("invoker_role".to_owned(), Value::String(cred.role.clone()));
+        auth_obj.insert(
+            "apikey_kind".to_owned(),
+            Value::String(cred.apikey_kind.to_owned()),
+        );
+        if let Some(ref sub) = cred.sub {
+            auth_obj.insert("invoker_user_id".to_owned(), Value::String(sub.clone()));
+        }
+        if let Some(a) = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        {
+            auth_obj.insert(
+                "authorization".to_owned(),
+                Value::String(maybe_encrypt(a.trim())),
+            );
+        }
+        if let Some(k) = headers.get("apikey").and_then(|v| v.to_str().ok()) {
+            auth_obj.insert("apikey".to_owned(), Value::String(maybe_encrypt(k.trim())));
+        }
+
+        let task_id = Uuid::new_v4().to_string();
+        let envelope = json!({
+            "__supacloud_bg_envelope": true,
+            "function_version": function_version,
+            "idempotency_key": idempotency_key,
+            "correlation_id": correlation_id,
+            "business_task_id": business_task_id,
+            "invoker_user_id": cred.sub,
+            "metadata": metadata_val,
+            "headers": Value::Object(fwd_headers),
+            "auth": Value::Object(auth_obj),
+            "body": String::from_utf8_lossy(body),
+            "trace_id": request_id,
+        })
+        .to_string();
+
+        if let Err(e) = db
+            .execute(
+                "INSERT INTO public.project_tasks (
+                    id, project_ref, task_type, function_slug, function_version,
+                    method, path, status, attempt, max_attempts, timeout_sec,
+                    idempotency_key, correlation_id, business_task_id,
+                    invoker_role, invoker_user_id, metadata, payload
+                 )
+                 VALUES (
+                    $1::text::uuid, $2, 'edge_function', $3, $4,
+                    $5, $6, 'pending', 0, 3, 300,
+                    $7, $8, $9,
+                    $10, $11, $12::text::jsonb, $13::text::jsonb
+                 )",
+                &[
+                    &task_id,
+                    &self.project_ref,
+                    &slug,
+                    &function_version,
+                    &method.as_str(),
+                    &path_with_query,
+                    &idempotency_key,
+                    &correlation_id,
+                    &business_task_id,
+                    &cred.role,
+                    &cred.sub,
+                    &metadata_val.to_string(),
+                    &envelope,
+                ],
+            )
+            .await
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "TASK_ENQUEUE_FAILED", "message": e.to_string() })),
+            )
+                .into_response();
+        }
+
+        self.notify.notify_one();
+        build_accepted_task_response(
+            &task_id,
+            &request_id,
+            "pending",
+            &self.project_ref,
+            slug,
+            function_version,
+            0,
+            3,
+        )
+    }
+
+    pub async fn get_task_json(&self, task_id: &str) -> Option<Value> {
+        let _ = Uuid::parse_str(task_id).ok()?;
+        let db = self.pool.get().await.ok()?;
+        let row = db
+            .query_opt(
+                "SELECT id::text, project_ref, task_type, function_slug, function_version,
+                        method, path, status, attempt, max_attempts, result_status, last_error,
+                        idempotency_key, correlation_id, business_task_id,
+                        created_at::text, updated_at::text, completed_at::text
+                 FROM public.project_tasks
+                 WHERE id = $1::text::uuid",
+                &[&task_id],
+            )
+            .await
+            .ok()??;
+        Some(json!({
+            "task_id": row.get::<_, String>(0),
+            "project_ref": row.get::<_, String>(1),
+            "task_type": row.get::<_, String>(2),
+            "function_slug": row.get::<_, String>(3),
+            "function_version": row.get::<_, String>(4),
+            "method": row.get::<_, String>(5),
+            "path": row.get::<_, String>(6),
+            "status": row.get::<_, String>(7),
+            "attempt": row.get::<_, i32>(8),
+            "max_attempts": row.get::<_, i32>(9),
+            "result_status": row.get::<_, Option<i32>>(10),
+            "last_error": row.get::<_, Option<String>>(11),
+            "idempotency_key": row.get::<_, Option<String>>(12),
+            "correlation_id": row.get::<_, Option<String>>(13),
+            "business_task_id": row.get::<_, Option<String>>(14),
+            "created_at": row.get::<_, String>(15),
+            "updated_at": row.get::<_, String>(16),
+            "completed_at": row.get::<_, Option<String>>(17),
+        }))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_accepted_task_response(
+    task_id: &str,
+    request_id: &str,
+    status: &str,
+    project_ref: &str,
+    slug: &str,
+    function_version: &str,
+    attempt: i32,
+    max_attempts: i32,
+) -> Response {
+    let mut resp = (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "accepted": true,
+            "task_id": task_id,
+            "request_id": request_id,
+            "status": status,
+            "project_ref": project_ref,
+            "function_slug": slug,
+            "function_version": function_version,
+            "attempt": attempt,
+            "max_attempts": max_attempts,
+        })),
+    )
+        .into_response();
+    if let Ok(hv) = HeaderValue::from_str(task_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-supacloud-task-id"), hv);
+    }
+    resp
+}
+
+async fn execute_claimed_task(
+    worker: &WorkerHostState,
+    task_id: &str,
+    slug: &str,
+    method_str: &str,
+    path_with_query: &str,
+    payload_raw: &str,
+) -> Result<u16, String> {
+    let (port, worker_token) = worker.ensure_worker().await?;
+    let envelope: Value = serde_json::from_str(payload_raw).unwrap_or_else(|_| json!({}));
+
+    let clean_suffix = if path_with_query == "/" || path_with_query.is_empty() {
+        String::new()
+    } else if path_with_query.starts_with("/?") {
+        path_with_query[1..].to_owned()
+    } else if path_with_query.starts_with('/') {
+        path_with_query.to_owned()
+    } else {
+        format!("/{path_with_query}")
+    };
+
+    let target = format!(
+        "http://127.0.0.1:{port}/{}/{slug}{clean_suffix}",
+        worker.project_ref
+    );
+    let req_method =
+        reqwest::Method::from_bytes(method_str.as_bytes()).unwrap_or(reqwest::Method::POST);
+
+    let enc_key = std::env::var("SECRETS_ENCRYPTION_KEY")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.len() >= 32);
+    let maybe_decrypt = |val: &str| -> String {
+        if let Some(ref k) = enc_key {
+            decrypt_secret_v1(val, k).unwrap_or_else(|_| val.to_owned())
+        } else {
+            val.to_owned()
+        }
+    };
+
+    let mut builder = worker
+        .http
+        .request(req_method, &target)
+        .header("x-supacloud-worker-token", worker_token)
+        .header("x-project-ref", &worker.project_ref)
+        .header("x-supacloud-background-task", "true")
+        .header("x-supacloud-task-id", task_id);
+
+    if let Some(hdrs) = envelope.get("headers").and_then(Value::as_object) {
+        for (k, v) in hdrs {
+            if let Some(vs) = v.as_str() {
+                builder = builder.header(k.as_str(), vs);
+            }
+        }
+    }
+    if let Some(auth) = envelope.get("auth").and_then(Value::as_object) {
+        if let Some(authz) = auth.get("authorization").and_then(Value::as_str) {
+            builder = builder.header("authorization", maybe_decrypt(authz));
+        } else if auth.get("invoker_role").and_then(Value::as_str) == Some("service_role") {
+            builder = builder.header(
+                "authorization",
+                format!("Bearer {}", worker.service_role_key),
+            );
+        }
+        if let Some(ak) = auth.get("apikey").and_then(Value::as_str) {
+            builder = builder.header("apikey", maybe_decrypt(ak));
+        }
+        if let Some(uid) = auth.get("invoker_user_id").and_then(Value::as_str) {
+            builder = builder.header("x-supacloud-jwt-sub", uid);
+        }
+    }
+
+    if let Some(body_str) = envelope.get("body").and_then(Value::as_str) {
+        if !body_str.is_empty() {
+            builder = builder.body(body_str.to_owned());
+        }
+    }
+
+    let resp = builder.send().await.map_err(|e| e.to_string())?;
+    Ok(resp.status().as_u16())
+}
+
+pub fn legacy_unauthenticated_slugs(project_dir: &Path, functions_dir: &Path) -> BTreeSet<String> {
+    load_project_function_policies(project_dir, functions_dir)
+        .into_iter()
+        .filter_map(|(slug, spec)| (!spec.verify_jwt).then_some(slug))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_config_toml_and_release_json_background_routes_and_schedules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let supa = tmp.path().join("supabase");
+        let fns = supa.join("functions");
+        fs::create_dir_all(&fns).unwrap();
+        fs::write(
+            supa.join("config.toml"),
+            r#"
+[functions.health]
+verify_jwt = false
+
+[functions.tasks-worker]
+background_routes = ["/jobs/*", "/export"]
+schedule = "*/5 * * * *"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            fns.join(".project-release.json"),
+            r#"{"members":[{"slug":"tasks-worker","version":"42","config":{"verify_jwt":true,"background_routes":["/jobs/*","/batch"]}}]}"#,
+        )
+        .unwrap();
+
+        let policies = load_project_function_policies(tmp.path(), &fns);
+        assert!(!policies.get("health").unwrap().verify_jwt);
+        let tw = policies.get("tasks-worker").unwrap();
+        assert_eq!(tw.version, "42");
+        assert_eq!(tw.schedule.as_deref(), Some("*/5 * * * *"));
+        assert!(tw
+            .background_routes
+            .iter()
+            .any(|p| route_pattern_matches("/jobs/123", p)));
+        assert!(tw
+            .background_routes
+            .iter()
+            .any(|p| route_pattern_matches("/batch", p)));
+        assert!(!tw
+            .background_routes
+            .iter()
+            .any(|p| route_pattern_matches("/sync", p)));
+        assert!(parse_vixie_cron("*/5 * * * *").is_some());
+    }
+}

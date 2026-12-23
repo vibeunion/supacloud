@@ -1,17 +1,27 @@
-//! Project state directory, deterministic secrets, JWT minting, Vibecoding Agent handoff
-//! contract (strictly omitting `service_role`), and loopback control discovery.
+//! Project state directory, deterministic secrets, JWT & `sb_*` opaque API key minting,
+//! unified credential resolution, Vibecoding Agent handoff contract (strictly omitting
+//! `service_role` / `sb_secret_*`), and loopback control discovery.
 
+use axum::http::HeaderMap;
+use hmac::{Hmac, Mac};
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::Sha256;
 use std::fs;
 use std::path::{Path, PathBuf};
+use supacloud_dataplane_core::auth_kernel::{
+    classify_opaque_key, constant_time_eq_str, OpaqueKeyKind,
+};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+type HmacSha256 = Hmac<Sha256>;
+
 pub const DEFAULT_STANDALONE_PORT: u16 = 54321;
+const LOCAL_KEY_EXP_UNIX: u64 = 2_050_000_000;
 
 #[derive(Debug, Clone)]
 pub struct ProjectPaths {
@@ -33,14 +43,33 @@ pub struct ProjectSecrets {
     pub project_ref: String,
     pub jwt_secret: String,
     pub control_token: String,
+    #[serde(default)]
+    pub publishable_key: String,
+    #[serde(default)]
+    pub secret_key: String,
 }
 
-/// Exact Vibecoding Agent Contract JSON handoff (`url`, `anon_key`, `next`).
-/// Never carries `service_role`.
+impl ProjectSecrets {
+    pub fn with_derived_opaque_keys(mut self) -> Self {
+        let (pub_k, sec_k) = derive_opaque_keys(&self.project_ref, &self.jwt_secret);
+        if self.publishable_key.trim().is_empty() {
+            self.publishable_key = pub_k;
+        }
+        if self.secret_key.trim().is_empty() {
+            self.secret_key = sec_k;
+        }
+        self
+    }
+}
+
+/// Exact Vibecoding Agent Contract JSON handoff (`url`, `anon_key`, `publishable_key`, `next`).
+/// Strictly omits `service_role` and `sb_secret_*`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentHandoffJson {
     pub url: String,
     pub anon_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publishable_key: Option<String>,
     pub next: Vec<String>,
 }
 
@@ -54,12 +83,49 @@ pub struct LoopbackControlState {
     pub project_ref: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct ResolvedStandaloneCredential {
+    pub role: String,
+    pub sub: Option<String>,
+    pub claims_json: String,
+    pub translated_jwt: String,
+    pub is_service_role: bool,
+    pub apikey_kind: &'static str,
+}
+
 fn random_hex(num_bytes: usize) -> Result<String, String> {
     let rng = SystemRandom::new();
     let mut buf = vec![0u8; num_bytes];
     rng.fill(&mut buf)
         .map_err(|_| "cryptographic RNG unavailable".to_owned())?;
     Ok(hex::encode(buf))
+}
+
+pub fn derive_opaque_keys(project_ref: &str, jwt_secret: &str) -> (String, String) {
+    let clean_ref: String = project_ref
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let safe_ref = if clean_ref.is_empty() {
+        "local"
+    } else {
+        clean_ref.as_str()
+    };
+    let hmac_hex = |domain: &str| -> String {
+        let Ok(mut mac) = HmacSha256::new_from_slice(jwt_secret.as_bytes()) else {
+            return String::new();
+        };
+        mac.update(domain.as_bytes());
+        mac.update(b":");
+        mac.update(safe_ref.as_bytes());
+        hex::encode(mac.finalize().into_bytes())
+    };
+    let pub_suffix = &hmac_hex("supacloud-publishable")[..32];
+    let sec_suffix = &hmac_hex("supacloud-secret")[..40];
+    (
+        format!("sb_publishable_{safe_ref}_{pub_suffix}"),
+        format!("sb_secret_{safe_ref}_{sec_suffix}"),
+    )
 }
 
 pub fn resolve_project_paths(
@@ -137,7 +203,13 @@ pub fn ensure_project_secrets(paths: &ProjectPaths) -> Result<ProjectSecrets, St
         let raw = fs::read_to_string(&paths.secrets_file).map_err(|e| e.to_string())?;
         if let Ok(parsed) = serde_json::from_str::<ProjectSecrets>(&raw) {
             if parsed.jwt_secret.len() >= 32 && !parsed.control_token.is_empty() {
-                return Ok(parsed);
+                let needs_backfill =
+                    parsed.publishable_key.trim().is_empty() || parsed.secret_key.trim().is_empty();
+                let upgraded = parsed.with_derived_opaque_keys();
+                if needs_backfill {
+                    let _ = write_private_json(&paths.secrets_file, &upgraded);
+                }
+                return Ok(upgraded);
             }
         }
         // Compatibility with legacy secrets.json layout (`jwtSecret` camelCase).
@@ -163,7 +235,10 @@ pub fn ensure_project_secrets(paths: &ProjectPaths) -> Result<ProjectSecrets, St
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .unwrap_or(random_hex(24)?),
-                };
+                    publishable_key: String::new(),
+                    secret_key: String::new(),
+                }
+                .with_derived_opaque_keys();
                 write_private_json(&paths.secrets_file, &secrets)?;
                 return Ok(secrets);
             }
@@ -174,7 +249,10 @@ pub fn ensure_project_secrets(paths: &ProjectPaths) -> Result<ProjectSecrets, St
         project_ref: "local".to_owned(),
         jwt_secret: random_hex(32)?,
         control_token: random_hex(24)?,
-    };
+        publishable_key: String::new(),
+        secret_key: String::new(),
+    }
+    .with_derived_opaque_keys();
     write_private_json(&paths.secrets_file, &secrets)?;
     Ok(secrets)
 }
@@ -233,10 +311,8 @@ pub fn mint_user_jwt(
 }
 
 pub fn mint_project_keys(secrets: &ProjectSecrets) -> Result<(String, String), String> {
-    // Deterministic 10-year local API keys derived from project secrets so keys survive restarts.
-    let exp = 2_050_000_000_u64;
-    let anon = mint_role_jwt(&secrets.jwt_secret, "anon", exp)?;
-    let service = mint_role_jwt(&secrets.jwt_secret, "service_role", exp)?;
+    let anon = mint_role_jwt(&secrets.jwt_secret, "anon", LOCAL_KEY_EXP_UNIX)?;
+    let service = mint_role_jwt(&secrets.jwt_secret, "service_role", LOCAL_KEY_EXP_UNIX)?;
     Ok((anon, service))
 }
 
@@ -250,9 +326,139 @@ pub fn verify_project_jwt(raw_token: &str, jwt_secret: &str) -> Result<Value, St
     Ok(decoded.claims)
 }
 
+/// Extracts a raw bearer token, `apikey` header, or `?apikey=` query parameter.
+/// Note: when both `Authorization: Bearer <user_jwt>` and `apikey: sb_publishable_...`
+/// are present (standard `supabase-js` pattern), `Authorization` takes precedence!
+pub fn extract_raw_token_from_headers_or_query(
+    headers: &HeaderMap,
+    query: Option<&str>,
+) -> Option<String> {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let apikey = headers
+        .get("apikey")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(b) = bearer {
+        // If Authorization carries a non-publishable token (e.g. user JWT or sb_secret_*), prefer it.
+        if !matches!(classify_opaque_key(b), OpaqueKeyKind::Publishable) || apikey.is_none() {
+            return Some(b.to_owned());
+        }
+        return Some(b.to_owned());
+    }
+    if let Some(k) = apikey {
+        return Some(k.to_owned());
+    }
+    if let Some(q) = query {
+        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+            if k == "apikey" && !v.trim().is_empty() {
+                return Some(v.trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Resolves either an opaque `sb_publishable_*` / `sb_secret_*` key or an HS256 JWT
+/// into a PostgreSQL RLS principal + translated JWT for upstream Postrust/GoTrue forwarding.
+pub fn resolve_standalone_credential(
+    raw_token: Option<&str>,
+    secrets: &ProjectSecrets,
+) -> Result<ResolvedStandaloneCredential, String> {
+    let Some(token) = raw_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        let anon_jwt = mint_role_jwt(&secrets.jwt_secret, "anon", LOCAL_KEY_EXP_UNIX)?;
+        return Ok(ResolvedStandaloneCredential {
+            role: "anon".to_owned(),
+            sub: None,
+            claims_json: "{\"role\":\"anon\"}".to_owned(),
+            translated_jwt: anon_jwt,
+            is_service_role: false,
+            apikey_kind: "none",
+        });
+    };
+
+    let upgraded = secrets.clone().with_derived_opaque_keys();
+    match classify_opaque_key(token) {
+        OpaqueKeyKind::Publishable => {
+            if !constant_time_eq_str(token, &upgraded.publishable_key) {
+                return Err("Invalid publishable API key".to_owned());
+            }
+            let anon_jwt = mint_role_jwt(&upgraded.jwt_secret, "anon", LOCAL_KEY_EXP_UNIX)?;
+            Ok(ResolvedStandaloneCredential {
+                role: "anon".to_owned(),
+                sub: None,
+                claims_json: json!({ "iss": "supacloud", "role": "anon" }).to_string(),
+                translated_jwt: anon_jwt,
+                is_service_role: false,
+                apikey_kind: "publishable",
+            })
+        }
+        OpaqueKeyKind::Secret => {
+            if !constant_time_eq_str(token, &upgraded.secret_key) {
+                return Err("Invalid secret API key".to_owned());
+            }
+            let svc_jwt = mint_role_jwt(&upgraded.jwt_secret, "service_role", LOCAL_KEY_EXP_UNIX)?;
+            Ok(ResolvedStandaloneCredential {
+                role: "service_role".to_owned(),
+                sub: None,
+                claims_json: json!({ "iss": "supacloud", "role": "service_role" }).to_string(),
+                translated_jwt: svc_jwt,
+                is_service_role: true,
+                apikey_kind: "secret",
+            })
+        }
+        OpaqueKeyKind::UnknownOpaque => Err("Unrecognized sb_* opaque API key".to_owned()),
+        OpaqueKeyKind::Legacy => {
+            let claims = verify_project_jwt(token, &upgraded.jwt_secret)?;
+            let role = claims
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("anon")
+                .to_owned();
+            if !matches!(role.as_str(), "anon" | "authenticated" | "service_role") {
+                return Err(format!("disallowed PostgreSQL role '{role}'"));
+            }
+            let sub = claims
+                .get("sub")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let is_service_role = role == "service_role";
+            Ok(ResolvedStandaloneCredential {
+                role,
+                sub,
+                claims_json: serde_json::to_string(&claims).unwrap_or_else(|_| "{}".to_owned()),
+                translated_jwt: token.to_owned(),
+                is_service_role,
+                apikey_kind: "legacy",
+            })
+        }
+    }
+}
+
 pub fn build_agent_handoff(
     api_url: &str,
     anon_key: &str,
+    project_dir_arg: &str,
+    module_file: Option<&str>,
+) -> AgentHandoffJson {
+    build_agent_handoff_with_publishable(api_url, anon_key, None, project_dir_arg, module_file)
+}
+
+pub fn build_agent_handoff_with_publishable(
+    api_url: &str,
+    anon_key: &str,
+    publishable_key: Option<&str>,
     project_dir_arg: &str,
     module_file: Option<&str>,
 ) -> AgentHandoffJson {
@@ -260,6 +466,9 @@ pub fn build_agent_handoff(
     AgentHandoffJson {
         url: api_url.trim_end_matches('/').to_owned(),
         anon_key: anon_key.to_owned(),
+        publishable_key: publishable_key
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned),
         next: vec![
             format!("supacloud migrate --project-dir {project_dir_arg}"),
             format!("supacloud complete --project-dir {project_dir_arg} --module-file {mod_path}"),
@@ -272,24 +481,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn agent_handoff_never_contains_service_role_and_keys_are_deterministic() {
+    fn agent_handoff_never_contains_service_role_and_opaque_keys_resolve_cleanly() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = resolve_project_paths(tmp.path(), None, None, None);
         let s1 = ensure_project_secrets(&paths).unwrap();
         let s2 = ensure_project_secrets(&paths).unwrap();
         assert_eq!(s1.jwt_secret, s2.jwt_secret);
+        assert!(s1.publishable_key.starts_with("sb_publishable_"));
+        assert!(s1.secret_key.starts_with("sb_secret_"));
+        assert_eq!(s1.publishable_key, s2.publishable_key);
+        assert_eq!(s1.secret_key, s2.secret_key);
 
         let (anon1, svc1) = mint_project_keys(&s1).unwrap();
         let (anon2, _) = mint_project_keys(&s2).unwrap();
         assert_eq!(anon1, anon2);
         assert_ne!(anon1, svc1);
 
-        let handoff = build_agent_handoff("http://127.0.0.1:54321", &anon1, ".", None);
+        let pub_cred = resolve_standalone_credential(Some(&s1.publishable_key), &s1).unwrap();
+        assert_eq!(pub_cred.role, "anon");
+        assert!(!pub_cred.is_service_role);
+        assert_eq!(pub_cred.apikey_kind, "publishable");
+
+        let sec_cred = resolve_standalone_credential(Some(&s1.secret_key), &s1).unwrap();
+        assert_eq!(sec_cred.role, "service_role");
+        assert!(sec_cred.is_service_role);
+        assert_eq!(sec_cred.apikey_kind, "secret");
+
+        assert!(resolve_standalone_credential(Some("sb_secret_local_tampered"), &s1).is_err());
+
+        let handoff = build_agent_handoff_with_publishable(
+            "http://127.0.0.1:54321",
+            &anon1,
+            Some(&s1.publishable_key),
+            ".",
+            None,
+        );
         let serialized = serde_json::to_string(&handoff).unwrap();
         assert!(!serialized.contains(&svc1));
+        assert!(!serialized.contains(&s1.secret_key));
         assert!(!serialized.contains("service_role"));
-
-        let claims = verify_project_jwt(&anon1, &s1.jwt_secret).unwrap();
-        assert_eq!(claims["role"], "anon");
+        assert!(!serialized.contains("sb_secret_"));
     }
 }

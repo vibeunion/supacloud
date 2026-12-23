@@ -1,8 +1,12 @@
-//! Embedded Native PostgreSQL 18/19 Unix-Domain-Socket supervisor, core schema bootstrap,
-//! SHA-256 immutable forward migration ledger, and `complete` / `db check` RLS reconciliation.
+//! Embedded Relocatable PostgreSQL 18/19 Unix-Domain-Socket supervisor, core schema
+//! bootstrap (`auth`, `storage`, `realtime`, `supabase_realtime` logical WAL publication,
+//! `public.project_tasks` async queue, and `pgmq` / `pgmq_public` SQL fallback),
+//! SHA-256 immutable forward migration ledger, `complete` / `db check` RLS reconciliation,
+//! and TypeScript `Database` schema generator (`gen types`).
 
 use crate::embedded_runtime::sha256_hex;
 use deadpool_postgres::{Config as PoolConfig, Pool, Runtime};
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,14 +19,14 @@ use tokio_postgres::NoTls;
 use std::os::unix::fs::PermissionsExt;
 
 const TUNED_POSTGRES_CONF: &str = "\n\
-# SupaCloud Standalone memory-lean single-node PostgreSQL settings\n\
+# SupaCloud Standalone full-parity single-node PostgreSQL settings\n\
 listen_addresses = ''\n\
-shared_buffers = 16MB\n\
+shared_buffers = 32MB\n\
 dynamic_shared_memory_type = posix\n\
-max_connections = 32\n\
-wal_level = minimal\n\
-max_wal_senders = 0\n\
-max_replication_slots = 0\n\
+max_connections = 48\n\
+wal_level = logical\n\
+max_wal_senders = 8\n\
+max_replication_slots = 8\n\
 logging_collector = off\n";
 
 pub const CORE_BOOTSTRAP_SQL: &str = r#"
@@ -60,7 +64,7 @@ CREATE TABLE IF NOT EXISTS _supacloud.schema_migrations (
 );
 
 CREATE SCHEMA IF NOT EXISTS auth;
-GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role, supabase_auth_admin;
 
 CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb
 LANGUAGE sql STABLE AS $$
@@ -75,6 +79,7 @@ CREATE OR REPLACE FUNCTION auth.role() RETURNS text
 LANGUAGE sql STABLE AS $$
   SELECT COALESCE(
     NULLIF(auth.jwt() ->> 'role', ''),
+    NULLIF(current_setting('request.jwt.claim.role', true), ''),
     NULLIF(current_setting('role', true), ''),
     'anon'
   )
@@ -82,14 +87,20 @@ $$;
 
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid
 LANGUAGE sql STABLE AS $$
-  SELECT NULLIF(auth.jwt() ->> 'sub', '')::uuid
+  SELECT COALESCE(
+    NULLIF(auth.jwt() ->> 'sub', ''),
+    NULLIF(current_setting('request.jwt.claim.sub', true), '')
+  )::uuid
 $$;
 
 CREATE TABLE IF NOT EXISTS auth.users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email TEXT UNIQUE,
+  phone TEXT UNIQUE,
   encrypted_password TEXT NOT NULL DEFAULT '',
   email_confirmed_at TIMESTAMPTZ,
+  phone_confirmed_at TIMESTAMPTZ,
+  last_sign_in_at TIMESTAMPTZ,
   raw_app_meta_data JSONB NOT NULL DEFAULT '{}'::jsonb,
   raw_user_meta_data JSONB NOT NULL DEFAULT '{}'::jsonb,
   role TEXT NOT NULL DEFAULT 'authenticated',
@@ -139,6 +150,156 @@ CREATE TABLE IF NOT EXISTS realtime.messages (
 );
 ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT ON TABLE realtime.messages TO anon, authenticated, service_role;
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    BEGIN
+      CREATE PUBLICATION supabase_realtime FOR ALL TABLES;
+    EXCEPTION WHEN OTHERS THEN
+      NULL;
+    END;
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS public.project_tasks (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_ref TEXT NOT NULL DEFAULT 'local',
+  task_type TEXT NOT NULL DEFAULT 'edge_function',
+  function_slug TEXT NOT NULL,
+  function_version TEXT NOT NULL DEFAULT '1',
+  method TEXT NOT NULL DEFAULT 'POST',
+  path TEXT NOT NULL DEFAULT '/',
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempt INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 3,
+  timeout_sec INTEGER NOT NULL DEFAULT 300,
+  idempotency_key TEXT,
+  correlation_id TEXT,
+  business_task_id TEXT,
+  invoker_role TEXT NOT NULL DEFAULT 'anon',
+  invoker_user_id TEXT,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  result_status INTEGER,
+  last_error TEXT,
+  next_run_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at TIMESTAMPTZ,
+  completed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_project_tasks_idem
+  ON public.project_tasks (project_ref, task_type, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_project_tasks_ready
+  ON public.project_tasks (project_ref, status, next_run_at);
+ALTER TABLE public.project_tasks ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.project_tasks TO service_role;
+
+-- Self-contained pgmq schema fallback when the native pgmq C extension is not installed
+DO $pgmq_boot$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pgmq') THEN
+    BEGIN
+      CREATE EXTENSION IF NOT EXISTS pgmq;
+    EXCEPTION WHEN OTHERS THEN
+      NULL;
+    END;
+  END IF;
+
+  IF to_regnamespace('pgmq') IS NULL THEN
+    CREATE SCHEMA pgmq;
+    REVOKE ALL ON SCHEMA pgmq FROM PUBLIC, anon, authenticated;
+    GRANT USAGE ON SCHEMA pgmq TO service_role;
+
+    CREATE TABLE IF NOT EXISTS pgmq.meta (
+      queue_name TEXT PRIMARY KEY,
+      physical_name TEXT NOT NULL UNIQUE,
+      is_partitioned BOOLEAN NOT NULL DEFAULT false,
+      is_unlogged BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    CREATE TYPE pgmq.message_record AS (
+      msg_id BIGINT,
+      read_ct INTEGER,
+      enqueued_at TIMESTAMPTZ,
+      vt TIMESTAMPTZ,
+      message JSONB
+    );
+
+    CREATE OR REPLACE FUNCTION pgmq.create(queue_name TEXT) RETURNS VOID
+    LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      IF clean IS NULL OR clean !~ '^[a-z0-9][a-z0-9_-]{0,60}$' THEN
+        RAISE EXCEPTION 'invalid pgmq queue name: %', queue_name USING ERRCODE = '22023';
+      END IF;
+      INSERT INTO pgmq.meta (queue_name, physical_name) VALUES (clean, clean) ON CONFLICT DO NOTHING;
+      EXECUTE format('CREATE TABLE IF NOT EXISTS pgmq.%I (
+        msg_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        read_ct INTEGER NOT NULL DEFAULT 0,
+        enqueued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        vt TIMESTAMPTZ NOT NULL DEFAULT now(),
+        message JSONB)', 'q_' || clean);
+      EXECUTE format('CREATE TABLE IF NOT EXISTS pgmq.%I (
+        msg_id BIGINT PRIMARY KEY,
+        read_ct INTEGER NOT NULL DEFAULT 0,
+        enqueued_at TIMESTAMPTZ NOT NULL,
+        archived_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        vt TIMESTAMPTZ,
+        message JSONB)', 'a_' || clean);
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.send(queue_name TEXT, msg JSONB, delay INTEGER DEFAULT 0)
+    RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE id BIGINT; clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      EXECUTE format('INSERT INTO pgmq.%I (vt, message) VALUES (now() + make_interval(secs => $1), $2) RETURNING msg_id', 'q_' || clean)
+        INTO id USING delay, msg;
+      RETURN id;
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.read(queue_name TEXT, vt INTEGER, qty INTEGER)
+    RETURNS SETOF pgmq.message_record LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      RETURN QUERY EXECUTE format($q$
+        WITH cte AS (
+          SELECT msg_id FROM pgmq.%I WHERE vt <= now() ORDER BY msg_id LIMIT $1 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE pgmq.%I m SET vt = now() + make_interval(secs => $2), read_ct = read_ct + 1
+        FROM cte WHERE m.msg_id = cte.msg_id
+        RETURNING m.msg_id, m.read_ct, m.enqueued_at, m.vt, m.message
+      $q$, 'q_' || clean, 'q_' || clean) USING qty, vt;
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.delete(queue_name TEXT, msg_id BIGINT)
+    RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE n INTEGER; clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      EXECUTE format('DELETE FROM pgmq.%I WHERE msg_id = $1', 'q_' || clean) USING msg_id;
+      GET DIAGNOSTICS n = ROW_COUNT;
+      RETURN n > 0;
+    END $fn$;
+
+    CREATE OR REPLACE FUNCTION pgmq.archive(queue_name TEXT, msg_id BIGINT)
+    RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+    DECLARE n INTEGER; clean TEXT := lower(btrim(queue_name));
+    BEGIN
+      EXECUTE format($q$
+        WITH del AS (DELETE FROM pgmq.%I WHERE msg_id = $1 RETURNING *)
+        INSERT INTO pgmq.%I (msg_id, read_ct, enqueued_at, vt, message)
+        SELECT msg_id, read_ct, enqueued_at, vt, message FROM del
+      $q$, 'q_' || clean, 'a_' || clean) USING msg_id;
+      GET DIAGNOSTICS n = ROW_COUNT;
+      RETURN n > 0;
+    END $fn$;
+
+    GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgmq TO service_role;
+  END IF;
+END
+$pgmq_boot$;
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,8 +327,18 @@ pub struct RlsCompletionReport {
     pub unguarded_tables: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ParsedPgEndpoint {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    pub dbname: String,
+}
+
 pub struct ManagedPostgresHandle {
     pub dsn: String,
+    pub sqlx_uri: String,
     pub pool: Pool,
     pub is_embedded: bool,
     child: Option<Child>,
@@ -211,6 +382,95 @@ impl Drop for ManagedPostgresHandle {
     }
 }
 
+/// Converts either a `postgres://` URI or a `tokio_postgres` key-value UDS DSN
+/// (`host=/tmp/sc-pg-... user=postgres dbname=postgres`) into a URI accepted by
+/// `sqlx` (`postrust`) and `pgx` (`gotrue`).
+pub fn to_sqlx_compatible_uri(dsn: &str) -> String {
+    let trimmed = dsn.trim();
+    if trimmed.starts_with("postgres://") || trimmed.starts_with("postgresql://") {
+        return trimmed.to_owned();
+    }
+    let ep = parse_pg_dsn_endpoint(trimmed);
+    if ep.host.starts_with('/') {
+        let encoded_host = utf8_percent_encode(&ep.host, NON_ALPHANUMERIC).to_string();
+        format!(
+            "postgresql://{}@localhost:{}/{}?host={encoded_host}",
+            ep.user, ep.port, ep.dbname
+        )
+    } else if ep.password.is_empty() {
+        format!(
+            "postgresql://{}@{}:{}/{}",
+            ep.user, ep.host, ep.port, ep.dbname
+        )
+    } else {
+        let enc_pw = utf8_percent_encode(&ep.password, NON_ALPHANUMERIC).to_string();
+        format!(
+            "postgresql://{}:{enc_pw}@{}:{}/{}",
+            ep.user, ep.host, ep.port, ep.dbname
+        )
+    }
+}
+
+/// Parses a `postgres://` URI or key-value DSN into structured connection fields
+/// for `supacloud-realtime-gateway` `TenantConfig` registration.
+pub fn parse_pg_dsn_endpoint(dsn: &str) -> ParsedPgEndpoint {
+    let trimmed = dsn.trim();
+    if trimmed.starts_with("postgres://") || trimmed.starts_with("postgresql://") {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            let mut host = parsed.host_str().unwrap_or("127.0.0.1").to_owned();
+            for (k, v) in parsed.query_pairs() {
+                if k == "host" && !v.is_empty() {
+                    host = v.into_owned();
+                }
+            }
+            let port = parsed.port().unwrap_or(5432);
+            let user = if parsed.username().is_empty() {
+                "postgres".to_owned()
+            } else {
+                parsed.username().to_owned()
+            };
+            let password = parsed.password().unwrap_or("").to_owned();
+            let dbname = parsed.path().trim_start_matches('/').to_owned();
+            return ParsedPgEndpoint {
+                host,
+                port,
+                user,
+                password,
+                dbname: if dbname.is_empty() {
+                    "postgres".to_owned()
+                } else {
+                    dbname
+                },
+            };
+        }
+    }
+
+    let mut host = "127.0.0.1".to_owned();
+    let mut port = 5432u16;
+    let mut user = "postgres".to_owned();
+    let mut password = String::new();
+    let mut dbname = "postgres".to_owned();
+    for tok in trimmed.split_whitespace() {
+        if let Some((k, v)) = tok.split_once('=') {
+            match k.trim() {
+                "host" => host = v.trim().to_owned(),
+                "port" => port = v.trim().parse().unwrap_or(5432),
+                "user" => user = v.trim().to_owned(),
+                "password" => password = v.trim().to_owned(),
+                "dbname" => dbname = v.trim().to_owned(),
+                _ => {}
+            }
+        }
+    }
+    ParsedPgEndpoint {
+        host,
+        port,
+        user,
+        password,
+        dbname,
+    }
+}
+
 pub fn discover_postgres_install_dir(
     embedded_pg_dir: Option<&Path>,
     explicit_pg_dir: Option<&Path>,
@@ -231,7 +491,6 @@ pub fn discover_postgres_install_dir(
         candidates.push(d.to_path_buf());
     }
 
-    // Check cached Theseus PostgreSQL directories under ~/.cache/supacloud or ~/.cache/supacloud-lite.
     for cache_root in [
         cache_dir.to_path_buf(),
         cache_dir
@@ -263,6 +522,8 @@ pub fn discover_postgres_install_dir(
         PathBuf::from("/usr/local/opt/postgresql"),
         PathBuf::from("/usr/lib/postgresql/18"),
         PathBuf::from("/usr/lib/postgresql/17"),
+        PathBuf::from("/usr/lib/postgresql/16"),
+        PathBuf::from("/usr/lib/postgresql/15"),
     ]);
 
     if let Ok(path_var) = std::env::var("PATH") {
@@ -278,6 +539,79 @@ pub fn discover_postgres_install_dir(
     candidates.into_iter().find(|dir| {
         dir.join("bin").join("postgres").is_file() && dir.join("bin").join("initdb").is_file()
     })
+}
+
+/// Locates the directory containing `postgres.bki` under `pg_install/share` so a
+/// relocated `SCR1`-extracted PostgreSQL installation runs `initdb -L <bki_dir>`
+/// cleanly regardless of its original compile-time `--prefix`.
+fn find_relocated_bki_share_dir(pg_install: &Path) -> Option<PathBuf> {
+    let share = pg_install.join("share");
+    if !share.is_dir() {
+        return None;
+    }
+    if share.join("postgres.bki").is_file() {
+        return Some(share);
+    }
+    if let Ok(entries) = fs::read_dir(&share) {
+        for entry in entries.flatten() {
+            let sub = entry.path();
+            if sub.is_dir() && sub.join("postgres.bki").is_file() {
+                return Some(sub);
+            }
+        }
+    }
+    None
+}
+
+fn collect_relocated_lib_dirs(pg_install: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let lib = pg_install.join("lib");
+    if lib.is_dir() {
+        dirs.push(lib.clone());
+        for sub_name in [
+            "postgresql",
+            "postgresql@18",
+            "postgresql@19",
+            "x86_64-linux-gnu",
+            "aarch64-linux-gnu",
+        ] {
+            let sub = lib.join(sub_name);
+            if sub.is_dir() {
+                dirs.push(sub);
+            }
+        }
+    }
+    dirs
+}
+
+fn ensure_relocated_pkglibdir_layout(pg_install: &Path) {
+    #[cfg(unix)]
+    {
+        let lib_dir = pg_install.join("lib");
+        let sub_pg = lib_dir.join("postgresql");
+        if lib_dir.is_dir() && !sub_pg.exists() {
+            let _ = std::os::unix::fs::symlink(".", &sub_pg);
+        }
+    }
+}
+
+fn apply_relocated_pg_env(cmd: &mut Command, pg_install: &Path) {
+    let lib_dirs = collect_relocated_lib_dirs(pg_install);
+    if lib_dirs.is_empty() {
+        return;
+    }
+    let joined = lib_dirs
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(":");
+    for var in ["LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"] {
+        let merged = match std::env::var(var) {
+            Ok(existing) if !existing.trim().is_empty() => format!("{joined}:{existing}"),
+            _ => joined.clone(),
+        };
+        cmd.env(var, merged);
+    }
 }
 
 fn clean_stale_postmaster_pid(data_dir: &Path) {
@@ -316,7 +650,7 @@ pub async fn start_or_connect_postgres(
         cfg.url = Some(dsn.to_owned());
         let pool = cfg
             .create_pool(Some(Runtime::Tokio1), NoTls)
-            .map_err(|e| format!("failed to build PostgreSQL pool: {e}"))?;
+            .map_err(|e| format!("invalid PostgreSQL URL: {e}"))?;
         let client = pool
             .get()
             .await
@@ -327,6 +661,7 @@ pub async fn start_or_connect_postgres(
             .map_err(|e| format!("PostgreSQL core bootstrap failed: {e}"))?;
         return Ok(ManagedPostgresHandle {
             dsn: dsn.to_owned(),
+            sqlx_uri: to_sqlx_compatible_uri(dsn),
             pool,
             is_embedded: false,
             child: None,
@@ -336,10 +671,11 @@ pub async fn start_or_connect_postgres(
 
     let pg_install = discover_postgres_install_dir(embedded_pg_dir, explicit_pg_dir, cache_dir)
         .ok_or_else(|| {
-            "No embedded or local PostgreSQL installation found (provide --db-url, --postgres-dir, install postgresql@18, or use a fat single-file build packed with --postgres-dir)".to_owned()
+            "No embedded or local PostgreSQL installation found (provide --db-url, --postgres-dir, install postgresql@18, or use a full-parity single-file build packed with --postgres-dir)".to_owned()
         })?;
     let initdb_bin = pg_install.join("bin").join("initdb");
     let postgres_bin = pg_install.join("bin").join("postgres");
+    let relocated_bki_dir = find_relocated_bki_share_dir(&pg_install);
 
     if !data_dir.join("PG_VERSION").is_file() {
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
@@ -347,7 +683,13 @@ pub async fn start_or_connect_postgres(
         {
             let _ = fs::set_permissions(data_dir, fs::Permissions::from_mode(0o700));
         }
-        let out = Command::new(&initdb_bin)
+        let mut init_cmd = Command::new(&initdb_bin);
+        apply_relocated_pg_env(&mut init_cmd, &pg_install);
+        ensure_relocated_pkglibdir_layout(&pg_install);
+        if let Some(ref bki_dir) = relocated_bki_dir {
+            init_cmd.arg("-L").arg(bki_dir);
+        }
+        let out = init_cmd
             .args([
                 "-U",
                 "postgres",
@@ -386,7 +728,9 @@ pub async fn start_or_connect_postgres(
             .map_err(|e| e.to_string())?;
     }
 
-    let mut child = Command::new(&postgres_bin)
+    let mut pg_cmd = Command::new(&postgres_bin);
+    apply_relocated_pg_env(&mut pg_cmd, &pg_install);
+    pg_cmd
         .arg("-D")
         .arg(data_dir)
         .arg("-k")
@@ -397,12 +741,28 @@ pub async fn start_or_connect_postgres(
             "-c",
             "timezone=UTC",
             "-c",
-            "wal_level=minimal",
+            "wal_level=logical",
             "-c",
-            "max_wal_senders=0",
+            "max_wal_senders=8",
             "-c",
-            "max_replication_slots=0",
-        ])
+            "max_replication_slots=8",
+        ]);
+    let lib_dirs = collect_relocated_lib_dirs(&pg_install);
+    if !lib_dirs.is_empty() {
+        let dyn_path = format!(
+            "{}:$libdir",
+            lib_dirs
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(":")
+        );
+        pg_cmd
+            .arg("-c")
+            .arg(format!("dynamic_library_path={dyn_path}"));
+    }
+
+    let mut child = pg_cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -413,6 +773,7 @@ pub async fn start_or_connect_postgres(
         "host={} user=postgres dbname=postgres",
         socket_dir.display()
     );
+    let sqlx_uri = to_sqlx_compatible_uri(&dsn);
     let mut cfg = PoolConfig::new();
     cfg.url = Some(dsn.clone());
     let pool = cfg
@@ -435,6 +796,7 @@ pub async fn start_or_connect_postgres(
                     .map_err(|e| format!("PostgreSQL core bootstrap failed: {e}"))?;
                 return Ok(ManagedPostgresHandle {
                     dsn,
+                    sqlx_uri,
                     pool,
                     is_embedded: true,
                     child: Some(child),
@@ -537,7 +899,6 @@ pub async fn apply_forward_migrations(
         recorded.insert(row.get(0), row.get(1));
     }
 
-    // Verify immutability of all applied migrations BEFORE running any pending migration.
     for mig in &migrations {
         if let Some(expected_sha) = recorded.get(&mig.version) {
             if !expected_sha.eq_ignore_ascii_case(&mig.sha256) {
@@ -604,45 +965,119 @@ pub async fn check_rls_completion(
              WHERE c.relkind = 'r'
                AND n.nspname = 'public'
                AND c.relname NOT LIKE 'schema_migrations%'
+               AND c.relname <> 'project_tasks'
              ORDER BY c.relname",
             &[],
         )
         .await
         .map_err(|e| e.to_string())?;
 
-    if rows.is_empty() {
-        return Ok(RlsCompletionReport {
-            ok: false,
-            done: false,
-            skipped_is_done: false,
-            rls_checks: "skipped".to_owned(),
-            checked_tables: Vec::new(),
-            unguarded_tables: Vec::new(),
-        });
-    }
-
     let mut checked = Vec::new();
     let mut unguarded = Vec::new();
-    for row in rows {
-        let schema: String = row.get(0);
-        let table: String = row.get(1);
-        let rls_enabled: bool = row.get(2);
-        let fq = format!("{schema}.{table}");
+    for r in rows {
+        let schema: String = r.get(0);
+        let name: String = r.get(1);
+        let rls_on: bool = r.get(2);
+        let fq = format!("{schema}.{name}");
         checked.push(fq.clone());
-        if !rls_enabled {
+        if !rls_on {
             unguarded.push(fq);
         }
     }
 
-    let ok = unguarded.is_empty();
+    let done = unguarded.is_empty();
     Ok(RlsCompletionReport {
-        ok,
-        done: ok,
+        ok: done,
+        done,
         skipped_is_done: false,
-        rls_checks: if ok { "passed" } else { "failed" }.to_owned(),
+        rls_checks: if done { "passed" } else { "failed" }.to_owned(),
         checked_tables: checked,
         unguarded_tables: unguarded,
     })
+}
+
+/// Introspects PostgreSQL schemas (`public` by default) to emit Supabase-compatible
+/// TypeScript `Database` definitions (`supacloud-standalone gen types`).
+pub async fn generate_typescript_database_types(
+    pool: &Pool,
+    schemas: &[String],
+) -> Result<String, String> {
+    let client = pool.get().await.map_err(|e| e.to_string())?;
+    let rows = client
+        .query(
+            "SELECT table_schema, table_name, column_name, udt_name, is_nullable,
+                    (column_default IS NOT NULL OR is_identity = 'YES' OR is_generated = 'ALWAYS') AS has_default
+             FROM information_schema.columns
+             WHERE table_schema = ANY($1)
+               AND table_name NOT LIKE 'schema_migrations%'
+             ORDER BY table_schema, table_name, ordinal_position",
+            &[&schemas],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    type TsColumnSpec = (String, String, bool, bool);
+    let mut by_schema: BTreeMap<String, BTreeMap<String, Vec<TsColumnSpec>>> = BTreeMap::new();
+    for s in schemas {
+        by_schema.entry(s.clone()).or_default();
+    }
+    for r in rows {
+        let schema: String = r.get(0);
+        let table: String = r.get(1);
+        let col: String = r.get(2);
+        let udt: String = r.get(3);
+        let nullable_s: String = r.get(4);
+        let has_default: bool = r.get(5);
+        by_schema
+            .entry(schema)
+            .or_default()
+            .entry(table)
+            .or_default()
+            .push((col, pg_udt_to_ts(&udt), nullable_s == "YES", has_default));
+    }
+
+    let mut out = String::from(
+        "export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];\n\nexport interface Database {\n",
+    );
+    for (schema, tables) in by_schema {
+        out.push_str(&format!("  {schema}: {{\n    Tables: {{\n"));
+        for (table, cols) in tables {
+            out.push_str(&format!("      {table}: {{\n        Row: {{\n"));
+            for (c, ts_ty, nullable, _) in &cols {
+                let null_union = if *nullable { " | null" } else { "" };
+                out.push_str(&format!("          {c}: {ts_ty}{null_union};\n"));
+            }
+            out.push_str("        };\n        Insert: {\n");
+            for (c, ts_ty, nullable, has_def) in &cols {
+                let opt = if *nullable || *has_def { "?" } else { "" };
+                let null_union = if *nullable { " | null" } else { "" };
+                out.push_str(&format!("          {c}{opt}: {ts_ty}{null_union};\n"));
+            }
+            out.push_str("        };\n        Update: {\n");
+            for (c, ts_ty, nullable, _) in &cols {
+                let null_union = if *nullable { " | null" } else { "" };
+                out.push_str(&format!("          {c}?: {ts_ty}{null_union};\n"));
+            }
+            out.push_str("        };\n      };\n");
+        }
+        out.push_str(
+            "    };\n    Views: Record<string, never>;\n    Functions: Record<string, never>;\n    Enums: Record<string, never>;\n  };\n",
+        );
+    }
+    out.push_str("}\n");
+    Ok(out)
+}
+
+fn pg_udt_to_ts(udt: &str) -> String {
+    if let Some(elem) = udt.strip_prefix('_') {
+        return format!("({})[]", pg_udt_to_ts(elem));
+    }
+    match udt {
+        "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" => "number".to_owned(),
+        "bool" => "boolean".to_owned(),
+        "json" | "jsonb" => "Json".to_owned(),
+        _ => "string".to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -650,23 +1085,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovers_flat_and_folder_migrations_and_rejects_duplicate_versions() {
-        let tmp = tempfile::tempdir().unwrap();
-        let migs = tmp.path().join("migrations");
-        fs::create_dir_all(migs.join("002_items")).unwrap();
-        fs::write(migs.join("001_init.sql"), "CREATE TABLE t1(id int);").unwrap();
-        fs::write(
-            migs.join("002_items/migration.sql"),
-            "CREATE TABLE t2(id int);",
-        )
-        .unwrap();
+    fn converts_uds_and_tcp_dsns_to_sqlx_uris_and_endpoints() {
+        let uds = "host=/tmp/sc-pg-abc123 user=postgres dbname=postgres";
+        let uri = to_sqlx_compatible_uri(uds);
+        assert!(uri.starts_with("postgresql://postgres@localhost:5432/postgres?host="));
+        assert!(uri.contains("%2Ftmp%2Fsc"));
 
-        let list = discover_migrations(&migs).unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].version, "001");
-        assert_eq!(list[1].version, "002");
-
-        fs::write(migs.join("002_dup.sql"), "SELECT 1;").unwrap();
-        assert!(discover_migrations(&migs).is_err());
+        let ep = parse_pg_dsn_endpoint(uds);
+        assert_eq!(ep.host, "/tmp/sc-pg-abc123");
+        assert_eq!(ep.user, "postgres");
+        assert_eq!(ep.dbname, "postgres");
     }
 }

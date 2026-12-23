@@ -14,3 +14,4 @@ hmac.workspace = true
 subtle.workspace = true
 base64.workspace = true
 hex.workspace = true
+url.workspace = true
