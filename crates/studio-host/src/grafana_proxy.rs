@@ -219,8 +219,12 @@ pub async fn proxy_grafana_handler(
         .header("X-WEBAUTH-USER", principal.principal_id());
 
     for (name, val) in &req_headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if lower.starts_with("x-webauth-") {
+            continue;
+        }
         if !matches!(
-            name.as_str(),
+            lower.as_str(),
             "host"
                 | "accept-encoding"
                 | "authorization"

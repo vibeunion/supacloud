@@ -199,7 +199,7 @@ pub struct AiHookConfig {
     #[serde(default)]
     pub internal_token: Option<String>,
     /// Preferred secret reference (`enc:v1:...`, `env:VAR`, `secret:name`) for
-    /// `x-supacloud-internal-auth`.
+    /// authenticating outbound project webhook invocations (`x-supacloud-hook-token`).
     #[serde(default)]
     pub internal_token_secret_ref: Option<String>,
     #[serde(default = "default_hook_timeout_ms")]

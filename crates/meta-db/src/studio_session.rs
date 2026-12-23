@@ -579,6 +579,10 @@ impl StudioSessionManager {
         &self.store
     }
 
+    pub fn expected_username(&self) -> &str {
+        &self.expected_username
+    }
+
     fn bounded_bucket_key(
         buckets: &mut HashMap<String, FailureBucket>,
         requested: &str,

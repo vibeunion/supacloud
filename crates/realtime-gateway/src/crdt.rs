@@ -1202,16 +1202,43 @@ pub async fn crdt_ws_handler(
     let Some(tenant) = state.registry.resolve_tenant(&tenant_id) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if state
+    let Some(claims) = state
         .registry
         .verify_jwt_payload_for_tenant(&token, &tenant)
-        .is_none()
-    {
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
+
+    let canonical_room = canonical_room_id(&room_id);
+    let is_private_room =
+        room_id.trim().starts_with("private:") || canonical_room.starts_with("private:");
+    let can_write = if is_private_room {
+        let role = claims
+            .get("role")
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty())
+            .unwrap_or("anon");
+        match crate::authorize::authorize_private(&tenant, &canonical_room, role, &claims).await {
+            Ok(authz) if authz.read => authz.write,
+            Ok(_) => return StatusCode::FORBIDDEN.into_response(),
+            Err(reason) => {
+                warn!(
+                    tenant = %tenant.id,
+                    room = %canonical_room,
+                    %reason,
+                    "private CRDT WebSocket room authorization failed closed"
+                );
+                return StatusCode::FORBIDDEN.into_response();
+            }
+        }
+    } else {
+        true
+    };
 
     let since_seq = query.since_seq;
-    ws.on_upgrade(move |socket| handle_crdt_socket(socket, state, tenant.id, room_id, since_seq))
+    ws.on_upgrade(move |socket| {
+        handle_crdt_socket(socket, state, tenant.id, room_id, since_seq, can_write)
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -1230,6 +1257,7 @@ async fn handle_crdt_socket(
     tenant_id: String,
     room_id: String,
     since_seq: u64,
+    can_write: bool,
 ) {
     let (snapshot, mut rx, _lease) = state
         .crdt_hub
@@ -1267,6 +1295,10 @@ async fn handle_crdt_socket(
             Message::Text(text) => {
                 if let Ok(parsed) = serde_json::from_str::<CrdtWsPushMessage>(&text) {
                     if parsed.event == "crdt_push" {
+                        if !can_write {
+                            warn!(tenant = %tenant_id, room = %room_id, "Rejected unauthorized CRDT WS push on read-only private room");
+                            continue;
+                        }
                         let client_id = if parsed.client_id.trim().is_empty() {
                             "ws-client".to_string()
                         } else {
@@ -1309,6 +1341,10 @@ async fn handle_crdt_socket(
                 }
             }
             Message::Binary(raw_bytes) => {
+                if !can_write {
+                    warn!(tenant = %tenant_id, room = %room_id, "Rejected unauthorized CRDT raw Yjs WS push on read-only private room");
+                    continue;
+                }
                 let now_ms = i64::try_from(now_epoch_ms()).unwrap_or(0);
                 if let Err(err) = state
                     .crdt_hub

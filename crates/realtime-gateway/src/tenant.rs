@@ -184,6 +184,19 @@ impl TenantConfig {
                 .unwrap_or_else(default_poll_max_record_bytes),
         })
     }
+
+    /// Returns a clone with sensitive credentials (`jwt_secret`, `db_password`) masked
+    /// for control-plane read responses (`GET /api/tenants`, `GET /api/tenants/{id}`).
+    pub fn redacted(&self) -> Self {
+        let mut copy = self.clone();
+        if !copy.jwt_secret.is_empty() {
+            copy.jwt_secret = "[REDACTED]".to_string();
+        }
+        if !copy.db_password.is_empty() {
+            copy.db_password = "[REDACTED]".to_string();
+        }
+        copy
+    }
 }
 
 #[derive(Default)]
@@ -472,5 +485,10 @@ mod tests {
         let invalid_token = generate_test_jwt("wrong_secret", "authenticated");
         let rejected = registry.verify_jwt(&invalid_token, Some("tenant_secret_key_12345"));
         assert!(rejected.is_none());
+
+        let redacted = registry.get("proj_123").unwrap().redacted();
+        assert_eq!(redacted.id, "proj_123");
+        assert_eq!(redacted.jwt_secret, "[REDACTED]");
+        assert_eq!(redacted.db_password, "[REDACTED]");
     }
 }

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 supacloud-contracts.workspace = true
+supacloud-dataplane-core.workspace = true
 supacloud-fs-authority = { path = "../fs-authority" }
 
 ahash = "0.8"

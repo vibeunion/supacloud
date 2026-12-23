@@ -80,25 +80,95 @@ pub fn validate_internal_media_url(raw: &str) -> Result<String, GatewayError> {
             "Internal source URL contains invalid whitespace or control characters",
         ));
     }
-    url::Url::parse(trimmed)
+    let parsed = url::Url::parse(trimmed)
         .map_err(|_| GatewayError::bad_request("Internal source URL is malformed"))?;
+    let Some(host) = parsed.host_str() else {
+        return Err(GatewayError::bad_request(
+            "Internal source URL is missing host",
+        ));
+    };
+    if supacloud_runtime_core::ssrf::is_alternate_numeric_host(host) {
+        return Err(GatewayError::bad_request(
+            "Internal source URL uses a disallowed alternate numeric IP encoding",
+        ));
+    }
     Ok(trimmed.to_string())
 }
 
-pub async fn fetch_internal_source_bytes(
+fn is_trusted_configured_s3_origin(url: &url::Url, config: &ImgproxyConfig) -> bool {
+    let s3_ep = config.s3_endpoint.trim();
+    if s3_ep.is_empty() {
+        return false;
+    }
+    let Ok(trusted) = url::Url::parse(s3_ep) else {
+        return false;
+    };
+    trusted.scheme() == url.scheme()
+        && trusted.host_str() == url.host_str()
+        && trusted.port_or_known_default() == url.port_or_known_default()
+}
+
+pub fn validate_media_source_url_with_config(
+    raw: &str,
+    config: &ImgproxyConfig,
+) -> Result<(String, bool), GatewayError> {
+    let validated = validate_internal_media_url(raw)?;
+    let parsed = url::Url::parse(&validated)
+        .map_err(|_| GatewayError::bad_request("Internal source URL is malformed"))?;
+    let trusted_s3 = is_trusted_configured_s3_origin(&parsed, config);
+    if !trusted_s3 && !crate::imgproxy::source::is_source_allowed(&validated, &config.allowed_sources) {
+        return Err(GatewayError::forbidden("Source URL is not allowed"));
+    }
+    let host = parsed
+        .host_str()
+        .unwrap_or("")
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if !trusted_s3 {
+        if matches!(
+            host.as_str(),
+            "metadata" | "metadata.google.internal" | "instance-data"
+        ) || host.ends_with(".internal")
+        {
+            return Err(GatewayError::forbidden(
+                "Source URL points to a blocked internal host",
+            ));
+        }
+        if (host == "localhost" || host.ends_with(".localhost")) && !config.allow_loopback {
+            return Err(GatewayError::forbidden(
+                "Source URL points to a blocked loopback host",
+            ));
+        }
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            if crate::imgproxy::source::is_source_ip_blocked(ip, config) {
+                return Err(GatewayError::forbidden(
+                    "Source URL points to a blocked IP address",
+                ));
+            }
+        }
+    }
+    Ok((validated, trusted_s3))
+}
+
+pub async fn fetch_internal_source_bytes_with_config(
     source_url: &str,
-    max_bytes: usize,
-    timeout_ms: u64,
+    config: &ImgproxyConfig,
 ) -> Result<(Vec<u8>, Option<String>), GatewayError> {
-    let validated = validate_internal_media_url(source_url)?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(timeout_ms.max(5_000)))
-        .build()
-        .map_err(|err| GatewayError::internal(format!("Failed to build HTTP client: {err}")))?;
-    let response =
-        client.get(&validated).send().await.map_err(|err| {
-            GatewayError::unprocessable(format!("Failed to fetch source URL: {err}"))
-        })?;
+    let (validated, trusted_s3) = validate_media_source_url_with_config(source_url, config)?;
+    let timeout_ms = config.media_process_timeout_ms.max(5_000);
+    let max_bytes = config.internal_source_max_bytes;
+    let client = if trusted_s3 {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_millis(timeout_ms))
+            .build()
+            .map_err(|err| GatewayError::internal(format!("Failed to build HTTP client: {err}")))?
+    } else {
+        crate::imgproxy::source::build_media_http_client(config, timeout_ms)?
+    };
+    let response = client.get(&validated).send().await.map_err(|err| {
+        GatewayError::unprocessable(format!("Failed to fetch source URL: {err}"))
+    })?;
     if !response.status().is_success() {
         return Err(GatewayError::unprocessable(format!(
             "Internal source URL returned HTTP {}",
@@ -132,6 +202,19 @@ pub async fn fetch_internal_source_bytes(
         out.extend_from_slice(&chunk);
     }
     Ok((out, content_type))
+}
+
+pub async fn fetch_internal_source_bytes(
+    source_url: &str,
+    max_bytes: usize,
+    timeout_ms: u64,
+) -> Result<(Vec<u8>, Option<String>), GatewayError> {
+    let cfg = ImgproxyConfig {
+        internal_source_max_bytes: max_bytes,
+        media_process_timeout_ms: timeout_ms,
+        ..ImgproxyConfig::default()
+    };
+    fetch_internal_source_bytes_with_config(source_url, &cfg).await
 }
 
 #[derive(Debug, Clone)]
@@ -731,33 +814,14 @@ async fn extract_staged_video_frame(
     .await
 }
 
-async fn extract_url_video_frame(
-    source_url: &str,
-    second: f64,
-    config: &ImgproxyConfig,
-) -> Result<Vec<u8>, GatewayError> {
-    let args = build_ffmpeg_frame_args(source_url, second, false, true);
-    run_media_file_command(
-        &config.ffmpeg_path,
-        &args,
-        config.media_process_timeout_ms,
-        "Video thumbnails require ffmpeg",
-        "Video did not yield a decodable frame at the requested offset",
-    )
-    .await
-}
-
 pub async fn render_video_frame_from_url(
     source_url: &str,
     second: f64,
     config: &ImgproxyConfig,
     semaphore: &Arc<Semaphore>,
 ) -> Result<RenderedVideoFrame, GatewayError> {
-    let validated = validate_internal_media_url(source_url)?;
-    let _permit = acquire_media_permit(semaphore, config).await?;
-    let png = extract_url_video_frame(&validated, second, config).await?;
-    let meta = inspect_video_url_unlocked(&validated, config).await.ok();
-    Ok(RenderedVideoFrame { png, meta })
+    let (bytes, _) = fetch_internal_source_bytes_with_config(source_url, config).await?;
+    render_video_frame_with_meta(&bytes, second, config, semaphore).await
 }
 
 pub async fn render_video_frames_from_url(
@@ -766,7 +830,6 @@ pub async fn render_video_frames_from_url(
     config: &ImgproxyConfig,
     semaphore: &Arc<Semaphore>,
 ) -> Result<RenderedVideoBatch, GatewayError> {
-    let validated = validate_internal_media_url(source_url)?;
     if seconds.is_empty() {
         return Err(GatewayError::bad_request("seconds list must not be empty"));
     }
@@ -782,21 +845,8 @@ pub async fn render_video_frames_from_url(
             ));
         }
     }
-    let _permit = acquire_media_permit(semaphore, config).await?;
-    let meta = inspect_video_url_unlocked(&validated, config).await.ok();
-    let mut frames = Vec::with_capacity(seconds.len());
-    let mut total_bytes = 0usize;
-    for &sec in seconds {
-        let png = extract_url_video_frame(&validated, sec, config).await?;
-        total_bytes = total_bytes.saturating_add(png.len());
-        if total_bytes > MAX_MEDIA_OUTPUT_BYTES {
-            return Err(GatewayError::payload_too_large(
-                "Batch video output exceeds the 64 MiB limit",
-            ));
-        }
-        frames.push((sec, png));
-    }
-    Ok(RenderedVideoBatch { meta, frames })
+    let (bytes, _) = fetch_internal_source_bytes_with_config(source_url, config).await?;
+    render_video_frames(&bytes, seconds, config, semaphore).await
 }
 
 pub async fn render_video_frame(
@@ -1422,44 +1472,13 @@ async fn inspect_video_staged(
     parse_ffprobe_metadata(&output)
 }
 
-async fn inspect_video_url_unlocked(
-    source_url: &str,
-    config: &ImgproxyConfig,
-) -> Result<VideoMetadata, GatewayError> {
-    let args = vec![
-        "-protocol_whitelist".to_string(),
-        "http,https,tcp,tls,crypto".to_string(),
-        "-v".to_string(),
-        "error".to_string(),
-        "-select_streams".to_string(),
-        "v:0".to_string(),
-        "-show_entries".to_string(),
-        "stream=width,height,codec_name,duration:format=duration,format_name".to_string(),
-        "-of".to_string(),
-        "json".to_string(),
-        source_url.to_string(),
-    ];
-
-    let output = run_media_file_command(
-        &config.ffprobe_path,
-        &args,
-        config.media_process_timeout_ms,
-        "Video metadata requires ffprobe",
-        "Video metadata could not be inspected",
-    )
-    .await?;
-
-    parse_ffprobe_metadata(&output)
-}
-
 pub async fn inspect_video_url(
     source_url: &str,
     config: &ImgproxyConfig,
     semaphore: &Arc<Semaphore>,
 ) -> Result<VideoMetadata, GatewayError> {
-    let validated = validate_internal_media_url(source_url)?;
-    let _permit = acquire_media_permit(semaphore, config).await?;
-    inspect_video_url_unlocked(&validated, config).await
+    let (bytes, _) = fetch_internal_source_bytes_with_config(source_url, config).await?;
+    inspect_video(&bytes, config, semaphore).await
 }
 
 pub async fn inspect_video(
