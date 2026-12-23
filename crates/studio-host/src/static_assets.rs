@@ -231,9 +231,20 @@ fn is_api_or_backend_prefix(pathname: &str) -> bool {
         || pathname == "/api"
         || pathname.starts_with("/api/")
         || pathname.starts_with("/platform/")
+        || pathname == "/auth"
         || pathname.starts_with("/auth/")
         || pathname == "/mcp"
         || pathname.starts_with("/mcp/")
+        || pathname == "/rest/v1"
+        || pathname.starts_with("/rest/v1/")
+        || pathname == "/graphql/v1"
+        || pathname.starts_with("/graphql/v1/")
+        || pathname == "/storage/v1"
+        || pathname.starts_with("/storage/v1/")
+        || pathname == "/functions/v1"
+        || pathname.starts_with("/functions/v1/")
+        || pathname == "/realtime/v1"
+        || pathname.starts_with("/realtime/v1/")
 }
 
 /// Pure-Rust `:8080` Studio static asset & SPA `try_files` handler with zero legacy upstream fallback.

@@ -218,10 +218,15 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
             "/v1/projects/{ref}/dev-sessions/{session_id}",
             delete(revoke_dev_session),
         )
-        .route("/functions/v1/{slug}", any(dispatch_function_root))
+        .route(
+            "/functions/v1/{slug}",
+            any(dispatch_function_root)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
         .route(
             "/functions/v1/{slug}/{*rest}",
-            any(dispatch_function_subpath),
+            any(dispatch_function_subpath)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
         .route("/storage/v1", any(proxy_storage_root))
         .route("/storage/v1/", any(proxy_storage_root))
@@ -240,19 +245,45 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         )
         .route(
             "/ai/v1/projects/{ref}/chat/completions",
-            post(handle_ai_chat_completions),
+            post(handle_ai_chat_completions)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
-        .route("/ai/v1/projects/{ref}/responses", post(handle_ai_responses))
-        .route("/ai/v1/projects/{ref}/messages", post(handle_ai_messages))
+        .route(
+            "/ai/v1/projects/{ref}/responses",
+            post(handle_ai_responses)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
+        .route(
+            "/ai/v1/projects/{ref}/messages",
+            post(handle_ai_messages)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
         .route(
             "/ai/v1/projects/{ref}/embeddings",
-            post(handle_ai_embeddings),
+            post(handle_ai_embeddings)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
         .route("/ai/v1/projects/{ref}/models", get(handle_ai_models))
-        .route("/v1/chat/completions", post(handle_vk_ai_chat_completions))
-        .route("/v1/responses", post(handle_vk_ai_responses))
-        .route("/v1/messages", post(handle_vk_ai_messages))
-        .route("/v1/embeddings", post(handle_vk_ai_embeddings))
+        .route(
+            "/v1/chat/completions",
+            post(handle_vk_ai_chat_completions)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/responses",
+            post(handle_vk_ai_responses)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/messages",
+            post(handle_vk_ai_messages)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/embeddings",
+            post(handle_vk_ai_embeddings)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
         .route("/v1/models", get(handle_vk_ai_models))
         .route(
             "/frontend/v1/projects/{ref}/deployments/{deployment_id}",
@@ -900,7 +931,7 @@ async fn handle_idempotency_fail(
     }
 }
 
-fn map_gateway_err(err: DataGatewayError) -> Response {
+pub(crate) fn map_gateway_err(err: DataGatewayError) -> Response {
     let (status, code) = match &err {
         DataGatewayError::MaintenanceQuiesced => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -917,11 +948,12 @@ fn map_gateway_err(err: DataGatewayError) -> Response {
         }
         DataGatewayError::Upstream(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_ERROR"),
     };
-    (
-        status,
-        Json(json!({ "error_code": code, "message": err.to_string() })),
-    )
-        .into_response()
+    let body = if matches!(err, DataGatewayError::Unauthorized(_)) {
+        json!({ "msg": "Invalid JWT", "error_code": code, "message": err.to_string() })
+    } else {
+        json!({ "error_code": code, "message": err.to_string() })
+    };
+    (status, Json(body)).into_response()
 }
 
 const HOP_BY_HOP_HEADERS: &[&str] = &[
@@ -986,7 +1018,7 @@ fn copy_upstream_response_headers(upstream: &reqwest::header::HeaderMap, out: &m
             HeaderName::from_bytes(name.as_str().as_bytes()),
             HeaderValue::from_bytes(value.as_bytes()),
         ) {
-            out.headers_mut().insert(n, v);
+            out.headers_mut().append(n, v);
         }
     }
 }
@@ -1189,7 +1221,7 @@ async fn dispatch_function_root(
     headers: HeaderMap,
     Path(slug): Path<String>,
     uri: axum::http::Uri,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     handle_function_dispatch(state, method, headers, slug, "/".to_owned(), uri, body).await
 }
@@ -1200,7 +1232,7 @@ async fn dispatch_function_subpath(
     headers: HeaderMap,
     Path((slug, rest)): Path<(String, String)>,
     uri: axum::http::Uri,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     handle_function_dispatch(state, method, headers, slug, format!("/{rest}"), uri, body).await
 }
@@ -1212,7 +1244,7 @@ async fn handle_function_dispatch(
     slug: String,
     subpath: String,
     uri: axum::http::Uri,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let started = Instant::now();
     if !supacloud_runtime_core::edge_guard::is_dispatch_slug(&slug) {
@@ -1242,8 +1274,8 @@ async fn handle_function_dispatch(
         });
     }
     let requires_jwt = state.function_auth.requires_jwt(&project_ref, &slug);
+    let raw_cred = extract_raw_credential(&headers).unwrap_or("");
     let role = if requires_jwt {
-        let raw_cred = extract_raw_credential(&headers).unwrap_or("");
         match authenticate_credential_with_verifier(
             &tenant,
             raw_cred,
@@ -1252,12 +1284,32 @@ async fn handle_function_dispatch(
             now,
         ) {
             Ok(r) => r,
-            Err(err) => return map_gateway_err(err),
+            Err(err) => {
+                let has_edge_extra_verifier = std::env::var("SUPACLOUD_THIRD_PARTY_JWT_POLICY")
+                    .ok()
+                    .is_some_and(|v| !v.trim().is_empty())
+                    || std::env::var("SUPACLOUD_SERVICE_JWT_VERIFIER")
+                        .ok()
+                        .is_some_and(|v| !v.trim().is_empty());
+                let looks_like_jwt =
+                    !raw_cred.starts_with("sb_") && raw_cred.split('.').count() == 3;
+                if has_edge_extra_verifier && looks_like_jwt {
+                    ApiPrincipalRole::Anon
+                } else {
+                    return map_gateway_err(err);
+                }
+            }
         }
+    } else if !raw_cred.is_empty() {
+        authenticate_credential_with_verifier(
+            &tenant,
+            raw_cred,
+            &state.jwt_verifier,
+            state.jwt_secret_fallback.as_deref(),
+            now,
+        )
+        .unwrap_or(ApiPrincipalRole::Anon)
     } else {
-        // The active function config disables gateway JWT verification. Pass
-        // through to the function so it can validate its own headers (e.g.
-        // X-AI-TOKEN); Edge Runtime applies the same verify_jwt policy.
         ApiPrincipalRole::Anon
     };
 
@@ -1271,8 +1323,61 @@ async fn handle_function_dispatch(
     let path_with_query = format!("{subpath}{query_suffix}");
 
     if is_background_invocation(&tenant, &slug, &subpath) {
+        const MAX_BODY_BYTES: usize = 30 * 1024 * 1024;
+        let body_bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                return map_gateway_err(DataGatewayError::PayloadTooLarge {
+                    observed: (MAX_BODY_BYTES + 1) as u64,
+                    limit: MAX_BODY_BYTES as u64,
+                });
+            }
+        };
         let task_id = Uuid::new_v4().to_string();
-        let payload_utf8 = String::from_utf8_lossy(&body).into_owned();
+        let raw_body_str = String::from_utf8_lossy(&body_bytes).into_owned();
+        let mut fwd_headers = serde_json::Map::new();
+        for (name, value) in &headers {
+            let lower = name.as_str().to_ascii_lowercase();
+            if is_hop_by_hop_header(&lower)
+                || matches!(lower.as_str(), "authorization" | "apikey" | "cookie")
+            {
+                continue;
+            }
+            if let Ok(val_str) = value.to_str() {
+                fwd_headers.insert(lower, Value::String(val_str.to_owned()));
+            }
+        }
+        let auth_header = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        let apikey_header = headers.get("apikey").and_then(|v| v.to_str().ok());
+        let auth_kind = if auth_header.is_some() {
+            "jwt"
+        } else if apikey_header.is_some() {
+            "apikey"
+        } else {
+            "none"
+        };
+        let mut auth_obj = serde_json::Map::new();
+        auth_obj.insert("kind".to_owned(), Value::String(auth_kind.to_owned()));
+        auth_obj.insert(
+            "invoker_role".to_owned(),
+            Value::String(role.as_claim_str().to_owned()),
+        );
+        if let Some(a) = auth_header {
+            auth_obj.insert("authorization".to_owned(), Value::String(a.to_owned()));
+        }
+        if let Some(k) = apikey_header {
+            auth_obj.insert("apikey".to_owned(), Value::String(k.to_owned()));
+        }
+        let payload_utf8 = json!({
+            "__supacloud_bg_envelope": true,
+            "headers": Value::Object(fwd_headers),
+            "auth": Value::Object(auth_obj),
+            "body": raw_body_str,
+            "trace_id": request_id,
+        })
+        .to_string();
         let item = BackgroundQueueItem {
             task_id: task_id.clone(),
             project_ref: project_ref.clone(),
@@ -1363,7 +1468,7 @@ async fn handle_function_dispatch(
         role.as_claim_str(),
         &request_id,
     )
-    .body(body.to_vec());
+    .body(reqwest::Body::wrap_stream(body.into_data_stream()));
     let upstream_res = outbound.send().await;
 
     match upstream_res {
@@ -1371,7 +1476,6 @@ async fn handle_function_dispatch(
             let status_u16 = resp.status().as_u16();
             let resp_headers = resp.headers().clone();
             let crashed = resp_headers.get("x-supacloud-worker-crashed").is_some();
-            let resp_bytes = resp.bytes().await.unwrap_or_default();
             state.telemetry.record(
                 TailTelemetryEvent {
                     request_id,
@@ -1389,7 +1493,7 @@ async fn handle_function_dispatch(
             );
             let mut out = (
                 StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY),
-                resp_bytes,
+                Body::from_stream(resp.bytes_stream()),
             )
                 .into_response();
             copy_upstream_response_headers(&resp_headers, &mut out);
@@ -1498,7 +1602,7 @@ async fn proxy_storage(
     handle_storage_proxy_streaming(state, rest, query, req).await
 }
 
-fn storage_principal(
+pub(crate) fn storage_principal(
     state: &DataGatewayState,
     tenant: &supacloud_contracts::TenantDataPlaneProjection,
     headers: &HeaderMap,

@@ -133,10 +133,15 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
             post(evaluate_notification_outcome_endpoint),
         )
         .route("/v1/logs/redact", post(redact_log_message_endpoint))
-        .route("/dispatch/{project_ref}/{slug}", any(dispatch_root))
+        .route(
+            "/dispatch/{project_ref}/{slug}",
+            any(dispatch_root)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
         .route(
             "/dispatch/{project_ref}/{slug}/{*rest}",
-            any(dispatch_subpath),
+            any(dispatch_subpath)
+                .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -488,7 +493,7 @@ async fn dispatch_root(
     headers: HeaderMap,
     Path((project_ref, slug)): Path<(String, String)>,
     RawQuery(query): RawQuery,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> Response {
     forward_to_bun_worker(
         state,
@@ -509,7 +514,7 @@ async fn dispatch_subpath(
     Path((project_ref, slug, _)): Path<(String, String, String)>,
     uri: axum::http::Uri,
     RawQuery(query): RawQuery,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> Response {
     let rest = uri.path().splitn(5, '/').nth(4).unwrap_or_default();
     forward_to_bun_worker(
@@ -534,7 +539,7 @@ async fn forward_to_bun_worker_tcp(
     project_ref: &str,
     target: &str,
     req_method: reqwest::Method,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
     warning: Option<String>,
 ) -> Response {
     let mut outbound = state.http.request(req_method, target);
@@ -556,14 +561,14 @@ async fn forward_to_bun_worker_tcp(
     outbound = outbound
         .header("x-project-ref", project_ref)
         .header("x-supacloud-project-ref", project_ref)
-        .body(body.to_vec());
+        .body(reqwest::Body::wrap_stream(body.into_data_stream()));
     match outbound.send().await {
         Ok(resp) => {
             let code =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let resp_headers = resp.headers().clone();
-            let bytes = resp.bytes().await.unwrap_or_default();
-            let mut out = (code, bytes).into_response();
+            let mut out =
+                (code, axum::body::Body::from_stream(resp.bytes_stream())).into_response();
             for (name, value) in &resp_headers {
                 let lower = name.as_str().to_ascii_lowercase();
                 if matches!(
@@ -584,7 +589,7 @@ async fn forward_to_bun_worker_tcp(
                     axum::http::HeaderName::from_bytes(name.as_str().as_bytes()),
                     axum::http::HeaderValue::from_bytes(value.as_bytes()),
                 ) {
-                    out.headers_mut().insert(n, v);
+                    out.headers_mut().append(n, v);
                 }
             }
             if let Some(w) = warning {
@@ -613,7 +618,7 @@ async fn forward_to_bun_worker(
     project_ref: String,
     slug: String,
     subpath: String,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> Response {
     let epoch = headers
         .get("x-supacloud-compat-epoch")
@@ -655,12 +660,22 @@ async fn forward_to_bun_worker(
             }
             forwarded.push(("x-project-ref", &project_ref));
             forwarded.push(("x-supacloud-project-ref", &project_ref));
+            let body_bytes = match axum::body::to_bytes(body, 30 * 1024 * 1024).await {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        Json(json!({ "error_code": "PAYLOAD_TOO_LARGE" })),
+                    )
+                        .into_response();
+                }
+            };
             return match supacloud_runtime_core::uds::uds_http1_exchange(
                 socket_path,
                 method.as_str(),
                 &path,
                 &forwarded,
-                &body,
+                &body_bytes,
             )
             .await
             {
@@ -679,7 +694,7 @@ async fn forward_to_bun_worker(
                             &project_ref,
                             &target,
                             req_method_for(&method),
-                            body,
+                            axum::body::Body::from(body_bytes),
                             warning.clone(),
                         )
                         .await;
@@ -723,14 +738,14 @@ async fn forward_to_bun_worker(
     outbound = outbound
         .header("x-project-ref", &project_ref)
         .header("x-supacloud-project-ref", &project_ref)
-        .body(body.to_vec());
+        .body(reqwest::Body::wrap_stream(body.into_data_stream()));
     match outbound.send().await {
         Ok(resp) => {
             let code =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let resp_headers = resp.headers().clone();
-            let bytes = resp.bytes().await.unwrap_or_default();
-            let mut out = (code, bytes).into_response();
+            let mut out =
+                (code, axum::body::Body::from_stream(resp.bytes_stream())).into_response();
             for (name, value) in &resp_headers {
                 let lower = name.as_str().to_ascii_lowercase();
                 if matches!(
@@ -751,7 +766,7 @@ async fn forward_to_bun_worker(
                     axum::http::HeaderName::from_bytes(name.as_str().as_bytes()),
                     axum::http::HeaderValue::from_bytes(value.as_bytes()),
                 ) {
-                    out.headers_mut().insert(n, v);
+                    out.headers_mut().append(n, v);
                 }
             }
             if let Some(w) = warning {

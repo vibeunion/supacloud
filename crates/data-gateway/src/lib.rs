@@ -40,7 +40,7 @@ fn build_worker_supervisor_uds_http_client() -> Option<reqwest::Client> {
             }
         };
         reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(300))
+            .connect_timeout(std::time::Duration::from_secs(15))
             .unix_socket(candidate)
             .build()
             .ok()
@@ -159,7 +159,7 @@ pub async fn run_data_gateway_from_env() {
         .unwrap_or_else(|_| "http://127.0.0.1:9090".to_owned());
 
     let http_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(15))
         .build()
         .expect("http client");
 

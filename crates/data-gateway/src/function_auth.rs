@@ -1,14 +1,12 @@
 //! Per-function `verify_jwt` policy read from the authoritative on-disk
-//! function activation config (`<functions_root>/<ref>/<slug>.config.json`).
+//! function activation metadata:
+//! 1. `<functions_root>/<ref>/.project-release.json` (project release layout,
+//!    matching Edge Runtime's primary source of truth)
+//! 2. `<functions_root>/<ref>/<slug>.config.json` (legacy single-function config)
 //!
-//! Edge Runtime already resolves the same config file and skips JWT
-//! verification when `verify_jwt` is `false`. The data-gateway must not
-//! require a gateway credential before forwarding such public functions,
-//! otherwise the request never reaches the function's own authentication
-//! (for example an `X-AI-TOKEN` header check).
-//!
-//! The cache is invalidated by file metadata so config patches become
-//! effective without restarting or republishing the data-plane snapshot.
+//! The cache is invalidated by file metadata on both files so release
+//! publications and config patches become effective immediately without
+//! restarting or republishing the data-plane snapshot.
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -18,9 +16,15 @@ use std::sync::RwLock;
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct CachedPolicy {
+struct FileFingerprint {
     modified: Option<SystemTime>,
     len: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedPolicy {
+    release_fp: Option<FileFingerprint>,
+    single_fp: Option<FileFingerprint>,
     requires_jwt: bool,
 }
 
@@ -47,45 +51,61 @@ impl FunctionAuthPolicy {
         }
     }
 
-    /// Returns `true` unless the active function config explicitly sets
-    /// `"verify_jwt": false`. Missing or malformed config fails closed.
+    /// Returns `true` unless the active project release member or single-function
+    /// config explicitly sets `"verify_jwt": false`. Missing or malformed config
+    /// fails closed.
     pub fn requires_jwt(&self, project_ref: &str, slug: &str) -> bool {
         if !is_safe_segment(project_ref) || !is_safe_segment(slug) {
             return true;
         }
         let key = format!("{project_ref}/{slug}");
-        let path = self.config_path(project_ref, slug);
-        let Ok(metadata) = fs::metadata(&path) else {
+        let release_path = self.release_path(project_ref);
+        let single_path = self.config_path(project_ref, slug);
+
+        let release_fp = file_fingerprint(&release_path);
+        let single_fp = file_fingerprint(&single_path);
+
+        if release_fp.is_none() && single_fp.is_none() {
             self.cache
                 .write()
                 .unwrap_or_else(|err| err.into_inner())
                 .remove(&key);
             return true;
-        };
-        let modified = metadata.modified().ok();
-        let len = metadata.len();
+        }
+
         if let Some(cached) = self
             .cache
             .read()
             .unwrap_or_else(|err| err.into_inner())
             .get(&key)
-            .filter(|cached| cached.modified == modified && cached.len == len)
+            .filter(|cached| cached.release_fp == release_fp && cached.single_fp == single_fp)
         {
             return cached.requires_jwt;
         }
-        let requires_jwt = read_requires_jwt(&path);
+
+        let requires_jwt = match read_release_requires_jwt(&release_path, slug) {
+            Some(v) => v,
+            None => read_single_requires_jwt(&single_path),
+        };
+
         self.cache
             .write()
             .unwrap_or_else(|err| err.into_inner())
             .insert(
                 key,
                 CachedPolicy {
-                    modified,
-                    len,
+                    release_fp,
+                    single_fp,
                     requires_jwt,
                 },
             );
         requires_jwt
+    }
+
+    fn release_path(&self, project_ref: &str) -> PathBuf {
+        self.functions_dir
+            .join(project_ref)
+            .join(".project-release.json")
     }
 
     fn config_path(&self, project_ref: &str, slug: &str) -> PathBuf {
@@ -93,6 +113,14 @@ impl FunctionAuthPolicy {
             .join(project_ref)
             .join(format!("{slug}.config.json"))
     }
+}
+
+fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileFingerprint {
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+    })
 }
 
 fn is_safe_segment(value: &str) -> bool {
@@ -103,7 +131,29 @@ fn is_safe_segment(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn read_requires_jwt(path: &Path) -> bool {
+/// Resolves `verify_jwt` from `.project-release.json` if the release file exists
+/// and contains an entry for `slug`. Returns `None` when the release file is
+/// absent or does not list `slug`, allowing fallback to legacy `<slug>.config.json`.
+fn read_release_requires_jwt(path: &Path, slug: &str) -> Option<bool> {
+    let bytes = fs::read(path).ok()?;
+    let document = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let members = document.get("members").and_then(Value::as_object)?;
+    let member = members.get(slug)?;
+    let target_state = member
+        .get("authority")
+        .and_then(|a| a.get("target_state"))
+        .and_then(Value::as_str);
+    if matches!(target_state, Some("absent")) {
+        return Some(true);
+    }
+    let verify_jwt = member
+        .get("config")
+        .and_then(|c| c.get("verify_jwt"))
+        .or_else(|| member.get("verify_jwt"));
+    Some(!matches!(verify_jwt, Some(Value::Bool(false))))
+}
+
+fn read_single_requires_jwt(path: &Path) -> bool {
     let Ok(bytes) = fs::read(path) else {
         return true;
     };
@@ -147,5 +197,65 @@ mod tests {
         // Unsafe path segments never escape the functions root.
         assert!(policy.requires_jwt("../etc", "passwd"));
         assert!(policy.requires_jwt("dglewlzugrtygzysqrce", "../data-organization"));
+    }
+
+    #[test]
+    fn prioritizes_project_release_manifest_over_legacy_single_config() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let project_dir = tmp.path().join("projrelease1234567890");
+        fs::create_dir_all(&project_dir).unwrap();
+        let policy = FunctionAuthPolicy::new(tmp.path());
+
+        // Legacy single config says verify_jwt=true, but .project-release.json says false -> false wins.
+        fs::write(
+            project_dir.join("public-hook.config.json"),
+            r#"{"verify_jwt":true}"#,
+        )
+        .unwrap();
+        let release_path = project_dir.join(".project-release.json");
+        fs::write(
+            &release_path,
+            r#"{
+                "schema": "supacloud.project-function-release.v1",
+                "project_ref": "projrelease1234567890",
+                "members": {
+                    "public-hook": {
+                        "config": { "verify_jwt": false },
+                        "authority": { "target_state": "active" }
+                    },
+                    "private-fn": {
+                        "config": { "verify_jwt": true },
+                        "authority": { "target_state": "active" }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(!policy.requires_jwt("projrelease1234567890", "public-hook"));
+        assert!(policy.requires_jwt("projrelease1234567890", "private-fn"));
+
+        // Legacy config says false, release says true -> release wins (fail closed).
+        fs::write(
+            project_dir.join("private-fn.config.json"),
+            r#"{"verify_jwt":false}"#,
+        )
+        .unwrap();
+        assert!(policy.requires_jwt("projrelease1234567890", "private-fn"));
+
+        // Absent member in release fails closed even if legacy config says false.
+        fs::write(
+            &release_path,
+            r#"{
+                "schema": "supacloud.project-function-release.v1",
+                "members": {
+                    "public-hook": {
+                        "config": { "verify_jwt": false },
+                        "authority": { "target_state": "absent" }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(policy.requires_jwt("projrelease1234567890", "public-hook"));
     }
 }

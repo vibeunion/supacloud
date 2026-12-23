@@ -734,7 +734,8 @@ async fn forward_raw_gotrue_http(
             let mut resp_headers = HeaderMap::new();
             for (k, v) in upstream.headers() {
                 let lower = k.as_str().to_ascii_lowercase();
-                if HOP_HEADERS.contains(&lower.as_str()) || lower == "content-encoding" {
+                // Preserve content-encoding because workspace reqwest does not auto-decompress.
+                if HOP_HEADERS.contains(&lower.as_str()) {
                     continue;
                 }
                 if let (Ok(hn), Ok(hv)) = (
@@ -744,8 +745,7 @@ async fn forward_raw_gotrue_http(
                     resp_headers.append(hn, hv);
                 }
             }
-            let bytes = upstream.bytes().await.unwrap_or_default();
-            let mut resp = Response::new(Body::from(bytes));
+            let mut resp = Response::new(Body::from_stream(upstream.bytes_stream()));
             *resp.status_mut() = status;
             *resp.headers_mut() = resp_headers;
             resp
