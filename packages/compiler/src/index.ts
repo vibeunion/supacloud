@@ -169,6 +169,8 @@ export type {
   OpenApiObject,
 } from "./openapi-tools";
 export type {
+  AspectBindingBoundary,
+  AspectBindingProvenance,
   ContextGovernanceSkippedAspect,
   ContextGovernanceSummary,
   ContextPack,

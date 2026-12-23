@@ -122,6 +122,10 @@ export interface AspectRefNode {
   importPath?: string;
   /** Package module specifier for a library aspect. */
   importModule?: string;
+  /** Static binding provenance: project default aspect or explicit declaration. */
+  binding?: "default" | "explicit";
+  /** Where the static binding originated; defaults are woven from supacloud.config.ts. */
+  declaredBy?: "defaultAspects" | "module" | "route" | "command" | "job";
 }
 
 export interface Diagnostic {

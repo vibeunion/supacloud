@@ -425,7 +425,19 @@ export class AppModule {}
       "route.aspect[1]:customRouteAspect",
       "handler",
     ]);
+    expect(pingPlan?.aspectProvenance).toEqual([
+      { name: "defaultTraceAspect", binding: "default", declaredBy: "defaultAspects", boundary: "route" },
+      { name: "customRouteAspect", binding: "explicit", declaredBy: "route", boundary: "route" },
+    ]);
     expect(healthPlan?.stages).toEqual(["handler"]);
+    expect(healthPlan?.aspectProvenance).toBeUndefined();
+    const compiledPingRoute = compiled.graph.modules
+      .find((module) => module.name === "ping")?.controllers[0]?.routes.find((route) => route.path === "/");
+    expect(compiledPingRoute?.aspects?.[0]).toMatchObject({
+      name: "defaultTraceAspect",
+      binding: "default",
+      declaredBy: "defaultAspects",
+    });
 
     // ContextPack carries effective defaultAspects and skippedAspects audit trail
     const pack = createContextPack(compiled.graph, "ping", undefined, {

@@ -107,6 +107,8 @@ async function resolveSpecToAspectRef(
       name,
       expression: name,
       importModule: from,
+      binding: "default",
+      declaredBy: "defaultAspects",
     };
   }
 
@@ -145,6 +147,8 @@ async function resolveSpecToAspectRef(
     expression: name,
     file: relToRoot,
     importPath: relToRoot.replace(/\.(ts|tsx|js|mts|cts)$/, ""),
+    binding: "default",
+    declaredBy: "defaultAspects",
   };
 }
 

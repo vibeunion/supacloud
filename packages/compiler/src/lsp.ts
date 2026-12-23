@@ -12,6 +12,7 @@ import { createDependencyGraphCache } from "./incremental";
 import { createExecutionPlans, explainGraph } from "./inspect";
 import { lintRlsIndexes } from "./rls-index-lint";
 import type { ApplicationGraph, DependencyGraphCache, Diagnostic } from "./types";
+import { joinRoutePaths } from "./util";
 import { validateGraph } from "./validate";
 
 const ZMODEL_META_COMPLETIONS: ReadonlyArray<{ readonly label: string; readonly detail: string; readonly insertText: string }> = [
@@ -232,9 +233,22 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
       lines.push(`// Module: ${mod.name} | Command: ${cmd.name}`);
       lines.push(`// Permission: ${cmd.permission ?? "none"} | Transaction: ${cmd.transaction} | Idempotency: ${cmd.idempotency}`);
       lines.push(`export async function dispatch_${cmd.className.replace(/[^A-Za-z0-9_]/g, "_")}(ctx: OperationContext, input: unknown) {`);
-      const aspects = [...(mod.aspects ?? []), ...(cmd.aspects ?? [])];
-      if (aspects.length > 0) {
-        lines.push(`  // Explicit compiled aspect chain: ${aspects.map((a) => a.name).join(" -> ")}`);
+      const aspectProvenance = plan?.aspectProvenance ?? [
+        ...(mod.aspects ?? []).map((aspect) => ({
+          name: aspect.name,
+          binding: aspect.binding ?? "explicit" as const,
+          declaredBy: aspect.declaredBy ?? "module" as const,
+          boundary: "module" as const,
+        })),
+        ...(cmd.aspects ?? []).map((aspect) => ({
+          name: aspect.name,
+          binding: aspect.binding ?? "explicit" as const,
+          declaredBy: aspect.declaredBy ?? "command" as const,
+          boundary: "command" as const,
+        })),
+      ];
+      if (aspectProvenance.length > 0) {
+        lines.push(`  // Compiled aspect chain: ${aspectProvenance.map((item) => `${item.name} (${item.binding}/${item.declaredBy})`).join(" -> ")}`);
       }
       let indent = "  ";
       for (const stage of stages) {
@@ -250,8 +264,10 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
     if (ctrl) {
       lines.push(`// Module: ${mod.name} | Controller: ${ctrl.className} (${ctrl.path})`);
       for (const route of ctrl.routes) {
-        const plan = plans.find((p) => p.kind === "route" && p.name === `${route.method} ${route.path}`);
-        lines.push(`// ${route.method} ${route.path} -> [${(plan?.stages ?? [route.handler]).join(" -> ")}]`);
+        const plan = plans.find((p) =>
+          p.kind === "route" && p.module === mod.name && p.name === `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`);
+        const chain = plan?.aspectProvenance?.map((item) => `${item.name} (${item.binding}/${item.declaredBy})`).join(", ");
+        lines.push(`// ${route.method} ${route.path} -> [${(plan?.stages ?? [route.handler]).join(" -> ")}]${chain ? ` | aspects: ${chain}` : ""}`);
       }
       return lines.join("\n");
     }
@@ -261,6 +277,9 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
       const plan = plans.find((p) => p.kind === "job" && p.name === job.name);
       lines.push(`// Module: ${mod.name} | Job: ${job.name}`);
       lines.push(`// Stages: ${(plan?.stages ?? [`${job.className}.run`]).join(" -> ")}`);
+      if (plan?.aspectProvenance && plan.aspectProvenance.length > 0) {
+        lines.push(`// Aspects: ${plan.aspectProvenance.map((item) => `${item.name} (${item.binding}/${item.declaredBy})`).join(" -> ")}`);
+      }
       return lines.join("\n");
     }
 
