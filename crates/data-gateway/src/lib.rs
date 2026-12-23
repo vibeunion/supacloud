@@ -208,6 +208,37 @@ pub async fn run_data_gateway_from_env() {
         worker_supervisor_http: build_worker_supervisor_uds_http_client(),
     });
 
+    {
+        let storage_compat = Arc::clone(&shared_state.storage_compat);
+        let cleanup_interval = Duration::from_secs(storage_compat.tus_cleanup_interval_secs.max(1));
+        let cancel = lifecycle.child_token();
+        lifecycle.spawn(async move {
+            let mut ticker = tokio::time::interval(cleanup_interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let report = storage_compat
+                            .cleanup_expired_storage_state(storage_compat::now_epoch_secs())
+                            .await;
+                        if report.expired_uploads > 0
+                            || report.expired_signed_records > 0
+                            || report.removed_spool_files > 0
+                        {
+                            tracing::info!(
+                                expired_uploads = report.expired_uploads,
+                                expired_signed_records = report.expired_signed_records,
+                                removed_spool_files = report.removed_spool_files,
+                                "reclaimed expired storage compatibility state"
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     if let Some(compat_port) = storage_cfg.compat_bind_port {
         if compat_port != addr.port() {
             let compat_addr_str = format!("{}:{compat_port}", storage_cfg.compat_bind_host);
