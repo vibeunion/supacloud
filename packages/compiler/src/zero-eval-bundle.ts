@@ -51,7 +51,7 @@ export interface VerifiedZeroEvalBundleSummary {
   readonly runtimeImports: readonly string[];
 }
 
-const DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN = /\bnew\s+Function\s*\(/u;
+const DYNAMIC_FUNCTION_CONSTRUCTOR_PATTERN = /(?:^|[^.\w$])(?:new\s+)?Function\s*\(/u;
 const DIRECT_EVAL_CALL_PATTERN = /(?:^|[^.\w$])eval\s*\(/u;
 const DYNAMIC_IMPORT_CALL_PATTERN = /(?:^|[^.\w$])import\s*\(/u;
 const DYNAMIC_REQUIRE_CALL_PATTERN = /(?:^|[^.\w$])(?:__require|require)\s*\(\s*[^"'\s)]/u;

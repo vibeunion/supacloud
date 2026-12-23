@@ -101,6 +101,7 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
 
     const cases: Array<{ code: string; expectedCode: ZeroEvalBundleVerificationError["code"] }> = [
       { code: 'export const fn = new Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
+      { code: 'export const fn = Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
       { code: 'export const v = eval("1 + 1");', expectedCode: "DIRECT_EVAL_CALL" },
       { code: 'import vm from "node:vm";\nexport { vm };', expectedCode: "VM_CODEGEN_IMPORT" },
       { code: 'export const lazy = () => import("./chunk.js");', expectedCode: "DYNAMIC_IMPORT" },
@@ -122,6 +123,29 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       }
       expect(err).toBeInstanceOf(ZeroEvalBundleVerificationError);
       expect((err as ZeroEvalBundleVerificationError).code).toBe(testCase.expectedCode);
+    }
+  });
+
+  test("aot mode enforces zero-eval pre-verification by default", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-aot-zero-eval-default-"));
+    try {
+      const entry = join(dir, "bad-entry.ts");
+      await writeFile(
+        entry,
+        'export const fn = new Function("a", "return a");\n',
+        "utf8",
+      );
+      await expect(
+        compileStandaloneBunBinary({
+          entrypoint: entry,
+          outfile: join(dir, "bad-aot-bin"),
+          cwd: dir,
+          mode: "aot",
+        }),
+      ).rejects.toThrow(/new Function/);
+      expect(existsSync(join(dir, "bad-aot-bin"))).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

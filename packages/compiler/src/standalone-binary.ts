@@ -384,7 +384,8 @@ export async function compileStandaloneBunBinary(
 
   assertValidTargetForMode(mode, options.target);
 
-  if (options.verifyZeroEval === true) {
+  const verifyZeroEval = options.verifyZeroEval ?? (mode === "aot");
+  if (verifyZeroEval) {
     const preBundle = await Bun.build({
       entrypoints: [entrypoint],
       target: "bun",
