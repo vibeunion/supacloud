@@ -10,7 +10,7 @@
 use crate::project_state::verify_project_jwt;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, post};
 use axum::{Json, Router};
@@ -23,6 +23,12 @@ use std::path::Path as StdPath;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use supacloud_dataplane_core::postrust_guard::{
+    is_blocked_postrust_path, normalize_postrust_columns_query, should_reject_anon_openapi_root,
+};
+use supacloud_runtime_core::proxy_stream::{
+    append_upstream_response_headers, sanitize_proxy_request_headers,
+};
 
 const ALLOWED_ROLES: &[&str] = &["anon", "authenticated", "service_role"];
 
@@ -334,6 +340,19 @@ fn prefer_contains(headers: &HeaderMap, needle: &str) -> bool {
         .any(|s| s.to_ascii_lowercase().contains(needle))
 }
 
+fn postrust_path_blocked_response() -> Response {
+    with_cors(
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": "POSTRUST_PATH_BLOCKED",
+                "message": "Requested Postrust system path is blocked on the public SDK gateway"
+            })),
+        )
+            .into_response(),
+    )
+}
+
 async fn proxy_to_postrust(
     http: &reqwest::Client,
     upstream_base: &str,
@@ -347,7 +366,14 @@ async fn proxy_to_postrust(
         .strip_prefix(strip_prefix)
         .unwrap_or(parts.uri.path());
     let norm_path = if path.is_empty() { "/" } else { path };
-    let target = match parts.uri.query() {
+    let normalized_query = parts.uri.query().map(|q| {
+        if strip_prefix == "/rest/v1" {
+            normalize_postrust_columns_query(q)
+        } else {
+            q.to_owned()
+        }
+    });
+    let target = match normalized_query.as_deref().filter(|q| !q.is_empty()) {
         Some(q) => format!("{upstream_base}{norm_path}?{q}"),
         None => format!("{upstream_base}{norm_path}"),
     };
@@ -357,10 +383,10 @@ async fn proxy_to_postrust(
     let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
         .unwrap_or(reqwest::Method::GET);
     let mut builder = http.request(method, &target);
-    for (k, v) in &parts.headers {
-        if !k.as_str().eq_ignore_ascii_case("host") {
-            builder = builder.header(k, v);
-        }
+    let mut forwarded_headers = HeaderMap::new();
+    sanitize_proxy_request_headers(&parts.headers, &mut forwarded_headers);
+    for (k, v) in &forwarded_headers {
+        builder = builder.header(k, v);
     }
     if !bytes.is_empty() {
         builder = builder.body(bytes);
@@ -369,19 +395,11 @@ async fn proxy_to_postrust(
         Ok(up) => {
             let status =
                 StatusCode::from_u16(up.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut hdrs = HeaderMap::new();
-            for (k, v) in up.headers() {
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.as_str().as_bytes()),
-                    HeaderValue::from_bytes(v.as_bytes()),
-                ) {
-                    hdrs.append(hn, hv);
-                }
-            }
+            let upstream_headers = up.headers().clone();
             let payload = up.bytes().await.unwrap_or_default();
             let mut out = Response::new(Body::from(payload));
             *out.status_mut() = status;
-            *out.headers_mut() = hdrs;
+            append_upstream_response_headers(&upstream_headers, out.headers_mut());
             with_cors(out)
         }
         Err(e) => with_cors(
@@ -399,6 +417,9 @@ async fn handle_rpc(
     Path(fn_name): Path<String>,
     req: Request,
 ) -> Response {
+    if is_blocked_postrust_path(&format!("rpc/{fn_name}")) {
+        return postrust_path_blocked_response();
+    }
     if let Some(ref pr) = state.postrust {
         return proxy_to_postrust(&state.http, &pr.upstream_url, "/rest/v1", req).await;
     }
@@ -536,6 +557,9 @@ async fn handle_table(
     Path(table): Path<String>,
     req: Request,
 ) -> Response {
+    if is_blocked_postrust_path(&table) {
+        return postrust_path_blocked_response();
+    }
     if let Some(ref pr) = state.postrust {
         return proxy_to_postrust(&state.http, &pr.upstream_url, "/rest/v1", req).await;
     }
@@ -893,6 +917,52 @@ async fn handle_table(
     with_cors(resp)
 }
 
+async fn handle_rest_root(State(state): State<Arc<RestPlaneState>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let (role, _) = match verify_rest_principal(&parts.headers, &state.jwt_secret) {
+        Ok(p) => p,
+        Err(msg) => {
+            return with_cors(
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "code": "PGRST301", "message": msg })),
+                )
+                    .into_response(),
+            );
+        }
+    };
+    let role = match role.as_str() {
+        "service_role" => supacloud_contracts::ApiPrincipalRole::ServiceRole,
+        "authenticated" => supacloud_contracts::ApiPrincipalRole::Authenticated,
+        _ => supacloud_contracts::ApiPrincipalRole::Anon,
+    };
+    if should_reject_anon_openapi_root("rest", "", Some(role)) {
+        return with_cors(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "code": "OPENAPI_SCHEMA_FORBIDDEN",
+                    "message": "OpenAPI schema root requires service_role privileges"
+                })),
+            )
+                .into_response(),
+        );
+    }
+    let req = Request::from_parts(parts, body);
+    if let Some(ref pr) = state.postrust {
+        return proxy_to_postrust(&state.http, &pr.upstream_url, "/rest/v1", req).await;
+    }
+    with_cors(
+        (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({
+                "message": "OpenAPI schema root requires Postrust binary bundled or installed"
+            })),
+        )
+            .into_response(),
+    )
+}
+
 async fn handle_graphql(State(state): State<Arc<RestPlaneState>>, req: Request) -> Response {
     if let Some(ref pr) = state.postrust {
         return proxy_to_postrust(&state.http, &pr.upstream_url, "", req).await;
@@ -910,6 +980,8 @@ async fn handle_graphql(State(state): State<Arc<RestPlaneState>>, req: Request) 
 
 pub fn build_rest_plane_router(state: Arc<RestPlaneState>) -> Router {
     Router::new()
+        .route("/rest/v1", any(handle_rest_root))
+        .route("/rest/v1/", any(handle_rest_root))
         .route("/rest/v1/rpc/{fn_name}", any(handle_rpc))
         .route("/rest/v1/{table}", any(handle_table))
         .route("/graphql/v1", post(handle_graphql))

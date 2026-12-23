@@ -1,6 +1,6 @@
 name: Rust Services
 
-# All 24 platform crates under crates/ share a single Cargo workspace
+# All 29 platform crates under crates/ share a single Cargo workspace
 # (crates/Cargo.toml) and a single lock file (crates/Cargo.lock).
 #
 # PRs run rust-fmt, rust-clippy, and 4 domain-grouped rust-test jobs sharing a
@@ -112,6 +112,7 @@ jobs:
               -p supacloud-runtime-core
               -p supacloud-meta-db
               -p supacloud-control-bff
+              -p supacloud-auth-broker
               -p supacloud-studio-host
               -p supacloud-db-governance
           - group: data-edge
@@ -120,6 +121,8 @@ jobs:
             packages: >-
               -p supacloud-opsd
               -p supacloud-data-gateway
+              -p supacloud-dataplane-core
+              -p supacloud-ops-tooling
               -p supacloud-worker-supervisor
               -p supacloud-jit-gateway
               -p supacloud-pingap-edge

@@ -1,11 +1,119 @@
+use super::provider::*;
+use super::state::*;
 use super::*;
 use axum::http::HeaderValue;
 use axum::routing::post;
+use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use supacloud_meta_db::{
-    ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
-    MemoryAuditSink, StudioSessionManager,
-};
+
+#[derive(Default)]
+struct TestMemory {
+    auth_sms_configs: BTreeMap<String, Value>,
+    auth_hooks: BTreeMap<String, BTreeMap<String, Value>>,
+    control_secrets: BTreeMap<String, BTreeMap<(String, String), String>>,
+    sms_hook_replays: BTreeMap<(String, String), u64>,
+}
+
+struct TestAuthBrokerState {
+    secrets_encryption_key: String,
+    tencent_sms_endpoint: String,
+    mem: Mutex<TestMemory>,
+}
+
+impl AuthBrokerState for TestAuthBrokerState {
+    async fn authorize_project_route(
+        &self,
+        _method: &Method,
+        _uri: &Uri,
+        headers: &HeaderMap,
+        _project_ref: &str,
+    ) -> Result<(), Response> {
+        if headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            == Some("Bearer master-token")
+        {
+            Ok(())
+        } else {
+            Err(json_error(StatusCode::UNAUTHORIZED, "401", "unauthorized"))
+        }
+    }
+
+    fn meta_pool(&self) -> Option<&MetaDbPool> {
+        None
+    }
+
+    fn secrets_encryption_key(&self) -> &str {
+        self.secrets_encryption_key.as_str()
+    }
+
+    fn tencent_sms_endpoint(&self) -> &str {
+        self.tencent_sms_endpoint.as_str()
+    }
+
+    fn load_auth_sms_memory(
+        &self,
+        project_ref: &str,
+    ) -> (Option<Value>, Option<Map<String, Value>>) {
+        let mem = self.mem.lock();
+        let sms = mem.auth_sms_configs.get(project_ref).cloned();
+        let hooks = mem.auth_hooks.get(project_ref).map(|hooks| {
+            hooks
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Map<String, Value>>()
+        });
+        (sms, hooks)
+    }
+
+    fn persist_auth_sms_memory(&self, project_ref: &str, sms: &Value, hook: &Value) {
+        let mut mem = self.mem.lock();
+        mem.auth_sms_configs
+            .insert(project_ref.to_owned(), sms.clone());
+        mem.auth_hooks
+            .entry(project_ref.to_owned())
+            .or_default()
+            .insert("send_sms_hook".to_owned(), hook.clone());
+    }
+
+    fn read_control_secret_ciphertext_memory(
+        &self,
+        project_ref: &str,
+        scope: &str,
+        name: &str,
+    ) -> Option<String> {
+        self.mem
+            .lock()
+            .control_secrets
+            .get(project_ref)
+            .and_then(|secrets| secrets.get(&(scope.to_owned(), name.to_owned())))
+            .cloned()
+    }
+
+    fn write_control_secret_ciphertext_memory(
+        &self,
+        project_ref: &str,
+        scope: &str,
+        name: &str,
+        value_encrypted: String,
+    ) {
+        self.mem
+            .lock()
+            .control_secrets
+            .entry(project_ref.to_owned())
+            .or_default()
+            .insert((scope.to_owned(), name.to_owned()), value_encrypted);
+    }
+
+    fn with_sms_hook_replays<R>(
+        &self,
+        f: impl FnOnce(&mut BTreeMap<(String, String), u64>) -> R,
+    ) -> R {
+        let mut mem = self.mem.lock();
+        f(&mut mem.sms_hook_replays)
+    }
+}
 
 type CapturedRequests = Arc<parking_lot::Mutex<Vec<(HeaderMap, Value)>>>;
 
@@ -65,33 +173,17 @@ async fn spawn_mock_sms_server() -> MockSmsServer {
     }
 }
 
-fn test_state_with_endpoint(endpoint: Option<&str>) -> Arc<ControlBffState> {
-    let sessions = StudioSessionManager::new(
-        Arc::new(InMemoryStudioSessionStore::new()),
-        "admin",
-        "test-password",
-    );
-    let auth = ControlPlaneAuthResolver::new(
-        Some("master-token".to_owned()),
-        sessions,
-        Arc::new(InMemoryProjectCatalogStore::default()),
-    );
-    let state = ControlBffState::new(
-        auth,
-        None,
-        Arc::new(MemoryAuditSink::new()),
-        "0123456789abcdef0123456789abcdef",
-        "edge-runtime",
-        "http://127.0.0.1:9091",
-        "http://127.0.0.1:9090",
-    );
-    Arc::new(match endpoint {
-        Some(endpoint) => state.with_tencent_sms_endpoint(endpoint),
-        None => state,
+fn test_state_with_endpoint(endpoint: Option<&str>) -> Arc<TestAuthBrokerState> {
+    Arc::new(TestAuthBrokerState {
+        secrets_encryption_key: "0123456789abcdef0123456789abcdef".to_owned(),
+        tencent_sms_endpoint: endpoint
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| "https://sms.tencentcloudapi.com/".to_owned()),
+        mem: Mutex::new(TestMemory::default()),
     })
 }
 
-fn test_state() -> Arc<ControlBffState> {
+fn test_state() -> Arc<TestAuthBrokerState> {
     test_state_with_endpoint(None)
 }
 
@@ -634,7 +726,9 @@ async fn test_send_uses_saved_config_and_maps_provider_rejection_to_502() {
     mock.handle.abort();
 }
 
-async fn configured_webhook_state(endpoint: &str) -> (Arc<ControlBffState>, &'static str, String) {
+async fn configured_webhook_state(
+    endpoint: &str,
+) -> (Arc<TestAuthBrokerState>, &'static str, String) {
     let state = test_state_with_endpoint(Some(endpoint));
     let project_ref = "smshook";
     let uri = sms_uri(project_ref);

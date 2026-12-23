@@ -16,7 +16,7 @@ pub mod project_schedules;
 pub mod runtime_material;
 pub mod sql_studio;
 pub mod state;
-pub mod tencent_sms;
+pub use supacloud_auth_broker::tencent_sms;
 pub mod vertical_domains;
 
 use axum::extract::DefaultBodyLimit;

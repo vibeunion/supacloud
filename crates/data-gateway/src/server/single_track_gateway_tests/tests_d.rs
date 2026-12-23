@@ -1,0 +1,561 @@
+use super::*;
+
+#[tokio::test]
+async fn storage_upload_routes_accept_bodies_larger_than_axum_default_limit() {
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, format!("{}://127.0.0.1:9", "http"));
+    let gateway = serve_test_router(build_data_gateway_router(state)).await;
+    let payload = vec![b'x'; 2 * 1024 * 1024 + 4096];
+    let client = reqwest::Client::new();
+
+    let tus_response = client
+        .patch(format!(
+            "{gateway}/storage/v1/upload/resumable/missing-upload"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .header("tus-resumable", "1.0.0")
+        .body(payload.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        tus_response.status(),
+        StatusCode::NOT_FOUND,
+        "TUS PATCH >2 MiB must reach the handler instead of being rejected by Axum's default 2 MiB body limit"
+    );
+
+    let signed_upload_response = client
+        .put(format!(
+            "{gateway}/storage/v1/object/upload/sign/bucket/file.txt?token=invalid"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        signed_upload_response.status(),
+        StatusCode::UNAUTHORIZED,
+        "signed direct upload >2 MiB must reach the handler instead of being rejected by Axum's default 2 MiB body limit"
+    );
+}
+
+#[tokio::test]
+async fn tenant_compat_storage_uses_cutover_keys_and_user_bearer() {
+    use supacloud_opsd::tenant_runtime_env::render_systemd_env_line_double_quoted;
+
+    let upstream = Router::new().route(
+        "/storage/v1/object/inputs/source.jpg",
+        any(
+            |headers: HeaderMap, method: Method, body: Bytes| async move {
+                if method == Method::POST {
+                    assert_eq!(body.as_ref(), b"source");
+                }
+                headers["x-supacloud-role"].to_str().unwrap().to_owned()
+            },
+        ),
+    );
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, serve_test_router(upstream).await);
+    let exp = current_epoch_ms() / 1000 + 600;
+    let anon = legacy_key("anon", exp);
+    let service = legacy_key("service_role", exp);
+    let (user, jwk) = es256_token(json!({"role":"authenticated", "sub":"u1"}));
+    let jwks =
+        json!({"keys":[jwk, {"kid":"symmetric", "kty":"oct", "alg":"HS256", "k":"private"}]});
+    let env = format!(
+        "SUPABASE_ANON_KEY={anon}\nSUPABASE_SERVICE_ROLE_KEY={service}\nSUPABASE_PUBLISHABLE_KEY=sb_publishable_new\n{}\n",
+        render_systemd_env_line_double_quoted("JWT_JWKS", &jwks.to_string()).unwrap()
+    );
+    let cutover = apply_tenant_env(&tmp, &state, &env).await;
+    let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
+    assert_eq!(
+        tenant.jwks_public_keys.as_slice(),
+        std::slice::from_ref(&jwk)
+    );
+    let snapshot = serde_json::to_string(tenant.as_ref()).unwrap();
+    assert!(
+        !snapshot.contains(&anon) && !snapshot.contains(&service) && !snapshot.contains("private")
+    );
+
+    // A v0.169.1 control-plane refresh has digests but no expiry or JWKS.
+    let mut refresh = state.snapshots.current().as_ref().clone();
+    refresh.generation += 1;
+    let entry = refresh.tenants.get_mut(PROJECT).unwrap();
+    entry.jwks_public_keys.clear();
+    for key in &mut entry.opaque_keys {
+        key.expires_at_ms = None;
+    }
+    cutover.publish_control_snapshot(&mut refresh).unwrap();
+    state.snapshots.reload_from_disk().unwrap();
+    assert_eq!(
+        state
+            .snapshots
+            .resolve_active_tenant(PROJECT)
+            .unwrap()
+            .jwks_public_keys,
+        [jwk]
+    );
+
+    let gateway = serve_test_router(build_data_gateway_router(state.clone())).await;
+    let url = format!("{gateway}/storage/v1/object/inputs/source.jpg");
+    let client = reqwest::Client::new();
+    for (method, api_key, bearer, role) in [
+        (Method::GET, anon.as_str(), anon.as_str(), "anon"),
+        (Method::POST, &service, &service, "service_role"),
+        (Method::GET, &service, &service, "service_role"),
+        (Method::GET, &anon, &user, "authenticated"),
+        (Method::GET, "sb_publishable_new", &user, "authenticated"),
+    ] {
+        let mut request = client
+            .request(method.clone(), &url)
+            .header("x-supacloud-project-ref", PROJECT)
+            .header("apikey", api_key)
+            .bearer_auth(bearer);
+        if method == Method::POST {
+            request = request.body("source");
+        }
+        let resp = request.send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{role}");
+        assert_eq!(resp.text().await.unwrap(), role);
+    }
+    let get = || client.get(&url).header("x-supacloud-project-ref", PROJECT);
+    for request in [get().bearer_auth(&user), get().header("apikey", &service)] {
+        assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+    }
+    for request in [
+        get().header("apikey", &anon).header("apikey", &service),
+        get()
+            .header("apikey", &service)
+            .bearer_auth(format!("{user}bad")),
+        get()
+            .header("apikey", "sb_publishable_other")
+            .bearer_auth(&user),
+    ] {
+        assert_eq!(
+            request.send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+#[tokio::test]
+async fn tenant_compat_cutover_preserves_missing_keys_but_honors_rotation_and_removal() {
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, String::new());
+    let exp = current_epoch_ms() / 1000 + 600;
+    let anon = legacy_key("anon", exp);
+    let service = legacy_key("service_role", exp);
+    let (user, jwk) = es256_token(json!({"role":"authenticated", "sub":"u1"}));
+    let env = format!(
+        "SUPABASE_ANON_KEY={anon}\nSUPABASE_SERVICE_ROLE_KEY={service}\nJWT_JWKS='{{\"keys\":[{}]}}'\n",
+        serde_json::to_string(&jwk).unwrap()
+    );
+    apply_tenant_env(&tmp, &state, &env).await;
+    let mut refresh = state.snapshots.current().as_ref().clone();
+    let accepted = |key: &str| {
+        let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
+        crate::gateway::authenticate_credential(&tenant, key, None, current_epoch_ms()).is_ok()
+    };
+    // Older installations may only have the registered hashes for legacy keys.
+    apply_tenant_env(
+        &tmp,
+        &state,
+        "SUPABASE_PUBLISHABLE_KEY=sb_publishable_new\n",
+    )
+    .await;
+    let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
+    assert!(tenant
+        .opaque_keys
+        .iter()
+        .any(|e| e.digest_sha256 == hash_opaque_api_key(&service)));
+    assert_eq!(tenant.jwks_public_keys.len(), 1);
+    apply_tenant_env(
+        &tmp,
+        &state,
+        "SUPABASE_SERVICE_ROLE_KEY=\nJWT_JWKS='{\"keys\":[]}'\n",
+    )
+    .await;
+    assert!(!accepted(&service));
+    assert!(!accepted(&user));
+    let rotated = legacy_key("anon", exp + 1);
+    let cutover = apply_tenant_env(
+        &tmp,
+        &state,
+        &format!("SUPABASE_ANON_KEY={rotated}\nSUPABASE_SERVICE_ROLE_KEY=\n"),
+    )
+    .await;
+    assert!(!accepted(&anon));
+    assert!(accepted(&rotated));
+    let mut stale = refresh.clone();
+    stale.generation = state.snapshots.current().generation + 1;
+    cutover.publish_control_snapshot(&mut stale).unwrap();
+    state.snapshots.reload_from_disk().unwrap();
+    assert!(!accepted(&anon));
+    assert!(!accepted(&service));
+
+    let cutover = apply_tenant_env(
+        &tmp,
+        &state,
+        &format!("{env}SUPABASE_PUBLISHABLE_KEY=sb_publishable_new\nSUPACLOUD_LEGACY_API_KEYS_ENABLED=false\n"),
+    )
+    .await;
+    assert!(!accepted(&anon));
+    assert!(!accepted(&service));
+    assert!(accepted("sb_publishable_new"));
+    refresh.generation = state.snapshots.current().generation + 1;
+    cutover.publish_control_snapshot(&mut refresh).unwrap();
+    state.snapshots.reload_from_disk().unwrap();
+    assert!(!accepted(&service));
+    assert!(accepted(&user));
+}
+
+#[tokio::test]
+async fn tenant_compat_function_uri_survives_gateway_and_supervisor() {
+    use supacloud_worker_supervisor::{
+        poller_wakeup::AdaptivePollerCoordinator,
+        pool::{OsSignalWorkerDriver, WorkerPoolSupervisor},
+        server::{build_supervisor_router, SupervisorHttpState},
+    };
+    let edge = Router::new().fallback(
+        |uri: axum::http::Uri, headers: HeaderMap, body: String| async move {
+            assert_eq!(headers["x-project-ref"], PROJECT);
+            assert_eq!(headers["x-supacloud-role"], "anon");
+            assert_eq!(headers["authorization"], "Bearer user-session");
+            assert_eq!(body, "payload");
+            uri.to_string()
+        },
+    );
+    let http = reqwest::Client::new();
+    let supervisor = build_supervisor_router(Arc::new(SupervisorHttpState {
+        pool: Arc::new(WorkerPoolSupervisor::new(
+            1,
+            2,
+            128 * 1024 * 1024,
+            Duration::from_secs(1),
+            Arc::new(OsSignalWorkerDriver { http: http.clone() }),
+        )),
+        bun_worker_url: serve_test_router(edge).await,
+        bun_worker_tcp_fallback_url: None,
+        http: http.clone(),
+        scheduler_metrics: Default::default(),
+        task_aborts: Default::default(),
+        scheduler_runtime: None,
+        log_pipeline_metrics: None,
+        poller_coordinator: Arc::new(AdaptivePollerCoordinator::new()),
+        bounded_admission: Default::default(),
+        internal_token: None,
+    }));
+    let tmp = TempDir::new().unwrap();
+    let mut state = test_gateway_state(&tmp, String::new());
+    Arc::get_mut(&mut state).unwrap().worker_supervisor_url = serve_test_router(supervisor).await;
+    let anon = legacy_key("anon", current_epoch_ms() / 1000 + 600);
+    apply_tenant_env(
+        &tmp,
+        &state,
+        &format!("SUPABASE_ANON_KEY={anon}\nSUPABASE_PUBLISHABLE_KEY=sb_publishable_new\n"),
+    )
+    .await;
+    let gateway = serve_test_router(build_data_gateway_router(state)).await;
+    for (uri, key) in [
+        ("/functions/v1/api/login", anon.as_str()),
+        ("/functions/v1/api/login", "sb_publishable_new"),
+        ("/functions/v1/api?limit=1", &anon),
+        ("/functions/v1/api?limit=1", "sb_publishable_new"),
+        (
+            "/functions/v1/api/source/a%2Fb%3Fc%23d?name=a%2Bb&name=2",
+            &anon,
+        ),
+    ] {
+        let resp = http
+            .post(format!("{gateway}{uri}"))
+            .header("x-supacloud-project-ref", PROJECT)
+            .header("apikey", key)
+            .bearer_auth("user-session")
+            .body("payload")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), uri);
+    }
+}
+
+#[test]
+fn resolve_project_ref_header_accepts_gateway_x_project_ref_before_host() {
+    use crate::server::resolve_project_ref_header;
+    let mut headers = HeaderMap::new();
+    headers.insert("host", HeaderValue::from_static("127.0.0.1:9112"));
+    headers.insert(
+        "x-project-ref",
+        HeaderValue::from_static("vxmnblbzsxzutzrjntyu"),
+    );
+    assert_eq!(
+        resolve_project_ref_header(&headers).expect("x-project-ref should resolve"),
+        "vxmnblbzsxzutzrjntyu"
+    );
+
+    headers.insert(
+        "x-supacloud-project-ref",
+        HeaderValue::from_static("stmiwixcxpdjuftnjxqu"),
+    );
+    assert_eq!(
+        resolve_project_ref_header(&headers).expect("explicit project ref should win"),
+        "stmiwixcxpdjuftnjxqu"
+    );
+
+    let mut host_only = HeaderMap::new();
+    host_only.insert(
+        "host",
+        HeaderValue::from_static("vxmnblbzsxzutzrjntyu.api.example.test"),
+    );
+    assert_eq!(
+        resolve_project_ref_header(&host_only).expect("host subdomain should still resolve"),
+        "vxmnblbzsxzutzrjntyu"
+    );
+}
+
+#[tokio::test]
+async fn ai_gateway_virtual_key_sse_usage_tap_bun_hooks_tpm_and_shadow_mirror_work() {
+    use crate::ai_gateway::{
+        hash_virtual_key, AiHookConfig, AiModelRouteRule, AiProviderKind, AiUpstreamEntry,
+        AiVirtualKeyConfig, ProjectAiGatewayConfig,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let shadow_hits = Arc::new(AtomicUsize::new(0));
+    let shadow_hits_c = Arc::clone(&shadow_hits);
+
+    let mock_router = Router::new()
+        .route(
+            "/primary/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                let model = body["model"].as_str().unwrap_or("unknown").to_owned();
+                let sse = format!(
+                    "data: {{\"id\":\"cmpl_1\",\"object\":\"chat.completion.chunk\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"hi\"}}}}]}}\n\n\
+                     data: {{\"id\":\"cmpl_1\",\"object\":\"chat.completion.chunk\",\"model\":\"{model}\",\"choices\":[],\"usage\":{{\"prompt_tokens\":12,\"completion_tokens\":5,\"total_tokens\":17}}}}\n\n\
+                     data: [DONE]\n\n"
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/shadow/chat/completions",
+            post(|| async { Json(json!({ "id": "sh_1", "choices": [] })) }),
+        )
+        .route(
+            "/hooks/pre",
+            post(|Json(input): Json<Value>| async move {
+                let prompt_txt = input["payload"]["messages"][0]["content"]
+                    .as_str()
+                    .unwrap_or("");
+                if prompt_txt.contains("BLOCK_ME") {
+                    return Json(json!({
+                        "action": "deny",
+                        "status": 403,
+                        "code": "CONTENT_POLICY_DENIED",
+                        "message": "Blocked by Bun governance hook"
+                    }));
+                }
+                Json(json!({
+                    "action": "mutate",
+                    "overrideModel": "gpt-4o-mini-rewritten"
+                }))
+            }),
+        )
+        .route(
+            "/hooks/shadow",
+            post(move |Json(_report): Json<Value>| {
+                let c = Arc::clone(&shadow_hits_c);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+    let mock_base = serve_test_router(mock_router).await;
+
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, String::new());
+    let raw_vk = "sk-supa-vk-live-001";
+    let raw_vk_exhausted = "sk-supa-vk-exhausted-002";
+
+    state
+        .ai_gateway
+        .upsert_config(
+            PROJECT,
+            ProjectAiGatewayConfig {
+                enabled: true,
+                rate_limit_rpm: 120,
+                rate_limit_tpm: Some(50_000),
+                request_timeout_ms: 5_000,
+                allow_private_upstream: true,
+                upstreams: vec![
+                    AiUpstreamEntry {
+                        id: "up-primary".to_owned(),
+                        provider: AiProviderKind::Custom,
+                        base_url: Some(format!("{mock_base}/primary")),
+                        api_key: "sk-p".to_owned(),
+                        default_model: Some("gpt-4o-mini".to_owned()),
+                        models: vec!["gpt-*".to_owned()],
+                        priority: 1,
+                        ..Default::default()
+                    },
+                    AiUpstreamEntry {
+                        id: "up-shadow".to_owned(),
+                        provider: AiProviderKind::Custom,
+                        base_url: Some(format!("{mock_base}/shadow")),
+                        api_key: "sk-s".to_owned(),
+                        default_model: Some("gpt-4o-mini".to_owned()),
+                        priority: 2,
+                        ..Default::default()
+                    },
+                ],
+                routes: vec![AiModelRouteRule {
+                    id: "r-gpt".to_owned(),
+                    pattern: "gpt-*".to_owned(),
+                    upstream_ids: vec!["up-primary".to_owned()],
+                    fallback_upstream_ids: vec![],
+                    rewrite_model: None,
+                    shadow_upstream_id: Some("up-shadow".to_owned()),
+                    shadow_sample_rate: 1.0,
+                }],
+                virtual_keys: vec![
+                    AiVirtualKeyConfig {
+                        id: "vk-main".to_owned(),
+                        key_sha256: hash_virtual_key(raw_vk),
+                        enabled: true,
+                        owner_type: Some("user".to_owned()),
+                        owner_id: Some("u_1".to_owned()),
+                        rate_limit_rpm: Some(60),
+                        rate_limit_tpm: Some(10_000),
+                        budget_limit_usd_micros: Some(5_000_000),
+                        spent_usd_micros: 0,
+                        allowed_models: vec!["gpt-*".to_owned()],
+                        hooks_enabled: true,
+                        expires_at_ms: None,
+                    },
+                    AiVirtualKeyConfig {
+                        id: "vk-broke".to_owned(),
+                        key_sha256: hash_virtual_key(raw_vk_exhausted),
+                        enabled: true,
+                        owner_type: None,
+                        owner_id: None,
+                        rate_limit_rpm: None,
+                        rate_limit_tpm: None,
+                        budget_limit_usd_micros: Some(100),
+                        spent_usd_micros: 100,
+                        allowed_models: vec![],
+                        hooks_enabled: false,
+                        expires_at_ms: None,
+                    },
+                ],
+                hooks: AiHookConfig {
+                    enabled: true,
+                    pre_request_url: Some(format!("{mock_base}/hooks/pre")),
+                    post_response_url: None,
+                    shadow_report_url: Some(format!("{mock_base}/hooks/shadow")),
+                    usage_webhook_url: None,
+                    internal_token: Some("hook-secret".to_owned()),
+                    timeout_ms: 2_000,
+                    fail_open: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let gw = serve_test_router(build_data_gateway_router(state.clone())).await;
+    let client = reqwest::Client::new();
+
+    // 1. Drop-in /v1/models with Virtual Key (no x-project-ref needed)
+    let models_resp: Value = client
+        .get(format!("{gw}/v1/models"))
+        .bearer_auth(raw_vk)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(models_resp["object"], "list");
+
+    // 2. Budget-exhausted Virtual Key returns 402 Payment Required
+    let broke_resp = client
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth(raw_vk_exhausted)
+        .json(&json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "hi" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(broke_resp.status().as_u16(), 402);
+
+    // 3. Disallowed model for VK returns 403
+    let disallowed_resp = client
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth(raw_vk)
+        .json(&json!({ "model": "claude-3-5-sonnet", "messages": [{ "role": "user", "content": "hi" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disallowed_resp.status().as_u16(), 403);
+
+    // 4. Bun pre_request hook denies BLOCK_ME payload
+    let denied_resp = client
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth(raw_vk)
+        .json(&json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "BLOCK_ME" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied_resp.status().as_u16(), 403);
+
+    // 5. SSE stream via Virtual Key + pre_request mutate + usage tap + async shadow mirror
+    let ok_resp = client
+        .post(format!("{gw}/v1/chat/completions"))
+        .bearer_auth(raw_vk)
+        .json(&json!({ "model": "gpt-4o-mini", "stream": true, "messages": [{ "role": "user", "content": "hello" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status().as_u16(), 200);
+    let sse_body = ok_resp.text().await.unwrap();
+    assert!(sse_body.contains("gpt-4o-mini-rewritten"));
+    assert!(sse_body.contains("data: [DONE]"));
+
+    // Wait briefly for async shadow mirror & SSE tap completion
+    for _ in 0..30 {
+        if shadow_hits.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(shadow_hits.load(Ordering::SeqCst) >= 1);
+
+    // 6. Verify usage event recorded in /internal/v1/projects/:ref/ai/usage/recent
+    let usage_resp: Value = client
+        .get(format!(
+            "{gw}/internal/v1/projects/{PROJECT}/ai/usage/recent?limit=10"
+        ))
+        .header("x-supacloud-internal-auth", TEST_PGREDIS_SECRET)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let events = usage_resp["events"].as_array().unwrap();
+    assert!(!events.is_empty());
+    assert_eq!(events[0]["virtualKeyId"], "vk-main");
+    assert_eq!(events[0]["promptTokens"], 12);
+    assert_eq!(events[0]["completionTokens"], 5);
+    assert_eq!(events[0]["totalTokens"], 17);
+    assert_eq!(events[0]["stream"], true);
+    assert_eq!(events[0]["aborted"], false);
+}

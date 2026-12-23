@@ -17,14 +17,19 @@ use axum::Json;
 use base64::Engine as _;
 use dashmap::DashMap;
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use supacloud_contracts::ApiPrincipalRole;
+use supacloud_dataplane_core::storage_protocol::{
+    build_signed_upload_path, StorageSignedClaims as StatelessSignedClaims, StorageTokenCodec,
+};
+use supacloud_runtime_core::proxy_stream::{
+    append_upstream_response_headers, sanitize_proxy_request_headers,
+};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
@@ -78,21 +83,9 @@ pub struct SignedUploadRecord {
     pub expires_at: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StatelessSignedClaims {
-    kind: String,
-    project_ref: String,
-    bucket: String,
-    object_name: String,
-    expires_at: u64,
-    #[serde(default)]
-    scope: String,
-    #[serde(default)]
-    upsert: bool,
-}
-
 pub struct StorageCompatState {
     pub secret: Vec<u8>,
+    token_codec: StorageTokenCodec,
     pub max_tus_bytes: u64,
     pub tus_spool_dir: PathBuf,
     pub tus_upload_ttl_secs: u64,
@@ -120,8 +113,10 @@ fn positive_env_u64(name: &str, fallback: u64) -> u64 {
 impl StorageCompatState {
     pub fn new(secret: impl Into<Vec<u8>>, max_tus_bytes: u64) -> Self {
         let tus_spool_dir = std::env::temp_dir().join("supacloud-tus-spool");
+        let secret = secret.into();
         Self {
-            secret: secret.into(),
+            token_codec: StorageTokenCodec::new(secret.clone()),
+            secret,
             max_tus_bytes,
             tus_spool_dir,
             tus_upload_ttl_secs: DEFAULT_TUS_UPLOAD_TTL_SECS,
@@ -236,46 +231,20 @@ impl StorageCompatState {
     }
 
     pub fn sign(&self, message: &str) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(&self.secret);
-        hasher.update(b":");
-        hasher.update(message.as_bytes());
-        hex::encode(hasher.finalize())
+        self.token_codec.sign_message(message)
     }
 
     pub fn verify_signature(&self, message: &str, token: &str) -> bool {
-        let expected = self.sign(message);
-        constant_time_eq(expected.as_bytes(), token.as_bytes())
+        self.token_codec.verify_signature(message, token)
     }
 
     fn mint_stateless_token(&self, claims: &StatelessSignedClaims) -> String {
-        let payload_json = serde_json::to_vec(claims).unwrap_or_default();
-        let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload_json);
-        let sig = self.sign(&payload_b64);
-        format!("{payload_b64}.{sig}")
+        self.token_codec.mint(claims)
     }
 
     fn verify_stateless_token(&self, token: &str) -> Option<StatelessSignedClaims> {
-        let (payload_b64, sig) = token.split_once('.')?;
-        if !self.verify_signature(payload_b64, sig) {
-            return None;
-        }
-        let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(payload_b64)
-            .ok()?;
-        serde_json::from_slice::<StatelessSignedClaims>(&decoded).ok()
+        self.token_codec.verify(token)
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 pub(crate) fn now_epoch_secs() -> u64 {
@@ -1238,28 +1207,7 @@ pub async fn download_signed_object(
                     .map(|c| c.map_err(std::io::Error::other)),
             ));
             *out.status_mut() = status;
-            for (k, v) in &resp_headers {
-                let lower = k.as_str().to_ascii_lowercase();
-                if matches!(
-                    lower.as_str(),
-                    "connection"
-                        | "keep-alive"
-                        | "proxy-authenticate"
-                        | "proxy-authorization"
-                        | "te"
-                        | "trailer"
-                        | "transfer-encoding"
-                        | "upgrade"
-                ) {
-                    continue;
-                }
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.as_str().as_bytes()),
-                    HeaderValue::from_bytes(v.as_bytes()),
-                ) {
-                    out.headers_mut().append(hn, hv);
-                }
-            }
+            append_upstream_response_headers(&resp_headers, out.headers_mut());
             if !out.headers().contains_key("cache-control") {
                 out.headers_mut().insert(
                     "cache-control",
@@ -1334,7 +1282,7 @@ pub async fn create_signed_upload(
         },
     );
     Json(json!({
-        "url": format!("/object/upload/sign/{bucket}/{object_path}?token={token}"),
+        "url": build_signed_upload_path(&bucket, &object_path, &token),
         "token": token,
     }))
     .into_response()
@@ -1438,21 +1386,7 @@ pub async fn put_signed_upload(
                     .map(|c| c.map_err(std::io::Error::other)),
             ));
             *out.status_mut() = status;
-            for (k, v) in &resp_headers {
-                let lower = k.as_str().to_ascii_lowercase();
-                if matches!(
-                    lower.as_str(),
-                    "connection" | "transfer-encoding" | "keep-alive" | "upgrade"
-                ) {
-                    continue;
-                }
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.as_str().as_bytes()),
-                    HeaderValue::from_bytes(v.as_bytes()),
-                ) {
-                    out.headers_mut().append(hn, hv);
-                }
-            }
+            append_upstream_response_headers(&resp_headers, out.headers_mut());
             out
         }
         Err(_) => storage_error(
@@ -1533,14 +1467,13 @@ pub async fn s3_dispatch(
         .http
         .request(method_obj, &target)
         .header("x-supacloud-dataplane-hop", "1");
-    for (k, v) in &headers {
-        let lower = k.as_str().to_ascii_lowercase();
-        if !matches!(
-            lower.as_str(),
-            "host" | "content-length" | "connection" | "transfer-encoding"
-        ) {
-            req = req.header(k, v);
+    let mut forwarded_headers = HeaderMap::new();
+    sanitize_proxy_request_headers(&headers, &mut forwarded_headers);
+    for (k, v) in &forwarded_headers {
+        if k.as_str().eq_ignore_ascii_case("x-supacloud-dataplane-hop") {
+            continue;
         }
+        req = req.header(k, v);
     }
     if !matches!(method, Method::GET | Method::HEAD) {
         req = req.body(reqwest::Body::wrap_stream(body.into_data_stream()));
@@ -1550,14 +1483,7 @@ pub async fn s3_dispatch(
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut out_headers = HeaderMap::new();
-            for (k, v) in resp.headers() {
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.as_str().as_bytes()),
-                    HeaderValue::from_bytes(v.as_bytes()),
-                ) {
-                    out_headers.append(hn, hv);
-                }
-            }
+            append_upstream_response_headers(resp.headers(), &mut out_headers);
             let mut out = Response::new(Body::from_stream(
                 resp.bytes_stream()
                     .map(|c| c.map_err(std::io::Error::other)),

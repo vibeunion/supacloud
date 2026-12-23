@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::SystemTime;
+use supacloud_dataplane_core::auth_kernel::FunctionAuthDecider;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileFingerprint {
@@ -123,9 +124,16 @@ impl FunctionAuthPolicy {
     /// config explicitly sets `"verify_jwt": false`. Missing or malformed config
     /// fails closed.
     pub fn requires_jwt(&self, project_ref: &str, slug: &str) -> bool {
-        self.resolve_meta(project_ref, slug)
+        self.decider(project_ref, slug).verify_jwt()
+    }
+
+    /// Resolves the shared `verify_jwt` decision policy for a function.
+    pub fn decider(&self, project_ref: &str, slug: &str) -> FunctionAuthDecider {
+        let requires_jwt = self
+            .resolve_meta(project_ref, slug)
             .map(|m| m.requires_jwt)
-            .unwrap_or(true)
+            .unwrap_or(true);
+        FunctionAuthDecider::new(requires_jwt, false)
     }
 
     /// Checks whether `subpath` matches the authoritative on-disk `background_routes`

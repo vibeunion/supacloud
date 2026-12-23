@@ -1,0 +1,28 @@
+[package]
+name = "supacloud-auth-broker"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Auth broker provider abstractions for SupaCloud: Tencent Cloud SMS OTP provider, GoTrue send_sms_hook verification, and control-plane SMS configuration routing"
+
+[dependencies]
+supacloud-meta-db.workspace = true
+axum.workspace = true
+http.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+hmac.workspace = true
+base64.workspace = true
+subtle.workspace = true
+ring.workspace = true
+regex.workspace = true
+bytes.workspace = true
+url.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

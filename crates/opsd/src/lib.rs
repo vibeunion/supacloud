@@ -17,6 +17,7 @@ pub mod postrust_gate;
 pub mod postrust_watchdog;
 pub mod privileged_helpers;
 pub mod process_identity;
+pub mod process_supervisor;
 pub mod release_routes;
 pub mod runtime_routes;
 pub mod saga_engine;

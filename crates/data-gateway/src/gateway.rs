@@ -9,12 +9,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use subtle::ConstantTimeEq;
 use supacloud_contracts::{
     hash_opaque_api_key, is_function_slug, is_operational_project_ref, match_background_route,
     ApiPrincipalRole, DataPlaneSnapshot, JwksRsaOrEcPublicKey, TenantDataPlaneProjection,
     TenantServingStatus,
 };
+use supacloud_dataplane_core::auth_kernel::{constant_time_eq_bytes, is_opaque_api_key};
 use supacloud_fs_authority::SnapshotFileStore;
 use supacloud_runtime_core::jwt::{
     legacy_project_key_expiry_ms, StructuralJwk, UnifiedJwtVerifier,
@@ -206,10 +206,10 @@ pub(crate) fn registered_api_key(
     token: &str,
     now_ms: u64,
 ) -> Result<Option<ApiPrincipalRole>, DataGatewayError> {
-    let opaque = token.starts_with("sb_");
+    let opaque = is_opaque_api_key(token);
     let digest = hash_opaque_api_key(token);
     for entry in &tenant.opaque_keys {
-        if !bool::from(digest.as_bytes().ct_eq(entry.digest_sha256.as_bytes())) {
+        if !constant_time_eq_bytes(digest.as_bytes(), entry.digest_sha256.as_bytes()) {
             continue;
         }
         // These are the same registration IDs opsd filters on retirement.

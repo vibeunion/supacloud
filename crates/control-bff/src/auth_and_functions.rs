@@ -8,7 +8,7 @@ use crate::state::{
 };
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -16,6 +16,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use supacloud_meta_db::crypto::sha256_hex;
+use supacloud_runtime_core::proxy_stream::{
+    append_upstream_response_headers, sanitize_proxy_request_headers,
+};
 use supacloud_runtime_core::security::{format_iso8601_utc_ms, system_time_to_ms};
 use uuid::Uuid;
 
@@ -792,19 +795,6 @@ pub async fn delete_edge_function(
     Json(serde_json::json!({ "deleted": true, "slug": slug })).into_response()
 }
 
-const HOP_HEADERS: &[&str] = &[
-    "connection",
-    "content-length",
-    "host",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
-
 fn compat_project_ref(headers: &HeaderMap) -> Option<String> {
     for name in ["x-supacloud-project-ref", "x-project-ref"] {
         if let Some(explicit) = headers
@@ -905,9 +895,11 @@ pub async fn proxy_dataplane_compat(
         .proxy_http
         .request(method.clone(), &target)
         .header("x-supacloud-dataplane-hop", "1");
-    for (k, v) in &headers {
+    let mut sanitized = HeaderMap::new();
+    sanitize_proxy_request_headers(&headers, &mut sanitized);
+    for (k, v) in &sanitized {
         let lower = k.as_str().to_ascii_lowercase();
-        if HOP_HEADERS.contains(&lower.as_str()) || lower == "x-supacloud-dataplane-hop" {
+        if lower == "x-supacloud-dataplane-hop" {
             continue;
         }
         if project_ref.is_some()
@@ -931,19 +923,9 @@ pub async fn proxy_dataplane_compat(
             let status =
                 StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut resp_headers = HeaderMap::new();
-            for (k, v) in upstream.headers() {
-                let lower = k.as_str().to_ascii_lowercase();
-                // Preserve content-encoding because workspace reqwest does not auto-decompress.
-                if HOP_HEADERS.contains(&lower.as_str()) {
-                    continue;
-                }
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.as_str().as_bytes()),
-                    HeaderValue::from_bytes(v.as_bytes()),
-                ) {
-                    resp_headers.append(hn, hv);
-                }
-            }
+            // Hop-by-hop filtering keeps entity headers (including content-encoding)
+            // and preserves multi-value headers such as Set-Cookie.
+            append_upstream_response_headers(upstream.headers(), &mut resp_headers);
             let mut resp = Response::new(Body::from_stream(upstream.bytes_stream()));
             *resp.status_mut() = status;
             *resp.headers_mut() = resp_headers;
@@ -972,6 +954,7 @@ pub fn fence_snapshot_for_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
 
     #[test]
     fn compat_project_ref_prefers_headers_and_falls_back_to_host() {

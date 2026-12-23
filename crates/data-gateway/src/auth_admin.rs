@@ -6,8 +6,10 @@ use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use p256::{elliptic_curve::sec1::ToSec1Point, pkcs8::EncodePrivateKey};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
-use subtle::ConstantTimeEq;
 use supacloud_contracts::{is_operational_project_ref, ApiPrincipalRole};
+use supacloud_dataplane_core::auth_kernel::{
+    classify_opaque_key, constant_time_eq_str, is_opaque_api_key, is_secret_key, OpaqueKeyKind,
+};
 use supacloud_fs_authority::tenant_env::{legacy_api_keys_enabled, read_tenant_env};
 
 pub struct AuthAdmin {
@@ -74,9 +76,11 @@ impl AuthAdmin {
             {
                 return Err(StatusCode::FORBIDDEN);
             }
-            let field = if key.starts_with("sb_secret_") {
+            let field = if is_secret_key(&key) {
                 "SUPABASE_SECRET_KEY"
-            } else if !key.starts_with("sb_") && legacy_api_keys_enabled(&env) {
+            } else if matches!(classify_opaque_key(&key), OpaqueKeyKind::Legacy)
+                && legacy_api_keys_enabled(&env)
+            {
                 "SUPABASE_SERVICE_ROLE_KEY"
             } else {
                 return Err(StatusCode::UNAUTHORIZED);
@@ -84,7 +88,7 @@ impl AuthAdmin {
             // Refuse stale registrations during the gap between rotation and reload.
             if env
                 .get(field)
-                .is_some_and(|current| !bool::from(current.as_bytes().ct_eq(key.as_bytes())))
+                .is_some_and(|current| !constant_time_eq_str(current, &key))
             {
                 return Err(StatusCode::UNAUTHORIZED);
             }
@@ -103,9 +107,9 @@ impl AuthAdmin {
                 }
                 let service = env
                     .get("SUPABASE_SERVICE_ROLE_KEY")
-                    .filter(|value| !value.starts_with("sb_"))
+                    .filter(|value| !is_opaque_api_key(value))
                     .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-                if key.starts_with("sb_")
+                if is_opaque_api_key(&key)
                     && registered_api_key(&tenant, service, now).ok().flatten()
                         != Some(ApiPrincipalRole::ServiceRole)
                 {

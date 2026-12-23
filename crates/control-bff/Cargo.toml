@@ -7,6 +7,7 @@ description = "Native Rust Axum control-plane BFF router (Waves 14-16): organiza
 
 [dependencies]
 supacloud-contracts.workspace = true
+supacloud-auth-broker.workspace = true
 supacloud-runtime-core.workspace = true
 supacloud-fs-authority.workspace = true
 supacloud-meta-db = { path = "../meta-db" }

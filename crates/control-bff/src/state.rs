@@ -397,3 +397,100 @@ pub async fn authorize_project_route(
         )),
     }
 }
+
+impl supacloud_auth_broker::tencent_sms::AuthBrokerState for ControlBffState {
+    async fn authorize_project_route(
+        &self,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+        project_ref: &str,
+    ) -> Result<(), Response> {
+        match authorize_project_route(self, method, uri, headers, project_ref).await {
+            Ok(_) => Ok(()),
+            Err(resp) => Err(resp),
+        }
+    }
+
+    fn meta_pool(&self) -> Option<&MetaDbPool> {
+        self.meta_pool.as_ref()
+    }
+
+    fn secrets_encryption_key(&self) -> &str {
+        self.secrets_encryption_key.as_str()
+    }
+
+    fn tencent_sms_endpoint(&self) -> &str {
+        self.tencent_sms_endpoint.as_str()
+    }
+
+    fn load_auth_sms_memory(
+        &self,
+        project_ref: &str,
+    ) -> (
+        Option<serde_json::Value>,
+        Option<serde_json::Map<String, serde_json::Value>>,
+    ) {
+        let mem = self.mem.lock();
+        let sms = mem.auth_sms_configs.get(project_ref).cloned();
+        let hooks = mem.auth_hooks.get(project_ref).map(|hooks| {
+            hooks
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<serde_json::Map<String, serde_json::Value>>()
+        });
+        (sms, hooks)
+    }
+
+    fn persist_auth_sms_memory(
+        &self,
+        project_ref: &str,
+        sms: &serde_json::Value,
+        hook: &serde_json::Value,
+    ) {
+        let mut mem = self.mem.lock();
+        mem.auth_sms_configs
+            .insert(project_ref.to_owned(), sms.clone());
+        mem.auth_hooks
+            .entry(project_ref.to_owned())
+            .or_default()
+            .insert("send_sms_hook".to_owned(), hook.clone());
+    }
+
+    fn read_control_secret_ciphertext_memory(
+        &self,
+        project_ref: &str,
+        scope: &str,
+        name: &str,
+    ) -> Option<String> {
+        self.mem
+            .lock()
+            .control_secrets
+            .get(project_ref)
+            .and_then(|secrets| secrets.get(&(scope.to_owned(), name.to_owned())))
+            .cloned()
+    }
+
+    fn write_control_secret_ciphertext_memory(
+        &self,
+        project_ref: &str,
+        scope: &str,
+        name: &str,
+        value_encrypted: String,
+    ) {
+        self.mem
+            .lock()
+            .control_secrets
+            .entry(project_ref.to_owned())
+            .or_default()
+            .insert((scope.to_owned(), name.to_owned()), value_encrypted);
+    }
+
+    fn with_sms_hook_replays<R>(
+        &self,
+        f: impl FnOnce(&mut BTreeMap<(String, String), u64>) -> R,
+    ) -> R {
+        let mut mem = self.mem.lock();
+        f(&mut mem.sms_hook_replays)
+    }
+}

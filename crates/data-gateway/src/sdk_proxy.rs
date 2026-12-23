@@ -23,19 +23,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use supacloud_contracts::{ApiPrincipalRole, TenantDataPlaneProjection};
+use supacloud_dataplane_core::auth_kernel::is_opaque_api_key;
+use supacloud_dataplane_core::postrust_guard::should_reject_anon_openapi_root;
+use supacloud_runtime_core::proxy_stream::{
+    append_upstream_response_headers, sanitize_proxy_request_headers,
+};
 
-const HOP_HEADERS: &[&str] = &[
-    "connection",
-    "content-length",
-    "host",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
+pub use supacloud_dataplane_core::postrust_guard::{
+    is_blocked_postrust_path, normalize_postrust_columns_query,
+};
 
 const WRITE_STICKINESS_MS: u64 = 5_000;
 const DEFAULT_GRAPHQL_MAX_DEPTH: usize = 15;
@@ -464,7 +460,7 @@ fn resolve_sdk_tenant(
         {
             return Ok(Some((tenant, Some(role))));
         }
-        if key.starts_with("sb_") {
+        if is_opaque_api_key(key) {
             return Err(DataGatewayError::Unauthorized(
                 "invalid or unknown opaque API key".to_owned(),
             ));
@@ -482,7 +478,7 @@ fn verify_opaque_key_for_tenant(
     let Some(key) = raw_key.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    if key.starts_with("sb_") {
+    if is_opaque_api_key(key) {
         return registered_api_key(tenant, key, now_ms);
     }
     // Registered legacy key or user JWT (Postrust verifies user JWTs directly)
@@ -502,7 +498,7 @@ fn translate_opaque_headers(
         .get("apikey")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| s.starts_with("sb_"))
+        .filter(|s| is_opaque_api_key(s))
         .map(ToOwned::to_owned)
     {
         if let Ok(Some(role)) = registered_api_key(tenant, &raw_apikey, now_ms) {
@@ -523,7 +519,7 @@ fn translate_opaque_headers(
         .map(|(_, tok)| tok.trim().to_owned());
 
     match auth_bearer {
-        Some(tok) if tok.starts_with("sb_") => {
+        Some(tok) if is_opaque_api_key(&tok) => {
             if let Ok(Some(role)) = registered_api_key(tenant, &tok, now_ms) {
                 if let Some(jwt) = read_tenant_jwt_for_role(tenants_dir, project_ref, role) {
                     if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {jwt}")) {
@@ -542,38 +538,6 @@ fn translate_opaque_headers(
             }
         }
         _ => {}
-    }
-}
-
-/// Normalizes PostgREST/Postrust `columns` query parameter by removing surrounding
-/// double-quotes from column identifiers (parity with Pingap `unquote_postrust_columns`
-/// and legacy Bun `sdk-proxy.ts`).
-pub fn normalize_postrust_columns_query(raw_query: &str) -> String {
-    if !raw_query.contains("columns=") {
-        return raw_query.to_owned();
-    }
-    let mut changed = false;
-    let mut out_parts = Vec::new();
-    for pair in raw_query.split('&') {
-        if let Some(val) = pair.strip_prefix("columns=") {
-            let decoded = percent_decode_once(val);
-            let unquoted = decoded
-                .split(',')
-                .map(|c| c.trim().trim_matches('"'))
-                .collect::<Vec<_>>()
-                .join(",");
-            if unquoted != decoded {
-                changed = true;
-                out_parts.push(format!("columns={unquoted}"));
-                continue;
-            }
-        }
-        out_parts.push(pair.to_owned());
-    }
-    if changed {
-        out_parts.join("&")
-    } else {
-        raw_query.to_owned()
     }
 }
 
@@ -649,10 +613,7 @@ async fn forward_upstream(
         }
 
         if let Some((tenant, resolved_role)) = resolved {
-            if kind == "rest"
-                && suffix.is_empty()
-                && resolved_role != Some(ApiPrincipalRole::ServiceRole)
-            {
+            if should_reject_anon_openapi_root(kind, suffix, resolved_role) {
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({
@@ -796,14 +757,13 @@ async fn forward_upstream(
     let method_obj =
         reqwest::Method::from_bytes(method_str.as_bytes()).unwrap_or(reqwest::Method::GET);
     let can_replay_body = matches!(method, Method::GET | Method::HEAD) || buffered_body.is_some();
+    let mut forwarded_headers = HeaderMap::new();
+    sanitize_proxy_request_headers(&headers, &mut forwarded_headers);
 
     let build_request = |url: &str, body_opt: Option<Body>| -> reqwest::RequestBuilder {
         let mut outbound = client.request(method_obj.clone(), url);
-        for (k, v) in &headers {
-            let lower = k.as_str().to_ascii_lowercase();
-            if !HOP_HEADERS.contains(&lower.as_str()) {
-                outbound = outbound.header(k, v);
-            }
+        for (k, v) in &forwarded_headers {
+            outbound = outbound.header(k, v);
         }
         if !matches!(method, Method::GET | Method::HEAD) {
             if let Some(ref bytes) = buffered_body {
@@ -846,12 +806,10 @@ async fn forward_upstream(
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut resp_headers = HeaderMap::new();
-            for (k, v) in resp.headers() {
-                let lower = k.as_str().to_ascii_lowercase();
-                if HOP_HEADERS.contains(&lower.as_str()) {
-                    continue;
-                }
-                if lower == "link" {
+            let mut upstream_headers = HeaderMap::new();
+            append_upstream_response_headers(resp.headers(), &mut upstream_headers);
+            for (k, v) in &upstream_headers {
+                if k.as_str().eq_ignore_ascii_case("link") {
                     if let (Some(ref origin), Ok(raw_val)) = (&link_origin, v.to_str()) {
                         let rewritten = rewrite_postrust_link_header(raw_val, origin);
                         if let Ok(hv) = HeaderValue::from_str(&rewritten) {
@@ -860,12 +818,7 @@ async fn forward_upstream(
                         }
                     }
                 }
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.as_str().as_bytes()),
-                    HeaderValue::from_bytes(v.as_bytes()),
-                ) {
-                    resp_headers.append(hn, hv);
-                }
+                resp_headers.append(k.clone(), v.clone());
             }
             if !resp_headers.contains_key("x-supabase-api-version") {
                 let iso = supacloud_runtime_core::security::format_iso8601_utc_ms(now_ms);
@@ -917,27 +870,6 @@ fn split_path(path: &str, prefix: &str) -> (String, Option<String>) {
     (path_part, query)
 }
 
-fn percent_decode_once(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (
-                (bytes[i + 1] as char).to_digit(16),
-                (bytes[i + 2] as char).to_digit(16),
-            ) {
-                out.push(((h << 4) | l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 pub async fn proxy_auth_root(
     State(state): State<Arc<DataGatewayState>>,
     req: Request<Body>,
@@ -960,33 +892,6 @@ pub async fn proxy_auth_root(
     }
     let query = query.or_else(|| req.uri().query().map(str::to_owned));
     forward_upstream(&state, "auth", &path, query.as_deref(), req).await
-}
-
-pub fn is_blocked_postrust_path(rest_suffix: &str) -> bool {
-    let pass1 = percent_decode_once(rest_suffix);
-    let pass2 = percent_decode_once(&pass1);
-    for candidate in [rest_suffix, pass1.as_str(), pass2.as_str()] {
-        let lower = candidate
-            .replace('\\', "/")
-            .trim_start_matches('/')
-            .to_ascii_lowercase();
-        if lower.contains("..")
-            || lower.starts_with("rpc/pg_")
-            || lower.starts_with("rpc/_supacloud_")
-            || lower.starts_with("pg_catalog")
-            || lower.starts_with("information_schema")
-            || matches!(
-                lower.trim_end_matches('/'),
-                "admin" | "metrics" | "health" | "ready" | "live" | "internal" | "_"
-            )
-            || lower.starts_with("admin/")
-            || lower.starts_with("internal/")
-            || lower.starts_with("_/")
-        {
-            return true;
-        }
-    }
-    false
 }
 
 pub async fn proxy_rest_root(

@@ -7676,6 +7676,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "supacloud-auth-broker"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "hex",
+ "hmac 0.12.1",
+ "http",
+ "parking_lot",
+ "regex",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "supacloud-meta-db",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "supacloud-cli"
 version = "0.1.0"
 dependencies = [
@@ -7735,6 +7759,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlparser",
  "subtle",
+ "supacloud-auth-broker",
  "supacloud-contracts",
  "supacloud-fs-authority",
  "supacloud-meta-db",
@@ -7781,6 +7806,7 @@ dependencies = [
  "subtle",
  "supacloud-ai-gateway",
  "supacloud-contracts",
+ "supacloud-dataplane-core",
  "supacloud-fs-authority",
  "supacloud-opsd",
  "supacloud-runtime-core",
@@ -7794,6 +7820,20 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "supacloud-dataplane-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "hmac 0.12.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "supacloud-contracts",
 ]
 
 [[package]]
@@ -8013,6 +8053,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "supacloud-ops-tooling"
+version = "0.2.2"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "hmac 0.12.1",
+ "ipnet",
+ "jiff",
+ "libc",
+ "percent-encoding",
+ "regex",
+ "reqwest 0.12.28",
+ "ring",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "supacloud-contracts",
+ "supacloud-fs-authority",
+ "supacloud-opsd",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "supacloud-opsd"
 version = "0.1.0"
 dependencies = [
@@ -8095,6 +8162,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "supacloud-contracts",
  "supacloud-fs-authority",
  "tempfile",
  "tokio",
@@ -8134,6 +8202,7 @@ dependencies = [
  "supacloud-installer",
  "supacloud-jit-gateway",
  "supacloud-meta-db",
+ "supacloud-ops-tooling",
  "supacloud-opsd",
  "supacloud-pingap-edge",
  "supacloud-runtime-core",
@@ -8211,10 +8280,13 @@ dependencies = [
  "axum",
  "backon",
  "base64 0.23.1",
+ "bytes",
  "dashmap 6.2.1",
  "deadpool-postgres",
+ "futures-util",
  "governor",
  "hex",
+ "http",
  "ipnet",
  "jiff",
  "jsonwebtoken 12.0.0",
@@ -8260,6 +8332,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "supacloud-contracts",
+ "supacloud-dataplane-core",
  "supacloud-db-governance",
  "supacloud-fs-authority",
  "supacloud-realtime-gateway",
