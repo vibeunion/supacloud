@@ -247,8 +247,8 @@ async function executeLiteCli(
     } catch (error) {
         const failureMessage = error instanceof Error ? error.message : String(error);
         throw new Error([
-            "SupaCloud Lite CLI could not be started.",
-            "Install @supacloud/lite, put supacloud-lite on PATH, or set SUPACLOUD_LITE_CLI_BIN.",
+            "SupaCloud Standalone CLI could not be started.",
+            "Put supacloud-standalone on PATH or set SUPACLOUD_STANDALONE_BIN.",
             failureMessage,
         ].join(" "));
     }

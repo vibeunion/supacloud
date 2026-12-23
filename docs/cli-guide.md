@@ -694,8 +694,8 @@ proxy, `doctor --production`, and `db check`. It does not accept Auth
 passwords: `auth create-user` stays on the `supacloud-lite` binary, which
 reads one password line from stdin.
 
-Executable resolution is `SUPACLOUD_LITE_CLI_BIN`, then the project-local
-`@supacloud/lite` launcher, then `supacloud-lite` on `PATH`. The `supabase`
+Executable resolution is `SUPACLOUD_STANDALONE_BIN`, then `SUPACLOUD_LITE_CLI_BIN`,
+then `supacloud-standalone` on `PATH`. The `supabase`
 module remains reserved for the official Supabase CLI and Management-backed
 remote project operations.
 

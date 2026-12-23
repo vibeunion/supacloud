@@ -1306,7 +1306,7 @@
     "col_default": "默认值",
     "curl_example": "cURL 示例",
     "js_example": "JavaScript 示例",
-    "lite_title": "本地开发（supacloud-lite）与迁移同步",
+    "lite_title": "本地开发（supacloud-standalone）与迁移同步",
     "lite_desc": "在本地通过嵌入式 PostgreSQL/PGlite 运行完整数据面，并在向集群提交发布前验证迁移与 ZModel 源码契约。",
     "lite_toggle": "查看本地 CLI 工作流",
     "lite_hide": "收起本地 CLI 工作流",

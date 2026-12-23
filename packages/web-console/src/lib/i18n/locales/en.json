@@ -1306,7 +1306,7 @@
     "col_default": "Default",
     "curl_example": "cURL Example",
     "js_example": "JavaScript Example",
-    "lite_title": "Local Development (supacloud-lite) & Migration Sync",
+    "lite_title": "Local Development (supacloud-standalone) & Migration Sync",
     "lite_desc": "Run the project stack locally with embedded PostgreSQL/PGlite and verify migration & ZModel source contracts before planning a cluster deployment.",
     "lite_toggle": "Show Local CLI Flow",
     "lite_hide": "Hide Local CLI Flow",

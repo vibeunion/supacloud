@@ -593,7 +593,7 @@ export default {
         if (!callback) throw new Error("db tool was not registered");
 
         await expect(callback({ action: "module_check", root, lite: true }))
-            .rejects.toThrow("supacloud-lite");
+            .rejects.toThrow("supacloud-standalone");
     });
 
     test("module_check --remote sends normalized modules through the Management API", async () => {

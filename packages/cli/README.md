@@ -1030,12 +1030,12 @@ reads the password from stdin and rejects password arguments.
 
 The adapter resolves the executable in this order:
 
-1. `SUPACLOUD_LITE_CLI_BIN`
-2. `bin["supacloud-lite"]` from the locally installed `@supacloud/lite/package.json` (currently `dist/launcher.mjs`)
-3. `supacloud-lite` on `PATH`
+1. `SUPACLOUD_STANDALONE_BIN`
+2. `SUPACLOUD_LITE_CLI_BIN`
+3. `supacloud-standalone` on `PATH`
 
-Install `@supacloud/lite` or provide an explicit binary before using the
-adapter. Lite actions are local-only, so Management API context and project
+Put `supacloud-standalone` on `PATH` or provide an explicit binary before using the
+adapter. Standalone actions are local-only, so Management API context and project
 refs are not required. The `supabase` module remains the official CLI adapter;
 use it for upstream Supabase CLI actions and Management-backed remote pushes.
 

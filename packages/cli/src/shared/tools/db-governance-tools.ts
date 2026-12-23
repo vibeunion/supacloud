@@ -947,9 +947,11 @@ async function runModuleCheckLite(
     liteBinary?: string | null,
 ): Promise<ToolResult> {
     const projectDir = resolve(args.project_dir?.trim() || root);
-    const binary = liteBinary === undefined ? Bun.which("supacloud-lite") : liteBinary;
+    const binary = liteBinary === undefined
+        ? (Bun.which("supacloud-standalone") ?? Bun.which("supacloud-lite"))
+        : liteBinary;
     if (!binary) {
-        throw new Error("db module_check --lite 需要本机可用的 supacloud-lite（npm i -g @supacloud/lite，或加入 PATH）");
+        throw new Error("db module_check --lite 需要本机可用的 supacloud-standalone（请放入 PATH 或设置 SUPACLOUD_STANDALONE_BIN）");
     }
     const command = [binary, "db", "check", "--project-dir", projectDir];
     if (args.module_file?.trim()) command.push("--module-file", resolve(root, args.module_file.trim()));

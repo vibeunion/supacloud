@@ -613,7 +613,6 @@ supacloud/
 │   ├── supacloud/           # 本地调度器：supacloudctl
 │   ├── edge-runtime/        # Edge Functions 运行时
 │   ├── function-adapter/    # Fetch/SvelteKit 等函数适配器
-│   ├── supacloud-lite/      # 单项目 Lite 运行时
 │   ├── supacloud-js/        # 平台 SDK
 │   ├── app/                 # 应用元数据与装饰器
 │   ├── compiler/            # 静态编译器
@@ -651,7 +650,7 @@ supacloud/
 2. **运行时层**：`edge-runtime`、`function-adapter`、`pgredis-runtime`、`worker`、`pgflow-worker`；
 3. **应用工程层**：`app`、`compiler`、`elysia`、`app-svelte`、`supacloud-js`、`query`、`testing`；
 4. **治理与交付层**：`db`、`commands`、`approval`、`delivery`、`contracts`；
-5. **独立产品**：`supacloud-lite`。
+5. **独立单文件运行时**：`crates/standalone`（`supacloud-standalone`）。
 
 这种拆分让平台可以在不依赖应用框架的情况下运行标准 Supabase 客户端项目，也让应用框架可以独立编译和测试。
 
@@ -758,14 +757,13 @@ curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh |
 - CDC Pipelines 等能力在 Compose profile 中可能显式返回 501；
 - 不能把 Compose 验收当作原生基线的等价证明。
 
-### 11.3 Lite
+### 11.3 Standalone 单文件版
 
 ```bash
-bun add @supacloud/lite
-bunx supacloud-lite start
+supacloud-standalone start
 ```
 
-Lite 适合本地优先、小规模单项目和无需 Docker 的场景。它不提供多项目控制面、Web 控制台或 Supabase Studio。
+Standalone 单文件版（`crates/standalone`）适合本地优先、小规模单项目和无需 Docker 的场景，内置免密码极简 `/_studio` 控制台与嵌入式 BunJS Edge Worker。
 
 ### 11.4 源码/开发安装
 
@@ -806,14 +804,13 @@ bun run dev
 
 这会启动本地开发工作流，不是生产部署。接入真实环境前需要替换演示身份与内存适配器，并分别运行业务验收和数据库验收。
 
-### 12.3 运行 Lite
+### 12.3 运行 Standalone 单文件版
 
 ```bash
-bun add @supacloud/lite
-bunx supacloud-lite start
+supacloud-standalone start
 
 # 另一个终端
-bunx supacloud-lite keys
+supacloud-standalone keys
 ```
 
 使用匿名 key 配合 `@supabase/supabase-js`；不要把 `service_role` key 放进浏览器代码。默认状态在 `.supacloud-lite/`。持久化部署应使用文档中的 `upgrade` 与快照流程。
