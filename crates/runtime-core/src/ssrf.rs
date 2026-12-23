@@ -94,9 +94,37 @@ fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
     reserved_ipv6_nets().iter().any(|net| net.contains(&ip))
 }
 
+/// Normalizes a hostname for egress policy matching (lowercased, trailing dot stripped, IPv6 brackets stripped).
+pub fn normalize_egress_host(hostname: &str) -> String {
+    let lower = hostname.trim().to_ascii_lowercase();
+    let trimmed_dot = lower.strip_suffix('.').unwrap_or(&lower);
+    if trimmed_dot.starts_with('[') && trimmed_dot.ends_with(']') && trimmed_dot.len() >= 2 {
+        trimmed_dot[1..trimmed_dot.len() - 1].to_owned()
+    } else {
+        trimmed_dot.to_owned()
+    }
+}
+
+/// Wildcard domain matcher (`*`, `*.example.com`, or exact `api.example.com`).
+pub fn matches_domain_pattern(hostname: &str, pattern: &str) -> bool {
+    let host = normalize_egress_host(hostname);
+    let clean = normalize_egress_host(pattern);
+    if host.is_empty() || clean.is_empty() {
+        return false;
+    }
+    if clean == "*" {
+        true
+    } else if let Some(suffix) = clean.strip_prefix("*.") {
+        host == suffix || host.ends_with(&format!(".{suffix}"))
+    } else {
+        host == clean
+    }
+}
+
 /// Detects alternate numeric IPv4 encodings (`0x7f000001`, `2130706433`, `0177.0.0.1`, `127.1`)
 /// that are not canonical dotted-decimal `Ipv4Addr` strings.
-pub fn is_alternate_numeric_host(lower_host: &str) -> bool {
+pub fn is_alternate_numeric_host(raw_host: &str) -> bool {
+    let lower_host = normalize_egress_host(raw_host);
     if lower_host.is_empty() || lower_host.contains(':') || lower_host.parse::<Ipv4Addr>().is_ok() {
         return false;
     }

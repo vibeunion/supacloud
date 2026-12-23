@@ -292,7 +292,7 @@ mod tests {
         let global_tok = encode(
             &Header::new(Algorithm::HS256),
             &json!({ "role": "service_role", "exp": now + 300 }),
-            &EncodingKey::from_secret(b"global-shared-secret-value-123456"),
+            &EncodingKey::from_secret(b"global-shared-secret-value-123456").unwrap(),
         )
         .unwrap();
         assert!(verifier
@@ -309,7 +309,7 @@ mod tests {
         let no_exp = encode(
             &Header::new(Algorithm::HS256),
             &json!({ "role": "authenticated", "sub": "u1" }),
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap();
         assert!(verifier.verify_hs256(&no_exp, Some(secret)).is_none());
@@ -317,7 +317,7 @@ mod tests {
         let future_nbf = encode(
             &Header::new(Algorithm::HS256),
             &json!({ "role": "authenticated", "exp": now + 600, "nbf": now + 120 }),
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap();
         assert!(verifier.verify_hs256(&future_nbf, Some(secret)).is_none());
@@ -325,7 +325,7 @@ mod tests {
         let ok_tok = encode(
             &Header::new(Algorithm::HS256),
             &json!({ "role": "service_role", "ref": "proj_a", "exp": now + 600 }),
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap();
         let claims = verifier.verify_hs256(&ok_tok, Some(secret)).unwrap();

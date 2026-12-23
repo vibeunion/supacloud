@@ -110,13 +110,13 @@ pub(crate) async fn build_pinned_hook_client(
         allow_private,
     )
     .await?;
-    if pinned.host_is_ip_literal || pinned.socket_addrs.is_empty() {
+    if pinned.host.parse::<std::net::IpAddr>().is_ok() || pinned.resolved_addrs.is_empty() {
         return Ok(fallback_http.clone());
     }
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout);
-    builder = builder.resolve_to_addrs(&pinned.host, &pinned.socket_addrs);
+    builder = builder.resolve_to_addrs(&pinned.host, &pinned.resolved_addrs);
     builder
         .build()
         .map_err(|e| format!("failed to build pinned hook client: {e}"))

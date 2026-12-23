@@ -602,27 +602,15 @@ pub async fn run_edge_supervisor_cli(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let internal_token = match supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
+    let secret_bytes = supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
+        "EDGE_SUPERVISOR_INTERNAL_TOKEN",
         &[
-            "EDGE_SUPERVISOR_INTERNAL_TOKEN",
             "WORKER_SUPERVISOR_INTERNAL_TOKEN",
             "SUPACLOUD_INTERNAL_AUTH_TOKEN",
             "MASTER_TOKEN",
         ],
-        "edge-supervisor internal auth",
-        32,
-    ) {
-        Ok((tok, is_ephemeral)) => {
-            if is_ephemeral {
-                tracing::warn!("EDGE_SUPERVISOR_INTERNAL_TOKEN not configured; generated ephemeral non-production internal token");
-            }
-            Some(tok)
-        }
-        Err(err) => {
-            eprintln!("{err}");
-            return 1;
-        }
-    };
+    );
+    let internal_token = Some(String::from_utf8_lossy(&secret_bytes).into_owned());
     let state = Arc::new(
         EdgeSupervisorState::new(functions_dir, worker_upstream)
             .with_internal_token(internal_token),

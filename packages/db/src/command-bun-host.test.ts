@@ -122,4 +122,41 @@ test("createBunCommandDatabase and createBunReadDatabase emit sanitized SQL span
   ]);
 });
 
+test("createBunRealtimeDirtyHub aborts in-flight RLS read on close()", async () => {
+  const { createBunRealtimeDirtyHub } = await import("./command-bun");
+  const hub = createBunRealtimeDirtyHub({} as unknown as SQL, {
+    enablePgListen: false,
+    coalesceWindowMs: 0,
+  });
+
+  let observedSignal: AbortSignal | undefined;
+  let readStartedResolve!: () => void;
+  const readStarted = new Promise<void>((resolve) => {
+    readStartedResolve = resolve;
+  });
+
+  const subIter = hub.subscribe({
+    tenantId: "t1",
+    topic: "orders",
+    rlsScopeKey: "authenticated:u1",
+    emitInitialRead: true,
+    read: async (sig) => {
+      observedSignal = sig;
+      readStartedResolve();
+      return await new Promise<string>((_res, rej) => {
+        sig.addEventListener("abort", () => rej(new Error("aborted")), { once: true });
+      });
+    },
+  });
+
+  const nextPromise = subIter.next();
+  await readStarted;
+  expect(observedSignal?.aborted).toBe(false);
+  await hub.close();
+  expect(observedSignal?.aborted).toBe(true);
+  const doneRes = await nextPromise;
+  expect(doneRes.done).toBe(true);
+});
+
+
 

@@ -95,7 +95,31 @@ describe("edge-runtime outbound egress policy", () => {
     await expect(safeFetch("https://other.org/test")).rejects.toThrow("Function capability policy");
     await expect(safeFetch("https://public.example.com/redirect")).rejects.toThrow("egress policy");
     expect(isBlockedEdgeOutboundAddress("::ffff:192.168.1.1")).toBe(true);
+    expect(isBlockedEdgeOutboundAddress("64:ff9b::169.254.169.254")).toBe(true);
+    expect(isBlockedEdgeOutboundAddress("2002:7f00:0001::1")).toBe(true);
+    expect(isBlockedEdgeOutboundAddress("2001:0000:4136:e378:8000:63bf:3fff:fdd2")).toBe(true);
+    expect(isBlockedEdgeOutboundAddress("::127.0.0.1")).toBe(true);
     expect(isBlockedEdgeOutboundAddress("8.8.8.8")).toBe(false);
+  });
+
+  test("fails closed when DNS lookup errors or returns empty address set", async () => {
+    const throwingDnsFetch = createEdgeOutboundFetch(
+      (async () => new Response("should-not-run", { status: 200 })) as typeof globalThis.fetch,
+      {
+        lookupImpl: async () => {
+          throw new Error("ENOTFOUND");
+        },
+      },
+    );
+    await expect(throwingDnsFetch("https://api.example.com/v1/ping")).rejects.toThrow("DNS resolution failed");
+
+    const emptyDnsFetch = createEdgeOutboundFetch(
+      (async () => new Response("should-not-run", { status: 200 })) as typeof globalThis.fetch,
+      {
+        lookupImpl: async () => [],
+      },
+    );
+    await expect(emptyDnsFetch("https://api.example.com/v1/ping")).rejects.toThrow("resolved to no addresses");
   });
 
   test("rejects explicit policy denials before DNS lookup", async () => {

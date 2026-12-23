@@ -6,7 +6,8 @@
 
 use serde_json::Value;
 use supacloud_runtime_core::ssrf::{
-    evaluate_outbound_with_project_policy, parse_and_validate_outbound_url,
+    evaluate_outbound_with_project_policy, matches_domain_pattern, normalize_egress_host,
+    parse_and_validate_outbound_url,
 };
 
 fn parse_policy(raw: Value) -> Value {
@@ -37,9 +38,85 @@ pub(crate) fn evaluate_loaded_project_egress_policy(
         .get("allow_private_addresses")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    // Always enforce canonical SSRF URL/IP-literal/alternate-numeric/internal-TLD checks first.
-    let _ = parse_and_validate_outbound_url(raw_url.trim(), allow_private, allow_private)?;
-    evaluate_outbound_with_project_policy(raw_url.trim(), &[], policy, channel)
+    let parsed = parse_and_validate_outbound_url(raw_url.trim(), true, allow_private)?;
+    let enabled = policy
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !enabled {
+        return Ok(());
+    }
+
+    let host = parsed
+        .host_str()
+        .map(normalize_egress_host)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Egress target host is missing".to_owned())?;
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
+
+    let allowed_ports: Vec<u16> = policy
+        .get("allowed_ports")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_u64)
+                .filter_map(|value| u16::try_from(value).ok())
+                .collect::<Vec<_>>()
+        })
+        .filter(|ports| !ports.is_empty())
+        .unwrap_or_else(|| vec![80, 443]);
+    if !allowed_ports.contains(&port) {
+        return Err(format!(
+            "Egress policy does not permit port {port} for host '{host}'"
+        ));
+    }
+
+    let denied = policy
+        .get("denied_domains")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|pattern| matches_domain_pattern(&host, pattern))
+        })
+        .unwrap_or(false);
+    if denied {
+        return Err(format!("Egress policy denies {channel} host '{host}'"));
+    }
+
+    let mode = policy
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("denylist_private_only");
+    if mode == "allowlist" {
+        let override_allowed = policy
+            .get("channel_overrides")
+            .and_then(|overrides| overrides.get(channel))
+            .and_then(|entry| entry.get("allowed_domains"))
+            .and_then(Value::as_array);
+        let allowed_hosts: Vec<String> = override_allowed
+            .or_else(|| policy.get("allowed_domains").and_then(Value::as_array))
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if allowed_hosts.is_empty() {
+            return Err(format!(
+                "Egress policy does not allow {channel} host '{host}'"
+            ));
+        }
+        evaluate_outbound_with_project_policy(raw_url.trim(), true, allow_private, &allowed_hosts)
+            .map(|_| ())?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn evaluate_project_egress_policy(
@@ -56,7 +133,7 @@ pub(crate) async fn evaluate_project_egress_policy(
         .await
         .map_err(|error| format!("Failed to load project egress policy: {error}"))?;
     let Some(row) = row else {
-        let _ = parse_and_validate_outbound_url(raw_url.trim(), false, false)?;
+        let _ = parse_and_validate_outbound_url(raw_url.trim(), true, false)?;
         return Ok(());
     };
     let raw_policy: Value = row

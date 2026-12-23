@@ -881,6 +881,7 @@ interface ScopeBucket {
   readonly subscribers: Set<SubscriberEntry>;
   timer?: ReturnType<typeof setTimeout> | undefined;
   inFlight: boolean;
+  inFlightAbort?: AbortController | undefined;
   dirtyWhileInFlight: boolean;
   latestPayload?: BunDirtySignalPayload;
 }
@@ -967,9 +968,11 @@ export function createBunRealtimeDirtyHub(
     bucket.inFlight = true;
     bucket.dirtyWhileInFlight = false;
     const readAbort = new AbortController();
+    bucket.inFlightAbort = readAbort;
     try {
       coalescedReadsExecuted += 1;
       const snapshot = await readerEntry.read(readAbort.signal);
+      if (closed || readAbort.signal.aborted) return;
       const seq = bucket.latestPayload?.seq;
       for (const entry of bucket.subscribers) {
         if (entry.read !== undefined) {
@@ -991,8 +994,13 @@ export function createBunRealtimeDirtyHub(
         }
       }
     } catch (err) {
-      reportError(err);
+      if (!closed && !readAbort.signal.aborted) {
+        reportError(err);
+      }
     } finally {
+      if (bucket.inFlightAbort === readAbort) {
+        bucket.inFlightAbort = undefined;
+      }
       bucket.inFlight = false;
       if (!closed && bucket.dirtyWhileInFlight && bucket.subscribers.size > 0) {
         bucket.dirtyWhileInFlight = false;
@@ -1265,6 +1273,8 @@ export function createBunRealtimeDirtyHub(
             clearTimeout(bucket.timer);
             bucket.timer = undefined;
           }
+          bucket.inFlightAbort?.abort();
+          bucket.inFlightAbort = undefined;
           bucketsByKey.delete(bucketKey);
           const topicSet = bucketsByTopicKey.get(topicKey);
           if (topicSet) {
@@ -1295,6 +1305,8 @@ export function createBunRealtimeDirtyHub(
           clearTimeout(bucket.timer);
           bucket.timer = undefined;
         }
+        bucket.inFlightAbort?.abort();
+        bucket.inFlightAbort = undefined;
         for (const entry of bucket.subscribers) {
           entry.state.closed = true;
           const wake = entry.state.wake;

@@ -101,25 +101,11 @@ pub async fn run_worker_supervisor_from_env() {
     } else {
         None
     };
-    let internal_token = match supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
-        &[
-            "WORKER_SUPERVISOR_INTERNAL_TOKEN",
-            "SUPACLOUD_INTERNAL_AUTH_TOKEN",
-            "MASTER_TOKEN",
-        ],
-        "worker-supervisor internal auth",
-        32,
-    ) {
-        Ok((tok, is_ephemeral)) => {
-            if is_ephemeral {
-                tracing::warn!("WORKER_SUPERVISOR_INTERNAL_TOKEN not configured; generated ephemeral non-production internal token");
-            }
-            Some(tok)
-        }
-        Err(err) => {
-            panic!("{err}");
-        }
-    };
+    let secret_bytes = supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
+        "WORKER_SUPERVISOR_INTERNAL_TOKEN",
+        &["SUPACLOUD_INTERNAL_AUTH_TOKEN", "MASTER_TOKEN"],
+    );
+    let internal_token = Some(String::from_utf8_lossy(&secret_bytes).into_owned());
 
     let scheduler_metrics = Arc::new(async_scheduler::AsyncSchedulerMetrics::default());
     let task_aborts = Arc::new(async_scheduler::ActiveTaskAbortRegistry::default());
