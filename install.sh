@@ -5540,7 +5540,7 @@ deploy_rust_ops_services() {
         fi
     done
 
-    local db_url master_tok pgredis_tok secrets_key logs_enabled vlogs_url log_state_dir s3_type s3_ep functions_dir
+    local db_url master_tok pgredis_tok secrets_key logs_enabled vlogs_url log_state_dir s3_type s3_ep s3_ak s3_sk s3_bucket s3_region img_url functions_dir
     db_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" DATABASE_URL)"
     master_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" MASTER_TOKEN)"
     pgredis_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN)"
@@ -5550,6 +5550,11 @@ deploy_rust_ops_services() {
     log_state_dir="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_LOG_COLLECTOR_STATE_DIR)"
     s3_type="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_STORAGE_TYPE)"
     s3_ep="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_ENDPOINT)"
+    s3_ak="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_ACCESS_KEY)"
+    s3_sk="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_SECRET_KEY)"
+    s3_bucket="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_BUCKET)"
+    s3_region="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" S3_REGION)"
+    img_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" IMAGE_TRANSFORM_URL)"
     functions_dir="${EDGE_FUNCTIONS_DIR:-/opt/supacloud/functions}"
     mkdir -p /etc/supabase "$functions_dir" /var/lib/supacloud/runtime "${log_state_dir:-/var/lib/supacloud/log-collector}" "$PGREDIS_TENANT_CONFIG_DIR"
     supacloud_write_service_env_pairs /etc/supabase/opsd.env \
@@ -5560,14 +5565,21 @@ deploy_rust_ops_services() {
     supacloud_write_service_env_pairs /etc/supabase/data-gateway.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
+        SECRETS_ENCRYPTION_KEY "$secrets_key" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_tok" \
         PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" \
         SUPACLOUD_PLATFORM_CAPABILITY_SECRET "$master_tok" \
+        SUPACLOUD_FUNCTIONS_DIR "$functions_dir" \
         DATA_GATEWAY_BIND_STORAGE_PORT "true" \
         STORAGE_DATA_PLANE_PORT "${STORAGE_DATA_PLANE_PORT:-9108}" \
+        IMAGE_TRANSFORM_URL "${img_url:-http://127.0.0.1:9010}" \
         STORAGE_TYPE "${s3_type:-juicefs}" \
         S3_STORAGE_TYPE "${s3_type:-juicefs}" \
-        S3_ENDPOINT "$s3_ep" || return 1
+        S3_ENDPOINT "$s3_ep" \
+        S3_ACCESS_KEY "$s3_ak" \
+        S3_SECRET_KEY "$s3_sk" \
+        S3_BUCKET "$s3_bucket" \
+        S3_REGION "$s3_region" || return 1
     supacloud_write_service_env_pairs /etc/supabase/worker-supervisor.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \

@@ -1362,6 +1362,36 @@ fn compile_tenant_project(
         },
     );
     b.emit_location(
+        sanitize_pingap_key(&format!("loc_route_project_{ref_id}_realtime_crdt")),
+        "both",
+        LocationConf {
+            host: Some(api_hosts.join(",")),
+            path: Some("/realtime/v1/crdt".to_owned()),
+            upstream: Some(rt_ws_up.clone()),
+            proxy_set_headers: Some(std_headers.clone()),
+            enable_reverse_proxy_headers: Some(true),
+            plugins: Some(rt_plugs.clone()),
+            weight: Some(31_500),
+            remark: Some(format!("@id:route-project-{ref_id}-realtime-crdt")),
+            ..Default::default()
+        },
+    );
+    b.emit_location(
+        sanitize_pingap_key(&format!("loc_route_project_{ref_id}_realtime_shapes")),
+        "both",
+        LocationConf {
+            host: Some(api_hosts.join(",")),
+            path: Some("/realtime/v1/shapes".to_owned()),
+            upstream: Some(rt_ws_up.clone()),
+            proxy_set_headers: Some(std_headers.clone()),
+            enable_reverse_proxy_headers: Some(true),
+            plugins: Some(rt_plugs.clone()),
+            weight: Some(31_400),
+            remark: Some(format!("@id:route-project-{ref_id}-realtime-shapes")),
+            ..Default::default()
+        },
+    );
+    b.emit_location(
         sanitize_pingap_key(&format!("loc_route_project_{ref_id}_realtime")),
         "both",
         LocationConf {

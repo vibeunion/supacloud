@@ -875,6 +875,13 @@ pub async fn proxy_dataplane_compat(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if headers.contains_key("x-supacloud-dataplane-hop") {
+        return json_error(
+            StatusCode::LOOP_DETECTED,
+            "DATA_GATEWAY_LOOP_DETECTED",
+            "Detected recursive storage/data-plane proxy loop between control-bff and data-gateway",
+        );
+    }
     if uri.path().starts_with("/rest/v1") && is_blocked_postrust_compat_path(uri.path()) {
         return json_error(
             StatusCode::FORBIDDEN,
@@ -894,10 +901,13 @@ pub async fn proxy_dataplane_compat(
     // project context explicitly so data-gateway never falls back to parsing
     // the internal upstream address (`127.0.0.1`) as a project reference.
     let project_ref = compat_project_ref(&headers);
-    let mut req = state.http.request(method.clone(), &target);
+    let mut req = state
+        .proxy_http
+        .request(method.clone(), &target)
+        .header("x-supacloud-dataplane-hop", "1");
     for (k, v) in &headers {
         let lower = k.as_str().to_ascii_lowercase();
-        if HOP_HEADERS.contains(&lower.as_str()) {
+        if HOP_HEADERS.contains(&lower.as_str()) || lower == "x-supacloud-dataplane-hop" {
             continue;
         }
         if project_ref.is_some()

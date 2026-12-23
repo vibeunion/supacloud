@@ -12,6 +12,7 @@ pub mod pgredis;
 pub mod sdk_proxy;
 pub mod server;
 pub mod storage_compat;
+pub mod storage_engine;
 pub mod storage_plane;
 pub mod storage_security;
 pub mod storage_security_routes;
@@ -153,10 +154,12 @@ pub async fn run_data_gateway_from_env() {
         .as_deref()
         .and_then(|dsn| supacloud_runtime_core::pg_pool::build_pg_pool(dsn, 4).ok());
     let storage_cfg = storage_plane::StorageDataPlaneConfig::from_env();
-    // Default storage upstream to MANAGEMENT_API_URL (:9090) so the standalone :9108 Bun process is unneeded!
+    // Default storage_upstream_url to empty so data-gateway executes its native
+    // multi-tenant storage_engine directly instead of looping back to control-bff (:9090).
     let storage_upstream_url = std::env::var("STORAGE_UPSTREAM_URL")
-        .or_else(|_| std::env::var("MANAGEMENT_API_URL"))
-        .unwrap_or_else(|_| "http://127.0.0.1:9090".to_owned());
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
 
     let http_client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))

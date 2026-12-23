@@ -1043,9 +1043,17 @@ pub(crate) fn resolve_project_ref_header(headers: &HeaderMap) -> Result<String, 
         }
     }
     if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        if let Some((subdomain, _)) = host.split_once('.') {
-            if supacloud_contracts::is_operational_project_ref(subdomain) {
-                return Ok(subdomain.to_owned());
+        let first_host = host.split(',').next().unwrap_or(host).trim();
+        let hostname = first_host
+            .strip_prefix('[')
+            .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+            .unwrap_or_else(|| first_host.split(':').next().unwrap_or(first_host))
+            .trim();
+        if hostname.parse::<std::net::IpAddr>().is_err() {
+            if let Some((subdomain, _)) = hostname.split_once('.') {
+                if supacloud_contracts::is_operational_project_ref(subdomain) {
+                    return Ok(subdomain.to_owned());
+                }
             }
         }
     }
@@ -1273,6 +1281,7 @@ async fn handle_function_dispatch(
     }
     let requires_jwt = state.function_auth.requires_jwt(&project_ref, &slug);
     let raw_cred = extract_raw_credential(&headers).unwrap_or("");
+    let tenants_dir = state.auth_admin.tenants_dir();
     let role = if requires_jwt {
         match authenticate_credential_with_verifier(
             &tenant,
@@ -1283,12 +1292,9 @@ async fn handle_function_dispatch(
         ) {
             Ok(r) => r,
             Err(err) => {
-                let has_edge_extra_verifier = std::env::var("SUPACLOUD_THIRD_PARTY_JWT_POLICY")
-                    .ok()
-                    .is_some_and(|v| !v.trim().is_empty())
-                    || std::env::var("SUPACLOUD_SERVICE_JWT_VERIFIER")
-                        .ok()
-                        .is_some_and(|v| !v.trim().is_empty());
+                let has_edge_extra_verifier = state
+                    .function_auth
+                    .has_extra_jwt_verifier(&project_ref, tenants_dir);
                 let looks_like_jwt =
                     !raw_cred.starts_with("sb_") && raw_cred.split('.').count() == 3;
                 if has_edge_extra_verifier && looks_like_jwt {
@@ -1320,17 +1326,117 @@ async fn handle_function_dispatch(
     // direct upstream forwarding normalizes a root dispatch to avoid a trailing slash.
     let path_with_query = format!("{subpath}{query_suffix}");
 
-    if is_background_invocation(&tenant, &slug, &subpath) {
-        const MAX_BODY_BYTES: usize = 30 * 1024 * 1024;
-        let body_bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
+    let bg_version = match state
+        .function_auth
+        .match_background_route(&project_ref, &slug, &subpath)
+    {
+        Some(Some(ver)) => Some(ver),
+        Some(None) => None,
+        None => is_background_invocation(&tenant, &slug, &subpath).then(|| "1".to_owned()),
+    };
+
+    if let Some(function_version) = bg_version {
+        let max_bg_bytes = std::env::var("SUPACLOUD_BG_MAX_PAYLOAD_BYTES")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|n| n.clamp(1024, 4 * 1024 * 1024))
+            .unwrap_or(256 * 1024);
+        let body_bytes = match axum::body::to_bytes(body, max_bg_bytes).await {
             Ok(bytes) => bytes,
             Err(_) => {
                 return map_gateway_err(DataGatewayError::PayloadTooLarge {
-                    observed: (MAX_BODY_BYTES + 1) as u64,
-                    limit: MAX_BODY_BYTES as u64,
+                    observed: (max_bg_bytes + 1) as u64,
+                    limit: max_bg_bytes as u64,
                 });
             }
         };
+
+        let idempotency_key = headers
+            .get("idempotency-key")
+            .or_else(|| headers.get("x-supacloud-idempotency-key"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if idempotency_key.is_some_and(|s| s.len() > 255) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error_code": "INVALID_IDEMPOTENCY_KEY",
+                    "message": "Idempotency key must not exceed 255 characters"
+                })),
+            )
+                .into_response();
+        }
+
+        let correlation_id = headers
+            .get("x-supacloud-correlation-id")
+            .or_else(|| headers.get("x-correlation-id"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if correlation_id.is_some_and(|s| s.len() > 255) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error_code": "INVALID_CORRELATION_ID",
+                    "message": "Correlation ID must not exceed 255 characters"
+                })),
+            )
+                .into_response();
+        }
+
+        let business_task_id = headers
+            .get("x-supacloud-business-task-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if business_task_id.is_some_and(|s| s.len() > 255) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error_code": "INVALID_BUSINESS_TASK_ID",
+                    "message": "Business task ID must not exceed 255 characters"
+                })),
+            )
+                .into_response();
+        }
+
+        let metadata_val = if let Some(raw_meta) = headers
+            .get("x-supacloud-task-metadata")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if raw_meta.len() > 64 * 1024 {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error_code": "INVALID_TASK_METADATA",
+                        "message": "Task metadata header exceeds 64 KiB"
+                    })),
+                )
+                    .into_response();
+            }
+            match serde_json::from_str::<Value>(raw_meta)
+                .ok()
+                .filter(Value::is_object)
+            {
+                Some(obj) => obj,
+                None => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error_code": "INVALID_TASK_METADATA",
+                            "message": "x-supacloud-task-metadata must be a valid JSON object"
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        } else {
+            json!({})
+        };
+
         let task_id = Uuid::new_v4().to_string();
         let raw_body_str = String::from_utf8_lossy(&body_bytes).into_owned();
         let mut fwd_headers = serde_json::Map::new();
@@ -1356,20 +1462,59 @@ async fn handle_function_dispatch(
         } else {
             "none"
         };
+        let caller_claims = crate::storage_engine::extract_caller_claims(role, &headers);
+        let enc_key = std::env::var("SECRETS_ENCRYPTION_KEY")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| s.len() >= 32);
+        let maybe_encrypt = |plain: &str| -> String {
+            if let Some(ref key) = enc_key {
+                supacloud_runtime_core::security::encrypt_secret_v1(plain, key)
+                    .unwrap_or_else(|_| plain.to_owned())
+            } else {
+                plain.to_owned()
+            }
+        };
+
         let mut auth_obj = serde_json::Map::new();
         auth_obj.insert("kind".to_owned(), Value::String(auth_kind.to_owned()));
         auth_obj.insert(
             "invoker_role".to_owned(),
             Value::String(role.as_claim_str().to_owned()),
         );
-        if let Some(a) = auth_header {
-            auth_obj.insert("authorization".to_owned(), Value::String(a.to_owned()));
+        if let Some(ref uid) = caller_claims.sub {
+            auth_obj.insert("invoker_user_id".to_owned(), Value::String(uid.clone()));
         }
         if let Some(k) = apikey_header {
-            auth_obj.insert("apikey".to_owned(), Value::String(k.to_owned()));
+            let k_trim = k.trim();
+            let apikey_kind = if k_trim.starts_with("sb_publishable_") {
+                "publishable"
+            } else if k_trim.starts_with("sb_secret_") {
+                "secret"
+            } else {
+                "legacy"
+            };
+            auth_obj.insert(
+                "apikey_kind".to_owned(),
+                Value::String(apikey_kind.to_owned()),
+            );
+            auth_obj.insert("apikey".to_owned(), Value::String(maybe_encrypt(k_trim)));
         }
+        if let Some(a) = auth_header {
+            auth_obj.insert(
+                "authorization".to_owned(),
+                Value::String(maybe_encrypt(a.trim())),
+            );
+        }
+
         let payload_utf8 = json!({
             "__supacloud_bg_envelope": true,
+            "function_version": function_version,
+            "idempotency_key": idempotency_key,
+            "correlation_id": correlation_id,
+            "business_task_id": business_task_id,
+            "invoker_user_id": caller_claims.sub,
+            "metadata": metadata_val,
             "headers": Value::Object(fwd_headers),
             "auth": Value::Object(auth_obj),
             "body": raw_body_str,
@@ -1394,8 +1539,8 @@ async fn handle_function_dispatch(
                 state.telemetry.record(
                     TailTelemetryEvent {
                         request_id: request_id.clone(),
-                        project_ref,
-                        function_slug: slug,
+                        project_ref: project_ref.clone(),
+                        function_slug: slug.clone(),
                         method: method.as_str().to_owned(),
                         path: subpath,
                         status: 202,
@@ -1406,15 +1551,26 @@ async fn handle_function_dispatch(
                     },
                     false,
                 );
-                return (
+                let mut resp = (
                     StatusCode::ACCEPTED,
                     Json(json!({
                         "accepted": true,
                         "task_id": id,
                         "request_id": request_id,
+                        "status": "pending",
+                        "project_ref": project_ref,
+                        "function_slug": slug,
+                        "function_version": function_version,
+                        "attempt": 0,
+                        "max_attempts": 3,
                     })),
                 )
                     .into_response();
+                if let Ok(hv) = HeaderValue::from_str(&id) {
+                    resp.headers_mut()
+                        .insert(HeaderName::from_static("x-supacloud-task-id"), hv);
+                }
+                return resp;
             }
             Err(err) => return map_gateway_err(err),
         }
@@ -1704,6 +1860,38 @@ pub async fn handle_storage_proxy_streaming(
         return map_gateway_err(err);
     }
 
+    if state.storage_upstream_url.trim().is_empty() {
+        return crate::storage_engine::handle_native_storage_request(
+            &state,
+            method,
+            headers,
+            project_ref,
+            role,
+            tenant.storage_max_object_bytes,
+            trimmed_rest,
+            query.as_deref(),
+            req_body,
+        )
+        .await;
+    }
+
+    // Guard against recursive :9112 <-> :9090 proxy loop when an external STORAGE_UPSTREAM_URL
+    // is accidentally pointed back at control-bff or data-gateway.
+    if headers
+        .get("x-supacloud-dataplane-hop")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.parse::<u8>().unwrap_or(0) >= 2)
+    {
+        return (
+            StatusCode::LOOP_DETECTED,
+            Json(json!({
+                "error_code": "STORAGE_UPSTREAM_LOOP_DETECTED",
+                "message": "Recursive storage upstream forwarding loop detected"
+            })),
+        )
+            .into_response();
+    }
+
     // Fast-path: zero-copy Rust filesystem streaming for public objects with Range & ETag support
     if let Some(direct_resp) = crate::storage_plane::try_direct_public_object_stream(
         &state,
@@ -1737,6 +1925,12 @@ pub async fn handle_storage_proxy_streaming(
             query_suffix
         )
     };
+    let next_hop = headers
+        .get("x-supacloud-dataplane-hop")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(0)
+        .saturating_add(1);
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
     let request_id = Uuid::new_v4().to_string();
@@ -1747,6 +1941,7 @@ pub async fn handle_storage_proxy_streaming(
         role.as_claim_str(),
         &request_id,
     )
+    .header("x-supacloud-dataplane-hop", next_hop.to_string())
     .body(reqwest::Body::wrap_stream(req_body.into_data_stream()));
 
     match outbound.send().await {

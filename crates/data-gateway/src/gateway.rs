@@ -358,6 +358,9 @@ impl InMemoryBackgroundQueue {
     pub fn is_empty(&self) -> bool {
         self.items.read().is_empty()
     }
+    pub fn entries(&self) -> Vec<(BackgroundQueueItem, String)> {
+        self.items.read().clone()
+    }
 }
 
 impl BackgroundQueuePort for InMemoryBackgroundQueue {
@@ -367,8 +370,34 @@ impl BackgroundQueuePort for InMemoryBackgroundQueue {
         payload_utf8: String,
     ) -> BoxFuture<'_, Result<String, DataGatewayError>> {
         Box::pin(async move {
+            let idem = serde_json::from_str::<Value>(&payload_utf8)
+                .ok()
+                .and_then(|v| {
+                    v.get("idempotency_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                });
+            let mut guard = self.items.write();
+            if let Some(ref key) = idem {
+                if let Some((existing_item, _)) = guard.iter().rev().find(|(it, env_str)| {
+                    it.project_ref == item.project_ref
+                        && serde_json::from_str::<Value>(env_str)
+                            .ok()
+                            .and_then(|v| {
+                                v.get("idempotency_key")
+                                    .and_then(Value::as_str)
+                                    .map(|s| s.trim().to_owned())
+                            })
+                            .as_deref()
+                            == Some(key.as_str())
+                }) {
+                    return Ok(existing_item.task_id.clone());
+                }
+            }
             let id = item.task_id.clone();
-            self.items.write().push((item, payload_utf8));
+            guard.push((item, payload_utf8));
             Ok(id)
         })
     }
@@ -405,7 +434,47 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                 .filter(|v| {
                     v.get("__supacloud_bg_envelope").and_then(Value::as_bool) == Some(true)
                 });
+
+            let mut function_version = "1".to_owned();
+            let mut idempotency_key: Option<String> = None;
+            let mut correlation_id: Option<String> = None;
+            let mut business_task_id: Option<String> = None;
+            let mut invoker_user_uuid: Option<Uuid> = None;
+            let mut metadata_val = json!({});
+
             let (headers_val, auth_val, body_str, trace_id) = if let Some(env) = parsed_env {
+                if let Some(ver) = env
+                    .get("function_version")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    function_version = ver.trim().to_owned();
+                }
+                idempotency_key = env
+                    .get("idempotency_key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                correlation_id = env
+                    .get("correlation_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                business_task_id = env
+                    .get("business_task_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                invoker_user_uuid = env
+                    .get("invoker_user_id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uuid::parse_str(s.trim()).ok());
+                if let Some(meta) = env.get("metadata").filter(|m| m.is_object()) {
+                    metadata_val = meta.clone();
+                }
                 (
                     env.get("headers").cloned().unwrap_or_else(|| json!({})),
                     env.get("auth").cloned().unwrap_or_else(|| {
@@ -434,6 +503,53 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                 )
             };
 
+            let db = self.pool.get().await.map_err(|e| {
+                DataGatewayError::Upstream(format!("background task DB pool checkout failed: {e}"))
+            })?;
+
+            // Idempotency deduplication matching legacy backgroundTaskService
+            if let Some(ref idem) = idempotency_key {
+                if let Ok(Some(existing)) = db
+                    .query_opt(
+                        "SELECT id::text
+                         FROM public.project_tasks
+                         WHERE project_ref = $1
+                           AND task_type = 'edge_function'
+                           AND idempotency_key = $2
+                         ORDER BY created_at DESC
+                         LIMIT 1",
+                        &[&item.project_ref, idem],
+                    )
+                    .await
+                {
+                    let existing_id: String = existing.get(0);
+                    return Ok(existing_id);
+                }
+            }
+
+            // Read project-level background_tasks timeout_sec / max_attempts when available
+            let (max_attempts, timeout_sec): (i32, i32) = match db
+                .query_opt(
+                    "SELECT
+                       COALESCE(NULLIF((config->'background_tasks'->>'max_attempts'), '')::int, 3),
+                       LEAST(
+                         COALESCE(NULLIF((config->'background_tasks'->>'timeout_sec_max'), '')::int, 900),
+                         COALESCE(NULLIF((config->'background_tasks'->>'timeout_sec_default'), '')::int, 300)
+                       )
+                     FROM public.projects
+                     WHERE ref = $1 AND deleted_at IS NULL
+                     LIMIT 1",
+                    &[&item.project_ref],
+                )
+                .await
+            {
+                Ok(Some(row)) => (
+                    row.get::<_, i32>(0).clamp(1, 10),
+                    row.get::<_, i32>(1).clamp(5, 900),
+                ),
+                _ => (3, 300),
+            };
+
             let task_payload = json!({
                 "method": item.method,
                 "path": clean_path,
@@ -441,15 +557,24 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                 "headers": headers_val,
                 "auth": auth_val,
                 "body": body_str,
+                "body_encoding": "utf8",
+                "requested_timeout_sec": timeout_sec,
                 "enqueued_at_ms": item.enqueued_at_ms,
             });
 
-            let db = self.pool.get().await.map_err(|e| {
-                DataGatewayError::Upstream(format!("background task DB pool checkout failed: {e}"))
-            })?;
             let stmt = db
                 .prepare_cached(
-                    "INSERT INTO public.project_tasks (id, project_ref, task_type, function_slug, status, payload, attempt, max_attempts, timeout_sec, trace_id, next_run_at, created_at, updated_at) VALUES ($1, $2, 'edge_function', $3, 'pending', $4::jsonb, 0, 3, 300, $5, NOW(), NOW(), NOW())",
+                    "INSERT INTO public.project_tasks (
+                        id, project_ref, task_type, function_slug, function_version,
+                        status, payload, attempt, max_attempts, timeout_sec,
+                        idempotency_key, trace_id, correlation_id, business_task_id,
+                        invoker_user_id, metadata, next_run_at, created_at, updated_at
+                     ) VALUES (
+                        $1, $2, 'edge_function', $3, $4,
+                        'pending', $5::jsonb, 0, $6, $7,
+                        $8, $9, $10, $11,
+                        $12, $13::jsonb, NOW(), NOW(), NOW()
+                     )",
                 )
                 .await
                 .map_err(|e| {
@@ -461,8 +586,16 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
                     &task_uuid,
                     &item.project_ref,
                     &item.function_slug,
+                    &function_version,
                     &task_payload,
+                    &max_attempts,
+                    &timeout_sec,
+                    &idempotency_key,
                     &trace_id,
+                    &correlation_id,
+                    &business_task_id,
+                    &invoker_user_uuid,
+                    &metadata_val,
                 ],
             )
             .await

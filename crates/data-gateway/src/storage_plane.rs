@@ -82,7 +82,10 @@ impl StorageDataPlaneConfig {
     }
 
     pub fn is_filesystem_backend(&self) -> bool {
-        self.storage_type == "local" || self.storage_type == "juicefs"
+        matches!(
+            self.storage_type.as_str(),
+            "local" | "juicefs" | "file" | "fs" | "filesystem"
+        )
     }
 }
 

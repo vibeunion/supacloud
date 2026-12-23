@@ -46,6 +46,7 @@ pub struct TusUpload {
     pub bucket: String,
     pub object_name: String,
     pub content_type: String,
+    pub cache_control: String,
     pub upsert: bool,
     pub total_size: u64,
     pub offset: u64,
@@ -317,6 +318,7 @@ fn authenticate_storage_compat_request(
 }
 
 fn apply_upstream_storage_auth(
+    tenants_dir: &std::path::Path,
     mut req: reqwest::RequestBuilder,
     project_ref: &str,
     role: ApiPrincipalRole,
@@ -326,9 +328,10 @@ fn apply_upstream_storage_auth(
     req = req
         .header("x-project-ref", project_ref)
         .header("x-supacloud-project-ref", project_ref)
-        .header("x-supacloud-role", role.as_claim_str());
+        .header("x-supacloud-role", role.as_claim_str())
+        .header("x-supacloud-dataplane-hop", "1");
 
-    let tenant_jwt = read_tenant_jwt_for_role(project_ref, role);
+    let tenant_jwt = read_tenant_jwt_for_role(tenants_dir, project_ref, role);
     if let Some(auth) = explicit_auth.filter(|s| !s.is_empty()) {
         if let Some(bearer) = auth
             .strip_prefix("Bearer ")
@@ -464,10 +467,39 @@ pub async fn tus_create(
         .cloned()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "application/octet-stream".to_owned());
+    let cache_control = meta
+        .get("cacheControl")
+        .cloned()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "3600".to_owned());
     let upsert = headers
         .get("x-upsert")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+
+    let object_name =
+        match crate::storage_engine::validate_bucket_and_key(&bucket, Some(&object_name)) {
+            Ok(Some(clean)) => clean,
+            Ok(None) => return storage_error(StatusCode::BAD_REQUEST, "Missing objectName"),
+            Err(resp) => return resp,
+        };
+    if state.storage_upstream_url.trim().is_empty() {
+        if let Err(resp) = crate::storage_engine::authorize_object_operation(
+            &state,
+            &project_ref,
+            role,
+            &headers,
+            &bucket,
+            &object_name,
+            true,
+            Some(upload_length),
+            Some(&content_type),
+        )
+        .await
+        {
+            return resp;
+        }
+    }
 
     let upload_id = format!("{project_ref}_{}", Uuid::new_v4());
     let spool_dir = &state.storage_compat.tus_spool_dir;
@@ -495,6 +527,7 @@ pub async fn tus_create(
             bucket,
             object_name,
             content_type,
+            cache_control,
             upsert,
             total_size: upload_length,
             offset: 0,
@@ -634,63 +667,105 @@ pub async fn tus_patch(
         };
 
     if let Some(meta) = finalize_meta {
-        let upstream = state.storage_upstream_url.trim_end_matches('/');
-        let target = format!(
-            "{upstream}/storage/v1/object/{}/{}",
-            meta.bucket,
-            meta.object_name.trim_start_matches('/')
-        );
-        let file = match tokio::fs::File::open(&meta.spool_path).await {
-            Ok(f) => f,
-            Err(err) => {
-                if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                    upload.state = "pending".to_owned();
+        if state.storage_upstream_url.trim().is_empty() {
+            let mut saved_headers = HeaderMap::new();
+            if let Some(ref authz) = meta.authorization {
+                if let Ok(hv) = HeaderValue::from_str(authz) {
+                    saved_headers.insert(axum::http::header::AUTHORIZATION, hv);
                 }
-                return storage_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &format!("Failed to open spooled TUS object: {err}"),
-                );
             }
-        };
-        let mut req = apply_upstream_storage_auth(
-            state.http.post(&target),
-            &meta.project_ref,
-            meta.role,
-            meta.authorization.as_deref(),
-            meta.apikey.as_deref(),
-        )
-        .header("content-type", meta.content_type.as_str())
-        .body(reqwest::Body::from(file));
-        if meta.upsert {
-            req = req.header("x-upsert", "true");
-        }
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                    upload.state = "complete".to_owned();
+            if let Some(ref key) = meta.apikey {
+                if let Ok(hv) = HeaderValue::from_str(key) {
+                    saved_headers.insert(HeaderName::from_static("apikey"), hv);
                 }
-                let _ = tokio::fs::remove_file(&meta.spool_path).await;
             }
-            Ok(resp) => {
-                let code =
-                    StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-                let msg = resp
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Upstream object persist failed".to_owned());
-                if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                    upload.state = "pending".to_owned();
+            match crate::storage_engine::store_uploaded_file_from_disk(
+                &state,
+                &meta.project_ref,
+                meta.role,
+                &saved_headers,
+                &meta.bucket,
+                &meta.object_name,
+                &meta.spool_path,
+                &meta.content_type,
+                &meta.cache_control,
+                meta.upsert,
+            )
+            .await
+            {
+                Ok(_) => {
+                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
+                        upload.state = "complete".to_owned();
+                    }
+                    let _ = tokio::fs::remove_file(&meta.spool_path).await;
                 }
-                return storage_error(code, &msg);
+                Err(err_resp) => {
+                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
+                        upload.state = "pending".to_owned();
+                    }
+                    return err_resp;
+                }
             }
-            Err(_) => {
-                if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                    upload.state = "pending".to_owned();
+        } else {
+            let upstream = state.storage_upstream_url.trim_end_matches('/');
+            let target = format!(
+                "{upstream}/storage/v1/object/{}/{}",
+                meta.bucket,
+                meta.object_name.trim_start_matches('/')
+            );
+            let file = match tokio::fs::File::open(&meta.spool_path).await {
+                Ok(f) => f,
+                Err(err) => {
+                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
+                        upload.state = "pending".to_owned();
+                    }
+                    return storage_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &format!("Failed to open spooled TUS object: {err}"),
+                    );
                 }
-                return storage_error(
-                    StatusCode::BAD_GATEWAY,
-                    "Object storage upstream unavailable while finalizing TUS upload",
-                );
+            };
+            let mut req = apply_upstream_storage_auth(
+                state.auth_admin.tenants_dir(),
+                state.http.post(&target),
+                &meta.project_ref,
+                meta.role,
+                meta.authorization.as_deref(),
+                meta.apikey.as_deref(),
+            )
+            .header("content-type", meta.content_type.as_str())
+            .body(reqwest::Body::from(file));
+            if meta.upsert {
+                req = req.header("x-upsert", "true");
+            }
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
+                        upload.state = "complete".to_owned();
+                    }
+                    let _ = tokio::fs::remove_file(&meta.spool_path).await;
+                }
+                Ok(resp) => {
+                    let code = StatusCode::from_u16(resp.status().as_u16())
+                        .unwrap_or(StatusCode::BAD_GATEWAY);
+                    let msg = resp
+                        .text()
+                        .await
+                        .unwrap_or_else(|_| "Upstream object persist failed".to_owned());
+                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
+                        upload.state = "pending".to_owned();
+                    }
+                    return storage_error(code, &msg);
+                }
+                Err(_) => {
+                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
+                        upload.state = "pending".to_owned();
+                    }
+                    return storage_error(
+                        StatusCode::BAD_GATEWAY,
+                        "Object storage upstream unavailable while finalizing TUS upload",
+                    );
+                }
             }
         }
     }
@@ -740,6 +815,84 @@ pub struct SignUrlBody {
     pub expires_in: Option<u64>,
     #[serde(default)]
     pub scope: Option<String>,
+    #[serde(default)]
+    pub transform: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BatchSignUrlBody {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default, rename = "expiresIn")]
+    pub expires_in: Option<u64>,
+    #[serde(default)]
+    pub transform: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+fn format_transform_query(
+    transform: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> String {
+    let Some(map) = transform.filter(|m| !m.is_empty()) else {
+        return String::new();
+    };
+    let mut params = Vec::new();
+    for key in ["width", "height", "resize", "quality", "format"] {
+        if let Some(val) = map.get(key) {
+            let rendered = match val {
+                serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                serde_json::Value::Bool(b) => Some(b.to_string()),
+                _ => None,
+            };
+            if let Some(s) = rendered {
+                params.push(format!("&{key}={s}"));
+            }
+        }
+    }
+    params.join("")
+}
+
+fn mint_relative_signed_download_url(
+    compat: &StorageCompatState,
+    project_ref: &str,
+    bucket: &str,
+    object_path: &str,
+    expires_at: u64,
+    scope: &str,
+    transform: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> String {
+    let claims = StatelessSignedClaims {
+        kind: "download".to_owned(),
+        project_ref: project_ref.to_owned(),
+        bucket: bucket.to_owned(),
+        object_name: object_path.to_owned(),
+        expires_at,
+        scope: scope.to_owned(),
+        upsert: false,
+    };
+    let token = compat.mint_stateless_token(&claims);
+    compat.signed_urls.insert(
+        token.clone(),
+        SignedTokenRecord {
+            token: token.clone(),
+            project_ref: project_ref.to_owned(),
+            bucket: bucket.to_owned(),
+            object_name: object_path.to_owned(),
+            expires_at,
+            scope: scope.to_owned(),
+        },
+    );
+    let transform_qs = format_transform_query(transform);
+    let prefix = if !transform_qs.is_empty() {
+        "/render/image/sign"
+    } else if scope == "pdf" {
+        "/render/pdf/sign"
+    } else if scope == "video" {
+        "/render/video/frame/sign"
+    } else {
+        "/object/sign"
+    };
+    format!("{prefix}/{bucket}/{object_path}?token={token}&expiresAt={expires_at}{transform_qs}")
 }
 
 pub async fn create_signed_url(
@@ -748,49 +901,121 @@ pub async fn create_signed_url(
     headers: HeaderMap,
     Json(body): Json<SignUrlBody>,
 ) -> Response {
-    let (project_ref, _, _) = match authenticate_storage_compat_request(&state, &headers) {
+    let (project_ref, _, role) = match authenticate_storage_compat_request(&state, &headers) {
         Ok(res) => res,
         Err(resp) => return resp,
     };
-    let object_path = body
+    let raw_path = body
         .file_path
         .filter(|p| !p.trim().is_empty())
         .unwrap_or(path);
-    let object_path = object_path.trim_start_matches('/').to_owned();
-    if object_path.is_empty() {
-        return storage_error(StatusCode::BAD_REQUEST, "Missing file path");
+    let object_path = match crate::storage_engine::validate_bucket_and_key(&bucket, Some(&raw_path))
+    {
+        Ok(Some(clean)) => clean,
+        Ok(None) => return storage_error(StatusCode::BAD_REQUEST, "Missing file path"),
+        Err(resp) => return resp,
+    };
+    if state.storage_upstream_url.trim().is_empty() {
+        if let Err(resp) = crate::storage_engine::authorize_object_operation(
+            &state,
+            &project_ref,
+            role,
+            &headers,
+            &bucket,
+            &object_path,
+            false,
+            None,
+            None,
+        )
+        .await
+        {
+            return resp;
+        }
     }
     let expires_in = body.expires_in.unwrap_or(3600).clamp(1, 86_400 * 7);
     let expires_at = now_epoch_secs() + expires_in;
     let scope = body.scope.unwrap_or_else(|| "object".to_owned());
-    let claims = StatelessSignedClaims {
-        kind: "download".to_owned(),
-        project_ref: project_ref.clone(),
-        bucket: bucket.clone(),
-        object_name: object_path.clone(),
+    let signed_url = mint_relative_signed_download_url(
+        &state.storage_compat,
+        &project_ref,
+        &bucket,
+        &object_path,
         expires_at,
-        scope: scope.clone(),
-        upsert: false,
-    };
-    let token = state.storage_compat.mint_stateless_token(&claims);
-    state.storage_compat.signed_urls.insert(
-        token.clone(),
-        SignedTokenRecord {
-            token: token.clone(),
-            project_ref,
-            bucket: bucket.clone(),
-            object_name: object_path.clone(),
-            expires_at,
-            scope,
-        },
+        &scope,
+        body.transform.as_ref(),
     );
-    // Relative path without /storage/v1 prefix (matches supabase-js storage client expectation)
-    Json(json!({
-        "signedURL": format!(
-            "/object/sign/{bucket}/{object_path}?token={token}&expiresAt={expires_at}"
-        )
-    }))
-    .into_response()
+    Json(json!({ "signedURL": signed_url })).into_response()
+}
+
+pub async fn create_signed_urls_batch(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(bucket): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<BatchSignUrlBody>,
+) -> Response {
+    let (project_ref, _, role) = match authenticate_storage_compat_request(&state, &headers) {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
+    if body.paths.is_empty() || body.paths.len() > 1000 {
+        return storage_error(
+            StatusCode::BAD_REQUEST,
+            "paths must contain between 1 and 1000 entries",
+        );
+    }
+    let expires_in = body.expires_in.unwrap_or(3600).clamp(1, 86_400 * 7);
+    let expires_at = now_epoch_secs() + expires_in;
+    let mut results = Vec::with_capacity(body.paths.len());
+    for raw in &body.paths {
+        let clean_path = match crate::storage_engine::validate_bucket_and_key(&bucket, Some(raw)) {
+            Ok(Some(clean)) => clean,
+            _ => {
+                results.push(json!({
+                    "error": "Invalid object path",
+                    "path": raw,
+                    "signedURL": serde_json::Value::Null,
+                }));
+                continue;
+            }
+        };
+        if state.storage_upstream_url.trim().is_empty() {
+            if let Err(_resp) = crate::storage_engine::authorize_object_operation(
+                &state,
+                &project_ref,
+                role,
+                &headers,
+                &bucket,
+                &clean_path,
+                false,
+                None,
+                None,
+            )
+            .await
+            {
+                results.push(json!({
+                    "error": "Either the object does not exist or you do not have access to it",
+                    "path": raw,
+                    "signedURL": serde_json::Value::Null,
+                }));
+                continue;
+            }
+        }
+        let signed_url = mint_relative_signed_download_url(
+            &state.storage_compat,
+            &project_ref,
+            &bucket,
+            &clean_path,
+            expires_at,
+            "object",
+            body.transform.as_ref(),
+        );
+        results.push(json!({
+            "error": serde_json::Value::Null,
+            "path": raw,
+            "signedURL": signed_url,
+        }));
+    }
+    Json(serde_json::Value::Array(results)).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -803,12 +1028,13 @@ pub struct SignedUrlQuery {
     pub expires_at_camel: Option<u64>,
 }
 
-pub async fn verify_signed_download(
+fn verify_signed_download_sync(
     state: &StorageCompatState,
     headers: &HeaderMap,
     bucket: &str,
     object_path: &str,
     query: &SignedUrlQuery,
+    expected_scope: Option<&str>,
 ) -> Result<String, Response> {
     let token = query
         .token
@@ -817,6 +1043,13 @@ pub async fn verify_signed_download(
         .ok_or_else(|| storage_error(StatusCode::UNAUTHORIZED, "Missing signed URL token"))?;
 
     let req_project_ref = resolve_project_ref_header(headers).ok();
+    let scope_matches = |actual: &str| -> bool {
+        match expected_scope {
+            None => true,
+            Some("object") => actual.is_empty() || actual == "object",
+            Some(exp) => actual == exp || actual == "object",
+        }
+    };
 
     // 1. Stateless HMAC token verification (survives process restarts)
     if let Some(claims) = state.verify_stateless_token(&token) {
@@ -824,6 +1057,7 @@ pub async fn verify_signed_download(
             || claims.bucket != bucket
             || claims.object_name != object_path
             || claims.expires_at <= now_epoch_secs()
+            || !scope_matches(&claims.scope)
         {
             return Err(storage_error(
                 StatusCode::UNAUTHORIZED,
@@ -868,6 +1102,7 @@ pub async fn verify_signed_download(
     if record.expires_at != expires_at
         || record.bucket != bucket
         || record.object_name != object_path
+        || !scope_matches(&record.scope)
     {
         return Err(storage_error(
             StatusCode::UNAUTHORIZED,
@@ -895,10 +1130,56 @@ pub async fn verify_signed_download(
     Ok(record.project_ref)
 }
 
+pub async fn verify_signed_download(
+    state: &StorageCompatState,
+    headers: &HeaderMap,
+    bucket: &str,
+    object_path: &str,
+    query: &SignedUrlQuery,
+) -> Result<String, Response> {
+    verify_signed_download_sync(state, headers, bucket, object_path, query, None)
+}
+
+pub fn verify_signed_render_query(
+    compat: &StorageCompatState,
+    headers: &HeaderMap,
+    bucket: &str,
+    object_path: &str,
+    raw_query: Option<&str>,
+    expected_scope: &str,
+) -> Result<String, Response> {
+    let mut token = None;
+    let mut expires_at = None;
+    if let Some(qs) = raw_query {
+        for (k, v) in url::form_urlencoded::parse(qs.as_bytes()) {
+            match k.as_ref() {
+                "token" => token = Some(v.into_owned()),
+                "expiresAt" | "expires_at" => expires_at = v.parse::<u64>().ok(),
+                _ => {}
+            }
+        }
+    }
+    let parsed = SignedUrlQuery {
+        token,
+        expires_at,
+        expires_at_camel: None,
+    };
+    verify_signed_download_sync(
+        compat,
+        headers,
+        bucket,
+        object_path,
+        &parsed,
+        Some(expected_scope),
+    )
+}
+
 pub async fn download_signed_object(
     State(state): State<Arc<DataGatewayState>>,
     Path((bucket, path)): Path<(String, String)>,
     Query(query): Query<SignedUrlQuery>,
+    uri: axum::http::Uri,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     let object_path = path.trim_start_matches('/').to_owned();
@@ -917,9 +1198,25 @@ pub async fn download_signed_object(
         Ok(pref) => pref,
         Err(resp) => return resp,
     };
+    if state.storage_upstream_url.trim().is_empty() {
+        return crate::storage_engine::serve_native_object_download(
+            &state,
+            &method,
+            &headers,
+            &project_ref,
+            ApiPrincipalRole::ServiceRole,
+            &bucket,
+            &object_path,
+            uri.query(),
+            true,
+            false,
+        )
+        .await;
+    }
     let upstream = state.storage_upstream_url.trim_end_matches('/');
     let target = format!("{upstream}/storage/v1/object/authenticated/{bucket}/{object_path}");
     let mut req = apply_upstream_storage_auth(
+        state.auth_admin.tenants_dir(),
         state.http.get(&target),
         &project_ref,
         ApiPrincipalRole::ServiceRole,
@@ -983,13 +1280,31 @@ pub async fn create_signed_upload(
     Path((bucket, path)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let (project_ref, _, _) = match authenticate_storage_compat_request(&state, &headers) {
+    let (project_ref, _, role) = match authenticate_storage_compat_request(&state, &headers) {
         Ok(res) => res,
         Err(resp) => return resp,
     };
-    let object_path = path.trim_start_matches('/').to_owned();
-    if object_path.is_empty() {
-        return storage_error(StatusCode::BAD_REQUEST, "Missing file path");
+    let object_path = match crate::storage_engine::validate_bucket_and_key(&bucket, Some(&path)) {
+        Ok(Some(clean)) => clean,
+        Ok(None) => return storage_error(StatusCode::BAD_REQUEST, "Missing file path"),
+        Err(resp) => return resp,
+    };
+    if state.storage_upstream_url.trim().is_empty() {
+        if let Err(resp) = crate::storage_engine::authorize_object_operation(
+            &state,
+            &project_ref,
+            role,
+            &headers,
+            &bucket,
+            &object_path,
+            true,
+            None,
+            None,
+        )
+        .await
+        {
+            return resp;
+        }
     }
     let upsert = headers
         .get("x-upsert")
@@ -1019,7 +1334,8 @@ pub async fn create_signed_upload(
         },
     );
     Json(json!({
-        "url": format!("/object/upload/sign/{bucket}/{object_path}?token={token}")
+        "url": format!("/object/upload/sign/{bucket}/{object_path}?token={token}"),
+        "token": token,
     }))
     .into_response()
 }
@@ -1070,9 +1386,35 @@ pub async fn put_signed_upload(
             return storage_error(StatusCode::UNAUTHORIZED, "Invalid or expired signed URL");
         };
 
+    if state.storage_upstream_url.trim().is_empty() {
+        let max_bytes = state
+            .snapshots
+            .resolve_active_tenant(&project_ref)
+            .map(|t| t.storage_max_object_bytes)
+            .unwrap_or(SIGNED_UPLOAD_BODY_LIMIT_BYTES as u64)
+            .max(1);
+        return match crate::storage_engine::store_uploaded_stream(
+            &state,
+            &project_ref,
+            ApiPrincipalRole::ServiceRole,
+            &headers,
+            &bucket,
+            &object_path,
+            body,
+            max_bytes,
+            upsert,
+        )
+        .await
+        {
+            Ok(val) => Json(val).into_response(),
+            Err(resp) => resp,
+        };
+    }
+
     let upstream = state.storage_upstream_url.trim_end_matches('/');
     let target = format!("{upstream}/storage/v1/object/{bucket}/{object_path}");
     let mut req = apply_upstream_storage_auth(
+        state.auth_admin.tenants_dir(),
         state.http.put(&target),
         &project_ref,
         ApiPrincipalRole::ServiceRole,
@@ -1128,6 +1470,7 @@ pub async fn s3_dispatch(
     let (parts, body) = req.into_parts();
     let method = parts.method;
     let headers = parts.headers;
+    let query = parts.uri.query().map(str::to_owned);
     if rest.trim() == "credentials" {
         return Json(json!({
             "project_ref": project_ref,
@@ -1156,11 +1499,40 @@ pub async fn s3_dispatch(
     if !auth.is_empty() && !auth.starts_with("AWS4-HMAC-SHA256") && !auth.starts_with("Bearer ") {
         return storage_error(StatusCode::FORBIDDEN, "Unsupported S3 authorization scheme");
     }
+    if state.storage_upstream_url.trim().is_empty() {
+        let Ok(tenant) = state.snapshots.resolve_active_tenant(&project_ref) else {
+            return storage_error(StatusCode::NOT_FOUND, "Project not found");
+        };
+        let role = if auth.starts_with("AWS4-HMAC-SHA256") {
+            ApiPrincipalRole::ServiceRole
+        } else {
+            match storage_principal(&state, &tenant, &headers) {
+                Ok(r) => r,
+                Err(err) => return map_gateway_err(err),
+            }
+        };
+        let trimmed = rest.trim_start_matches('/');
+        return crate::storage_engine::handle_native_storage_request(
+            &state,
+            method,
+            headers,
+            project_ref,
+            role,
+            tenant.storage_max_object_bytes,
+            trimmed,
+            query.as_deref(),
+            body,
+        )
+        .await;
+    }
     let upstream = state.storage_upstream_url.trim_end_matches('/');
     let target = format!("{upstream}/storage/v1/{rest}");
     let method_obj =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-    let mut req = state.http.request(method_obj, &target);
+    let mut req = state
+        .http
+        .request(method_obj, &target)
+        .header("x-supacloud-dataplane-hop", "1");
     for (k, v) in &headers {
         let lower = k.as_str().to_ascii_lowercase();
         if !matches!(
@@ -1218,8 +1590,14 @@ pub fn storage_compat_routes(
                 .layer(DefaultBodyLimit::max(TUS_PATCH_BODY_LIMIT_BYTES)),
         )
         .route(
+            "/storage/v1/object/sign/{bucket}",
+            post(create_signed_urls_batch),
+        )
+        .route(
             "/storage/v1/object/sign/{bucket}/{*path}",
-            post(create_signed_url).get(download_signed_object),
+            post(create_signed_url)
+                .get(download_signed_object)
+                .head(download_signed_object),
         )
         .route(
             "/storage/v1/object/upload/sign/{bucket}/{*path}",
@@ -1274,6 +1652,7 @@ mod tests {
             bucket: "avatars".to_owned(),
             object_name: "file.txt".to_owned(),
             content_type: "text/plain".to_owned(),
+            cache_control: "3600".to_owned(),
             upsert: false,
             total_size: 10,
             offset: 0,

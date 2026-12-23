@@ -28,6 +28,10 @@ impl AuthAdmin {
         }
     }
 
+    pub fn tenants_dir(&self) -> &std::path::Path {
+        &self.tenants
+    }
+
     /// Only the project's own authority can exchange a registered server key.
     /// Never follow an owner reference or accept a caller-supplied upstream.
     pub(crate) async fn prepare(

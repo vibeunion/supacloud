@@ -19,6 +19,8 @@ pub struct StudioHostConfig {
     pub data_gateway_url: String,
     pub opsd_url: String,
     pub realtime_upstream_url: String,
+    pub realtime_control_token: Option<String>,
+    pub base_domain: String,
     pub edge_runtime_bin: String,
     pub bootstrap_setup_completed: bool,
     pub rate_limit_max: u32,
@@ -40,6 +42,8 @@ impl Default for StudioHostConfig {
             data_gateway_url: "http://127.0.0.1:9112".to_owned(),
             opsd_url: "http://127.0.0.1:9110".to_owned(),
             realtime_upstream_url: "http://127.0.0.1:4000".to_owned(),
+            realtime_control_token: None,
+            base_domain: "supacloud.local".to_owned(),
             edge_runtime_bin: "supacloud-edge-runtime".to_owned(),
             bootstrap_setup_completed: true,
             rate_limit_max: 600,
@@ -145,6 +149,29 @@ impl StudioHostConfig {
             })
             .unwrap_or_else(|| "http://127.0.0.1:4000".to_owned());
 
+        let realtime_control_token = std::env::var("REALTIME_CONTROL_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                read_env_file_var(
+                    "/etc/supabase/realtime-gateway.env",
+                    "REALTIME_CONTROL_TOKEN",
+                )
+            });
+
+        let base_domain = std::env::var("BASE_DOMAIN")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("SUPABASE_PUBLIC_DOMAIN")
+                    .ok()
+                    .map(|s| s.trim().trim_start_matches("api.").to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| "supacloud.local".to_owned());
+
         let edge_runtime_bin = std::env::var("SUPACLOUD_EDGE_RUNTIME_BIN")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -168,11 +195,32 @@ impl StudioHostConfig {
             data_gateway_url,
             opsd_url,
             realtime_upstream_url,
+            realtime_control_token,
+            base_domain,
             edge_runtime_bin,
             bootstrap_setup_completed,
             rate_limit_max: 600,
         }
     }
+}
+
+fn read_env_file_var(path: &str, key: &str) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == key {
+                let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
+                if !val.is_empty() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Resolves the Studio `web-console` build directory in priority order:
