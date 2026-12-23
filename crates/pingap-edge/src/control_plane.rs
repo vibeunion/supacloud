@@ -7,7 +7,9 @@ use crate::state_store::store_manual_certificate;
 use crate::truth_source::{
     EdgeReconcileCoordinator, ReconcileRequest, parse_application_active_json,
 };
-use crate::world::{is_tls_blocked_domain, is_valid_gateway_domain, normalize_host};
+use crate::world::{
+    is_tls_blocked_domain, is_valid_gateway_domain, normalize_host, parse_managed_upstream,
+};
 use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
 use pingap_core::HttpResponse;
@@ -296,8 +298,10 @@ pub fn normalize_custom_gateway_route(
     }
     let managed_upstream = match input.managed_upstream.as_deref().map(str::trim) {
         None | Some("") => None,
-        Some("edge-functions") => Some("edge-functions".to_owned()),
-        Some(_) => return Err("Custom route managed_upstream must be edge-functions".to_owned()),
+        Some(raw_managed) => {
+            parse_managed_upstream(raw_managed)?;
+            Some(raw_managed.to_owned())
+        }
     };
     let static_root = match input.static_root.as_deref().map(str::trim) {
         None | Some("") => None,
@@ -1654,6 +1658,53 @@ mod tests {
             normalized.managed_upstream.as_deref(),
             Some("edge-functions")
         );
+
+        let app_managed = normalize_custom_gateway_route(CustomGatewayRouteDto {
+            id: "app-api".to_owned(),
+            hosts: vec!["API.SUPACLOUD.LOCAL".to_owned()],
+            path: RoutePathField::Single("/functions/v1/*".to_owned()),
+            upstream: None,
+            managed_upstream: Some("application:nocr:staging:api".to_owned()),
+            upstream_tls_insecure_skip_verify: false,
+            static_root: None,
+            spa: None,
+            protocol: None,
+            redirect_to: None,
+            redirect_status: None,
+            rewrite_uri: None,
+            strip_prefix: None,
+            headers: None,
+            cors: None,
+            priority: 20,
+            enabled: true,
+        })
+        .expect("valid application managed upstream route");
+        assert_eq!(
+            app_managed.managed_upstream.as_deref(),
+            Some("application:nocr:staging:api")
+        );
+
+        let bad_managed = normalize_custom_gateway_route(CustomGatewayRouteDto {
+            id: "bad-app-api".to_owned(),
+            hosts: vec!["api.supacloud.local".to_owned()],
+            path: RoutePathField::Single("/functions/v1/*".to_owned()),
+            upstream: None,
+            managed_upstream: Some("application:nocr:staging".to_owned()),
+            upstream_tls_insecure_skip_verify: false,
+            static_root: None,
+            spa: None,
+            protocol: None,
+            redirect_to: None,
+            redirect_status: None,
+            rewrite_uri: None,
+            strip_prefix: None,
+            headers: None,
+            cors: None,
+            priority: 0,
+            enabled: true,
+        })
+        .expect_err("malformed application managed_upstream must fail");
+        assert!(bad_managed.contains("application:<application_id>:<environment_id>:<target>"));
 
         let mut bad_headers = BTreeMap::new();
         bad_headers.insert("X-Project-Ref".to_owned(), "forged".to_owned());

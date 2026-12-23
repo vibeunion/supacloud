@@ -11,7 +11,7 @@ export const ApplicationActivationWriteSchema = Type.Object({
 }, { additionalProperties: false });
 
 export const ApplicationActivationResultSchema = Type.Object({
-  project_ref: Type.String({ pattern: "^[a-z0-9-]{1,20}$" }),
+  project_ref: Type.String({ pattern: "^[a-z0-9_-]{1,20}$" }),
   application_id: ApplicationIdSchema,
   environment_id: ApplicationIdSchema,
   release_id: ApplicationReleaseIdSchema,
@@ -19,7 +19,7 @@ export const ApplicationActivationResultSchema = Type.Object({
   replayed: Type.Boolean(),
 }, { additionalProperties: false });
 export const ApplicationActivationRetirementResultSchema = Type.Object({
-  project_ref: Type.String({ pattern: "^[a-z0-9-]{1,20}$" }),
+  project_ref: Type.String({ pattern: "^[a-z0-9_-]{1,20}$" }),
   application_id: ApplicationIdSchema,
   environment_id: ApplicationIdSchema,
   activation_id: ApplicationActivationIdSchema,
@@ -33,7 +33,7 @@ const RollbackActivationSchema = Type.Object({
 }, { additionalProperties: false });
 export const ApplicationRollbackSnapshotSchema = Type.Object({
   schema: Type.Literal("supacloud.application-rollback-snapshot.v1"),
-  project_ref: Type.String({ pattern: "^[a-z0-9-]{1,20}$" }),
+  project_ref: Type.String({ pattern: "^[a-z0-9_-]{1,20}$" }),
   application_id: ApplicationIdSchema,
   environment_id: ApplicationIdSchema,
   active: Type.Union([RollbackActivationSchema, Type.Null()]),

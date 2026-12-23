@@ -1,11 +1,11 @@
-//! Application release, configuration, runtime, history, evidence, and
-//! deploy-plan REST compatibility routes. Immutable release storage and host
-//! runtime observations stay in `opsd`; control-plane configuration revisions
-//! and mutation journals are read/written through the metadata database.
+//! Application release, configuration, runtime, history, evidence, deploy-plan,
+//! blue-green activation, observational recovery, retirement, declarative cutover,
+//! and retention pruning REST routes.
 
 use crate::project_migrations::{
     calculate_migration_checksum, read_migration_ledger, resolve_tenant_client, LedgerRow,
 };
+use crate::runtime_material::materialize_inheritable_application_env;
 use crate::state::{authorize_project_route, json_error, ControlBffState};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -23,8 +23,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod activation;
+mod allocation;
+mod deploy;
 mod release;
 mod state;
+
+pub use deploy::{create_project_deployment_handler, get_project_deployment_status_handler};
+
+use activation::{
+    activate_handler, prune_releases_handler, reconcile_activation_handler,
+    retire_activation_handler,
+};
+use deploy::deploy_application_handler;
 use release::{list_releases_handler, read_release_handler, upload_release_handler};
 use state::{
     deploy_plan_handler, history_handler, inspect_migrations, rollback_snapshot_handler,
@@ -35,7 +46,7 @@ const CONFIGURATION_MAX_BYTES: usize = 256 * 1024;
 const UPLOAD_MAX_BYTES: usize = 500 * 1024 * 1024;
 const MANIFEST_MAX_BYTES: usize = 1024 * 1024;
 const EXPECTED_OBJECTS_MAX_BYTES: usize = 8192;
-const RESERVED_ENVIRONMENT_NAMES: &[&str] = &[
+pub(crate) const RESERVED_ENVIRONMENT_NAMES: &[&str] = &[
     "NODE_ENV",
     "HOST",
     "PORT",
@@ -53,6 +64,13 @@ const RESERVED_ENVIRONMENT_NAMES: &[&str] = &[
     "SUPACLOUD_WORKER_REPLICA",
     "SUPACLOUD_WORKER_SHARD",
     "WORKER_SUPERVISOR_UDS_PATH",
+    "PGDATABASE",
+    "PGUSER",
+    "PGHOST",
+    "PGPORT",
+    "PGPASSFILE",
+    "PGSERVICE",
+    "PGSSLMODE",
 ];
 
 fn canonical_json(value: &Value) -> String {
@@ -95,7 +113,7 @@ fn valid_project_ref(value: &str) -> bool {
         && value.len() <= 20
         && value
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 fn valid_application_id(value: &str) -> bool {
@@ -240,22 +258,22 @@ fn application_resource_key(application_id: &str, environment_id: &str) -> Strin
 }
 
 #[derive(Clone)]
-struct ConfigurationRecord {
-    configuration_id: String,
-    previous_configuration_id: Option<String>,
-    request_fingerprint: String,
-    encrypted_configuration: String,
-    public_configuration: Value,
-    created_at: String,
+pub(super) struct ConfigurationRecord {
+    pub(super) configuration_id: String,
+    pub(super) previous_configuration_id: Option<String>,
+    pub(super) request_fingerprint: String,
+    pub(super) encrypted_configuration: String,
+    pub(super) public_configuration: Value,
+    pub(super) created_at: String,
 }
 
 #[derive(Clone)]
-struct ConfigurationWrite {
-    configuration_id: String,
-    expected_configuration_id: Option<String>,
-    configuration: Value,
-    fingerprint: String,
-    summary: Value,
+pub(super) struct ConfigurationWrite {
+    pub(super) configuration_id: String,
+    pub(super) expected_configuration_id: Option<String>,
+    pub(super) configuration: Value,
+    pub(super) fingerprint: String,
+    pub(super) summary: Value,
 }
 
 fn validate_configuration_targets(targets: &Value) -> Result<(), String> {
@@ -411,8 +429,15 @@ fn parse_configuration_write(
             "Invalid configuration",
         ));
     };
-    if root.len() != 3
-        || !root.contains_key("configuration_id")
+    if root.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "configuration_id"
+                | "expected_configuration_id"
+                | "configuration"
+                | "inherit_project_runtime_env"
+        )
+    }) || !root.contains_key("configuration_id")
         || !root.contains_key("expected_configuration_id")
         || !root.contains_key("configuration")
     {
@@ -421,6 +446,15 @@ fn parse_configuration_write(
             "APPLICATION_CONFIGURATION_INVALID",
             "Invalid configuration",
         ));
+    }
+    if let Some(inherit_flag) = root.get("inherit_project_runtime_env") {
+        if !inherit_flag.is_boolean() {
+            return Err(app_error(
+                StatusCode::BAD_REQUEST,
+                "APPLICATION_CONFIGURATION_INVALID",
+                "inherit_project_runtime_env must be a boolean",
+            ));
+        }
     }
     let configuration_id = root
         .get("configuration_id")
@@ -479,7 +513,6 @@ fn parse_configuration_write(
         },
         "input": normalized,
     }));
-    let _ = normalized;
     Ok(ConfigurationWrite {
         configuration_id,
         expected_configuration_id,
@@ -487,6 +520,76 @@ fn parse_configuration_write(
         fingerprint,
         summary,
     })
+}
+
+pub(super) async fn materialize_and_parse_configuration_write(
+    state: &ControlBffState,
+    scope_project: &str,
+    scope_application: &str,
+    scope_environment: &str,
+    candidate: &Value,
+) -> Result<ConfigurationWrite, Response> {
+    // Validate base shape and explicit target environment variables first
+    let _ = parse_configuration_write(
+        scope_project,
+        scope_application,
+        scope_environment,
+        candidate,
+    )?;
+
+    let inherit = candidate
+        .get("inherit_project_runtime_env")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !inherit {
+        return parse_configuration_write(
+            scope_project,
+            scope_application,
+            scope_environment,
+            candidate,
+        );
+    }
+
+    let inherited_env =
+        materialize_inheritable_application_env(state, scope_project, RESERVED_ENVIRONMENT_NAMES)
+            .await?;
+
+    let mut materialized = candidate.clone();
+    if let Some(root_obj) = materialized.as_object_mut() {
+        root_obj.remove("inherit_project_runtime_env");
+        if let Some(targets_arr) = root_obj
+            .get_mut("configuration")
+            .and_then(Value::as_object_mut)
+            .and_then(|c| c.get_mut("targets"))
+            .and_then(Value::as_array_mut)
+        {
+            for target in targets_arr {
+                if let Some(env_obj) = target
+                    .as_object_mut()
+                    .and_then(|t| t.get_mut("environment"))
+                    .and_then(Value::as_object_mut)
+                {
+                    let explicit = env_obj.clone();
+                    env_obj.clear();
+                    for (k, v) in &inherited_env {
+                        if !explicit.contains_key(k) && env_obj.len() + explicit.len() < 128 {
+                            env_obj.insert(k.clone(), Value::String(v.clone()));
+                        }
+                    }
+                    for (k, v) in explicit {
+                        env_obj.insert(k, v);
+                    }
+                }
+            }
+        }
+    }
+
+    parse_configuration_write(
+        scope_project,
+        scope_application,
+        scope_environment,
+        &materialized,
+    )
 }
 
 fn valid_configuration_public(public: &Map<String, Value>) -> bool {
@@ -653,30 +756,38 @@ async fn query_configuration_row(
     environment_id: &str,
     configuration_id: Option<&str>,
 ) -> Result<Option<ConfigurationRecord>, Response> {
-    let sql = if configuration_id.is_some() {
-        "SELECT configuration_id::text, previous_configuration_id::text, request_fingerprint,
-                encrypted_configuration, public_configuration,
-                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
-         FROM application_configuration_revisions
-         WHERE project_ref = $1 AND application_id = $2 AND environment_id = $3
-           AND configuration_id = $4::uuid"
-    } else {
-        "SELECT revision.configuration_id::text, revision.previous_configuration_id::text,
-                revision.request_fingerprint, revision.encrypted_configuration,
-                revision.public_configuration,
-                to_char(revision.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
-         FROM application_configuration_heads head
-         JOIN application_configuration_revisions revision USING
-           (project_ref, application_id, environment_id, configuration_id)
-         WHERE head.project_ref = $1 AND head.application_id = $2 AND head.environment_id = $3"
-    };
     let row = if let Some(id) = configuration_id {
+        let cfg_uuid = Uuid::parse_str(id).map_err(|_| {
+            app_error(
+                StatusCode::BAD_REQUEST,
+                "APPLICATION_CONFIGURATION_INVALID_ID",
+                "Invalid configuration id",
+            )
+        })?;
         client
-            .query_opt(sql, &[&project_ref, &application_id, &environment_id, &id])
+            .query_opt(
+                "SELECT configuration_id::text, previous_configuration_id::text, request_fingerprint,
+                        encrypted_configuration, public_configuration,
+                        to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
+                 FROM application_configuration_revisions
+                 WHERE project_ref = $1 AND application_id = $2 AND environment_id = $3
+                   AND configuration_id = $4",
+                &[&project_ref, &application_id, &environment_id, &cfg_uuid],
+            )
             .await
     } else {
         client
-            .query_opt(sql, &[&project_ref, &application_id, &environment_id])
+            .query_opt(
+                "SELECT revision.configuration_id::text, revision.previous_configuration_id::text,
+                        revision.request_fingerprint, revision.encrypted_configuration,
+                        revision.public_configuration,
+                        to_char(revision.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
+                 FROM application_configuration_heads head
+                 JOIN application_configuration_revisions revision USING
+                   (project_ref, application_id, environment_id, configuration_id)
+                 WHERE head.project_ref = $1 AND head.application_id = $2 AND head.environment_id = $3",
+                &[&project_ref, &application_id, &environment_id],
+            )
             .await
     }
     .map_err(|err| {
@@ -713,10 +824,11 @@ async fn meta_client(state: &ControlBffState) -> Result<Object, Response> {
     })
 }
 
-struct ResolvedConfiguration {
-    bun_version: String,
-    environment: Map<String, Value>,
-    hosts: Map<String, Value>,
+pub(super) struct ResolvedConfiguration {
+    pub(super) bun_version: String,
+    pub(super) startup_timeout_ms: u64,
+    pub(super) environment: Map<String, Value>,
+    pub(super) hosts: Map<String, Value>,
 }
 
 async fn resolve_configuration(
@@ -845,6 +957,12 @@ async fn resolve_configuration(
             );
         }
     }
+    let startup_timeout_ms = parsed
+        .configuration
+        .get("startup_timeout_seconds")
+        .and_then(Value::as_u64)
+        .map(|secs| secs.saturating_mul(1000))
+        .unwrap_or(30_000);
     Ok(ResolvedConfiguration {
         bun_version: parsed
             .configuration
@@ -852,8 +970,201 @@ async fn resolve_configuration(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        startup_timeout_ms,
         environment,
         hosts,
+    })
+}
+
+pub(super) async fn upsert_configuration_revision(
+    state: &ControlBffState,
+    project_ref: &str,
+    application_id: &str,
+    environment_id: &str,
+    parsed: &ConfigurationWrite,
+) -> Result<ConfigurationRecord, Response> {
+    let cfg_uuid = Uuid::parse_str(&parsed.configuration_id).map_err(|_| {
+        app_error(
+            StatusCode::BAD_REQUEST,
+            "APPLICATION_CONFIGURATION_INVALID",
+            "Invalid configuration id",
+        )
+    })?;
+    let expected_uuid: Option<Uuid> = match parsed.expected_configuration_id.as_deref() {
+        None => None,
+        Some(raw) => Some(Uuid::parse_str(raw).map_err(|_| {
+            app_error(
+                StatusCode::BAD_REQUEST,
+                "APPLICATION_CONFIGURATION_INVALID",
+                "Invalid expected configuration id",
+            )
+        })?),
+    };
+
+    let mut client = meta_client(state).await?;
+    let transaction = client.transaction().await.map_err(|err| {
+        app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_CONFIGURATION_UNAVAILABLE",
+            format!("Configuration transaction failed: {err}"),
+        )
+    })?;
+    let lock_key = canonical_json(&json!({
+        "namespace": "application-configuration",
+        "projectRef": project_ref,
+        "applicationId": application_id,
+        "environmentId": environment_id,
+    }));
+    transaction
+        .execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&lock_key],
+        )
+        .await
+        .map_err(|err| {
+            app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_CONFIGURATION_UNAVAILABLE",
+                format!("Configuration lock failed: {err}"),
+            )
+        })?;
+
+    let existing = transaction
+        .query_opt(
+            "SELECT configuration_id::text, previous_configuration_id::text,
+                    request_fingerprint, encrypted_configuration, public_configuration,
+                    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
+             FROM application_configuration_revisions
+             WHERE project_ref = $1 AND application_id = $2 AND environment_id = $3
+               AND configuration_id = $4",
+            &[&project_ref, &application_id, &environment_id, &cfg_uuid],
+        )
+        .await
+        .map_err(|err| {
+            app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_CONFIGURATION_UNAVAILABLE",
+                format!("Configuration query failed: {err}"),
+            )
+        })?;
+
+    if let Some(row) = existing {
+        let existing_rec = ConfigurationRecord {
+            configuration_id: row.get(0),
+            previous_configuration_id: row.get(1),
+            request_fingerprint: row.get(2),
+            encrypted_configuration: row.get(3),
+            public_configuration: row.get(4),
+            created_at: row.get(5),
+        };
+        if existing_rec.request_fingerprint != parsed.fingerprint {
+            return Err(app_error(
+                StatusCode::CONFLICT,
+                "APPLICATION_CONFIGURATION_ID_CONFLICT",
+                "Configuration id already exists with different content",
+            ));
+        }
+        return Ok(existing_rec);
+    }
+
+    let current_head = transaction
+        .query_opt(
+            "SELECT configuration_id::text FROM application_configuration_heads
+             WHERE project_ref = $1 AND application_id = $2 AND environment_id = $3",
+            &[&project_ref, &application_id, &environment_id],
+        )
+        .await
+        .map_err(|err| {
+            app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_CONFIGURATION_UNAVAILABLE",
+                format!("Configuration head query failed: {err}"),
+            )
+        })?
+        .map(|row| row.get::<_, String>(0));
+
+    if current_head != parsed.expected_configuration_id {
+        return Err(app_error(
+            StatusCode::CONFLICT,
+            "APPLICATION_CONFIGURATION_REVISION_CONFLICT",
+            "Configuration revision conflict",
+        ));
+    }
+
+    let encrypted = supacloud_meta_db::crypto::encrypt_secret_if_needed(
+        &canonical_json(&parsed.configuration),
+        &state.secrets_encryption_key,
+    )
+    .map_err(|err| {
+        app_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "APPLICATION_CONFIGURATION_ENCRYPTION_FAILED",
+            format!("Configuration encryption failed: {err}"),
+        )
+    })?;
+
+    let inserted = transaction
+        .query_one(
+            "INSERT INTO application_configuration_revisions
+               (project_ref, application_id, environment_id, configuration_id,
+                previous_configuration_id, request_fingerprint, encrypted_configuration,
+                public_configuration)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             RETURNING configuration_id::text, previous_configuration_id::text,
+                       request_fingerprint, encrypted_configuration, public_configuration,
+                       to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
+            &[
+                &project_ref,
+                &application_id,
+                &environment_id,
+                &cfg_uuid,
+                &expected_uuid,
+                &parsed.fingerprint,
+                &encrypted,
+                &parsed.summary,
+            ],
+        )
+        .await
+        .map_err(|err| {
+            app_error(
+                StatusCode::CONFLICT,
+                "APPLICATION_CONFIGURATION_REVISION_CONFLICT",
+                format!("Configuration insert failed: {err}"),
+            )
+        })?;
+
+    transaction
+        .execute(
+            "INSERT INTO application_configuration_heads (project_ref, application_id, environment_id, configuration_id)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (project_ref, application_id, environment_id)
+             DO UPDATE SET configuration_id = EXCLUDED.configuration_id",
+            &[&project_ref, &application_id, &environment_id, &cfg_uuid],
+        )
+        .await
+        .map_err(|err| {
+            app_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_CONFIGURATION_UNAVAILABLE",
+                format!("Configuration head update failed: {err}"),
+            )
+        })?;
+
+    transaction.commit().await.map_err(|err| {
+        app_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "APPLICATION_CONFIGURATION_UNAVAILABLE",
+            format!("Configuration commit failed: {err}"),
+        )
+    })?;
+
+    Ok(ConfigurationRecord {
+        configuration_id: inserted.get(0),
+        previous_configuration_id: inserted.get(1),
+        request_fingerprint: inserted.get(2),
+        encrypted_configuration: inserted.get(3),
+        public_configuration: inserted.get(4),
+        created_at: inserted.get(5),
     })
 }
 
@@ -949,198 +1260,29 @@ async fn put_configuration_handler(
             )
         }
     };
-    let parsed =
-        match parse_configuration_write(&project_ref, &application_id, &environment_id, &candidate)
-        {
-            Ok(parsed) => parsed,
-            Err(resp) => return resp,
-        };
-    let mut client = match meta_client(state).await {
-        Ok(client) => client,
+    let parsed = match materialize_and_parse_configuration_write(
+        state,
+        &project_ref,
+        &application_id,
+        &environment_id,
+        &candidate,
+    )
+    .await
+    {
+        Ok(parsed) => parsed,
         Err(resp) => return resp,
     };
-    let transaction = match client.transaction().await {
-        Ok(transaction) => transaction,
-        Err(err) => {
-            return app_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "APPLICATION_CONFIGURATION_UNAVAILABLE",
-                format!("Configuration transaction failed: {err}"),
-            )
-        }
-    };
-    let lock_key = canonical_json(&json!({
-        "namespace": "application-configuration",
-        "projectRef": project_ref,
-        "applicationId": application_id,
-        "environmentId": environment_id,
-    }));
-    if let Err(err) = transaction
-        .execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            &[&lock_key],
-        )
-        .await
+    let record = match upsert_configuration_revision(
+        state,
+        &project_ref,
+        &application_id,
+        &environment_id,
+        &parsed,
+    )
+    .await
     {
-        return app_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "APPLICATION_CONFIGURATION_UNAVAILABLE",
-            format!("Configuration lock failed: {err}"),
-        );
-    }
-    let existing = match transaction
-        .query_opt(
-            "SELECT configuration_id::text, previous_configuration_id::text,
-                    request_fingerprint, encrypted_configuration, public_configuration,
-                    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
-             FROM application_configuration_revisions
-             WHERE project_ref = $1 AND application_id = $2 AND environment_id = $3
-               AND configuration_id = $4::uuid",
-            &[
-                &project_ref,
-                &application_id,
-                &environment_id,
-                &parsed.configuration_id,
-            ],
-        )
-        .await
-    {
-        Ok(row) => row.map(|row| ConfigurationRecord {
-            configuration_id: row.get(0),
-            previous_configuration_id: row.get(1),
-            request_fingerprint: row.get(2),
-            encrypted_configuration: row.get(3),
-            public_configuration: row.get(4),
-            created_at: row.get(5),
-        }),
-        Err(err) => {
-            return app_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "APPLICATION_CONFIGURATION_UNAVAILABLE",
-                format!("Configuration query failed: {err}"),
-            )
-        }
-    };
-    if let Some(existing) = existing {
-        if existing.request_fingerprint != parsed.fingerprint {
-            return app_error(
-                StatusCode::CONFLICT,
-                "APPLICATION_CONFIGURATION_ID_CONFLICT",
-                "Configuration id already exists with different content",
-            );
-        }
-        let configuration =
-            match configuration_view(&project_ref, &application_id, &environment_id, &existing) {
-                Ok(configuration) => configuration,
-                Err(resp) => return resp,
-            };
-        return Json(json!({
-            "project_ref": project_ref,
-            "application_id": application_id,
-            "environment_id": environment_id,
-            "configuration": configuration,
-        }))
-        .into_response();
-    }
-    let current_head = match transaction
-        .query_opt(
-            "SELECT configuration_id::text FROM application_configuration_heads
-             WHERE project_ref = $1 AND application_id = $2 AND environment_id = $3",
-            &[&project_ref, &application_id, &environment_id],
-        )
-        .await
-    {
-        Ok(row) => row.map(|row| row.get::<_, String>(0)),
-        Err(err) => {
-            return app_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "APPLICATION_CONFIGURATION_UNAVAILABLE",
-                format!("Configuration head query failed: {err}"),
-            )
-        }
-    };
-    if current_head != parsed.expected_configuration_id {
-        return app_error(
-            StatusCode::CONFLICT,
-            "APPLICATION_CONFIGURATION_REVISION_CONFLICT",
-            "Configuration revision conflict",
-        );
-    }
-    let encrypted = match supacloud_meta_db::crypto::encrypt_secret_if_needed(
-        &canonical_json(&parsed.configuration),
-        &state.secrets_encryption_key,
-    ) {
-        Ok(value) => value,
-        Err(err) => {
-            return app_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "APPLICATION_CONFIGURATION_ENCRYPTION_FAILED",
-                format!("Configuration encryption failed: {err}"),
-            )
-        }
-    };
-    let inserted = match transaction
-        .query_one(
-            "INSERT INTO application_configuration_revisions
-               (project_ref, application_id, environment_id, configuration_id,
-                previous_configuration_id, request_fingerprint, encrypted_configuration,
-                public_configuration)
-             VALUES ($1, $2, $3, $4::uuid, $5::uuid, $6, $7, $8::jsonb)
-             RETURNING configuration_id::text, previous_configuration_id::text,
-                       request_fingerprint, encrypted_configuration, public_configuration,
-                       to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
-            &[
-                &project_ref,
-                &application_id,
-                &environment_id,
-                &parsed.configuration_id,
-                &parsed.expected_configuration_id,
-                &parsed.fingerprint,
-                &encrypted,
-                &serde_json::to_string(&parsed.summary).unwrap_or_else(|_| "{}".to_owned()),
-            ],
-        )
-        .await
-    {
-        Ok(row) => row,
-        Err(err) => {
-            return app_error(
-                StatusCode::CONFLICT,
-                "APPLICATION_CONFIGURATION_REVISION_CONFLICT",
-                format!("Configuration insert failed: {err}"),
-            )
-        }
-    };
-    if let Err(err) = transaction
-        .execute(
-            "INSERT INTO application_configuration_heads (project_ref, application_id, environment_id, configuration_id)
-             VALUES ($1, $2, $3, $4::uuid)
-             ON CONFLICT (project_ref, application_id, environment_id)
-             DO UPDATE SET configuration_id = EXCLUDED.configuration_id",
-            &[&project_ref, &application_id, &environment_id, &parsed.configuration_id],
-        )
-        .await
-    {
-        return app_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "APPLICATION_CONFIGURATION_UNAVAILABLE",
-            format!("Configuration head update failed: {err}"),
-        );
-    }
-    if let Err(err) = transaction.commit().await {
-        return app_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "APPLICATION_CONFIGURATION_UNAVAILABLE",
-            format!("Configuration commit failed: {err}"),
-        );
-    }
-    let record = ConfigurationRecord {
-        configuration_id: inserted.get(0),
-        previous_configuration_id: inserted.get(1),
-        request_fingerprint: inserted.get(2),
-        encrypted_configuration: inserted.get(3),
-        public_configuration: inserted.get(4),
-        created_at: inserted.get(5),
+        Ok(record) => record,
+        Err(resp) => return resp,
     };
     let configuration =
         match configuration_view(&project_ref, &application_id, &environment_id, &record) {
@@ -1709,6 +1851,7 @@ async fn put_evidence_handler(
     }))
     .into_response()
 }
+
 #[derive(Deserialize)]
 struct ReleaseListQuery {
     cursor: Option<String>,
@@ -1843,6 +1986,10 @@ pub async fn try_dispatch_application_route(
             let action = segments.next();
             let tail = segments.next();
             let extra = segments.next();
+            let trailing = segments.next();
+            if trailing.is_some() {
+                return None;
+            }
             match (action, tail, extra, method.clone()) {
                 (Some("configuration"), None, None, Method::GET) => {
                     read_configuration_handler(
@@ -1894,6 +2041,92 @@ pub async fn try_dispatch_application_route(
                         environment_id,
                         parsed.release_id.unwrap_or_default(),
                         parsed.configuration_id.unwrap_or_default(),
+                    )
+                    .await
+                }
+                (Some("activations"), None, None, Method::POST) => {
+                    let (principal, _) =
+                        match authorize_project_route(state, method, uri, headers, project_ref)
+                            .await
+                        {
+                            Ok(pair) => pair,
+                            Err(resp) => return Some(resp),
+                        };
+                    activate_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        principal,
+                        body,
+                    )
+                    .await
+                }
+                (Some("activations"), Some(activation_id), Some("reconcile"), Method::POST) => {
+                    let (principal, _) =
+                        match authorize_project_route(state, method, uri, headers, project_ref)
+                            .await
+                        {
+                            Ok(pair) => pair,
+                            Err(resp) => return Some(resp),
+                        };
+                    reconcile_activation_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        activation_id.to_owned(),
+                        principal,
+                        body,
+                    )
+                    .await
+                }
+                (Some("activations"), Some(activation_id), Some("retire"), Method::POST) => {
+                    if let Err(resp) =
+                        authorize_project_route(state, method, uri, headers, project_ref).await
+                    {
+                        return Some(resp);
+                    }
+                    retire_activation_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        activation_id.to_owned(),
+                        body,
+                    )
+                    .await
+                }
+                (Some("deploy"), None, None, Method::POST) => {
+                    let (principal, _) =
+                        match authorize_project_route(state, method, uri, headers, project_ref)
+                            .await
+                        {
+                            Ok(pair) => pair,
+                            Err(resp) => return Some(resp),
+                        };
+                    deploy_application_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        principal,
+                        body,
+                    )
+                    .await
+                }
+                (Some("prune"), None, None, Method::POST) => {
+                    if let Err(resp) =
+                        authorize_project_route(state, method, uri, headers, project_ref).await
+                    {
+                        return Some(resp);
+                    }
+                    prune_releases_handler(
+                        state,
+                        project_ref.to_owned(),
+                        application_id,
+                        environment_id,
+                        body,
                     )
                     .await
                 }

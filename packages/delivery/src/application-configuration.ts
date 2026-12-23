@@ -24,11 +24,12 @@ export const ApplicationConfigurationSchema = Type.Object({
 export const ApplicationConfigurationWriteSchema = Type.Object({
   configuration_id: ApplicationConfigurationIdSchema,
   expected_configuration_id: Type.Union([ApplicationConfigurationIdSchema, Type.Null()]),
+  inherit_project_runtime_env: Type.Optional(Type.Boolean()),
   configuration: ApplicationConfigurationSchema,
 }, { additionalProperties: false });
 export const ApplicationConfigurationViewSchema = Type.Object({
   schema: Type.Literal("supacloud.application-configuration.v1"),
-  project_ref: Type.String({ pattern: "^[a-z0-9-]{1,20}$" }),
+  project_ref: Type.String({ pattern: "^[a-z0-9_-]{1,20}$" }),
   application_id: ApplicationIdSchema, environment_id: ApplicationIdSchema,
   configuration_id: ApplicationConfigurationIdSchema, created_at: Type.String(),
   bun_version: bunVersion,
@@ -48,19 +49,20 @@ export interface ApplicationConfigurationScope {
 }
 
 export function assertApplicationConfigurationScope(scope: ApplicationConfigurationScope): void {
-  if (!/^[a-z0-9-]{1,20}$/.test(scope.projectRef)
+  if (!/^[a-z0-9_-]{1,20}$/.test(scope.projectRef)
     || !Value.Check(ApplicationIdSchema, scope.applicationId) || !Value.Check(ApplicationIdSchema, scope.environmentId)) {
     throw new Error("Invalid application configuration scope");
   }
 }
 
-// Systemd owns these variables; neither a saved revision nor a direct activation can replace them.
+// Systemd and libpq ambient variables are reserved; neither a saved revision nor a direct activation can set them.
 export const APPLICATION_RESERVED_ENVIRONMENT_NAMES: ReadonlySet<string> = new Set([
   "NODE_ENV", "HOST", "PORT", "SHUTDOWN_TIMEOUT_MS", "NODE_OPTIONS", "BUN_OPTIONS",
   "SUPACLOUD_PROJECT_REF", "SUPACLOUD_APPLICATION_ID", "SUPACLOUD_RELEASE_ID", "SUPACLOUD_ACTIVATION_ID",
   "SUPACLOUD_ENVIRONMENT_ID", "SUPACLOUD_TARGET", "SUPACLOUD_OBJECT_ID",
   "SUPACLOUD_WORKER_EXECUTION", "SUPACLOUD_WORKER_REPLICA", "SUPACLOUD_WORKER_SHARD",
   "WORKER_SUPERVISOR_UDS_PATH",
+  "PGDATABASE", "PGUSER", "PGHOST", "PGPORT", "PGPASSFILE", "PGSERVICE", "PGSSLMODE",
 ]);
 
 function assertTargets(targets: ApplicationConfiguration["targets"] | ApplicationConfigurationView["targets"]): void {

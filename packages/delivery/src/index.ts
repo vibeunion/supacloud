@@ -66,11 +66,14 @@ export type {
 export { ApplicationDeployPlanSchema, parseApplicationDeployPlan } from "./application-deploy-plan";
 export type { ApplicationDeployPlan } from "./application-deploy-plan";
 export {
-  ApplicationBackendReceiptSchema, ApplicationDeployRequestSchema, ApplicationDeployResultSchema,
-  ApplicationDeployWebReleaseSchema, parseApplicationDeployResult,
+  ApplicationBackendReceiptSchema, ApplicationDeployCutoverReceiptSchema, ApplicationDeployCutoverSchema,
+  ApplicationDeployRequestSchema, ApplicationDeployResultSchema, ApplicationDeployWebReleaseSchema,
+  ApplicationReleasePruneRequestSchema, ApplicationReleasePruneResultSchema, parseApplicationDeployResult,
 } from "./application-deploy-operation";
 export type {
-  ApplicationBackendReceipt, ApplicationDeployRequest, ApplicationDeployResult, ApplicationDeployWebRelease,
+  ApplicationBackendReceipt, ApplicationDeployCutover, ApplicationDeployCutoverReceipt,
+  ApplicationDeployRequest, ApplicationDeployResult, ApplicationDeployWebRelease,
+  ApplicationReleasePruneRequest, ApplicationReleasePruneResult,
 } from "./application-deploy-operation";
 export {
   ApplicationActivationHistoryPositionSchema, ApplicationActivationHistoryCursorSchema,

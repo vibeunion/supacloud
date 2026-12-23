@@ -359,6 +359,70 @@ pub struct ApplicationActivationSpec {
     pub release_id: String,
     pub activation_id: String,
     pub targets: Vec<ApplicationTargetRouteSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub target_ports: BTreeMap<String, u16>,
+}
+
+impl ApplicationActivationSpec {
+    pub fn resolve_target_port(&self, target_name: &str) -> Option<u16> {
+        self.target_ports
+            .get(target_name)
+            .copied()
+            .or_else(|| {
+                self.targets
+                    .iter()
+                    .find(|t| t.target == target_name)
+                    .map(|t| t.port)
+            })
+            .filter(|&p| p > 0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagedUpstreamTarget {
+    EdgeFunctions,
+    Application {
+        application_id: String,
+        environment_id: String,
+        target: String,
+    },
+}
+
+fn is_valid_managed_application_segment(seg: &str, max_len: usize) -> bool {
+    !seg.is_empty()
+        && seg.len() <= max_len
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn parse_managed_upstream(raw: &str) -> Result<ManagedUpstreamTarget, String> {
+    let trimmed = raw.trim();
+    if trimmed == "edge-functions" {
+        return Ok(ManagedUpstreamTarget::EdgeFunctions);
+    }
+    if let Some(rest) = trimmed.strip_prefix("application:") {
+        let parts: Vec<&str> = rest.split(':').collect();
+        if parts.len() == 3
+            && is_valid_managed_application_segment(parts[0], 64)
+            && is_valid_managed_application_segment(parts[1], 64)
+            && is_valid_managed_application_segment(parts[2], 63)
+        {
+            return Ok(ManagedUpstreamTarget::Application {
+                application_id: parts[0].to_owned(),
+                environment_id: parts[1].to_owned(),
+                target: parts[2].to_owned(),
+            });
+        }
+        return Err(
+            "Custom route managed_upstream application target must match application:<application_id>:<environment_id>:<target>"
+                .to_owned(),
+        );
+    }
+    Err(
+        "Custom route managed_upstream must be edge-functions or application:<application_id>:<environment_id>:<target>"
+            .to_owned(),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -413,6 +413,7 @@ mod tests {
                 hosts: vec!["portal.supacloud.internal".to_owned()],
                 port: 39123,
             }],
+            target_ports: BTreeMap::from([("web".to_owned(), 39123)]),
         };
 
         let world = GatewayWorldState {

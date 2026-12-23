@@ -10,12 +10,14 @@ function input() {
     ] },
   };
 }
-test("configuration parsing returns an isolated, systemd-compatible value", () => {
-  const original = input(), parsed = parseApplicationConfigurationWrite(original);
+test("configuration parsing returns an isolated, systemd-compatible value and accepts inherit_project_runtime_env", () => {
+  const original = { ...input(), inherit_project_runtime_env: true };
+  const parsed = parseApplicationConfigurationWrite(original);
+  expect(parsed.inherit_project_runtime_env).toBe(true);
   parsed.configuration.targets[0]!.environment.APP_SETTING = "changed";
   expect(original.configuration.targets[0]!.environment.APP_SETTING).toBe("value");
 });
-test("invalid targets, domains, identity and runtime-owned values are rejected", () => {
+test("invalid targets, domains, identity, runtime-owned and libpq PG* values are rejected", () => {
   for (const change of [
     (value: ReturnType<typeof input>) => { value.configuration.targets[1]!.name = "api"; },
     (value: ReturnType<typeof input>) => { value.configuration.targets[1]!.hosts = ["worker.example.test"]; },
@@ -29,7 +31,11 @@ test("invalid targets, domains, identity and runtime-owned values are rejected",
     change(value);
     expect(() => parseApplicationConfigurationWrite(value)).toThrow();
   }
-  for (const name of ["PORT", "NODE_OPTIONS", "SUPACLOUD_TARGET", "SUPACLOUD_WORKER_SHARD", "WORKER_SUPERVISOR_UDS_PATH", "lowercase", "BAD-NAME"]) {
+  for (const name of [
+    "PORT", "NODE_OPTIONS", "SUPACLOUD_TARGET", "SUPACLOUD_WORKER_SHARD", "WORKER_SUPERVISOR_UDS_PATH",
+    "PGDATABASE", "PGUSER", "PGHOST", "PGPORT", "PGPASSFILE", "PGSERVICE", "PGSSLMODE",
+    "lowercase", "BAD-NAME",
+  ]) {
     const value = input();
     value.configuration.targets[0]!.environment = { [name]: "bad" } as { APP_SETTING: string };
     expect(() => parseApplicationConfigurationWrite(value)).toThrow();

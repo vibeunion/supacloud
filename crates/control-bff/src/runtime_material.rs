@@ -843,73 +843,51 @@ async fn load_custom_project_secrets(
     out
 }
 
-/// `GET /v1/projects/{project_ref}/internal/runtime-env`
-///
-/// Master-only endpoint consumed by `packages/edge-runtime/tenant-env.ts`.
-pub async fn get_internal_runtime_env(
-    State(state): State<Arc<ControlBffState>>,
-    Path(project_ref): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    let principal = match state
-        .auth
-        .resolve_request(
-            &method,
-            uri.path(),
-            &headers,
-            uri.scheme_str(),
-            uri.authority().map(|a| a.as_str()),
-        )
-        .await
-    {
-        Ok(p) => p,
-        Err(f) => {
-            let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::UNAUTHORIZED);
-            return json_error(status, &f.status.to_string(), f.error);
-        }
+pub(crate) async fn build_project_runtime_env_map(
+    state: &ControlBffState,
+    project_ref: &str,
+) -> Result<BTreeMap<String, String>, Response> {
+    let Some(mut project) = load_project_material(state, project_ref).await else {
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            "404",
+            "Project not found",
+        ));
     };
-    if principal != AuthPrincipal::Master {
-        return json_error(StatusCode::FORBIDDEN, "403", "Master token required");
-    }
-
-    let Some(mut project) = load_project_material(&state, &project_ref).await else {
-        return json_error(StatusCode::NOT_FOUND, "404", "Project not found");
-    };
-    if let Err(err) = ensure_aligned_project_keys(&state, &mut project).await {
-        return json_error(
+    if let Err(err) = ensure_aligned_project_keys(state, &mut project).await {
+        return Err(json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "RUNTIME_ENV_KEY_ALIGNMENT_FAILED",
             err,
-        );
+        ));
     }
 
-    let (auth_mode, authority_ref) = resolve_auth_runtime_mode(&state, &project_ref);
+    let project_ref = project_ref.to_owned();
+    let (auth_mode, authority_ref) = resolve_auth_runtime_mode(state, &project_ref);
     let mut owner_material: Option<LoadedProjectMaterial> = None;
     if auth_mode == AuthRuntimeMode::Shared {
-        let Some(mut owner) = load_project_material(&state, &authority_ref).await else {
-            return json_error(
+        let Some(mut owner) = load_project_material(state, &authority_ref).await else {
+            return Err(json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "AUTH_RUNTIME_OWNER_UNAVAILABLE",
                 format!("Cannot find active SupAuth owner project {authority_ref}"),
-            );
+            ));
         };
         if !matches!(
             owner.status.to_ascii_lowercase().as_str(),
             "active" | "creating" | "active_healthy"
         ) {
-            return json_error(
+            return Err(json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "AUTH_RUNTIME_OWNER_UNAVAILABLE",
                 format!("SupAuth owner project {authority_ref} is not active"),
-            );
+            ));
         }
-        let _ = ensure_aligned_project_keys(&state, &mut owner).await;
+        let _ = ensure_aligned_project_keys(state, &mut owner).await;
         owner_material = Some(owner);
     }
 
-    let mut env = load_custom_project_secrets(&state, &project_ref).await;
+    let mut env = load_custom_project_secrets(state, &project_ref).await;
     // Strip any reserved keys injected via user secrets before writing authoritative runtime env.
     for reserved in [
         "JWT_SECRET",
@@ -1073,6 +1051,71 @@ pub async fn get_internal_runtime_env(
     }
     env.insert("X_PROJECT_REF".to_owned(), project_ref.clone());
 
+    Ok(env)
+}
+
+/// Materializes server-side tenant runtime environment variables (`SUPABASE_URL`,
+/// `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `JWT_*`, `SUPACLOUD_AUTH_*`,
+/// and custom `project_secrets`) eligible for `inherit_project_runtime_env: true`
+/// on Application Runtime configurations, scrubbing any reserved/systemd/libpq keys.
+pub(crate) async fn materialize_inheritable_application_env(
+    state: &ControlBffState,
+    project_ref: &str,
+    reserved_names: &[&str],
+) -> Result<BTreeMap<String, String>, Response> {
+    let raw = build_project_runtime_env_map(state, project_ref).await?;
+    let mut filtered = BTreeMap::new();
+    for (k, v) in raw {
+        let bytes = k.as_bytes();
+        let valid_key = !bytes.is_empty()
+            && bytes.len() <= 128
+            && bytes[0].is_ascii_uppercase()
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_');
+        let valid_val = v.len() <= 16_384 && !v.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}');
+        if valid_key && valid_val && !reserved_names.contains(&k.as_str()) {
+            filtered.insert(k, v);
+        }
+    }
+    Ok(filtered)
+}
+
+/// `GET /v1/projects/{project_ref}/internal/runtime-env`
+///
+/// Master-only endpoint consumed by `packages/edge-runtime/tenant-env.ts`.
+pub async fn get_internal_runtime_env(
+    State(state): State<Arc<ControlBffState>>,
+    Path(project_ref): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match state
+        .auth
+        .resolve_request(
+            &method,
+            uri.path(),
+            &headers,
+            uri.scheme_str(),
+            uri.authority().map(|a| a.as_str()),
+        )
+        .await
+    {
+        Ok(p) => p,
+        Err(f) => {
+            let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::UNAUTHORIZED);
+            return json_error(status, &f.status.to_string(), f.error);
+        }
+    };
+    if principal != AuthPrincipal::Master {
+        return json_error(StatusCode::FORBIDDEN, "403", "Master token required");
+    }
+
+    let env = match build_project_runtime_env_map(&state, &project_ref).await {
+        Ok(env) => env,
+        Err(resp) => return resp,
+    };
     let revision = compute_runtime_env_revision(&state.secrets_encryption_key, &project_ref, &env);
     let mut resp = Json(env).into_response();
     if let Ok(hv) = HeaderValue::from_str(&revision) {

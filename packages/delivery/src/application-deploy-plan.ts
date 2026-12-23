@@ -11,7 +11,7 @@ const CandidateSchema = Type.Object({
 
 export const ApplicationDeployPlanSchema = Type.Object({
   schema: Type.Literal("supacloud.application-deploy-plan.v1"),
-  project_ref: Type.String({ pattern: "^[a-z0-9-]{1,20}$" }),
+  project_ref: Type.String({ pattern: "^[a-z0-9_-]{1,20}$" }),
   application_id: ApplicationIdSchema,
   environment_id: ApplicationIdSchema,
   candidate: CandidateSchema,

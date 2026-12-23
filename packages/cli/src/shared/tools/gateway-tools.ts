@@ -97,7 +97,10 @@ Actions: routes, upsert_route, update_route, delete_route, config, get_certifica
             hosts: withDescription(stringArray, "[upsert_route/update_route] 主机名列表，逗号分隔或 JSON 数组（1-20）"),
             paths: withDescription(stringArray, "[upsert_route/update_route] 路径列表，逗号分隔或 JSON 数组（1-32）"),
             upstream: optional(Type.String(), "[upsert_route/update_route] 反代上游 host:port 或 http(s)://host[:port]"),
-            managed_upstream: optional(stringEnum(["edge-functions"]), "[upsert_route/update_route] 托管上游（同步 Edge Function）"),
+            managed_upstream: optional(
+                Type.String({ pattern: "^(?:edge-functions|application:[A-Za-z0-9_-]{1,64}:[A-Za-z0-9_-]{1,64}:[A-Za-z0-9_-]{1,63})$" }),
+                "[upsert_route/update_route] 托管上游（edge-functions 或 application:<app_id>:<env_id>:<target>）",
+            ),
             upstream_tls_insecure_skip_verify: optional(Type.Boolean(), "[upsert_route/update_route] 上游 TLS 跳过校验"),
             static_root: optional(Type.String(), "[upsert_route/update_route] 静态站点根目录"),
             spa: optional(Type.Boolean(), "[upsert_route/update_route] 是否启用 SPA 单页回退"),

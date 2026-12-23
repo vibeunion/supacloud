@@ -84,6 +84,7 @@ export async function runProjectDeployment(
         ...(args.expected_plan_sha256 === undefined ? {} : { expected_plan_sha256: args.expected_plan_sha256 }),
         ...(args.approved_migration_digest === undefined ? {} : { approved_migration_digest: args.approved_migration_digest }),
         ...(args.web_release === undefined ? {} : { web_release: args.web_release }),
+        ...(args.cutover === undefined ? {} : { cutover: args.cutover }),
     };
     if (!Value.Check(scopeSchema, scope) || !Value.Check(ApplicationDeployRequestSchema, request)
         || (request.configuration_id !== undefined && request.configuration_write !== undefined

@@ -5,7 +5,7 @@ import { ApplicationIdSchema, ApplicationReleaseIdSchema } from "./application-r
 export const APPLICATION_RUNTIME_PROBE_PATH = "/.well-known/supacloud/runtime";
 export const ApplicationRuntimeIdentitySchema = Type.Object({
   schema: Type.Literal("supacloud.application-runtime.v1"),
-  project_ref: Type.String({ pattern: "^[a-z0-9-]{1,20}$" }),
+  project_ref: Type.String({ pattern: "^[a-z0-9_-]{1,20}$" }),
   application_id: ApplicationIdSchema,
   environment_id: ApplicationIdSchema,
   release_id: ApplicationReleaseIdSchema,
@@ -24,7 +24,7 @@ export function parseApplicationRuntimeIdentity(value: unknown): ApplicationRunt
 }
 
 export const ApplicationReadinessReportSchema = Type.Object({
-  project_ref: Type.String({ pattern: "^[a-z0-9-]{1,20}$" }),
+  project_ref: Type.String({ pattern: "^[a-z0-9_-]{1,20}$" }),
   application_id: ApplicationIdSchema,
   environment_id: ApplicationIdSchema,
   release_id: ApplicationReleaseIdSchema,
