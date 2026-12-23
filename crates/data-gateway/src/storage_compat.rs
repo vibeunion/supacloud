@@ -5,7 +5,7 @@
 
 use crate::server::DataGatewayState;
 use axum::body::Body;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -19,6 +19,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 const TUS_VERSION: &str = "1.0.0";
+/// Maximum bytes accepted by a single TUS `PATCH` request (64 MiB).
+pub const TUS_PATCH_BODY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum bytes accepted by a signed direct upload (`PUT .../object/upload/sign/...`, 1 GiB).
+pub const SIGNED_UPLOAD_BODY_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct TusUpload {
@@ -692,7 +696,10 @@ pub fn storage_compat_routes(
         )
         .route(
             "/storage/v1/upload/resumable/{upload_id}",
-            head(tus_head).patch(tus_patch).delete(tus_delete),
+            head(tus_head)
+                .patch(tus_patch)
+                .delete(tus_delete)
+                .layer(DefaultBodyLimit::max(TUS_PATCH_BODY_LIMIT_BYTES)),
         )
         .route(
             "/storage/v1/object/sign/{bucket}/{*path}",
@@ -700,7 +707,9 @@ pub fn storage_compat_routes(
         )
         .route(
             "/storage/v1/object/upload/sign/{bucket}/{*path}",
-            post(create_signed_upload).put(put_signed_upload),
+            post(create_signed_upload)
+                .put(put_signed_upload)
+                .layer(DefaultBodyLimit::max(SIGNED_UPLOAD_BODY_LIMIT_BYTES)),
         )
         .route("/v1/storage/{project_ref}/s3/{*rest}", any(s3_dispatch))
 }

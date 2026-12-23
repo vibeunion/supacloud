@@ -1610,6 +1610,46 @@ async fn apply_tenant_env(
 }
 
 #[tokio::test]
+async fn storage_upload_routes_accept_bodies_larger_than_axum_default_limit() {
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, format!("{}://127.0.0.1:9", "http"));
+    let gateway = serve_test_router(build_data_gateway_router(state)).await;
+    let payload = vec![b'x'; 2 * 1024 * 1024 + 4096];
+    let client = reqwest::Client::new();
+
+    let tus_response = client
+        .patch(format!(
+            "{gateway}/storage/v1/upload/resumable/missing-upload"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("tus-resumable", "1.0.0")
+        .body(payload.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        tus_response.status(),
+        StatusCode::NOT_FOUND,
+        "TUS PATCH >2 MiB must reach the handler instead of being rejected by Axum's default 2 MiB body limit"
+    );
+
+    let signed_upload_response = client
+        .put(format!(
+            "{gateway}/storage/v1/object/upload/sign/bucket/file.txt?token=invalid"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        signed_upload_response.status(),
+        StatusCode::UNAUTHORIZED,
+        "signed direct upload >2 MiB must reach the handler instead of being rejected by Axum's default 2 MiB body limit"
+    );
+}
+
+#[tokio::test]
 async fn tenant_compat_storage_uses_cutover_keys_and_user_bearer() {
     use supacloud_opsd::tenant_runtime_env::render_systemd_env_line_double_quoted;
 
