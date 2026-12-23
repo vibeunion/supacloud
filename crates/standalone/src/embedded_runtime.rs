@@ -1,7 +1,11 @@
 //! Self-contained Zstd runtime payload packer & atomic SHA-256 verified extractor (`SCR1`).
 //!
-//! Solves single-file bundling of compiled BunJS (`supacloud-standalone-worker`), optional
-//! `postrust`, and optional embedded PostgreSQL (`bin/postgres`, `bin/initdb`, `lib/`, `share/`).
+//! Solves single-file bundling of:
+//! - Compiled BunJS Edge Function + Studio Worker (`supacloud-standalone-worker`),
+//! - Embedded `postrust` (`v3.5.0+supacloud.2` `/rest/v1/*` + `/graphql/v1`),
+//! - Embedded `gotrue` (`v2.200.0` `/auth/v1/*` full GoTrue sidecar),
+//! - Relocatable PostgreSQL 18 (`bin/postgres`, `bin/initdb`, `lib/` with SONAME symlinks,
+//!   `share/` with BKI & extensions such as `pgvector`, `pgmq`, `pgcrypto`, `pg_trgm`).
 //!
 //! Supports two zero-unsafe embedding mechanisms:
 //! 1. Compile-time `.rodata` embedding via `SUPACLOUD_EMBED_RUNTIME_BUNDLE` (`build.rs`), which
@@ -11,6 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -31,6 +36,8 @@ pub struct EmbeddedFileEntry {
     pub executable: bool,
     pub size_bytes: u64,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symlink_target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -43,6 +50,7 @@ pub struct EmbeddedRuntimeManifest {
 pub struct PackRuntimeInput {
     pub bun_worker_bin: Option<PathBuf>,
     pub postrust_bin: Option<PathBuf>,
+    pub gotrue_bin: Option<PathBuf>,
     pub postgres_dir: Option<PathBuf>,
     pub zstd_level: i32,
 }
@@ -53,7 +61,16 @@ pub struct ExtractedRuntimePaths {
     pub extract_dir: PathBuf,
     pub bun_worker_bin: Option<PathBuf>,
     pub postrust_bin: Option<PathBuf>,
+    pub gotrue_bin: Option<PathBuf>,
     pub postgres_dir: Option<PathBuf>,
+}
+
+struct RawPackItem {
+    relative_path: String,
+    role: String,
+    executable: bool,
+    bytes: Vec<u8>,
+    symlink_target: Option<String>,
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -73,44 +90,162 @@ fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates that a relative symlink target does not escape `root_prefix` (`postgres`).
+fn validate_confined_symlink_target(entry_rel: &str, link_target: &str) -> Result<(), String> {
+    if link_target.is_empty() || link_target.starts_with('/') || link_target.contains('\\') {
+        return Err(format!(
+            "embedded symlink '{entry_rel}' target '{link_target}' must be relative"
+        ));
+    }
+    let parent = Path::new(entry_rel)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    let mut stack: Vec<String> = parent
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    let root_anchor = stack.first().cloned().unwrap_or_default();
+
+    for comp in Path::new(link_target).components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if stack.len() <= 1 {
+                    return Err(format!(
+                        "embedded symlink '{entry_rel}' -> '{link_target}' escapes runtime subtree"
+                    ));
+                }
+                stack.pop();
+            }
+            Component::Normal(seg) if !seg.is_empty() => {
+                stack.push(seg.to_string_lossy().into_owned());
+            }
+            _ => {
+                return Err(format!(
+                    "invalid embedded symlink target '{link_target}' for '{entry_rel}'"
+                ))
+            }
+        }
+    }
+    if stack.first().map(String::as_str) != Some(root_anchor.as_str()) {
+        return Err(format!(
+            "embedded symlink '{entry_rel}' -> '{link_target}' crosses root boundary"
+        ));
+    }
+    Ok(())
+}
+
 fn collect_postgres_tree(
     pg_root: &Path,
     cur: &Path,
-    entries: &mut Vec<(String, String, bool, Vec<u8>)>,
+    entries: &mut Vec<RawPackItem>,
 ) -> Result<(), String> {
+    let canonical_pg_root = fs::canonicalize(pg_root).unwrap_or_else(|_| pg_root.to_path_buf());
     let dir_iter = fs::read_dir(cur).map_err(|e| format!("read_dir {}: {e}", cur.display()))?;
     let mut children: Vec<PathBuf> = dir_iter.flatten().map(|e| e.path()).collect();
     children.sort();
     for path in children {
         let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let rel_under_pg = path
+            .strip_prefix(pg_root)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let rel = format!("postgres/{rel_under_pg}");
+        validate_safe_rel_path(&rel)?;
+
         if meta.file_type().is_symlink() {
+            if let Ok(target) = fs::read_link(&path) {
+                let target_str = target.to_string_lossy().replace('\\', "/");
+                // Preserve clean internal relative SONAME symlinks (e.g. libpq.so.5 -> libpq.so.5.18)
+                if validate_confined_symlink_target(&rel, &target_str).is_ok() {
+                    if let Ok(resolved) = fs::canonicalize(&path) {
+                        if resolved.is_file() && resolved.starts_with(&canonical_pg_root) {
+                            entries.push(RawPackItem {
+                                relative_path: rel,
+                                role: "postgres".to_owned(),
+                                executable: false,
+                                bytes: Vec::new(),
+                                symlink_target: Some(target_str),
+                            });
+                            continue;
+                        }
+                    }
+                }
+                // External symlink pointing to a real shared library file (e.g. Homebrew Cellar dep):
+                // inline the target file bytes so the unpacked bundle is 100% standalone!
+                if let Ok(deref_meta) = fs::metadata(&path) {
+                    if deref_meta.is_file() {
+                        let is_exec = rel_under_pg.starts_with("bin/")
+                            || rel_under_pg.contains(".so")
+                            || rel_under_pg.ends_with(".dylib");
+                        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+                        entries.push(RawPackItem {
+                            relative_path: rel,
+                            role: "postgres".to_owned(),
+                            executable: is_exec,
+                            bytes,
+                            symlink_target: None,
+                        });
+                    }
+                }
+            }
             continue;
         }
         if meta.is_dir() {
             collect_postgres_tree(pg_root, &path, entries)?;
         } else if meta.is_file() {
-            let rel_under_pg = path
-                .strip_prefix(pg_root)
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let rel = format!("postgres/{rel_under_pg}");
-            validate_safe_rel_path(&rel)?;
             let is_exec = rel_under_pg.starts_with("bin/")
-                || rel_under_pg.ends_with(".so")
+                || rel_under_pg.contains(".so")
                 || rel_under_pg.ends_with(".dylib");
             let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-            entries.push((rel, "postgres".to_owned(), is_exec, bytes));
+            entries.push(RawPackItem {
+                relative_path: rel,
+                role: "postgres".to_owned(),
+                executable: is_exec,
+                bytes,
+                symlink_target: None,
+            });
         }
     }
     Ok(())
+}
+
+/// Lists installed PostgreSQL extension names (`*.control`) under `pg_dir/share`.
+pub fn list_postgres_extensions_in_dir(pg_dir: &Path) -> Vec<String> {
+    let share = pg_dir.join("share");
+    if !share.is_dir() {
+        return Vec::new();
+    }
+    let mut found = BTreeSet::new();
+    collect_control_files(&share, &mut found);
+    found.into_iter().collect()
+}
+
+fn collect_control_files(dir: &Path, out: &mut BTreeSet<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_control_files(&p, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("control") {
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                out.insert(stem.to_owned());
+            }
+        }
+    }
 }
 
 /// Encodes the runtime components into a Zstd-compressed `SCR1` archive.
 pub fn build_scr1_bundle(
     input: &PackRuntimeInput,
 ) -> Result<(Vec<u8>, EmbeddedRuntimeManifest), String> {
-    let mut raw_items: Vec<(String, String, bool, Vec<u8>)> = Vec::new();
+    let mut raw_items: Vec<RawPackItem> = Vec::new();
 
     if let Some(ref worker) = input.bun_worker_bin {
         let bytes = fs::read(worker).map_err(|e| {
@@ -124,7 +259,13 @@ pub fn build_scr1_bundle(
         } else {
             "bin/supacloud-standalone-worker"
         };
-        raw_items.push((bin_name.to_owned(), "bun-worker".to_owned(), true, bytes));
+        raw_items.push(RawPackItem {
+            relative_path: bin_name.to_owned(),
+            role: "bun-worker".to_owned(),
+            executable: true,
+            bytes,
+            symlink_target: None,
+        });
     }
 
     if let Some(ref postrust) = input.postrust_bin {
@@ -139,7 +280,30 @@ pub fn build_scr1_bundle(
         } else {
             "bin/postrust"
         };
-        raw_items.push((bin_name.to_owned(), "postrust".to_owned(), true, bytes));
+        raw_items.push(RawPackItem {
+            relative_path: bin_name.to_owned(),
+            role: "postrust".to_owned(),
+            executable: true,
+            bytes,
+            symlink_target: None,
+        });
+    }
+
+    if let Some(ref gotrue) = input.gotrue_bin {
+        let bytes = fs::read(gotrue)
+            .map_err(|e| format!("failed to read gotrue binary '{}': {e}", gotrue.display()))?;
+        let bin_name = if cfg!(windows) {
+            "bin/gotrue.exe"
+        } else {
+            "bin/gotrue"
+        };
+        raw_items.push(RawPackItem {
+            relative_path: bin_name.to_owned(),
+            role: "gotrue".to_owned(),
+            executable: true,
+            bytes,
+            symlink_target: None,
+        });
     }
 
     if let Some(ref pg_dir) = input.postgres_dir {
@@ -153,22 +317,30 @@ pub fn build_scr1_bundle(
 
     if raw_items.is_empty() {
         return Err(
-            "pack requires at least one of --worker-bin, --postrust-bin, or --postgres-dir"
+            "pack requires at least one of --worker-bin, --postrust-bin, --gotrue-bin, or --postgres-dir"
                 .to_owned(),
         );
     }
 
     let mut manifest_files = Vec::with_capacity(raw_items.len());
     let mut total_payload_bytes = 0usize;
-    for (rel, role, executable, bytes) in &raw_items {
-        validate_safe_rel_path(rel)?;
-        total_payload_bytes += bytes.len();
+    for item in &raw_items {
+        validate_safe_rel_path(&item.relative_path)?;
+        if let Some(ref target) = item.symlink_target {
+            validate_confined_symlink_target(&item.relative_path, target)?;
+        }
+        total_payload_bytes += item.bytes.len();
+        let sha = match item.symlink_target {
+            Some(ref t) => sha256_hex(format!("symlink:{t}").as_bytes()),
+            None => sha256_hex(&item.bytes),
+        };
         manifest_files.push(EmbeddedFileEntry {
-            relative_path: rel.clone(),
-            role: role.clone(),
-            executable: *executable,
-            size_bytes: bytes.len() as u64,
-            sha256: sha256_hex(bytes),
+            relative_path: item.relative_path.clone(),
+            role: item.role.clone(),
+            executable: item.executable,
+            size_bytes: item.bytes.len() as u64,
+            sha256: sha,
+            symlink_target: item.symlink_target.clone(),
         });
     }
 
@@ -184,8 +356,8 @@ pub fn build_scr1_bundle(
     uncompressed.extend_from_slice(SCR1_MAGIC);
     uncompressed.extend_from_slice(&manifest_len.to_be_bytes());
     uncompressed.extend_from_slice(&manifest_bytes);
-    for (_, _, _, bytes) in &raw_items {
-        uncompressed.extend_from_slice(bytes);
+    for item in &raw_items {
+        uncompressed.extend_from_slice(&item.bytes);
     }
 
     let level = if input.zstd_level == 0 {
@@ -211,7 +383,6 @@ pub fn append_bundle_to_binary(
         )
     })?;
 
-    // Strip existing trailer if re-packing an already-packed binary.
     if let Some(clean_len) = find_trailer_payload_bounds(&base_bytes).map(|(start, _)| start) {
         base_bytes.truncate(clean_len);
     }
@@ -237,9 +408,6 @@ pub fn append_bundle_to_binary(
             .map_err(|e| e.to_string())?;
     }
 
-    // On macOS, re-sign ad-hoc if codesign is requested for unembedded binaries; note that
-    // compile-time embedding via build.rs is preferred on Apple Silicon because Mach-O
-    // codesign rejects data past __LINKEDIT unless embedded in a section.
     if cfg!(target_os = "macos") {
         let _ = Command::new("/usr/bin/codesign")
             .args(["--force", "--sign", "-"])
@@ -356,8 +524,25 @@ pub fn extract_scr1_bundle_to_cache(
 
     let unpack_res = (|| -> Result<(), String> {
         let mut cursor = 8 + manifest_len;
+        let mut deferred_symlinks: Vec<(PathBuf, String)> = Vec::new();
         for entry in &manifest.files {
             validate_safe_rel_path(&entry.relative_path)?;
+            let out_path = staging_dir.join(&entry.relative_path);
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            if let Some(ref sym_target) = entry.symlink_target {
+                validate_confined_symlink_target(&entry.relative_path, sym_target)?;
+                let expected_sha = sha256_hex(format!("symlink:{sym_target}").as_bytes());
+                if !expected_sha.eq_ignore_ascii_case(&entry.sha256) {
+                    return Err(format!(
+                        "symlink SHA-256 mismatch extracting '{}'",
+                        entry.relative_path
+                    ));
+                }
+                deferred_symlinks.push((out_path, sym_target.clone()));
+                continue;
+            }
             let len = usize::try_from(entry.size_bytes)
                 .map_err(|_| "embedded file size overflow".to_owned())?;
             if cursor + len > decoded.len() {
@@ -375,16 +560,27 @@ pub fn extract_scr1_bundle_to_cache(
                     entry.relative_path, entry.sha256, actual_sha
                 ));
             }
-            let out_path = staging_dir.join(&entry.relative_path);
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
             fs::write(&out_path, slice).map_err(|e| e.to_string())?;
             #[cfg(unix)]
             {
                 let mode = if entry.executable { 0o755 } else { 0o644 };
                 fs::set_permissions(&out_path, fs::Permissions::from_mode(mode))
                     .map_err(|e| e.to_string())?;
+            }
+        }
+        for (link_path, sym_target) in deferred_symlinks {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&sym_target, &link_path).map_err(|e| e.to_string())?;
+            }
+            #[cfg(not(unix))]
+            {
+                if let Some(parent) = link_path.parent() {
+                    let resolved = parent.join(&sym_target);
+                    if resolved.is_file() {
+                        fs::copy(&resolved, &link_path).map_err(|e| e.to_string())?;
+                    }
+                }
             }
         }
         fs::write(
@@ -420,19 +616,47 @@ fn verify_existing_extraction(
 
     let mut bun_worker_bin = None;
     let mut postrust_bin = None;
+    let mut gotrue_bin = None;
     let mut has_pg = false;
 
     for entry in &manifest.files {
         validate_safe_rel_path(&entry.relative_path)?;
         let full = target_dir.join(&entry.relative_path);
         let meta = fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
+
+        if let Some(ref expected_target) = entry.symlink_target {
+            validate_confined_symlink_target(&entry.relative_path, expected_target)?;
+            #[cfg(unix)]
+            {
+                if !meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "corrupt cached runtime symlink '{}'",
+                        entry.relative_path
+                    ));
+                }
+                let actual = fs::read_link(&full)
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if &actual != expected_target {
+                    return Err(format!(
+                        "tampered runtime symlink '{}': expected '{}', got '{}'",
+                        entry.relative_path, expected_target, actual
+                    ));
+                }
+            }
+            if entry.role == "postgres" {
+                has_pg = true;
+            }
+            continue;
+        }
+
         if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != entry.size_bytes {
             return Err(format!(
                 "corrupt cached runtime file '{}'",
                 entry.relative_path
             ));
         }
-        // Always SHA-256 attest executable binaries before trusting cache!
         if entry.executable {
             let bytes = fs::read(&full).map_err(|e| e.to_string())?;
             if !sha256_hex(&bytes).eq_ignore_ascii_case(&entry.sha256) {
@@ -445,22 +669,20 @@ fn verify_existing_extraction(
         match entry.role.as_str() {
             "bun-worker" => bun_worker_bin = Some(full),
             "postrust" => postrust_bin = Some(full),
+            "gotrue" => gotrue_bin = Some(full),
             "postgres" => has_pg = true,
             _ => {}
         }
     }
 
-    let postgres_dir = if has_pg {
-        Some(target_dir.join("postgres"))
-    } else {
-        None
-    };
+    let postgres_dir = has_pg.then(|| target_dir.join("postgres"));
 
     Ok(ExtractedRuntimePaths {
         bundle_sha256: bundle_sha256.to_owned(),
         extract_dir: target_dir.to_path_buf(),
         bun_worker_bin,
         postrust_bin,
+        gotrue_bin,
         postgres_dir,
     })
 }
@@ -482,25 +704,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packs_zstd_scr1_bundle_verifies_sha256_and_rejects_tampering() {
+    fn packs_zstd_scr1_with_worker_postrust_gotrue_and_pg_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
         let fake_worker = tmp.path().join("worker-bin");
+        let fake_postrust = tmp.path().join("postrust-bin");
+        let fake_gotrue = tmp.path().join("gotrue-bin");
         fs::write(&fake_worker, b"#!/bin/sh\necho bun-worker\n").unwrap();
+        fs::write(&fake_postrust, b"#!/bin/sh\necho postrust\n").unwrap();
+        fs::write(&fake_gotrue, b"#!/bin/sh\necho gotrue\n").unwrap();
+
+        let pg_dir = tmp.path().join("pg-stage");
+        fs::create_dir_all(pg_dir.join("bin")).unwrap();
+        fs::create_dir_all(pg_dir.join("lib")).unwrap();
+        fs::create_dir_all(pg_dir.join("share/postgresql/extension")).unwrap();
+        fs::write(pg_dir.join("bin/postgres"), b"pg-bin").unwrap();
+        fs::write(pg_dir.join("bin/initdb"), b"initdb-bin").unwrap();
+        fs::write(pg_dir.join("lib/libpq.so.5.18"), b"shared-libpq").unwrap();
+        fs::write(
+            pg_dir.join("share/postgresql/extension/vector.control"),
+            b"default_version = '0.8.0'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("libpq.so.5.18", pg_dir.join("lib/libpq.so.5")).unwrap();
 
         let (bundle, manifest) = build_scr1_bundle(&PackRuntimeInput {
             bun_worker_bin: Some(fake_worker),
-            postrust_bin: None,
-            postgres_dir: None,
+            postrust_bin: Some(fake_postrust),
+            gotrue_bin: Some(fake_gotrue),
+            postgres_dir: Some(pg_dir),
             zstd_level: 1,
         })
         .unwrap();
-        assert_eq!(manifest.files.len(), 1);
-        assert_eq!(manifest.files[0].role, "bun-worker");
+        assert!(manifest.files.iter().any(|f| f.role == "gotrue"));
+        assert!(manifest.files.iter().any(|f| f.role == "postrust"));
 
         let cache_dir = tmp.path().join("cache");
         let extracted = extract_scr1_bundle_to_cache(&bundle, &cache_dir).unwrap();
         let worker_path = extracted.bun_worker_bin.expect("extracted worker");
         assert!(worker_path.is_file());
+        assert!(extracted.postrust_bin.expect("postrust").is_file());
+        assert!(extracted.gotrue_bin.expect("gotrue").is_file());
+        let extracted_pg = extracted.postgres_dir.expect("postgres dir");
+        assert_eq!(
+            list_postgres_extensions_in_dir(&extracted_pg),
+            vec!["vector".to_owned()]
+        );
+        #[cfg(unix)]
+        {
+            let link = extracted_pg.join("lib/libpq.so.5");
+            assert!(fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(fs::read(&link).unwrap(), b"shared-libpq");
+        }
 
         // Tampering with cached executable must fail verification and force clean re-extraction.
         fs::write(&worker_path, b"corrupted!").unwrap();

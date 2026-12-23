@@ -1,27 +1,32 @@
 //! CLI & Vibecoding Agent Contract Dispatcher for `supacloud-standalone`.
 //!
 //! Commands:
-//! - `start` / `dev` / `serve` (`--json`, `--project-dir`, `--host`, `--port`, `--db-url`, `--postgres-dir`)
+//! - `start` / `dev` / `serve` (`--json`, `--project-dir`, `--host`, `--port`, `--db-url`,
+//!   `--postgres-dir`, `--postrust-bin`, `--gotrue-bin`, `--full-auth`, `--auth-upstream`,
+//!   `--studio`, `--no-studio`, `--apphost`, `--static-dir`)
 //! - `handoff` (`--project-dir`, `--module-file`)
 //! - `keys` (`--json`, `--service-role` operator-only)
 //! - `migrate` / `status`
-//! - `complete` / `db check` (`--module-file`)
+//! - `complete` / `db check` / `db reset` (`--module-file`)
+//! - `gen types` (`--project-dir`, `--output`, `--schema`)
 //! - `auth create-user` / `auth dev-tokens`
-//! - `checkpoint` (`create`, `list`, `rollback`)
+//! - `checkpoint` (`create`, `list`)
 //! - `doctor` (`--json`)
-//! - `pack` (`--worker-bin`, `--postrust-bin`, `--postgres-dir`, `--bundle-out`, `--base-bin`, `--out`)
+//! - `pack` (`--worker-bin`, `--postrust-bin`, `--gotrue-bin`, `--postgres-dir`, `--bundle-out`, `--base-bin`, `--out`)
 
+use crate::bg_tasks::BackgroundTaskEngine;
 use crate::dev_auth::DevAuthState;
 use crate::embedded_runtime::{
     append_bundle_to_binary, build_scr1_bundle, ensure_embedded_runtime, has_embedded_runtime,
-    PackRuntimeInput,
+    list_postgres_extensions_in_dir, PackRuntimeInput,
 };
+use crate::gotrue_host::{discover_embedded_or_path_gotrue, spawn_gotrue_if_requested};
 use crate::pg_engine::{
     apply_forward_migrations, check_rls_completion, discover_migrations,
-    discover_postgres_install_dir, start_or_connect_postgres,
+    discover_postgres_install_dir, generate_typescript_database_types, start_or_connect_postgres,
 };
 use crate::project_state::{
-    build_agent_handoff, ensure_project_secrets, mint_project_keys, mint_user_jwt,
+    build_agent_handoff_with_publishable, ensure_project_secrets, mint_project_keys, mint_user_jwt,
     resolve_project_paths, write_private_json, LoopbackControlState, ProjectPaths,
     DEFAULT_STANDALONE_PORT,
 };
@@ -42,7 +47,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use supacloud_realtime_gateway::ChannelHub;
 
-pub const STANDALONE_VERSION: &str = "0.60.0-rust-single";
+pub const STANDALONE_VERSION: &str = "0.70.0-rust-full-parity";
 
 fn flag_val(args: &[String], name: &str) -> Option<String> {
     for (idx, item) in args.iter().enumerate() {
@@ -58,6 +63,11 @@ fn flag_val(args: &[String], name: &str) -> Option<String> {
 
 fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
+}
+
+fn loopback_http_url(host: &str, port: u16) -> String {
+    let scheme = "http";
+    format!("{scheme}://{host}:{port}")
 }
 
 async fn try_call_running_control_rpc(
@@ -127,7 +137,9 @@ pub async fn run_standalone_cli(args: &[String]) -> i32 {
         return run_pack_subcommand(rest);
     }
 
-    let project_dir_raw = flag_val(rest, "--project-dir").unwrap_or_else(|| ".".to_owned());
+    let project_dir_raw = flag_val(rest, "--project-dir")
+        .or_else(|| flag_val(rest, "--dir"))
+        .unwrap_or_else(|| ".".to_owned());
     let project_dir = PathBuf::from(&project_dir_raw);
     let state_dir = flag_val(rest, "--state-dir").map(PathBuf::from);
     let data_dir = flag_val(rest, "--data-dir").map(PathBuf::from);
@@ -143,11 +155,46 @@ pub async fn run_standalone_cli(args: &[String]) -> i32 {
     let port: u16 = flag_val(rest, "--port")
         .and_then(|s| s.parse().ok())
         .unwrap_or(DEFAULT_STANDALONE_PORT);
-    let api_url = flag_val(rest, "--api-url").unwrap_or_else(|| format!("http://{host}:{port}"));
+    let api_url = flag_val(rest, "--api-url").unwrap_or_else(|| loopback_http_url(&host, port));
     let json_out = has_flag(rest, "--json");
     let module_file_arg = flag_val(rest, "--module-file");
 
     match sub {
+        "init" => {
+            let _ = fs::create_dir_all(&paths.migrations_dir);
+            let _ = fs::create_dir_all(&paths.functions_dir);
+            let cfg_toml = paths.project_dir.join("supabase").join("config.toml");
+            if !cfg_toml.exists() {
+                let _ = fs::write(
+                    &cfg_toml,
+                    "project_id = \"local\"\n\n[api]\nport = 54321\nschemas = [\"public\", \"storage\"]\n",
+                );
+            }
+            let secrets = match ensure_project_secrets(&paths) {
+                Ok(sec) => sec,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string(&json!({
+                        "ok": true,
+                        "project_dir": paths.project_dir.display().to_string(),
+                        "project_ref": secrets.project_ref,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "Initialized SupaCloud project in {}",
+                    paths.project_dir.display()
+                );
+            }
+            0
+        }
         "handoff" => {
             if has_flag(rest, "--service-role") {
                 eprintln!("Refusing --service-role in agent handoff");
@@ -167,9 +214,10 @@ pub async fn run_standalone_cli(args: &[String]) -> i32 {
                     return 1;
                 }
             };
-            let handoff = build_agent_handoff(
+            let handoff = build_agent_handoff_with_publishable(
                 &api_url,
                 &anon_key,
+                Some(&secrets.publishable_key),
                 &project_dir_raw,
                 module_file_arg.as_deref(),
             );
@@ -197,20 +245,24 @@ pub async fn run_standalone_cli(args: &[String]) -> i32 {
                 }
             };
             if json_out {
-                let handoff = build_agent_handoff(
+                let handoff = build_agent_handoff_with_publishable(
                     &api_url,
                     &anon_key,
+                    Some(&secrets.publishable_key),
                     &project_dir_raw,
                     module_file_arg.as_deref(),
                 );
                 println!("{}", serde_json::to_string(&handoff).unwrap_or_default());
             } else if want_service {
                 println!("API URL         : {api_url}");
+                println!("publishable key : {}", secrets.publishable_key);
                 println!("anon key        : {anon_key}");
+                println!("secret key      : {}", secrets.secret_key);
                 println!("service_role key: {service_key}");
             } else {
-                println!("API URL : {api_url}");
-                println!("anon key: {anon_key}");
+                println!("API URL         : {api_url}");
+                println!("publishable key : {}", secrets.publishable_key);
+                println!("anon key        : {anon_key}");
             }
             0
         }
@@ -218,6 +270,13 @@ pub async fn run_standalone_cli(args: &[String]) -> i32 {
         "migrate" => run_migrate_subcommand(&paths, rest, json_out).await,
         "status" => run_status_subcommand(&paths, json_out),
         "complete" => run_complete_subcommand(&paths, rest, module_file_arg.as_deref()).await,
+        "gen" => match rest.first().map(String::as_str).unwrap_or("") {
+            "types" => run_gen_types_subcommand(&paths, &rest[1..]).await,
+            other => {
+                eprintln!("Unsupported gen subcommand '{other}' (supported: types)");
+                2
+            }
+        },
         "db" => match rest.first().map(String::as_str).unwrap_or("") {
             "check" => {
                 run_complete_subcommand(&paths, &rest[1..], module_file_arg.as_deref()).await
@@ -262,7 +321,10 @@ pub async fn run_standalone_cli(args: &[String]) -> i32 {
 fn run_pack_subcommand(args: &[String]) -> i32 {
     let worker_bin = flag_val(args, "--worker-bin").map(PathBuf::from);
     let postrust_bin = flag_val(args, "--postrust-bin").map(PathBuf::from);
-    let postgres_dir = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let gotrue_bin = flag_val(args, "--gotrue-bin").map(PathBuf::from);
+    let postgres_dir = flag_val(args, "--postgres-dir")
+        .or_else(|| flag_val(args, "--pg-dir"))
+        .map(PathBuf::from);
     let level: i32 = flag_val(args, "--zstd-level")
         .and_then(|s| s.parse().ok())
         .unwrap_or(9);
@@ -270,6 +332,7 @@ fn run_pack_subcommand(args: &[String]) -> i32 {
     let (bundle, manifest) = match build_scr1_bundle(&PackRuntimeInput {
         bun_worker_bin: worker_bin,
         postrust_bin,
+        gotrue_bin,
         postgres_dir,
         zstd_level: level,
     }) {
@@ -292,7 +355,7 @@ fn run_pack_subcommand(args: &[String]) -> i32 {
     }
 
     let mut out_exe_sha = None;
-    if let Some(out_bin) = flag_val(args, "--out") {
+    if let Some(out_bin) = flag_val(args, "--out").or_else(|| flag_val(args, "--output")) {
         let base_bin = flag_val(args, "--base-bin")
             .map(PathBuf::from)
             .or_else(|| std::env::current_exe().ok());
@@ -309,13 +372,17 @@ fn run_pack_subcommand(args: &[String]) -> i32 {
         }
     }
 
+    let mut unique_roles: Vec<String> = manifest.files.iter().map(|f| f.role.clone()).collect();
+    unique_roles.sort();
+    unique_roles.dedup();
+
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
             "ok": true,
             "compressed_bundle_bytes": bundle.len(),
             "embedded_files": manifest.files.len(),
-            "roles": manifest.files.iter().map(|f| &f.role).collect::<Vec<_>>(),
+            "roles": unique_roles,
             "output_binary": out_exe_sha.as_ref().map(|(p, _)| p),
             "output_sha256": out_exe_sha.as_ref().map(|(_, s)| s),
         }))
@@ -327,21 +394,32 @@ fn run_pack_subcommand(args: &[String]) -> i32 {
 fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) -> i32 {
     let runtime_cache = paths.cache_dir.join("standalone-runtime");
     let extracted = ensure_embedded_runtime(&runtime_cache).ok().flatten();
-    let explicit_pg = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let embedded_pg_dir = extracted.as_ref().and_then(|e| e.postgres_dir.clone());
+    let explicit_pg = flag_val(args, "--postgres-dir")
+        .or_else(|| flag_val(args, "--pg-dir"))
+        .map(PathBuf::from);
     let pg_dir = discover_postgres_install_dir(
-        extracted.as_ref().and_then(|e| e.postgres_dir.as_deref()),
+        embedded_pg_dir.as_deref(),
         explicit_pg.as_deref(),
         &paths.cache_dir,
     );
+    let pg_extensions = pg_dir
+        .as_deref()
+        .map(list_postgres_extensions_in_dir)
+        .unwrap_or_default();
     let postrust_bin = discover_embedded_or_path_postrust(
         extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
         flag_val(args, "--postrust-bin").map(PathBuf::from),
+    );
+    let gotrue_bin = discover_embedded_or_path_gotrue(
+        extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
+        flag_val(args, "--gotrue-bin").map(PathBuf::from),
     );
     let worker_host = WorkerHostState::new(
         &paths.project_dir,
         "local".to_owned(),
         paths.functions_dir.clone(),
-        "http://127.0.0.1:54321".to_owned(),
+        loopback_http_url("127.0.0.1", DEFAULT_STANDALONE_PORT),
         String::new(),
         String::new(),
         String::new(),
@@ -354,10 +432,16 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         "ok": pg_dir.is_some() || flag_val(args, "--db-url").is_some(),
         "version": STANDALONE_VERSION,
         "embedded_bundle_present": has_embedded_runtime(),
+        "embedded_postgres_bundled": embedded_pg_dir.is_some(),
         "postgres_available": pg_dir.is_some(),
         "postgres_dir": pg_dir.map(|p| p.display().to_string()),
+        "bundled_pg_extensions": pg_extensions,
         "postrust_available": postrust_bin.is_some(),
+        "gotrue_available": gotrue_bin.is_some(),
         "edge_functions_worker": worker_host.worker_mode_label(),
+        "storage_engine": "cap-std-rls-tus-signed-imagetransform",
+        "image_transform": "builtin-pure-rust",
+        "background_tasks": "builtin-pg-worker-cron",
         "control_plane": {
             "web_console": "unsupported",
             "management_api": "unsupported",
@@ -374,6 +458,10 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
         println!("SupaCloud Standalone Doctor ({STANDALONE_VERSION})");
         println!("  Embedded Runtime Bundle : {}", has_embedded_runtime());
         println!(
+            "  Embedded Portable PG    : {}",
+            report["embedded_postgres_bundled"]
+        );
+        println!(
             "  PostgreSQL Available    : {}",
             report["postgres_available"]
         );
@@ -381,10 +469,13 @@ fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) 
             "  Postrust Sidecar        : {}",
             report["postrust_available"]
         );
+        println!("  GoTrue Sidecar          : {}", report["gotrue_available"]);
         println!(
             "  Edge Functions Runtime  : {}",
             worker_host.worker_mode_label()
         );
+        println!("  Storage + TUS + Image   : cap-std-rls-tus-signed-imagetransform");
+        println!("  Background Queue + Cron : builtin-pg-worker-cron");
         println!("  Studio UI               : builtin-bun-ssr (/_studio, passwordless)");
     }
     0
@@ -405,6 +496,85 @@ fn run_status_subcommand(paths: &ProjectPaths, json_out: bool) -> i32 {
         println!("Migrations: {} discovered", migs.len());
     }
     0
+}
+
+async fn run_gen_types_subcommand(paths: &ProjectPaths, args: &[String]) -> i32 {
+    let schemas: Vec<String> = flag_val(args, "--schema")
+        .unwrap_or_else(|| "public".to_owned())
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let output_file = flag_val(args, "--output").or_else(|| flag_val(args, "--out"));
+
+    let ts_result = if let Some(Ok(val)) = try_call_running_control_rpc(
+        &paths.control_file,
+        "gen_types",
+        json!({ "schemas": schemas }),
+    )
+    .await
+    {
+        val.get("typescript")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| "missing typescript payload".to_owned())
+    } else {
+        let extracted = ensure_embedded_runtime(&paths.cache_dir.join("standalone-runtime"))
+            .ok()
+            .flatten();
+        let db_url = flag_val(args, "--db-url").or_else(|| std::env::var("DATABASE_URL").ok());
+        let pg_dir = flag_val(args, "--postgres-dir")
+            .or_else(|| flag_val(args, "--pg-dir"))
+            .map(PathBuf::from);
+        let mut pg = match start_or_connect_postgres(
+            db_url.as_deref(),
+            &paths.data_dir,
+            extracted.as_ref().and_then(|e| e.postgres_dir.as_deref()),
+            pg_dir.as_deref(),
+            &paths.cache_dir,
+        )
+        .await
+        {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+        if paths.migrations_dir.is_dir() {
+            let _ = apply_forward_migrations(&pg.pool, &paths.migrations_dir).await;
+        }
+        let generated = generate_typescript_database_types(&pg.pool, &schemas).await;
+        pg.shutdown();
+        generated
+    };
+
+    match ts_result {
+        Ok(ts) => {
+            if let Some(out) = output_file {
+                let target = if Path::new(&out).is_absolute() {
+                    PathBuf::from(&out)
+                } else {
+                    paths.project_dir.join(&out)
+                };
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Err(e) = fs::write(&target, &ts) {
+                    eprintln!("failed to write {}: {e}", target.display());
+                    return 1;
+                }
+            } else {
+                print!("{ts}");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 async fn run_migrate_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) -> i32 {
@@ -433,7 +603,9 @@ async fn run_migrate_subcommand(paths: &ProjectPaths, args: &[String], json_out:
         .ok()
         .flatten();
     let db_url = flag_val(args, "--db-url").or_else(|| std::env::var("DATABASE_URL").ok());
-    let pg_dir = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let pg_dir = flag_val(args, "--postgres-dir")
+        .or_else(|| flag_val(args, "--pg-dir"))
+        .map(PathBuf::from);
     let mut pg = match start_or_connect_postgres(
         db_url.as_deref(),
         &paths.data_dir,
@@ -501,7 +673,9 @@ async fn run_complete_subcommand(
         .ok()
         .flatten();
     let db_url = flag_val(args, "--db-url").or_else(|| std::env::var("DATABASE_URL").ok());
-    let pg_dir = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let pg_dir = flag_val(args, "--postgres-dir")
+        .or_else(|| flag_val(args, "--pg-dir"))
+        .map(PathBuf::from);
     let mut pg = match start_or_connect_postgres(
         db_url.as_deref(),
         &paths.data_dir,
@@ -561,7 +735,7 @@ async fn run_auth_subcommand(paths: &ProjectPaths, args: &[String], json_out: bo
             let mut tokens = serde_json::Map::new();
             for label in labels.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 let uid = uuid::Uuid::new_v4().to_string();
-                let email = format!("{label}@local.supacloud.dev");
+                let email = format!("{label}@example.invalid");
                 if let Ok(jwt) = mint_user_jwt(
                     &secrets.jwt_secret,
                     &uid,
@@ -654,6 +828,45 @@ fn run_checkpoint_subcommand(paths: &ProjectPaths, args: &[String], json_out: bo
     }
 }
 
+fn resolve_apphost_static_dir(project_dir: &Path, args: &[String]) -> Option<PathBuf> {
+    if let Some(explicit) = flag_val(args, "--static-dir") {
+        let p = PathBuf::from(&explicit);
+        let resolved = if p.is_absolute() {
+            p
+        } else {
+            project_dir.join(p)
+        };
+        if resolved.is_dir() {
+            return Some(resolved);
+        }
+    }
+    if !has_flag(args, "--apphost") && flag_val(args, "--apphost").is_none() {
+        return None;
+    }
+    if let Ok(raw) = fs::read_to_string(project_dir.join("supacloud.json")) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(fe) = val.get("frontend") {
+                let root = fe.get("root").and_then(Value::as_str).unwrap_or(".");
+                let out = fe
+                    .get("outputDirectory")
+                    .and_then(Value::as_str)
+                    .unwrap_or("dist");
+                let cand = project_dir.join(root).join(out);
+                if cand.is_dir() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for rel in ["app/web/build", "app/web/dist", "build", "dist"] {
+        let cand = project_dir.join(rel);
+        if cand.join("index.html").is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_server_subcommand(
     dev_watch: bool,
@@ -694,7 +907,9 @@ async fn run_server_subcommand(
     };
 
     let db_url = flag_val(args, "--db-url").or_else(|| std::env::var("DATABASE_URL").ok());
-    let pg_dir = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let pg_dir = flag_val(args, "--postgres-dir")
+        .or_else(|| flag_val(args, "--pg-dir"))
+        .map(PathBuf::from);
     let mut pg = match start_or_connect_postgres(
         db_url.as_deref(),
         &paths.data_dir,
@@ -719,22 +934,6 @@ async fn run_server_subcommand(
         }
     }
 
-    let schemas = vec!["public".to_owned(), "storage".to_owned()];
-    let postrust_bin = discover_embedded_or_path_postrust(
-        extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
-        flag_val(args, "--postrust-bin").map(PathBuf::from),
-    );
-    let postrust_child = spawn_postrust_if_available(
-        postrust_bin.as_deref(),
-        &pg.dsn,
-        &secrets.jwt_secret,
-        &schemas,
-    )
-    .await;
-
-    let catalog = RwLock::new(RestCatalogCache::default());
-    let _ = reload_rest_catalog(&pg.pool, &schemas, &catalog).await;
-
     let addr: SocketAddr = match format!("{host}:{port}").parse() {
         Ok(a) => a,
         Err(e) => {
@@ -753,45 +952,96 @@ async fn run_server_subcommand(
     };
     let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     let effective_url = if port == 0 {
-        format!("http://{host}:{bound_port}")
+        loopback_http_url(host, bound_port)
     } else {
         api_url.to_owned()
     };
 
+    let schemas = vec!["public".to_owned(), "storage".to_owned()];
+    let postrust_bin = if has_flag(args, "--no-postrust") {
+        None
+    } else {
+        discover_embedded_or_path_postrust(
+            extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
+            flag_val(args, "--postrust-bin").map(PathBuf::from),
+        )
+    };
+    let postrust_child = spawn_postrust_if_available(
+        postrust_bin.as_deref(),
+        &pg.sqlx_uri,
+        &secrets.jwt_secret,
+        &schemas,
+    )
+    .await;
+
+    let want_gotrue = has_flag(args, "--full-auth")
+        || flag_val(args, "--gotrue-bin").is_some()
+        || std::env::var("SUPACLOUD_AUTH_MODE")
+            .ok()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("gotrue"));
+    let gotrue_child = if want_gotrue {
+        let gotrue_bin = discover_embedded_or_path_gotrue(
+            extracted.as_ref().and_then(|e| e.gotrue_bin.clone()),
+            flag_val(args, "--gotrue-bin").map(PathBuf::from),
+        );
+        spawn_gotrue_if_requested(
+            gotrue_bin.as_deref(),
+            &pg.sqlx_uri,
+            &effective_url,
+            &secrets.jwt_secret,
+            &paths.project_dir,
+        )
+        .await
+    } else {
+        None
+    };
+
+    let catalog = RwLock::new(RestCatalogCache::default());
+    let _ = reload_rest_catalog(&pg.pool, &schemas, &catalog).await;
+
     let http = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(15))
         .build()
         .expect("http client");
 
     let rest_state = Arc::new(RestPlaneState {
         pool: pg.pool.clone(),
         jwt_secret: secrets.jwt_secret.clone(),
+        secrets: secrets.clone(),
         exposed_schemas: schemas,
         catalog,
         postrust: postrust_child,
         http: http.clone(),
     });
 
-    let auth_state = Arc::new(DevAuthState {
-        pool: pg.pool.clone(),
-        jwt_secret: secrets.jwt_secret.clone(),
-        external_auth_upstream: flag_val(args, "--auth-upstream"),
+    let auth_state = Arc::new(DevAuthState::new(
+        pg.pool.clone(),
+        secrets.clone(),
+        flag_val(args, "--auth-upstream")
+            .or_else(|| std::env::var("SUPACLOUD_AUTH_UPSTREAM_URL").ok()),
+        gotrue_child,
         http,
-    });
+    ));
+    let auth_mode_label = auth_state.auth_mode_label();
 
     let _ = fs::create_dir_all(&paths.storage_dir);
-    let storage_state = Arc::new(LocalStorageState {
-        pool: pg.pool.clone(),
-        jwt_secret: secrets.jwt_secret.clone(),
-        storage_root: paths.storage_dir.clone(),
-    });
+    let storage_state = Arc::new(LocalStorageState::new(
+        pg.pool.clone(),
+        secrets.clone(),
+        paths.storage_dir.clone(),
+    ));
 
     let studio_explicit = has_flag(args, "--studio");
     let studio_disabled = has_flag(args, "--no-studio");
-    let apphost_manifest = flag_val(args, "--apphost")
-        .filter(|v| !v.starts_with("--"))
-        .or_else(|| has_flag(args, "--apphost").then(|| "supacloud.apphost.json".to_owned()));
+    let static_dir = resolve_apphost_static_dir(&paths.project_dir, args);
+    let bg_engine = BackgroundTaskEngine::new(
+        pg.pool.clone(),
+        paths.project_dir.clone(),
+        paths.functions_dir.clone(),
+        secrets.project_ref.clone(),
+    );
+
     let worker_state = Arc::new(
         WorkerHostState::new(
             &paths.project_dir,
@@ -805,16 +1055,22 @@ async fn run_server_subcommand(
             dev_watch,
             extracted.as_ref().and_then(|e| e.bun_worker_bin.clone()),
         )
+        .with_project_secrets(secrets.clone())
+        .with_background_engine(bg_engine.clone())
+        .with_apphost_static_dir(static_dir.clone())
         .with_studio_policy(studio_explicit, studio_disabled),
     );
+    bg_engine.start_loops(worker_state.clone());
 
     let ctrl_state = Arc::new(StandaloneControlState {
         version: STANDALONE_VERSION,
         paths: paths.clone(),
         secrets: secrets.clone(),
+        pg_dsn: pg.dsn.clone(),
         pool: pg.pool.clone(),
-        rest: rest_state,
+        rest: rest_state.clone(),
         worker: worker_state.clone(),
+        auth_mode: auth_mode_label,
         realtime_hub: ChannelHub::new(),
         embedded_pg: pg.is_embedded,
         has_embedded_bundle: extracted.is_some(),
@@ -841,29 +1097,42 @@ async fn run_server_subcommand(
     );
 
     if json_out {
-        let handoff =
-            build_agent_handoff(&effective_url, &anon_key, project_dir_raw, module_file_arg);
+        let handoff = build_agent_handoff_with_publishable(
+            &effective_url,
+            &anon_key,
+            Some(&secrets.publishable_key),
+            project_dir_raw,
+            module_file_arg,
+        );
         println!("{}", serde_json::to_string(&handoff).unwrap_or_default());
     } else {
         println!("SupaCloud Standalone ({STANDALONE_VERSION}) listening on {effective_url}");
-        println!("  REST API  : {effective_url}/rest/v1");
-        println!("  Auth API  : {effective_url}/auth/v1");
-        println!("  Storage   : {effective_url}/storage/v1");
         println!(
-            "  Realtime  : {}/realtime/v1/websocket",
-            effective_url.replacen("http://", "ws://", 1)
+            "  REST API        : {effective_url}/rest/v1 ({})",
+            if rest_state.postrust.is_some() {
+                "postrust"
+            } else {
+                "builtin-rls-sql"
+            }
+        );
+        println!("  Auth API        : {effective_url}/auth/v1 ({auth_mode_label})");
+        println!("  Storage + TUS   : {effective_url}/storage/v1");
+        println!(
+            "  Realtime + CDC  : {}/realtime/v1/websocket",
+            effective_url.replacen("http:", "ws:", 1)
         );
         println!(
-            "  Functions : {effective_url}/functions/v1 ({})",
+            "  Edge + BG Queue : {effective_url}/functions/v1 ({})",
             worker_state.worker_mode_label()
         );
         if !studio_disabled {
-            println!("  Studio UI : {effective_url}/_studio (passwordless)");
+            println!("  Studio UI       : {effective_url}/_studio (passwordless)");
         }
-        if let Some(manifest) = apphost_manifest.as_deref() {
-            println!("  AppHost   : {manifest}");
+        if let Some(ref sd) = static_dir {
+            println!("  Static AppHost  : {}", sd.display());
         }
-        println!("  anon key  : {anon_key}");
+        println!("  publishable key : {}", secrets.publishable_key);
+        println!("  anon key        : {anon_key}");
     }
 
     let app = build_unified_standalone_router(ctrl_state, auth_state, storage_state);
@@ -888,14 +1157,15 @@ async fn run_server_subcommand(
 
 fn print_usage() {
     println!(
-        "SupaCloud Standalone Single-File Runtime ({STANDALONE_VERSION})\n\
+        "SupaCloud Standalone Full-Parity Single-File Runtime ({STANDALONE_VERSION})\n\
          Usage:\n  \
-           supacloud-standalone <start|dev|serve> [--project-dir .] [--port 54321] [--host 127.0.0.1] [--studio|--no-studio] [--apphost [file]] [--json] [--db-url <dsn>]\n  \
+           supacloud-standalone <start|dev|serve> [--project-dir .] [--port 54321] [--host 127.0.0.1] [--full-auth] [--studio|--no-studio] [--apphost] [--static-dir <dir>] [--json] [--db-url <dsn>]\n  \
            supacloud-standalone handoff [--project-dir .] [--module-file supabase/db/modules.ts]\n  \
            supacloud-standalone keys [--project-dir .] [--json | --service-role]\n  \
            supacloud-standalone migrate [--project-dir .]\n  \
            supacloud-standalone complete [--project-dir .] [--module-file supabase/db/modules.ts]\n  \
+           supacloud-standalone gen types [--project-dir .] [--output src/lib/database.types.ts] [--schema public]\n  \
            supacloud-standalone doctor [--project-dir .] [--json]\n  \
-           supacloud-standalone pack --worker-bin <compiled-bun-worker> [--postrust-bin <bin>] [--postgres-dir <dir>] [--bundle-out <scr1>] [--out <single-file>]"
+           supacloud-standalone pack --worker-bin <compiled-bun-worker> [--postrust-bin <bin>] [--gotrue-bin <bin>] [--postgres-dir <dir>] [--bundle-out <scr1>] [--out <single-file>]"
     );
 }

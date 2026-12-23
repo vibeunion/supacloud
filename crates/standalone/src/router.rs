@@ -1,9 +1,14 @@
-//! Unified Single-Port (`:54321`) Axum Router combining REST/GraphQL, Dev Auth,
-//! Local Storage, Native Rust Realtime Gateway (zero FFI!), Embedded BunJS Edge Worker Host,
-//! and Authenticated Loopback Control RPC (`/_supacloud/control/rpc`).
+//! Unified Single-Port (`:54321`) Axum Router combining REST/GraphQL (`postrust` + SQL fallback),
+//! Auth (`gotrue` + built-in Rust GoTrue-compatible surface), Full-Parity Storage (RLS + TUS +
+//! Signed URLs + Pure-Rust Image Transform), Native Rust Realtime Gateway (with live PostgreSQL
+//! CDC endpoint wiring), Embedded BunJS Edge Worker + Background Tasks/Cron, and Authenticated
+//! Loopback Control RPC (`/_supacloud/control/rpc`).
 
 use crate::dev_auth::{build_dev_auth_router, upsert_local_user, DevAuthState};
-use crate::pg_engine::{apply_forward_migrations, check_rls_completion};
+use crate::pg_engine::{
+    apply_forward_migrations, check_rls_completion, generate_typescript_database_types,
+    parse_pg_dsn_endpoint,
+};
 use crate::project_state::{ProjectPaths, ProjectSecrets};
 use crate::rest_plane::{build_rest_plane_router, reload_rest_catalog, RestPlaneState};
 use crate::storage_local::{build_local_storage_router, LocalStorageState};
@@ -27,9 +32,11 @@ pub struct StandaloneControlState {
     pub version: &'static str,
     pub paths: ProjectPaths,
     pub secrets: ProjectSecrets,
+    pub pg_dsn: String,
     pub pool: Pool,
     pub rest: Arc<RestPlaneState>,
     pub worker: Arc<WorkerHostState>,
+    pub auth_mode: &'static str,
     pub realtime_hub: Arc<ChannelHub>,
     pub embedded_pg: bool,
     pub has_embedded_bundle: bool,
@@ -68,6 +75,9 @@ async fn standalone_health(State(ctrl): State<Arc<StandaloneControlState>>) -> i
         "embedded_postgres": ctrl.embedded_pg,
         "embedded_runtime_bundle": ctrl.has_embedded_bundle,
         "postrust_active": ctrl.rest.postrust.is_some(),
+        "auth_mode": ctrl.auth_mode,
+        "storage_engine": "cap-std-rls-tus-signed-imagetransform",
+        "background_tasks": ctrl.worker.bg_engine.is_some(),
         "edge_worker_mode": ctrl.worker.worker_mode_label(),
         "cached_tables": tables,
     }))
@@ -100,6 +110,8 @@ async fn control_rpc_handler(
                 "result": {
                     "project_ref": ctrl.secrets.project_ref,
                     "cached_tables": tables,
+                    "postrust_active": ctrl.rest.postrust.is_some(),
+                    "auth_mode": ctrl.auth_mode,
                     "worker_mode": ctrl.worker.worker_mode_label(),
                 }
             }))
@@ -150,6 +162,47 @@ async fn control_rpc_handler(
                 Err(e) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "ok": false, "error": e })),
+                )
+                    .into_response(),
+            }
+        }
+        "gen_types" => {
+            let schemas: Vec<String> = req
+                .params
+                .get("schemas")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .unwrap_or_else(|| vec!["public".to_owned()]);
+            match generate_typescript_database_types(&ctrl.pool, &schemas).await {
+                Ok(ts) => Json(json!({ "ok": true, "typescript": ts })).into_response(),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "error": e })),
+                )
+                    .into_response(),
+            }
+        }
+        "task_get" => {
+            let tid = req
+                .params
+                .get("task_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let found = match ctrl.worker.bg_engine {
+                Some(ref bg) => bg.get_task_json(tid).await,
+                None => None,
+            };
+            match found {
+                Some(val) => Json(json!({ "ok": true, "task": val })).into_response(),
+                None => (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "ok": false, "error": "Task not found" })),
                 )
                     .into_response(),
             }
@@ -236,9 +289,11 @@ pub fn build_unified_standalone_router(
 ) -> Router {
     let hub = ctrl.realtime_hub.clone();
     let registry = TenantRegistry::new(Some(ctrl.secrets.jwt_secret.clone()));
+    let pg_ep = parse_pg_dsn_endpoint(&ctrl.pg_dsn);
 
-    // Register canonical aliases ("local", "default", "localhost", "127") so WebSocket clients
-    // connecting via 127.0.0.1 or localhost without `x-project-ref` resolve seamlessly.
+    // Register canonical aliases ("local", "default", "localhost", "127") WITH live PostgreSQL
+    // CDC endpoint fields (`db_host`, `db_port`, `db_name`, `db_user`, `db_password`) so
+    // Realtime `postgres_changes` and `ShapeStreamHub` connect directly to the local DB!
     for alias in [
         ctrl.secrets.project_ref.as_str(),
         "default",
@@ -249,6 +304,11 @@ pub fn build_unified_standalone_router(
         if let Ok(t) = TenantConfig::from_registration(json!({
             "id": alias,
             "jwt_secret": ctrl.secrets.jwt_secret,
+            "db_host": pg_ep.host,
+            "db_port": pg_ep.port,
+            "db_name": pg_ep.dbname,
+            "db_user": pg_ep.user,
+            "db_password": pg_ep.password,
         })) {
             registry.register(t);
         }
@@ -277,8 +337,8 @@ pub fn build_unified_standalone_router(
         .merge(build_rest_plane_router(ctrl.rest.clone()))
         .merge(build_dev_auth_router(auth))
         .merge(build_local_storage_router(storage))
-        .merge(build_worker_host_router(ctrl.worker.clone()))
         .merge(create_realtime_router(rt_state))
+        .merge(build_worker_host_router(ctrl.worker.clone()))
 }
 
 pub fn discover_embedded_or_path_postrust(

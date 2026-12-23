@@ -1,9 +1,9 @@
 [package]
 name = "supacloud-standalone"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
-description = "Unified pure-Rust single-file SupaCloud runtime (dev & single-node production) with embedded BunJS function worker, native PostgreSQL UDS supervisor, Postrust/RLS data plane, Realtime, Storage, and Vibecoding Agent contract"
+description = "Full-parity pure-Rust single-file SupaCloud runtime with embedded BunJS function worker, portable PostgreSQL 18 + extensions, Postrust/GraphQL, GoTrue/OIDC, Storage RLS + TUS + Image Transforms, Realtime CDC, Background Tasks/Cron, and Vibecoding Agent contract"
 
 [lib]
 name = "supacloud_standalone"
@@ -29,6 +29,9 @@ reqwest.workspace = true
 jsonwebtoken.workspace = true
 tower-http.workspace = true
 parking_lot.workspace = true
+dashmap.workspace = true
+croner.workspace = true
+image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ring.workspace = true

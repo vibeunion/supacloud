@@ -5,12 +5,14 @@ on:
   push:
     branches: ["main", "dev"]
     paths:
+      - "crates/dataplane-core/**"
       - "crates/standalone/**"
       - "packages/edge-runtime/standalone-*"
       - "scripts/build-standalone-single-file.ts"
       - ".github/workflows/standalone-single-file.yml"
   pull_request:
     paths:
+      - "crates/dataplane-core/**"
       - "crates/standalone/**"
       - "packages/edge-runtime/standalone-*"
       - "scripts/build-standalone-single-file.ts"
@@ -30,7 +32,7 @@ jobs:
   build-standalone:
     name: Single-File Standalone (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 40
     permissions:
       contents: read
       id-token: write
@@ -44,21 +46,25 @@ jobs:
             target: linux-x64
             rust_target: x86_64-unknown-linux-gnu
             can_exec_smoke: true
+            bundle_full_sidecars: true
           - name: linux-arm64
             os: ubuntu-24.04
             target: linux-arm64
             rust_target: aarch64-unknown-linux-gnu
             can_exec_smoke: false
+            bundle_full_sidecars: true
           - name: macos-arm64
             os: macos-15
             target: darwin-arm64
             rust_target: aarch64-apple-darwin
             can_exec_smoke: true
+            bundle_full_sidecars: false
           - name: macos-amd64
             os: macos-15
             target: darwin-x64
             rust_target: x86_64-apple-darwin
             can_exec_smoke: false
+            bundle_full_sidecars: false
 
     steps:
       - name: Checkout code
@@ -69,13 +75,21 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Install Linux build and cross-compile prerequisites
+      - name: Install Linux build, portable PostgreSQL, pgvector, and cross-compile prerequisites
         if: runner.os == 'Linux'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
           sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
           sudo apt-get update -qq
-          sudo apt-get install -y pkg-config protobuf-compiler cmake clang gcc-aarch64-linux-gnu g++-aarch64-linux-gnu file
+          sudo apt-get install -y pkg-config protobuf-compiler cmake clang gcc-aarch64-linux-gnu g++-aarch64-linux-gnu file xz-utils postgresql postgresql-contrib
+          PG_VER="$(ls /usr/lib/postgresql | sort -V | tail -n 1)"
+          sudo apt-get install -y "postgresql-${PG_VER}-pgvector" || true
+
+      - name: Install macOS portable PostgreSQL 18 and pgvector for native Apple Silicon bundle
+        if: matrix.name == 'macos-arm64'
+        run: |
+          brew list postgresql@18 >/dev/null 2>&1 || brew install postgresql@18
+          brew list pgvector >/dev/null 2>&1 || brew install pgvector || true
 
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -90,7 +104,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates -> target
-          shared-key: standalone-single-file-${{ matrix.name }}
+          shared-key: standalone-single-file-v2-${{ matrix.name }}
 
       - name: Install edge-runtime dependencies
         working-directory: packages/edge-runtime
@@ -98,31 +112,48 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
 
-      - name: Build single-file standalone executable with embedded SCR1 BunJS + Studio worker
+      - name: Build full-parity single-file standalone executable with SCR1 payload
         env:
+          GH_TOKEN: ${{ github.token }}
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
         run: |
+          EXTRA_FLAGS=(--auto-stage-postgres)
+          if [ "${{ matrix.bundle_full_sidecars }}" = "true" ]; then
+            EXTRA_FLAGS+=(--fetch-sidecars)
+          fi
           bun run scripts/build-standalone-single-file.ts \
             --target "${{ matrix.target }}" \
+            "${EXTRA_FLAGS[@]}" \
             --out "dist/supacloud-standalone-${{ matrix.name }}"
           chmod 0755 "dist/supacloud-standalone-${{ matrix.name }}"
           file "dist/supacloud-standalone-${{ matrix.name }}"
 
-      - name: Smoke single-file binary without system bun on PATH
+      - name: Smoke single-file binary in clean environment without system bun or postgres on PATH
         if: matrix.can_exec_smoke
         shell: bash
         run: |
           set -euo pipefail
           BIN="$PWD/dist/supacloud-standalone-${{ matrix.name }}"
+          SMOKE_HOME="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_HOME"' EXIT
           ENV_PATH="/usr/bin:/bin"
-          PATH="$ENV_PATH" "$BIN" --version
-          DOCTOR_JSON="$(PATH="$ENV_PATH" "$BIN" doctor --json)"
+          HOME="$SMOKE_HOME" PATH="$ENV_PATH" "$BIN" --version
+          DOCTOR_JSON="$(HOME="$SMOKE_HOME" PATH="$ENV_PATH" "$BIN" doctor --json)"
           printf '%s\n' "$DOCTOR_JSON"
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"embedded_bundle_present": true'
+          printf '%s\n' "$DOCTOR_JSON" | grep -q '"embedded_postgres_bundled": true'
+          printf '%s\n' "$DOCTOR_JSON" | grep -q '"postgres_available": true'
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"edge_functions_worker": "embedded-bun-compiled"'
+          printf '%s\n' "$DOCTOR_JSON" | grep -q '"storage_engine": "cap-std-rls-tus-signed-imagetransform"'
+          printf '%s\n' "$DOCTOR_JSON" | grep -q '"image_transform": "builtin-pure-rust"'
+          printf '%s\n' "$DOCTOR_JSON" | grep -q '"background_tasks": "builtin-pg-worker-cron"'
           printf '%s\n' "$DOCTOR_JSON" | grep -q '"studio": "builtin-bun-ssr"'
+          if [ "${{ matrix.name }}" = "linux-amd64" ]; then
+            printf '%s\n' "$DOCTOR_JSON" | grep -q '"postrust_available": true'
+            printf '%s\n' "$DOCTOR_JSON" | grep -q '"gotrue_available": true'
+          fi
 
       - name: Generate SHA-256 checksum
         working-directory: dist
