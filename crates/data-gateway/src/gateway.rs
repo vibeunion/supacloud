@@ -128,6 +128,32 @@ impl SnapshotRegistry {
             }
         }
     }
+
+    /// Resolves an active tenant and principal role by matching a registered
+    /// opaque (`sb_publishable_*` / `sb_secret_*`) or legacy project API key.
+    pub fn resolve_active_tenant_by_api_key(
+        &self,
+        raw_key: &str,
+        now_ms: u64,
+    ) -> Result<Option<(Arc<TenantDataPlaneProjection>, ApiPrincipalRole)>, DataGatewayError> {
+        let trimmed = raw_key.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let guard = self.active.load();
+        if guard.raw.global_maintenance_quiesced {
+            return Err(DataGatewayError::MaintenanceQuiesced);
+        }
+        for tenant in guard.tenants.values() {
+            if tenant.status != TenantServingStatus::Active {
+                continue;
+            }
+            if let Ok(Some(role)) = registered_api_key(tenant, trimmed, now_ms) {
+                return Ok(Some((Arc::clone(tenant), role)));
+            }
+        }
+        Ok(None)
+    }
 }
 
 fn shared_jwt_verifier() -> &'static UnifiedJwtVerifier {
@@ -366,27 +392,93 @@ impl BackgroundQueuePort for PostgresPgmqQueue {
         payload_utf8: String,
     ) -> BoxFuture<'_, Result<String, DataGatewayError>> {
         Box::pin(async move {
-            let task_id = item.task_id.clone();
-            let envelope = json!({
-                "task_id": item.task_id,
-                "project_ref": item.project_ref,
-                "function_slug": item.function_slug,
+            let task_uuid = Uuid::parse_str(&item.task_id).unwrap_or_else(|_| Uuid::new_v4());
+            let task_id = task_uuid.to_string();
+            let (clean_path, query_part) = match item.path.split_once('?') {
+                Some((p, q)) if !q.is_empty() => (p.to_owned(), format!("?{q}")),
+                Some((p, _)) => (p.to_owned(), String::new()),
+                None => (item.path.clone(), String::new()),
+            };
+
+            let parsed_env = serde_json::from_str::<Value>(&payload_utf8)
+                .ok()
+                .filter(|v| {
+                    v.get("__supacloud_bg_envelope").and_then(Value::as_bool) == Some(true)
+                });
+            let (headers_val, auth_val, body_str, trace_id) = if let Some(env) = parsed_env {
+                (
+                    env.get("headers").cloned().unwrap_or_else(|| json!({})),
+                    env.get("auth").cloned().unwrap_or_else(|| {
+                        json!({
+                            "kind": if item.role == "anon" { "none" } else { "jwt" },
+                            "invoker_role": item.role,
+                        })
+                    }),
+                    env.get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    env.get("trace_id")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                )
+            } else {
+                (
+                    json!({}),
+                    json!({
+                        "kind": if item.role == "anon" { "none" } else { "jwt" },
+                        "invoker_role": item.role,
+                    }),
+                    payload_utf8,
+                    None,
+                )
+            };
+
+            let task_payload = json!({
                 "method": item.method,
-                "path": item.path,
-                "role": item.role,
+                "path": clean_path,
+                "query": query_part,
+                "headers": headers_val,
+                "auth": auth_val,
+                "body": body_str,
                 "enqueued_at_ms": item.enqueued_at_ms,
-                "payload": payload_utf8,
             });
+
             let db = self.pool.get().await.map_err(|e| {
-                DataGatewayError::Upstream(format!("PGMQ pool checkout failed: {e}"))
+                DataGatewayError::Upstream(format!("background task DB pool checkout failed: {e}"))
             })?;
             let stmt = db
-                .prepare_cached("SELECT pgmq.send('edge_background_tasks', $1::jsonb)")
+                .prepare_cached(
+                    "INSERT INTO public.project_tasks (id, project_ref, task_type, function_slug, status, payload, attempt, max_attempts, timeout_sec, trace_id, next_run_at, created_at, updated_at) VALUES ($1, $2, 'edge_function', $3, 'pending', $4::jsonb, 0, 3, 300, $5, NOW(), NOW(), NOW())",
+                )
                 .await
-                .map_err(|e| DataGatewayError::Upstream(format!("PGMQ prepare failed: {e}")))?;
-            db.execute(&stmt, &[&envelope])
-                .await
-                .map_err(|e| DataGatewayError::Upstream(format!("PGMQ enqueue failed: {e}")))?;
+                .map_err(|e| {
+                    DataGatewayError::Upstream(format!("background task prepare failed: {e}"))
+                })?;
+            db.execute(
+                &stmt,
+                &[
+                    &task_uuid,
+                    &item.project_ref,
+                    &item.function_slug,
+                    &task_payload,
+                    &trace_id,
+                ],
+            )
+            .await
+            .map_err(|e| {
+                DataGatewayError::Upstream(format!("background task enqueue failed: {e}"))
+            })?;
+
+            let notify_payload = json!({
+                "task_type": "edge_function",
+                "project_ref": item.project_ref,
+                "task_id": task_id,
+            })
+            .to_string();
+            let _ = db
+                .execute("SELECT pg_notify('task_pending', $1)", &[&notify_payload])
+                .await;
             Ok(task_id)
         })
     }

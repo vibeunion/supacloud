@@ -903,19 +903,64 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             get(vertical_domains::get_project_health),
         )
         .route(
+            "/storage/v1",
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/storage/v1/",
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
             "/storage/v1/{*rest}",
-            any(auth_and_functions::proxy_dataplane_compat),
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/rest/v1",
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/rest/v1/",
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
         )
         .route(
             "/rest/v1/{*rest}",
-            any(auth_and_functions::proxy_dataplane_compat),
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
         )
-        .route("/auth/v1", any(auth_gateway_broker::proxy_auth_v1))
-        .route("/auth/v1/", any(auth_gateway_broker::proxy_auth_v1))
-        .route("/auth/v1/{*rest}", any(auth_gateway_broker::proxy_auth_v1))
+        .route(
+            "/graphql/v1",
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/graphql/v1/",
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/graphql/v1/{*rest}",
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/auth/v1",
+            any(auth_gateway_broker::proxy_auth_v1).layer(DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
+        .route(
+            "/auth/v1/",
+            any(auth_gateway_broker::proxy_auth_v1).layer(DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
+        .route(
+            "/auth/v1/{*rest}",
+            any(auth_gateway_broker::proxy_auth_v1).layer(DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
+        .route(
+            "/functions/v1",
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/functions/v1/",
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
+        )
         .route(
             "/functions/v1/{*rest}",
-            any(auth_and_functions::proxy_dataplane_compat),
+            any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
         );
 
     router = router

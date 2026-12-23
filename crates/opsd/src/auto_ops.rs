@@ -275,6 +275,81 @@ fn parse_public_jwks(env: &BTreeMap<String, String>) -> Vec<JwksRsaOrEcPublicKey
     out
 }
 
+/// Scans `<functions_dir>/<project_ref>/.project-release.json` (authoritative)
+/// and legacy `<slug>.config.json` files to build the project's `background_routes` map.
+pub fn discover_project_background_routes(
+    functions_dir: &Path,
+    project_ref: &str,
+) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let proj_dir = functions_dir.join(project_ref);
+    if !proj_dir.is_dir() {
+        return out;
+    }
+    let extract_routes = |val: &serde_json::Value| -> Vec<String> {
+        val.get("background_routes")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        item.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let release_path = proj_dir.join(".project-release.json");
+    if let Ok(bytes) = fs::read(&release_path) {
+        if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            if let Some(members) = doc.get("members").and_then(|v| v.as_object()) {
+                for (slug, member) in members {
+                    let absent = member
+                        .get("authority")
+                        .and_then(|a| a.get("target_state"))
+                        .and_then(|v| v.as_str())
+                        == Some("absent");
+                    if absent {
+                        continue;
+                    }
+                    let routes = member
+                        .get("config")
+                        .map(extract_routes)
+                        .filter(|r| !r.is_empty())
+                        .unwrap_or_else(|| extract_routes(member));
+                    if !routes.is_empty() {
+                        out.insert(slug.clone(), routes);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(&proj_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(slug) = name.strip_suffix(".config.json") else {
+                continue;
+            };
+            if out.contains_key(slug) || slug.starts_with('.') {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(entry.path()) {
+                if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    let routes = extract_routes(&doc);
+                    if !routes.is_empty() {
+                        out.insert(slug.to_owned(), routes);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 impl PlannedDowntimeCutoverEngine {
     /// Older control planes publish project key digests but no verification keys.
     /// Enrich those snapshots without restoring any removed API key registrations.
@@ -426,9 +501,17 @@ impl PlannedDowntimeCutoverEngine {
                     storage_max_object_bytes: 1_073_741_824,
                     opaque_keys,
                     jwks_public_keys,
-                    background_routes: previous
-                        .map(|tenant| tenant.background_routes.clone())
-                        .unwrap_or_default(),
+                    background_routes: {
+                        let discovered =
+                            discover_project_background_routes(functions_dir, project_ref);
+                        if !discovered.is_empty() {
+                            discovered
+                        } else {
+                            previous
+                                .map(|tenant| tenant.background_routes.clone())
+                                .unwrap_or_default()
+                        }
+                    },
                     active_function_release_id: fn_auth.map(|a| a.mutation_id),
                     active_frontend_release_id: web_auth.map(|w| w.release_id),
                     ai_gateway_config: None,

@@ -117,6 +117,7 @@ mod tests {
             grafana_upstream_url: grafana_upstream,
             data_gateway_url: "http://127.0.0.1:9112".to_owned(),
             opsd_url: "http://127.0.0.1:9110".to_owned(),
+            realtime_upstream_url: "http://127.0.0.1:4000".to_owned(),
             edge_runtime_bin: "supacloud-edge-runtime".to_owned(),
             bootstrap_setup_completed: true,
             rate_limit_max: 600,

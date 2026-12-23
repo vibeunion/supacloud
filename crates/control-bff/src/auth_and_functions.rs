@@ -825,33 +825,62 @@ fn compat_project_ref(headers: &HeaderMap) -> Option<String> {
     supacloud_contracts::is_operational_project_ref(subdomain).then(|| subdomain.to_owned())
 }
 
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn is_blocked_postrust_compat_path(raw_path: &str) -> bool {
+    let stripped = raw_path.strip_prefix("/rest/v1").unwrap_or(raw_path);
+    // Decode up to two passes to defeat double-encoding bypasses (e.g. %252e%252e, %61dmin)
+    let decoded_once = percent_decode_path(stripped);
+    let decoded_twice = percent_decode_path(&decoded_once);
+    for candidate in [stripped, decoded_once.as_str(), decoded_twice.as_str()] {
+        let lower = candidate.to_ascii_lowercase().replace('\\', "/");
+        if lower.contains("..")
+            || lower.contains('\0')
+            || lower.starts_with("/rpc/pg_")
+            || lower.starts_with("/rpc/_supacloud_")
+            || lower.starts_with("/pg_catalog")
+            || lower.starts_with("/information_schema")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Unified `:8080` SDK & Storage compatibility reverse proxy forwarding `/storage/v1/*`,
-/// `/rest/v1/*`, `/auth/v1/*`, and `/functions/v1/*` to `supacloud-data-gateway`.
+/// `/rest/v1/*`, `/graphql/v1/*`, `/auth/v1/*`, and `/functions/v1/*` to `supacloud-data-gateway`.
 pub async fn proxy_dataplane_compat(
     State(state): State<Arc<ControlBffState>>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: Body,
 ) -> Response {
-    if uri.path().starts_with("/rest/v1") {
-        let trimmed = uri
-            .path()
-            .strip_prefix("/rest/v1")
-            .unwrap_or(uri.path())
-            .to_ascii_lowercase();
-        if trimmed.contains("..")
-            || trimmed.starts_with("/rpc/pg_")
-            || trimmed.starts_with("/rpc/_supacloud_")
-            || trimmed.starts_with("/pg_catalog")
-            || trimmed.starts_with("/information_schema")
-        {
-            return json_error(
-                StatusCode::FORBIDDEN,
-                "POSTRUST_PATH_BLOCKED",
-                "Requested Postrust system path is blocked on the public SDK gateway",
-            );
-        }
+    if uri.path().starts_with("/rest/v1") && is_blocked_postrust_compat_path(uri.path()) {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "POSTRUST_PATH_BLOCKED",
+            "Requested Postrust system path is blocked on the public SDK gateway",
+        );
     }
     let base = state.data_gateway_url.trim_end_matches('/');
     let path_and_query = uri
@@ -883,8 +912,8 @@ pub async fn proxy_dataplane_compat(
             .header("x-supacloud-project-ref", &project_ref)
             .header("x-project-ref", project_ref);
     }
-    if !matches!(method, Method::GET | Method::HEAD) && !body.is_empty() {
-        req = req.body(body);
+    if !matches!(method, Method::GET | Method::HEAD) {
+        req = req.body(reqwest::Body::wrap_stream(body.into_data_stream()));
     }
 
     match req.send().await {
@@ -894,7 +923,8 @@ pub async fn proxy_dataplane_compat(
             let mut resp_headers = HeaderMap::new();
             for (k, v) in upstream.headers() {
                 let lower = k.as_str().to_ascii_lowercase();
-                if HOP_HEADERS.contains(&lower.as_str()) || lower == "content-encoding" {
+                // Preserve content-encoding because workspace reqwest does not auto-decompress.
+                if HOP_HEADERS.contains(&lower.as_str()) {
                     continue;
                 }
                 if let (Ok(hn), Ok(hv)) = (
@@ -904,8 +934,7 @@ pub async fn proxy_dataplane_compat(
                     resp_headers.append(hn, hv);
                 }
             }
-            let bytes = upstream.bytes().await.unwrap_or_default();
-            let mut resp = Response::new(Body::from(bytes));
+            let mut resp = Response::new(Body::from_stream(upstream.bytes_stream()));
             *resp.status_mut() = status;
             *resp.headers_mut() = resp_headers;
             resp

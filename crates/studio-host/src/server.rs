@@ -14,7 +14,9 @@ use crate::studio_auth::{
     get_platform_projects, get_studio_session, post_cli_logout, post_studio_login,
     post_studio_logout, post_studio_refresh,
 };
-use crate::ws_bus::{get_realtime_v1_bridge, get_ws_tasks, TaskBroadcastBus};
+use crate::ws_bus::{
+    get_realtime_v1_bridge, get_ws_tasks, proxy_realtime_v1_api, TaskBroadcastBus,
+};
 use axum::middleware;
 use axum::routing::{any, get, post};
 use axum::Router;
@@ -193,6 +195,9 @@ pub fn build_studio_host_router(state: Arc<StudioHostState>) -> Router {
         .route("/swagger", get(get_swagger_ui))
         .route("/ws/tasks", get(get_ws_tasks))
         .route("/realtime/v1/websocket", get(get_realtime_v1_bridge))
+        .route("/realtime/v1/api", any(proxy_realtime_v1_api))
+        .route("/realtime/v1/api/", any(proxy_realtime_v1_api))
+        .route("/realtime/v1/api/{*rest}", any(proxy_realtime_v1_api))
         .route("/mcp", post(post_mcp_global))
         .route("/mcp/projects/{project_ref}", post(post_mcp_project))
         .route(

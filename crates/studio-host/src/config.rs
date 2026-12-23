@@ -18,6 +18,7 @@ pub struct StudioHostConfig {
     pub grafana_upstream_url: Option<String>,
     pub data_gateway_url: String,
     pub opsd_url: String,
+    pub realtime_upstream_url: String,
     pub edge_runtime_bin: String,
     pub bootstrap_setup_completed: bool,
     pub rate_limit_max: u32,
@@ -38,6 +39,7 @@ impl Default for StudioHostConfig {
             grafana_upstream_url: None,
             data_gateway_url: "http://127.0.0.1:9112".to_owned(),
             opsd_url: "http://127.0.0.1:9110".to_owned(),
+            realtime_upstream_url: "http://127.0.0.1:4000".to_owned(),
             edge_runtime_bin: "supacloud-edge-runtime".to_owned(),
             bootstrap_setup_completed: true,
             rate_limit_max: 600,
@@ -128,6 +130,21 @@ impl StudioHostConfig {
             })
             .unwrap_or_else(|| "http://127.0.0.1:9110".to_owned());
 
+        let realtime_upstream_url = std::env::var("REALTIME_ADMIN_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var("REALTIME_GATEWAY_URL")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .or_else(|| {
+                std::env::var("REALTIME_UPSTREAM_URL")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .unwrap_or_else(|| "http://127.0.0.1:4000".to_owned());
+
         let edge_runtime_bin = std::env::var("SUPACLOUD_EDGE_RUNTIME_BIN")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -150,6 +167,7 @@ impl StudioHostConfig {
             grafana_upstream_url,
             data_gateway_url,
             opsd_url,
+            realtime_upstream_url,
             edge_runtime_bin,
             bootstrap_setup_completed,
             rate_limit_max: 600,

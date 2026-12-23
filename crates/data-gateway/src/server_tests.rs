@@ -1411,12 +1411,47 @@ async fn storage_security_endpoints_work_over_uds() {
 #[tokio::test]
 async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
     let tmp = TempDir::new().unwrap();
+    let uploaded_obj: Arc<tokio::sync::Mutex<Vec<u8>>> =
+        Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let uploaded_for_put = Arc::clone(&uploaded_obj);
+    let uploaded_for_get = Arc::clone(&uploaded_obj);
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream_listener.local_addr().unwrap();
-    let upstream = Router::new().route(
-        "/auth/v1/settings",
-        get(|| async { Json(json!({"aud": "authenticated"})) }),
-    );
+    let upstream = Router::new()
+        .route(
+            "/auth/v1/settings",
+            get(|| async { Json(json!({"aud": "authenticated"})) }),
+        )
+        .route(
+            "/storage/v1/object/avatars/file.txt",
+            any(move |method: Method, body: Bytes| {
+                let put_buf = Arc::clone(&uploaded_for_put);
+                async move {
+                    if method == Method::PUT || method == Method::POST {
+                        *put_buf.lock().await = body.to_vec();
+                        return (StatusCode::OK, "ok").into_response();
+                    }
+                    StatusCode::METHOD_NOT_ALLOWED.into_response()
+                }
+            }),
+        )
+        .route(
+            "/storage/v1/object/authenticated/avatars/file.txt",
+            get(move |headers: HeaderMap| {
+                let get_buf = Arc::clone(&uploaded_for_get);
+                async move {
+                    assert_eq!(headers["x-supacloud-role"], "service_role");
+                    assert_eq!(headers["x-project-ref"], PROJECT);
+                    let data = get_buf.lock().await.clone();
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/plain")],
+                        data,
+                    )
+                        .into_response()
+                }
+            }),
+        );
     tokio::spawn(async move {
         let _ = axum::serve(upstream_listener, upstream).await;
     });
@@ -1432,7 +1467,17 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
     let base = format!("http://{gw_addr}");
     let client = reqwest::Client::new();
 
-    // TUS create
+    // Unauthenticated TUS create must be rejected (401)
+    let unauth_tus = client
+        .post(format!("{base}/storage/v1/upload/resumable"))
+        .header("upload-length", "5")
+        .header("x-project-ref", PROJECT)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_tus.status(), 401);
+
+    // Authenticated TUS create -> patch -> disk spool flush to storage upstream
     let created = client
         .post(format!("{base}/storage/v1/upload/resumable"))
         .header("upload-length", "5")
@@ -1440,7 +1485,8 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
             "upload-metadata",
             "bucketName YXZhdGFycw==,objectName ZmlsZS50eHQ=",
         )
-        .header("x-project-ref", "projref")
+        .header("x-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
         .send()
         .await
         .unwrap();
@@ -1451,27 +1497,31 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
     let patched = client
         .patch(format!("{base}{location}"))
         .header("upload-offset", "0")
-        .header("x-project-ref", "projref")
+        .header("x-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
         .body("hello")
         .send()
         .await
         .unwrap();
     assert_eq!(patched.status(), 204);
     assert_eq!(patched.headers()["upload-offset"], "5");
+    assert_eq!(uploaded_obj.lock().await.as_slice(), b"hello");
 
     let head = client
         .head(format!("{base}{location}"))
-        .header("x-project-ref", "projref")
+        .header("x-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
         .send()
         .await
         .unwrap();
     assert_eq!(head.status(), 200);
     assert_eq!(head.headers()["upload-length"], "5");
 
-    // Signed URL creation + unauthenticated download rejection
+    // Signed URL creation returns relative /object/sign/... path + authenticated download works
     let signed = client
         .post(format!("{base}/storage/v1/object/sign/avatars/file.txt"))
-        .header("x-project-ref", "projref")
+        .header("x-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
         .json(&json!({"expiresIn": 60}))
         .send()
         .await
@@ -1479,7 +1529,17 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
     assert_eq!(signed.status(), 200);
     let signed_json: Value = signed.json().await.unwrap();
     let signed_url = signed_json["signedURL"].as_str().unwrap();
-    assert!(signed_url.contains("token="));
+    assert!(signed_url.starts_with("/object/sign/avatars/file.txt?token="));
+
+    let dl = client
+        .get(format!("{base}/storage/v1{signed_url}"))
+        .header("x-project-ref", PROJECT)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status(), 200);
+    assert_eq!(dl.headers()["content-type"], "text/plain");
+    assert_eq!(dl.text().await.unwrap(), "hello");
 
     let unauth = client
         .get(format!("{base}/storage/v1/object/sign/avatars/file.txt"))
@@ -1500,7 +1560,7 @@ async fn wave15_storage_compat_tus_signed_url_and_sdk_proxy_work() {
 
     // S3 credentials endpoint
     let s3 = client
-        .get(format!("{base}/v1/storage/projref/s3/credentials"))
+        .get(format!("{base}/v1/storage/{PROJECT}/s3/credentials"))
         .send()
         .await
         .unwrap();
@@ -1674,6 +1734,7 @@ async fn storage_upload_routes_accept_bodies_larger_than_axum_default_limit() {
             "{gateway}/storage/v1/upload/resumable/missing-upload"
         ))
         .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
         .header("tus-resumable", "1.0.0")
         .body(payload.clone())
         .send()
