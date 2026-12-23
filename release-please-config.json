@@ -41,18 +41,6 @@
     "packages/edge-runtime": {
       "release-type": "node",
       "component": "edge-runtime",
-      "changelog-path": "CHANGELOG.md",
-      "extra-files": [
-        {
-          "type": "generic",
-          "path": "/packages/supacloud-lite/src/compat-matrix.ts"
-        }
-      ]
-    },
-    "packages/supacloud-lite": {
-      "release-type": "node",
-      "component": "supacloud-lite",
-      "initial-version": "0.1.0",
       "changelog-path": "CHANGELOG.md"
     },
     "packages/query": {

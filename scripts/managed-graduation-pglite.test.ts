@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createBackend, type LiteBackend } from "../packages/supacloud-lite/src/runtime/index";
+import { createPgliteEvalBackend as createBackend, type PgliteEvalBackend as LiteBackend } from "./lib/pglite-eval-backend";
 import {
   createLiteDevHost,
   createLiteModelBridge,

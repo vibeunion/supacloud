@@ -125,6 +125,7 @@ jobs:
               -p supacloud-pingap-edge
               -p supacloud-edge-supervisor
               -p supacloud-platformd
+              -p supacloud-standalone
           - group: realtime
             needs_protoc: false
             needs_wal2json: true

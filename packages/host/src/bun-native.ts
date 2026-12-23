@@ -9,7 +9,7 @@
  * - Dispatches exact and `:param` routes directly through Bun's C++/Rust
  *   `Bun.serve({ routes })` table when started as an HTTP server, and provides
  *   a deterministic in-memory segment/wildcard matcher on `.fetch(request)` for
- *   unit tests, `@supacloud/lite`, and embedded Function execution.
+ *   unit tests, `supacloud-standalone`, and embedded Function execution.
  * - Prioritizes build-time static HTTP `params`/`query` decoders (`route.decoders`),
  *   build-time TypeBox `Code()` validators (`route.validators` & `job.validators`),
  *   and single-pass JSON response serializers (`route.serializers`), falling back

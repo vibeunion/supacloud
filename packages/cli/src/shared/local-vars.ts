@@ -114,16 +114,17 @@ function extractLiteStateDatabaseUrl(raw: unknown): string | undefined {
 
 /**
  * Discover a loopback Postgres connection string from a running local
- * `.supacloud-lite` stack (`runtime.json`, `state.json`, or `.env`), walking up
- * to `.git` (max 5 levels). Non-loopback URLs are ignored for safety.
+ * `.supacloud` or `.supacloud-lite` stack (`runtime.json`, `state.json`, or `.env`),
+ * walking up to `.git` (max 5 levels). Non-loopback URLs are ignored for safety.
  */
 export function resolveRunningLiteDatabaseUrl(root: string): string | undefined {
     let current = resolve(root);
     for (let depth = 0; depth < 5; depth++) {
-        const liteDir = join(current, ".supacloud-lite");
-        if (existsSync(liteDir)) {
+        for (const dirName of [".supacloud", ".supacloud-lite"]) {
+            const stateDir = join(current, dirName);
+            if (!existsSync(stateDir)) continue;
             for (const jsonName of ["runtime.json", "state.json"]) {
-                const filePath = join(liteDir, jsonName);
+                const filePath = join(stateDir, jsonName);
                 if (!existsSync(filePath)) continue;
                 try {
                     const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
@@ -133,10 +134,10 @@ export function resolveRunningLiteDatabaseUrl(root: string): string | undefined 
                     // Ignore malformed or half-written state files.
                 }
             }
-            const liteEnvPath = join(liteDir, ".env");
-            if (existsSync(liteEnvPath)) {
+            const stateEnvPath = join(stateDir, ".env");
+            if (existsSync(stateEnvPath)) {
                 try {
-                    const parsed = parseDotEnv(readFileSync(liteEnvPath, "utf8"));
+                    const parsed = parseDotEnv(readFileSync(stateEnvPath, "utf8"));
                     for (const key of ["DATABASE_URL", "SUPACLOUD_DEV_DATABASE_URL", "POSTGRES_URL"]) {
                         const candidate = parsed[key];
                         if (!candidate) continue;
@@ -144,7 +145,7 @@ export function resolveRunningLiteDatabaseUrl(root: string): string | undefined 
                         if (safe) return safe;
                     }
                 } catch {
-                    // Ignore unreadable lite env file.
+                    // Ignore unreadable local state env file.
                 }
             }
         }

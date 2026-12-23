@@ -12,9 +12,9 @@ export { isNpmNotFoundError } from './npm-registry-visibility.mjs';
 
 const root = fileURLToPath(new URL('../../packages/', import.meta.url));
 const run = promisify(execFile);
-const directories = ['cli', 'admin', 'contracts', 'commands', 'db', 'db-zenstack', 'model-tooling', 'app', 'app-svelte', 'delivery', 'approval', 'worker', 'compiler', 'host', 'elysia', 'query', 'supacloud-js', 'supacloud-lite'];
+const directories = ['cli', 'admin', 'contracts', 'commands', 'db', 'db-zenstack', 'model-tooling', 'app', 'app-svelte', 'delivery', 'approval', 'worker', 'compiler', 'host', 'elysia', 'query', 'supacloud-js'];
 /** @param {string} directory */
-const packageName = (directory) => directory === 'supacloud-js' ? '@supacloud/js' : directory === 'supacloud-lite' ? '@supacloud/lite' : `@supacloud/${directory}`;
+const packageName = (directory) => directory === 'supacloud-js' ? '@supacloud/js' : `@supacloud/${directory}`;
 
 /**
  * Resolve development-only sibling references before packing. Exact versions

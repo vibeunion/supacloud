@@ -77,7 +77,7 @@ test('Given untrusted source or nonempty release, When recovering, Then fail clo
 
 test('Given recovery workflow, When publishing, Then manifest and certificate use build commit without moving or overwriting release', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
-  const edge = workflow.split('\n  publish-edge-runtime-binaries:\n')[1]?.split('\n  stage-supacloud-lite-realtime-cores:\n')[0] ?? '';
+  const edge = workflow.split('\n  publish-edge-runtime-binaries:\n')[1]?.split('\n  verify-npm-peers:\n')[0] ?? '';
   assert.ok(edge.includes('ref: ${{ needs.release-please.outputs.edge_runtime_source_commit || needs.release-please.outputs.edge_runtime_tag_name }}'));
   assert.ok(edge.includes('SOURCE_COMMIT: ${{ github.sha }}'));
   assert.ok(edge.includes('--source-digest "$(git rev-parse HEAD)"'));

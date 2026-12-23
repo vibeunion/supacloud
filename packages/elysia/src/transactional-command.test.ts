@@ -7,7 +7,7 @@ import { plaintextCommandInput } from "@supacloud/commands";
 import { CommandError, decodeCommandIdentity } from "@supacloud/contracts";
 import { COMMAND_PERSISTENCE_SQL, createPostgresCommandStore, type CommandDatabase } from "@supacloud/db";
 import { startStarterPostgres, type StarterPostgres } from "../../../scripts/lib/starter-postgres";
-import { PGMQ_SQL } from "../../supacloud-lite/src/runtime/db/emulated";
+import { PGMQ_SQL } from "../../testing/src/pgmq-sql";
 import { appStarterFiles } from "../../cli/src/shared/tools/app-starter";
 import {
   ApplicationError, createCommandExecutor, createSchemaDecoder, createTransactionalCommandGovernance,

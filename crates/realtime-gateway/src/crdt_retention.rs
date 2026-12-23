@@ -1,6 +1,6 @@
 //! Configurable retention sweeper for tenant `realtime.crdt_snapshots` tables,
-//! matching `packages/supacloud-lite`'s `RetentionService` (`crdtSnapshotDays`)
-//! contract while coordinating with live `CrdtRoomHub` subscriber leases.
+//! enforcing the `crdtSnapshotDays` retention contract while coordinating with
+//! live `CrdtRoomHub` subscriber leases.
 //!
 //! Contract parity with `supacloud-lite`:
 //! - `crdt_snapshot_days` defaults to `0.0` (`0` = keep forever / sweep disabled).

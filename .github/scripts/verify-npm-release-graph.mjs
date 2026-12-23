@@ -41,7 +41,6 @@ export const PUBLISHED_PACKAGES = [
   'query',
   'supacloud',
   'supacloud-js',
-  'supacloud-lite',
   'testing',
   'worker',
 ];
@@ -49,7 +48,6 @@ export const PUBLISHED_PACKAGES = [
 /** @param {string} directory */
 function packageName(directory) {
   if (directory === 'supacloud-js') return '@supacloud/js';
-  if (directory === 'supacloud-lite') return '@supacloud/lite';
   return `@supacloud/${directory}`;
 }
 

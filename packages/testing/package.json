@@ -21,7 +21,7 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:js && bun run build:types",
-    "build:js": "bun build src/index.ts --outdir dist --target node",
+    "build:js": "bun build src/index.ts --outdir dist --target node --external '@electric-sql/*'",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
     "clean": "rm -rf dist",
     "prepublishOnly": "bun run build",
@@ -43,6 +43,9 @@
     "directory": "packages/testing"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "@electric-sql/pglite-pgmq": "0.1.3",
+    "@electric-sql/pglite-pgvector": "0.1.3",
     "@types/bun": "^1.5.0",
     "typescript": "7.1.2"
   }

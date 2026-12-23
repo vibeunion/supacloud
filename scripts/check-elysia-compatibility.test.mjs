@@ -39,10 +39,10 @@ function fixture(t) {
       elysia: [`elysia@${version}`], effect: ['effect@4.0.5'], typebox: ['typebox@1.4.2'], 'exact-mirror': ['exact-mirror@1.2.6'],
     },
   });
-  const lite = { name: '@supacloud/lite', dependencies: { typebox: '1.4.2' }, devDependencies: { effect: '4.0.5', elysia: version } };
-  write('packages/supacloud-lite/package.json', lite);
-  write('packages/supacloud-lite/bun.lock', {
-    workspaces: { '': lite }, packages: {
+  const consumer = { name: '@supacloud/consumer-runtime', dependencies: { typebox: '1.4.2' }, devDependencies: { effect: '4.0.5', elysia: version } };
+  write('packages/consumer-runtime/package.json', consumer);
+  write('packages/consumer-runtime/bun.lock', {
+    workspaces: { '': consumer }, packages: {
       elysia: [`elysia@${version}`],
       effect: ['effect@4.0.5'],
       typebox: ['typebox@1.4.2'],
@@ -74,7 +74,7 @@ test('rejects stale adapter workspace lock metadata', (t) => {
 });
 test('rejects stale copied adapter metadata in a consumer lockfile', (t) => {
   const f = fixture(t);
-  f.edit('packages/supacloud-lite/bun.lock', (p) => {
+  f.edit('packages/consumer-runtime/bun.lock', (p) => {
     p.packages['@supacloud/elysia'][1].peerDependencies.elysia = '>=2.0.0-rc.1 <3';
   });
   assert.match(checkElysiaCompatibility(f.root).join('\n'), /stale local @supacloud\/elysia peer metadata/);
@@ -152,22 +152,22 @@ test('checks the resolved active schema tuple, not only declared versions', (t) 
 
 test('rejects a drifted typebox pin in an Elysia consumer manifest', (t) => {
   const f = fixture(t);
-  f.edit('packages/supacloud-lite/package.json', (p) => { p.dependencies.typebox = '1.3.36'; });
+  f.edit('packages/consumer-runtime/package.json', (p) => { p.dependencies.typebox = '1.3.36'; });
   assert.match(checkElysiaCompatibility(f.root).join('\n'), /active typebox dependency must match compatibility.json/);
 });
 
 test('rejects a drifted resolved typebox in an Elysia consumer lock', (t) => {
   const f = fixture(t);
-  f.edit('packages/supacloud-lite/bun.lock', (p) => { p.packages.typebox[0] = 'typebox@1.3.36'; });
+  f.edit('packages/consumer-runtime/bun.lock', (p) => { p.packages.typebox[0] = 'typebox@1.3.36'; });
   assert.match(checkElysiaCompatibility(f.root).join('\n'), /resolved typebox must match compatibility.json/);
 });
 
 test('rejects a drifted direct Effect declaration and resolved version', (t) => {
   const f = fixture(t);
-  f.edit('packages/supacloud-lite/package.json', (p) => { p.devDependencies.effect = '3.22.1'; });
+  f.edit('packages/consumer-runtime/package.json', (p) => { p.devDependencies.effect = '3.22.1'; });
   assert.match(checkElysiaCompatibility(f.root).join('\n'), /devDependencies\.effect must equal/);
-  f.edit('packages/supacloud-lite/package.json', (p) => { p.devDependencies.effect = '4.0.5'; });
-  f.edit('packages/supacloud-lite/bun.lock', (p) => { p.packages.effect[0] = 'effect@3.22.1'; });
+  f.edit('packages/consumer-runtime/package.json', (p) => { p.devDependencies.effect = '4.0.5'; });
+  f.edit('packages/consumer-runtime/bun.lock', (p) => { p.packages.effect[0] = 'effect@3.22.1'; });
   assert.match(checkElysiaCompatibility(f.root).join('\n'), /resolved Effect version/);
 });
 
@@ -198,10 +198,10 @@ test('accepts current local schema snapshots', (t) => {
   assert.deepEqual(checkElysiaCompatibility(f.root), []);
 });
 
-test('rejects stale populated schema snapshots in the Lite consumer lock', (t) => {
+test('rejects stale populated schema snapshots in the consumer lock', (t) => {
   for (const name of ['app', 'compiler', 'delivery']) {
     const f = fixture(t);
-    f.edit('packages/supacloud-lite/bun.lock', (p) => {
+    f.edit('packages/consumer-runtime/bun.lock', (p) => {
       p.packages[`@supacloud/elysia/@supacloud/${name}`] = [
         `@supacloud/${name}@file:../${name}`,
         { dependencies: { '@sinclair/typebox': '^0.34.52' } },
@@ -212,7 +212,7 @@ test('rejects stale populated schema snapshots in the Lite consumer lock', (t) =
 });
 
 test('rejects mixed legacy and active schema dependencies in populated snapshots', (t) => {
-  for (const directory of ['elysia', 'supacloud-lite']) {
+  for (const directory of ['elysia', 'consumer-runtime']) {
     const f = fixture(t);
     f.edit(`packages/${directory}/bun.lock`, (p) => {
       p.packages['@supacloud/app'] = ['@supacloud/app@file:../app', {
@@ -268,7 +268,7 @@ test('rejects a shipping app subpath the workspace package does not export', (t)
 });
 
 test('distinguishes missing schema dependencies from empty Bun deduplication placeholders', (t) => {
-  for (const directory of ['elysia', 'supacloud-lite']) {
+  for (const directory of ['elysia', 'consumer-runtime']) {
     const f = fixture(t);
     f.edit(`packages/${directory}/bun.lock`, (p) => {
       p.packages['@supacloud/compiler'] = ['@supacloud/compiler@file:../compiler', {

@@ -10,7 +10,7 @@ import { databaseSources } from "../../db/src/source-contracts";
 import type { CommandDatabase, CommandTransaction } from "../../db/src/command-adapter";
 import { COMMAND_PERSISTENCE_SQL } from "../../db/src/command-schema";
 import { appStarterFiles } from "../../cli/src/shared/tools/app-starter";
-import { PGMQ_SQL } from "../../supacloud-lite/src/runtime/db/emulated";
+import { PGMQ_SQL } from "../../testing/src/pgmq-sql";
 import { startStarterPostgres, type StarterPostgres } from "../../../scripts/lib/starter-postgres";
 import { SupaCloudWorkflowsClient } from "../../supacloud-js/dist/index.mjs";
 import type { ApplicationOptions, CompiledModule, SupAuthContextOptions } from "./index";

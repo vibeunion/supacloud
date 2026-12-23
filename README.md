@@ -47,7 +47,7 @@ These are complementary boundaries, not interchangeable editions:
 | Install on an air-gapped Linux host | [Offline air-gap delivery](docs/offline-airgap-delivery.md) | Signed complete core bundles for amd64/arm64, bundled or external PostgreSQL, offline upgrades and rollback. |
 | Operate multiple projects on your own servers | [Full platform operations](docs/platform-operations.md) | Pigsty infrastructure, Management API, Web Console, project lifecycle and operator responsibilities. |
 | Build a typed, modular business application | [Application starter](docs/application-starter.md) | Optional development layer; the demo does not supply production identity, persistence or deployment. |
-| Run a local-first or small single-project backend | [SupaCloud Lite](packages/supacloud-lite/README.md) | Bun + PGlite; one project per process; no multi-project control plane or Supabase Studio. |
+| Run a local-first or small single-project backend | [SupaCloud Standalone](#supacloud-lite) | Pure-Rust single-file binary (`crates/standalone`) + Unix-socket PostgreSQL + embedded BunJS Edge worker; one project per process. |
 
 Use the full platform when you need a shared control plane or an independent
 GoTrue runtime. Use Lite when a single process is the right operational shape.
@@ -133,22 +133,22 @@ bun run check
 This writes the forced compiler/Effect application stack (`@supacloud/app`, compiler, Elysia, Effect) with `@supabase/supabase-js` as the data-plane client. It is not a production deployment. For a client-only directory, use `supacloud app init --template client`. Replace demo adapters before integration; run business and database acceptance separately. Management API provision does not compile this project.
 
 <a id="supacloud-lite"></a>
-### Run SupaCloud Lite
+### Run SupaCloud Standalone (Single-File Edition)
 
-In a project with a Supabase CLI layout and a supported Bun version:
+Build or run the unified single-file standalone binary (`supacloud` / `supacloud-standalone`) in a project directory:
 
 ```bash
-bun add @supacloud/lite
-bunx supacloud-lite start
+bun run scripts/build-standalone-single-file.ts --out dist/supacloud
+./dist/supacloud start --project-dir .
 ```
 
 In another terminal, from the same directory:
 
 ```bash
-bunx supacloud-lite keys
+./dist/supacloud keys --project-dir .
 ```
 
-Use the anonymous key with `@supabase/supabase-js`; never place the service-role key in browser code. Default state lives under `.supacloud-lite/`. Auth runs inside Bun, not in a GoTrue sidecar. Persistent deployments use the documented `upgrade` and snapshot workflow. Read the [Lite guide](packages/supacloud-lite/README.md) for configuration, compatibility and recovery limits.
+Use the anonymous key with `@supabase/supabase-js`; never place the service-role key in browser code. Default state lives under `.supacloud/`. Native PostgreSQL runs over a private `0700` Unix Domain Socket (`listen_addresses=''`), Realtime runs in-process in Rust without FFI, and TypeScript/JS Edge Functions execute via the embedded `SCR1` BunJS + `@supacloud/host` worker with zero system `bun` required on target hosts.
 
 <a id="human-entrypoints"></a>
 ### Use the right CLI
@@ -226,7 +226,7 @@ Every path validates the same request contract and boundary probes before timing
 
 | Area | Start with |
 | --- | --- |
-| Getting started | [Stable baseline](docs/self-hosted-stable-baseline.md) · [Deployment profiles](docs/deployment-profiles.md) · [Offline air-gap delivery](docs/offline-airgap-delivery.md) · [Installation and upgrades](docs/platform-operations.md) · [Application starter](docs/application-starter.md) · [Lite](packages/supacloud-lite/README.md) |
+| Getting started | [Stable baseline](docs/self-hosted-stable-baseline.md) · [Deployment profiles](docs/deployment-profiles.md) · [Offline air-gap delivery](docs/offline-airgap-delivery.md) · [Installation and upgrades](docs/platform-operations.md) · [Application starter](docs/application-starter.md) · [Standalone](#supacloud-lite) |
 | Application engineering | [Golden paths](docs/vibecoding-golden-paths.md) · [Framework](docs/application-framework.md) · [Engineering goals](docs/engineering-goals.md) |
 | Platform and storage | [Multi-tenant architecture](docs/architecture-multi-tenant.md) · [Project-scoped S3](docs/project-scoped-s3.md) · [Gateway](docs/gateway-customization.md) |
 | Delivery and execution | [CLI](docs/cli-guide.md) · [Frontend hosting](docs/frontend-hosting.md) · [Background functions](docs/background-functions.md) · [Edge runtime](docs/edge-runtime-guide.md) |

@@ -366,12 +366,7 @@ pub fn check_rust_file_line_caps(crates_dir: &Path) -> RustLineCapReport {
         let crate_dir = rel.split('/').next().unwrap_or("");
         let legacy_ffi_exempt = matches!(
             crate_dir,
-            "image-core"
-                | "image-gateway"
-                | "office-converter"
-                | "pdf-helper"
-                | "realtime-core"
-                | "realtime-gateway"
+            "image-core" | "image-gateway" | "office-converter" | "pdf-helper" | "realtime-gateway"
         );
         let is_crate_root = rel.ends_with("/src/lib.rs") || rel.ends_with("/src/main.rs");
         if is_crate_root && !legacy_ffi_exempt && !content.contains("#![forbid(unsafe_code)]") {

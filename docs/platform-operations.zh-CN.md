@@ -3,8 +3,8 @@
 [English](platform-operations.md) | [简体中文](platform-operations.zh-CN.md) · [项目概览](../README.zh-CN.md)
 
 本文介绍主产品 Full Platform 的运维入口。先阅读[自托管稳定基线](self-hosted-stable-baseline.zh-CN.md)，
-了解首要支持组合、验收门和证据状态。Lite 的单进程状态、升级与快照请参阅
-[Lite 指南](../packages/supacloud-lite/README.md)。
+了解首要支持组合、验收门和证据状态。单文件独立运行版请参阅
+[SupaCloud 单文件版](../README.zh-CN.md#supacloud-lite)。
 
 ## 首要支持组合
 

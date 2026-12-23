@@ -1,6 +1,6 @@
 //! Tenant PostgreSQL persistence layer for `CrdtRoomHub` (`realtime.crdt_snapshots`).
 //!
-//! Shares the exact storage contract with `packages/supacloud-lite`:
+//! Storage contract shared across `crates/realtime-gateway` and `crates/standalone`:
 //! - Table: `realtime.crdt_snapshots (topic text primary key, snapshot bytea not null,
 //!   byte_length integer not null default 0, revision bigint not null default 1,
 //!   inserted_at timestamptz not null default now(), updated_at timestamptz not null default now())`
@@ -25,7 +25,7 @@ use tokio_postgres::NoTls;
 const SCHEMA_ENSURE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const PG_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Idempotent DDL matching `packages/supacloud-lite/src/runtime/db/bootstrap.ts`.
+/// Idempotent DDL shared across the platform and standalone runtimes.
 pub const ENSURE_CRDT_SNAPSHOTS_SQL: &str = "\
 CREATE SCHEMA IF NOT EXISTS realtime;
 CREATE TABLE IF NOT EXISTS realtime.crdt_snapshots (

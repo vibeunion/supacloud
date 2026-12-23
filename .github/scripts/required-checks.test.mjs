@@ -60,7 +60,6 @@ test('Required Checks waits for every active PR acceptance job', () => {
   // Only push-only build-binaries and explicitly disabled (if: ${{ false }})
   // migration-hold jobs may be excluded; every active PR job must be gated.
   assert.match(job('build-binaries'), /^ {4}if: github\.event_name == 'push' &&/m);
-  assert.ok(jobs.has('supacloud-lite-standalone-native'));
   const isTemporarilyDisabled = id => /^ {4}if: \$\{\{ false \}\}$/m.test(job(id));
   const acceptance = [...jobs.keys()].filter(
     id => id !== 'required-checks' && id !== 'build-binaries' && !isTemporarilyDisabled(id),
@@ -91,17 +90,6 @@ test('package checks use bounded high concurrency', () => {
   assert.match(job('package-checks'), /^ {6}max-parallel: 12$/m);
 });
 
-test('Windows Lite fast checks restore Bun cache before installation', () => {
-  const windows = job('supacloud-lite-windows');
-  assert.match(windows, /^ {6}- name: Restore Windows Bun package cache$/m);
-  assert.match(windows, /^ {8}uses: actions\/cache@v6$/m);
-  assert.match(windows, /^ {10}path: ~\/\.bun\/install\/cache$/m);
-  assert.ok(windows.indexOf('Restore Windows Bun package cache') < windows.indexOf('Prepare Windows Lite dependencies'));
-  assert.match(windows, /bun install --frozen-lockfile/);
-  assert.match(windows, /bun run check:fast/);
-  assert.match(windows, /bun run \.\.\/\.\.\/scripts\/audit_dependencies\.ts/);
-  assert.doesNotMatch(windows, /cache-hit|continue-on-error/);
-});
 
 test('binary builds remain downstream of the aggregate quality gate', () => {
   assert.match(job('build-binaries'), /^ {4}needs: \[required-checks\]$/m);

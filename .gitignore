@@ -85,9 +85,8 @@ dist
 # Rust build artifacts
 crates/*/target/
 
-# Generated native assets staged for standalone builds and npm releases
-packages/supacloud-lite/src/runtime/realtime/native/
-packages/supacloud-lite/native-staging/
+# Generated standalone worker archive assets
+crates/standalone/embedded/worker.scr1
 
 # Gatsby files
 .cache/

@@ -780,15 +780,15 @@ self.addEventListener("message", (event: MessageEvent<{ type?: string; workerInd
     expect(COMMAND_LEDGER_SQL.insertReceiptWithAudit).toContain("WITH inserted_receipt AS");
     expect(COMMAND_LEDGER_SQL.insertAndCompleteAudit).toContain("WITH inserted_audit AS");
 
-    const pgliteModPath = resolve(import.meta.dir, "../../supacloud-lite/src/runtime/db/pglite-engine.ts");
+    const pgliteModPath = resolve(import.meta.dir, "../../testing/src/pglite-harness.ts");
     const pgliteMod = (await import(pathToFileURL(pgliteModPath).href)) as {
-      createPgliteEngine: () => Promise<{
+      createPgliteTestEngine: () => Promise<{
         query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[]; affectedRows?: number }>;
         exec(sql: string): Promise<void>;
         close(): Promise<void>;
       }>;
     };
-    const pg = await pgliteMod.createPgliteEngine();
+    const pg = await pgliteMod.createPgliteTestEngine();
     try {
       const coreLedgerDdl = COMMAND_PERSISTENCE_SQL.slice(
         COMMAND_PERSISTENCE_SQL.indexOf("CREATE SCHEMA"),

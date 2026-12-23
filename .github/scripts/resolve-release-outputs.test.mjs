@@ -8,7 +8,7 @@ const repository = 'vibeunion/supacloud';
 const input = { outcome: 'failure', outputs: {}, repository, event: 'push', ref: 'refs/heads/main', sha };
 
 function fixture() {
-  const components = ['management-api', 'edge-runtime', 'supacloud-lite', 'cli'];
+  const components = ['management-api', 'edge-runtime', 'host', 'cli'];
   const current = Object.fromEntries(components.map(name => [`packages/${name}`, '0.2.0']));
   const previous = Object.fromEntries(components.map(name => [`packages/${name}`, '0.1.0']));
   const config = { packages: Object.fromEntries(components.map(name => [`packages/${name}`, { component: name }])) };
@@ -150,7 +150,7 @@ test('restores all four outputs only after validating every release and repairs 
   const outputs = resolveReleaseOutputs(input, f.run);
   assert.equal(outputs.releases_created, 'true');
   assert.equal(JSON.parse(outputs.paths_released).length, 4);
-  for (const component of ['management-api', 'edge-runtime', 'supacloud-lite', 'cli']) {
+  for (const component of ['management-api', 'edge-runtime', 'host', 'cli']) {
     assert.equal(outputs[`packages/${component}--release_created`], 'true');
     assert.equal(outputs[`packages/${component}--tag_name`], `${component}-v0.2.0`);
   }

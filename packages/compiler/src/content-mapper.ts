@@ -404,6 +404,7 @@ function discoverOfflineArtifacts(
     : pickFirstExisting([
         "generated/data-catalog.json",
         "data-catalog.json",
+        ".supacloud/generated/data-catalog.json",
         ".supacloud-lite/generated/data-catalog.json",
       ]);
 

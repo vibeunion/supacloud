@@ -6,7 +6,6 @@ import { resolve } from "node:path";
 // the entire runtime graph instead of each package's TypeScript policy.
 for (const [name, directory, suite] of [
   ["document", "packages/worker", "tests/conversion-size-limits.test.ts"],
-  ["image", "packages/supacloud-lite", "test/conversion-size-limits.test.ts"],
 ] as const) {
   test(`${name} conversion size limits remain covered by the package suite`, async () => {
     const child = Bun.spawn([process.execPath, "--no-env-file", "test", suite], {

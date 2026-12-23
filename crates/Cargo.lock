@@ -8137,6 +8137,7 @@ dependencies = [
  "supacloud-opsd",
  "supacloud-pingap-edge",
  "supacloud-runtime-core",
+ "supacloud-standalone",
  "supacloud-studio-host",
  "supacloud-worker-supervisor",
  "tempfile",
@@ -8233,6 +8234,46 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "supacloud-standalone"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "cap-std",
+ "deadpool-postgres",
+ "futures-util",
+ "hex",
+ "hmac 0.12.1",
+ "http",
+ "jiff",
+ "jsonwebtoken 12.0.0",
+ "parking_lot",
+ "percent-encoding",
+ "reqwest 0.12.28",
+ "ring",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "supacloud-contracts",
+ "supacloud-db-governance",
+ "supacloud-fs-authority",
+ "supacloud-realtime-gateway",
+ "supacloud-runtime-core",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tower-http",
+ "tracing",
+ "url",
+ "uuid",
+ "zstd",
 ]
 
 [[package]]

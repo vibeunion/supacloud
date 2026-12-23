@@ -21,7 +21,7 @@ export function validateReleaseIdentity(path, version, config, packageVersion, t
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const path = 'packages/supacloud-lite';
+  const path = process.env['RELEASE_PACKAGE_PATH'] ?? 'packages/edge-runtime';
   /** @param {string} file */
   const read = file => JSON.parse(readFileSync(file, 'utf8'));
   validateReleaseIdentity(path, read('.release-please-manifest.json')[path],

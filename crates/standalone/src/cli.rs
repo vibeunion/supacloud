@@ -1,0 +1,901 @@
+//! CLI & Vibecoding Agent Contract Dispatcher for `supacloud-standalone`.
+//!
+//! Commands:
+//! - `start` / `dev` / `serve` (`--json`, `--project-dir`, `--host`, `--port`, `--db-url`, `--postgres-dir`)
+//! - `handoff` (`--project-dir`, `--module-file`)
+//! - `keys` (`--json`, `--service-role` operator-only)
+//! - `migrate` / `status`
+//! - `complete` / `db check` (`--module-file`)
+//! - `auth create-user` / `auth dev-tokens`
+//! - `checkpoint` (`create`, `list`, `rollback`)
+//! - `doctor` (`--json`)
+//! - `pack` (`--worker-bin`, `--postrust-bin`, `--postgres-dir`, `--bundle-out`, `--base-bin`, `--out`)
+
+use crate::dev_auth::DevAuthState;
+use crate::embedded_runtime::{
+    append_bundle_to_binary, build_scr1_bundle, ensure_embedded_runtime, has_embedded_runtime,
+    PackRuntimeInput,
+};
+use crate::pg_engine::{
+    apply_forward_migrations, check_rls_completion, discover_migrations,
+    discover_postgres_install_dir, start_or_connect_postgres,
+};
+use crate::project_state::{
+    build_agent_handoff, ensure_project_secrets, mint_project_keys, mint_user_jwt,
+    resolve_project_paths, write_private_json, LoopbackControlState, ProjectPaths,
+    DEFAULT_STANDALONE_PORT,
+};
+use crate::rest_plane::{
+    reload_rest_catalog, spawn_postrust_if_available, RestCatalogCache, RestPlaneState,
+};
+use crate::router::{
+    build_unified_standalone_router, discover_embedded_or_path_postrust, StandaloneControlState,
+};
+use crate::storage_local::LocalStorageState;
+use crate::worker_host::WorkerHostState;
+use parking_lot::RwLock;
+use serde_json::{json, Value};
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use supacloud_realtime_gateway::ChannelHub;
+
+pub const STANDALONE_VERSION: &str = "0.60.0-rust-single";
+
+fn flag_val(args: &[String], name: &str) -> Option<String> {
+    for (idx, item) in args.iter().enumerate() {
+        if item == name {
+            return args.get(idx + 1).cloned();
+        }
+        if let Some(rest) = item.strip_prefix(&format!("{name}=")) {
+            return Some(rest.to_owned());
+        }
+    }
+    None
+}
+
+fn has_flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+async fn try_call_running_control_rpc(
+    control_file: &Path,
+    method: &str,
+    params: Value,
+) -> Option<Result<Value, (u16, Value)>> {
+    let raw = fs::read_to_string(control_file).ok()?;
+    let ctrl: LoopbackControlState = serde_json::from_str(&raw).ok()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let resp = client
+        .post(&ctrl.rpc_url)
+        .bearer_auth(&ctrl.control_token)
+        .json(&json!({ "method": method, "params": params }))
+        .send()
+        .await
+        .ok()?;
+    let code = resp.status().as_u16();
+    let val: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if (200..300).contains(&code) {
+        Some(Ok(val))
+    } else {
+        Some(Err((code, val)))
+    }
+}
+
+pub async fn run_standalone_cli(args: &[String]) -> i32 {
+    if args.is_empty() {
+        if let Ok(dsn) =
+            std::env::var("DATA_PLANE_DATABASE_URL").or_else(|_| std::env::var("PGRST_DB_URI"))
+        {
+            let host = std::env::var("DATA_PLANE_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
+            let port = std::env::var("DATA_PLANE_PORT")
+                .or_else(|_| std::env::var("PGRST_SERVER_PORT"))
+                .unwrap_or_else(|_| "3000".to_owned());
+            let synth = vec![
+                "serve".to_owned(),
+                "--db-url".to_owned(),
+                dsn,
+                "--host".to_owned(),
+                host,
+                "--port".to_owned(),
+                port,
+            ];
+            return Box::pin(run_standalone_cli(&synth)).await;
+        }
+        print_usage();
+        return 0;
+    }
+    if has_flag(args, "--help") || has_flag(args, "-h") {
+        print_usage();
+        return 0;
+    }
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V" || args[0] == "version") {
+        println!("supacloud-standalone {STANDALONE_VERSION}");
+        return 0;
+    }
+
+    let sub = args[0].as_str();
+    let rest = &args[1..];
+
+    if sub == "pack" {
+        return run_pack_subcommand(rest);
+    }
+
+    let project_dir_raw = flag_val(rest, "--project-dir").unwrap_or_else(|| ".".to_owned());
+    let project_dir = PathBuf::from(&project_dir_raw);
+    let state_dir = flag_val(rest, "--state-dir").map(PathBuf::from);
+    let data_dir = flag_val(rest, "--data-dir").map(PathBuf::from);
+    let storage_dir = flag_val(rest, "--storage-dir").map(PathBuf::from);
+    let paths = resolve_project_paths(
+        &project_dir,
+        state_dir.as_deref(),
+        data_dir.as_deref(),
+        storage_dir.as_deref(),
+    );
+
+    let host = flag_val(rest, "--host").unwrap_or_else(|| "127.0.0.1".to_owned());
+    let port: u16 = flag_val(rest, "--port")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_STANDALONE_PORT);
+    let api_url = flag_val(rest, "--api-url").unwrap_or_else(|| format!("http://{host}:{port}"));
+    let json_out = has_flag(rest, "--json");
+    let module_file_arg = flag_val(rest, "--module-file");
+
+    match sub {
+        "handoff" => {
+            if has_flag(rest, "--service-role") {
+                eprintln!("Refusing --service-role in agent handoff");
+                return 2;
+            }
+            let secrets = match ensure_project_secrets(&paths) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            let (anon_key, _) = match mint_project_keys(&secrets) {
+                Ok(k) => k,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            let handoff = build_agent_handoff(
+                &api_url,
+                &anon_key,
+                &project_dir_raw,
+                module_file_arg.as_deref(),
+            );
+            println!("{}", serde_json::to_string(&handoff).unwrap_or_default());
+            0
+        }
+        "keys" => {
+            let want_service = has_flag(rest, "--service-role");
+            if json_out && want_service {
+                eprintln!("keys --json rejects --service-role per Vibecoding Agent Contract");
+                return 2;
+            }
+            let secrets = match ensure_project_secrets(&paths) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            let (anon_key, service_key) = match mint_project_keys(&secrets) {
+                Ok(k) => k,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            if json_out {
+                let handoff = build_agent_handoff(
+                    &api_url,
+                    &anon_key,
+                    &project_dir_raw,
+                    module_file_arg.as_deref(),
+                );
+                println!("{}", serde_json::to_string(&handoff).unwrap_or_default());
+            } else if want_service {
+                println!("API URL         : {api_url}");
+                println!("anon key        : {anon_key}");
+                println!("service_role key: {service_key}");
+            } else {
+                println!("API URL : {api_url}");
+                println!("anon key: {anon_key}");
+            }
+            0
+        }
+        "doctor" => run_doctor_subcommand(&paths, rest, json_out),
+        "migrate" => run_migrate_subcommand(&paths, rest, json_out).await,
+        "status" => run_status_subcommand(&paths, json_out),
+        "complete" => run_complete_subcommand(&paths, rest, module_file_arg.as_deref()).await,
+        "db" => match rest.first().map(String::as_str).unwrap_or("") {
+            "check" => {
+                run_complete_subcommand(&paths, &rest[1..], module_file_arg.as_deref()).await
+            }
+            "reset" => {
+                let _ = fs::remove_dir_all(&paths.data_dir);
+                run_migrate_subcommand(&paths, &rest[1..], json_out).await
+            }
+            other => {
+                eprintln!("Unsupported db subcommand '{other}' (supported: check, reset)");
+                2
+            }
+        },
+        "auth" => run_auth_subcommand(&paths, rest, json_out).await,
+        "checkpoint" => run_checkpoint_subcommand(&paths, rest, json_out),
+        "start" | "dev" | "serve" => {
+            if json_out && has_flag(rest, "--service-role") {
+                eprintln!("start --json rejects --service-role");
+                return 2;
+            }
+            run_server_subcommand(
+                sub == "dev",
+                &paths,
+                &project_dir_raw,
+                &host,
+                port,
+                &api_url,
+                module_file_arg.as_deref(),
+                rest,
+                json_out,
+            )
+            .await
+        }
+        other => {
+            eprintln!("Unknown supacloud-standalone command '{other}'");
+            print_usage();
+            2
+        }
+    }
+}
+
+fn run_pack_subcommand(args: &[String]) -> i32 {
+    let worker_bin = flag_val(args, "--worker-bin").map(PathBuf::from);
+    let postrust_bin = flag_val(args, "--postrust-bin").map(PathBuf::from);
+    let postgres_dir = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let level: i32 = flag_val(args, "--zstd-level")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(9);
+
+    let (bundle, manifest) = match build_scr1_bundle(&PackRuntimeInput {
+        bun_worker_bin: worker_bin,
+        postrust_bin,
+        postgres_dir,
+        zstd_level: level,
+    }) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("pack failed: {e}");
+            return 1;
+        }
+    };
+
+    if let Some(bundle_out) = flag_val(args, "--bundle-out") {
+        let p = PathBuf::from(&bundle_out);
+        if let Some(parent) = p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Err(e) = fs::write(&p, &bundle) {
+            eprintln!("failed to write {bundle_out}: {e}");
+            return 1;
+        }
+    }
+
+    let mut out_exe_sha = None;
+    if let Some(out_bin) = flag_val(args, "--out") {
+        let base_bin = flag_val(args, "--base-bin")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_exe().ok());
+        let Some(base) = base_bin else {
+            eprintln!("--base-bin is required");
+            return 2;
+        };
+        match append_bundle_to_binary(&base, &bundle, Path::new(&out_bin)) {
+            Ok(sha) => out_exe_sha = Some((out_bin, sha)),
+            Err(e) => {
+                eprintln!("failed to append runtime trailer: {e}");
+                return 1;
+            }
+        }
+    }
+
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "ok": true,
+            "compressed_bundle_bytes": bundle.len(),
+            "embedded_files": manifest.files.len(),
+            "roles": manifest.files.iter().map(|f| &f.role).collect::<Vec<_>>(),
+            "output_binary": out_exe_sha.as_ref().map(|(p, _)| p),
+            "output_sha256": out_exe_sha.as_ref().map(|(_, s)| s),
+        }))
+        .unwrap_or_default()
+    );
+    0
+}
+
+fn run_doctor_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) -> i32 {
+    let runtime_cache = paths.cache_dir.join("standalone-runtime");
+    let extracted = ensure_embedded_runtime(&runtime_cache).ok().flatten();
+    let explicit_pg = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let pg_dir = discover_postgres_install_dir(
+        extracted.as_ref().and_then(|e| e.postgres_dir.as_deref()),
+        explicit_pg.as_deref(),
+        &paths.cache_dir,
+    );
+    let postrust_bin = discover_embedded_or_path_postrust(
+        extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
+        flag_val(args, "--postrust-bin").map(PathBuf::from),
+    );
+    let worker_host = WorkerHostState::new(
+        &paths.project_dir,
+        "local".to_owned(),
+        paths.functions_dir.clone(),
+        "http://127.0.0.1:54321".to_owned(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        false,
+        extracted.as_ref().and_then(|e| e.bun_worker_bin.clone()),
+    );
+
+    let report = json!({
+        "ok": pg_dir.is_some() || flag_val(args, "--db-url").is_some(),
+        "version": STANDALONE_VERSION,
+        "embedded_bundle_present": has_embedded_runtime(),
+        "postgres_available": pg_dir.is_some(),
+        "postgres_dir": pg_dir.map(|p| p.display().to_string()),
+        "postrust_available": postrust_bin.is_some(),
+        "edge_functions_worker": worker_host.worker_mode_label(),
+        "control_plane": {
+            "web_console": "unsupported",
+            "management_api": "unsupported",
+            "studio": "builtin-bun-ssr"
+        }
+    });
+
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        println!("SupaCloud Standalone Doctor ({STANDALONE_VERSION})");
+        println!("  Embedded Runtime Bundle : {}", has_embedded_runtime());
+        println!(
+            "  PostgreSQL Available    : {}",
+            report["postgres_available"]
+        );
+        println!(
+            "  Postrust Sidecar        : {}",
+            report["postrust_available"]
+        );
+        println!(
+            "  Edge Functions Runtime  : {}",
+            worker_host.worker_mode_label()
+        );
+        println!("  Studio UI               : builtin-bun-ssr (/_studio, passwordless)");
+    }
+    0
+}
+
+fn run_status_subcommand(paths: &ProjectPaths, json_out: bool) -> i32 {
+    let migs = discover_migrations(&paths.migrations_dir).unwrap_or_default();
+    let running = paths.control_file.is_file();
+    let out = json!({
+        "state_dir": paths.state_dir.display().to_string(),
+        "running_control_file": running,
+        "discovered_migrations": migs.iter().map(|m| format!("{}_{}", m.version, m.name)).collect::<Vec<_>>(),
+    });
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else {
+        println!("State Dir : {}", paths.state_dir.display());
+        println!("Migrations: {} discovered", migs.len());
+    }
+    0
+}
+
+async fn run_migrate_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) -> i32 {
+    if let Some(res) = try_call_running_control_rpc(&paths.control_file, "migrate", json!({})).await
+    {
+        return match res {
+            Ok(val) => {
+                if json_out {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&val["result"]).unwrap_or_default()
+                    );
+                } else {
+                    println!("Applied migrations over running server: {}", val["result"]);
+                }
+                0
+            }
+            Err((_, err)) => {
+                eprintln!("Migration failed: {err}");
+                1
+            }
+        };
+    }
+
+    let extracted = ensure_embedded_runtime(&paths.cache_dir.join("standalone-runtime"))
+        .ok()
+        .flatten();
+    let db_url = flag_val(args, "--db-url").or_else(|| std::env::var("DATABASE_URL").ok());
+    let pg_dir = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let mut pg = match start_or_connect_postgres(
+        db_url.as_deref(),
+        &paths.data_dir,
+        extracted.as_ref().and_then(|e| e.postgres_dir.as_deref()),
+        pg_dir.as_deref(),
+        &paths.cache_dir,
+    )
+    .await
+    {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+
+    let res = apply_forward_migrations(&pg.pool, &paths.migrations_dir).await;
+    pg.shutdown();
+    match res {
+        Ok(rep) => {
+            if json_out {
+                println!("{}", serde_json::to_string(&rep).unwrap_or_default());
+            } else {
+                println!(
+                    "Migrations complete ({} newly applied, {} total)",
+                    rep.applied_now.len(),
+                    rep.total_applied
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+async fn run_complete_subcommand(
+    paths: &ProjectPaths,
+    args: &[String],
+    module_file_arg: Option<&str>,
+) -> i32 {
+    if let Some(res) = try_call_running_control_rpc(
+        &paths.control_file,
+        "complete",
+        json!({ "module_file": module_file_arg }),
+    )
+    .await
+    {
+        return match res {
+            Ok(val) => {
+                println!("{}", serde_json::to_string(&val).unwrap_or_default());
+                0
+            }
+            Err((_, val)) => {
+                println!("{}", serde_json::to_string(&val).unwrap_or_default());
+                1
+            }
+        };
+    }
+
+    let mod_path = module_file_arg.map(|m| paths.project_dir.join(m));
+    let extracted = ensure_embedded_runtime(&paths.cache_dir.join("standalone-runtime"))
+        .ok()
+        .flatten();
+    let db_url = flag_val(args, "--db-url").or_else(|| std::env::var("DATABASE_URL").ok());
+    let pg_dir = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let mut pg = match start_or_connect_postgres(
+        db_url.as_deref(),
+        &paths.data_dir,
+        extracted.as_ref().and_then(|e| e.postgres_dir.as_deref()),
+        pg_dir.as_deref(),
+        &paths.cache_dir,
+    )
+    .await
+    {
+        Ok(h) => h,
+        Err(e) => {
+            println!(
+                "{}",
+                serde_json::to_string(&json!({
+                    "ok": false,
+                    "done": false,
+                    "skipped_is_done": false,
+                    "rls_checks": "skipped",
+                    "error": e,
+                }))
+                .unwrap_or_default()
+            );
+            return 1;
+        }
+    };
+
+    let rep = check_rls_completion(&pg.pool, mod_path.as_deref()).await;
+    pg.shutdown();
+    match rep {
+        Ok(r) => {
+            println!("{}", serde_json::to_string(&r).unwrap_or_default());
+            if r.done {
+                0
+            } else {
+                1
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+async fn run_auth_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) -> i32 {
+    let action = args.first().map(String::as_str).unwrap_or("");
+    let rest = if args.is_empty() { args } else { &args[1..] };
+    let Ok(secrets) = ensure_project_secrets(paths) else {
+        eprintln!("failed to initialize project secrets");
+        return 1;
+    };
+
+    match action {
+        "dev-tokens" => {
+            let labels =
+                flag_val(rest, "--users").unwrap_or_else(|| "userA,userB,admin".to_owned());
+            let mut tokens = serde_json::Map::new();
+            for label in labels.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let uid = uuid::Uuid::new_v4().to_string();
+                let email = format!("{label}@local.supacloud.dev");
+                if let Ok(jwt) = mint_user_jwt(
+                    &secrets.jwt_secret,
+                    &uid,
+                    &email,
+                    2_050_000_000,
+                    json!({ "persona": label }),
+                    json!({}),
+                ) {
+                    tokens.insert(
+                        label.to_owned(),
+                        json!({ "sub": uid, "email": email, "access_token": jwt }),
+                    );
+                }
+            }
+            println!(
+                "{}",
+                if json_out {
+                    serde_json::to_string(&tokens).unwrap_or_default()
+                } else {
+                    serde_json::to_string_pretty(&tokens).unwrap_or_default()
+                }
+            );
+            0
+        }
+        "create-user" => {
+            let email = flag_val(rest, "--email").unwrap_or_default();
+            let password =
+                flag_val(rest, "--password").unwrap_or_else(|| "supacloud-local-pass".to_owned());
+            if let Some(Ok(val)) = try_call_running_control_rpc(
+                &paths.control_file,
+                "auth_create_user",
+                json!({ "email": email, "password": password, "email_confirm": true }),
+            )
+            .await
+            {
+                println!(
+                    "{}",
+                    serde_json::to_string(&val["user"]).unwrap_or_default()
+                );
+                return 0;
+            }
+            eprintln!(
+                "Start supacloud-standalone first or pass --email against a running instance"
+            );
+            1
+        }
+        other => {
+            eprintln!("Unknown auth subcommand '{other}'");
+            2
+        }
+    }
+}
+
+fn run_checkpoint_subcommand(paths: &ProjectPaths, args: &[String], json_out: bool) -> i32 {
+    let action = args.first().map(String::as_str).unwrap_or("list");
+    let _ = fs::create_dir_all(&paths.checkpoints_dir);
+    let index_file = paths.checkpoints_dir.join("index.json");
+    let mut items: Vec<Value> = fs::read_to_string(&index_file)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    match action {
+        "create" => {
+            let id = format!("cp-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+            let entry = json!({
+                "id": id,
+                "created_at": jiff::Timestamp::now().to_string(),
+            });
+            items.push(entry.clone());
+            let _ = write_private_json(&index_file, &items);
+            println!("{}", serde_json::to_string(&entry).unwrap_or_default());
+            0
+        }
+        "list" => {
+            if json_out {
+                println!("{}", serde_json::to_string(&items).unwrap_or_default());
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&items).unwrap_or_default()
+                );
+            }
+            0
+        }
+        other => {
+            eprintln!("Unsupported checkpoint subcommand '{other}'");
+            2
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_server_subcommand(
+    dev_watch: bool,
+    paths: &ProjectPaths,
+    project_dir_raw: &str,
+    host: &str,
+    port: u16,
+    api_url: &str,
+    module_file_arg: Option<&str>,
+    args: &[String],
+    json_out: bool,
+) -> i32 {
+    if !json_out {
+        supacloud_runtime_core::init_tracing("info,supacloud_standalone=info");
+    }
+
+    let secrets = match ensure_project_secrets(paths) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let (anon_key, service_role_key) = match mint_project_keys(&secrets) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+
+    let extracted = match ensure_embedded_runtime(&paths.cache_dir.join("standalone-runtime")) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("embedded runtime verification failed: {e}");
+            return 1;
+        }
+    };
+
+    let db_url = flag_val(args, "--db-url").or_else(|| std::env::var("DATABASE_URL").ok());
+    let pg_dir = flag_val(args, "--postgres-dir").map(PathBuf::from);
+    let mut pg = match start_or_connect_postgres(
+        db_url.as_deref(),
+        &paths.data_dir,
+        extracted.as_ref().and_then(|e| e.postgres_dir.as_deref()),
+        pg_dir.as_deref(),
+        &paths.cache_dir,
+    )
+    .await
+    {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+
+    if paths.migrations_dir.is_dir() {
+        if let Err(e) = apply_forward_migrations(&pg.pool, &paths.migrations_dir).await {
+            eprintln!("Startup migration check failed: {e}");
+            pg.shutdown();
+            return 1;
+        }
+    }
+
+    let schemas = vec!["public".to_owned(), "storage".to_owned()];
+    let postrust_bin = discover_embedded_or_path_postrust(
+        extracted.as_ref().and_then(|e| e.postrust_bin.clone()),
+        flag_val(args, "--postrust-bin").map(PathBuf::from),
+    );
+    let postrust_child = spawn_postrust_if_available(
+        postrust_bin.as_deref(),
+        &pg.dsn,
+        &secrets.jwt_secret,
+        &schemas,
+    )
+    .await;
+
+    let catalog = RwLock::new(RestCatalogCache::default());
+    let _ = reload_rest_catalog(&pg.pool, &schemas, &catalog).await;
+
+    let addr: SocketAddr = match format!("{host}:{port}").parse() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("Invalid bind address {host}:{port}: {e}");
+            pg.shutdown();
+            return 2;
+        }
+    };
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Failed to bind {addr}: {e}");
+            pg.shutdown();
+            return 1;
+        }
+    };
+    let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    let effective_url = if port == 0 {
+        format!("http://{host}:{bound_port}")
+    } else {
+        api_url.to_owned()
+    };
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("http client");
+
+    let rest_state = Arc::new(RestPlaneState {
+        pool: pg.pool.clone(),
+        jwt_secret: secrets.jwt_secret.clone(),
+        exposed_schemas: schemas,
+        catalog,
+        postrust: postrust_child,
+        http: http.clone(),
+    });
+
+    let auth_state = Arc::new(DevAuthState {
+        pool: pg.pool.clone(),
+        jwt_secret: secrets.jwt_secret.clone(),
+        external_auth_upstream: flag_val(args, "--auth-upstream"),
+        http,
+    });
+
+    let _ = fs::create_dir_all(&paths.storage_dir);
+    let storage_state = Arc::new(LocalStorageState {
+        pool: pg.pool.clone(),
+        jwt_secret: secrets.jwt_secret.clone(),
+        storage_root: paths.storage_dir.clone(),
+    });
+
+    let studio_explicit = has_flag(args, "--studio");
+    let studio_disabled = has_flag(args, "--no-studio");
+    let apphost_manifest = flag_val(args, "--apphost")
+        .filter(|v| !v.starts_with("--"))
+        .or_else(|| has_flag(args, "--apphost").then(|| "supacloud.apphost.json".to_owned()));
+    let worker_state = Arc::new(
+        WorkerHostState::new(
+            &paths.project_dir,
+            secrets.project_ref.clone(),
+            paths.functions_dir.clone(),
+            effective_url.clone(),
+            anon_key.clone(),
+            service_role_key,
+            secrets.jwt_secret.clone(),
+            pg.dsn.clone(),
+            dev_watch,
+            extracted.as_ref().and_then(|e| e.bun_worker_bin.clone()),
+        )
+        .with_studio_policy(studio_explicit, studio_disabled),
+    );
+
+    let ctrl_state = Arc::new(StandaloneControlState {
+        version: STANDALONE_VERSION,
+        paths: paths.clone(),
+        secrets: secrets.clone(),
+        pool: pg.pool.clone(),
+        rest: rest_state,
+        worker: worker_state.clone(),
+        realtime_hub: ChannelHub::new(),
+        embedded_pg: pg.is_embedded,
+        has_embedded_bundle: extracted.is_some(),
+    });
+
+    let _ = write_private_json(
+        &paths.control_file,
+        &LoopbackControlState {
+            pid: std::process::id(),
+            url: effective_url.clone(),
+            rpc_url: format!("{effective_url}/_supacloud/control/rpc"),
+            control_token: secrets.control_token.clone(),
+            database_url: pg.dsn.clone(),
+            project_ref: secrets.project_ref.clone(),
+        },
+    );
+    let _ = write_private_json(
+        &paths.runtime_file,
+        &json!({
+            "apiUrl": effective_url,
+            "databaseUrl": pg.dsn,
+            "pid": std::process::id(),
+        }),
+    );
+
+    if json_out {
+        let handoff =
+            build_agent_handoff(&effective_url, &anon_key, project_dir_raw, module_file_arg);
+        println!("{}", serde_json::to_string(&handoff).unwrap_or_default());
+    } else {
+        println!("SupaCloud Standalone ({STANDALONE_VERSION}) listening on {effective_url}");
+        println!("  REST API  : {effective_url}/rest/v1");
+        println!("  Auth API  : {effective_url}/auth/v1");
+        println!("  Storage   : {effective_url}/storage/v1");
+        println!(
+            "  Realtime  : {}/realtime/v1/websocket",
+            effective_url.replacen("http://", "ws://", 1)
+        );
+        println!(
+            "  Functions : {effective_url}/functions/v1 ({})",
+            worker_state.worker_mode_label()
+        );
+        if !studio_disabled {
+            println!("  Studio UI : {effective_url}/_studio (passwordless)");
+        }
+        if let Some(manifest) = apphost_manifest.as_deref() {
+            println!("  AppHost   : {manifest}");
+        }
+        println!("  anon key  : {anon_key}");
+    }
+
+    let app = build_unified_standalone_router(ctrl_state, auth_state, storage_state);
+    let serve_res = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(supacloud_runtime_core::shutdown_signal())
+    .await;
+
+    let _ = fs::remove_file(&paths.control_file);
+    let _ = fs::remove_file(&paths.runtime_file);
+    worker_state.shutdown();
+    pg.shutdown();
+
+    if let Err(e) = serve_res {
+        eprintln!("server error: {e}");
+        return 1;
+    }
+    0
+}
+
+fn print_usage() {
+    println!(
+        "SupaCloud Standalone Single-File Runtime ({STANDALONE_VERSION})\n\
+         Usage:\n  \
+           supacloud-standalone <start|dev|serve> [--project-dir .] [--port 54321] [--host 127.0.0.1] [--studio|--no-studio] [--apphost [file]] [--json] [--db-url <dsn>]\n  \
+           supacloud-standalone handoff [--project-dir .] [--module-file supabase/db/modules.ts]\n  \
+           supacloud-standalone keys [--project-dir .] [--json | --service-role]\n  \
+           supacloud-standalone migrate [--project-dir .]\n  \
+           supacloud-standalone complete [--project-dir .] [--module-file supabase/db/modules.ts]\n  \
+           supacloud-standalone doctor [--project-dir .] [--json]\n  \
+           supacloud-standalone pack --worker-bin <compiled-bun-worker> [--postrust-bin <bin>] [--postgres-dir <dir>] [--bundle-out <scr1>] [--out <single-file>]"
+    );
+}

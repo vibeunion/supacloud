@@ -1,0 +1,151 @@
+name: Standalone Single-File Binary
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "dev"]
+    paths:
+      - "crates/standalone/**"
+      - "packages/edge-runtime/standalone-*"
+      - "scripts/build-standalone-single-file.ts"
+      - ".github/workflows/standalone-single-file.yml"
+  pull_request:
+    paths:
+      - "crates/standalone/**"
+      - "packages/edge-runtime/standalone-*"
+      - "scripts/build-standalone-single-file.ts"
+      - ".github/workflows/standalone-single-file.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standalone-single-file-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUN_VERSION: "1.5.0"
+
+jobs:
+  build-standalone:
+    name: Single-File Standalone (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-24.04
+            target: linux-x64
+            rust_target: x86_64-unknown-linux-gnu
+            can_exec_smoke: true
+          - name: linux-arm64
+            os: ubuntu-24.04
+            target: linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
+            can_exec_smoke: false
+          - name: macos-arm64
+            os: macos-15
+            target: darwin-arm64
+            rust_target: aarch64-apple-darwin
+            can_exec_smoke: true
+          - name: macos-amd64
+            os: macos-15
+            target: darwin-x64
+            rust_target: x86_64-apple-darwin
+            can_exec_smoke: false
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install Linux build and cross-compile prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -y pkg-config protobuf-compiler cmake clang gcc-aarch64-linux-gnu g++-aarch64-linux-gnu file
+
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Ensure requested Rust target is installed
+        shell: bash
+        run: rustup target add "${{ matrix.rust_target }}"
+
+      - name: Restore Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+          shared-key: standalone-single-file-${{ matrix.name }}
+
+      - name: Install edge-runtime dependencies
+        working-directory: packages/edge-runtime
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+
+      - name: Build single-file standalone executable with embedded SCR1 BunJS + Studio worker
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+        run: |
+          bun run scripts/build-standalone-single-file.ts \
+            --target "${{ matrix.target }}" \
+            --out "dist/supacloud-standalone-${{ matrix.name }}"
+          chmod 0755 "dist/supacloud-standalone-${{ matrix.name }}"
+          file "dist/supacloud-standalone-${{ matrix.name }}"
+
+      - name: Smoke single-file binary without system bun on PATH
+        if: matrix.can_exec_smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$PWD/dist/supacloud-standalone-${{ matrix.name }}"
+          ENV_PATH="/usr/bin:/bin"
+          PATH="$ENV_PATH" "$BIN" --version
+          DOCTOR_JSON="$(PATH="$ENV_PATH" "$BIN" doctor --json)"
+          printf '%s\n' "$DOCTOR_JSON"
+          printf '%s\n' "$DOCTOR_JSON" | grep -q '"embedded_bundle_present": true'
+          printf '%s\n' "$DOCTOR_JSON" | grep -q '"edge_functions_worker": "embedded-bun-compiled"'
+          printf '%s\n' "$DOCTOR_JSON" | grep -q '"studio": "builtin-bun-ssr"'
+
+      - name: Generate SHA-256 checksum
+        working-directory: dist
+        shell: bash
+        run: |
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "supacloud-standalone-${{ matrix.name }}" > "supacloud-standalone-${{ matrix.name }}.sha256"
+          else
+            shasum -a 256 "supacloud-standalone-${{ matrix.name }}" > "supacloud-standalone-${{ matrix.name }}.sha256"
+          fi
+
+      - name: Attest single-file standalone artifact on main push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/supacloud-standalone-${{ matrix.name }}
+
+      - name: Upload single-file standalone artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: supacloud-standalone-${{ matrix.name }}
+          path: |
+            dist/supacloud-standalone-${{ matrix.name }}
+            dist/supacloud-standalone-${{ matrix.name }}.sha256
+          retention-days: 14
+          if-no-files-found: error

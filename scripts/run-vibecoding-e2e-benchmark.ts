@@ -5,9 +5,9 @@ import { pathToFileURL } from "node:url";
 import * as ts from "../packages/compiler/src/typescript";
 import { QueryClient } from "../packages/query/node_modules/@tanstack/query-core";
 import {
-  createBackend,
-  type LiteBackend,
-} from "../packages/supacloud-lite/src/runtime/index";
+  createPgliteEvalBackend as createBackend,
+  type PgliteEvalBackend as LiteBackend,
+} from "./lib/pglite-eval-backend";
 import {
   createLiteDevHost,
   type CompiledModule,

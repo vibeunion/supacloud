@@ -6,7 +6,6 @@ pub mod capability;
 pub mod data_kernels;
 pub mod frontend_plane;
 pub mod gateway;
-pub mod lite_dataplane;
 pub mod locks;
 pub mod pgredis;
 pub mod sdk_proxy;

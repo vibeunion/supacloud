@@ -33,7 +33,7 @@ import { initializeAppProject } from "../packages/cli/src/shared/tools/app-start
 import { runAppTool } from "../packages/cli/src/shared/tools/app-tools";
 import { runHostedCompatPreflight } from "../packages/cli/src/shared/tools/hosted-compat-preflight";
 import { analyzeVibecodingProject } from "../packages/cli/src/shared/tools/vibecoding-diagnostics";
-import { createBackend, type LiteBackend } from "../packages/supacloud-lite/src/runtime/index";
+import { createPgliteEvalBackend as createBackend, type PgliteEvalBackend as LiteBackend } from "./lib/pglite-eval-backend";
 import {
   EXTENDED_MULTI_TURN_STAGES,
   evaluateExtendedMultiTurnRun,

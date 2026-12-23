@@ -1572,8 +1572,8 @@ describe("generate：client.ts 与 permissions.ts 端到端代码生成", () => 
   test("relativeImportPath handles Windows and POSIX paths", () => {
     expect(
       relativeImportPath(
-        "D:\\a\\supacloud\\supacloud\\packages\\supacloud-lite\\test\\fixtures\\starter\\generated",
-        "D:\\a\\supacloud\\supacloud\\packages\\supacloud-lite\\test\\fixtures\\starter\\src\\review\\review.service.ts",
+        "D:\\a\\supacloud\\supacloud\\packages\\standalone\\test\\fixtures\\starter\\generated",
+        "D:\\a\\supacloud\\supacloud\\packages\\standalone\\test\\fixtures\\starter\\src\\review\\review.service.ts",
       ),
     ).toBe("../src/review/review.service");
 

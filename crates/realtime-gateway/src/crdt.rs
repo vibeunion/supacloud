@@ -1451,21 +1451,17 @@ mod tests {
         assert!(persisted_ascii.contains("FromLite;"));
         assert!(persisted_ascii.contains("FromGateway;"));
 
-        // Also verify `sc_realtime_core_yrs_merge_v2` decodes the persisted bytes directly!
-        let mut packed = Vec::with_capacity(4 + persisted.snapshot.len());
-        packed.extend_from_slice(&(persisted.snapshot.len() as u32).to_le_bytes());
-        packed.extend_from_slice(&persisted.snapshot);
-        unsafe {
-            let buf = supacloud_realtime_core::ffi::sc_realtime_core_yrs_merge_v2(
-                packed.as_ptr(),
-                packed.len(),
-            );
-            assert!(
-                !buf.is_null(),
-                "persisted snapshot must be valid raw Yjs v1 bytea"
-            );
-            supacloud_realtime_core::ffi::sc_realtime_core_buffer_free(buf);
-        }
+        // Also verify `CrdtRoomState` decodes the persisted raw Yjs v1 bytes directly!
+        let mut verifier = CrdtRoomState::new("verify-doc", CrdtMode::BinaryBase64);
+        verifier
+            .merge_persisted_bytes(&persisted.snapshot, persisted.revision)
+            .expect("persisted snapshot must be valid raw Yjs v1 bytea");
+        let verified_bytes = verifier
+            .encode_yjs_state_bytes()
+            .expect("decoded yjs state bytes");
+        let verified_ascii = String::from_utf8_lossy(&verified_bytes);
+        assert!(verified_ascii.contains("FromLite;"));
+        assert!(verified_ascii.contains("FromGateway;"));
 
         // 5. Phoenix CRDT channel join wakes the scaled-to-zero room and receives compacted bytes!
         let (replayed, phoenix_lease) = hub

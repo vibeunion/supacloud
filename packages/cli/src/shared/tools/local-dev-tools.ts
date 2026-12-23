@@ -82,6 +82,7 @@ export const localDevToolSchema = {
 export function findDefaultAppHostManifest(projectDir: string): string | undefined {
     const candidates = [
         join(projectDir, "supacloud.apphost.json"),
+        join(projectDir, ".supacloud", "apphost.json"),
         join(projectDir, ".supacloud-lite", "apphost.json"),
     ];
     return candidates.find((candidate) => existsSync(candidate));

@@ -39,11 +39,11 @@ interface LiteDatabaseHandle {
 async function loadLiteDatabase(): Promise<{
   create(dataDir: string): Promise<LiteDatabaseHandle>;
 }> {
-  const liteDbPath = resolve(import.meta.dir, "../../supacloud-lite/src/runtime/db/database.ts");
-  const mod = (await import(pathToFileURL(liteDbPath).href)) as {
-    Database: { create(dataDir: string): Promise<LiteDatabaseHandle> };
+  const harnessPath = resolve(import.meta.dir, "../../testing/src/pglite-harness.ts");
+  const mod = (await import(pathToFileURL(harnessPath).href)) as {
+    PgliteTestDatabase: { create(dataDir: string): Promise<LiteDatabaseHandle> };
   };
-  return mod.Database;
+  return mod.PgliteTestDatabase;
 }
 
 const APP_ID = "11111111-2222-4333-8444-555555555555";

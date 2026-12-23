@@ -510,15 +510,6 @@ test('CLI publication synchronizes and prepares the compiler before installing',
   assert.match(cli, /sync-compiler-dependency\.mjs[\s\S]*prepare-command-package\.mjs[\s\S]*bun install --lockfile-only/);
 });
 
-test('lite publication builds sibling command packages before typecheck', () => {
-  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
-  const start = workflow.indexOf('- name: Publish SupaCloud Lite to NPM');
-  const end = workflow.indexOf('\n      - name:', start + 1);
-  const block = workflow.slice(start, end);
-  assert.match(block, /build-command-dependencies\.ts supacloud-lite/);
-  assert.match(block, /bun install --frozen-lockfile[\s\S]*cd \.\.\/db-zenstack && bun install --force --frozen-lockfile/);
-  assert.match(block, /bun run check/);
-});
 
 test('worker publication rewrites the local delivery dependency before build', () => {
   /** @param {string} name */
@@ -662,42 +653,6 @@ test('elysia publication checks the registry after the dependency rewrite and be
   assert.match(source, /await assertPublishedDependencies\(result\.required\);\n {2}if \(candidate\['name'\] === '@supacloud\/elysia' \|\| candidate\['name'\] === '@supacloud\/host'\) await assertElysiaAppPublication\(directory, result\.package\);\n {2}await writeFile/);
 });
 
-test('Lite publishes a current exact database dependency after database publication', () => {
-  /** @param {string} name */
-  const readPackage = (name) => JSON.parse(readFileSync(new URL(`../../packages/${name}/package.json`, import.meta.url), 'utf8'));
-  const names = ['contracts', 'commands', 'db', 'app', 'host', 'elysia', 'compiler', 'delivery'];
-  const manifests = new Map(names.map((name) => {
-    const manifest = readPackage(name);
-    return [manifest.name, manifest];
-  }));
-  const candidate = readPackage('supacloud-lite');
-  assert.equal(candidate.dependencies['@supacloud/db'], 'file:../db');
-  assert.equal(candidate.overrides['@supacloud/db'], 'file:../db');
-  const prepared = prepareCommandPackage(candidate, manifests);
-  const dependencies = prepared.package['dependencies'];
-  assert.ok(isRecord(dependencies));
-  assert.equal(dependencies['@supacloud/db'], manifests.get('@supacloud/db').version);
-  assert.deepEqual(prepared.required, [`@supacloud/db@${manifests.get('@supacloud/db').version}`]);
-  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
-  const lite = workflow.indexOf('- name: Publish SupaCloud Lite to NPM');
-  assert.ok(lite > workflow.indexOf('- name: Publish database governance to NPM'));
-  const block = workflow.slice(lite).split('\n      - name:')[0] ?? '';
-  assert.match(block, /bun run check[\s\S]*prepare-command-package\.mjs[\s\S]*publish-npm-package\.mjs/);
-  assert.match(block, /git -C \"\$GITHUB_WORKSPACE\" archive HEAD \| tar -x -C \"\$build_root\"/);
-  assert.match(block, /cd \"\$build_root\/packages\/supacloud-lite\"/);
-  assert.doesNotMatch(block.split('prepare-command-package.mjs')[1] ?? '', /bun install/);
-  const script = readFileSync(new URL('./prepare-command-package.mjs', import.meta.url), 'utf8');
-  assert.match(script, /'supacloud-lite'/);
-  assert.match(script, /'@supacloud\/lite'/);
-});
-
-test('Realtime core download for Lite npm publication uses !cancelled() so earlier failures do not skip it', () => {
-  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
-  const download = workflow.split('- name: Download Realtime cores for the npm package\n')[1]?.split('\n      - name:')[0] ?? '';
-  assert.match(download, /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*needs\.stage-supacloud-lite-realtime-cores\.result == 'success'/);
-});
-
-
 test('native host is published before all npm consumers', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
   const host = workflow.indexOf('- name: Publish native host to NPM');
@@ -705,7 +660,7 @@ test('native host is published before all npm consumers', () => {
   const hostStep = workflow.slice(host).split('\n      - name:')[0] ?? '';
   assert.match(hostStep, /outputs\.host_released[\s\S]*inputs\.recover_npm/);
   assert.match(hostStep, /bun run build[\s\S]*prepare-command-package\.mjs[\s\S]*publish-npm-package\.mjs/);
-  for (const name of ['SupaCloud Lite', 'elysia adapter', 'cli']) {
+  for (const name of ['elysia adapter', 'cli']) {
     const start = workflow.indexOf(`- name: Publish ${name} to NPM`);
     assert.ok(start > host);
     assert.match(workflow.slice(start).split('\n      - name:')[0] ?? '', /steps\.publish_host\.outcome != 'failure'/);

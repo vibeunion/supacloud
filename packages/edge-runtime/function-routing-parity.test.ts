@@ -1,7 +1,7 @@
 /**
- * Pins the Edge Runtime's function routing rules to the shared parity vectors
- * that SupaCloud Lite tests also consume, so production and local runtimes
- * cannot drift on function-local URL rewriting or router detection.
+ * Pins the Edge Runtime's function routing rules to the canonical parity vectors
+ * so hosted and single-binary standalone runtimes cannot drift on function-local
+ * URL rewriting or router detection.
  */
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
@@ -17,7 +17,7 @@ interface RouterShape {
 
 const vectors = JSON.parse(
   await readFile(
-    join(import.meta.dir, "../supacloud-lite/parity/function-routing.vectors.json"),
+    join(import.meta.dir, "./function-routing.vectors.json"),
     "utf8",
   ),
 ) as {

@@ -44,7 +44,7 @@ enum DaemonPersonality {
     SqlImpact,
     DbGovernance,
     ProjectCli,
-    LiteDataplane,
+    Standalone,
     HostInstaller,
     BuildOfflineBundle,
     VerifyOfflineBundle,
@@ -90,7 +90,11 @@ fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
         "sql-impact" | "supacloud-sql-impact" => Some(DaemonPersonality::SqlImpact),
         "db-governance" | "supacloud-db" => Some(DaemonPersonality::DbGovernance),
         "project-cli" | "supacloud-cli" => Some(DaemonPersonality::ProjectCli),
-        "lite-dataplane" | "supacloud-dataplane" => Some(DaemonPersonality::LiteDataplane),
+        "standalone"
+        | "supacloud-standalone"
+        | "supacloud-lite"
+        | "lite-dataplane"
+        | "supacloud-dataplane" => Some(DaemonPersonality::Standalone),
         "host-installer" | "supacloud-installer" => Some(DaemonPersonality::HostInstaller),
         "build-offline-bundle" => Some(DaemonPersonality::BuildOfflineBundle),
         "verify-offline-bundle" => Some(DaemonPersonality::VerifyOfflineBundle),
@@ -148,7 +152,9 @@ fn detect_personality(
         "supacloud-sql-impact" => return Ok((DaemonPersonality::SqlImpact, false)),
         "supacloud-db" => return Ok((DaemonPersonality::DbGovernance, false)),
         "supacloud-cli" => return Ok((DaemonPersonality::ProjectCli, false)),
-        "supacloud-dataplane" => return Ok((DaemonPersonality::LiteDataplane, false)),
+        "supacloud-standalone" | "supacloud-lite" | "supacloud-dataplane" => {
+            return Ok((DaemonPersonality::Standalone, false))
+        }
         "supacloud-installer" => return Ok((DaemonPersonality::HostInstaller, false)),
         _ => {}
     }
@@ -496,11 +502,11 @@ fn main() {
             DaemonPersonality::DataGateway => {
                 supacloud_data_gateway::run_data_gateway_from_env().await;
             }
-            DaemonPersonality::LiteDataplane => {
-                supacloud_runtime_core::init_tracing("info,supacloud_data_gateway=debug");
-                exit_on_err(
-                    supacloud_data_gateway::lite_dataplane::run_lite_dataplane_from_env().await,
-                );
+            DaemonPersonality::Standalone => {
+                let code = supacloud_standalone::run_standalone_cli(&forwarded_args).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
             }
             DaemonPersonality::WorkerSupervisor => {
                 supacloud_worker_supervisor::run_worker_supervisor_from_env().await;
@@ -685,7 +691,11 @@ mod tests {
         );
         assert_eq!(
             detect_personality("/usr/local/bin/supacloud-dataplane", None).unwrap(),
-            (DaemonPersonality::LiteDataplane, false)
+            (DaemonPersonality::Standalone, false)
+        );
+        assert_eq!(
+            detect_personality("/usr/local/bin/supacloud-standalone", Some("start")).unwrap(),
+            (DaemonPersonality::Standalone, false)
         );
         assert_eq!(
             detect_personality("/usr/local/bin/supacloud-installer", Some("status")).unwrap(),

@@ -8,10 +8,6 @@ const additional = {
   '@supacloud/db': ['commands', 'compiler'],
   '@supacloud/elysia': ['supacloud-js'],
   '@supacloud/host': ['supacloud-js'],
-  // Lite's compatibility suite imports the source ZenStack model compiler.
-  // Keep that verification-only adapter out of the runtime dependency graph,
-  // but prepare its build before Lite typechecks.
-  '@supacloud/lite': ['supacloud-js', 'db-zenstack'],
   '@supacloud/js': ['compiler'],
 };
 export function verificationTargets(workspace, project) {
@@ -24,8 +20,8 @@ export function verificationTargets(workspace, project) {
     // The migration regression exercises the CLI's actual command validation.
     // Install that source consumer without adding it to the production DB graph.
     result.push({ projects: [resolveProject(workspace, 'cli').name], target: 'repo-install', params: 'ignore' });
-    // The ReBAC integration test executes against the Lite runtime database.
-    result.push({ projects: [resolveProject(workspace, 'supacloud-lite').name], target: 'repo-install', params: 'ignore' });
+    // The ReBAC integration test executes against the @supacloud/testing PGlite micro-harness.
+    result.push({ projects: [resolveProject(workspace, 'testing').name], target: 'repo-install', params: 'ignore' });
   }
   return result;
 }

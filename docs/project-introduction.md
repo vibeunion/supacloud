@@ -994,7 +994,7 @@ supacloud-cli database query --sql "select now()"
 | 备份与 PITR | [Pigsty Backup Operations](./pigsty-backup-operations.md) |
 | 与 Supabase 对比 | [SupaCloud vs Supabase](./supacloud-vs-supabase.md) |
 | 企业就绪 | [Enterprise Architecture Readiness](./enterprise-architecture-readiness.md) |
-| Lite | [SupaCloud Lite](../packages/supacloud-lite/README.md) |
+| Standalone | [SupaCloud Standalone](../README.zh-CN.md#supacloud-lite) |
 | 文档总索引 | [Documentation Index](./README.md) |
 
 ## 20. 总结

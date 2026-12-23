@@ -45,7 +45,7 @@ Son límites complementarios, no ediciones intercambiables:
 | Qué haces | Empieza aquí | Qué posee |
 | --- | --- | --- |
 | Construir una aplicación tipada con IA | [Application starter](docs/application-starter.md) | `@supacloud/app`, compilador, adaptador Elysia, contratos generados y ciclo local. |
-| Ejecutar un backend local-first o pequeño | [SupaCloud Lite](packages/supacloud-lite/README.md) | Bun + PGlite, un proyecto por proceso y su propio límite de almacenamiento y recuperación. |
+| Ejecutar un backend local-first o pequeño | [SupaCloud Standalone](#supacloud-lite) | Binario único en Rust (`crates/standalone`) + PostgreSQL por Unix Socket + worker BunJS integrado; un proyecto por proceso. |
 | Operar muchos proyectos aislados | [Operaciones de plataforma](docs/platform-operations.md) | Pigsty, Management API, Web Console, ciclo de vida, entrega y recuperación operativa. |
 | Instalar en un host Linux con air-gap | [Entrega offline air-gap](docs/offline-airgap-delivery.md) | Paquetes completos firmados para amd64/arm64, PostgreSQL incluido o externo, actualizaciones y rollback offline. |
 
@@ -128,22 +128,22 @@ bun run check
 Esto genera la pila forzada de compilador/Effect (`@supacloud/app`, compilador, Elysia, Effect) con `@supabase/supabase-js` como cliente del plano de datos. No es un despliegue de producción. Para un directorio solo de cliente, usa `supacloud app init --template client`. Sustituye los adaptadores de demo antes de la integración; ejecuta por separado la aceptación de negocio y de base de datos. El aprovisionamiento de Management API no compila este proyecto.
 
 <a id="supacloud-lite"></a>
-### Ejecutar SupaCloud Lite
+### Ejecutar SupaCloud Standalone (Binario Único)
 
-En un proyecto con estructura de Supabase CLI y una versión compatible de Bun:
+Compila o ejecuta el binario único `supacloud` en el directorio del proyecto:
 
 ```bash
-bun add @supacloud/lite
-bunx supacloud-lite start
+bun run scripts/build-standalone-single-file.ts --out dist/supacloud
+./dist/supacloud start --project-dir .
 ```
 
 En otra terminal, desde el mismo directorio:
 
 ```bash
-bunx supacloud-lite keys
+./dist/supacloud keys --project-dir .
 ```
 
-Usa la clave anónima con `@supabase/supabase-js`; nunca pongas la clave service-role en código del navegador. El estado predeterminado vive en `.supacloud-lite/`. Auth se ejecuta dentro de Bun, no en un sidecar GoTrue. Los despliegues persistentes usan el flujo documentado de `upgrade` y snapshots. Consulta la [guía de Lite](packages/supacloud-lite/README.md) para conocer la configuración, la compatibilidad y los límites de recuperación.
+Usa la clave anónima con `@supabase/supabase-js`; nunca pongas la clave service-role en código del navegador. El estado predeterminado vive en `.supacloud/`. PostgreSQL nativo se ejecuta mediante un Unix Domain Socket privado `0700` (`listen_addresses=''`), Realtime corre en Rust sin FFI y las Edge Functions usan el worker BunJS + `@supacloud/host` integrado sin requerir `bun` instalado en el host.
 
 <a id="human-entrypoints"></a>
 ### Usa la CLI correcta
@@ -221,7 +221,7 @@ Cada ruta valida el mismo contrato de solicitud y sondas de borde antes de medir
 | --- | --- |
 | Desarrollo de aplicaciones con IA | [Rutas doradas](docs/vibecoding-golden-paths.md) · [Application starter](docs/application-starter.md) · [Guía del framework](docs/application-framework.md) |
 | Operaciones de plataforma | [Baseline estable](docs/self-hosted-stable-baseline.md) · [Operaciones](docs/platform-operations.md) · [Entrega offline air-gap](docs/offline-airgap-delivery.md) · [Guía CLI](docs/cli-guide.md) |
-| Elección de runtime | [SupaCloud Lite](packages/supacloud-lite/README.md) · [Edge Runtime](docs/edge-runtime-guide.md) · [Funciones en segundo plano](docs/background-functions.md) |
+| Elección de runtime | [SupaCloud Standalone](#supacloud-lite) · [Edge Runtime](docs/edge-runtime-guide.md) · [Funciones en segundo plano](docs/background-functions.md) |
 | Datos y entrega | [Gobernanza de base de datos](docs/database-governance.md) · [S3 por proyecto](docs/project-scoped-s3.md) · [Alojamiento frontend](docs/frontend-hosting.md) |
 | Fiabilidad y recuperación | [Observabilidad](docs/observability.en.md) · [Backups y PITR](docs/pigsty-backup-operations.md) · [Evidencia de release](docs/release-evidence.md) |
 

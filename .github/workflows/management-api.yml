@@ -12,7 +12,7 @@ on:
       - "packages/supacloud-js/**"
       - "packages/query/**"
       - "packages/edge-runtime/**"
-      - "packages/supacloud-lite/**"
+      - "crates/standalone/**"
       - "packages/admin/**"
       - "packages/cli/**"
       - "packages/supacloud/**"
@@ -48,7 +48,6 @@ on:
       - ".github/scripts/**"
       - ".github/workflows/ai-review-merge.yml"
       - ".github/workflows/management-api.yml"
-      - ".github/workflows/supacloud-lite-full.yml"
       - ".github/workflows/release-please.yml"
       - "release-please-config.json"
       - ".release-please-manifest.json"
@@ -250,7 +249,7 @@ jobs:
           (cd packages/db && bun install --frozen-lockfile && bun run build)
           (cd packages/db-zenstack && bun install --force --frozen-lockfile)
           (cd packages/worker && bun install --frozen-lockfile)
-          (cd packages/supacloud-lite && bun install --frozen-lockfile)
+          (cd packages/testing && bun install --frozen-lockfile)
           (cd packages/compiler && bun install --frozen-lockfile --force && bun run build)
           bun run scripts/build-command-dependencies.ts host
           (cd packages/host && bun install --frozen-lockfile)
@@ -328,7 +327,7 @@ jobs:
               bun run ../../scripts/build-command-dependencies.ts cli
               bun install --frozen-lockfile
               (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build)
-              (cd ../supacloud-lite && bun install --frozen-lockfile)
+              (cd ../testing && bun install --frozen-lockfile)
               mkdir -p node_modules/@supacloud
               ln -sfn ../../../db-zenstack node_modules/@supacloud/db-zenstack
             typecheck_script: |
@@ -433,6 +432,7 @@ jobs:
               # scripts/lib/starter-source-fixture.ts and import its built entry,
               # so install and build its runtime output.
               (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
+              (cd ../testing && bun install --frozen-lockfile)
               bun x --no-install tsc -p tsconfig.commands.json
               bun run typecheck
               bun run typecheck:test
@@ -450,7 +450,7 @@ jobs:
               (cd ../app && bun install --frozen-lockfile && bun run build)
               (cd ../commands && bun install --frozen-lockfile && bun run build)
               (cd ../host && bun install --frozen-lockfile)
-              (cd ../supacloud-lite && bun install --frozen-lockfile)
+              (cd ../testing && bun install --frozen-lockfile)
               bun run typecheck
               bun run build
               bun test
@@ -580,51 +580,6 @@ jobs:
           retention-days: 3
           compression-level: 0
 
-  # Temporarily skipped until the unified update migration lands.
-  supacloud-lite-fast:
-    name: SupaCloud Lite (Fast)
-    if: ${{ false }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Restore Lite Bun package cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-fast-${{ hashFiles('packages/*/bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-fast-
-            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-
-
-      - name: Prepare Lite dependencies
-        working-directory: packages/supacloud-lite
-        run: |
-          bun run ../../scripts/build-command-dependencies.ts supacloud-lite
-          bun install --frozen-lockfile
-          (cd ../db-zenstack && bun install --force --frozen-lockfile)
-
-      - name: Run Lite fast checks
-        working-directory: packages/supacloud-lite
-        run: bun run check:fast
-
-      - name: Audit Lite dependencies
-        working-directory: packages/supacloud-lite
-        run: bun run ../../scripts/audit_dependencies.ts
-
   generate-sbom:
     name: Generate CycloneDX SBOM
     needs: [changes]
@@ -697,108 +652,6 @@ jobs:
         env:
           SUPACLOUD_COMMAND_TEST_URL: postgres://postgres:local-command-test-only@127.0.0.1:5432/supacloud_commands_test
         run: bun run verify:commands
-
-  # Temporarily skipped until the unified update migration lands.
-  supacloud-lite-windows:
-    name: SupaCloud Lite (Windows)
-    if: ${{ false }}
-    runs-on: windows-latest
-    timeout-minutes: 20
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Show runtime versions
-        run: |
-          node --version
-          bun --version
-
-      - name: Restore Windows Bun package cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-${{ hashFiles('packages/*/bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-lite-
-
-      - name: Prepare Windows Lite dependencies
-        shell: pwsh
-        working-directory: packages/supacloud-lite
-        run: |
-          bun run ../../scripts/build-command-dependencies.ts supacloud-lite
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          bun install --frozen-lockfile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location ../db-zenstack
-          bun install --frozen-lockfile
-          $dbz = $LASTEXITCODE
-          Pop-Location
-          if ($dbz -ne 0) { exit $dbz }
-
-      - name: Check SupaCloud Lite fast path on Windows
-        shell: pwsh
-        working-directory: packages/supacloud-lite
-        run: |
-          bun run check:fast
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Audit Windows Lite dependencies
-        shell: pwsh
-        working-directory: packages/supacloud-lite
-        run: |
-          bun run ../../scripts/audit_dependencies.ts
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-  # Temporarily skipped until the unified update migration lands.
-  supacloud-lite-standalone-native:
-    name: SupaCloud Lite Standalone (Native PostgreSQL)
-    if: ${{ false }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Restore Bun package cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('**/bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-${{ env.BUN_VERSION }}-
-
-      - name: Install dependencies
-        working-directory: packages/supacloud-lite
-        run: |
-          bun run ../../scripts/build-command-dependencies.ts supacloud-lite
-          bun install --frozen-lockfile
-
-      - name: Build Linux x64 standalone binary
-        working-directory: packages/supacloud-lite
-        run: bun run build:standalone:linux-x64
-
-      - name: Verify standalone native contracts
-        working-directory: packages/supacloud-lite
-        env:
-          SUPACLOUD_LITE_STANDALONE_BINARY: dist/standalone/supacloud-lite-linux-x64
-        run: bun run test:standalone:native
 
   docker-and-scripts-checks:
     name: Docker & Scripts Checks
@@ -899,7 +752,7 @@ jobs:
           cargo test --locked --manifest-path crates/Cargo.toml \
             -p supacloud-meta-db -p supacloud-control-bff -p supacloud-studio-host \
             -p supacloud-data-gateway -p supacloud-opsd -p supacloud-worker-supervisor \
-            -p supacloud-platformd
+            -p supacloud-platformd -p supacloud-standalone -p supacloud-repo-doctor
 
   postgres-18-compatibility:
     name: SupaCloud PostgreSQL 19 Compatibility

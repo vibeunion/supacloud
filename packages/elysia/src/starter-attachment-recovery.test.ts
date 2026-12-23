@@ -5,7 +5,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { CommandDatabase, CommandTransaction } from "../../db/src/command-adapter";
 import { COMMAND_PERSISTENCE_SQL } from "../../db/src/command-schema";
 import { appStarterFiles } from "../../cli/src/shared/tools/app-starter";
-import { PGMQ_SQL } from "../../supacloud-lite/src/runtime/db/emulated";
+import { PGMQ_SQL } from "../../testing/src/pgmq-sql";
 import { SupaCloudWorkflowsClient, type SupaCloudWorkflowClaim } from "../../supacloud-js/dist/index.mjs";
 import { startStarterPostgres, type StarterPostgres } from "../../../scripts/lib/starter-postgres";
 
