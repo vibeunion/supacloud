@@ -56,7 +56,7 @@
     "@svadmin/elysia": "0.14.55",
     "@svadmin/sveltekit": "0.15.4",
     "@svadmin/ui": "0.152.0",
-    "@tanstack/svelte-query": "^6.4.10",
+    "@tanstack/svelte-query": "^6.4.12",
     "docx-preview": "0.4.1",
     "lucide-svelte": "^1.0.1",
     "monaco-editor": "^0.58.0",
