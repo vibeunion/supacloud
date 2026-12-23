@@ -175,6 +175,7 @@ pub struct ControlBffState {
     pub master_token: Option<String>,
     pub tenants_dir: PathBuf,
     pub http: reqwest::Client,
+    pub proxy_http: reqwest::Client,
     pub ops: Arc<dyn PlatformOps>,
     pub mem: Mutex<InMemoryBffStore>,
 }
@@ -253,6 +254,11 @@ impl ControlBffState {
                 .timeout(Duration::from_secs(30))
                 .build()
                 .expect("control-bff http client"),
+            proxy_http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(15))
+                .build()
+                .expect("control-bff streaming proxy http client"),
             ops: Arc::new(NoopPlatformOps),
             mem: Mutex::new(store),
         }

@@ -347,45 +347,28 @@ async fn handle_task_ws_session(
     }
 }
 
-fn resolve_realtime_project_ref(headers: &HeaderMap) -> Option<String> {
-    for name in [
-        "x-project-ref",
-        "x-supacloud-project-ref",
-        "x-supabase-project",
-    ] {
-        if let Some(val) = headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with('_'))
-        {
-            return Some(val.to_owned());
-        }
-    }
-    if let Some(host) = headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some((sub, _)) = host.split_once('.') {
-            if supacloud_contracts::is_operational_project_ref(sub) {
-                return Some(sub.to_owned());
-            }
-        }
-    }
-    None
+#[derive(Debug, Clone)]
+struct ResolvedRealtimeKey {
+    project_ref: String,
+    is_service_role: bool,
+    translated_jwt: Option<String>,
 }
 
-fn translate_opaque_realtime_key(project_ref: &str, raw_key: &str) -> Option<String> {
-    let trimmed = raw_key.trim();
-    if !trimmed.starts_with("sb_publishable_") && !trimmed.starts_with("sb_secret_") {
-        return None;
-    }
-    let tenants_dir = std::env::var_os("TENANT_CONFIG_DIR")
+fn realtime_tenants_dir() -> std::path::PathBuf {
+    std::env::var_os("TENANT_CONFIG_DIR")
         .or_else(|| std::env::var_os("SUPACLOUD_TENANTS_DIR"))
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/etc/supabase/tenants"));
-    let env_path = tenants_dir.join(format!("{project_ref}.env"));
-    let content = std::fs::read_to_string(env_path).ok()?;
+        .unwrap_or_else(|| std::path::PathBuf::from("/etc/supabase/tenants"))
+}
+
+fn parse_tenant_env_keys(
+    content: &str,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
     let mut publishable = None;
     let mut secret = None;
     let mut anon = None;
@@ -399,6 +382,9 @@ fn translate_opaque_realtime_key(project_ref: &str, raw_key: &str) -> Option<Str
             continue;
         };
         let v = v.trim().trim_matches('"').trim_matches('\'').to_owned();
+        if v.is_empty() {
+            continue;
+        }
         match k.trim() {
             "SUPABASE_PUBLISHABLE_KEY" => publishable = Some(v),
             "SUPABASE_SECRET_KEY" => secret = Some(v),
@@ -407,16 +393,192 @@ fn translate_opaque_realtime_key(project_ref: &str, raw_key: &str) -> Option<Str
             _ => {}
         }
     }
+    (publishable, secret, anon, service_role)
+}
+
+fn match_key_in_tenant_env(
+    project_ref: &str,
+    content: &str,
+    raw_key: &str,
+) -> Option<ResolvedRealtimeKey> {
+    let trimmed = raw_key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (publishable, secret, anon, service_role) = parse_tenant_env_keys(content);
     if publishable.as_deref() == Some(trimmed) {
-        return anon.filter(|s| !s.is_empty());
+        return Some(ResolvedRealtimeKey {
+            project_ref: project_ref.to_owned(),
+            is_service_role: false,
+            translated_jwt: anon,
+        });
     }
     if secret.as_deref() == Some(trimmed) {
-        return service_role.filter(|s| !s.is_empty());
+        return Some(ResolvedRealtimeKey {
+            project_ref: project_ref.to_owned(),
+            is_service_role: true,
+            translated_jwt: service_role,
+        });
+    }
+    if anon.as_deref() == Some(trimmed) {
+        return Some(ResolvedRealtimeKey {
+            project_ref: project_ref.to_owned(),
+            is_service_role: false,
+            translated_jwt: Some(trimmed.to_owned()),
+        });
+    }
+    if service_role.as_deref() == Some(trimmed) {
+        return Some(ResolvedRealtimeKey {
+            project_ref: project_ref.to_owned(),
+            is_service_role: true,
+            translated_jwt: Some(trimmed.to_owned()),
+        });
     }
     None
 }
 
-fn rewrite_realtime_query(query: Option<&str>, project_ref: Option<&str>) -> String {
+fn resolve_realtime_api_key_owner(
+    tenants_dir: &std::path::Path,
+    raw_key: &str,
+) -> Option<ResolvedRealtimeKey> {
+    let trimmed = raw_key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let dir = if tenants_dir.exists() {
+        tenants_dir.to_path_buf()
+    } else {
+        realtime_tenants_dir()
+    };
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("env") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if stem.ends_with("_pgredis") || !supacloud_contracts::is_operational_project_ref(stem) {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Some(found) = match_key_in_tenant_env(stem, &content, trimmed) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn resolve_realtime_explicit_project_ref(headers: &HeaderMap, uri: &Uri) -> Option<String> {
+    for name in [
+        "x-project-ref",
+        "x-supacloud-project-ref",
+        "x-supabase-project",
+    ] {
+        if let Some(val) = headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(',').next().unwrap_or(s).trim())
+            .filter(|s| !s.is_empty() && !s.starts_with('_'))
+        {
+            return Some(val.to_owned());
+        }
+    }
+    if let Some(q) = uri.query() {
+        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+            if k == "ref" && !v.trim().is_empty() {
+                return Some(v.trim().to_owned());
+            }
+        }
+    }
+    // Extract tenant segment from /realtime/v1/crdt/{tenant}/{room} or /realtime/v1/shapes/{tenant}/{shape}
+    let path = uri.path();
+    for prefix in ["/realtime/v1/crdt/", "/realtime/v1/shapes/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            if let Some((tenant_seg, _)) = rest.split_once('/') {
+                if supacloud_contracts::is_operational_project_ref(tenant_seg) {
+                    return Some(tenant_seg.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(host) = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(axum::http::header::HOST))
+        .and_then(|v| v.to_str().ok())
+    {
+        let first_host = host.split(',').next().unwrap_or(host).trim();
+        let hostname = first_host
+            .strip_prefix('[')
+            .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+            .unwrap_or_else(|| first_host.split(':').next().unwrap_or(first_host))
+            .trim();
+        if hostname.parse::<std::net::IpAddr>().is_err() {
+            if let Some((sub, _)) = hostname.split_once('.') {
+                if supacloud_contracts::is_operational_project_ref(sub) {
+                    return Some(sub.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn translate_opaque_realtime_key(
+    tenants_dir: &std::path::Path,
+    project_ref: &str,
+    raw_key: &str,
+) -> Option<String> {
+    let trimmed = raw_key.trim();
+    if !trimmed.starts_with("sb_publishable_") && !trimmed.starts_with("sb_secret_") {
+        return None;
+    }
+    let dir = if tenants_dir.exists() {
+        tenants_dir.to_path_buf()
+    } else {
+        realtime_tenants_dir()
+    };
+    let env_path = dir.join(format!("{project_ref}.env"));
+    let content = std::fs::read_to_string(env_path).ok()?;
+    match_key_in_tenant_env(project_ref, &content, trimmed).and_then(|r| r.translated_jwt)
+}
+
+fn extract_realtime_candidate_apikey(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
+    if let Some(hdr) = headers
+        .get("apikey")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(hdr.to_owned());
+    }
+    if let Some(q) = query {
+        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+            if k.eq_ignore_ascii_case("apikey") && !v.trim().is_empty() {
+                return Some(v.trim().to_owned());
+            }
+        }
+    }
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn rewrite_realtime_query(
+    tenants_dir: &std::path::Path,
+    query: Option<&str>,
+    project_ref: Option<&str>,
+) -> String {
     let Some(raw) = query.filter(|q| !q.is_empty()) else {
         return String::new();
     };
@@ -429,7 +591,7 @@ fn rewrite_realtime_query(query: Option<&str>, project_ref: Option<&str>) -> Str
     let mut changed = false;
     for (k, v) in &mut pairs {
         if k.eq_ignore_ascii_case("apikey") {
-            if let Some(jwt) = translate_opaque_realtime_key(pref, v) {
+            if let Some(jwt) = translate_opaque_realtime_key(tenants_dir, pref, v) {
                 *v = jwt;
                 changed = true;
             }
@@ -444,7 +606,7 @@ fn rewrite_realtime_query(query: Option<&str>, project_ref: Option<&str>) -> Str
     format!("?{encoded}")
 }
 
-fn build_realtime_ws_upstream_url(base_http: &str, query: &str) -> String {
+fn build_realtime_ws_upstream_url(base_http: &str, req_path: &str, query: &str) -> String {
     let trimmed = base_http.trim_end_matches('/');
     let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
         format!("wss://{rest}")
@@ -455,7 +617,37 @@ fn build_realtime_ws_upstream_url(base_http: &str, query: &str) -> String {
     } else {
         format!("ws://{trimmed}")
     };
-    format!("{ws_base}/socket/websocket{query}")
+    let upstream_path = if req_path.starts_with("/realtime/v1/crdt/")
+        || req_path.starts_with("/realtime/v1/shapes/")
+    {
+        req_path.to_owned()
+    } else if let Some(rest) = req_path.strip_prefix("/realtime/v1") {
+        let suffix = if rest.is_empty() || rest == "/" {
+            "/websocket"
+        } else {
+            rest
+        };
+        format!("/socket{suffix}")
+    } else {
+        "/socket/websocket".to_owned()
+    };
+    format!("{ws_base}{upstream_path}{query}")
+}
+
+fn build_realtime_tenant_host(project_ref: &str, base_domain: &str) -> String {
+    let is_ci = std::env::var("CI").ok().as_deref() == Some("true")
+        || std::env::var("GITHUB_ACTIONS").ok().as_deref() == Some("true");
+    if is_ci {
+        "realtime-dev.supabase-realtime".to_owned()
+    } else {
+        let domain = base_domain.trim().trim_start_matches('.');
+        let domain = if domain.is_empty() {
+            "supacloud.local"
+        } else {
+            domain
+        };
+        format!("{project_ref}.api.{domain}")
+    }
 }
 
 pub async fn get_realtime_v1_bridge(
@@ -468,17 +660,66 @@ pub async fn get_realtime_v1_bridge(
         return (
             StatusCode::UPGRADE_REQUIRED,
             Json(serde_json::json!({
-                "message": "WebSocket Upgrade required for /realtime/v1/websocket",
+                "message": "WebSocket Upgrade required for /realtime/v1",
                 "gateway": "supacloud-realtime-gateway",
             })),
         )
             .into_response();
     };
 
-    let project_ref = resolve_realtime_project_ref(&headers);
-    let query_suffix = rewrite_realtime_query(uri.query(), project_ref.as_deref());
-    let upstream_url =
-        build_realtime_ws_upstream_url(&state.config.realtime_upstream_url, &query_suffix);
+    let Some(candidate_key) = extract_realtime_candidate_apikey(&headers, uri.query()) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "MISSING_APIKEY",
+                "message": "Missing apikey",
+            })),
+        )
+            .into_response();
+    };
+
+    let tenants_dir = &state.bff_state.tenants_dir;
+    let explicit_ref = resolve_realtime_explicit_project_ref(&headers, &uri);
+    let key_owner = resolve_realtime_api_key_owner(tenants_dir, &candidate_key);
+
+    if let (Some(ref exp), Some(ref owner)) = (&explicit_ref, &key_owner) {
+        if exp != &owner.project_ref {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "PROJECT_REF_MISMATCH",
+                    "message": "Project reference does not match apikey",
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let project_ref = explicit_ref.or_else(|| key_owner.as_ref().map(|o| o.project_ref.clone()));
+
+    if (candidate_key.starts_with("sb_publishable_") || candidate_key.starts_with("sb_secret_"))
+        && key_owner.is_none()
+        && project_ref
+            .as_deref()
+            .and_then(|p| translate_opaque_realtime_key(tenants_dir, p, &candidate_key))
+            .is_none()
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "INVALID_APIKEY",
+                "message": "Invalid apikey",
+            })),
+        )
+            .into_response();
+    }
+
+    let query_suffix = rewrite_realtime_query(tenants_dir, uri.query(), project_ref.as_deref());
+    let upstream_url = build_realtime_ws_upstream_url(
+        &state.config.realtime_upstream_url,
+        uri.path(),
+        &query_suffix,
+    );
 
     let mut req_builder =
         match tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
@@ -501,26 +742,46 @@ pub async fn get_realtime_v1_bridge(
         if let Ok(hv) = http::HeaderValue::from_str(pref) {
             req_builder.headers_mut().insert("x-project-ref", hv);
         }
+        let tenant_host = build_realtime_tenant_host(pref, &state.config.base_domain);
+        if let Ok(hv) = http::HeaderValue::from_str(&tenant_host) {
+            req_builder.headers_mut().insert(http::header::HOST, hv);
+        }
     }
-    for fwd_name in [
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "x-forwarded-proto",
-        "sec-websocket-protocol",
-    ] {
-        if let Some(val) = headers.get(fwd_name) {
-            if let (Ok(hn), Ok(hv)) = (
-                http::HeaderName::from_bytes(fwd_name.as_bytes()),
-                http::HeaderValue::from_bytes(val.as_bytes()),
-            ) {
-                req_builder.headers_mut().insert(hn, hv);
-            }
+    if let Some(orig_host) = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(axum::http::header::HOST))
+    {
+        if let Ok(hv) = http::HeaderValue::from_bytes(orig_host.as_bytes()) {
+            req_builder.headers_mut().insert("x-forwarded-host", hv);
+        }
+    }
+    let fwd_for = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("127.0.0.1");
+    if let Ok(hv) = http::HeaderValue::from_str(fwd_for) {
+        req_builder.headers_mut().insert("x-forwarded-for", hv);
+    }
+    let fwd_proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| uri.scheme_str())
+        .unwrap_or("http");
+    if let Ok(hv) = http::HeaderValue::from_str(fwd_proto) {
+        req_builder.headers_mut().insert("x-forwarded-proto", hv);
+    }
+    if let Some(val) = headers.get("sec-websocket-protocol") {
+        if let Ok(hv) = http::HeaderValue::from_bytes(val.as_bytes()) {
+            req_builder
+                .headers_mut()
+                .insert("sec-websocket-protocol", hv);
         }
     }
     if let Some(raw_apikey) = headers.get("apikey").and_then(|v| v.to_str().ok()) {
         let effective = project_ref
             .as_deref()
-            .and_then(|p| translate_opaque_realtime_key(p, raw_apikey))
+            .and_then(|p| translate_opaque_realtime_key(tenants_dir, p, raw_apikey))
+            .or_else(|| key_owner.as_ref().and_then(|o| o.translated_jwt.clone()))
             .unwrap_or_else(|| raw_apikey.to_owned());
         if let Ok(hv) = http::HeaderValue::from_str(&effective) {
             req_builder.headers_mut().insert("apikey", hv);
@@ -533,7 +794,8 @@ pub async fn get_realtime_v1_bridge(
         let effective = if let Some(bearer) = raw_auth.strip_prefix("Bearer ") {
             project_ref
                 .as_deref()
-                .and_then(|p| translate_opaque_realtime_key(p, bearer))
+                .and_then(|p| translate_opaque_realtime_key(tenants_dir, p, bearer))
+                .or_else(|| key_owner.as_ref().and_then(|o| o.translated_jwt.clone()))
                 .map(|jwt| format!("Bearer {jwt}"))
                 .unwrap_or_else(|| raw_auth.to_owned())
         } else {
@@ -630,6 +892,59 @@ pub async fn proxy_realtime_v1_api(
         .strip_prefix("/realtime/v1/api")
         .unwrap_or("")
         .trim_start_matches('/');
+
+    let tenants_dir = &state.bff_state.tenants_dir;
+    let explicit_ref = resolve_realtime_explicit_project_ref(&parts.headers, &parts.uri);
+    let candidate_key = extract_realtime_candidate_apikey(&parts.headers, parts.uri.query());
+    let key_owner = candidate_key
+        .as_deref()
+        .and_then(|k| resolve_realtime_api_key_owner(tenants_dir, k));
+
+    // Authorize caller:
+    // 1. Direct REALTIME_CONTROL_TOKEN bearer/header
+    // 2. Control-plane Master/Admin/Project session or token
+    // 3. Tenant service_role / sb_secret_* key (matching explicit_ref when provided)
+    let has_direct_control_tok = match (
+        state.config.realtime_control_token.as_deref(),
+        candidate_key.as_deref(),
+    ) {
+        (Some(expected), Some(actual)) => expected == actual,
+        _ => false,
+    };
+    let has_tenant_service_role = key_owner.as_ref().is_some_and(|owner| {
+        owner.is_service_role
+            && explicit_ref
+                .as_deref()
+                .map(|exp| exp == owner.project_ref)
+                .unwrap_or(true)
+    });
+    let control_auth_ok = if has_direct_control_tok || has_tenant_service_role {
+        true
+    } else {
+        state
+            .auth
+            .resolve_request(
+                &parts.method,
+                "/v1/projects",
+                &parts.headers,
+                parts.uri.scheme_str(),
+                parts.uri.authority().map(|a| a.as_str()),
+            )
+            .await
+            .is_ok()
+    };
+    if !control_auth_ok {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "UNAUTHORIZED",
+                "message": "Realtime admin API requires service_role or control-plane authentication",
+            })),
+        )
+            .into_response();
+    }
+
+    let project_ref = explicit_ref.or_else(|| key_owner.as_ref().map(|o| o.project_ref.clone()));
     let base = state.config.realtime_upstream_url.trim_end_matches('/');
     let mut target = if suffix.is_empty() {
         format!("{base}/api")
@@ -641,10 +956,9 @@ pub async fn proxy_realtime_v1_api(
         target.push_str(q);
     }
 
-    let project_ref = resolve_realtime_project_ref(&parts.headers);
     let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
         .unwrap_or(reqwest::Method::GET);
-    let mut outbound = state.http.request(method, &target);
+    let mut outbound = state.bff_state.proxy_http.request(method, &target);
     for (k, v) in &parts.headers {
         let lower = k.as_str().to_ascii_lowercase();
         if matches!(
@@ -666,18 +980,23 @@ pub async fn proxy_realtime_v1_api(
             if let Ok(raw) = v.to_str() {
                 let effective = project_ref
                     .as_deref()
-                    .and_then(|p| translate_opaque_realtime_key(p, raw))
+                    .and_then(|p| translate_opaque_realtime_key(tenants_dir, p, raw))
+                    .or_else(|| key_owner.as_ref().and_then(|o| o.translated_jwt.clone()))
                     .unwrap_or_else(|| raw.to_owned());
                 outbound = outbound.header("apikey", effective);
                 continue;
             }
         }
         if lower == "authorization" {
+            if state.config.realtime_control_token.is_some() {
+                continue;
+            }
             if let Ok(raw) = v.to_str() {
                 if let Some(bearer) = raw.strip_prefix("Bearer ") {
                     if let Some(jwt) = project_ref
                         .as_deref()
-                        .and_then(|p| translate_opaque_realtime_key(p, bearer))
+                        .and_then(|p| translate_opaque_realtime_key(tenants_dir, p, bearer))
+                        .or_else(|| key_owner.as_ref().and_then(|o| o.translated_jwt.clone()))
                     {
                         outbound = outbound.header("authorization", format!("Bearer {jwt}"));
                         continue;
@@ -686,6 +1005,14 @@ pub async fn proxy_realtime_v1_api(
             }
         }
         outbound = outbound.header(k, v);
+    }
+    if let Some(ref pref) = project_ref {
+        outbound = outbound.header("x-project-ref", pref);
+    }
+    if let Some(ref ctrl_tok) = state.config.realtime_control_token {
+        outbound = outbound
+            .header("authorization", format!("Bearer {ctrl_tok}"))
+            .header("x-realtime-control-token", ctrl_tok);
     }
     outbound = outbound.body(reqwest::Body::wrap_stream(body.into_data_stream()));
 

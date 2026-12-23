@@ -195,6 +195,14 @@ pub fn build_studio_host_router(state: Arc<StudioHostState>) -> Router {
         .route("/swagger", get(get_swagger_ui))
         .route("/ws/tasks", get(get_ws_tasks))
         .route("/realtime/v1/websocket", get(get_realtime_v1_bridge))
+        .route(
+            "/realtime/v1/crdt/{tenant}/{room}",
+            get(get_realtime_v1_bridge),
+        )
+        .route(
+            "/realtime/v1/shapes/{tenant}/{shape}",
+            get(get_realtime_v1_bridge),
+        )
         .route("/realtime/v1/api", any(proxy_realtime_v1_api))
         .route("/realtime/v1/api/", any(proxy_realtime_v1_api))
         .route("/realtime/v1/api/{*rest}", any(proxy_realtime_v1_api))

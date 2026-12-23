@@ -685,11 +685,11 @@ async fn forward_raw_gotrue_http(
     override_bearer: Option<&str>,
     upstream_project_ref: &str,
     public_host: &str,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-    let mut req = state.http.request(req_method, target_url);
+    let mut req = state.proxy_http.request(req_method, target_url);
     for (k, v) in incoming_headers {
         let lower = k.as_str().to_ascii_lowercase();
         if HOP_HEADERS.contains(&lower.as_str())
@@ -723,8 +723,8 @@ async fn forward_raw_gotrue_http(
     req = req
         .header("x-forwarded-for", "127.0.0.1")
         .header("x-project-ref", upstream_project_ref);
-    if !matches!(method, Method::GET | Method::HEAD) && !body.is_empty() {
-        req = req.body(body);
+    if !matches!(method, Method::GET | Method::HEAD) {
+        req = req.body(reqwest::Body::wrap_stream(body.into_data_stream()));
     }
 
     match req.send().await {
@@ -1383,7 +1383,7 @@ pub async fn proxy_auth_v1(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let subpath = match normalize_auth_subpath(uri.path()) {
         Ok(p) => p,
@@ -1526,6 +1526,16 @@ pub async fn proxy_auth_v1(
             );
         };
         if auth_mode == AuthRuntimeMode::Shared {
+            let body_bytes = match axum::body::to_bytes(body, 2 * 1024 * 1024).await {
+                Ok(b) => b,
+                Err(_) => {
+                    return json_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "413",
+                        "Admin request payload too large",
+                    )
+                }
+            };
             return broker_shared_gotrue_admin(
                 &state,
                 method,
@@ -1535,19 +1545,29 @@ pub async fn proxy_auth_v1(
                 &authority,
                 &gotrue_base,
                 &admin_token,
-                body,
+                body_bytes,
             )
             .await;
         }
 
         if method == Method::DELETE {
             if let Some(user_id) = parse_admin_user_id_path(&subpath) {
+                let body_bytes = match axum::body::to_bytes(body, 2 * 1024 * 1024).await {
+                    Ok(b) => b,
+                    Err(_) => {
+                        return json_error(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "413",
+                            "Admin request payload too large",
+                        )
+                    }
+                };
                 return execute_fenced_local_user_delete(
                     &state,
                     &project_ref,
                     &user_id,
                     uri.query(),
-                    &body,
+                    &body_bytes,
                     &gotrue_base,
                     &admin_token,
                 )

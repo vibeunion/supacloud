@@ -118,6 +118,8 @@ mod tests {
             data_gateway_url: "http://127.0.0.1:9112".to_owned(),
             opsd_url: "http://127.0.0.1:9110".to_owned(),
             realtime_upstream_url: "http://127.0.0.1:4000".to_owned(),
+            realtime_control_token: Some("rt-control-token-wave12".to_owned()),
+            base_domain: "supacloud.test".to_owned(),
             edge_runtime_bin: "supacloud-edge-runtime".to_owned(),
             bootstrap_setup_completed: true,
             rate_limit_max: 600,
@@ -857,5 +859,268 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(blocked.status(), 403);
+    }
+
+    #[tokio::test]
+    async fn round2_realtime_ws_apikey_discovery_host_rewrite_crdt_and_control_api_work() {
+        use axum::extract::ws::WebSocketUpgrade;
+        use axum::http::{HeaderMap, StatusCode, Uri};
+        use axum::response::IntoResponse;
+        use axum::Json;
+
+        let rt_mock = Router::new()
+            .route(
+                "/socket/websocket",
+                get(
+                    |uri: Uri, headers: HeaderMap, ws: WebSocketUpgrade| async move {
+                        let host = headers
+                            .get(axum::http::header::HOST)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_owned();
+                        let project_ref = headers
+                            .get("x-project-ref")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_owned();
+                        let query = uri.query().unwrap_or("").to_owned();
+                        ws.on_upgrade(move |mut socket| async move {
+                            let hello = serde_json::json!({
+                                "event": "phx_reply",
+                                "host": host,
+                                "project_ref": project_ref,
+                                "query": query,
+                            });
+                            let _ = socket
+                                .send(axum::extract::ws::Message::Text(hello.to_string().into()))
+                                .await;
+                            while let Some(Ok(msg)) = socket.recv().await {
+                                if let axum::extract::ws::Message::Text(t) = msg {
+                                    let _ = socket
+                                        .send(axum::extract::ws::Message::Text(
+                                            format!("echo:{t}").into(),
+                                        ))
+                                        .await;
+                                }
+                            }
+                        })
+                    },
+                ),
+            )
+            .route(
+                "/realtime/v1/crdt/{tenant}/{room}",
+                get(
+                    |axum::extract::Path((tenant, room)): axum::extract::Path<(String, String)>,
+                     ws: WebSocketUpgrade| async move {
+                        ws.on_upgrade(move |mut socket| async move {
+                            let _ = socket
+                                .send(axum::extract::ws::Message::Text(
+                                    format!("crdt:{tenant}:{room}").into(),
+                                ))
+                                .await;
+                        })
+                    },
+                ),
+            )
+            .route(
+                "/api/tenants",
+                get(|headers: HeaderMap| async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != "Bearer rt-control-token-wave12" {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(serde_json::json!({"error": "bad_control_token"})),
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "data": [{"external_id": "abcdefghijklmnopqrst"}],
+                            "injected_project_ref": headers
+                                .get("x-project-ref")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("")
+                        })),
+                    )
+                        .into_response()
+                }),
+            );
+        let rt_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rt_addr = rt_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(rt_listener, rt_mock).await;
+        });
+
+        let tenants_tmp = TempDir::new().unwrap();
+        std::fs::write(
+            tenants_tmp.path().join("abcdefghijklmnopqrst.env"),
+            concat!(
+                "SUPABASE_PUBLISHABLE_KEY=sb_publishable_rt_alpha\n",
+                "SUPABASE_SECRET_KEY=sb_secret_rt_alpha\n",
+                "SUPABASE_ANON_KEY=anon.jwt.alpha\n",
+                "SUPABASE_SERVICE_ROLE_KEY=srv.jwt.alpha\n",
+            ),
+        )
+        .unwrap();
+
+        let console_dir = TempDir::new().unwrap();
+        let acme_dir = TempDir::new().unwrap();
+        let session_store = Arc::new(InMemoryStudioSessionStore::new());
+        let project_store = Arc::new(InMemoryProjectCatalogStore::default());
+        let audit = Arc::new(MemoryAuditSink::new());
+
+        let config = StudioHostConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            web_console_dir: Some(console_dir.path().to_path_buf()),
+            acme_http_webroot: acme_dir.path().to_path_buf(),
+            database_url: None,
+            master_token: Some("master-secret-wave12".to_owned()),
+            studio_admin_username: "admin".to_owned(),
+            studio_admin_password: "correct-horse-battery-staple".to_owned(),
+            secrets_encryption_key: "wave12-secrets-master-key-32bytes!".to_owned(),
+            metrics_token: None,
+            grafana_upstream_url: None,
+            data_gateway_url: format!("{}://127.0.0.1:9", "http"),
+            opsd_url: format!("{}://127.0.0.1:9", "http"),
+            realtime_upstream_url: format!("{}://{rt_addr}", "http"),
+            realtime_control_token: Some("rt-control-token-wave12".to_owned()),
+            base_domain: "supacloud.test".to_owned(),
+            edge_runtime_bin: "supacloud-edge-runtime".to_owned(),
+            bootstrap_setup_completed: true,
+            rate_limit_max: 600,
+        };
+
+        let mut state_inner =
+            StudioHostState::with_stores(config, None, session_store, project_store, audit)
+                .unwrap();
+        {
+            let st = Arc::get_mut(&mut state_inner).unwrap();
+            let bff = Arc::get_mut(&mut st.bff_state).unwrap();
+            bff.tenants_dir = tenants_tmp.path().to_path_buf();
+        }
+        let router = build_studio_host_router(state_inner);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let base_http = format!("{}://{addr}", "http");
+        let base_ws = format!("{}://{addr}", "ws");
+        let client = reqwest::Client::new();
+
+        let missing_key = client
+            .get(format!("{base_http}/realtime/v1/websocket"))
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_key.status(), 401);
+
+        let unknown_key = client
+            .get(format!(
+                "{base_http}/realtime/v1/websocket?apikey=sb_publishable_unknown"
+            ))
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown_key.status(), 401);
+
+        let mismatch_ref = client
+            .get(format!(
+                "{base_http}/realtime/v1/websocket?apikey=sb_publishable_rt_alpha"
+            ))
+            .header("x-project-ref", "betaproject1234567890")
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mismatch_ref.status(), 403);
+
+        let (mut ws_conn, _) = tokio_tungstenite::connect_async(format!(
+            "{base_ws}/realtime/v1/websocket?apikey=sb_publishable_rt_alpha&vsn=1.0.0"
+        ))
+        .await
+        .unwrap();
+
+        let first = ws_conn.next().await.unwrap().unwrap();
+        let meta: serde_json::Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+        assert_eq!(meta["project_ref"], "abcdefghijklmnopqrst");
+        assert!(meta["query"]
+            .as_str()
+            .unwrap()
+            .contains("apikey=anon.jwt.alpha"));
+        let upstream_host = meta["host"].as_str().unwrap();
+        assert!(
+            upstream_host == "abcdefghijklmnopqrst.api.supacloud.test"
+                || upstream_host == "realtime-dev.supabase-realtime"
+        );
+
+        ws_conn
+            .send(WsMessage::Text("ping-1".into()))
+            .await
+            .unwrap();
+        let echo1 = ws_conn.next().await.unwrap().unwrap();
+        assert_eq!(echo1.to_text().unwrap(), "echo:ping-1");
+
+        ws_conn
+            .send(WsMessage::Text("ping-2".into()))
+            .await
+            .unwrap();
+        let echo2 = ws_conn.next().await.unwrap().unwrap();
+        assert_eq!(echo2.to_text().unwrap(), "echo:ping-2");
+        let _ = ws_conn.close(None).await;
+
+        let (mut crdt_ws, _) = tokio_tungstenite::connect_async(format!(
+            "{base_ws}/realtime/v1/crdt/abcdefghijklmnopqrst/doc-room?apikey=sb_publishable_rt_alpha"
+        ))
+        .await
+        .unwrap();
+        let crdt_msg = crdt_ws.next().await.unwrap().unwrap();
+        assert_eq!(
+            crdt_msg.to_text().unwrap(),
+            "crdt:abcdefghijklmnopqrst:doc-room"
+        );
+        let _ = crdt_ws.close(None).await;
+
+        let api_unauth = client
+            .get(format!("{base_http}/realtime/v1/api/tenants"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(api_unauth.status(), 401);
+
+        let api_anon = client
+            .get(format!("{base_http}/realtime/v1/api/tenants"))
+            .header("apikey", "sb_publishable_rt_alpha")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(api_anon.status(), 401);
+
+        let api_ok = client
+            .get(format!("{base_http}/realtime/v1/api/tenants"))
+            .header("apikey", "sb_secret_rt_alpha")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(api_ok.status(), 200);
+        let api_json: serde_json::Value = api_ok.json().await.unwrap();
+        assert_eq!(api_json["injected_project_ref"], "abcdefghijklmnopqrst");
+        assert_eq!(api_json["data"][0]["external_id"], "abcdefghijklmnopqrst");
     }
 }
