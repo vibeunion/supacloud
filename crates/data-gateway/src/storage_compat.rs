@@ -20,7 +20,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,6 +33,10 @@ const TUS_VERSION: &str = "1.0.0";
 pub const TUS_PATCH_BODY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum bytes accepted by a signed direct upload (`PUT .../object/upload/sign/...`, 1 GiB).
 pub const SIGNED_UPLOAD_BODY_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
+/// Default idle lifetime for a resumable TUS upload before its spool file is reclaimed.
+pub const DEFAULT_TUS_UPLOAD_TTL_SECS: u64 = 24 * 60 * 60;
+/// Default interval between expired storage compatibility cleanup sweeps.
+pub const DEFAULT_TUS_CLEANUP_INTERVAL_SECS: u64 = 300;
 
 #[derive(Debug, Clone)]
 pub struct TusUpload {
@@ -50,6 +54,7 @@ pub struct TusUpload {
     pub apikey: Option<String>,
     pub state: String,
     pub created_at: u64,
+    pub updated_at: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -89,9 +94,26 @@ pub struct StorageCompatState {
     pub secret: Vec<u8>,
     pub max_tus_bytes: u64,
     pub tus_spool_dir: PathBuf,
+    pub tus_upload_ttl_secs: u64,
+    pub tus_cleanup_interval_secs: u64,
     pub tus_uploads: DashMap<String, TusUpload>,
     pub signed_urls: DashMap<String, SignedTokenRecord>,
     pub signed_uploads: DashMap<String, SignedUploadRecord>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StorageCleanupReport {
+    pub expired_uploads: usize,
+    pub expired_signed_records: usize,
+    pub removed_spool_files: usize,
+}
+
+fn positive_env_u64(name: &str, fallback: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(fallback)
 }
 
 impl StorageCompatState {
@@ -101,6 +123,8 @@ impl StorageCompatState {
             secret: secret.into(),
             max_tus_bytes,
             tus_spool_dir,
+            tus_upload_ttl_secs: DEFAULT_TUS_UPLOAD_TTL_SECS,
+            tus_cleanup_interval_secs: DEFAULT_TUS_CLEANUP_INTERVAL_SECS,
             tus_uploads: DashMap::new(),
             signed_urls: DashMap::new(),
             signed_uploads: DashMap::new(),
@@ -116,7 +140,98 @@ impl StorageCompatState {
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|v| *v > 0)
             .unwrap_or(6 * 1024 * 1024 * 1024);
-        Self::new(secret.into_bytes(), max_tus_bytes)
+        let mut state = Self::new(secret.into_bytes(), max_tus_bytes);
+        state.tus_upload_ttl_secs =
+            positive_env_u64("SUPACLOUD_TUS_UPLOAD_TTL_SECS", DEFAULT_TUS_UPLOAD_TTL_SECS);
+        state.tus_cleanup_interval_secs = positive_env_u64(
+            "SUPACLOUD_TUS_CLEANUP_INTERVAL_SECS",
+            DEFAULT_TUS_CLEANUP_INTERVAL_SECS,
+        );
+        if let Some(dir) =
+            std::env::var_os("SUPACLOUD_TUS_SPOOL_DIR").filter(|value| !value.is_empty())
+        {
+            state.tus_spool_dir = PathBuf::from(dir);
+        }
+        state
+    }
+
+    /// Reclaims idle TUS spool files/uploads and expired signed URL records.
+    /// Orphan `.part` files left by a previous process are removed once older
+    /// than the configured TTL.
+    pub async fn cleanup_expired_storage_state(&self, now: u64) -> StorageCleanupReport {
+        let ttl = self.tus_upload_ttl_secs;
+        let mut report = StorageCleanupReport::default();
+        let mut expired_paths = Vec::new();
+        self.tus_uploads.retain(|_, upload| {
+            if now.saturating_sub(upload.updated_at) >= ttl {
+                report.expired_uploads += 1;
+                expired_paths.push(upload.spool_path.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for path in expired_paths {
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => report.removed_spool_files += 1,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), error = %err, "failed to remove expired TUS spool file");
+                }
+            }
+        }
+        self.signed_urls.retain(|_, record| {
+            if record.expires_at <= now {
+                report.expired_signed_records += 1;
+                false
+            } else {
+                true
+            }
+        });
+        self.signed_uploads.retain(|_, record| {
+            if record.expires_at <= now {
+                report.expired_signed_records += 1;
+                false
+            } else {
+                true
+            }
+        });
+
+        let active: HashSet<PathBuf> = self
+            .tus_uploads
+            .iter()
+            .map(|entry| entry.spool_path.clone())
+            .collect();
+        let Ok(mut entries) = tokio::fs::read_dir(&self.tus_spool_dir).await else {
+            return report;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("part")
+                || active.contains(&path)
+            {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .await
+                .ok()
+                .and_then(|metadata| metadata.modified().ok())
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs())
+                .unwrap_or(now);
+            if now.saturating_sub(modified) < ttl {
+                continue;
+            }
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => report.removed_spool_files += 1,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), error = %err, "failed to remove orphan TUS spool file");
+                }
+            }
+        }
+        report
     }
 
     pub fn sign(&self, message: &str) -> String {
@@ -162,7 +277,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn now_epoch_secs() -> u64 {
+pub(crate) fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -370,6 +485,7 @@ pub async fn tus_create(
         );
     }
 
+    let now = now_epoch_secs();
     state.storage_compat.tus_uploads.insert(
         upload_id.clone(),
         TusUpload {
@@ -392,7 +508,8 @@ pub async fn tus_create(
                 .and_then(|v| v.to_str().ok())
                 .map(ToOwned::to_owned),
             state: "pending".to_owned(),
-            created_at: now_epoch_secs(),
+            created_at: now,
+            updated_at: now,
         },
     );
     let mut resp = Response::new(Body::empty());
@@ -472,6 +589,7 @@ pub async fn tus_patch(
             );
         }
         upload.state = "writing".to_owned();
+        upload.updated_at = now_epoch_secs();
         (upload.spool_path.clone(), upload.offset, upload.total_size)
     };
 
@@ -1146,6 +1264,102 @@ mod tests {
         assert_eq!(verified.project_ref, "proj1234567890abcdef");
         assert_eq!(verified.bucket, "avatars");
         assert_eq!(verified.object_name, "u1/pic.png");
+    }
+
+    fn test_tus_upload(id: &str, spool_path: PathBuf, updated_at: u64) -> TusUpload {
+        TusUpload {
+            id: id.to_owned(),
+            project_ref: "proj1234567890abcdef".to_owned(),
+            role: ApiPrincipalRole::Anon,
+            bucket: "avatars".to_owned(),
+            object_name: "file.txt".to_owned(),
+            content_type: "text/plain".to_owned(),
+            upsert: false,
+            total_size: 10,
+            offset: 0,
+            spool_path,
+            authorization: None,
+            apikey: None,
+            state: "pending".to_owned(),
+            created_at: updated_at,
+            updated_at,
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_reclaims_expired_tus_spools_and_signed_records() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let spool_dir = tmp.path().join("spool");
+        tokio::fs::create_dir_all(&spool_dir).await.unwrap();
+        let mut state = StorageCompatState::new(b"cleanup-secret".to_vec(), 1024);
+        state.tus_spool_dir = spool_dir.clone();
+        state.tus_upload_ttl_secs = 60;
+
+        let now = now_epoch_secs();
+        let stale_path = spool_dir.join("stale.part");
+        let fresh_path = spool_dir.join("fresh.part");
+        tokio::fs::write(&stale_path, b"old").await.unwrap();
+        tokio::fs::write(&fresh_path, b"new").await.unwrap();
+        state.tus_uploads.insert(
+            "stale".to_owned(),
+            test_tus_upload("stale", stale_path.clone(), now.saturating_sub(120)),
+        );
+        state.tus_uploads.insert(
+            "fresh".to_owned(),
+            test_tus_upload("fresh", fresh_path.clone(), now),
+        );
+        state.signed_urls.insert(
+            "old-url".to_owned(),
+            SignedTokenRecord {
+                token: "old-url".to_owned(),
+                project_ref: "proj1234567890abcdef".to_owned(),
+                bucket: "avatars".to_owned(),
+                object_name: "file.txt".to_owned(),
+                expires_at: now.saturating_sub(1),
+                scope: "object".to_owned(),
+            },
+        );
+        state.signed_uploads.insert(
+            "live-upload".to_owned(),
+            SignedUploadRecord {
+                token: "live-upload".to_owned(),
+                project_ref: "proj1234567890abcdef".to_owned(),
+                bucket: "avatars".to_owned(),
+                object_name: "file.txt".to_owned(),
+                upsert: false,
+                expires_at: now + 60,
+            },
+        );
+
+        let report = state.cleanup_expired_storage_state(now).await;
+        assert_eq!(report.expired_uploads, 1);
+        assert_eq!(report.expired_signed_records, 1);
+        assert_eq!(report.removed_spool_files, 1);
+        assert!(!state.tus_uploads.contains_key("stale"));
+        assert!(state.tus_uploads.contains_key("fresh"));
+        assert!(!state.signed_urls.contains_key("old-url"));
+        assert!(state.signed_uploads.contains_key("live-upload"));
+        assert!(!stale_path.exists());
+        assert!(fresh_path.exists());
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_orphan_spool_files_but_keeps_non_part_files() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let spool_dir = tmp.path().join("spool");
+        tokio::fs::create_dir_all(&spool_dir).await.unwrap();
+        let orphan = spool_dir.join("orphan.part");
+        let keep = spool_dir.join("keep.txt");
+        tokio::fs::write(&orphan, b"orphan").await.unwrap();
+        tokio::fs::write(&keep, b"keep").await.unwrap();
+        let mut state = StorageCompatState::new(b"cleanup-secret".to_vec(), 1024);
+        state.tus_spool_dir = spool_dir;
+        state.tus_upload_ttl_secs = 0;
+        let report = state.cleanup_expired_storage_state(now_epoch_secs()).await;
+        assert_eq!(report.expired_uploads, 0);
+        assert_eq!(report.removed_spool_files, 1);
+        assert!(!orphan.exists());
+        assert!(keep.exists());
     }
 
     #[test]
