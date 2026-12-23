@@ -1,12 +1,14 @@
 //! Wave 14/16: in-process `PlatformOps` implementation backed directly by
 //! `platformd::branch_clone` and `platformd::offline_bundle` (zero subprocesses).
 
-use crate::{branch_clone, offline_bundle};
+#[cfg(feature = "role-ops-tooling")]
 use std::path::PathBuf;
 use supacloud_control_bff::platform_ops::{
     BranchCloneOutcome, BuildOfflineBundleRequest, PlatformOps,
 };
 use supacloud_meta_db::studio_session::BoxFuture;
+#[cfg(feature = "role-ops-tooling")]
+use supacloud_ops_tooling::{branch_clone, offline_bundle};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlatformdOps;
@@ -24,50 +26,60 @@ impl PlatformOps for PlatformdOps {
         branch_name: &'a str,
     ) -> BoxFuture<'a, Result<BranchCloneOutcome, String>> {
         Box::pin(async move {
-            let branch = branch_name.trim();
-            if branch.is_empty() {
-                return Err("branch_name is required".to_owned());
+            #[cfg(not(feature = "role-ops-tooling"))]
+            {
+                let _ = (parent_project_ref, branch_name);
+                return Err(
+                    "branch clone operations require Cargo feature role-ops-tooling".to_owned(),
+                );
             }
-            let sanitized: String = branch
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() {
-                        c.to_ascii_lowercase()
-                    } else {
-                        '-'
-                    }
+            #[cfg(feature = "role-ops-tooling")]
+            {
+                let branch = branch_name.trim();
+                if branch.is_empty() {
+                    return Err("branch_name is required".to_owned());
+                }
+                let sanitized: String = branch
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() {
+                            c.to_ascii_lowercase()
+                        } else {
+                            '-'
+                        }
+                    })
+                    .collect();
+                let branch_ref = format!("{parent_project_ref}-{}", sanitized.trim_matches('-'))
+                    .chars()
+                    .take(20)
+                    .collect::<String>();
+                let parent_db = format!("supa_{parent_project_ref}");
+                let template_db_name = branch_clone::snapshot_template_db_name(&parent_db)?;
+                let target_db_name = format!("supa_{branch_ref}");
+                let owner_role = format!("role_{branch_ref}");
+                let caps = branch_clone::probe_branch_clone_capabilities().await;
+                let strategy =
+                    branch_clone::resolve_effective_branch_clone_strategy("auto", "full", &caps)?;
+                let file_copy_sql = if strategy == "pg18_file_copy" {
+                    branch_clone::build_pg18_file_copy_sql(
+                        &target_db_name,
+                        &template_db_name,
+                        &owner_role,
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                Ok(BranchCloneOutcome {
+                    parent_project_ref: parent_project_ref.to_owned(),
+                    branch_name: branch.to_owned(),
+                    target_db_name,
+                    strategy,
+                    template_db_name: Some(template_db_name),
+                    file_copy_sql,
+                    status: "CREATING_PROJECT".to_owned(),
                 })
-                .collect();
-            let branch_ref = format!("{parent_project_ref}-{}", sanitized.trim_matches('-'))
-                .chars()
-                .take(20)
-                .collect::<String>();
-            let parent_db = format!("supa_{parent_project_ref}");
-            let template_db_name = branch_clone::snapshot_template_db_name(&parent_db)?;
-            let target_db_name = format!("supa_{branch_ref}");
-            let owner_role = format!("role_{branch_ref}");
-            let caps = branch_clone::probe_branch_clone_capabilities().await;
-            let strategy =
-                branch_clone::resolve_effective_branch_clone_strategy("auto", "full", &caps)?;
-            let file_copy_sql = if strategy == "pg18_file_copy" {
-                branch_clone::build_pg18_file_copy_sql(
-                    &target_db_name,
-                    &template_db_name,
-                    &owner_role,
-                )
-                .ok()
-            } else {
-                None
-            };
-            Ok(BranchCloneOutcome {
-                parent_project_ref: parent_project_ref.to_owned(),
-                branch_name: branch.to_owned(),
-                target_db_name,
-                strategy,
-                template_db_name: Some(template_db_name),
-                file_copy_sql,
-                status: "CREATING_PROJECT".to_owned(),
-            })
+            }
         })
     }
 
@@ -116,36 +128,47 @@ impl PlatformOps for PlatformdOps {
         request: BuildOfflineBundleRequest,
     ) -> BoxFuture<'a, Result<serde_json::Value, String>> {
         Box::pin(async move {
-            if request.kind.trim().is_empty()
-                || request.release_version.trim().is_empty()
-                || request.architecture.trim().is_empty()
-                || request.output_dir.trim().is_empty()
+            #[cfg(not(feature = "role-ops-tooling"))]
             {
+                let _ = request;
                 return Err(
-                    "kind, releaseVersion, architecture and outputDir are required".to_owned(),
+                    "offline bundle build requires Cargo feature role-ops-tooling".to_owned(),
                 );
             }
-            let options = offline_bundle::BuildOfflineBundleOptions {
-                kind: request.kind,
-                release_version: request.release_version,
-                architecture: request.architecture,
-                output_dir: PathBuf::from(request.output_dir),
-                target_component: request.target_component,
-                addon_id: request.addon_id,
-                compression: request.compression,
-                synthetic_smoke: request.synthetic_smoke,
-                ..Default::default()
-            };
-            let built =
-                tokio::task::spawn_blocking(move || offline_bundle::build_offline_bundle(&options))
-                    .await
-                    .map_err(|e| format!("offline bundle task join failed: {e}"))??;
-            serde_json::to_value(built).map_err(|e| e.to_string())
+            #[cfg(feature = "role-ops-tooling")]
+            {
+                if request.kind.trim().is_empty()
+                    || request.release_version.trim().is_empty()
+                    || request.architecture.trim().is_empty()
+                    || request.output_dir.trim().is_empty()
+                {
+                    return Err(
+                        "kind, releaseVersion, architecture and outputDir are required".to_owned(),
+                    );
+                }
+                let options = offline_bundle::BuildOfflineBundleOptions {
+                    kind: request.kind,
+                    release_version: request.release_version,
+                    architecture: request.architecture,
+                    output_dir: PathBuf::from(request.output_dir),
+                    target_component: request.target_component,
+                    addon_id: request.addon_id,
+                    compression: request.compression,
+                    synthetic_smoke: request.synthetic_smoke,
+                    ..Default::default()
+                };
+                let built = tokio::task::spawn_blocking(move || {
+                    offline_bundle::build_offline_bundle(&options)
+                })
+                .await
+                .map_err(|e| format!("offline bundle task join failed: {e}"))??;
+                serde_json::to_value(built).map_err(|e| e.to_string())
+            }
         })
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "role-ops-tooling"))]
 mod tests {
     use super::*;
 

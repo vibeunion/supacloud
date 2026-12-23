@@ -550,4 +550,23 @@ mod tests {
         assert_eq!(report.failed, 0);
         assert!(report.requests_per_sec > 0.0);
     }
+
+    #[test]
+    fn real_workspace_crates_pass_line_cap_and_forbid_unsafe_gate() {
+        let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo-doctor lives under crates/");
+        let report = check_rust_file_line_caps(crates_dir);
+        assert!(
+            report.ok && report.violations.is_empty(),
+            "workspace rust gate violations: {:?}",
+            report.violations
+        );
+        assert!(report.files_checked > 0);
+        assert!(report.max_file_lines < 2_000);
+        assert!(report
+            .violations
+            .iter()
+            .all(|violation| !violation.contains("forbid(unsafe_code)")));
+    }
 }

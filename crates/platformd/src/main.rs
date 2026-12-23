@@ -1,310 +1,71 @@
 #![forbid(unsafe_code)]
 
-mod backup_acceptance;
-mod branch_clone;
+#[cfg(feature = "role-api")]
 mod control_plane_ops;
-mod control_plane_safety;
-mod doctor_health;
-mod fault_drill;
-mod host_install_upgrade;
-mod host_maintenance_cli;
-mod infra_cli;
-mod linux_acceptance;
-mod offline_bundle;
-mod offline_bundle_verify;
-mod onnx_fixtures;
-mod pg_major_upgrade;
-mod pigsty_hba;
-mod realtime_slot_isolation;
-mod release_manifest;
-mod self_host_env;
-mod sigstore_bundle;
-mod single_node_acceptance;
-mod supacloudctl;
-mod upgrade_lock;
-mod worker_acceptance;
+mod personality;
+mod support;
 
-use std::path::Path;
+use personality::{detect_personality, resolve_effective_argv0, DaemonPersonality};
+#[cfg(feature = "role-api")]
 use std::sync::Arc;
+#[cfg(any(
+    feature = "role-api",
+    feature = "role-ops-tooling",
+    feature = "role-opsd"
+))]
+use support::exit_on_coded_err;
+#[cfg(any(
+    feature = "role-api",
+    feature = "role-ops-tooling",
+    feature = "role-dataplane"
+))]
+use support::exit_on_err;
+#[cfg(feature = "role-api")]
+use support::strip_legacy_role_flags;
+use support::{ensure_default_ssl_cert_file, unsupported_role};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DaemonPersonality {
-    Api,
-    InitDb,
-    Opsd,
-    DataGateway,
-    WorkerSupervisor,
-    JitGateway,
-    EdgeGateway,
-    EdgeSupervisor,
-    SupacloudCtl,
-    PostrustWatchdog,
-    PgMajorUpgrade,
-    AdminCli,
-    SqlImpact,
-    DbGovernance,
-    ProjectCli,
-    Standalone,
-    HostInstaller,
-    BuildOfflineBundle,
-    VerifyOfflineBundle,
-    LinuxDeliveryAcceptance,
-    InitEnv,
-    RenderPodmanEnv,
-    PodmanHelper,
-    PatchPigstyHba,
-    RealtimeSlotIsolation,
-    GenerateOnnxFixtures,
-    GenerateReleaseManifest,
-    SingleNodeAcceptance,
-    VerifyPigstyBackupAcceptance,
-    WorkerHorizontalAcceptance,
-    RustOpsFaultDrill,
-    Infra,
-    UpgradeLock,
-    Sigstore,
-    ControlPlaneSafety,
-    Health,
-    Doctor,
-    BranchClone,
-    Install,
-    Upgrade,
-    TaskOutputRetention,
-    MigrateTaskOutputJournal,
-    ReconcileRealtimeSchemaPrivileges,
-    ReconcileRealtimeTenants,
-    GeoIp,
-}
+#[cfg(feature = "role-ops-tooling")]
+use supacloud_ops_tooling::{
+    backup_acceptance, branch_clone, control_plane_safety, doctor_health, fault_drill,
+    host_install_upgrade, host_maintenance_cli, infra_cli, linux_acceptance, offline_bundle,
+    offline_bundle_verify, onnx_fixtures, pg_major_upgrade, pigsty_hba, realtime_slot_isolation,
+    release_manifest, self_host_env, sigstore_bundle, single_node_acceptance, supacloudctl,
+    upgrade_lock, worker_acceptance,
+};
 
-fn match_cli_subcommand(sub: &str) -> Option<DaemonPersonality> {
-    match sub {
-        "api" | "supacloud-api" | "studio-host" => Some(DaemonPersonality::Api),
-        "init-db" | "--init-db" => Some(DaemonPersonality::InitDb),
-        "edge-supervisor" | "supacloud-edge-supervisor" => Some(DaemonPersonality::EdgeSupervisor),
-        "supacloudctl" | "sc" => Some(DaemonPersonality::SupacloudCtl),
-        "postrust-watchdog" | "supacloud-postrust-watchdog" => {
-            Some(DaemonPersonality::PostrustWatchdog)
-        }
-        "pg-major-upgrade" => Some(DaemonPersonality::PgMajorUpgrade),
-        "admin-cli" | "supacloud-admin" => Some(DaemonPersonality::AdminCli),
-        "sql-impact" | "supacloud-sql-impact" => Some(DaemonPersonality::SqlImpact),
-        "db-governance" | "supacloud-db" => Some(DaemonPersonality::DbGovernance),
-        "project-cli" | "supacloud-cli" => Some(DaemonPersonality::ProjectCli),
-        "standalone" | "supacloud-standalone" | "supacloud-dataplane" => {
-            Some(DaemonPersonality::Standalone)
-        }
-        "host-installer" | "supacloud-installer" => Some(DaemonPersonality::HostInstaller),
-        "build-offline-bundle" => Some(DaemonPersonality::BuildOfflineBundle),
-        "verify-offline-bundle" => Some(DaemonPersonality::VerifyOfflineBundle),
-        "linux-delivery-acceptance" => Some(DaemonPersonality::LinuxDeliveryAcceptance),
-        "init-env" => Some(DaemonPersonality::InitEnv),
-        "render-podman-env" => Some(DaemonPersonality::RenderPodmanEnv),
-        "podman-helper" => Some(DaemonPersonality::PodmanHelper),
-        "patch-pigsty-hba" => Some(DaemonPersonality::PatchPigstyHba),
-        "realtime-slot-isolation" => Some(DaemonPersonality::RealtimeSlotIsolation),
-        "generate-onnx-fixtures" => Some(DaemonPersonality::GenerateOnnxFixtures),
-        "generate-release-manifest" => Some(DaemonPersonality::GenerateReleaseManifest),
-        "single-node-acceptance" => Some(DaemonPersonality::SingleNodeAcceptance),
-        "verify-pigsty-backup-acceptance" => Some(DaemonPersonality::VerifyPigstyBackupAcceptance),
-        "worker-horizontal-acceptance" => Some(DaemonPersonality::WorkerHorizontalAcceptance),
-        "rust-ops-fault-drill" => Some(DaemonPersonality::RustOpsFaultDrill),
-        "infra" => Some(DaemonPersonality::Infra),
-        "upgrade-lock" => Some(DaemonPersonality::UpgradeLock),
-        "sigstore" => Some(DaemonPersonality::Sigstore),
-        "control-plane-safety" => Some(DaemonPersonality::ControlPlaneSafety),
-        "health" => Some(DaemonPersonality::Health),
-        "doctor" => Some(DaemonPersonality::Doctor),
-        "branch-clone" => Some(DaemonPersonality::BranchClone),
-        "install" => Some(DaemonPersonality::Install),
-        "upgrade" => Some(DaemonPersonality::Upgrade),
-        "task-output-retention" => Some(DaemonPersonality::TaskOutputRetention),
-        "migrate-task-output-journal" => Some(DaemonPersonality::MigrateTaskOutputJournal),
-        "reconcile-realtime-schema-privileges" => {
-            Some(DaemonPersonality::ReconcileRealtimeSchemaPrivileges)
-        }
-        "reconcile-realtime-tenants" => Some(DaemonPersonality::ReconcileRealtimeTenants),
-        "geoip" => Some(DaemonPersonality::GeoIp),
-        _ => None,
+fn role_for(personality: DaemonPersonality) -> &'static str {
+    match personality {
+        DaemonPersonality::Api | DaemonPersonality::InitDb => "role-api",
+        DaemonPersonality::Opsd | DaemonPersonality::PostrustWatchdog => "role-opsd",
+        DaemonPersonality::DataGateway
+        | DaemonPersonality::WorkerSupervisor
+        | DaemonPersonality::JitGateway
+        | DaemonPersonality::EdgeSupervisor
+        | DaemonPersonality::GeoIp => "role-dataplane",
+        DaemonPersonality::EdgeGateway => "role-edge",
+        DaemonPersonality::Standalone => "role-standalone",
+        DaemonPersonality::AdminCli
+        | DaemonPersonality::SqlImpact
+        | DaemonPersonality::DbGovernance
+        | DaemonPersonality::ProjectCli
+        | DaemonPersonality::HostInstaller => "role-clis",
+        _ => "role-ops-tooling",
     }
 }
 
-fn detect_personality(
-    argv0: &str,
-    first_arg: Option<&str>,
-) -> Result<(DaemonPersonality, bool), String> {
-    let bin_name = Path::new(argv0)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(argv0);
-
-    // Explicit multicall binary symlinks for dedicated CLIs take precedence over subcommand parsing
-    // so `supacloud-admin doctor` or `supacloudctl doctor` stays inside its own CLI rather than
-    // triggering platformd's top-level `doctor` personality.
-    match bin_name {
-        "supacloudctl" | "sc" => return Ok((DaemonPersonality::SupacloudCtl, false)),
-        "supacloud-postrust-watchdog" | "postrust-watchdog" => {
-            return Ok((DaemonPersonality::PostrustWatchdog, false))
-        }
-        "supacloud-admin" => return Ok((DaemonPersonality::AdminCli, false)),
-        "supacloud-edge-supervisor" => return Ok((DaemonPersonality::EdgeSupervisor, false)),
-        "supacloud-sql-impact" => return Ok((DaemonPersonality::SqlImpact, false)),
-        "supacloud-db" => return Ok((DaemonPersonality::DbGovernance, false)),
-        "supacloud-cli" => return Ok((DaemonPersonality::ProjectCli, false)),
-        "supacloud-standalone" | "supacloud-dataplane" => {
-            return Ok((DaemonPersonality::Standalone, false))
-        }
-        "supacloud-installer" => return Ok((DaemonPersonality::HostInstaller, false)),
-        _ => {}
-    }
-
-    if let Some(sub) = first_arg.and_then(match_cli_subcommand) {
-        return Ok((sub, true));
-    }
-
-    match bin_name {
-        "supacloud" | "supacloud-api" | "studio-host" | "supacloud-studio-host" => {
-            return Ok((DaemonPersonality::Api, false))
-        }
-        "supacloud-opsd" | "opsd" => return Ok((DaemonPersonality::Opsd, false)),
-        "supacloud-data-gateway" | "data-gateway" => {
-            return Ok((DaemonPersonality::DataGateway, false))
-        }
-        "supacloud-worker-supervisor" | "worker-supervisor" => {
-            return Ok((DaemonPersonality::WorkerSupervisor, false))
-        }
-        "supacloud-jit-gateway" | "jit-gateway" => {
-            return Ok((DaemonPersonality::JitGateway, false))
-        }
-        "linux-delivery-acceptance" => {
-            return Ok((DaemonPersonality::LinuxDeliveryAcceptance, false))
-        }
-        name if name == "edge-gateway"
-            || name == "supacloud-pingap"
-            || name.starts_with("supacloud-edge-gateway") =>
-        {
-            return Ok((DaemonPersonality::EdgeGateway, false))
-        }
-        _ => {}
-    }
-
-    if let Some(sub) = match_cli_subcommand(bin_name) {
-        return Ok((sub, false));
-    }
-
-    match first_arg.unwrap_or("") {
-        "opsd" | "supacloud-opsd" => Ok((DaemonPersonality::Opsd, true)),
-        "data-gateway" | "supacloud-data-gateway" => Ok((DaemonPersonality::DataGateway, true)),
-        "worker-supervisor" | "supacloud-worker-supervisor" => {
-            Ok((DaemonPersonality::WorkerSupervisor, true))
-        }
-        "jit-gateway" | "supacloud-jit-gateway" => Ok((DaemonPersonality::JitGateway, true)),
-        "edge-gateway" | "supacloud-edge-gateway" | "pingap" => {
-            Ok((DaemonPersonality::EdgeGateway, true))
-        }
-        other => Err(format!(
-            "Usage: supacloud-platformd <api|init-db|opsd|data-gateway|worker-supervisor|jit-gateway|edge-gateway|edge-supervisor|supacloudctl|postrust-watchdog|pg-major-upgrade|admin-cli|sql-impact|db-governance|project-cli|standalone|build-offline-bundle|verify-offline-bundle|...> [args...] (got '{other}')"
-        )),
-    }
-}
-
-fn ensure_default_ssl_cert_file() {
-    if std::env::var_os("SSL_CERT_FILE").is_some() {
-        return;
-    }
-    for candidate in [
-        "/etc/ssl/certs/ca-certificates.crt",
-        "/etc/pki/tls/certs/ca-bundle.crt",
-        "/etc/ssl/cert.pem",
-    ] {
-        if Path::new(candidate).is_file() {
-            std::env::set_var("SSL_CERT_FILE", candidate);
-            break;
-        }
-    }
-}
-
-fn exit_on_err(res: Result<(), String>) {
-    if let Err(err) = res {
-        eprintln!("{err}");
-        std::process::exit(1);
-    }
-}
-
-fn exit_on_coded_err(res: Result<(), (i32, String)>) {
-    if let Err((code, err)) = res {
-        eprintln!("{err}");
-        std::process::exit(code);
-    }
-}
-
-fn run_geoip_cli(args: &[String]) -> Result<(), String> {
-    use base64::Engine;
-    match args.first().map(String::as_str).unwrap_or("") {
-        "lookup" => {
-            let (Some(mmdb_file), Some(ip)) = (args.get(1), args.get(2)) else {
-                return Err("usage: supacloud-platformd geoip lookup <mmdb_file> <ip>".to_owned());
-            };
-            let bytes = std::fs::read(mmdb_file).map_err(|e| e.to_string())?;
-            let reader = supacloud_data_gateway::data_kernels::MmdbBinaryReader::from_bytes(bytes)?;
-            let record = reader.lookup(ip)?;
-            let out = serde_json::json!({
-                "metadata": reader.metadata,
-                "record": record,
-            });
-            println!("{}", serde_json::to_string(&out).unwrap());
-            Ok(())
-        }
-        "build-synthetic" => {
-            let (Some(spec_json), Some(out_mmdb)) = (args.get(1), args.get(2)) else {
-                return Err(
-                    "usage: supacloud-platformd geoip build-synthetic <entries.json> <out.mmdb>"
-                        .to_owned(),
-                );
-            };
-            let raw = std::fs::read_to_string(spec_json).map_err(|e| e.to_string())?;
-            let entries: Vec<supacloud_data_gateway::data_kernels::SyntheticMmdbEntry> =
-                serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let bytes = supacloud_data_gateway::data_kernels::build_synthetic_mmdb(&entries)?;
-            if out_mmdb == "-" {
-                println!(
-                    "{}",
-                    base64::engine::general_purpose::STANDARD.encode(&bytes)
-                );
-            } else {
-                std::fs::write(out_mmdb, bytes).map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        }
-        other => Err(format!(
-            "usage: supacloud-platformd geoip <lookup|build-synthetic> (got '{other}')"
-        )),
-    }
-}
-
-fn strip_legacy_role_flags(args: &[String]) -> Vec<String> {
-    let mut cleaned = Vec::with_capacity(args.len());
-    let mut idx = 0;
-    while idx < args.len() {
-        let cur = args[idx].as_str();
-        if cur == "--server" || cur.starts_with("--role=") {
-            idx += 1;
-            continue;
-        }
-        if cur == "--role" {
-            idx += 2;
-            continue;
-        }
-        cleaned.push(args[idx].clone());
-        idx += 1;
-    }
-    cleaned
-}
-
-fn resolve_effective_argv0<'a>(argv0: &'a str, env_override: Option<&'a str>) -> &'a str {
-    match env_override.map(str::trim) {
-        Some(v) if !v.is_empty() => v,
-        _ => argv0,
-    }
+fn role_is_compiled(role: &str) -> bool {
+    let compiled = [
+        ("role-api", cfg!(feature = "role-api")),
+        ("role-opsd", cfg!(feature = "role-opsd")),
+        ("role-dataplane", cfg!(feature = "role-dataplane")),
+        ("role-edge", cfg!(feature = "role-edge")),
+        ("role-standalone", cfg!(feature = "role-standalone")),
+        ("role-clis", cfg!(feature = "role-clis")),
+        ("role-ops-tooling", cfg!(feature = "role-ops-tooling")),
+    ];
+    compiled
+        .iter()
+        .any(|(name, enabled)| *name == role && *enabled)
 }
 
 fn main() {
@@ -330,16 +91,28 @@ fn main() {
         }
     };
 
+    let required_role = role_for(personality);
+    if !role_is_compiled(required_role) {
+        unsupported_role(&format!("{personality:?}"), required_role);
+    }
+
     if personality == DaemonPersonality::EdgeGateway {
-        let mut edge_args = Vec::with_capacity(args.len());
-        edge_args.push("supacloud-edge-gateway".to_owned());
-        let skip = if consumed_subcommand { 2 } else { 1 };
-        edge_args.extend(args.into_iter().skip(skip));
-        if let Err(err) = supacloud_pingap_edge::run_edge_gateway_from_iter(edge_args) {
-            eprintln!("{err}");
-            std::process::exit(1);
+        #[cfg(feature = "role-edge")]
+        {
+            let mut edge_args = Vec::with_capacity(args.len());
+            edge_args.push("supacloud-edge-gateway".to_owned());
+            let skip = if consumed_subcommand { 2 } else { 1 };
+            edge_args.extend(args.into_iter().skip(skip));
+            if let Err(err) = supacloud_pingap_edge::run_edge_gateway_from_iter(edge_args) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            return;
         }
-        return;
+        #[cfg(not(feature = "role-edge"))]
+        {
+            unsupported_role("EdgeGateway", "role-edge");
+        }
     }
 
     let forwarded_args: Vec<String> = if consumed_subcommand {
@@ -349,22 +122,27 @@ fn main() {
     };
 
     match personality {
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::SupacloudCtl => {
             exit_on_coded_err(supacloudctl::run_supacloudctl_cli(&forwarded_args));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::PgMajorUpgrade => {
             exit_on_coded_err(pg_major_upgrade::run_pg_major_upgrade_cli(&forwarded_args));
             return;
         }
+        #[cfg(feature = "role-clis")]
         DaemonPersonality::SqlImpact => {
             let code = supacloud_db_governance::run_sql_impact_cli(&forwarded_args);
             std::process::exit(code);
         }
+        #[cfg(feature = "role-clis")]
         DaemonPersonality::DbGovernance => {
             let code = supacloud_db_governance::run_supacloud_db_cli(&forwarded_args);
             std::process::exit(code);
         }
+        #[cfg(feature = "role-clis")]
         DaemonPersonality::HostInstaller => {
             match supacloud_installer::run_installer_cli(&forwarded_args) {
                 Ok(code) => std::process::exit(code),
@@ -374,75 +152,90 @@ fn main() {
                 }
             }
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::BuildOfflineBundle => {
             exit_on_err(offline_bundle::run_build_offline_bundle_cli(
                 &forwarded_args,
             ));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::VerifyOfflineBundle => {
             exit_on_err(offline_bundle_verify::run_verify_offline_bundle_cli(
                 &forwarded_args,
             ));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::InitEnv => {
             exit_on_coded_err(self_host_env::run_init_env_cli(&forwarded_args));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::RenderPodmanEnv => {
             exit_on_err(self_host_env::run_render_podman_env_cli(&forwarded_args));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::PodmanHelper => {
             exit_on_err(self_host_env::run_podman_helper_cli(&forwarded_args));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::PatchPigstyHba => {
             exit_on_coded_err(pigsty_hba::run_patch_pigsty_hba_cli(&forwarded_args));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::RealtimeSlotIsolation => {
             exit_on_coded_err(realtime_slot_isolation::run_realtime_slot_isolation_cli(
                 &forwarded_args,
             ));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::GenerateOnnxFixtures => {
             exit_on_err(onnx_fixtures::run_generate_onnx_fixtures_cli(
                 &forwarded_args,
             ));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::GenerateReleaseManifest => {
             exit_on_err(release_manifest::run_generate_release_manifest_cli(
                 &forwarded_args,
             ));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::VerifyPigstyBackupAcceptance => {
             exit_on_err(backup_acceptance::run_verify_pigsty_backup_acceptance_cli(
                 &forwarded_args,
             ));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::Infra => {
             std::process::exit(infra_cli::run_cli(&forwarded_args));
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::UpgradeLock => {
             exit_on_coded_err(upgrade_lock::run_upgrade_lock_cli(&forwarded_args));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::Sigstore => {
             exit_on_err(sigstore_bundle::run_sigstore_cli(&forwarded_args));
             return;
         }
+        #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::Install => {
             exit_on_err(host_install_upgrade::run_install_cli(&forwarded_args));
             return;
         }
+        #[cfg(feature = "role-dataplane")]
         DaemonPersonality::GeoIp => {
-            exit_on_err(run_geoip_cli(&forwarded_args));
+            exit_on_err(support::run_geoip_cli(&forwarded_args));
             return;
         }
         _ => {}
@@ -455,6 +248,7 @@ fn main() {
 
     rt.block_on(async move {
         match personality {
+            #[cfg(feature = "role-api")]
             DaemonPersonality::Api => {
                 if forwarded_args.iter().any(|a| a == "--init-db") {
                     let filtered: Vec<String> = forwarded_args
@@ -469,12 +263,15 @@ fn main() {
                     .iter()
                     .any(|a| a == "--control-plane-upgrade-preflight")
                 {
+                    #[cfg(feature = "role-ops-tooling")]
                     exit_on_err(
                         host_install_upgrade::run_upgrade_cli(&[
                             "--control-plane-upgrade-preflight".to_owned(),
                         ])
                         .await,
                     );
+                    #[cfg(not(feature = "role-ops-tooling"))]
+                    unsupported_role("Api(--control-plane-upgrade-preflight)", "role-ops-tooling");
                     return;
                 }
                 supacloud_runtime_core::init_tracing(
@@ -489,29 +286,36 @@ fn main() {
                     .await,
                 );
             }
+            #[cfg(feature = "role-api")]
             DaemonPersonality::InitDb => {
                 supacloud_runtime_core::init_tracing("info,supacloud_meta_db=debug");
                 exit_on_coded_err(supacloud_meta_db::run_init_db_cli(&forwarded_args).await);
             }
+            #[cfg(feature = "role-opsd")]
             DaemonPersonality::Opsd => {
                 supacloud_runtime_core::init_tracing("info,supacloud_opsd=debug");
                 supacloud_opsd::entry::run_opsd_with_args(&forwarded_args).await;
             }
+            #[cfg(feature = "role-dataplane")]
             DaemonPersonality::DataGateway => {
                 supacloud_data_gateway::run_data_gateway_from_env().await;
             }
+            #[cfg(feature = "role-standalone")]
             DaemonPersonality::Standalone => {
                 let code = supacloud_standalone::run_standalone_cli(&forwarded_args).await;
                 if code != 0 {
                     std::process::exit(code);
                 }
             }
+            #[cfg(feature = "role-dataplane")]
             DaemonPersonality::WorkerSupervisor => {
                 supacloud_worker_supervisor::run_worker_supervisor_from_env().await;
             }
+            #[cfg(feature = "role-dataplane")]
             DaemonPersonality::JitGateway => {
                 supacloud_jit_gateway::run_jit_gateway_from_env().await;
             }
+            #[cfg(feature = "role-dataplane")]
             DaemonPersonality::EdgeSupervisor => {
                 supacloud_runtime_core::init_tracing("info,supacloud_edge_supervisor=debug");
                 let code =
@@ -520,6 +324,7 @@ fn main() {
                     std::process::exit(code);
                 }
             }
+            #[cfg(feature = "role-opsd")]
             DaemonPersonality::PostrustWatchdog => {
                 supacloud_runtime_core::init_tracing("info,supacloud_opsd=debug");
                 exit_on_coded_err(
@@ -527,57 +332,69 @@ fn main() {
                         .await,
                 );
             }
+            #[cfg(feature = "role-clis")]
             DaemonPersonality::AdminCli => {
                 let code = supacloud_admin_cli::run_admin_cli(&forwarded_args).await;
                 if code != 0 {
                     std::process::exit(code);
                 }
             }
+            #[cfg(feature = "role-clis")]
             DaemonPersonality::ProjectCli => {
                 let code = supacloud_cli::run_project_cli(&forwarded_args).await;
                 if code != 0 {
                     std::process::exit(code);
                 }
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::LinuxDeliveryAcceptance => {
                 exit_on_err(
                     linux_acceptance::run_linux_delivery_acceptance_cli(&forwarded_args).await,
                 );
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::SingleNodeAcceptance => {
                 exit_on_err(
                     single_node_acceptance::run_single_node_acceptance_cli(&forwarded_args).await,
                 );
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::WorkerHorizontalAcceptance => {
                 exit_on_err(
                     worker_acceptance::run_worker_horizontal_acceptance_cli(&forwarded_args).await,
                 );
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::RustOpsFaultDrill => {
                 exit_on_err(fault_drill::run_rust_ops_fault_drill_cli(&forwarded_args).await);
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::ControlPlaneSafety => {
                 exit_on_err(
                     control_plane_safety::run_control_plane_safety_cli(&forwarded_args).await,
                 );
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::Health => {
                 exit_on_err(
                     doctor_health::run_health_or_doctor_cli("health", &forwarded_args).await,
                 );
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::Doctor => {
                 exit_on_err(
                     doctor_health::run_health_or_doctor_cli("doctor", &forwarded_args).await,
                 );
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::BranchClone => {
                 exit_on_err(branch_clone::run_branch_clone_cli(&forwarded_args).await);
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::Upgrade => {
                 exit_on_err(host_install_upgrade::run_upgrade_cli(&forwarded_args).await);
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::TaskOutputRetention => {
                 let code =
                     host_maintenance_cli::run_task_output_retention_cli(&forwarded_args).await;
@@ -585,6 +402,7 @@ fn main() {
                     std::process::exit(code);
                 }
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::MigrateTaskOutputJournal => {
                 let code =
                     host_maintenance_cli::run_migrate_task_output_journal_cli(&forwarded_args)
@@ -593,132 +411,17 @@ fn main() {
                     std::process::exit(code);
                 }
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::ReconcileRealtimeSchemaPrivileges => {
                 exit_on_err(
                     host_maintenance_cli::run_reconcile_realtime_schema_privileges_cli().await,
                 );
             }
+            #[cfg(feature = "role-ops-tooling")]
             DaemonPersonality::ReconcileRealtimeTenants => {
                 exit_on_err(host_maintenance_cli::run_reconcile_realtime_tenants_cli().await);
             }
-            _ => unreachable!(),
+            _ => unreachable!("personality availability checked before dispatch"),
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_personality_from_symlink_argv0_or_subcommand() {
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud", None).unwrap(),
-            (DaemonPersonality::Api, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud", Some("--role=api")).unwrap(),
-            (DaemonPersonality::Api, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud", Some("--init-db")).unwrap(),
-            (DaemonPersonality::InitDb, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("api")).unwrap(),
-            (DaemonPersonality::Api, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("init-db")).unwrap(),
-            (DaemonPersonality::InitDb, true)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-data-gateway", None).unwrap(),
-            (DaemonPersonality::DataGateway, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-edge-gateway", Some("-t")).unwrap(),
-            (DaemonPersonality::EdgeGateway, false)
-        );
-        assert_eq!(
-            detect_personality(
-                resolve_effective_argv0(
-                    "/opt/supacloud/current/core/libexec/supacloud-platformd",
-                    Some("supacloud-opsd")
-                ),
-                None
-            )
-            .unwrap(),
-            (DaemonPersonality::Opsd, false)
-        );
-        assert_eq!(
-            resolve_effective_argv0("/usr/local/bin/supacloud", Some("   ")),
-            "/usr/local/bin/supacloud"
-        );
-        assert_eq!(
-            detect_personality(
-                "/usr/local/bin/supacloud-edge-gateway",
-                Some("linux-delivery-acceptance")
-            )
-            .unwrap(),
-            (DaemonPersonality::LinuxDeliveryAcceptance, true)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloudctl", Some("doctor")).unwrap(),
-            (DaemonPersonality::SupacloudCtl, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-admin", Some("doctor")).unwrap(),
-            (DaemonPersonality::AdminCli, false)
-        );
-        assert_eq!(
-            detect_personality(
-                "/usr/local/bin/supacloud-edge-supervisor",
-                Some("--version")
-            )
-            .unwrap(),
-            (DaemonPersonality::EdgeSupervisor, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-sql-impact", Some("cfg.json")).unwrap(),
-            (DaemonPersonality::SqlImpact, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-db", Some("emit-rls")).unwrap(),
-            (DaemonPersonality::DbGovernance, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-dataplane", None).unwrap(),
-            (DaemonPersonality::Standalone, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-standalone", Some("start")).unwrap(),
-            (DaemonPersonality::Standalone, false)
-        );
-        assert_eq!(
-            detect_personality("/usr/local/bin/supacloud-installer", Some("status")).unwrap(),
-            (DaemonPersonality::HostInstaller, false)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("postrust-watchdog")).unwrap(),
-            (DaemonPersonality::PostrustWatchdog, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("pg-major-upgrade")).unwrap(),
-            (DaemonPersonality::PgMajorUpgrade, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("build-offline-bundle")).unwrap(),
-            (DaemonPersonality::BuildOfflineBundle, true)
-        );
-        assert_eq!(
-            detect_personality("supacloud-platformd", Some("verify-offline-bundle")).unwrap(),
-            (DaemonPersonality::VerifyOfflineBundle, true)
-        );
-        assert_eq!(
-            detect_personality("/tmp/acceptance/linux-delivery-acceptance", None).unwrap(),
-            (DaemonPersonality::LinuxDeliveryAcceptance, false)
-        );
-        assert!(detect_personality("supacloud-platformd", Some("unknown")).is_err());
-    }
 }

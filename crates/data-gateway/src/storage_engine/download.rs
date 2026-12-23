@@ -1,0 +1,483 @@
+use super::physical::*;
+use super::*;
+
+pub(super) fn apply_download_disposition(
+    out_headers: &mut HeaderMap,
+    object_key: &str,
+    query: Option<&str>,
+) {
+    let Some(q) = query else {
+        return;
+    };
+    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        if k == "download" {
+            let fallback_name = object_key.rsplit('/').next().unwrap_or("download");
+            let filename = if v.trim().is_empty() {
+                fallback_name
+            } else {
+                v.trim()
+            };
+            let safe_name: String = filename
+                .chars()
+                .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+                .collect();
+            if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\""))
+            {
+                out_headers.insert(axum::http::header::CONTENT_DISPOSITION, hv);
+            }
+            break;
+        }
+    }
+}
+
+pub(super) fn build_thumbor_transform_path(query: Option<&str>, info_only: bool) -> Option<String> {
+    if info_only {
+        return Some("/meta/".to_owned());
+    }
+    let q = query.filter(|s| !s.is_empty())?;
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut resize = "cover".to_owned();
+    let mut quality: Option<u32> = None;
+    let mut format: Option<String> = None;
+    let mut has_any = false;
+
+    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        match k.as_ref() {
+            "width" => {
+                width = v.parse::<u32>().ok().filter(|n| *n > 0 && *n <= 10_000);
+                has_any = true;
+            }
+            "height" => {
+                height = v.parse::<u32>().ok().filter(|n| *n > 0 && *n <= 10_000);
+                has_any = true;
+            }
+            "resize" => {
+                resize = v.to_ascii_lowercase();
+                has_any = true;
+            }
+            "quality" => {
+                quality = v.parse::<u32>().ok().filter(|n| (1..=100).contains(n));
+                has_any = true;
+            }
+            "format" => {
+                let f = v.to_ascii_lowercase();
+                if f != "origin" && !f.is_empty() {
+                    format = Some(f);
+                }
+                has_any = true;
+            }
+            _ => {}
+        }
+    }
+    if !has_any {
+        return None;
+    }
+
+    let mut segs = Vec::new();
+    let w = width.unwrap_or(0);
+    let h = height.unwrap_or(0);
+    if w > 0 || h > 0 {
+        match resize.as_str() {
+            "contain" => segs.push(format!("fit-in/{w}x{h}")),
+            "fill" => {
+                segs.push(format!("{w}x{h}"));
+            }
+            _ => segs.push(format!("{w}x{h}")),
+        }
+    }
+    let mut filters = Vec::new();
+    if resize == "fill" && (w > 0 || h > 0) {
+        filters.push("stretch()".to_owned());
+    }
+    if let Some(q_val) = quality {
+        filters.push(format!("quality({q_val})"));
+    }
+    if let Some(fmt) = format {
+        filters.push(format!("format({fmt})"));
+    }
+    if !filters.is_empty() {
+        segs.push(format!("filters:{}", filters.join(":")));
+    }
+    if segs.is_empty() {
+        Some("/".to_owned())
+    } else {
+        Some(format!("/{}/", segs.join("/")))
+    }
+}
+
+/// Serves an object download natively from filesystem/S3 with RLS/public/signed checks,
+/// RFC 9110 `Range`, `ETag`, `?download=`, and optional image transformation via `:9010`.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_native_object_download(
+    state: &DataGatewayState,
+    method: &Method,
+    headers: &HeaderMap,
+    project_ref: &str,
+    role: ApiPrincipalRole,
+    bucket: &str,
+    object_key: &str,
+    query: Option<&str>,
+    bypass_rls: bool,
+    require_public_bucket: bool,
+) -> Response {
+    let clean_key = match validate_bucket_and_key(bucket, Some(object_key)) {
+        Ok(Some(k)) => k,
+        Ok(None) => {
+            return storage_err(StatusCode::BAD_REQUEST, "InvalidKey", "Missing object key")
+        }
+        Err(resp) => return resp,
+    };
+
+    let mut mime = "application/octet-stream".to_owned();
+    let mut cache_control = if require_public_bucket {
+        "public, max-age=3600".to_owned()
+    } else {
+        "private, no-store".to_owned()
+    };
+    let mut etag = None;
+
+    if let Some(pool) = resolve_tenant_pool(state, project_ref).await {
+        if let Ok(mut conn) = pool.get().await {
+            if let Ok(tx) = conn.transaction().await {
+                if !bypass_rls && !require_public_bucket {
+                    let claims = extract_caller_claims(role, headers);
+                    if let Err(resp) = apply_tx_rls(&tx, &claims).await {
+                        return resp;
+                    }
+                }
+                let row_res = tx
+                    .query_opt(
+                        "SELECT b.public,
+                                o.id::text,
+                                COALESCE(o.metadata->>'mimetype', ''),
+                                COALESCE(o.metadata->>'cacheControl', ''),
+                                COALESCE((o.metadata->>'quarantined')::boolean, false)
+                         FROM storage.buckets b
+                         JOIN storage.objects o ON o.bucket_id = b.id AND o.name = $2
+                         WHERE b.id = $1
+                         LIMIT 1",
+                        &[&bucket, &clean_key],
+                    )
+                    .await;
+                match row_res {
+                    Ok(Some(r)) => {
+                        let is_public: bool = r.try_get(0).unwrap_or(false);
+                        if require_public_bucket && !is_public {
+                            return storage_err(
+                                StatusCode::BAD_REQUEST,
+                                "BucketNotPublic",
+                                "Bucket not found or not public",
+                            );
+                        }
+                        if r.try_get::<_, bool>(4).unwrap_or(false) {
+                            return storage_err(
+                                StatusCode::LOCKED,
+                                "Locked",
+                                "Object is quarantined",
+                            );
+                        }
+                        if let Ok(id) = r.try_get::<_, String>(1) {
+                            etag = Some(format!("\"{id}\""));
+                        }
+                        let db_mime: String = r.try_get(2).unwrap_or_default();
+                        if !db_mime.is_empty() {
+                            mime = db_mime;
+                        }
+                        let db_cc: String = r.try_get(3).unwrap_or_default();
+                        if !db_cc.is_empty() {
+                            cache_control = if db_cc.bytes().all(|b| b.is_ascii_digit()) {
+                                if require_public_bucket {
+                                    format!("public, max-age={db_cc}")
+                                } else {
+                                    format!("private, max-age={db_cc}")
+                                }
+                            } else {
+                                db_cc
+                            };
+                        }
+                    }
+                    Ok(None) => {
+                        return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found");
+                    }
+                    Err(_) => {
+                        return storage_err(StatusCode::FORBIDDEN, "Unauthorized", "Access denied");
+                    }
+                }
+            }
+        }
+    }
+
+    // Inline image transform query (?width=...&height=...)
+    if let Some(thumbor_path) = build_thumbor_transform_path(query, false) {
+        return invoke_image_gateway_transform(
+            state,
+            method,
+            headers,
+            project_ref,
+            bucket,
+            &clean_key,
+            &mime,
+            &thumbor_path,
+            require_public_bucket,
+        )
+        .await;
+    }
+
+    if state.storage_cfg.is_filesystem_backend() {
+        let Some((std_file, total_len, _)) = open_confined_object_file(
+            &state.storage_cfg.mount_point,
+            project_ref,
+            bucket,
+            &clean_key,
+        ) else {
+            return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found");
+        };
+        let etag_val = etag.unwrap_or_else(|| format!("\"{total_len}\""));
+        if let Some(inm) = headers
+            .get(axum::http::header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+        {
+            if inm
+                .split(',')
+                .any(|c| c.trim().trim_start_matches("W/") == etag_val)
+            {
+                return StatusCode::NOT_MODIFIED.into_response();
+            }
+        }
+        let mut file = tokio::fs::File::from_std(std_file);
+        if let Some(range_hdr) = headers
+            .get(axum::http::header::RANGE)
+            .and_then(|v| v.to_str().ok())
+        {
+            if let Some((start, end)) = parse_byte_range(range_hdr, total_len) {
+                let slice_len = end - start + 1;
+                if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                let body = if *method == Method::HEAD {
+                    Body::empty()
+                } else {
+                    Body::from_stream(ReaderStream::with_capacity(file.take(slice_len), 64 * 1024))
+                };
+                let mut res = Response::new(body);
+                *res.status_mut() = StatusCode::PARTIAL_CONTENT;
+                populate_download_headers(
+                    res.headers_mut(),
+                    &mime,
+                    &cache_control,
+                    &etag_val,
+                    slice_len,
+                    Some((start, end, total_len)),
+                    &clean_key,
+                    query,
+                );
+                return res;
+            }
+            let mut res = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            if let Ok(hv) = HeaderValue::from_str(&format!("bytes */{total_len}")) {
+                res.headers_mut()
+                    .insert(axum::http::header::CONTENT_RANGE, hv);
+            }
+            return res;
+        }
+        let body = if *method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024))
+        };
+        let mut res = Response::new(body);
+        *res.status_mut() = StatusCode::OK;
+        populate_download_headers(
+            res.headers_mut(),
+            &mime,
+            &cache_control,
+            &etag_val,
+            total_len,
+            None,
+            &clean_key,
+            query,
+        );
+        res
+    } else {
+        let store = match build_s3_store(state, project_ref) {
+            Ok(s) => s,
+            Err(resp) => return resp,
+        };
+        let obj_path = match ObjectPath::parse(format!("{bucket}/{clean_key}")) {
+            Ok(p) => p,
+            Err(e) => return storage_err(StatusCode::BAD_REQUEST, "InvalidKey", e.to_string()),
+        };
+        let head_meta = match store.head(&obj_path).await {
+            Ok(m) => m,
+            Err(_) => return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found"),
+        };
+        let total_len = head_meta.size;
+        let etag_val = etag
+            .or(head_meta.e_tag)
+            .unwrap_or_else(|| format!("\"{total_len}\""));
+
+        if let Some(range_hdr) = headers
+            .get(axum::http::header::RANGE)
+            .and_then(|v| v.to_str().ok())
+        {
+            if let Some((start, end)) = parse_byte_range(range_hdr, total_len) {
+                let slice_len = end - start + 1;
+                let body = if *method == Method::HEAD {
+                    Body::empty()
+                } else {
+                    match store.get_range(&obj_path, start..(end + 1)).await {
+                        Ok(bytes) => Body::from(bytes),
+                        Err(e) => {
+                            return storage_err(
+                                StatusCode::BAD_GATEWAY,
+                                "S3ReadError",
+                                e.to_string(),
+                            )
+                        }
+                    }
+                };
+                let mut res = Response::new(body);
+                *res.status_mut() = StatusCode::PARTIAL_CONTENT;
+                populate_download_headers(
+                    res.headers_mut(),
+                    &mime,
+                    &cache_control,
+                    &etag_val,
+                    slice_len,
+                    Some((start, end, total_len)),
+                    &clean_key,
+                    query,
+                );
+                return res;
+            }
+        }
+
+        let body = if *method == Method::HEAD {
+            Body::empty()
+        } else {
+            match store.get(&obj_path).await {
+                Ok(get_res) => Body::from_stream(
+                    get_res
+                        .into_stream()
+                        .map(|c| c.map_err(std::io::Error::other)),
+                ),
+                Err(_) => {
+                    return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found")
+                }
+            }
+        };
+        let mut res = Response::new(body);
+        *res.status_mut() = StatusCode::OK;
+        populate_download_headers(
+            res.headers_mut(),
+            &mime,
+            &cache_control,
+            &etag_val,
+            total_len,
+            None,
+            &clean_key,
+            query,
+        );
+        res
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn populate_download_headers(
+    h: &mut HeaderMap,
+    mime: &str,
+    cache_control: &str,
+    etag: &str,
+    content_len: u64,
+    range: Option<(u64, u64, u64)>,
+    clean_key: &str,
+    query: Option<&str>,
+) {
+    if let Ok(hv) = HeaderValue::from_str(mime) {
+        h.insert(axum::http::header::CONTENT_TYPE, hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&content_len.to_string()) {
+        h.insert(axum::http::header::CONTENT_LENGTH, hv);
+    }
+    h.insert(
+        axum::http::header::ACCEPT_RANGES,
+        HeaderValue::from_static("bytes"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(etag) {
+        h.insert(axum::http::header::ETAG, hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(cache_control) {
+        h.insert(axum::http::header::CACHE_CONTROL, hv);
+    }
+    if let Some((start, end, total)) = range {
+        if let Ok(hv) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+            h.insert(axum::http::header::CONTENT_RANGE, hv);
+        }
+    }
+    apply_download_disposition(h, clean_key, query);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn invoke_image_gateway_transform(
+    state: &DataGatewayState,
+    method: &Method,
+    headers: &HeaderMap,
+    project_ref: &str,
+    bucket: &str,
+    clean_key: &str,
+    content_type: &str,
+    target_endpoint_path: &str,
+    is_public: bool,
+) -> Response {
+    let bytes = match read_physical_bytes(state, project_ref, bucket, clean_key).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let target = format!("{}{target_endpoint_path}", image_transform_base_url());
+    let mut req = state
+        .http
+        .post(&target)
+        .header(axum::http::header::CONTENT_TYPE, content_type)
+        .body(bytes);
+    if let Some(accept) = headers.get(axum::http::header::ACCEPT) {
+        req = req.header(axum::http::header::ACCEPT, accept);
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let resp_headers = resp.headers().clone();
+            let body = if *method == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from_stream(
+                    resp.bytes_stream()
+                        .map(|c| c.map_err(std::io::Error::other)),
+                )
+            };
+            let mut out = Response::new(body);
+            *out.status_mut() = status;
+            for (k, v) in &resp_headers {
+                if let (Ok(hn), Ok(hv)) = (
+                    HeaderName::from_bytes(k.as_str().as_bytes()),
+                    HeaderValue::from_bytes(v.as_bytes()),
+                ) {
+                    out.headers_mut().append(hn, hv);
+                }
+            }
+            if is_public {
+                out.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=3600, stale-while-revalidate=86400"),
+                );
+            }
+            out
+        }
+        Err(e) => storage_err(
+            StatusCode::BAD_GATEWAY,
+            "TransformUnavailable",
+            format!("Media transform service unavailable: {e}"),
+        ),
+    }
+}

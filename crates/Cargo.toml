@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "contracts",
+    "auth-broker",
+    "dataplane-core",
     "fs-authority",
     "runtime-core",
     "realtime-core",
@@ -21,6 +23,7 @@ members = [
     "cli",
     "installer",
     "repo-doctor",
+    "ops-tooling",
     "standalone",
     "platformd",
     "image-core",
@@ -30,6 +33,8 @@ members = [
 ]
 default-members = [
     "contracts",
+    "auth-broker",
+    "dataplane-core",
     "fs-authority",
     "runtime-core",
     "realtime-core",
@@ -48,6 +53,7 @@ default-members = [
     "db-governance",
     "cli",
     "installer",
+    "ops-tooling",
     "standalone",
     "platformd",
     "image-core",
@@ -62,12 +68,15 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 supacloud-contracts = { path = "contracts" }
+supacloud-auth-broker = { path = "auth-broker" }
+supacloud-dataplane-core = { path = "dataplane-core" }
 supacloud-fs-authority = { path = "fs-authority" }
 supacloud-runtime-core = { path = "runtime-core" }
 supacloud-realtime-core = { path = "realtime-core" }
 supacloud-image-core = { path = "image-core" }
 supacloud-pdf-helper = { path = "pdf-helper" }
 supacloud-office-converter = { path = "office-converter" }
+supacloud-ops-tooling = { path = "ops-tooling" }
 supacloud-opsd = { path = "opsd" }
 supacloud-ai-gateway = { path = "ai-gateway" }
 supacloud-data-gateway = { path = "data-gateway" }

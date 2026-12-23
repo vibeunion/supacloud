@@ -7,6 +7,9 @@ description = "Shared SupaCloud Rust daemon kernel: bounded deadpool-postgres co
 
 [dependencies]
 axum.workspace = true
+http.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "time", "sync", "fs"] }

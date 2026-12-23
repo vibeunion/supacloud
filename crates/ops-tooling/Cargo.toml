@@ -1,0 +1,33 @@
+[package]
+name = "supacloud-ops-tooling"
+version = "0.2.2"
+edition.workspace = true
+license.workspace = true
+description = "Host operations, offline bundle packaging/verification, Pigsty HBA/backup acceptance, PG major upgrade, Sigstore, fault drills, and single-node/worker acceptance tooling for SupaCloud"
+
+[lib]
+name = "supacloud_ops_tooling"
+path = "src/lib.rs"
+
+[dependencies]
+supacloud-contracts.workspace = true
+supacloud-fs-authority.workspace = true
+supacloud-opsd.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hex.workspace = true
+base64.workspace = true
+ring.workspace = true
+jiff.workspace = true
+uuid.workspace = true
+reqwest.workspace = true
+regex.workspace = true
+ipnet.workspace = true
+url.workspace = true
+percent-encoding.workspace = true
+libc.workspace = true
+rustix.workspace = true
+tempfile.workspace = true

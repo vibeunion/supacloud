@@ -1,0 +1,29 @@
+#![forbid(unsafe_code)]
+
+//! `supacloud-ops-tooling`: host operations, offline bundle packaging and
+//! verification, Pigsty HBA/backup acceptance, PG major upgrade, Sigstore,
+//! fault drills, and single-node/worker acceptance CLIs extracted from
+//! `supacloud-platformd`.
+
+pub mod backup_acceptance;
+pub mod branch_clone;
+pub mod control_plane_safety;
+pub mod doctor_health;
+pub mod fault_drill;
+pub mod host_install_upgrade;
+pub mod host_maintenance_cli;
+pub mod infra_cli;
+pub mod linux_acceptance;
+pub mod offline_bundle;
+pub mod offline_bundle_verify;
+pub mod onnx_fixtures;
+pub mod pg_major_upgrade;
+pub mod pigsty_hba;
+pub mod realtime_slot_isolation;
+pub mod release_manifest;
+pub mod self_host_env;
+pub mod sigstore_bundle;
+pub mod single_node_acceptance;
+pub mod supacloudctl;
+pub mod upgrade_lock;
+pub mod worker_acceptance;

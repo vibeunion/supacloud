@@ -388,36 +388,25 @@ pub enum ManagedUpstreamTarget {
     },
 }
 
-fn is_valid_managed_application_segment(seg: &str, max_len: usize) -> bool {
-    !seg.is_empty()
-        && seg.len() <= max_len
-        && seg
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
 pub fn parse_managed_upstream(raw: &str) -> Result<ManagedUpstreamTarget, String> {
     let trimmed = raw.trim();
     if trimmed == "edge-functions" {
         return Ok(ManagedUpstreamTarget::EdgeFunctions);
     }
-    if let Some(rest) = trimmed.strip_prefix("application:") {
-        let parts: Vec<&str> = rest.split(':').collect();
-        if parts.len() == 3
-            && is_valid_managed_application_segment(parts[0], 64)
-            && is_valid_managed_application_segment(parts[1], 64)
-            && is_valid_managed_application_segment(parts[2], 63)
-        {
-            return Ok(ManagedUpstreamTarget::Application {
-                application_id: parts[0].to_owned(),
-                environment_id: parts[1].to_owned(),
-                target: parts[2].to_owned(),
-            });
-        }
-        return Err(
-            "Custom route managed_upstream application target must match application:<application_id>:<environment_id>:<target>"
-                .to_owned(),
-        );
+    if trimmed
+        .starts_with(supacloud_contracts::runtime_contracts::MANAGED_APPLICATION_UPSTREAM_PREFIX)
+    {
+        let parsed =
+            supacloud_contracts::runtime_contracts::ManagedApplicationUpstreamRef::parse(trimmed)
+                .map_err(|_| {
+                    "Custom route managed_upstream application target must match application:<application_id>:<environment_id>:<target>"
+                        .to_owned()
+                })?;
+        return Ok(ManagedUpstreamTarget::Application {
+            application_id: parsed.application_id,
+            environment_id: parsed.environment_id,
+            target: parsed.target,
+        });
     }
     Err(
         "Custom route managed_upstream must be edge-functions or application:<application_id>:<environment_id>:<target>"

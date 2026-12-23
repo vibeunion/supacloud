@@ -1,0 +1,16 @@
+[package]
+name = "supacloud-dataplane-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Shared SupaCloud data-plane kernel: Postrust guardrails, Edge Function auth policy decisions, opaque API key helpers, stateless storage signed-URL protocol, and tenant/storage abstractions"
+
+[dependencies]
+supacloud-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+subtle.workspace = true
+base64.workspace = true
+hex.workspace = true

@@ -9,24 +9,58 @@ description = "Unified multicall binary (argv[0] / subcommand dispatcher) for Su
 name = "supacloud-platformd"
 path = "src/main.rs"
 
+[features]
+default = ["full"]
+full = [
+    "role-api",
+    "role-opsd",
+    "role-dataplane",
+    "role-edge",
+    "role-standalone",
+    "role-ops-tooling",
+    "role-clis",
+]
+role-api = [
+    "dep:supacloud-studio-host",
+    "dep:supacloud-control-bff",
+    "dep:supacloud-meta-db",
+]
+role-opsd = ["dep:supacloud-opsd"]
+role-dataplane = [
+    "dep:supacloud-data-gateway",
+    "dep:supacloud-worker-supervisor",
+    "dep:supacloud-jit-gateway",
+    "dep:supacloud-edge-supervisor",
+]
+role-edge = ["dep:supacloud-pingap-edge"]
+role-standalone = ["dep:supacloud-standalone"]
+role-ops-tooling = ["dep:supacloud-ops-tooling"]
+role-clis = [
+    "dep:supacloud-admin-cli",
+    "dep:supacloud-cli",
+    "dep:supacloud-db-governance",
+    "dep:supacloud-installer",
+]
+
 [dependencies]
 supacloud-contracts.workspace = true
 supacloud-runtime-core.workspace = true
-supacloud-opsd.workspace = true
-supacloud-data-gateway.workspace = true
-supacloud-worker-supervisor.workspace = true
-supacloud-jit-gateway.workspace = true
-supacloud-pingap-edge.workspace = true
+supacloud-opsd = { workspace = true, optional = true }
+supacloud-data-gateway = { workspace = true, optional = true }
+supacloud-worker-supervisor = { workspace = true, optional = true }
+supacloud-jit-gateway = { workspace = true, optional = true }
+supacloud-pingap-edge = { workspace = true, optional = true }
 supacloud-fs-authority.workspace = true
-supacloud-meta-db.workspace = true
-supacloud-control-bff.workspace = true
-supacloud-studio-host.workspace = true
-supacloud-admin-cli.workspace = true
-supacloud-edge-supervisor.workspace = true
-supacloud-db-governance.workspace = true
-supacloud-cli.workspace = true
-supacloud-installer.workspace = true
-supacloud-standalone.workspace = true
+supacloud-meta-db = { workspace = true, optional = true }
+supacloud-control-bff = { workspace = true, optional = true }
+supacloud-studio-host = { workspace = true, optional = true }
+supacloud-admin-cli = { workspace = true, optional = true }
+supacloud-edge-supervisor = { workspace = true, optional = true }
+supacloud-db-governance = { workspace = true, optional = true }
+supacloud-cli = { workspace = true, optional = true }
+supacloud-installer = { workspace = true, optional = true }
+supacloud-standalone = { workspace = true, optional = true }
+supacloud-ops-tooling = { workspace = true, optional = true }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

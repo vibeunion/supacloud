@@ -9,6 +9,8 @@ use super::activation::{
     complete_project_mutation_failure, complete_project_mutation_success, principal_pair,
     read_mutation_row, BeginMutationOutcome,
 };
+use super::evidence::*;
+use super::routes::*;
 use super::state::{build_deploy_plan, inspect_migrations};
 use super::*;
 use crate::project_gateway::{
@@ -98,7 +100,36 @@ fn parse_cutover_spec(raw: &Value) -> Result<CutoverSpec, Response> {
 
     let managed_gateway_routes = match obj.get("managed_gateway_routes") {
         None => Vec::new(),
-        Some(Value::Array(arr)) if arr.len() <= 50 => arr.clone(),
+        Some(Value::Array(arr)) if arr.len() <= 50 => {
+            let mut normalized = Vec::with_capacity(arr.len());
+            for route in arr {
+                if !route.is_object() {
+                    return Err(invalid_application_request());
+                }
+                let mut route = route.clone();
+                if let Some(raw) = route
+                    .get("managed_upstream")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|raw| {
+                        raw.starts_with(
+                            supacloud_contracts::runtime_contracts::MANAGED_APPLICATION_UPSTREAM_PREFIX,
+                        )
+                    })
+                {
+                    let parsed = supacloud_contracts::runtime_contracts::ManagedApplicationUpstreamRef::parse(raw)
+                        .map_err(|_| invalid_application_request())?;
+                    if let Some(obj) = route.as_object_mut() {
+                        obj.insert(
+                            "managed_upstream".to_owned(),
+                            Value::String(parsed.to_wire()),
+                        );
+                    }
+                }
+                normalized.push(route);
+            }
+            normalized
+        }
         _ => return Err(invalid_application_request()),
     };
 

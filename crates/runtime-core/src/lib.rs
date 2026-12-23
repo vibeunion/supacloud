@@ -6,6 +6,7 @@ pub mod lifecycle;
 pub mod observability;
 pub mod pg_pool;
 pub mod process;
+pub mod proxy_stream;
 pub mod rate_limit;
 pub mod security;
 pub mod ssrf;

@@ -423,12 +423,8 @@ pub async fn run_systemctl_async(args: &[String]) -> Result<SystemctlOutput, Str
     })
 }
 
-pub async fn run_systemctl_or_throw(action: &str, unit: Option<&str>) -> Result<(), String> {
-    let mut args = vec![action.to_owned()];
-    if let Some(u) = unit {
-        args.push(u.to_owned());
-    }
-    let res = run_systemctl_async(&args).await?;
+pub async fn run_systemctl_args_or_throw(action: &str, args: &[String]) -> Result<(), String> {
+    let res = run_systemctl_async(args).await?;
     if res.exit_code == 0 {
         return Ok(());
     }
@@ -440,10 +436,68 @@ pub async fn run_systemctl_or_throw(action: &str, unit: Option<&str>) -> Result<
         format!("exit code {}", res.exit_code)
     };
     let truncated: String = detail.chars().take(300).collect();
-    match unit {
-        Some(u) => Err(format!("systemctl {action} {u} failed: {truncated}")),
-        None => Err(format!("systemctl {action} failed: {truncated}")),
+    let target = args.get(1).map(String::as_str);
+    match target {
+        Some(u) if args.first().is_some_and(|value| value != "daemon-reload") => {
+            Err(format!("systemctl {action} {u} failed: {truncated}"))
+        }
+        _ => Err(format!("systemctl {action} failed: {truncated}")),
     }
+}
+
+/// Runs a systemctl action through the pluggable `SystemdProcessSupervisor`.
+pub async fn run_systemctl_or_throw(action: &str, unit: Option<&str>) -> Result<(), String> {
+    crate::process_supervisor::SystemdProcessSupervisor::new()
+        .run_action(action, unit)
+        .await
+}
+
+/// Returns the production process supervisor (systemd-backed).
+pub fn default_process_supervisor(
+) -> std::sync::Arc<dyn crate::process_supervisor::ProcessSupervisor> {
+    std::sync::Arc::new(crate::process_supervisor::SystemdProcessSupervisor::new())
+}
+
+pub async fn supervise_start_unit(
+    supervisor: &dyn crate::process_supervisor::ProcessSupervisor,
+    unit: &str,
+) -> Result<(), String> {
+    supervisor.start_unit(unit).await
+}
+
+pub async fn supervise_stop_unit(
+    supervisor: &dyn crate::process_supervisor::ProcessSupervisor,
+    unit: &str,
+) -> Result<(), String> {
+    supervisor.stop_unit(unit).await
+}
+
+pub async fn supervise_restart_unit(
+    supervisor: &dyn crate::process_supervisor::ProcessSupervisor,
+    unit: &str,
+) -> Result<(), String> {
+    supervisor.restart_unit(unit).await
+}
+
+pub async fn supervise_signal_unit(
+    supervisor: &dyn crate::process_supervisor::ProcessSupervisor,
+    unit: &str,
+    signal: &str,
+) -> Result<(), String> {
+    supervisor.signal_unit(unit, signal).await
+}
+
+pub async fn supervise_is_unit_active(
+    supervisor: &dyn crate::process_supervisor::ProcessSupervisor,
+    unit: &str,
+) -> Result<bool, String> {
+    supervisor.is_unit_active(unit).await
+}
+
+pub async fn supervise_daemon_reload(
+    supervisor: &dyn crate::process_supervisor::ProcessSupervisor,
+) -> Result<(), String> {
+    supervisor.daemon_reload().await
 }
 
 fn write_exclusive_0600(path: &Path, content: &str) -> Result<(), String> {

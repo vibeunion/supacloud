@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 supacloud-contracts.workspace = true
 supacloud-runtime-core.workspace = true
+supacloud-dataplane-core.workspace = true
 supacloud-fs-authority.workspace = true
 supacloud-realtime-gateway = { path = "../realtime-gateway" }
 supacloud-db-governance.workspace = true
