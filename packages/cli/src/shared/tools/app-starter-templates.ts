@@ -326,7 +326,7 @@ export function baseTemplateFiles(
         },
       },
     }),
-    ".gitignore": ["node_modules/", "web/node_modules/", "web/dist/", "dist/", "output/supacloud/", ".supacloud-lite/", ".env", ".env.*", "!.env.*.example", "!.env.test", ""].join("\n"),
+    ".gitignore": ["node_modules/", "web/node_modules/", "web/dist/", "dist/", "output/supacloud/", ".supacloud/", ".supacloud-lite/", ".env", ".env.*", "!.env.*.example", "!.env.test", ""].join("\n"),
     ".env.development.example": "APP_ENV=development\nPORT=3000\n",
     ".env.test": "APP_ENV=test\n",
     ".env.staging.example": "APP_ENV=staging\n# Inject credentials using the deployment platform.\n",

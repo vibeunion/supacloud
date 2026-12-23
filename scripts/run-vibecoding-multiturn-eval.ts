@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as ts from "../packages/compiler/src/typescript";
-import { createBackend, type LiteBackend } from "../packages/supacloud-lite/src/runtime/index";
+import { createPgliteEvalBackend as createBackend, type PgliteEvalBackend as LiteBackend } from "./lib/pglite-eval-backend";
 import { initializeAppProject } from "../packages/cli/src/shared/tools/app-starter";
 import { type FrontendFramework } from "../packages/cli/src/shared/tools/app-frontend-templates";
 import { runAppTool } from "../packages/cli/src/shared/tools/app-tools";

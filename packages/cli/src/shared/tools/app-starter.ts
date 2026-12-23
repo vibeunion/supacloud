@@ -103,7 +103,7 @@ export function appStarterFiles(name: string): Record<string, string> {
         }),
         "bunfig.toml": "env = false\n",
         ".gitignore": [
-            "node_modules/", "dist/", "output/supacloud/", "output/database-audit/", ".supacloud-lite/", "db/migration-candidates/", ".env", ".env.*", "!.env.*.example", "!.env.test", "",
+            "node_modules/", "dist/", "output/supacloud/", "output/database-audit/", ".supacloud/", ".supacloud-lite/", "db/migration-candidates/", ".env", ".env.*", "!.env.*.example", "!.env.test", "",
         ].join("\n"),
         ".env.development.example": "APP_ENV=development\nPORT=3000\n",
         ".env.test": "APP_ENV=test\n",

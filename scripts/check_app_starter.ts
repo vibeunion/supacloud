@@ -166,8 +166,8 @@ if (typeof bindCompiledCommand !== "function" || typeof createDiagnosticRepairPl
   console.log(await run(["run", "build"]));
 
   // Import the installed starter and exercise its compiled handler against the
-  // actual Lite database bootstrap, not a memory implementation of PostgreSQL.
-  await run(starterInstallArgs("workspace"), join(repo, "packages/supacloud-lite"));
+  // actual PG18 PGlite / PostgreSQL bootstrap, not a memory implementation of PostgreSQL.
+  await run(starterInstallArgs("workspace"), join(repo, "packages/testing"));
   const persistence: {
     verifyPersistentStarter(
       database: CommandDatabase & { exec(sql: string): Promise<void>; restart(): Promise<void> },
@@ -183,7 +183,7 @@ if (typeof bindCompiledCommand !== "function" || typeof createDiagnosticRepairPl
       onExecution(event) { executionEvents.push(event); },
     });
     console.log("Starter persistence: " + JSON.stringify({
-      database: "lite-pglite", identity: "local-signed-fixture-not-live-SupAuth",
+      database: "testing-pglite", identity: "local-signed-fixture-not-live-SupAuth",
       fullPlatform: "not-run", ...evidence,
     }));
   } finally {
@@ -193,10 +193,10 @@ if (typeof bindCompiledCommand !== "function" || typeof createDiagnosticRepairPl
   if (postgresBin) {
     const native = await startStarterPostgres(postgresBin, interruption.signal);
     try {
-      // The queue SQL is Lite's compatibility implementation. This profile proves
+      // The queue SQL is @supacloud/testing's SQL compatibility implementation. This profile proves
       // native database concurrency, not the full platform or the pgmq extension.
       const sqlModules: { PGMQ_SQL: string } =
-        await import(join(repo, "packages/supacloud-lite/src/runtime/db/emulated.ts"));
+        await import(join(repo, "scripts/lib/starter-sql.ts"));
       await native.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;");
       await native.exec(sqlModules.PGMQ_SQL);
       for (const name of ["workflows-public", "commands-public"]) {

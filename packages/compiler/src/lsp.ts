@@ -311,6 +311,7 @@ export class SupaCloudLanguageServer {
       resolve(analyzeRoot, "data-catalog.json"),
       resolve(analyzeRoot, "generated", "data-catalog.json"),
       resolve(analyzeRoot, "..", "generated", "data-catalog.json"),
+      resolve(analyzeRoot, "..", ".supacloud", "generated", "data-catalog.json"),
       resolve(analyzeRoot, "..", ".supacloud-lite", "generated", "data-catalog.json"),
     ];
     for (const candidate of candidates) {

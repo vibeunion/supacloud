@@ -48,12 +48,12 @@ interface PgliteEngineLike {
 async function loadInMemoryPostgresEngine(): Promise<PgliteEngineLike> {
   const engineModulePath = resolve(
     import.meta.dir,
-    "../../supacloud-lite/src/runtime/db/pglite-engine.ts",
+    "../../testing/src/pglite-harness.ts",
   );
   const mod = (await import(pathToFileURL(engineModulePath).href)) as {
-    createPgliteEngine(dataDir?: string): Promise<PgliteEngineLike>;
+    createPgliteTestEngine(dataDir?: string): Promise<PgliteEngineLike>;
   };
-  return mod.createPgliteEngine();
+  return mod.createPgliteTestEngine();
 }
 
 function toBunSqlRows(

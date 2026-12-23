@@ -4,9 +4,8 @@
 
 This guide covers the primary Full Platform product. Read the
 [Self-Hosted Stable Baseline](self-hosted-stable-baseline.md) first for the
-supported profile, acceptance gates, and evidence states. For Lite's
-single-process state, upgrades and snapshots, use the
-[Lite guide](../packages/supacloud-lite/README.md).
+supported profile, acceptance gates, and evidence states. For single-file
+standalone operation, see [SupaCloud Standalone](../README.md#supacloud-lite).
 
 ## Primary supported profile
 

@@ -46,11 +46,10 @@ jobs:
         run: |
           bun --revision
           bun install --lockfile-only --ignore-scripts --cwd packages/elysia
-          bun install --lockfile-only --ignore-scripts --cwd packages/supacloud-lite
       - name: Reject uncommitted lockfile changes
         run: |
-          git diff --binary -- packages/elysia/bun.lock packages/supacloud-lite/bun.lock > elysia-lockfiles.patch
-          git diff --exit-code -- packages/elysia/bun.lock packages/supacloud-lite/bun.lock
+          git diff --binary -- packages/elysia/bun.lock > elysia-lockfiles.patch
+          git diff --exit-code -- packages/elysia/bun.lock
       - name: Preserve lockfile audit evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -58,7 +57,6 @@ jobs:
           name: elysia-lockfile-audit
           path: |
             packages/elysia/bun.lock
-            packages/supacloud-lite/bun.lock
             elysia-lockfiles.patch
           retention-days: 3
           if-no-files-found: error

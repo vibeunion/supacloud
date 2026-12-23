@@ -2,7 +2,7 @@
 //!
 //! Shared across:
 //! 1. `crates/realtime-gateway` (direct Rust rlib integration).
-//! 2. `packages/supacloud-lite` (`bun:ffi` C ABI via `sc_realtime_core_shape_*`).
+//! 2. `crates/standalone` (unified single-file Rust runtime).
 //!
 //! Owns:
 //! - Canonical `shape_key` normalization, PostgreSQL WAL LSN codec (`parse_pg_lsn` /

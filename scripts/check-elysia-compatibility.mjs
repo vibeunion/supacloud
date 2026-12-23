@@ -249,7 +249,7 @@ export function checkElysiaCompatibility(root) {
     for (const entry of Object.values(lock.packages ?? {})) {
       // Bun can preserve populated file: snapshots across a frozen install.
       // Empty entries are Bun deduplication placeholders, not full manifests.
-      if (['packages/elysia', 'packages/supacloud-lite'].includes(directory)
+      if (declared.length > 0
         && Array.isArray(entry) && typeof entry[0] === 'string'
         && /^@supacloud\/(?:app|compiler|delivery)@file:/.test(entry[0])
         && entry[1] && Object.keys(entry[1]).length > 0

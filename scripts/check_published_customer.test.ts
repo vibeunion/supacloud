@@ -11,20 +11,20 @@ test("published acceptance requires an immutable registry version", () => {
   }
 });
 test("published package evidence requires the expected package identity and exact version", () => {
-  expect(assertPublishedPackageManifest({ name: "@supacloud/lite", version: "0.29.5" }, "@supacloud/lite", "0.29.5"))
+  expect(assertPublishedPackageManifest({ name: "@supacloud/testing", version: "0.29.5" }, "@supacloud/testing", "0.29.5"))
     .toBe("0.29.5");
   expect(() => assertPublishedPackageManifest({ name: "@supacloud/compiler", version: "latest" }, "@supacloud/compiler"))
     .toThrow("exact");
-  expect(() => assertPublishedPackageManifest({ name: "@supacloud/app", version: "0.1.0" }, "@supacloud/lite"))
+  expect(() => assertPublishedPackageManifest({ name: "@supacloud/app", version: "0.1.0" }, "@supacloud/testing"))
     .toThrow("name");
-  expect(() => assertPublishedPackageManifest({ name: "@supacloud/lite", version: "0.29.4" }, "@supacloud/lite", "0.29.5"))
+  expect(() => assertPublishedPackageManifest({ name: "@supacloud/testing", version: "0.29.4" }, "@supacloud/testing", "0.29.5"))
     .toThrow("match");
   for (const version of [undefined, 29, "", "^0.29.5", "workspace:*"]) {
-    expect(() => assertPublishedPackageManifest({ name: "@supacloud/lite", version }, "@supacloud/lite"))
+    expect(() => assertPublishedPackageManifest({ name: "@supacloud/testing", version }, "@supacloud/testing"))
       .toThrow();
   }
   for (const manifest of [null, [], {}, { version: "0.29.5" }]) {
-    expect(() => assertPublishedPackageManifest(manifest, "@supacloud/lite")).toThrow();
+    expect(() => assertPublishedPackageManifest(manifest, "@supacloud/testing")).toThrow();
   }
 });
 test("consumer verification cannot fall back to workspace, tarballs or URLs", () => {

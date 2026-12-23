@@ -1245,7 +1245,7 @@ async function collectSourceFiles(rootDir: string, maxDepth: number, depth = 0):
     }
     const results: string[] = [];
     for (const entry of entries.sort()) {
-        if (["node_modules", ".git", "dist", ".next", ".svelte-kit", "build", ".supacloud-lite"].includes(entry)) {
+        if (["node_modules", ".git", "dist", ".next", ".svelte-kit", "build", ".supacloud", ".supacloud-lite"].includes(entry)) {
             continue;
         }
         const full = join(rootDir, entry);

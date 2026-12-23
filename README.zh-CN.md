@@ -42,7 +42,7 @@ SupaCloud 面向希望获得 AI 开发速度、同时不让 Agent 在每次任�
 | 在物理隔离的 Linux 主机离线安装 | [内网离线交付](docs/offline-airgap-delivery.zh-CN.md) | amd64/arm64 签名的完整核心离线包、内置或外部 PostgreSQL、离线升级与回滚。 |
 | 在自有服务器上管理多个项目 | [完整平台运维](docs/platform-operations.zh-CN.md) | 包括 Pigsty 基础设施、Management API、Web Console、项目生命周期与运维职责。 |
 | 开发类型明确、模块化的业务应用 | [应用模板](docs/application-starter.md) | 可选开发层；演示不提供生产身份、持久化或自动部署。 |
-| 运行本地优先或小型单项目后端 | [SupaCloud Lite](packages/supacloud-lite/README.md) | Bun + PGlite；每个进程一个项目；不提供多项目控制面或 Supabase Studio。 |
+| 运行本地优先或小型单项目后端 | [SupaCloud 单文件版](#supacloud-lite) | 纯 Rust 统一单文件（`crates/standalone`）+ 私有 Unix Socket 原生 PostgreSQL + 内嵌 BunJS Edge Worker；单进程单项目。 |
 
 需要共享控制平面或独立 GoTrue 运行时，使用完整平台；单进程就是合适的运维
 形态时，使用 Lite。可选应用工程层可以面向两种边界，但生成的模板本身不等于
@@ -121,22 +121,22 @@ bun run check
 这会生成强制的编译器/Effect 应用栈（`@supacloud/app`、编译器、Elysia、Effect），并以 `@supabase/supabase-js` 作为数据面客户端。它不是生产部署。仅客户端目录使用 `supacloud app init --template client`。集成前需替换演示适配器，另行执行真实业务与数据库验收。Management API 开通项目时不编译该项目。
 
 <a id="supacloud-lite"></a>
-### 运行 SupaCloud Lite
+### 运行 SupaCloud 单文件版（Standalone）
 
-在具有 Supabase CLI 项目结构、使用受支持 Bun 版本的项目中运行：
+在项目目录中构建并启动统一单文件二进制（`supacloud` / `supacloud-standalone`）：
 
 ```bash
-bun add @supacloud/lite
-bunx supacloud-lite start
+bun run scripts/build-standalone-single-file.ts --out dist/supacloud
+./dist/supacloud start --project-dir .
 ```
 
 在另一个终端进入同一目录：
 
 ```bash
-bunx supacloud-lite keys
+./dist/supacloud keys --project-dir .
 ```
 
-将匿名 key 用于 `@supabase/supabase-js`，不要把 service-role key 放入浏览器代码。默认状态保存在 `.supacloud-lite/`。Auth 内置于 Bun 进程，不会启动 GoTrue sidecar。持久化部署应使用文档规定的 `upgrade` 和快照流程。配置、兼容性与恢复边界见 [Lite 指南](packages/supacloud-lite/README.md)。
+将匿名 key 用于 `@supabase/supabase-js`，不要把 service-role key 放入浏览器代码。默认状态保存在 `.supacloud/`。原生 PostgreSQL 通过私有 `0700` Unix Domain Socket（`listen_addresses=''`）托管，Realtime 在 Rust 进程内零 FFI 运行，TypeScript/JS Edge Functions 由内嵌 `SCR1` BunJS + `@supacloud/host` Worker 按需拉起，目标主机无需安装系统 `bun`。
 
 <a id="人类入口"></a>
 ### 使用正确的 CLI
@@ -209,7 +209,7 @@ bunx supacloud-lite keys
 
 | 主题 | 从这里开始 |
 | --- | --- |
-| 快速入门 | [稳定基线](docs/self-hosted-stable-baseline.zh-CN.md) · [部署档次](docs/deployment-profiles.zh-CN.md) · [内网离线交付](docs/offline-airgap-delivery.zh-CN.md) · [安装与升级](docs/platform-operations.zh-CN.md) · [应用模板](docs/application-starter.md) · [Lite](packages/supacloud-lite/README.md) |
+| 快速入门 | [稳定基线](docs/self-hosted-stable-baseline.zh-CN.md) · [部署档次](docs/deployment-profiles.zh-CN.md) · [内网离线交付](docs/offline-airgap-delivery.zh-CN.md) · [安装与升级](docs/platform-operations.zh-CN.md) · [应用模板](docs/application-starter.md) · [单文件版](#supacloud-lite) |
 | 应用工程 | [推荐开发路径](docs/vibecoding-golden-paths.zh-CN.md) · [应用框架](docs/application-framework.md) · [工程目标](docs/engineering-goals.zh-CN.md) |
 | 平台与存储 | [多租户架构](docs/architecture-multi-tenant.md) · [项目级 S3](docs/project-scoped-s3.md) · [网关](docs/gateway-customization.md) |
 | 交付与执行 | [CLI](docs/cli-guide.md) · [前端托管](docs/frontend-hosting.md) · [后台函数](docs/background-functions.md) · [Edge Runtime](docs/edge-runtime-guide.md) |

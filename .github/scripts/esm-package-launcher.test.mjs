@@ -1,15 +1,53 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { checkEsmManifest, checkEsmPack } from './esm-package-policy.mjs';
 
-const source = fileURLToPath(new URL('../../packages/supacloud-lite/src/launcher.mjs', import.meta.url));
+const ESM_LAUNCHER_SOURCE = `#!/usr/bin/env node
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
-// Run the unmodified launcher in Node. A copy of Node stands in for Bun, so
-// these process-boundary tests need neither network access nor a database.
+const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url))
+const bunProcess = spawn('bun', [cliPath, ...process.argv.slice(2)], { shell: false, stdio: 'inherit' })
+let requestedShutdownSignal = null
+
+function forwardShutdownSignal(signal) {
+  if (requestedShutdownSignal || bunProcess.exitCode !== null || bunProcess.signalCode !== null) return
+  requestedShutdownSignal = signal
+  bunProcess.kill(signal)
+}
+
+const forwardSigint = () => forwardShutdownSignal('SIGINT')
+const forwardSigterm = () => forwardShutdownSignal('SIGTERM')
+process.once('SIGINT', forwardSigint)
+process.once('SIGTERM', forwardSigterm)
+
+function cleanup() {
+  process.off('SIGINT', forwardSigint)
+  process.off('SIGTERM', forwardSigterm)
+}
+
+bunProcess.once('error', (error) => {
+  cleanup()
+  if (error.code === 'ENOENT') {
+    console.error('Bun executable not found on PATH. Install Bun 1.5.0 or newer, then retry.')
+  } else {
+    console.error(\`Unable to start Bun: \${error.message}\`)
+  }
+  process.exitCode = 1
+})
+
+bunProcess.once('exit', (exitCode, signal) => {
+  cleanup()
+  process.exitCode = exitCode ?? (requestedShutdownSignal === signal ? 0 : 1)
+})
+`;
+
+// Run the standard Node-to-Bun ESM launcher in Node. A copy of Node stands in
+// for Bun, so these process-boundary tests need neither network access nor a database.
 async function fixture(t, program, { noBun = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'supacloud-esm-launcher-'));
   const children = [];
@@ -24,11 +62,15 @@ async function fixture(t, program, { noBun = false } = {}) {
   const bin = join(root, 'bin');
   const cwd = join(root, 'unrelated-working-directory');
   await Promise.all([mkdir(dist, { recursive: true }), mkdir(bin), mkdir(cwd)]);
-  await copyFile(source, join(dist, 'launcher.mjs'));
+  await writeFile(join(dist, 'launcher.mjs'), ESM_LAUNCHER_SOURCE);
   // The explicit .mjs marker must override an enclosing CommonJS scope.
   await writeFile(join(root, 'package.json'), '{"type":"commonjs"}');
   await writeFile(join(dist, 'cli.js'), program);
-  if (!noBun) await copyFile(process.execPath, join(bin, process.platform === 'win32' ? 'bun.exe' : 'bun'));
+  if (!noBun) {
+    const fakeBun = join(bin, process.platform === 'win32' ? 'bun.exe' : 'bun');
+    if (process.platform === 'win32') await copyFile(process.execPath, fakeBun);
+    else await symlink(process.execPath, fakeBun);
+  }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH' && key !== 'NODE_OPTIONS'));
   env.PATH = bin;
   return { dist, cwd, env, children };
@@ -62,7 +104,7 @@ test('ESM launcher preserves argv and resolves cli.js independently of cwd and U
   const args = ['start', '--project-dir', 'space # percent % 测试', '; echo must-not-run', '--json'];
   const result = await run(context, args).closed;
   assert.equal(result.code, 0, result.stderr);
-    const observed = JSON.parse(result.stdout);
+  const observed = JSON.parse(result.stdout);
   const [actualCwd, expectedCwd] = process.platform === 'darwin'
     ? await Promise.all([realpath(observed.cwd), realpath(context.cwd)])
     : [observed.cwd, context.cwd];
@@ -105,11 +147,14 @@ test('ESM launcher reports an unexpected child signal as failure', { skip: proce
   assert.equal(result.code, 1);
 });
 
-test('manifest and build script select the ESM launcher', async () => {
-  const manifest = JSON.parse(await readFile(new URL('../../packages/supacloud-lite/package.json', import.meta.url), 'utf8'));
-  const build = await readFile(new URL('../../packages/supacloud-lite/scripts/build-launcher.ts', import.meta.url), 'utf8');
-  assert.equal(manifest.bin['supacloud-lite'], 'dist/launcher.mjs');
-  assert.match(build, /src\/launcher\.mjs/);
-  assert.match(build, /dist\/launcher\.mjs/);
-  assert.doesNotMatch(build, /launcher\.cjs/);
+test('manifest and pack policy accept .mjs ESM launcher and reject .cjs launcher', () => {
+  const manifest = {
+    name: '@supacloud/example-cli',
+    version: '1.0.0',
+    type: 'module',
+    bin: { 'supacloud-example': 'dist/launcher.mjs' },
+  };
+  assert.deepEqual(checkEsmManifest(manifest), []);
+  assert.deepEqual(checkEsmPack(manifest, ['package.json', 'dist/launcher.mjs']), []);
+  assert.match(checkEsmManifest({ ...manifest, bin: { 'supacloud-example': 'dist/launcher.cjs' } }).join('\n'), /CommonJS launcher/);
 });

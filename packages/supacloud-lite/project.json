@@ -1,6 +1,0 @@
-{
-  "name": "@supacloud/lite",
-  "tags": ["scope:cloud", "type:cli"],
-  "projectType": "application",
-  "sourceRoot": "packages/supacloud-lite/src"
-}

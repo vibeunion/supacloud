@@ -21,6 +21,7 @@ members = [
     "cli",
     "installer",
     "repo-doctor",
+    "standalone",
     "platformd",
     "image-core",
     "image-gateway",
@@ -47,6 +48,7 @@ default-members = [
     "db-governance",
     "cli",
     "installer",
+    "standalone",
     "platformd",
     "image-core",
     "image-gateway",
@@ -80,6 +82,7 @@ supacloud-edge-supervisor = { path = "edge-supervisor" }
 supacloud-db-governance = { path = "db-governance" }
 supacloud-cli = { path = "cli" }
 supacloud-installer = { path = "installer" }
+supacloud-standalone = { path = "standalone" }
 supacloud-repo-doctor = { path = "repo-doctor" }
 http = "1"
 regex = "1"

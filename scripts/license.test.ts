@@ -35,18 +35,6 @@ test("project packages distribute the same complete Apache-2.0 license and notic
   }
 });
 
-test("Lite release assets and documentation use the Apache filename", () => {
-  for (const path of [
-    ".github/workflows/release-please.yml",
-    "packages/supacloud-lite/RELEASING.md",
-    "packages/supacloud-lite/THIRD_PARTY_NOTICES.md",
-  ]) {
-    expect(read(path)).toContain("SUPACLOUD-LITE-APACHE-2.0.txt");
-    expect(read(path)).not.toContain("SUPACLOUD-LITE-AGPL-3.0.txt");
-  }
-  expect(read(".github/workflows/release-please.yml")).toContain("cp ../../NOTICE NOTICE");
-});
-
 test("current project licensing documentation agrees with package metadata", () => {
   for (const path of [
     "CONTRIBUTING.md",

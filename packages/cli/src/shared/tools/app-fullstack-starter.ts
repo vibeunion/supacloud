@@ -659,13 +659,13 @@ async function deleteTask(id: string) {
             type: "module",
             engines: { bun: ">=1.5.0" },
             scripts: {
-                dev: "supacloud-lite start --project-dir . --apphost",
+                dev: "supacloud-standalone start --project-dir . --apphost",
                 "dev:web": "vite",
                 build: "vite build",
                 preview: "vite preview",
                 typecheck: typecheckCmd,
-                "db:migrate": "supacloud-lite migrate --project-dir .",
-                "db:types": "supacloud-lite gen types --project-dir . --output src/lib/database.types.ts",
+                "db:migrate": "supacloud-standalone migrate --project-dir .",
+                "db:types": "supacloud-standalone gen types --project-dir . --output src/lib/database.types.ts",
                 "db:check": "supacloud preview preflight --cwd .",
                 "test:rls": "bun test tests/rls.test.ts",
                 test: "bun test",
@@ -676,7 +676,6 @@ async function deleteTask(id: string) {
                 ...frameworkDeps,
             },
             devDependencies: {
-                "@supacloud/lite": "^0.49.1",
                 "@supacloud/testing": "^0.12.0",
                 "@tailwindcss/vite": "^4.0.0",
                 "@types/bun": "^1.5.0",
@@ -989,6 +988,7 @@ VITE_SUPABASE_ANON_KEY=replace-with-local-or-hosted-anon-key
         ".gitignore": [
             "node_modules/",
             "dist/",
+            ".supacloud/",
             ".supacloud-lite/",
             ".env",
             ".env.*",

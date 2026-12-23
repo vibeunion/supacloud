@@ -44,8 +44,8 @@ export type {
   RlsMatrixReport,
   RlsMatrixSpec,
   RlsOperation,
-  RlsProbeStatement,
   RlsRoleContext,
+  RlsProbeStatement,
   RlsTableProbeSpec,
 } from "./rls-matrix";
 export {
@@ -61,3 +61,17 @@ export type {
   DurableCommandInvocation,
   DurableCommandRunner,
 } from "./command-suite";
+export { PGMQ_CORE_SQL, PGMQ_PUBLIC_SQL, PGMQ_SQL } from "./pgmq-sql";
+export {
+  PGLITE_TEST_BOOTSTRAP_SQL,
+  PgliteTestDatabase,
+  createPgliteTestEngine,
+} from "./pglite-harness";
+export type {
+  PgliteMigrationFile,
+  PgliteQueryResults,
+  PgliteRequestContext,
+  PgliteScopedQuerier,
+  PgliteTestEngine,
+  PgliteTestTx,
+} from "./pglite-harness";

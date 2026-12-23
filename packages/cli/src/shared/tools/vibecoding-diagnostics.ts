@@ -723,6 +723,7 @@ async function inspectZModelDrift(
     const targets = [
         "generated/models.schema.ts",
         "generated/tx.ts",
+        ".supacloud/generated/models.schema.ts",
         ".supacloud-lite/generated/models.schema.ts",
     ];
     for (const rel of targets) {
@@ -792,6 +793,7 @@ async function inspectContractDrift(
     const candidates = [
         "src/database.types.ts",
         "supabase/database.types.ts",
+        ".supacloud/generated/database.types.ts",
         ".supacloud-lite/generated/database.types.ts",
     ];
     for (const rel of candidates) {

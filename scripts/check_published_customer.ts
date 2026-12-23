@@ -182,11 +182,11 @@ observeWorker({ kind: "job", operation: "review.verify-attachment", stage: "hand
 
 async function main(args: string[]) {
   const { values } = parseArgs({ args, strict: true, options: {
-    "cli-version": { type: "string" }, "lite-version": { type: "string" },
+    "cli-version": { type: "string" }, "testing-version": { type: "string" },
     "postgres-bin": { type: "string" }, report: { type: "string" },
   } });
   const cliVersion = exactPublishedVersion(values["cli-version"]);
-  const liteVersion = exactPublishedVersion(values["lite-version"]);
+  const testingVersion = exactPublishedVersion(values["testing-version"]);
   if (!values.report) throw new Error("--report is required");
   const reportFile = resolve(values.report);
   const root = await mkdtemp(join(tmpdir(), "supacloud-published-customer-"));
@@ -204,7 +204,7 @@ async function main(args: string[]) {
     databaseEvidence?: unknown; failure?: string;
   } = {
     schema: "supacloud.published-customer-acceptance.v1", status: "incomplete", stage: "install-cli",
-    versions: { "@supacloud/cli": cliVersion, "@supacloud/lite": liteVersion }, checks: [],
+    versions: { "@supacloud/cli": cliVersion, "@supacloud/testing": testingVersion }, checks: [],
     runtime: values["postgres-bin"] ? "native-postgresql" : "pglite",
     identity: "local-signed-fixture-not-live-SupAuth", livePlatformAcceptance: false, workspaceOverrides: false,
   };
@@ -230,16 +230,16 @@ async function main(args: string[]) {
     const manifest = record(JSON.parse(await readFile(manifestFile, "utf8")));
     assertRegistryManifest(manifest);
     const dev = record(manifest["devDependencies"]);
-    dev["@supacloud/lite"] = liteVersion;
+    dev["@supacloud/testing"] = testingVersion;
     dev["jose"] = "6.2.12";
     await writeFile(manifestFile, JSON.stringify(manifest, null, 2));
     report.stage = "install-consumer";
     await run(starterInstallArgs("consumer"));
     await run(starterInstallArgs("locked-consumer"));
-    for (const name of ["app", "compiler", "elysia", "commands", "contracts", "db", "js", "lite"]) {
+    for (const name of ["app", "compiler", "elysia", "commands", "contracts", "db", "js", "testing"]) {
       const installed: unknown = JSON.parse(await readFile(join(project, `node_modules/@supacloud/${name}/package.json`), "utf8"));
       report.versions[`@supacloud/${name}`] = assertPublishedPackageManifest(
-        installed, `@supacloud/${name}`, name === "lite" ? liteVersion : undefined);
+        installed, `@supacloud/${name}`, name === "testing" ? testingVersion : undefined);
     }
     report.checks.push("registry-install", "frozen-offline-install");
     report.stage = "compile";
@@ -272,9 +272,9 @@ async function main(args: string[]) {
     const fixture: {
       verifyPersistentStarter(database: StarterLite, options: { signal: AbortSignal; verifyReceipts: boolean }): Promise<unknown>;
     } = await import(join(project, "tests/persistence.ts"));
-    const publicLite = Bun.resolveSync("@supacloud/lite", project);
-    await assertInstalledPackagePath(publicLite, join(project, "node_modules"), "Runtime");
-    backend = await startStarterLite(join(root, "database"), signal.signal, values["postgres-bin"], publicLite);
+    const publicTesting = Bun.resolveSync("@supacloud/testing", project);
+    await assertInstalledPackagePath(publicTesting, join(project, "node_modules"), "Runtime");
+    backend = await startStarterLite(join(root, "database"), signal.signal, values["postgres-bin"], publicTesting);
     report.databaseEvidence = await fixture.verifyPersistentStarter(backend, { signal: signal.signal, verifyReceipts: true });
     report.checks.push("durable-approval", "restart-and-replay", "permissions", "attachments-and-worker", "read-only-receipt-recovery");
     report.stage = "complete";

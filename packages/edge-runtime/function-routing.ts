@@ -1,7 +1,7 @@
 /**
- * Function URL routing rules shared by the Edge Runtime and SupaCloud Lite.
- * Both runtimes pin their behavior to the same parity vectors:
- * packages/supacloud-lite/parity/function-routing.vectors.json
+ * Function URL routing rules shared by the Edge Runtime and SupaCloud Standalone.
+ * Pinned to the canonical parity vectors:
+ * packages/edge-runtime/function-routing.vectors.json
  */
 
 export type FrameworkRouterHandler = Record<string, unknown> & {

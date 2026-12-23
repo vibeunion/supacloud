@@ -3,11 +3,11 @@ name = "supacloud-realtime-core"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Embeddable, transport-agnostic SupaCloud Realtime protocol & Yrs CRDT core exposed over rlib and C ABI"
+description = "Transport-agnostic SupaCloud Realtime protocol & Yrs CRDT core"
 
 [lib]
 name = "supacloud_realtime_core"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 serde.workspace = true

@@ -114,30 +114,6 @@
       "fingerprint": "cf773404d8145b797a12c538c4c16cfb5a1192f18518db28a05459e2c3bdf21f",
       "count": 1,
       "reason": "Existing runtime-selected loader. Static ownership is unverified; affected must remain conservative until explicit impact metadata is reviewed."
-    },
-    {
-      "code": "WS_DYNAMIC_IMPORT",
-      "file": "packages/supacloud-lite/src/project-runtime.ts",
-      "specifier": null,
-      "fingerprint": "4a9b378c5dd64b6bb443d6e9987b87982b376d6f6765a69b52980d412e54e693",
-      "count": 1,
-      "reason": "Existing runtime-selected loader. Static ownership is unverified; affected must remain conservative until explicit impact metadata is reviewed."
-    },
-    {
-      "code": "WS_DYNAMIC_IMPORT",
-      "file": "packages/supacloud-lite/src/runtime/node/db-check.ts",
-      "specifier": null,
-      "fingerprint": "0e0efc0a79ad2f28e031ffdeb179571a8c2fa6b4dd9abf8f714b3552c0578fc6",
-      "count": 1,
-      "reason": "Existing runtime-selected loader. Static ownership is unverified; affected must remain conservative until explicit impact metadata is reviewed."
-    },
-    {
-      "code": "WS_DYNAMIC_IMPORT",
-      "file": "packages/supacloud-lite/src/runtime/node/load-functions.ts",
-      "specifier": null,
-      "fingerprint": "402f60f7a45b046b0edbbbb7f7e970f2788af4337cd9364d26268eded99265d5",
-      "count": 1,
-      "reason": "Existing runtime-selected loader. Static ownership is unverified; affected must remain conservative until explicit impact metadata is reviewed."
     }
   ]
 }

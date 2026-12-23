@@ -77,8 +77,7 @@ impl PhoenixV2Message {
     }
 
     /// Encode a Phoenix binary serializer kind-4 `userBroadcast` frame:
-    /// `[4, topicLen, eventLen, 0, 0, topicBytes, eventBytes, payloadBytes]`,
-    /// matching `packages/supacloud-lite/src/runtime/realtime/engine.ts`.
+    /// `[4, topicLen, eventLen, 0, 0, topicBytes, eventBytes, payloadBytes]`.
     pub fn binary_user_broadcast(
         topic: impl Into<String>,
         user_event: impl Into<String>,

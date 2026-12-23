@@ -7,7 +7,6 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const workflowPath = fileURLToPath(new URL('../workflows/management-api.yml', import.meta.url));
-const fullWorkflowPath = fileURLToPath(new URL('../workflows/supacloud-lite-full.yml', import.meta.url));
 const appWorkflowPath = fileURLToPath(new URL('../workflows/app-generation.yml', import.meta.url));
 const parsed = spawnSync('bun', ['--no-env-file', '-e',
   'console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(process.argv[1]).text())))',
@@ -15,23 +14,12 @@ const parsed = spawnSync('bun', ['--no-env-file', '-e',
 ], { encoding: 'utf8', timeout: 5000 });
 assert.equal(parsed.status, 0, parsed.stderr);
 const workflow = JSON.parse(parsed.stdout);
-const fullWorkflow = readFileSync(fullWorkflowPath, 'utf8');
 const appWorkflow = readFileSync(appWorkflowPath, 'utf8');
 const job = workflow.jobs['package-checks'];
 const candidates = job.strategy.matrix.include.filter(entry =>
   ['Project CLI', 'App Compiler'].includes(entry.name));
 
-test('Lite full validation stays out of the PR package matrix', () => {
-  assert.equal(job.strategy.matrix.include.some(entry => entry.name === 'SupaCloud Lite'), false);
-  assert.match(workflow.jobs['supacloud-lite-fast'].steps.find(step => step.name === 'Run Lite fast checks').run,
-    /bun run check:fast/);
-  // Full validation must never run from pull requests. Until the unified
-  // update migration lands it is dispatch-only (jobs carry `if: ${{ false }}`),
-  // so assert the trigger boundary rather than the paused schedule entry.
-  assert.match(fullWorkflow, /^on:\n  workflow_dispatch:\n/m);
-  assert.doesNotMatch(fullWorkflow, /^\s+pull_request:/m);
-  assert.match(fullWorkflow, /run: bun run check\s*$/m);
-  assert.match(fullWorkflow, /bun run \.\.\/\.\.\/scripts\/audit_dependencies\.ts/);
+test('App generation workflow restores Bun package cache and keeps PR checks non-optional', () => {
   assert.match(appWorkflow, /uses: actions\/cache@v6/);
   assert.match(appWorkflow, /path: ~\/\.bun\/install\/cache/);
   assert.match(appWorkflow, /hashFiles\('packages\/\*\/bun\.lock'\)/);
