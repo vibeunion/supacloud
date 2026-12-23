@@ -9,7 +9,10 @@ use crate::pg_engine::{
     apply_forward_migrations, check_rls_completion, generate_typescript_database_types,
     parse_pg_dsn_endpoint,
 };
-use crate::project_state::{ProjectPaths, ProjectSecrets};
+use crate::project_state::{
+    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectPaths,
+    ProjectSecrets,
+};
 use crate::rest_plane::{build_rest_plane_router, reload_rest_catalog, RestPlaneState};
 use crate::storage_local::{build_local_storage_router, LocalStorageState};
 use crate::worker_host::{build_worker_host_router, WorkerHostState};
@@ -88,13 +91,10 @@ async fn control_rpc_handler(
     headers: HeaderMap,
     Json(req): Json<ControlRpcRequest>,
 ) -> Response {
-    let presented = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .map(str::trim)
-        .unwrap_or("");
-    if presented.is_empty() || presented != ctrl.secrets.control_token {
+    if !supacloud_runtime_core::security::verify_required_bearer_token(
+        &headers,
+        Some(&ctrl.secrets.control_token),
+    ) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "error": "Invalid loopback control token" })),
@@ -251,8 +251,17 @@ async fn control_rpc_handler(
 
 async fn realtime_http_broadcast(
     State(ctrl): State<Arc<StandaloneControlState>>,
+    headers: HeaderMap,
     Json(body): Json<PublicBroadcastRequest>,
 ) -> Response {
+    let raw_tok = extract_raw_token_from_headers_or_query(&headers, None);
+    if let Err(msg) = resolve_standalone_credential(raw_tok.as_deref(), &ctrl.secrets) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized", "message": msg })),
+        )
+            .into_response();
+    }
     if let Some(items) = body.messages {
         for item in items {
             let msg = json!({

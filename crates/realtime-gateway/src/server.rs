@@ -65,24 +65,11 @@ async fn require_control_token(
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let presented = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    let Some(token) = presented else {
+    if !supacloud_runtime_core::security::verify_required_bearer_token(
+        request.headers(),
+        Some(state.control_token.as_str()),
+    ) {
         return Err(StatusCode::UNAUTHORIZED);
-    };
-    let raw_token_ok = !state.control_token.is_empty() && token == state.control_token;
-    if !raw_token_ok {
-        let jwt_ok = state
-            .registry
-            .verify_jwt(token, None)
-            .and_then(|claims| claims.role)
-            .is_some_and(|role| role == "supabase_admin" || role == "service_role");
-        if !jwt_ok {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
     }
     Ok(next.run(request).await)
 }

@@ -6,7 +6,10 @@
 //! Uses `supacloud_dataplane_core::storage_protocol` (`StorageTokenCodec` &
 //! `StorageSignedClaims`) for 100% wire compatibility with hosted `data-gateway`.
 
-use crate::project_state::{resolve_standalone_credential, ResolvedStandaloneCredential};
+use crate::project_state::{
+    anonymous_standalone_credential, extract_raw_token_from_headers_or_query,
+    resolve_standalone_credential, ResolvedStandaloneCredential,
+};
 use crate::storage_local::{
     authorize_storage_operation, commit_staged_file_to_storage, serve_object_download, storage_err,
     stream_body_to_storage, validate_bucket_and_object, verify_storage_principal,
@@ -47,6 +50,7 @@ pub struct StandaloneTusUpload {
     pub offset: u64,
     pub spool_path: PathBuf,
     pub updated_at: u64,
+    pub write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,8 +187,10 @@ async fn tus_create(
     }
 
     let _ = tokio::fs::create_dir_all(&state.tus_spool_dir).await;
-    let upload_id = Uuid::new_v4().to_string();
-    let spool_path = state.tus_spool_dir.join(format!("{upload_id}.part"));
+    let raw_uuid = Uuid::new_v4().to_string();
+    let sig = state.token_codec.sign(&format!("tus:{raw_uuid}"));
+    let upload_id = format!("{raw_uuid}.{sig}");
+    let spool_path = state.tus_spool_dir.join(format!("{raw_uuid}.part"));
 
     let mut file = match tokio::fs::File::create(&spool_path).await {
         Ok(f) => f,
@@ -232,6 +238,7 @@ async fn tus_create(
         offset: initial_offset,
         spool_path: spool_path.clone(),
         updated_at: now_epoch_secs(),
+        write_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
 
     if initial_offset == total_size {
@@ -286,10 +293,54 @@ fn resolve_public_tus_location(headers: &HeaderMap, upload_id: &str) -> String {
     format!("{proto}://{host}{rel}")
 }
 
+fn verify_tus_capability_and_caller(
+    state: &LocalStorageState,
+    upload_id: &str,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    let Some((raw_uuid, sig)) = upload_id.split_once('.') else {
+        return Err(storage_err(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized",
+            "Invalid TUS upload capability token",
+        ));
+    };
+    if !state
+        .token_codec
+        .verify_signature(&format!("tus:{raw_uuid}"), sig)
+    {
+        return Err(storage_err(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized",
+            "Invalid TUS upload capability signature",
+        ));
+    }
+    if extract_raw_token_from_headers_or_query(headers, None).is_some() {
+        let caller = verify_storage_principal(headers, None, &state.secrets)?;
+        if let Some(entry) = state.tus_uploads.get(upload_id) {
+            if !caller.is_service_role
+                && (caller.role != entry.cred.role || caller.sub != entry.cred.sub)
+            {
+                return Err(storage_err(
+                    StatusCode::FORBIDDEN,
+                    "Unauthorized",
+                    "TUS upload belongs to a different principal",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn tus_head(
     State(state): State<Arc<LocalStorageState>>,
     Path(upload_id): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    reclaim_expired_tus_uploads(&state, now_epoch_secs()).await;
+    if let Err(resp) = verify_tus_capability_and_caller(&state, &upload_id, &headers) {
+        return resp;
+    }
     let Some(entry) = state.tus_uploads.get(&upload_id) else {
         return storage_err(StatusCode::NOT_FOUND, "NotFound", "TUS upload not found");
     };
@@ -314,6 +365,9 @@ async fn tus_patch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = verify_tus_capability_and_caller(&state, &upload_id, &headers) {
+        return resp;
+    }
     let Some(client_offset) = headers
         .get("upload-offset")
         .and_then(|v| v.to_str().ok())
@@ -324,6 +378,16 @@ async fn tus_patch(
             "InvalidInput",
             "Missing or invalid Upload-Offset header",
         );
+    };
+
+    let write_lock = {
+        let Some(entry) = state.tus_uploads.get(&upload_id) else {
+            return storage_err(StatusCode::NOT_FOUND, "NotFound", "TUS upload not found");
+        };
+        entry.write_lock.clone()
+    };
+    let Ok(_guard) = write_lock.try_lock() else {
+        return storage_err(StatusCode::LOCKED, "Locked", "TUS upload is busy");
     };
 
     let snapshot = {
@@ -383,7 +447,6 @@ async fn tus_patch(
     drop(file);
 
     if new_offset == snapshot.total_size {
-        state.tus_uploads.remove(&upload_id);
         let commit_res = commit_staged_file_to_storage(
             &state,
             &snapshot.cred,
@@ -395,10 +458,11 @@ async fn tus_patch(
             snapshot.upsert,
         )
         .await;
-        let _ = tokio::fs::remove_file(&snapshot.spool_path).await;
         if let Err(resp) = commit_res {
             return resp;
         }
+        state.tus_uploads.remove(&upload_id);
+        let _ = tokio::fs::remove_file(&snapshot.spool_path).await;
     } else if let Some(mut entry) = state.tus_uploads.get_mut(&upload_id) {
         entry.offset = new_offset;
         entry.updated_at = now_epoch_secs();
@@ -415,7 +479,11 @@ async fn tus_patch(
 async fn tus_delete(
     State(state): State<Arc<LocalStorageState>>,
     Path(upload_id): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) = verify_tus_capability_and_caller(&state, &upload_id, &headers) {
+        return resp;
+    }
     if let Some((_, removed)) = state.tus_uploads.remove(&upload_id) {
         let _ = tokio::fs::remove_file(&removed.spool_path).await;
     }
@@ -596,12 +664,50 @@ async fn download_signed_object(
         );
     }
 
-    let signed_transform = claims
-        .scope
-        .strip_prefix("transform:")
-        .and_then(|qs| ImageTransformSpec::from_query(Some(qs)));
+    let path_is_render = req.uri().path().contains("/render/image/sign/");
     let query = req.uri().query().map(ToOwned::to_owned);
-    let anon_cred = resolve_standalone_credential(None, &state.secrets).expect("anon fallback");
+    let query_transform = ImageTransformSpec::from_query(query.as_deref());
+    let signed_transform = if let Some(signed_qs) = claims.scope.strip_prefix("transform:") {
+        if !path_is_render {
+            return storage_err(
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized",
+                "Signed transform token cannot download raw untransformed object",
+            );
+        }
+        let Some(expected_spec) = ImageTransformSpec::from_query(Some(signed_qs)) else {
+            return storage_err(
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized",
+                "Invalid signed transform scope",
+            );
+        };
+        if query_transform.as_ref() != Some(&expected_spec) {
+            return storage_err(
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized",
+                "Signed transform URL parameters were tampered",
+            );
+        }
+        Some(expected_spec)
+    } else if claims.scope == "object" || claims.scope.is_empty() {
+        if path_is_render || query_transform.is_some() {
+            return storage_err(
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized",
+                "Signed object token does not authorize image transformations",
+            );
+        }
+        None
+    } else {
+        return storage_err(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized",
+            "Unsupported signed URL scope",
+        );
+    };
+
+    let anon_cred = anonymous_standalone_credential(&state.secrets).expect("anon fallback");
     serve_object_download(
         &state,
         &method,

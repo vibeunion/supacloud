@@ -7,8 +7,8 @@
 
 use crate::image_transform::transform_image_bytes;
 use crate::project_state::{
-    extract_raw_token_from_headers_or_query, resolve_standalone_credential, ProjectSecrets,
-    ResolvedStandaloneCredential,
+    anonymous_standalone_credential, extract_raw_token_from_headers_or_query,
+    resolve_standalone_credential, ProjectSecrets, ResolvedStandaloneCredential,
 };
 use crate::storage_tus_sign::{attach_tus_and_signed_routes, StandaloneTusUpload};
 use axum::body::{Body, Bytes};
@@ -286,37 +286,63 @@ pub(crate) async fn authorize_storage_operation(
     Ok(())
 }
 
-pub(crate) fn write_confined_object_bytes(
+pub(crate) struct TempSpoolFile(pub PathBuf);
+
+impl Drop for TempSpoolFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+static IMAGE_TRANSFORM_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
+    std::sync::OnceLock::new();
+
+pub(crate) async fn copy_staged_file_confined_atomic(
     storage_root: &StdPath,
     bucket: &str,
     clean_key: &str,
-    bytes: &[u8],
+    spool_path: &StdPath,
 ) -> Result<(), Response> {
-    let _ = fs::create_dir_all(storage_root);
-    let root = open_confined_root(storage_root).map_err(|e| {
-        storage_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "StorageIoError",
-            e.to_string(),
-        )
-    })?;
+    let root_dir = storage_root.to_path_buf();
     let rel = PathBuf::from(bucket).join(clean_key);
-    if let Some(parent) = rel.parent() {
-        root.create_dir_all(parent).map_err(|e| {
-            storage_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "StorageIoError",
-                e.to_string(),
-            )
-        })?;
-    }
-    root.write(&rel, bytes).map_err(|e| {
+    let src = spool_path.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let _ = fs::create_dir_all(&root_dir);
+        let root = open_confined_root(&root_dir).map_err(|e| e.to_string())?;
+        if let Some(parent) = rel.parent() {
+            root.create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp_name = format!(".tmp-{}", Uuid::new_v4());
+        let tmp_rel = match rel.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.join(&tmp_name),
+            _ => PathBuf::from(&tmp_name),
+        };
+        let mut src_f = fs::File::open(&src).map_err(|e| e.to_string())?;
+        let copy_res = (|| -> Result<(), String> {
+            let mut dst_f = root.create(&tmp_rel).map_err(|e| e.to_string())?;
+            std::io::copy(&mut src_f, &mut dst_f).map_err(|e| e.to_string())?;
+            dst_f.sync_data().map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(err) = copy_res {
+            let _ = root.remove_file(&tmp_rel);
+            return Err(err);
+        }
+        if let Err(err) = root.rename(&tmp_rel, &root, &rel) {
+            let _ = root.remove_file(&tmp_rel);
+            return Err(err.to_string());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| {
         storage_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "StorageIoError",
-            e.to_string(),
+            "Storage copy worker panicked",
         )
-    })
+    })?
+    .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "StorageIoError", e))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -330,14 +356,16 @@ pub(crate) async fn commit_staged_file_to_storage(
     cache_control: &str,
     upsert: bool,
 ) -> Result<Value, Response> {
-    let file_bytes = tokio::fs::read(spool_path).await.map_err(|e| {
-        storage_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SpoolReadError",
-            e.to_string(),
-        )
-    })?;
-    let file_len = file_bytes.len() as u64;
+    let file_len = tokio::fs::metadata(spool_path)
+        .await
+        .map(|m| m.len())
+        .map_err(|e| {
+            storage_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SpoolReadError",
+                e.to_string(),
+            )
+        })?;
     if file_len > state.max_object_bytes {
         return Err(storage_err(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -414,14 +442,19 @@ pub(crate) async fn commit_staged_file_to_storage(
             }
         })?;
     let obj_id: String = row.get(0);
-    write_confined_object_bytes(&state.storage_root, bucket, clean_key, &file_bytes)?;
-    tx.commit().await.map_err(|e| {
-        storage_err(
+    copy_staged_file_confined_atomic(&state.storage_root, bucket, clean_key, spool_path).await?;
+    if let Err(e) = tx.commit().await {
+        if !upsert {
+            if let Ok(root) = open_confined_root(&state.storage_root) {
+                let _ = root.remove_file(PathBuf::from(bucket).join(clean_key));
+            }
+        }
+        return Err(storage_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DatabaseError",
             e.to_string(),
-        )
-    })?;
+        ));
+    }
 
     Ok(json!({
         "Id": obj_id,
@@ -453,8 +486,9 @@ pub(crate) async fn stream_body_to_storage(
     let spool_dir = state.storage_root.join(".upload-spool");
     let _ = tokio::fs::create_dir_all(&spool_dir).await;
     let spool_path = spool_dir.join(format!("{}.upload", Uuid::new_v4()));
+    let spool_guard = TempSpoolFile(spool_path);
 
-    let mut file = tokio::fs::File::create(&spool_path).await.map_err(|e| {
+    let mut file = tokio::fs::File::create(&spool_guard.0).await.map_err(|e| {
         storage_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "SpoolError",
@@ -464,36 +498,36 @@ pub(crate) async fn stream_body_to_storage(
     let mut total = 0u64;
     let mut stream = body.into_data_stream();
     while let Some(chunk_res) = stream.next().await {
-        let chunk = match chunk_res {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&spool_path).await;
-                return Err(storage_err(
-                    StatusCode::BAD_REQUEST,
-                    "StreamReadError",
-                    e.to_string(),
-                ));
-            }
-        };
+        let chunk = chunk_res.map_err(|e| {
+            storage_err(
+                StatusCode::BAD_REQUEST,
+                "StreamReadError",
+                e.to_string(),
+            )
+        })?;
         total = total.saturating_add(chunk.len() as u64);
         if total > state.max_object_bytes {
-            let _ = tokio::fs::remove_file(&spool_path).await;
             return Err(storage_err(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "EntityTooLarge",
                 "The object exceeded the maximum allowed size",
             ));
         }
-        if let Err(e) = file.write_all(&chunk).await {
-            let _ = tokio::fs::remove_file(&spool_path).await;
-            return Err(storage_err(
+        file.write_all(&chunk).await.map_err(|e| {
+            storage_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "SpoolWriteError",
                 e.to_string(),
-            ));
-        }
+            )
+        })?;
     }
-    let _ = file.flush().await;
+    file.flush().await.map_err(|e| {
+        storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SpoolWriteError",
+            e.to_string(),
+        )
+    })?;
     drop(file);
 
     let mut effective_ct = raw_ct.clone();
@@ -502,11 +536,17 @@ pub(crate) async fn stream_body_to_storage(
         .starts_with("multipart/form-data")
         && total <= 64 * 1024 * 1024
     {
-        if let Ok(raw_bytes) = tokio::fs::read(&spool_path).await {
+        if let Ok(raw_bytes) = tokio::fs::read(&spool_guard.0).await {
             if let Some((unpacked, inner_ct, inner_cc)) =
                 unpack_multipart_upload(&raw_ct, &raw_bytes)
             {
-                let _ = tokio::fs::write(&spool_path, &unpacked).await;
+                tokio::fs::write(&spool_guard.0, &unpacked).await.map_err(|e| {
+                    storage_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "SpoolWriteError",
+                        e.to_string(),
+                    )
+                })?;
                 effective_ct = inner_ct;
                 if let Some(cc) = inner_cc {
                     cache_control = cc;
@@ -515,19 +555,17 @@ pub(crate) async fn stream_body_to_storage(
         }
     }
 
-    let res = commit_staged_file_to_storage(
+    commit_staged_file_to_storage(
         state,
         cred,
         bucket,
         clean_key,
-        &spool_path,
+        &spool_guard.0,
         &effective_ct,
         &cache_control,
         upsert,
     )
-    .await;
-    let _ = tokio::fs::remove_file(&spool_path).await;
-    res
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -618,9 +656,30 @@ pub(crate) async fn serve_object_download(
         let Ok(raw_bytes) = root.read(&rel) else {
             return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found");
         };
-        let transformed = match transform_image_bytes(&raw_bytes, &mime, &spec) {
-            Ok(t) => t,
-            Err(msg) => return storage_err(StatusCode::BAD_REQUEST, "InvalidImage", msg),
+        let sem = IMAGE_TRANSFORM_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(4));
+        let Ok(_permit) = sem.acquire().await else {
+            return storage_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "TransformUnavailable",
+                "Image transform queue unavailable",
+            );
+        };
+        let mime_owned = mime.clone();
+        let spec_owned = spec.clone();
+        let transformed = match tokio::task::spawn_blocking(move || {
+            transform_image_bytes(&raw_bytes, &mime_owned, &spec_owned)
+        })
+        .await
+        {
+            Ok(Ok(t)) => t,
+            Ok(Err(msg)) => return storage_err(StatusCode::BAD_REQUEST, "InvalidImage", msg),
+            Err(_) => {
+                return storage_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "TransformError",
+                    "Image transform worker panicked",
+                )
+            }
         };
         let len = transformed.bytes.len();
         let body = if *method == Method::HEAD {
@@ -962,10 +1021,20 @@ async fn empty_bucket(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) = validate_bucket_and_object(&id, None) {
+        return resp;
+    }
     let cred = match verify_storage_principal(&headers, None, &state.secrets) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if !cred.is_service_role {
+        return storage_err(
+            StatusCode::FORBIDDEN,
+            "Unauthorized",
+            "Emptying a bucket requires service_role privileges",
+        );
+    }
     let Ok(mut conn) = state.pool.get().await else {
         return with_storage_cors(StatusCode::SERVICE_UNAVAILABLE.into_response());
     };
@@ -975,12 +1044,32 @@ async fn empty_bucket(
     if let Err(resp) = apply_storage_tx_rls(&tx, &cred).await {
         return resp;
     }
-    let _ = tx
-        .execute("DELETE FROM storage.objects WHERE bucket_id = $1", &[&id])
-        .await;
-    let _ = tx.commit().await;
-    let _ = fs::remove_dir_all(state.storage_root.join(&id));
-    let _ = fs::create_dir_all(state.storage_root.join(&id));
+    let rows = match tx
+        .query(
+            "DELETE FROM storage.objects WHERE bucket_id = $1 RETURNING name",
+            &[&id],
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return storage_err(StatusCode::FORBIDDEN, "Unauthorized", e.to_string()),
+    };
+    if let Err(e) = tx.commit().await {
+        return storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DatabaseError",
+            e.to_string(),
+        );
+    }
+    if let Ok(root) = open_confined_root(&state.storage_root) {
+        for r in rows {
+            let name: String = r.get(0);
+            if let Ok(Some(clean)) = validate_bucket_and_object(&id, Some(&name)) {
+                let _ = root.remove_file(PathBuf::from(&id).join(clean));
+            }
+        }
+        let _ = root.create_dir_all(&id);
+    }
     with_storage_cors(Json(json!({ "message": "Successfully emptied" })).into_response())
 }
 
@@ -1215,9 +1304,17 @@ async fn object_info_handler(
     headers: HeaderMap,
     public_only: bool,
 ) -> Response {
-    let cred = match verify_storage_principal(&headers, None, &state.secrets) {
-        Ok(v) => v,
-        Err(resp) => return resp,
+    let has_supplied_cred = extract_raw_token_from_headers_or_query(&headers, None).is_some();
+    let cred = if public_only && !has_supplied_cred {
+        match anonymous_standalone_credential(&state.secrets) {
+            Ok(c) => c,
+            Err(msg) => return storage_err(StatusCode::INTERNAL_SERVER_ERROR, "AuthError", msg),
+        }
+    } else {
+        match verify_storage_principal(&headers, None, &state.secrets) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        }
     };
     let Ok(Some(clean_key)) = validate_bucket_and_object(&bucket, Some(&key)) else {
         return storage_err(StatusCode::BAD_REQUEST, "InvalidKey", "Invalid object key");
@@ -1292,9 +1389,15 @@ async fn public_object_get(
         return storage_options().await;
     }
     let query = req.uri().query().map(ToOwned::to_owned);
-    let cred = match verify_storage_principal(req.headers(), query.as_deref(), &state.secrets) {
-        Ok(c) => c,
-        Err(_) => resolve_standalone_credential(None, &state.secrets).expect("anon fallback"),
+    let has_supplied_cred =
+        extract_raw_token_from_headers_or_query(req.headers(), query.as_deref()).is_some();
+    let cred = if !has_supplied_cred {
+        anonymous_standalone_credential(&state.secrets).expect("anon fallback")
+    } else {
+        match verify_storage_principal(req.headers(), query.as_deref(), &state.secrets) {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        }
     };
     serve_object_download(
         &state,
@@ -1348,7 +1451,7 @@ async fn render_public_image(
     let method = req.method().clone();
     let query = req.uri().query().map(ToOwned::to_owned);
     let spec = ImageTransformSpec::from_query(query.as_deref());
-    let cred = resolve_standalone_credential(None, &state.secrets).expect("anon fallback");
+    let cred = anonymous_standalone_credential(&state.secrets).expect("anon fallback");
     serve_object_download(
         &state,
         &method,

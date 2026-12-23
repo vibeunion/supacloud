@@ -23,13 +23,14 @@ pub use release_v2::{
     ReleaseReceiptV2, ReleaseScopeV2, RELEASE_CONTRACT_SCHEMA,
 };
 pub use runtime_contracts::{
-    emit_runtime_contracts_json_schema, FunctionAuthDecision, FunctionAuthPolicyContract,
-    FunctionAuthRejectionContract, FunctionCredentialOutcome, ManagedApplicationUpstreamRef,
-    FUNCTION_AUTH_POLICY_SCHEMA, FUNCTION_AUTH_UNAUTHORIZED_ERROR,
-    FUNCTION_AUTH_UNAUTHORIZED_MESSAGE, FUNCTION_AUTH_UNAUTHORIZED_STATUS,
-    MANAGED_APPLICATION_UPSTREAM_EXAMPLE, MANAGED_APPLICATION_UPSTREAM_PATTERN,
-    MANAGED_APPLICATION_UPSTREAM_PREFIX, MAX_APPLICATION_ID_LEN, MAX_APPLICATION_TARGET_LEN,
-    MAX_ENVIRONMENT_ID_LEN, RUNTIME_CONTRACTS_SCHEMA_VERSION,
+    emit_runtime_contracts_json_schema, parse_project_release_members, FunctionAuthDecision,
+    FunctionAuthPolicyContract, FunctionAuthRejectionContract, FunctionCredentialOutcome,
+    ManagedApplicationUpstreamRef, ProjectReleaseMemberMeta, FUNCTION_AUTH_POLICY_SCHEMA,
+    FUNCTION_AUTH_UNAUTHORIZED_ERROR, FUNCTION_AUTH_UNAUTHORIZED_MESSAGE,
+    FUNCTION_AUTH_UNAUTHORIZED_STATUS, MANAGED_APPLICATION_UPSTREAM_EXAMPLE,
+    MANAGED_APPLICATION_UPSTREAM_PATTERN, MANAGED_APPLICATION_UPSTREAM_PREFIX,
+    MAX_APPLICATION_ID_LEN, MAX_APPLICATION_TARGET_LEN, MAX_ENVIRONMENT_ID_LEN,
+    RUNTIME_CONTRACTS_SCHEMA_VERSION,
 };
 pub use saga::{
     ActiveFrontendPointer, ActiveFunctionMemberPointer, AfterReadBackSnapshot,

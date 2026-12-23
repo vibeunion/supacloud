@@ -369,22 +369,32 @@ pub fn extract_raw_token_from_headers_or_query(
     None
 }
 
+/// Synthesizes an explicit `anon` principal ONLY for routes that are intentionally
+/// public by contract (public Storage bucket downloads, verified pre-signed download
+/// tokens, or Edge Functions configured with `verify_jwt = false`).
+pub fn anonymous_standalone_credential(
+    secrets: &ProjectSecrets,
+) -> Result<ResolvedStandaloneCredential, String> {
+    let anon_jwt = mint_role_jwt(&secrets.jwt_secret, "anon", LOCAL_KEY_EXP_UNIX)?;
+    Ok(ResolvedStandaloneCredential {
+        role: "anon".to_owned(),
+        sub: None,
+        claims_json: "{\"role\":\"anon\"}".to_owned(),
+        translated_jwt: anon_jwt,
+        is_service_role: false,
+        apikey_kind: "none",
+    })
+}
+
 /// Resolves either an opaque `sb_publishable_*` / `sb_secret_*` key or an HS256 JWT
 /// into a PostgreSQL RLS principal + translated JWT for upstream Postrust/GoTrue forwarding.
+/// Strictly fails closed when no credential is supplied.
 pub fn resolve_standalone_credential(
     raw_token: Option<&str>,
     secrets: &ProjectSecrets,
 ) -> Result<ResolvedStandaloneCredential, String> {
     let Some(token) = raw_token.map(str::trim).filter(|s| !s.is_empty()) else {
-        let anon_jwt = mint_role_jwt(&secrets.jwt_secret, "anon", LOCAL_KEY_EXP_UNIX)?;
-        return Ok(ResolvedStandaloneCredential {
-            role: "anon".to_owned(),
-            sub: None,
-            claims_json: "{\"role\":\"anon\"}".to_owned(),
-            translated_jwt: anon_jwt,
-            is_service_role: false,
-            apikey_kind: "none",
-        });
+        return Err("Missing API key or Authorization header".to_owned());
     };
 
     let upgraded = secrets.clone().with_derived_opaque_keys();

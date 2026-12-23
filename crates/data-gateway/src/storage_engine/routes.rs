@@ -223,24 +223,29 @@ pub(super) async fn handle_bucket_routes(
     trimmed_rest: &str,
     body: Body,
 ) -> Response {
-    let Some(pool) = resolve_tenant_pool(state, project_ref).await else {
-        return storage_err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "DatabaseUnavailable",
-            "Tenant storage metadata database is unavailable",
-        );
+    let pool = match checkout_tenant_pool(state, project_ref).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return storage_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DatabaseUnavailable",
+                "Tenant storage metadata database is unavailable",
+            )
+        }
+        Err(resp) => return resp,
     };
-    let Ok(mut conn) = pool.get().await else {
-        return storage_err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "DatabaseUnavailable",
-            "Failed to checkout tenant database connection",
-        );
+    let mut conn = match checkout_tenant_conn(&pool).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
     };
     let Ok(tx) = conn.transaction().await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return storage_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DatabaseUnavailable",
+            "Failed to start tenant database transaction",
+        );
     };
-    let claims = extract_caller_claims(role, headers);
+    let claims = extract_verified_caller_claims(state, project_ref, role, headers);
     if let Err(resp) = apply_tx_rls(&tx, &claims).await {
         return resp;
     }
@@ -455,7 +460,11 @@ pub(super) async fn handle_list_objects(
         offset: Some(0),
         search: None,
     });
-    let Some(pool) = resolve_tenant_pool(state, project_ref).await else {
+    let maybe_pool = match checkout_tenant_pool(state, project_ref).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = maybe_pool else {
         if state.storage_cfg.is_filesystem_backend() {
             let clean_prefix = input.prefix.trim_matches('/');
             let sub = if clean_prefix.is_empty() {
@@ -498,13 +507,18 @@ pub(super) async fn handle_list_objects(
             "Tenant database unavailable",
         );
     };
-    let Ok(mut conn) = pool.get().await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let mut conn = match checkout_tenant_conn(&pool).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
     };
     let Ok(tx) = conn.transaction().await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return storage_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DatabaseUnavailable",
+            "Failed to start tenant database transaction",
+        );
     };
-    let claims = extract_caller_claims(role, headers);
+    let claims = extract_verified_caller_claims(state, project_ref, role, headers);
     if let Err(resp) = apply_tx_rls(&tx, &claims).await {
         return resp;
     }
@@ -554,21 +568,30 @@ pub(super) async fn handle_object_info(
         Ok(Some(k)) => k,
         _ => return storage_err(StatusCode::BAD_REQUEST, "InvalidKey", "Invalid object path"),
     };
-    let Some(pool) = resolve_tenant_pool(state, project_ref).await else {
+    let pool = match checkout_tenant_pool(state, project_ref).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return storage_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DatabaseUnavailable",
+                "Tenant database unavailable",
+            )
+        }
+        Err(resp) => return resp,
+    };
+    let mut conn = match checkout_tenant_conn(&pool).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let Ok(tx) = conn.transaction().await else {
         return storage_err(
             StatusCode::SERVICE_UNAVAILABLE,
             "DatabaseUnavailable",
-            "Tenant database unavailable",
+            "Failed to start tenant database transaction",
         );
     };
-    let Ok(mut conn) = pool.get().await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let Ok(tx) = conn.transaction().await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
     if !public_only {
-        let claims = extract_caller_claims(role, headers);
+        let claims = extract_verified_caller_claims(state, project_ref, role, headers);
         if let Err(resp) = apply_tx_rls(&tx, &claims).await {
             return resp;
         }
@@ -642,14 +665,23 @@ pub(super) async fn handle_move_or_copy(
         }
     };
 
-    if let Some(pool) = resolve_tenant_pool(state, project_ref).await {
-        let Ok(mut conn) = pool.get().await else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let maybe_pool = match checkout_tenant_pool(state, project_ref).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    if let Some(pool) = maybe_pool {
+        let mut conn = match checkout_tenant_conn(&pool).await {
+            Ok(c) => c,
+            Err(resp) => return resp,
         };
         let Ok(tx) = conn.transaction().await else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return storage_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DatabaseUnavailable",
+                "Failed to start tenant database transaction",
+            );
         };
-        let claims = extract_caller_claims(role, headers);
+        let claims = extract_verified_caller_claims(state, project_ref, role, headers);
         if let Err(resp) = apply_tx_rls(&tx, &claims).await {
             return resp;
         }
@@ -737,14 +769,23 @@ pub(super) async fn handle_single_delete(
         Ok(Some(k)) => k,
         _ => return storage_err(StatusCode::BAD_REQUEST, "InvalidKey", "Invalid object key"),
     };
-    if let Some(pool) = resolve_tenant_pool(state, project_ref).await {
-        let Ok(mut conn) = pool.get().await else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let maybe_pool = match checkout_tenant_pool(state, project_ref).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    if let Some(pool) = maybe_pool {
+        let mut conn = match checkout_tenant_conn(&pool).await {
+            Ok(c) => c,
+            Err(resp) => return resp,
         };
         let Ok(tx) = conn.transaction().await else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return storage_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DatabaseUnavailable",
+                "Failed to start tenant database transaction",
+            );
         };
-        let claims = extract_caller_claims(role, headers);
+        let claims = extract_verified_caller_claims(state, project_ref, role, headers);
         if let Err(resp) = apply_tx_rls(&tx, &claims).await {
             return resp;
         }
@@ -788,14 +829,23 @@ pub(super) async fn handle_batch_delete(
         }
     }
     let mut deleted_items = Vec::new();
-    if let Some(pool) = resolve_tenant_pool(state, project_ref).await {
-        let Ok(mut conn) = pool.get().await else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let maybe_pool = match checkout_tenant_pool(state, project_ref).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    if let Some(pool) = maybe_pool {
+        let mut conn = match checkout_tenant_conn(&pool).await {
+            Ok(c) => c,
+            Err(resp) => return resp,
         };
         let Ok(tx) = conn.transaction().await else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return storage_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DatabaseUnavailable",
+                "Failed to start tenant database transaction",
+            );
         };
-        let claims = extract_caller_claims(role, headers);
+        let claims = extract_verified_caller_claims(state, project_ref, role, headers);
         if let Err(resp) = apply_tx_rls(&tx, &claims).await {
             return resp;
         }
@@ -840,9 +890,9 @@ pub(super) async fn handle_render_routes(
     // Parse render kind + visibility + bucket + key
     let (kind, expected_scope, after_kind) =
         if let Some(r) = render_rest.strip_prefix("image/info/") {
-            ("image_info", "object", r)
+            ("image_info", "image_info", r)
         } else if let Some(r) = render_rest.strip_prefix("image/") {
-            ("image", "object", r)
+            ("image", "render_image", r)
         } else if let Some(r) = render_rest.strip_prefix("pdf/meta/") {
             ("pdf_meta", "pdf", r)
         } else if let Some(r) = render_rest.strip_prefix("pdf/pages/") {
@@ -906,45 +956,94 @@ pub(super) async fn handle_render_routes(
         {
             return resp;
         }
-    } else if let Some(pool) = resolve_tenant_pool(state, project_ref).await {
-        if let Ok(client) = pool.get().await {
-            if let Ok(Some(row)) = client
+    } else {
+        let maybe_pool = match checkout_tenant_pool(state, project_ref).await {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if let Some(pool) = maybe_pool {
+            let client = match checkout_tenant_conn(&pool).await {
+                Ok(c) => c,
+                Err(resp) => return resp,
+            };
+            let row_res = client
                 .query_opt(
-                    "SELECT public FROM storage.buckets WHERE id = $1",
-                    &[&bucket],
+                    "SELECT b.public, COALESCE((o.metadata->>'quarantined')::boolean, false)
+                     FROM storage.buckets b
+                     JOIN storage.objects o ON o.bucket_id = b.id AND o.name = $2
+                     WHERE b.id = $1
+                     LIMIT 1",
+                    &[&bucket, &clean_key],
                 )
-                .await
-            {
-                if !row.get::<_, bool>(0) {
+                .await;
+            match row_res {
+                Ok(Some(row)) => {
+                    if !row.try_get::<_, bool>(0).unwrap_or(false) {
+                        return storage_err(
+                            StatusCode::BAD_REQUEST,
+                            "BucketNotPublic",
+                            "Bucket is not public",
+                        );
+                    }
+                    if row.try_get::<_, bool>(1).unwrap_or(false) {
+                        return storage_err(
+                            StatusCode::LOCKED,
+                            "Locked",
+                            "Object is quarantined",
+                        );
+                    }
+                }
+                Ok(None) => {
+                    return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found");
+                }
+                Err(e) => {
                     return storage_err(
-                        StatusCode::BAD_REQUEST,
-                        "BucketNotPublic",
-                        "Bucket is not public",
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "DatabaseUnavailable",
+                        e.to_string(),
                     );
                 }
             }
         }
     }
 
+    let sanitize_dpi = |q: Option<&str>| -> u32 {
+        query_val(q, "dpi")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(150)
+            .clamp(36, 600)
+    };
     let endpoint_path = match kind {
         "image_info" => "/meta/".to_owned(),
         "image" => build_thumbor_transform_path(query, false).unwrap_or_else(|| "/".to_owned()),
         "pdf_meta" => "/media/pdf/meta".to_owned(),
         "pdf_pages" => {
-            let pages = query_val(query, "pages").unwrap_or_else(|| "1".to_owned());
-            let dpi = query_val(query, "dpi").unwrap_or_else(|| "150".to_owned());
+            let raw_pages = query_val(query, "pages").unwrap_or_else(|| "1".to_owned());
+            let pages: String = raw_pages
+                .chars()
+                .filter(|c| c.is_ascii_digit() || *c == ',' || *c == '-')
+                .take(64)
+                .collect();
+            let pages = if pages.is_empty() { "1".to_owned() } else { pages };
+            let dpi = sanitize_dpi(query);
             format!("/media/pdf/pages?pages={pages}&dpi={dpi}")
         }
         "pdf_page" => {
-            let page = query_val(query, "page").unwrap_or_else(|| "1".to_owned());
-            let dpi = query_val(query, "dpi").unwrap_or_else(|| "150".to_owned());
+            let page = query_val(query, "page")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(1)
+                .clamp(1, 10_000);
+            let dpi = sanitize_dpi(query);
             format!("/media/pdf/page/{page}?dpi={dpi}")
         }
         "video_meta" => "/media/video/meta".to_owned(),
         "video_frame" => {
             let sec = query_val(query, "second")
                 .or_else(|| query_val(query, "vts"))
-                .unwrap_or_else(|| "0".to_owned());
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0)
+                .clamp(0.0, 86_400.0);
             format!("/media/video/frame?second={sec}")
         }
         _ => "/".to_owned(),

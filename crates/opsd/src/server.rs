@@ -72,14 +72,7 @@ pub struct OpsdAppState {
 }
 
 pub(crate) fn authorized(headers: &HeaderMap, expected: Option<&str>) -> bool {
-    let Some(token) = expected.filter(|t| !t.is_empty()) else {
-        return true;
-    };
-    headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|provided| provided == token)
+    supacloud_runtime_core::security::verify_required_bearer_token(headers, expected)
 }
 
 fn extract_principal(headers: &HeaderMap) -> MutationPrincipal {

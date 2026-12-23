@@ -328,37 +328,20 @@ fn extract_version(primary: &Value, fallback: Option<&Value>) -> String {
 fn read_release_meta(path: &Path, slug: &str) -> Option<Option<ResolvedFunctionMeta>> {
     let bytes = fs::read(path).ok()?;
     let document = serde_json::from_slice::<Value>(&bytes).ok()?;
-    let members = document
-        .get("members")
-        .or_else(|| document.get("functions"))
-        .and_then(Value::as_object)?;
-    let member = members.get(slug)?;
-    let target_state = member
-        .get("authority")
-        .and_then(|a| a.get("target_state"))
-        .and_then(Value::as_str);
-    if matches!(target_state, Some("absent")) {
+    let parsed = supacloud_contracts::parse_project_release_members(&document)
+        .into_iter()
+        .find(|m| m.slug == slug)?;
+    if parsed.absent {
         return Some(Some(ResolvedFunctionMeta {
             requires_jwt: true,
             version: "1".to_owned(),
             background_routes: Vec::new(),
         }));
     }
-    let cfg = member.get("config").unwrap_or(member);
-    let verify_jwt = cfg.get("verify_jwt").or_else(|| member.get("verify_jwt"));
-    let background_routes = {
-        let from_cfg = extract_background_routes(cfg);
-        if from_cfg.is_empty() {
-            extract_background_routes(member)
-        } else {
-            from_cfg
-        }
-    };
-    let version = extract_version(cfg, Some(member));
     Some(Some(ResolvedFunctionMeta {
-        requires_jwt: !matches!(verify_jwt, Some(Value::Bool(false))),
-        version,
-        background_routes,
+        requires_jwt: parsed.verify_jwt.unwrap_or(true),
+        version: parsed.version.unwrap_or_else(|| "1".to_owned()),
+        background_routes: parsed.background_routes,
     }))
 }
 

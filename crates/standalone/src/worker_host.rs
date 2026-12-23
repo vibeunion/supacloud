@@ -416,7 +416,8 @@ async fn dispatch_function(
                 .as_deref()
                 .is_some_and(|t| !t.starts_with("sb_") && t.split('.').count() == 3);
             if !policy.verify_jwt || (has_third_party_verifier && looks_like_external_jwt) {
-                resolve_standalone_credential(None, &state.secrets).expect("anon fallback")
+                crate::project_state::anonymous_standalone_credential(&state.secrets)
+                    .expect("anon fallback")
             } else {
                 return with_fn_cors(
                     (StatusCode::UNAUTHORIZED, Json(json!({ "msg": msg }))).into_response(),
