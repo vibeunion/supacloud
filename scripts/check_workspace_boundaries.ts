@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 export interface ProjectConfig {
@@ -69,16 +69,56 @@ const REQUIRED_PACKAGE_TAGS: Record<string, string[]> = {
   "@supacloud/db": ["scope:core", "type:database"],
 };
 
+const FOUNDATIONAL_RUST_CRATES = new Set([
+  "supacloud-contracts",
+  "supacloud-runtime-core",
+  "supacloud-dataplane-core",
+  "supacloud-fs-authority",
+  "supacloud-realtime-core",
+  "supacloud-image-core",
+]);
+
+const DAEMON_AND_SERVICE_RUST_CRATES = new Set([
+  "supacloud-data-gateway",
+  "supacloud-realtime-gateway",
+  "supacloud-control-bff",
+  "supacloud-studio-host",
+  "supacloud-worker-supervisor",
+  "supacloud-edge-supervisor",
+  "supacloud-opsd",
+  "supacloud-standalone",
+  "supacloud-pingap-edge",
+  "supacloud-platformd",
+  "supacloud-ai-gateway",
+  "supacloud-image-gateway",
+]);
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    const s = await stat(path);
+    return s.isFile();
+  } catch {
+    return false;
+  }
+}
+
 export async function loadProjects(packagesDir: string): Promise<WorkspaceInventory> {
   const projects = new Map<string, ProjectConfig>();
   const errors: string[] = [];
   const entries = await readdir(packagesDir, { withFileTypes: true });
 
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
     const pkgDirPath = join(packagesDir, entry.name);
     const pkgJsonPath = join(pkgDirPath, "package.json");
     const projectJsonPath = join(pkgDirPath, "project.json");
+
+    if (!(await fileExists(pkgJsonPath))) {
+      errors.push(
+        `Directory "packages/${entry.name}" is missing package.json; remove stale/empty package directories or declare a valid workspace package.`,
+      );
+      continue;
+    }
 
     let pkgJson: {
       name?: string;
@@ -90,7 +130,10 @@ export async function loadProjects(packagesDir: string): Promise<WorkspaceInvent
     } = {};
     try {
       pkgJson = JSON.parse(await readFile(pkgJsonPath, "utf8"));
-    } catch {
+    } catch (err) {
+      errors.push(
+        `Package directory "packages/${entry.name}" has a malformed package.json: ${err instanceof Error ? err.message : String(err)}`,
+      );
       continue;
     }
 
@@ -151,6 +194,40 @@ export async function loadProjects(packagesDir: string): Promise<WorkspaceInvent
   }
 
   return { projects, errors };
+}
+
+export async function checkRustCrateBoundaries(cratesDir: string): Promise<string[]> {
+  const errors: string[] = [];
+  let entries;
+  try {
+    entries = await readdir(cratesDir, { withFileTypes: true });
+  } catch {
+    return errors;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const cargoPath = join(cratesDir, entry.name, "Cargo.toml");
+    if (!(await fileExists(cargoPath))) continue;
+    const raw = await readFile(cargoPath, "utf8");
+    const nameMatch = /^\s*name\s*=\s*"([^"]+)"/m.exec(raw);
+    const crateName = nameMatch?.[1];
+    if (!crateName || !FOUNDATIONAL_RUST_CRATES.has(crateName)) continue;
+
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("[")) continue;
+      const depMatch = /^(supacloud-[A-Za-z0-9_-]+)\s*(?:\.workspace)?\s*=/.exec(trimmed);
+      const depCrate = depMatch?.[1];
+      if (depCrate && DAEMON_AND_SERVICE_RUST_CRATES.has(depCrate)) {
+        errors.push(
+          `[Rust Boundary Violation] Foundational crate "${crateName}" must not depend upward on service/daemon crate "${depCrate}".`,
+        );
+      }
+    }
+  }
+
+  return errors;
 }
 
 export function checkBoundaries(projects: Map<string, ProjectConfig>): { errors: string[]; warnings: string[] } {
@@ -241,12 +318,15 @@ export function checkBoundaries(projects: Map<string, ProjectConfig>): { errors:
 }
 
 async function main(): Promise<void> {
-  const packagesDir = join(import.meta.dir, "..", "packages");
+  const repoRoot = join(import.meta.dir, "..");
+  const packagesDir = join(repoRoot, "packages");
+  const cratesDir = join(repoRoot, "crates");
   const inventory = await loadProjects(packagesDir);
   console.log(`Loaded ${inventory.projects.size} packages in workspace.`);
 
   const { errors, warnings } = checkBoundaries(inventory.projects);
   errors.push(...inventory.errors);
+  errors.push(...(await checkRustCrateBoundaries(cratesDir)));
 
   for (const warn of warnings) {
     console.warn(`\x1b[33mWARN\x1b[0m ${warn}`);

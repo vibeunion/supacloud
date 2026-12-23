@@ -101,10 +101,25 @@ pub async fn run_worker_supervisor_from_env() {
     } else {
         None
     };
-    let internal_token = std::env::var("WORKER_SUPERVISOR_INTERNAL_TOKEN")
-        .or_else(|_| std::env::var("MASTER_TOKEN"))
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let internal_token = match supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
+        &[
+            "WORKER_SUPERVISOR_INTERNAL_TOKEN",
+            "SUPACLOUD_INTERNAL_AUTH_TOKEN",
+            "MASTER_TOKEN",
+        ],
+        "worker-supervisor internal auth",
+        32,
+    ) {
+        Ok((tok, is_ephemeral)) => {
+            if is_ephemeral {
+                tracing::warn!("WORKER_SUPERVISOR_INTERNAL_TOKEN not configured; generated ephemeral non-production internal token");
+            }
+            Some(tok)
+        }
+        Err(err) => {
+            panic!("{err}");
+        }
+    };
 
     let scheduler_metrics = Arc::new(async_scheduler::AsyncSchedulerMetrics::default());
     let task_aborts = Arc::new(async_scheduler::ActiveTaskAbortRegistry::default());
@@ -587,8 +602,16 @@ mod tests {
         let base = format!("{}://{}", "http", addr);
         let client = reqwest::Client::new();
 
+        let unauth_metrics = client
+            .get(format!("{base}/internal/scheduler-metrics"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_metrics.status(), reqwest::StatusCode::UNAUTHORIZED);
+
         let snap: Value = client
             .get(format!("{base}/internal/scheduler-metrics"))
+            .header("x-supacloud-internal-auth", "Bearer sup-secret-token")
             .send()
             .await
             .unwrap()
@@ -1173,18 +1196,21 @@ mod tests {
                     .get("transfer-encoding")
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_owned);
+                let leaked_internal_auth = headers.contains_key("x-supacloud-internal-auth");
                 let body_bytes = axum::body::to_bytes(req.into_body(), 1024 * 1024)
                     .await
                     .unwrap_or_default();
                 let body = String::from_utf8_lossy(&body_bytes).into_owned();
                 (
                     StatusCode::OK,
+                    [("x-edge-custom-header", "preserved-ok")],
                     Json(json!({
                         "observed_uri": uri,
                         "project_ref": proj,
                         "apikey": apikey,
                         "content_length": content_length,
                         "transfer_encoding": transfer_encoding,
+                        "leaked_internal_auth": leaked_internal_auth,
                         "body": body,
                     })),
                 )
@@ -1204,9 +1230,10 @@ mod tests {
             Duration::from_millis(50),
             driver,
         ));
+        let dispatch_tok = "dispatch-internal-secret-token";
         let app = build_supervisor_router(Arc::new(SupervisorHttpState {
             pool,
-            bun_worker_url: format!("http://{edge_addr}"),
+            bun_worker_url: format!("{}://{edge_addr}", "http"),
             bun_worker_tcp_fallback_url: None,
             http: reqwest::Client::new(),
             scheduler_metrics: Arc::new(AsyncSchedulerMetrics::default()),
@@ -1217,7 +1244,7 @@ mod tests {
             bounded_admission: Arc::new(
                 crate::hotpath_admission::BoundedAdmissionController::default(),
             ),
-            internal_token: None,
+            internal_token: Some(dispatch_tok.to_owned()),
         }));
         let sup_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let sup_addr = sup_listener.local_addr().unwrap();
@@ -1226,26 +1253,42 @@ mod tests {
         });
 
         let client = reqwest::Client::new();
+        let sup_base = format!("{}://{sup_addr}", "http");
+
+        // 0. Unauthenticated /dispatch must fail closed with 401
+        let unauth_dispatch = client
+            .get(format!("{sup_base}/dispatch/pylvwssudhwghrgmdbyn/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_dispatch.status(), reqwest::StatusCode::UNAUTHORIZED);
 
         // 1. Subpath dispatch: /dispatch/<ref>/nocr-lims-auth/login?mode=lims -> /functions/v1/nocr-lims-auth/login?mode=lims
-        let sub_resp: Value = client
+        let sub_http_resp = client
             .post(format!(
-                "http://{sup_addr}/dispatch/pylvwssudhwghrgmdbyn/nocr-lims-auth/login?mode=lims"
+                "{sup_base}/dispatch/pylvwssudhwghrgmdbyn/nocr-lims-auth/login?mode=lims"
             ))
+            .header("x-supacloud-internal-auth", dispatch_tok)
             .header("apikey", "sb_publishable_nocr_key")
             .body(r#"{"username":"alice"}"#)
             .send()
             .await
-            .unwrap()
-            .json()
-            .await
             .unwrap();
+        assert_eq!(
+            sub_http_resp
+                .headers()
+                .get("x-edge-custom-header")
+                .and_then(|v| v.to_str().ok()),
+            Some("preserved-ok")
+        );
+        let sub_resp: Value = sub_http_resp.json().await.unwrap();
         assert_eq!(
             sub_resp["observed_uri"],
             "/functions/v1/nocr-lims-auth/login?mode=lims"
         );
         assert_eq!(sub_resp["project_ref"], "pylvwssudhwghrgmdbyn");
         assert_eq!(sub_resp["apikey"], "sb_publishable_nocr_key");
+        assert_eq!(sub_resp["leaked_internal_auth"], false);
         let expected_len = r#"{"username":"alice"}"#.len().to_string();
         assert_eq!(sub_resp["body"], r#"{"username":"alice"}"#);
         assert_eq!(
@@ -1256,9 +1299,8 @@ mod tests {
 
         // 2. Root dispatch on slug "health": must arrive as /functions/v1/health (no trailing slash, no /health collision!)
         let root_resp: Value = client
-            .get(format!(
-                "http://{sup_addr}/dispatch/pylvwssudhwghrgmdbyn/health"
-            ))
+            .get(format!("{sup_base}/dispatch/pylvwssudhwghrgmdbyn/health"))
+            .header("x-supacloud-internal-auth", dispatch_tok)
             .header("apikey", "sb_publishable_nocr_key")
             .send()
             .await
@@ -1273,8 +1315,9 @@ mod tests {
         // edge-runtime rejects those when EDGE_MAX_BODY_SIZE_MB exceeds its buffer budget.
         let empty_resp: Value = client
             .post(format!(
-                "http://{sup_addr}/dispatch/pylvwssudhwghrgmdbyn/tasks-worker/queue/drain?limit=1"
+                "{sup_base}/dispatch/pylvwssudhwghrgmdbyn/tasks-worker/queue/drain?limit=1"
             ))
+            .header("x-supacloud-internal-auth", dispatch_tok)
             .send()
             .await
             .unwrap()

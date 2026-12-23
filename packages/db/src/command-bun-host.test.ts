@@ -104,5 +104,22 @@ test("createBunCommandDatabase and createBunReadDatabase emit sanitized SQL span
   expect(spans[1]).toMatchObject({ operation: "SELECT", ok: true, parameterCount: 1, inTransaction: true, traceparent });
   expect(JSON.stringify(spans)).not.toContain("private-secret");
   expect(extractSqlOperation("  /* note */ -- comment\n  with cte as (select 1) select * from cte")).toBe("WITH");
+
+  executed.length = 0;
+  const rlsReadDb = createBunReadDatabase(fakePool, 2500, {
+    localRole: "authenticated",
+    jwtClaims: { sub: "user-42", role: "authenticated" },
+    traceparent,
+  });
+  await rlsReadDb.query("SELECT id FROM orders WHERE id = $1", ["ord-42"]);
+  expect(executed[0]?.text).toBe(BUN_SESSION_SQL.setReadOnlyTransaction);
+  expect(executed[1]?.text).toBe('SET LOCAL ROLE "authenticated"');
+  expect(executed[2]?.text).toBe(BUN_SESSION_SQL.setSessionContext);
+  expect(executed[2]?.params).toEqual([
+    "2500",
+    '{"sub":"user-42","role":"authenticated"}',
+    traceparent,
+  ]);
 });
+
 

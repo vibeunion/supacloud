@@ -270,13 +270,19 @@ export function createBunCommandDatabase(sql: SQL, options?: BunCommandDatabaseO
 export function createBunReadDatabase(
   pool: SQL,
   timeoutMs = 5_000,
-  options?: { traceparent?: string; onSqlSpan?: SqlSpanObserver; localRole?: string },
+  options?: {
+    traceparent?: string;
+    onSqlSpan?: SqlSpanObserver;
+    localRole?: string;
+    jwtClaims?: Record<string, unknown>;
+  },
 ) {
   const timeoutValue = normalizeStatementTimeoutMs(timeoutMs);
   if (timeoutValue === undefined) {
     throw new TypeError("Invalid read statement timeout");
   }
   const localRoleSql = options?.localRole === undefined ? undefined : renderSetLocalRoleSql(options.localRole);
+  const serializedClaims = options?.jwtClaims === undefined ? undefined : serializeJwtClaims(options.jwtClaims);
   const admitted = new Map<string, Promise<string>>();
   const boundTraceparent = normalizeSqlTraceparent(options?.traceparent);
   const observer = options?.onSqlSpan;
@@ -299,7 +305,13 @@ export function createBunReadDatabase(
         if (localRoleSql !== undefined) {
           await connection.unsafe(localRoleSql);
         }
-        if (boundTraceparent !== undefined) {
+        if (serializedClaims !== undefined) {
+          await connection.unsafe(BUN_SESSION_SQL.setSessionContext, [
+            timeoutValue,
+            serializedClaims,
+            boundTraceparent ?? null,
+          ]);
+        } else if (boundTraceparent !== undefined) {
           await connection.unsafe(BUN_SESSION_SQL.setReadSessionContext, [timeoutValue, boundTraceparent]);
         } else {
           await connection.unsafe(BUN_SESSION_SQL.setStatementTimeout, [timeoutValue]);
