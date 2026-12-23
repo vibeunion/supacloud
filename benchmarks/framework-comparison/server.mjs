@@ -14,6 +14,9 @@ if (!adapter || !Number.isInteger(port) || port < 1 || port > 65_535) {
 }
 
 const STATIC_RESPONSE = Object.freeze({ ok: true, value: 42 });
+const benchmarkDependencies = JSON.parse(
+  await readFile(new URL("./package.json", import.meta.url), "utf8"),
+).dependencies;
 const supacloudCoreVersion = async () =>
   process.env.SUPACLOUD_CORE_VERSION
   ?? JSON.parse(await readFile(new URL("../../packages/host/package.json", import.meta.url), "utf8")).version;
@@ -23,7 +26,7 @@ const packageVersions = {
   ...(adapter === "supacloud-bun-native-aot"
     ? { supacloudCore: await supacloudCoreVersion() }
     : {}),
-  ...(adapter === "hono-bun" ? { hono: "4.13.18" } : {}),
+  ...(adapter === "hono-bun" ? { hono: benchmarkDependencies.hono } : {}),
   ...(adapter === "express" || adapter === "nestjs-express" ? { express: "5.3.0" } : {}),
   ...(adapter === "fastify" ? { fastify: "5.12.8" } : {}),
   ...(adapter.startsWith("nestjs-")
