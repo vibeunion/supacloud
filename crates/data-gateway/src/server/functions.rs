@@ -80,6 +80,8 @@ pub(super) async fn handle_function_dispatch(
         Err(_) if raw_cred.is_empty() => FunctionCredentialOutcome::Missing,
         Err(_) => FunctionCredentialOutcome::Invalid,
     };
+    let token_cryptographically_verified =
+        matches!(outcome, FunctionCredentialOutcome::Verified { .. });
     let decision = decider.decide(&outcome);
     let role = if decision.allowed {
         decision.principal_role
@@ -250,7 +252,21 @@ pub(super) async fn handle_function_dispatch(
         } else {
             "none"
         };
-        let caller_claims = crate::storage_engine::extract_caller_claims(role, &headers);
+        let caller_claims = if token_cryptographically_verified {
+            crate::storage_engine::extract_verified_caller_claims(
+                &state,
+                &project_ref,
+                role,
+                &headers,
+            )
+        } else {
+            crate::storage_engine::CallerClaims {
+                role_str: role.as_claim_str().to_owned(),
+                sub: None,
+                claims_json: json!({ "role": role.as_claim_str() }).to_string(),
+                is_service_role: role == ApiPrincipalRole::ServiceRole,
+            }
+        };
         let enc_key = std::env::var("SECRETS_ENCRYPTION_KEY")
             .ok()
             .map(|s| s.trim().to_owned())
@@ -403,15 +419,24 @@ pub(super) async fn handle_function_dispatch(
     } else {
         state.worker_supervisor_http.as_ref().unwrap_or(&state.http)
     };
-    let outbound = apply_forward_request_headers(
+    let mut outbound = apply_forward_request_headers(
         upstream_client.request(req_method, &target_url),
         &headers,
         &project_ref,
         role.as_claim_str(),
         &request_id,
-    )
-    .body(reqwest::Body::wrap_stream(body.into_data_stream()));
-    let upstream_res = outbound.send().await;
+    );
+    if !dev_routed {
+        if let Some(ref internal_tok) = state.internal_token {
+            if !internal_tok.trim().is_empty() {
+                outbound = outbound.header("x-supacloud-internal-auth", internal_tok.as_str());
+            }
+        }
+    }
+    let upstream_res = outbound
+        .body(reqwest::Body::wrap_stream(body.into_data_stream()))
+        .send()
+        .await;
 
     match upstream_res {
         Ok(resp) => {

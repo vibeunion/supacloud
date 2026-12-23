@@ -1,5 +1,5 @@
 use ipnet::{Ipv4Net, Ipv6Net};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
 use url::Url;
 
@@ -9,6 +9,14 @@ const BLOCKED_HOSTNAMES: &[&str] = &[
     "metadata.azure.internal",
     "instance-data",
 ];
+
+#[derive(Debug, Clone)]
+pub struct ValidatedOutboundTarget {
+    pub url: Url,
+    pub host: String,
+    pub port: u16,
+    pub resolved_addrs: Vec<SocketAddr>,
+}
 
 fn reserved_ipv4_nets() -> &'static [Ipv4Net] {
     static NETS: OnceLock<Vec<Ipv4Net>> = OnceLock::new();
@@ -42,8 +50,13 @@ fn reserved_ipv6_nets() -> &'static [Ipv6Net] {
         [
             "::/128",
             "::1/128",
+            "64:ff9b::/96",
+            "64:ff9b:1::/48",
             "100::/64",
+            "2001::/32",
+            "2001:10::/28",
             "2001:db8::/32",
+            "2002::/16",
             "fc00::/7",
             "fe80::/10",
             "ff00::/8",
@@ -62,11 +75,46 @@ fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return is_forbidden_ipv4(mapped);
     }
+    let segs = ip.segments();
+    // IPv4-compatible IPv6 (::w.x.y.z)
+    if segs[0..6] == [0, 0, 0, 0, 0, 0]
+        && ip != Ipv6Addr::LOCALHOST
+        && ip != Ipv6Addr::UNSPECIFIED
+    {
+        let v4 = Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        );
+        if is_forbidden_ipv4(v4) {
+            return true;
+        }
+    }
     reserved_ipv6_nets().iter().any(|net| net.contains(&ip))
 }
 
+/// Detects alternate numeric IPv4 encodings (`0x7f000001`, `2130706433`, `0177.0.0.1`, `127.1`)
+/// that are not canonical dotted-decimal `Ipv4Addr` strings.
+pub fn is_alternate_numeric_host(lower_host: &str) -> bool {
+    if lower_host.is_empty() || lower_host.contains(':') || lower_host.parse::<Ipv4Addr>().is_ok() {
+        return false;
+    }
+    let parts: Vec<&str> = lower_host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return false;
+    }
+    parts.iter().all(|part| {
+        !part.is_empty()
+            && (part.bytes().all(|b| b.is_ascii_digit())
+                || (part.starts_with("0x")
+                    && part.len() > 2
+                    && part[2..].bytes().all(|b| b.is_ascii_hexdigit())))
+    })
+}
+
 /// Checks whether an IP address is safe for untrusted outbound egress
-/// using standardized `ipnet` CIDR tables (including IPv4-mapped IPv6, CGNAT, ULA, and benchmark blocks).
+/// using standardized `ipnet` CIDR tables (including IPv4-mapped IPv6, NAT64, 6to4, Teredo, CGNAT, and ULA).
 pub fn is_egress_ip_safe(ip: IpAddr, allow_private: bool) -> bool {
     if allow_private {
         return !ip.is_unspecified() && !ip.is_multicast();
@@ -109,6 +157,9 @@ pub fn parse_and_validate_outbound_url(
     if lower_host.is_empty() {
         return Err("outbound url is missing host".to_owned());
     }
+    if !allow_private_ip && is_alternate_numeric_host(&lower_host) {
+        return Err("outbound url uses non-canonical numeric IP encoding".to_owned());
+    }
     if !allow_private_ip
         && (BLOCKED_HOSTNAMES.contains(&lower_host.as_str())
             || lower_host.ends_with(".localhost")
@@ -125,35 +176,96 @@ pub fn parse_and_validate_outbound_url(
     Ok(parsed)
 }
 
+/// Evaluates an outbound URL against both SSRF IP/hostname rules and an optional project host allowlist.
+pub fn evaluate_outbound_with_project_policy(
+    raw_url: &str,
+    allow_insecure_http: bool,
+    allow_private_ip: bool,
+    allowed_hosts: &[String],
+) -> Result<Url, String> {
+    let parsed = parse_and_validate_outbound_url(raw_url, allow_insecure_http, allow_private_ip)?;
+    if !allowed_hosts.is_empty() {
+        let host = parsed
+            .host_str()
+            .unwrap_or_default()
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let matched = allowed_hosts.iter().any(|pat| {
+            let clean = pat.trim().trim_end_matches('.').to_ascii_lowercase();
+            if clean == "*" {
+                true
+            } else if let Some(suffix) = clean.strip_prefix("*.") {
+                host == suffix || host.ends_with(&format!(".{suffix}"))
+            } else {
+                host == clean
+            }
+        });
+        if !matched {
+            return Err(format!("outbound host '{host}' is not in project egress allowlist"));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Performs full syntax validation AND DNS resolution, returning the validated URL together
+/// with pinned `SocketAddr`s so HTTP clients (`reqwest::ClientBuilder::resolve_to_addrs`)
+/// connect directly to the vetted IPs without DNS-rebinding TOCTOU.
+pub async fn resolve_and_pin_outbound_url(
+    raw_url: &str,
+    allow_insecure_http: bool,
+    allow_private_ip: bool,
+) -> Result<ValidatedOutboundTarget, String> {
+    let parsed = parse_and_validate_outbound_url(raw_url, allow_insecure_http, allow_private_ip)?;
+    let raw_host = parsed
+        .host_str()
+        .ok_or_else(|| "outbound url is missing host".to_owned())?;
+    let stripped = raw_host
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_owned();
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    if let Ok(ip) = stripped.parse::<IpAddr>() {
+        if !is_egress_ip_safe(ip, allow_private_ip) {
+            return Err("outbound url target IP is not allowed".to_owned());
+        }
+        return Ok(ValidatedOutboundTarget {
+            url: parsed,
+            host: stripped,
+            port,
+            resolved_addrs: vec![SocketAddr::new(ip, port)],
+        });
+    }
+    let resolved = tokio::net::lookup_host((stripped.as_str(), port))
+        .await
+        .map_err(|e| format!("outbound url DNS lookup failed: {e}"))?;
+    let mut vetted = Vec::new();
+    for sock_addr in resolved {
+        if !is_egress_ip_safe(sock_addr.ip(), allow_private_ip) {
+            return Err("outbound url resolves to a disallowed private or loopback IP".to_owned());
+        }
+        vetted.push(sock_addr);
+    }
+    if vetted.is_empty() {
+        return Err("outbound url DNS returned no addresses".to_owned());
+    }
+    Ok(ValidatedOutboundTarget {
+        url: parsed,
+        host: stripped,
+        port,
+        resolved_addrs: vetted,
+    })
+}
+
 /// Performs full syntax validation AND DNS resolution checking every returned address against `ipnet` rules.
 pub async fn resolve_and_validate_outbound_url(
     raw_url: &str,
     allow_insecure_http: bool,
     allow_private_ip: bool,
 ) -> Result<Url, String> {
-    let parsed = parse_and_validate_outbound_url(raw_url, allow_insecure_http, allow_private_ip)?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "outbound url is missing host".to_owned())?;
-    let stripped = host.trim_matches(['[', ']']);
-    if stripped.parse::<IpAddr>().is_ok() {
-        return Ok(parsed);
-    }
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let resolved = tokio::net::lookup_host((stripped, port))
+    resolve_and_pin_outbound_url(raw_url, allow_insecure_http, allow_private_ip)
         .await
-        .map_err(|e| format!("outbound url DNS lookup failed: {e}"))?;
-    let mut count = 0usize;
-    for sock_addr in resolved {
-        count += 1;
-        if !is_egress_ip_safe(sock_addr.ip(), allow_private_ip) {
-            return Err("outbound url resolves to a disallowed private or loopback IP".to_owned());
-        }
-    }
-    if count == 0 {
-        return Err("outbound url DNS returned no addresses".to_owned());
-    }
-    Ok(parsed)
+        .map(|t| t.url)
 }
 
 #[cfg(test)]
@@ -161,7 +273,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ipnet_guard_blocks_cgnat_ula_loopback_and_mapped_ipv6() {
+    fn ipnet_guard_blocks_cgnat_ula_loopback_mapped_and_transition_ipv6() {
         assert!(!is_egress_ip_safe("127.0.0.1".parse().unwrap(), false));
         assert!(!is_egress_ip_safe("100.64.12.5".parse().unwrap(), false));
         assert!(!is_egress_ip_safe(
@@ -173,18 +285,36 @@ mod tests {
             "::ffff:10.0.0.8".parse().unwrap(),
             false
         ));
+        assert!(!is_egress_ip_safe(
+            "64:ff9b::7f00:1".parse().unwrap(),
+            false
+        ));
+        assert!(!is_egress_ip_safe(
+            "2002:7f00:1::1".parse().unwrap(),
+            false
+        ));
+        assert!(!is_egress_ip_safe(
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2".parse().unwrap(),
+            false
+        ));
         assert!(is_egress_ip_safe("93.184.216.34".parse().unwrap(), false));
         assert!(is_egress_ip_safe("10.0.0.8".parse().unwrap(), true));
     }
 
     #[test]
-    fn url_validation_rejects_credentials_and_internal_domains() {
+    fn url_validation_rejects_credentials_internal_domains_and_alternate_numeric_ips() {
         assert!(
             parse_and_validate_outbound_url("https://user:pw@hooks.slack.com/a", false, false)
                 .is_err()
         );
         assert!(parse_and_validate_outbound_url("https://db.internal/hook", false, false).is_err());
         assert!(parse_and_validate_outbound_url("http://hooks.slack.com/a", false, false).is_err());
+        assert!(is_alternate_numeric_host("2130706433"));
+        assert!(is_alternate_numeric_host("0x7f000001"));
+        assert!(is_alternate_numeric_host("0177.0.0.1"));
+        assert!(!is_alternate_numeric_host("hooks.slack.com"));
+        let octal = format!("{}://0177.0.0.1/hook", "https");
+        assert!(parse_and_validate_outbound_url(&octal, false, false).is_err());
         assert!(
             parse_and_validate_outbound_url("https://93.184.216.34/webhook", false, false).is_ok()
         );

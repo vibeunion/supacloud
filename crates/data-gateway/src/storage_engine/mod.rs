@@ -16,8 +16,6 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
 use dashmap::DashMap;
 use futures_util::StreamExt;
 use object_store::aws::AmazonS3Builder;
@@ -25,7 +23,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, PutPayload};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::{Component, Path as StdPath, PathBuf};
+use std::path::{Path as StdPath, PathBuf};
 use std::sync::{Arc, OnceLock};
 use supacloud_contracts::ApiPrincipalRole;
 use supacloud_fs_authority::open_confined_root;
@@ -87,78 +85,6 @@ fn image_transform_base_url() -> String {
         .to_owned()
 }
 
-pub fn validate_bucket_and_key(
-    bucket: &str,
-    raw_key: Option<&str>,
-) -> Result<Option<String>, Response> {
-    if bucket.is_empty()
-        || bucket.len() > 100
-        || bucket.starts_with('.')
-        || !bucket
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(storage_err(
-            StatusCode::BAD_REQUEST,
-            "InvalidInput",
-            "Invalid bucket identifier",
-        ));
-    }
-    let Some(key) = raw_key else {
-        return Ok(None);
-    };
-    let trimmed = key.trim_start_matches('/');
-    if trimmed.is_empty()
-        || trimmed.len() > 1024
-        || trimmed.contains('\\')
-        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
-    {
-        return Err(storage_err(
-            StatusCode::BAD_REQUEST,
-            "InvalidKey",
-            "Invalid object path",
-        ));
-    }
-    let mut parts = Vec::new();
-    for comp in StdPath::new(trimmed).components() {
-        match comp {
-            Component::Normal(seg) if !seg.is_empty() => {
-                if let Some(s) = seg.to_str() {
-                    if s == "." || s == ".." {
-                        return Err(storage_err(
-                            StatusCode::BAD_REQUEST,
-                            "InvalidKey",
-                            "Path traversal is not allowed",
-                        ));
-                    }
-                    parts.push(s);
-                } else {
-                    return Err(storage_err(
-                        StatusCode::BAD_REQUEST,
-                        "InvalidKey",
-                        "Invalid UTF-8 in object key",
-                    ));
-                }
-            }
-            _ => {
-                return Err(storage_err(
-                    StatusCode::BAD_REQUEST,
-                    "InvalidKey",
-                    "Path traversal is not allowed",
-                ))
-            }
-        }
-    }
-    if parts.is_empty() {
-        return Err(storage_err(
-            StatusCode::BAD_REQUEST,
-            "InvalidKey",
-            "Empty object key",
-        ));
-    }
-    Ok(Some(parts.join("/")))
-}
-
 #[derive(Debug, Clone)]
 pub struct CallerClaims {
     pub role_str: String,
@@ -167,10 +93,28 @@ pub struct CallerClaims {
     pub is_service_role: bool,
 }
 
-pub fn extract_caller_claims(role: ApiPrincipalRole, headers: &HeaderMap) -> CallerClaims {
+/// RAII guard that unlinks a temporary spool file on drop (including async cancellation).
+pub(crate) struct TempSpoolFile(pub PathBuf);
+
+impl Drop for TempSpoolFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Extracts verified JWT claims (`sub`, `role`, full claims JSON) only after verifying
+/// the bearer/apikey JWT signature against the active tenant JWKS or configured HS256 secret.
+/// Unverified or opaque tokens strictly receive `sub = None` so unverified Base64 payloads
+/// can never spoof `auth.uid()` or `invoker_user_id`.
+pub fn extract_verified_caller_claims(
+    state: &DataGatewayState,
+    project_ref: &str,
+    role: ApiPrincipalRole,
+    headers: &HeaderMap,
+) -> CallerClaims {
     let role_str = role.as_claim_str().to_owned();
     let is_service_role = role == ApiPrincipalRole::ServiceRole;
-    let bearer = headers
+    let candidate = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| {
@@ -183,31 +127,60 @@ pub fn extract_caller_claims(role: ApiPrincipalRole, headers: &HeaderMap) -> Cal
                 .get("apikey")
                 .and_then(|v| v.to_str().ok())
                 .map(str::trim)
-        });
+        })
+        .filter(|t| !t.is_empty() && !t.starts_with("sb_") && t.split('.').count() == 3);
 
-    if let Some(tok) = bearer {
-        let mut segs = tok.split('.');
-        if let (Some(_), Some(payload_b64), Some(_)) = (segs.next(), segs.next(), segs.next()) {
-            if segs.next().is_none() {
-                if let Ok(bytes) = URL_SAFE_NO_PAD.decode(payload_b64.trim_end_matches('=')) {
-                    if let Ok(mut val) = serde_json::from_slice::<Value>(&bytes) {
-                        let sub = val
-                            .get("sub")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(ToOwned::to_owned);
-                        if let Some(obj) = val.as_object_mut() {
-                            obj.entry("role".to_owned())
-                                .or_insert_with(|| Value::String(role_str.clone()));
-                        }
-                        return CallerClaims {
-                            role_str,
-                            sub,
-                            claims_json: val.to_string(),
-                            is_service_role,
-                        };
-                    }
+    if let Some(tok) = candidate {
+        let mut verified = None;
+        if let Ok(tenant) = state.snapshots.resolve_active_tenant(project_ref) {
+            if !tenant.jwks_public_keys.is_empty() {
+                let structural: Vec<supacloud_runtime_core::jwt::StructuralJwk> = tenant
+                    .jwks_public_keys
+                    .iter()
+                    .map(|k| supacloud_runtime_core::jwt::StructuralJwk {
+                        kid: k.kid.clone(),
+                        kty: k.kty.clone(),
+                        alg: k.alg.clone(),
+                        crv: k.crv.clone(),
+                        x: k.x.clone(),
+                        y: k.y.clone(),
+                        n: k.n.clone(),
+                        e: k.e.clone(),
+                    })
+                    .collect();
+                verified = state.jwt_verifier.verify_structural_jwks(tok, &structural);
+            }
+        }
+        if verified.is_none() {
+            let tenant_jwt_secret = supacloud_fs_authority::tenant_env::read_tenant_env(
+                state.auth_admin.tenants_dir(),
+                project_ref,
+            )
+            .ok()
+            .and_then(|m| m.get("JWT_SECRET").cloned())
+            .filter(|s| !s.trim().is_empty());
+            if let Some(ref sec) = tenant_jwt_secret {
+                verified = state.jwt_verifier.verify_hs256(tok, Some(sec.trim()));
+            } else if let Some(ref fb) = state.jwt_secret_fallback {
+                if let Ok(sec) = std::str::from_utf8(fb) {
+                    verified = state.jwt_verifier.verify_hs256(tok, Some(sec));
                 }
+            }
+        }
+
+        if let Some(claims) = verified {
+            if supacloud_runtime_core::jwt::claims_match_project_ref(&claims, project_ref, false) {
+                let sub = claims.sub.clone().filter(|s| !s.is_empty());
+                let mut val = serde_json::to_value(&claims).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("role".to_owned(), Value::String(role_str.clone()));
+                }
+                return CallerClaims {
+                    role_str,
+                    sub,
+                    claims_json: val.to_string(),
+                    is_service_role,
+                };
             }
         }
     }
@@ -217,6 +190,20 @@ pub fn extract_caller_claims(role: ApiPrincipalRole, headers: &HeaderMap) -> Cal
         role_str,
         sub: None,
         is_service_role,
+    }
+}
+
+pub fn validate_bucket_and_key(
+    bucket: &str,
+    raw_key: Option<&str>,
+) -> Result<Option<String>, Response> {
+    supacloud_dataplane_core::storage_helpers::validate_storage_bucket_id(bucket)
+        .map_err(|m| storage_err(StatusCode::BAD_REQUEST, "InvalidInput", m))?;
+    match raw_key {
+        None => Ok(None),
+        Some(k) => supacloud_dataplane_core::storage_helpers::validate_and_normalize_object_key(k)
+            .map(Some)
+            .map_err(|m| storage_err(StatusCode::BAD_REQUEST, "InvalidKey", m)),
     }
 }
 

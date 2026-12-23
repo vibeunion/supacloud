@@ -52,18 +52,34 @@ pub(super) fn is_public_or_presigned_storage_request(
 ) -> bool {
     let trimmed = rest.trim_start_matches('/');
     let has_presigned_token = query.is_some_and(|q| {
-        q.split('&')
-            .any(|pair| pair.starts_with("token=") && pair.len() > "token=".len())
+        url::form_urlencoded::parse(q.as_bytes())
+            .any(|(k, v)| k == "token" && !v.trim().is_empty())
     });
+    let is_public_read_route = trimmed.starts_with("object/public/")
+        || trimmed.starts_with("object/info/public/")
+        || trimmed.starts_with("render/image/public/")
+        || trimmed.starts_with("render/image/info/public/")
+        || trimmed.starts_with("render/pdf/public/")
+        || trimmed.starts_with("render/pdf/meta/public/")
+        || trimmed.starts_with("render/pdf/pages/public/")
+        || trimmed.starts_with("render/video/meta/public/")
+        || trimmed.starts_with("render/video/frame/public/");
+    let is_signed_read_route = trimmed.starts_with("object/sign/")
+        || trimmed.starts_with("render/image/sign/")
+        || trimmed.starts_with("render/image/info/sign/")
+        || trimmed.starts_with("render/pdf/sign/")
+        || trimmed.starts_with("render/pdf/meta/sign/")
+        || trimmed.starts_with("render/pdf/pages/sign/")
+        || trimmed.starts_with("render/video/meta/sign/")
+        || trimmed.starts_with("render/video/frame/sign/");
     if matches!(*method, Method::GET | Method::HEAD)
-        && (trimmed.starts_with("object/public/")
-            || trimmed.starts_with("render/image/public/")
-            || trimmed.starts_with("object/sign/")
-            || has_presigned_token)
+        && (is_public_read_route || (is_signed_read_route && has_presigned_token))
     {
         return true;
     }
-    matches!(*method, Method::PUT | Method::POST) && has_presigned_token
+    matches!(*method, Method::PUT | Method::POST)
+        && trimmed.starts_with("object/upload/sign/")
+        && has_presigned_token
 }
 
 pub(super) async fn proxy_storage_root(

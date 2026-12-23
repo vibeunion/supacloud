@@ -266,44 +266,7 @@ pub fn govern_graphql_payload(
 }
 
 pub fn rewrite_postrust_link_header(raw_link: &str, link_origin: &str) -> String {
-    let origin = link_origin.trim_end_matches('/');
-    if origin.is_empty() {
-        return raw_link.to_owned();
-    }
-    let mut out = String::with_capacity(raw_link.len() + 32);
-    let mut rest = raw_link;
-    while let Some(open_idx) = rest.find('<') {
-        out.push_str(&rest[..open_idx]);
-        let after_open = &rest[open_idx + 1..];
-        let Some(close_idx) = after_open.find('>') else {
-            out.push('<');
-            out.push_str(after_open);
-            return out;
-        };
-        let url_str = &after_open[..close_idx];
-        let rewritten = if let Some(after_scheme) = url_str
-            .strip_prefix("http://")
-            .or_else(|| url_str.strip_prefix("https://"))
-        {
-            let path_part = match after_scheme.find('/') {
-                Some(slash) => &after_scheme[slash..],
-                None => "",
-            };
-            if let Some(stripped) = path_part.strip_prefix("/rest/v1") {
-                format!("{origin}{stripped}")
-            } else {
-                format!("{origin}{path_part}")
-            }
-        } else {
-            url_str.to_owned()
-        };
-        out.push('<');
-        out.push_str(&rewritten);
-        out.push('>');
-        rest = &after_open[close_idx + 1..];
-    }
-    out.push_str(rest);
-    out
+    supacloud_dataplane_core::postrust_guard::rewrite_postrust_link_header(raw_link, link_origin)
 }
 
 fn derive_rest_link_origin(headers: &HeaderMap) -> Option<String> {
@@ -592,10 +555,64 @@ async fn forward_upstream(
             .and_then(|(t, _)| read_tenant_env_map(tenants_dir, &t.project_ref));
 
         let mut graphql_is_mutation = false;
-        if kind == "graphql" && !matches!(method, Method::GET | Method::HEAD) {
-            if let Some(b) = streaming_body.take() {
+        if kind == "graphql" {
+            let disable_introspection = tenant_env
+                .as_ref()
+                .and_then(|m| m.get("SUPACLOUD_GRAPHQL_DISABLE_INTROSPECTION"))
+                .cloned()
+                .or_else(|| std::env::var("SUPACLOUD_GRAPHQL_DISABLE_INTROSPECTION").ok())
+                .is_some_and(|v| {
+                    matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+                });
+            let max_depth = tenant_env
+                .as_ref()
+                .and_then(|m| m.get("SUPACLOUD_GRAPHQL_MAX_DEPTH"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .or_else(|| {
+                    std::env::var("SUPACLOUD_GRAPHQL_MAX_DEPTH")
+                        .ok()
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(DEFAULT_GRAPHQL_MAX_DEPTH);
+            let ct_str = headers
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(ToOwned::to_owned);
+
+            if matches!(method, Method::GET | Method::HEAD) {
+                if let Err(msg) = supacloud_dataplane_core::postrust_guard::govern_graphql_request(
+                    method.as_str(),
+                    ct_str.as_deref(),
+                    effective_query.as_deref(),
+                    &[],
+                    disable_introspection,
+                    max_depth,
+                ) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "errors": [{ "message": msg }] })),
+                    )
+                        .into_response();
+                }
+            } else if let Some(b) = streaming_body.take() {
                 match axum::body::to_bytes(b, MAX_GRAPHQL_BODY_BYTES).await {
                     Ok(bytes) => {
+                        if let Err(msg) =
+                            supacloud_dataplane_core::postrust_guard::govern_graphql_request(
+                                method.as_str(),
+                                ct_str.as_deref(),
+                                effective_query.as_deref(),
+                                &bytes,
+                                disable_introspection,
+                                max_depth,
+                            )
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({ "errors": [{ "message": msg }] })),
+                            )
+                                .into_response();
+                        }
                         match govern_graphql_payload(tenant_env.as_ref(), &bytes) {
                             Ok(is_mut) => graphql_is_mutation = is_mut,
                             Err(resp) => return resp,

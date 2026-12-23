@@ -209,7 +209,43 @@ pub async fn handle_geoip_mmdb_lookup(
             }
         }
     } else if let Some(path) = req.mmdb_path.as_deref() {
-        match std::fs::read(path) {
+        let trimmed = path.trim();
+        let geoip_root_dir = std::path::PathBuf::from(
+            std::env::var("SUPACLOUD_GEOIP_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "/var/lib/supacloud/geoip".to_owned()),
+        );
+        let rel_str = trimmed
+            .strip_prefix(geoip_root_dir.to_str().unwrap_or(""))
+            .map(|s| s.trim_start_matches('/'))
+            .unwrap_or(trimmed);
+        if rel_str.is_empty()
+            || rel_str.starts_with('/')
+            || rel_str.contains('\\')
+            || rel_str.contains("..")
+            || !rel_str.to_ascii_lowercase().ends_with(".mmdb")
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_mmdb_path",
+                    "message": "mmdb_path must be a relative .mmdb file inside SUPACLOUD_GEOIP_DIR"
+                })),
+            )
+                .into_response();
+        }
+        let Ok(root) = supacloud_fs_authority::open_confined_root(&geoip_root_dir) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "geoip_root_unavailable",
+                    "message": "GeoIP directory is unavailable"
+                })),
+            )
+                .into_response();
+        };
+        match root.read(rel_str) {
             Ok(b) => b,
             Err(e) => {
                 return (

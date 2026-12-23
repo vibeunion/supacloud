@@ -147,7 +147,9 @@ impl MmdbBinaryReader {
             .rposition(|w| w == MMDB_METADATA_MARKER)
             .ok_or_else(|| "Invalid MMDB buffer: metadata marker not found".to_owned())?;
         let meta_start = marker_pos + MMDB_METADATA_MARKER.len();
-        let (meta_val, _) = decode_mmdb_value(&buffer, meta_start, meta_start, 0)?;
+        let mut meta_budget = 4_096usize;
+        let (meta_val, _) =
+            decode_mmdb_value(&buffer, meta_start, meta_start, 0, &mut meta_budget)?;
         let Some(meta_obj) = meta_val.as_object() else {
             return Err("Invalid MMDB metadata object".to_owned());
         };
@@ -297,7 +299,14 @@ impl MmdbBinaryReader {
         let Some(abs_offset) = self.traverse_to_data_offset(bits)? else {
             return Ok(None);
         };
-        let (raw_val, _) = decode_mmdb_value(&self.buffer, abs_offset, self.data_section_start, 0)?;
+        let mut node_budget = 4_096usize;
+        let (raw_val, _) = decode_mmdb_value(
+            &self.buffer,
+            abs_offset,
+            self.data_section_start,
+            0,
+            &mut node_budget,
+        )?;
         let Some(obj) = raw_val.as_object() else {
             return Ok(None);
         };
@@ -370,7 +379,12 @@ fn decode_mmdb_value(
     offset: usize,
     base_offset: usize,
     depth: usize,
+    remaining_nodes: &mut usize,
 ) -> Result<(Value, usize), String> {
+    if *remaining_nodes == 0 {
+        return Err("MMDB decoded value node budget exceeded".to_owned());
+    }
+    *remaining_nodes -= 1;
     if depth > MMDB_MAX_DECODE_DEPTH {
         return Err("MMDB recursion depth limit exceeded".to_owned());
     }
@@ -406,7 +420,8 @@ fn decode_mmdb_value(
         let target = base_offset
             .checked_add(ptr_val)
             .ok_or_else(|| "MMDB pointer target overflow".to_owned())?;
-        let (pointed, _) = decode_mmdb_value(buf, target, base_offset, depth + 1)?;
+        let (pointed, _) =
+            decode_mmdb_value(buf, target, base_offset, depth + 1, remaining_nodes)?;
         return Ok((pointed, cursor));
     }
     if type_num == 0 {
@@ -469,8 +484,10 @@ fn decode_mmdb_value(
             let mut map = Map::with_capacity(size.min(256));
             let mut cur = cursor;
             for _ in 0..size {
-                let (k, next_k) = decode_mmdb_value(buf, cur, base_offset, depth + 1)?;
-                let (v, next_v) = decode_mmdb_value(buf, next_k, base_offset, depth + 1)?;
+                let (k, next_k) =
+                    decode_mmdb_value(buf, cur, base_offset, depth + 1, remaining_nodes)?;
+                let (v, next_v) =
+                    decode_mmdb_value(buf, next_k, base_offset, depth + 1, remaining_nodes)?;
                 if let Some(ks) = k.as_str() {
                     map.insert(ks.to_owned(), v);
                 }
@@ -486,7 +503,8 @@ fn decode_mmdb_value(
             let mut arr = Vec::with_capacity(size.min(256));
             let mut cur = cursor;
             for _ in 0..size {
-                let (item, next_cur) = decode_mmdb_value(buf, cur, base_offset, depth + 1)?;
+                let (item, next_cur) =
+                    decode_mmdb_value(buf, cur, base_offset, depth + 1, remaining_nodes)?;
                 arr.push(item);
                 cur = next_cur;
             }

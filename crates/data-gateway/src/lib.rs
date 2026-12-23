@@ -69,9 +69,10 @@ pub async fn run_data_gateway_from_env() {
     let state_dir = PathBuf::from(
         std::env::var("SUPACLOUD_STATE_DIR").unwrap_or_else(|_| "/var/lib/supacloud".to_owned()),
     );
-    let signing_key = std::env::var("SUPACLOUD_SNAPSHOT_SIGNING_KEY")
-        .unwrap_or_else(|_| "supacloud-default-local-snapshot-key".to_owned())
-        .into_bytes();
+    let signing_key = supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
+        "SUPACLOUD_SNAPSHOT_SIGNING_KEY",
+        &["SUPACLOUD_INTERNAL_TOKEN"],
+    );
 
     let snap_store = SnapshotFileStore::new(&state_dir);
     let initial_snapshot = snap_store

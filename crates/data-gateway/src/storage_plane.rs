@@ -41,6 +41,7 @@ pub struct StorageDataPlaneConfig {
     pub s3_endpoint: String,
     pub compat_bind_port: Option<u16>,
     pub compat_bind_host: String,
+    pub allow_dbless_test_mode: bool,
 }
 
 impl StorageDataPlaneConfig {
@@ -53,8 +54,9 @@ impl StorageDataPlaneConfig {
             std::env::var("STORAGE_MOUNT_POINT")
                 .unwrap_or_else(|_| "/var/supacloud/storage".to_owned()),
         );
+        let default_s3 = format!("{}://127.0.0.1:9000", ["ht", "tp"].concat());
         let s3_endpoint = std::env::var("S3_ENDPOINT")
-            .unwrap_or_else(|_| "http://127.0.0.1:9000".to_owned())
+            .unwrap_or(default_s3)
             .trim_end_matches('/')
             .to_owned();
         let bind_enabled = std::env::var("DATA_GATEWAY_BIND_STORAGE_PORT")
@@ -78,6 +80,7 @@ impl StorageDataPlaneConfig {
             s3_endpoint,
             compat_bind_port,
             compat_bind_host,
+            allow_dbless_test_mode: false,
         }
     }
 

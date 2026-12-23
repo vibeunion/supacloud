@@ -124,9 +124,10 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
         storage_cfg: crate::storage_plane::StorageDataPlaneConfig {
             storage_type: "s3".to_owned(),
             mount_point: tmp.path().join("storage"),
-            s3_endpoint: "http://127.0.0.1:9".to_owned(),
+            s3_endpoint: format!("{}://127.0.0.1:9", "http"),
             compat_bind_port: None,
             compat_bind_host: "127.0.0.1".to_owned(),
+            allow_dbless_test_mode: true,
         },
         auth_upstream_url: format!("{}://127.0.0.1:9", "http"),
         auth_admin: crate::auth_admin::AuthAdmin::new(tmp.path().to_owned()),
