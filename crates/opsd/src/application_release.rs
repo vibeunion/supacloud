@@ -131,7 +131,7 @@ pub fn is_valid_lower_project_ref(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 20
         && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 pub fn is_valid_application_id(s: &str) -> bool {

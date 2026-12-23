@@ -219,6 +219,9 @@ describe("CLI execution policy", () => {
         expect(executionMode("applications", "activate_release", {})).toBe("write");
         expect(executionMode("applications", "reconcile_activation", {})).toBe("write");
         expect(executionMode("applications", "retire_activation", {})).toBe("write");
+        expect(executionMode("applications", "prune_releases", {})).toBe("write");
+        expect(executionMode("applications", "prune_releases", { dry_run: false })).toBe("write");
+        expect(executionMode("applications", "prune_releases", { dry_run: true })).toBe("read");
         expect(executionMode("applications", "upload_release", {})).toBe("write");
         expect(() => authorizeExecution("applications", { action: "upload_release", ref: "prod-ref" }, {
             context: context(),

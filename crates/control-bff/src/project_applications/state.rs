@@ -158,6 +158,103 @@ pub(super) fn encode_active_for_checkpoint(active: &Value) -> Option<Value> {
     Some(Value::Object(encoded))
 }
 
+pub(super) fn decode_active_from_checkpoint(
+    candidate: &Value,
+    project_ref: &str,
+    application_id: &str,
+    environment_id: &str,
+) -> Option<Value> {
+    let obj = candidate.as_object()?;
+    let schema = obj.get("schema")?.as_str()?;
+    if schema != "supacloud.application-active.v1" {
+        return None;
+    }
+    let cfg_digest = obj.get("configurationDigest")?.as_str()?;
+    if !valid_sha256(cfg_digest) {
+        return None;
+    }
+    let rt = obj.get("runtime")?.as_object()?;
+    let release = rt.get("release")?.clone();
+    if release.get("project_ref").and_then(Value::as_str) != Some(project_ref)
+        || release.get("application_id").and_then(Value::as_str) != Some(application_id)
+    {
+        return None;
+    }
+    let act_id = rt.get("activationId")?.as_str()?;
+    let env_id = rt.get("environmentId")?.as_str()?;
+    if env_id != environment_id || !valid_uuid_v4(act_id) {
+        return None;
+    }
+    let port_arr = rt.get("ports")?.as_array()?;
+    if port_arr.len() > 32 {
+        return None;
+    }
+    let mut ports_map = Map::new();
+    for item in port_arr {
+        let t = item.get("target")?.as_str()?;
+        let p = item.get("port")?.as_u64()?;
+        if !valid_target_name(t) || !(1024..=65535).contains(&p) {
+            return None;
+        }
+        if ports_map.insert(t.to_owned(), json!(p)).is_some() {
+            return None;
+        }
+    }
+    let mut decoded_rt = Map::new();
+    decoded_rt.insert("release".to_owned(), release);
+    decoded_rt.insert("activationId".to_owned(), json!(act_id));
+    decoded_rt.insert("environmentId".to_owned(), json!(env_id));
+    if let Some(bun) = rt.get("bunVersion").and_then(Value::as_str) {
+        if !bun.is_empty() {
+            decoded_rt.insert("bunVersion".to_owned(), json!(bun));
+        }
+    }
+    decoded_rt.insert("ports".to_owned(), Value::Object(ports_map));
+
+    let mut decoded = Map::new();
+    decoded.insert("schema".to_owned(), json!(schema));
+    decoded.insert("configurationDigest".to_owned(), json!(cfg_digest));
+    if let Some(cid) = obj.get("configurationId").and_then(Value::as_str) {
+        if !valid_uuid_v4(cid) {
+            return None;
+        }
+        decoded.insert("configurationId".to_owned(), json!(cid));
+    }
+    if let Some(pid) = obj.get("promotionMutationId").and_then(Value::as_str) {
+        if !valid_uuid_v4(pid) {
+            return None;
+        }
+        decoded.insert("promotionMutationId".to_owned(), json!(pid));
+    }
+    if let Some(hosts_val) = obj.get("hosts") {
+        let hosts_arr = hosts_val.as_array()?;
+        if hosts_arr.len() > 32 {
+            return None;
+        }
+        let mut hosts_map = Map::new();
+        for entry in hosts_arr {
+            let t = entry.get("target")?.as_str()?;
+            let h_list = entry.get("hosts")?.as_array()?;
+            if !valid_target_name(t)
+                || h_list
+                    .iter()
+                    .any(|h| h.as_str().is_none_or(|s| !valid_host(s)))
+            {
+                return None;
+            }
+            if hosts_map
+                .insert(t.to_owned(), Value::Array(h_list.clone()))
+                .is_some()
+            {
+                return None;
+            }
+        }
+        decoded.insert("hosts".to_owned(), Value::Object(hosts_map));
+    }
+    decoded.insert("runtime".to_owned(), Value::Object(decoded_rt));
+    Some(Value::Object(decoded))
+}
+
 pub(super) fn encode_history_cursor(
     project_ref: &str,
     application_id: &str,
@@ -191,15 +288,18 @@ async fn read_activation_journal(
     project_ref: &str,
     mutation_id: &str,
 ) -> Result<Option<ActivationJournalRow>, Response> {
+    let Ok(mutation_uuid) = Uuid::parse_str(mutation_id) else {
+        return Ok(None);
+    };
     let row = client
         .query_opt(
             "SELECT mutation_id::text, status,
                     to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                     checkpoint
              FROM project_mutations
-             WHERE project_ref = $1 AND mutation_id = $2::uuid
+             WHERE project_ref = $1 AND mutation_id = $2
                AND operation = 'application.release.activate'",
-            &[&project_ref, &mutation_id],
+            &[&project_ref, &mutation_uuid],
         )
         .await
         .map_err(|err| {
@@ -311,6 +411,16 @@ pub(super) async fn history_handler(
         .map(str::to_owned);
     let resource_key = application_resource_key(&application_id, &environment_id);
     let rows = if let Some((before_time, before_id)) = before.as_ref() {
+        let before_uuid = match Uuid::parse_str(before_id) {
+            Ok(id) => id,
+            Err(_) => {
+                return app_error(
+                    StatusCode::BAD_REQUEST,
+                    "APPLICATION_HISTORY_PAGE_INVALID",
+                    "Invalid history cursor",
+                )
+            }
+        };
         client
             .query(
                 "SELECT mutation_id::text,
@@ -319,14 +429,14 @@ pub(super) async fn history_handler(
                  WHERE project_ref = $1 AND resource_key = $2
                    AND operation = 'application.release.activate' AND status = 'succeeded'
                    AND completed_at IS NOT NULL
-                   AND (completed_at, mutation_id) < ($3::timestamptz, $4::uuid)
+                   AND (completed_at, mutation_id) < ($3::text::timestamptz, $4)
                  ORDER BY completed_at DESC, mutation_id DESC
                  LIMIT $5",
                 &[
                     &project_ref,
                     &resource_key,
                     before_time,
-                    before_id,
+                    &before_uuid,
                     &((limit + 1) as i64),
                 ],
             )
@@ -1137,7 +1247,7 @@ pub(super) async fn deploy_plan_handler(
     }
 }
 
-async fn build_deploy_plan(
+pub(super) async fn build_deploy_plan(
     state: &ControlBffState,
     project_ref: &str,
     application_id: &str,

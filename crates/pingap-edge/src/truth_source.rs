@@ -1387,6 +1387,7 @@ pub fn parse_application_active_json(val: &Value) -> Option<ApplicationActivatio
     let targets_arr = release.get("targets")?.as_array()?;
 
     let mut targets = Vec::new();
+    let mut target_ports = BTreeMap::new();
     for t in targets_arr {
         let tobj = t.as_object()?;
         let kind = tobj.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -1394,6 +1395,11 @@ pub fn parse_application_active_json(val: &Value) -> Option<ApplicationActivatio
             continue;
         }
         let name = tobj.get("name")?.as_str()?;
+        let port = ports
+            .get(name)?
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())?;
+        target_ports.insert(name.to_owned(), port);
         let Some(host_arr) = hosts_map.get(name).and_then(Value::as_array) else {
             continue;
         };
@@ -1405,10 +1411,6 @@ pub fn parse_application_active_json(val: &Value) -> Option<ApplicationActivatio
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        let port = ports
-            .get(name)?
-            .as_u64()
-            .and_then(|p| u16::try_from(p).ok())?;
         targets.push(ApplicationTargetRouteSpec {
             target: name.to_owned(),
             hosts,
@@ -1423,6 +1425,7 @@ pub fn parse_application_active_json(val: &Value) -> Option<ApplicationActivatio
         release_id,
         activation_id,
         targets,
+        target_ports,
     })
 }
 

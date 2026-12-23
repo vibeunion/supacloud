@@ -1,6 +1,12 @@
 //! Unified Wave 2 HTTP + CLI host RPC dispatcher for immutable frontend releases, content-addressed
 //! blobs, 3-phase CAS frontend activation/recovery, and application release/runtime/readiness/state.
 
+use crate::application_lifecycle::{
+    archive_frontend_deployment, enable_application_systemd_units, prune_application_releases,
+    restore_archived_frontend_deployment, retire_application_systemd_units,
+    verify_application_compatibility, ApplicationCompatibilityVerifyRequest,
+    DEFAULT_FRONTENDS_ARCHIVE_DIR, DEFAULT_FRONTENDS_DIR,
+};
 use crate::application_release::{
     ApplicationReleaseStorage, ApplicationStateStorage, APPLICATION_RELEASES_BASE_DIR,
     APPLICATION_STATE_BASE_DIR,
@@ -658,6 +664,139 @@ async fn dispatch_inner(
             state_store
                 .write_evidence(ev)
                 .map_err(|err| app_err(err, 409))
+        }
+        "application.verify_compatibility" => {
+            let req: ApplicationCompatibilityVerifyRequest = serde_json::from_value(payload)
+                .map_err(|_| app_err("APPLICATION_COMPATIBILITY_NOT_VERIFIED", 409))?;
+            let receipt = verify_application_compatibility(&req)
+                .await
+                .map_err(|code| app_err(code, 409))?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.systemd_enable" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let previous: Option<ApplicationRuntimeInput> = match payload.get("previous") {
+                Some(v) if !v.is_null() => Some(
+                    serde_json::from_value(v.clone()).map_err(|e| app_err(e.to_string(), 400))?,
+                ),
+                _ => None,
+            };
+            let receipt = enable_application_systemd_units(&input, previous.as_ref())
+                .await
+                .map_err(|e| app_err(e, 500))?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.systemd_retire" => {
+            let input: ApplicationRuntimeInput = serde_json::from_value(
+                payload
+                    .get("input")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
+            )
+            .map_err(|e| app_err(e.to_string(), 400))?;
+            let runtime_root = PathBuf::from(
+                payload
+                    .get("runtimeRoot")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(APPLICATION_RUNTIME_ROOT),
+            );
+            let receipt = retire_application_systemd_units(&input, &runtime_root)
+                .await
+                .map_err(|e| app_err(e, 500))?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.archive_frontend" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let frontends_dir = PathBuf::from(
+                payload
+                    .get("frontendsDir")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_FRONTENDS_DIR),
+            );
+            let archive_dir = PathBuf::from(
+                payload
+                    .get("archiveDir")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_FRONTENDS_ARCHIVE_DIR),
+            );
+            let stop_unit = payload
+                .get("stopSystemdUnit")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let receipt =
+                archive_frontend_deployment(p, d, &frontends_dir, &archive_dir, stop_unit)
+                    .await
+                    .map_err(|code| app_err(code, 409))?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
+        }
+        "application.restore_archived_frontend" => {
+            let p = str_field(&payload, "projectRef")?;
+            let d = str_field(&payload, "deploymentId")?;
+            let arch = str_field(&payload, "archivedPath")?;
+            let frontends_dir = PathBuf::from(
+                payload
+                    .get("frontendsDir")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_FRONTENDS_DIR),
+            );
+            let restored =
+                restore_archived_frontend_deployment(p, d, FsPath::new(arch), &frontends_dir)
+                    .map_err(|code| app_err(code, 409))?;
+            Ok(json!({ "restored": restored }))
+        }
+        "application.prune_releases" => {
+            let storage = app_storage(&payload);
+            let runtime_root = PathBuf::from(
+                payload
+                    .get("runtimeRoot")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(APPLICATION_RUNTIME_ROOT),
+            );
+            let p = str_field(&payload, "projectRef")?;
+            let a = str_field(&payload, "applicationId")?;
+            let keep = payload.get("keep").and_then(Value::as_u64).unwrap_or(5) as usize;
+            let dry_run = payload
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let retain_releases: Vec<String> = serde_json::from_value(
+                payload
+                    .get("retainReleaseIds")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|_| app_err("APPLICATION_PRUNE_RELEASE_ID_INVALID", 400))?;
+            let retain_activations: Option<Vec<String>> = match payload.get("retainActivationIds") {
+                Some(v) if !v.is_null() => Some(
+                    serde_json::from_value(v.clone())
+                        .map_err(|_| app_err("APPLICATION_PRUNE_ACTIVATION_ID_INVALID", 400))?,
+                ),
+                _ => None,
+            };
+            let receipt = prune_application_releases(
+                &storage,
+                &runtime_root,
+                p,
+                a,
+                &retain_releases,
+                retain_activations.as_deref(),
+                keep,
+                dry_run,
+            )
+            .map_err(|code| app_err(code, 400))?;
+            serde_json::to_value(receipt).map_err(|e| app_err(e.to_string(), 500))
         }
         "frontend.prepare_sveltekit_runtime" => {
             let src = str_field(&payload, "sourceDir")?;

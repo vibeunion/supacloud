@@ -1,7 +1,7 @@
 use super::release::parse_multipart_upload;
 use super::state::{
-    decode_history_cursor, encode_active_for_checkpoint, encode_history_cursor,
-    valid_history_timestamp, version_cmp,
+    decode_active_from_checkpoint, decode_history_cursor, encode_active_for_checkpoint,
+    encode_history_cursor, valid_history_timestamp, version_cmp,
 };
 use super::*;
 use axum::extract::State as AxumState;
@@ -586,4 +586,261 @@ fn migration_archive_version_comparison_is_numeric() {
     assert_eq!(version_cmp("9", "10"), std::cmp::Ordering::Less);
     assert_eq!(version_cmp("100", "99"), std::cmp::Ordering::Greater);
     assert_eq!(version_cmp("7", "7"), std::cmp::Ordering::Equal);
+}
+
+#[test]
+fn checkpoint_encode_and_decode_round_trip_and_block_pg_env_vars() {
+    let active = json!({
+        "schema": "supacloud.application-active.v1",
+        "configurationId": "33333333-3333-4333-8333-333333333333",
+        "configurationDigest": "a".repeat(64),
+        "hosts": {"api": ["cq.example.test"]},
+        "runtime": {
+            "activationId": "11111111-1111-4111-8111-111111111111",
+            "bunVersion": "1.4.5",
+            "environmentId": "production",
+            "ports": {"api": 24964},
+            "release": {
+                "project_ref": "demo",
+                "application_id": "qualification",
+                "release_id": "c".repeat(64)
+            }
+        }
+    });
+    let encoded = encode_active_for_checkpoint(&active).expect("encode active");
+    let decoded = decode_active_from_checkpoint(&encoded, "demo", "qualification", "production")
+        .expect("decode active");
+    assert_eq!(canonical_json(&decoded), canonical_json(&active));
+    assert!(
+        decode_active_from_checkpoint(&encoded, "other", "qualification", "production").is_none()
+    );
+
+    for blocked in [
+        "PGDATABASE",
+        "PGUSER",
+        "PGHOST",
+        "PGPORT",
+        "PGPASSFILE",
+        "PGSERVICE",
+        "PGSSLMODE",
+    ] {
+        assert!(RESERVED_ENVIRONMENT_NAMES.contains(&blocked));
+        let bad_cfg = json!({
+            "configuration_id": "33333333-3333-4333-8333-333333333333",
+            "expected_configuration_id": null,
+            "configuration": {
+                "bun_version": "1.5.0",
+                "targets": [{
+                    "name": "api",
+                    "kind": "http",
+                    "hosts": ["api.example.test"],
+                    "environment": { blocked: "hijack" }
+                }]
+            }
+        });
+        assert!(
+            parse_configuration_write("demo", "qualification", "production", &bad_cfg).is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn inherit_project_runtime_env_materializes_tenant_keys_and_respects_overrides() {
+    let mock = spawn_mock_opsd(false).await;
+    let state = test_state(&mock.base_url);
+    {
+        let mut mem = state.mem.lock();
+        mem.projects.insert(
+            "demo".to_owned(),
+            supacloud_meta_db::ProjectCatalogEntry {
+                id: "11111111-1111-4111-8111-111111111111".to_owned(),
+                project_ref: "demo".to_owned(),
+                name: "Demo".to_owned(),
+                status: "active".to_owned(),
+                region: "local".to_owned(),
+                db_name: "supa_demo".to_owned(),
+                db_user: "role_demo".to_owned(),
+                secret_key_hash: None,
+                created_at_iso: "2026-12-22T00:00:00.000Z".to_owned(),
+                updated_at_iso: None,
+            },
+        );
+        mem.project_runtime_materials.insert(
+            "demo".to_owned(),
+            crate::state::ProjectRuntimeMaterialRecord {
+                jwt_secret: "test-jwt-secret-0123456789abcdef".to_owned(),
+                publishable_key: "sb_publishable_demo".to_owned(),
+                secret_key: "sb_secret_demo".to_owned(),
+                api_url: Some("api.demo.test".to_owned()),
+                ..Default::default()
+            },
+        );
+        let mut secrets = BTreeMap::new();
+        let enc_custom = supacloud_meta_db::crypto::encrypt_secret_if_needed(
+            "secret-value-1",
+            &state.secrets_encryption_key,
+        )
+        .expect("encrypt secret");
+        let enc_pg = supacloud_meta_db::crypto::encrypt_secret_if_needed(
+            "wrong_db",
+            &state.secrets_encryption_key,
+        )
+        .expect("encrypt pg secret");
+        secrets.insert(
+            "CUSTOM_API_TOKEN".to_owned(),
+            (enc_custom, "2026-12-22T00:00:00Z".to_owned()),
+        );
+        secrets.insert(
+            "PGDATABASE".to_owned(),
+            (enc_pg, "2026-12-22T00:00:00Z".to_owned()),
+        );
+        mem.project_secrets.insert("demo".to_owned(), secrets);
+    }
+
+    let write_req = json!({
+        "configuration_id": "33333333-3333-4333-8333-333333333333",
+        "expected_configuration_id": null,
+        "inherit_project_runtime_env": true,
+        "configuration": {
+            "bun_version": "1.5.0",
+            "targets": [{
+                "name": "api",
+                "kind": "http",
+                "hosts": ["api.demo.test"],
+                "environment": {
+                    "CUSTOM_API_TOKEN": "explicit-override",
+                    "EXPLICIT_ONLY": "yes"
+                }
+            }]
+        }
+    });
+
+    let parsed =
+        materialize_and_parse_configuration_write(&state, "demo", "nocr", "staging", &write_req)
+            .await
+            .expect("materialize configuration");
+    let env = parsed.configuration["targets"][0]["environment"]
+        .as_object()
+        .expect("target env");
+    assert_eq!(
+        env.get("CUSTOM_API_TOKEN").and_then(Value::as_str),
+        Some("explicit-override")
+    );
+    assert_eq!(
+        env.get("EXPLICIT_ONLY").and_then(Value::as_str),
+        Some("yes")
+    );
+    assert!(env.get("SUPABASE_URL").and_then(Value::as_str).is_some());
+    assert!(env
+        .get("SUPABASE_ANON_KEY")
+        .and_then(Value::as_str)
+        .is_some());
+    assert!(env
+        .get("SUPABASE_SERVICE_ROLE_KEY")
+        .and_then(Value::as_str)
+        .is_some());
+    assert!(
+        !env.contains_key("PGDATABASE"),
+        "reserved PGDATABASE must be scrubbed"
+    );
+    assert!(
+        !env.contains_key("SUPACLOUD_PROJECT_REF"),
+        "systemd-owned var must be scrubbed"
+    );
+    mock.handle.abort();
+}
+
+#[tokio::test]
+async fn gateway_admin_proxy_strips_caller_bearer_and_maps_rebuild_all_to_reconcile() {
+    let captured: Captured = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let cap_clone = Arc::clone(&captured);
+    let gw_app = axum::Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+            let cap = Arc::clone(&cap_clone);
+            async move {
+                let auth_hdr = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                let parsed_body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                cap.lock().push((
+                    format!(
+                        "{method} {}",
+                        uri.path_and_query()
+                            .map(|p| p.as_str())
+                            .unwrap_or(uri.path())
+                    ),
+                    json!({ "auth": auth_hdr, "body": parsed_body }),
+                ));
+                Json(json!({ "ok": true, "routes": [] })).into_response()
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock gw");
+    let gw_addr = listener.local_addr().expect("gw addr");
+    let gw_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, gw_app).await;
+    });
+
+    let mock = spawn_mock_opsd(false).await;
+    let sessions = StudioSessionManager::new(
+        Arc::new(InMemoryStudioSessionStore::new()),
+        "admin",
+        "test-password",
+    );
+    let auth = ControlPlaneAuthResolver::new(
+        Some("master-token".to_owned()),
+        sessions,
+        Arc::new(InMemoryProjectCatalogStore::default()),
+    );
+    let gw_url = format!("{}://{gw_addr}", "http");
+    let state = Arc::new(
+        ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef",
+            "edge-runtime",
+            &gw_url,
+            &mock.base_url,
+        )
+        .with_gateway_admin_url(&gw_url)
+        .with_gateway_admin_token(Some("pingap-internal-secret".to_owned())),
+    );
+
+    let resp1 = crate::project_gateway::proxy_project_gateway(
+        AxumState(Arc::clone(&state)),
+        Path(("demo".to_owned(), "routes".to_owned())),
+        Method::GET,
+        uri("/v1/projects/demo/gateway/routes"),
+        admin_headers(),
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(resp1.status(), StatusCode::OK);
+
+    let resp2 = crate::project_gateway::proxy_project_gateway(
+        AxumState(Arc::clone(&state)),
+        Path(("demo".to_owned(), "rebuild-all".to_owned())),
+        Method::POST,
+        uri("/v1/projects/demo/gateway/rebuild-all?clean=true"),
+        admin_headers(),
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(resp2.status(), StatusCode::OK);
+
+    let calls = captured.lock().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET /api/v1/projects/demo/gateway/routes");
+    assert_eq!(calls[0].1["auth"], "Bearer pingap-internal-secret");
+    assert_eq!(calls[1].0, "POST /api/v1/reconcile");
+    assert_eq!(calls[1].1["body"]["project_ref"], "demo");
+    assert_eq!(calls[1].1["body"]["clean"], true);
+
+    gw_handle.abort();
+    mock.handle.abort();
 }

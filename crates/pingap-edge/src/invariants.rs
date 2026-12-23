@@ -159,9 +159,6 @@ pub fn verify_application_activation(
     cfg: &PingapConfig,
     app: &ApplicationActivationSpec,
 ) -> Result<(), String> {
-    if app.targets.is_empty() {
-        return verify_application_activation_absent(cfg, app);
-    }
     let scope_prefix = format!(
         "@id:route-application--{}--{}--{}--",
         app.project_ref, app.application_id, app.environment_id
@@ -242,11 +239,16 @@ pub fn verify_application_activation_absent(
         .flat_map(|t| t.hosts.iter().map(|h| normalize_host(h)))
         .filter(|h| !h.is_empty())
         .collect();
-    let target_dials: BTreeSet<String> = app
+    let mut target_dials: BTreeSet<String> = app
         .targets
         .iter()
         .map(|t| format!("127.0.0.1:{}", t.port))
         .collect();
+    for &port in app.target_ports.values() {
+        if port > 0 {
+            target_dials.insert(format!("127.0.0.1:{port}"));
+        }
+    }
 
     for loc in cfg.locations.values() {
         if loc

@@ -10,6 +10,7 @@ pub mod project_ai_gateway;
 pub mod project_applications;
 pub mod project_frontend;
 pub mod project_functions;
+pub mod project_gateway;
 pub mod project_migrations;
 pub mod project_schedules;
 pub mod runtime_material;
@@ -756,8 +757,20 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
                 .layer(DefaultBodyLimit::max(520 * 1024 * 1024)),
         )
         .route(
+            "/v1/projects/{project_ref}/gateway/{*rest}",
+            any(project_gateway::proxy_project_gateway),
+        )
+        .route(
             "/v1/projects/{project_ref}/environments/{environment_id}/deployments/protocol",
             get(project_applications::deployment_protocol),
+        )
+        .route(
+            "/v1/projects/{project_ref}/environments/{environment_id}/deployments",
+            post(project_applications::create_project_deployment_handler),
+        )
+        .route(
+            "/v1/projects/{project_ref}/environments/{environment_id}/deployments/{deployment_id}",
+            get(project_applications::get_project_deployment_status_handler),
         )
         .route(
             "/v1/projects/{project_ref}/frontend/deployments",

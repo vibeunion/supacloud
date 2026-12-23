@@ -8,7 +8,7 @@ import {
 import { ApplicationIdSchema, ApplicationReleaseIdSchema, applicationReleaseId } from "./application-release";
 
 const closed = { additionalProperties: false } as const;
-const projectRef = Type.String({ pattern: "^[a-z0-9-]{1,20}$" });
+const projectRef = Type.String({ pattern: "^[a-z0-9_-]{1,20}$" });
 const sha256 = ApplicationReleaseIdSchema;
 const nullableActivation = Type.Union([ApplicationActivationIdSchema, Type.Null()]);
 const nullableDigest = Type.Union([sha256, Type.Null()]);

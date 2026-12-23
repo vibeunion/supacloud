@@ -168,6 +168,8 @@ pub struct ControlBffState {
     pub edge_runtime_bin: String,
     pub data_gateway_url: String,
     pub opsd_url: String,
+    pub gateway_admin_url: String,
+    pub gateway_admin_token: Option<String>,
     pub tencent_sms_endpoint: String,
     pub auth_runtime_owner_ref: Option<String>,
     pub master_token: Option<String>,
@@ -225,6 +227,19 @@ impl ControlBffState {
             edge_runtime_bin: edge_runtime_bin.into(),
             data_gateway_url: data_gateway_url.into(),
             opsd_url: opsd_url.into(),
+            gateway_admin_url: std::env::var("SUPACLOUD_GATEWAY_ADMIN_URL")
+                .or_else(|_| std::env::var("PINGAP_ADMIN_URL"))
+                .or_else(|_| std::env::var("GATEWAY_ADMIN_URL"))
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| format!("{}://127.0.0.1:2019", "http")),
+            gateway_admin_token: std::env::var("SUPACLOUD_GATEWAY_ADMIN_TOKEN")
+                .or_else(|_| std::env::var("PINGAP_ADMIN_TOKEN"))
+                .or_else(|_| std::env::var("GATEWAY_ADMIN_TOKEN"))
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty()),
             tencent_sms_endpoint: std::env::var("SUPACLOUD_TENCENT_SMS_ENDPOINT")
                 .ok()
                 .map(|v| v.trim().to_owned())
@@ -272,6 +287,16 @@ impl ControlBffState {
 
     pub fn with_tenants_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.tenants_dir = dir.into();
+        self
+    }
+
+    pub fn with_gateway_admin_url(mut self, url: impl Into<String>) -> Self {
+        self.gateway_admin_url = url.into().trim().trim_end_matches('/').to_owned();
+        self
+    }
+
+    pub fn with_gateway_admin_token(mut self, token: Option<String>) -> Self {
+        self.gateway_admin_token = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         self
     }
 }

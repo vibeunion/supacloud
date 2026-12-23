@@ -16,8 +16,10 @@ import {
   ApplicationActivationResultSchema, ApplicationActivationRetirementResultSchema, ApplicationRollbackSnapshotSchema,
   ApplicationActivationHistoryCursorSchema,
   ApplicationPromotionPlanSchema,
+  ApplicationDeployCutoverSchema,
   ApplicationDeployRequestSchema,
   ApplicationDeployWebReleaseSchema,
+  ApplicationReleasePruneResultSchema,
 } from "./application-schemas";
 import {
   ApplicationPromotionResultSchema, parsePreviewList, parsePreviewReceipt, parsePromotionStatus,
@@ -37,7 +39,7 @@ export const APPLICATION_TOOL_SCHEMA = {
   action: withDescription(stringEnum([
     "list_releases", "get_release", "upload_release", "get_runtime", "get_deployment_evidence",
     "get_configuration", "put_configuration", "get_deploy_plan", "deploy_release",
-    "deploy_application",
+    "deploy_application", "prune_releases",
     "get_release_transfer_plan", "transfer_release",
     "get_promotion_plan", "promote_application", "get_promotion_status", "reconcile_promotion",
     "get_preview_plan", "list_previews", "create_preview", "get_preview", "cleanup_preview",
@@ -48,7 +50,7 @@ export const APPLICATION_TOOL_SCHEMA = {
   ]), "Action"),
   ref: withDescription(Type.String(), "Project ref"),
   id: withDescription(ApplicationIdSchema, "Application ID"),
-  environment_id: optional(withDescription(ApplicationIdSchema, "[get_runtime/get_configuration/put_configuration/get_deploy_plan/deploy_release/get_rollback_snapshot/rollback_release/get_history] Environment ID")),
+  environment_id: optional(withDescription(ApplicationIdSchema, "[get_runtime/get_configuration/put_configuration/get_deploy_plan/deploy_release/prune_releases/get_rollback_snapshot/rollback_release/get_history] Environment ID")),
   configuration_id: optional(ApplicationConfigurationIdSchema, "[get_configuration/get_deploy_plan/deploy_release/activate_release/rollback_release/get_history] Immutable revision; required for deployment"),
   activation_id: optional(ApplicationActivationIdSchema, "[deploy_release/activate_release/reconcile_activation/retire_activation/rollback_release/get_history] Stable activation ID; generated for automatic deployment/rollback if omitted"),
   expected_activation_id: optional(Type.Union([ApplicationActivationIdSchema, Type.Null(), Type.Literal("absent")]),
@@ -57,6 +59,9 @@ export const APPLICATION_TOOL_SCHEMA = {
   configuration_write: optional(Type.Unknown(), "[deploy_application] Parsed immutable configuration write"),
   manifest_path: optional(Type.String(), "[upload_release] Local delivery.manifest.json"),
   web_release: optional(ApplicationDeployWebReleaseSchema, "[deploy_application] Immutable staged Web release uploaded by the deploy profile"),
+  cutover: optional(ApplicationDeployCutoverSchema, "[deploy_application] Declarative cross-topology cutover specification"),
+  keep: optional(Type.Integer({ minimum: 1, maximum: 100 }), "[prune_releases] Number of recent historical releases to keep (default 5)"),
+  dry_run: optional(Type.Boolean(), "[prune_releases] Preview prunable releases and retired activations without deleting"),
   release_id: optional(ApplicationReleaseIdSchema, "[get_release/get_deploy_plan/deploy_release/activate_release/reconcile_activation/rollback_release] Immutable application release ID; platform selects previous for default rollback"),
   source_ref: optional(Type.String({ pattern: "^[A-Za-z0-9_-]{1,20}$" }), "[get_release_transfer_plan/transfer_release] Source project ref"),
   source_release_id: optional(ApplicationReleaseIdSchema, "[get_release_transfer_plan/transfer_release] Source immutable release ID"),
@@ -356,7 +361,7 @@ export function registerApplicationTools(server: ToolServer, http: HttpTransport
         const environmentId = text(args, "environment_id");
         const sourceRef = text(args, "source_ref"), sourceEnvironmentId = text(args, "source_environment_id");
         const sourceReleaseId = text(args, "source_release_id");
-        if (!/^[a-z0-9-]{1,20}$/.test(sourceRef) || !Value.Check(ApplicationReleaseIdSchema, sourceReleaseId)
+        if (!/^[a-z0-9_-]{1,20}$/.test(sourceRef) || !Value.Check(ApplicationReleaseIdSchema, sourceReleaseId)
           || !Value.Check(ApplicationIdSchema, environmentId) || !Value.Check(ApplicationIdSchema, sourceEnvironmentId)) {
           throw new Error("Invalid promotion environment");
         }
@@ -417,6 +422,7 @@ export function registerApplicationTools(server: ToolServer, http: HttpTransport
           ...(typeof args["approved_migration_digest"] === "string"
             ? { approved_migration_digest: args["approved_migration_digest"] } : {}),
           ...(args["web_release"] === undefined ? {} : { web_release: args["web_release"] }),
+          ...(args["cutover"] === undefined ? {} : { cutover: args["cutover"] }),
         };
         if (!Value.Check(ApplicationDeployRequestSchema, body)) {
           throw new Error("Invalid application deploy request");
@@ -433,17 +439,39 @@ export function registerApplicationTools(server: ToolServer, http: HttpTransport
         if (!result.ok) return releaseControlMutationFailure(operation, result, identity);
         try {
           if (result.status !== 200) throw new Error();
-          const deploy = parseApplicationDeployResult(result.data);
-          if (deploy.project_ref !== ref || deploy.application_id !== id
-            || deploy.environment_id !== environmentId || deploy.release_id !== releaseId
-            || deploy.mutation_id !== mutationId
-            || requestedConfigurationId !== undefined && deploy.configuration_id !== requestedConfigurationId) {
-            throw new Error();
-          }
+          const deploy = parseApplicationDeployResult(result.data, {
+            project_ref: ref, application_id: id, environment_id: environmentId, request: body,
+          });
           return releaseControlSuccess(operation, deploy);
         } catch {
           return releaseControlFailure(operation, "OUTCOME_UNKNOWN", result.status, identity);
         }
+      }
+      if (action === "prune_releases") {
+        const environmentId = text(args, "environment_id");
+        if (!Value.Check(ApplicationIdSchema, environmentId)) throw new Error("Invalid environment ID");
+        const keep = args["keep"];
+        if (keep !== undefined && (typeof keep !== "number" || !Number.isInteger(keep) || keep < 1 || keep > 100)) {
+          throw new Error("Invalid retention keep count");
+        }
+        const dryRun = args["dry_run"];
+        if (dryRun !== undefined && typeof dryRun !== "boolean") throw new Error("Invalid dry_run flag");
+        const body = {
+          ...(keep === undefined ? {} : { keep }),
+          ...(dryRun === undefined ? {} : { dry_run: dryRun }),
+        };
+        const identity = { project_ref: ref, application_id: id, environment_id: environmentId };
+        const result = await http.post(
+          `/v1/projects/${project}/applications/${encodeURIComponent(id)}/environments/${encodeURIComponent(environmentId)}/prune`,
+          body, { timeoutMs: 120_000, maxJsonBytes: 131_072, responseTimeoutMs: 30_000 },
+        );
+        if (!result.ok) return releaseControlMutationFailure(operation, result, identity);
+        if (result.status !== 200 || !Value.Check(ApplicationReleasePruneResultSchema, result.data)
+          || result.data.project_ref !== ref || result.data.application_id !== id
+          || result.data.environment_id !== environmentId) {
+          return releaseControlFailure(operation, "OUTCOME_UNKNOWN", result.status, identity);
+        }
+        return releaseControlSuccess(operation, result.data);
       }
       if (action === "deploy_release") return deployAction(http, args, project);
       if (action === "rollback_release" || action === "get_rollback_snapshot") {
@@ -513,7 +541,7 @@ export function registerApplicationTools(server: ToolServer, http: HttpTransport
         const sourceReleaseId = text(args, "source_release_id");
         const mutationId = text(args, "mutation_id");
         if (!Value.Check(ApplicationIdSchema, environmentId)
-          || !/^[a-z0-9-]{1,20}$/.test(sourceRef)
+          || !/^[a-z0-9_-]{1,20}$/.test(sourceRef)
           || !Value.Check(ApplicationIdSchema, sourceEnvironmentId)
           || !Value.Check(ApplicationReleaseIdSchema, sourceReleaseId)
           || !Value.Check(ApplicationActivationIdSchema, mutationId)) {

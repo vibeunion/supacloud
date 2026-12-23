@@ -8,9 +8,9 @@ pub use crate::invariants::{
 };
 use crate::world::{
     ApplicationActivationSpec, CustomGatewayRouteSpec, DEFAULT_CORS_EXPOSED, DEFAULT_CORS_HEADERS,
-    FrontendSiteSpec, GatewayWorldState, RateLimitWindowSpec, TenantProjectSpec,
-    build_tenant_cors_origins, is_tls_blocked_domain, is_valid_gateway_domain, normalize_host,
-    sanitize_pingap_key,
+    FrontendSiteSpec, GatewayWorldState, ManagedUpstreamTarget, RateLimitWindowSpec,
+    TenantProjectSpec, build_tenant_cors_origins, is_tls_blocked_domain, is_valid_gateway_domain,
+    normalize_host, parse_managed_upstream, sanitize_pingap_key,
 };
 use pingap_config::{
     BasicConf, CertificateConf, LocationConf, PingapConfig, PluginConf, ServerConf, UpstreamConf,
@@ -1694,12 +1694,76 @@ fn compile_custom_gateway_route(
     }
 
     // Case C: Reverse proxy
-    let dial = if route.managed_upstream.as_deref() == Some("edge-functions") {
-        world.env.edge_runtime_internal.clone()
-    } else if let Some(ref d) = route.upstream_dial {
-        d.clone()
-    } else {
-        return;
+    let dial = match route.managed_upstream.as_deref().map(str::trim) {
+        None | Some("") => match route.upstream_dial {
+            Some(ref d) => d.clone(),
+            None => return,
+        },
+        Some(raw_managed) => match parse_managed_upstream(raw_managed) {
+            Ok(ManagedUpstreamTarget::EdgeFunctions) => world.env.edge_runtime_internal.clone(),
+            Ok(ManagedUpstreamTarget::Application {
+                application_id,
+                environment_id,
+                target,
+            }) => {
+                let resolved_port = world
+                    .applications
+                    .iter()
+                    .find(|app| {
+                        app.project_ref == project_ref
+                            && app.application_id == application_id
+                            && app.environment_id == environment_id
+                    })
+                    .and_then(|app| app.resolve_target_port(&target));
+                if let Some(port) = resolved_port {
+                    format!("127.0.0.1:{port}")
+                } else {
+                    let mut plugs = Vec::new();
+                    if let Some(ref cors) = route.cors
+                        && !cors.is_empty()
+                    {
+                        plugs.push(b.ensure_cors_plugin(&route_key, cors));
+                    }
+                    let plug_name = sanitize_pingap_key(&format!("plug_inactive_{route_key}"));
+                    let mut compat = PluginConf::new();
+                    compat.insert(
+                        "category".to_owned(),
+                        TomlValue::String("supacloud_compat".to_owned()),
+                    );
+                    compat.insert("static_status".to_owned(), TomlValue::Integer(503));
+                    compat.insert(
+                        "static_body".to_owned(),
+                        TomlValue::String(
+                            "{\"code\":\"APPLICATION_UPSTREAM_INACTIVE\",\"message\":\"Managed application upstream is not active\"}"
+                                .to_owned(),
+                        ),
+                    );
+                    b.plugins.insert(plug_name.clone(), compat);
+                    plugs.push(plug_name);
+                    for (idx, p) in paths.iter().enumerate() {
+                        let suffix = if paths.len() > 1 {
+                            format!("_{idx}")
+                        } else {
+                            String::new()
+                        };
+                        b.emit_location(
+                            sanitize_pingap_key(&format!("loc_{route_key}{suffix}")),
+                            protocol,
+                            LocationConf {
+                                host: Some(hosts.join(",")),
+                                path: Some(p.clone()),
+                                plugins: Some(plugs.clone()),
+                                weight: Some(base_weight),
+                                remark: Some(format!("@id:{route_key}")),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    return;
+                }
+            }
+            Err(_) => return,
+        },
     };
     let normalized_headers: BTreeMap<String, String> = route
         .headers
@@ -2100,5 +2164,95 @@ mod tests {
             .expect("streaming host route 0");
         assert_eq!(vk_chat.host.as_deref(), Some("ai.example.test"));
         assert_eq!(vk_chat.path.as_deref(), Some("/v1/chat/completions"));
+    }
+
+    #[test]
+    fn managed_application_upstream_resolves_blue_green_ports_and_fails_closed_when_inactive() {
+        let route = CustomGatewayRouteSpec {
+            id: "nocr-fn".to_owned(),
+            hosts: vec!["nocr.example.test".to_owned()],
+            paths: vec!["/functions/v1/*".to_owned()],
+            managed_upstream: Some("application:nocr:staging:api".to_owned()),
+            cors: Some(vec!["*".to_owned()]),
+            priority: 20,
+            enabled: true,
+            ..Default::default()
+        };
+        let mut world = minimal_world_with_custom_route(route);
+
+        // 1. Inactive application -> fail-closed 503 static plugin preserving CORS, zero upstream dial
+        let compiled_inactive = compile_world_to_pingap(&world).expect("compile inactive");
+        let loc_inactive = compiled_inactive
+            .locations
+            .get("loc_route-custom-gateway-demo-nocr-fn")
+            .expect("custom location");
+        assert!(loc_inactive.upstream.is_none());
+        let inactive_plugs = loc_inactive.plugins.as_deref().expect("plugins");
+        assert!(
+            inactive_plugs.iter().any(|p| p.starts_with("plug_cors_")),
+            "CORS plugin must remain attached when inactive: {inactive_plugs:?}"
+        );
+        let static_plug_name = inactive_plugs
+            .iter()
+            .find(|p| p.starts_with("plug_inactive_"))
+            .expect("inactive 503 plugin");
+        let static_plug = compiled_inactive
+            .plugins
+            .get(static_plug_name)
+            .expect("plugin conf");
+        assert_eq!(
+            static_plug
+                .get("static_status")
+                .and_then(TomlValue::as_integer),
+            Some(503)
+        );
+        assert!(
+            static_plug
+                .get("static_body")
+                .and_then(TomlValue::as_str)
+                .is_some_and(|b| b.contains("APPLICATION_UPSTREAM_INACTIVE"))
+        );
+
+        // 2. Blue activation (port 23488) -> resolves 127.0.0.1:23488
+        let blue = ApplicationActivationSpec {
+            project_ref: "demo".to_owned(),
+            application_id: "nocr".to_owned(),
+            environment_id: "staging".to_owned(),
+            release_id: "a".repeat(64),
+            activation_id: "11111111-1111-4111-8111-111111111111".to_owned(),
+            targets: Vec::new(),
+            target_ports: BTreeMap::from([("api".to_owned(), 23488)]),
+        };
+        world.applications = vec![blue.clone()];
+        let compiled_blue = compile_world_to_pingap(&world).expect("compile blue");
+        verify_application_activation(&compiled_blue, &blue).expect("verify blue active");
+        let blue_err = verify_application_activation_absent(&compiled_blue, &blue)
+            .expect_err("blue port is still dialed by custom route");
+        assert_eq!(blue_err, "APPLICATION_GATEWAY_PORT_STILL_ROUTED");
+        let loc_blue = compiled_blue
+            .locations
+            .get("loc_route-custom-gateway-demo-nocr-fn")
+            .expect("blue custom location");
+        let up_blue = compiled_blue
+            .upstreams
+            .get(loc_blue.upstream.as_deref().expect("blue upstream"))
+            .expect("blue upstream conf");
+        assert_eq!(up_blue.addrs, vec!["127.0.0.1:23488".to_owned()]);
+
+        // 3. Green rotation (port 24199) -> atomically rotates custom route to 24199 and frees 23488
+        let green = ApplicationActivationSpec {
+            project_ref: "demo".to_owned(),
+            application_id: "nocr".to_owned(),
+            environment_id: "staging".to_owned(),
+            release_id: "b".repeat(64),
+            activation_id: "22222222-2222-4222-8222-222222222222".to_owned(),
+            targets: Vec::new(),
+            target_ports: BTreeMap::from([("api".to_owned(), 24199)]),
+        };
+        world.applications = vec![green.clone()];
+        let compiled_green = compile_world_to_pingap(&world).expect("compile green");
+        verify_application_activation(&compiled_green, &green).expect("verify green active");
+        verify_application_activation_absent(&compiled_green, &blue)
+            .expect("blue port must be completely absent after green rotation");
     }
 }

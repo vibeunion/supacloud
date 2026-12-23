@@ -21,7 +21,7 @@ pub const APPLICATION_RUNTIME_ROOT: &str = "/var/supacloud/application-runtime";
 pub const DEFAULT_WORKER_SUPERVISOR_UDS_PATH: &str = "/run/supacloud/worker-supervisor.sock";
 pub const APPLICATION_RUNTIME_PROBE_PATH: &str = "/.well-known/supacloud/runtime";
 
-const RESERVED_ENV_NAMES: &[&str] = &[
+pub const RESERVED_ENV_NAMES: &[&str] = &[
     "NODE_ENV",
     "HOST",
     "PORT",
@@ -39,7 +39,18 @@ const RESERVED_ENV_NAMES: &[&str] = &[
     "SUPACLOUD_WORKER_REPLICA",
     "SUPACLOUD_WORKER_SHARD",
     "WORKER_SUPERVISOR_UDS_PATH",
+    "PGDATABASE",
+    "PGUSER",
+    "PGHOST",
+    "PGPORT",
+    "PGPASSFILE",
+    "PGSERVICE",
+    "PGSSLMODE",
 ];
+
+pub fn validate_application_env_var(name: &str, value: &str) -> Result<String, String> {
+    render_systemd_env_line(name, value)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

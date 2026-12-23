@@ -16,3 +16,6 @@ export const ApplicationPromotionPlanSchema = Delivery.ApplicationPromotionPlanS
 export const ApplicationDeployRequestSchema = Delivery.ApplicationDeployRequestSchema;
 export const ApplicationDeployResultSchema = Delivery.ApplicationDeployResultSchema;
 export const ApplicationDeployWebReleaseSchema = Delivery.ApplicationDeployWebReleaseSchema;
+export const ApplicationDeployCutoverSchema = Delivery.ApplicationDeployCutoverSchema;
+export const ApplicationReleasePruneRequestSchema = Delivery.ApplicationReleasePruneRequestSchema;
+export const ApplicationReleasePruneResultSchema = Delivery.ApplicationReleasePruneResultSchema;

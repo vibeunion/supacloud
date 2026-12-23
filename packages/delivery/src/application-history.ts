@@ -5,7 +5,7 @@ import { ApplicationConfigurationIdSchema } from "./application-configuration";
 import { ApplicationIdSchema, ApplicationReleaseIdSchema } from "./application-release";
 
 const scope = {
-  project_ref: Type.String({ pattern: "^[a-z0-9-]{1,20}$" }),
+  project_ref: Type.String({ pattern: "^[a-z0-9_-]{1,20}$" }),
   application_id: ApplicationIdSchema, environment_id: ApplicationIdSchema,
 };
 const timestamp = Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$" });

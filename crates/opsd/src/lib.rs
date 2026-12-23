@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod application_lifecycle;
 pub mod application_release;
 pub mod application_runtime;
 pub mod auto_ops;
