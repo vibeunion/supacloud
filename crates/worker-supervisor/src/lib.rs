@@ -1165,12 +1165,27 @@ mod tests {
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("")
                     .to_owned();
+                let content_length = headers
+                    .get("content-length")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let transfer_encoding = headers
+                    .get("transfer-encoding")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let body_bytes = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap_or_default();
+                let body = String::from_utf8_lossy(&body_bytes).into_owned();
                 (
                     StatusCode::OK,
                     Json(json!({
                         "observed_uri": uri,
                         "project_ref": proj,
                         "apikey": apikey,
+                        "content_length": content_length,
+                        "transfer_encoding": transfer_encoding,
+                        "body": body,
                     })),
                 )
             }));
@@ -1231,6 +1246,13 @@ mod tests {
         );
         assert_eq!(sub_resp["project_ref"], "pylvwssudhwghrgmdbyn");
         assert_eq!(sub_resp["apikey"], "sb_publishable_nocr_key");
+        let expected_len = r#"{"username":"alice"}"#.len().to_string();
+        assert_eq!(sub_resp["body"], r#"{"username":"alice"}"#);
+        assert_eq!(
+            sub_resp["content_length"].as_str(),
+            Some(expected_len.as_str())
+        );
+        assert!(sub_resp["transfer_encoding"].is_null());
 
         // 2. Root dispatch on slug "health": must arrive as /functions/v1/health (no trailing slash, no /health collision!)
         let root_resp: Value = client
@@ -1246,5 +1268,28 @@ mod tests {
             .unwrap();
         assert_eq!(root_resp["observed_uri"], "/functions/v1/health");
         assert!(root_resp.get("control_health_collision").is_none());
+
+        // 3. Empty POST must not become an unknown-length chunked body; production
+        // edge-runtime rejects those when EDGE_MAX_BODY_SIZE_MB exceeds its buffer budget.
+        let empty_resp: Value = client
+            .post(format!(
+                "http://{sup_addr}/dispatch/pylvwssudhwghrgmdbyn/tasks-worker/queue/drain?limit=1"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            empty_resp["observed_uri"],
+            "/functions/v1/tasks-worker/queue/drain?limit=1"
+        );
+        assert_eq!(empty_resp["body"], "");
+        assert!(empty_resp["transfer_encoding"].is_null());
+        assert!(
+            empty_resp["content_length"].is_null()
+                || empty_resp["content_length"].as_str() == Some("0")
+        );
     }
 }

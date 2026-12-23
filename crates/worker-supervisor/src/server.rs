@@ -537,7 +537,7 @@ async fn forward_to_bun_worker_tcp(
     project_ref: &str,
     target: &str,
     req_method: reqwest::Method,
-    body: axum::body::Body,
+    body: Vec<u8>,
     warning: Option<String>,
 ) -> Response {
     let mut outbound = state.http.request(req_method, target);
@@ -559,7 +559,7 @@ async fn forward_to_bun_worker_tcp(
     outbound = outbound
         .header("x-project-ref", project_ref)
         .header("x-supacloud-project-ref", project_ref)
-        .body(reqwest::Body::wrap_stream(body.into_data_stream()));
+        .body(reqwest::Body::from(body));
     match outbound.send().await {
         Ok(resp) => {
             let code =
@@ -692,7 +692,7 @@ async fn forward_to_bun_worker(
                             &project_ref,
                             &target,
                             req_method_for(&method),
-                            axum::body::Body::from(body_bytes),
+                            body_bytes.to_vec(),
                             warning.clone(),
                         )
                         .await;
@@ -706,6 +706,16 @@ async fn forward_to_bun_worker(
 
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
+    let body_bytes = match axum::body::to_bytes(body, 30 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "error_code": "PAYLOAD_TOO_LARGE" })),
+            )
+                .into_response();
+        }
+    };
     let mut outbound = state.http.request(req_method, &target);
     for (name, value) in &headers {
         let lower = name.as_str().to_ascii_lowercase();
@@ -736,7 +746,7 @@ async fn forward_to_bun_worker(
     outbound = outbound
         .header("x-project-ref", &project_ref)
         .header("x-supacloud-project-ref", &project_ref)
-        .body(reqwest::Body::wrap_stream(body.into_data_stream()));
+        .body(reqwest::Body::from(body_bytes.to_vec()));
     match outbound.send().await {
         Ok(resp) => {
             let code =
