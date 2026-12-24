@@ -152,6 +152,15 @@ function mergeAspectIntrinsicMetadata(
 ): AspectRefNode {
   return {
     ...ref,
+    ...(ref.optionsStrategy === undefined && meta.optionsStrategy !== undefined
+      ? { optionsStrategy: meta.optionsStrategy }
+      : {}),
+    ...(ref.inheritable === undefined && meta.inheritable !== undefined
+      ? { inheritable: meta.inheritable }
+      : {}),
+    ...(ref.experimental === undefined && meta.experimental !== undefined
+      ? { experimental: meta.experimental }
+      : {}),
     ...(ref.effectKind === undefined && meta.effectKind !== undefined ? { effectKind: meta.effectKind } : {}),
     ...(ref.role === undefined && meta.role !== undefined ? { role: meta.role } : {}),
     ...(ref.intrinsicOrder === undefined && meta.intrinsicOrder !== undefined
@@ -219,20 +228,28 @@ type AspectConfigOrigin =
       readonly target: AspectPolicyTarget;
     };
 
+export interface AspectPolicyMatchCandidate {
+  readonly target: AspectPolicyTarget;
+  readonly moduleName: string;
+  readonly moduleTags: readonly string[];
+  readonly operationName: string;
+  readonly httpMethod?: RouteNode["method"];
+  readonly routePath?: string;
+  readonly effectiveAuth?: RouteAuth;
+  readonly transactional?: boolean;
+  readonly streaming?: boolean;
+}
+
 export function matchAspectWildcardPattern(pattern: string, value: string): boolean {
   if (!pattern.includes("*")) return pattern === value;
   const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
   return new RegExp(`^${escaped}$`).test(value);
 }
 
+
 export function matchesAspectPolicy(
   policy: AspectPolicyConfig,
-  candidate: {
-    readonly target: AspectPolicyTarget;
-    readonly moduleName: string;
-    readonly moduleTags: readonly string[];
-    readonly operationName: string;
-  },
+  candidate: AspectPolicyMatchCandidate,
 ): boolean {
   if (policy.target !== candidate.target) return false;
   const match = policy.match;
@@ -246,6 +263,12 @@ export function matchesAspectPolicy(
   ) {
     return false;
   }
+  if (match.excludeModules !== undefined) {
+    const excluded = useGlob
+      ? match.excludeModules.some((pat) => matchAspectWildcardPattern(pat, candidate.moduleName))
+      : match.excludeModules.includes(candidate.moduleName);
+    if (excluded) return false;
+  }
   if (
     match.tags !== undefined
     && !(useGlob
@@ -254,12 +277,55 @@ export function matchesAspectPolicy(
   ) {
     return false;
   }
+  if (match.excludeTags !== undefined && match.excludeTags.some((tag) => candidate.moduleTags.includes(tag))) {
+    return false;
+  }
   if (
     match.operations !== undefined
     && !(useGlob
       ? match.operations.some((pat) => matchAspectWildcardPattern(pat, candidate.operationName))
       : match.operations.includes(candidate.operationName))
   ) {
+    return false;
+  }
+  if (match.excludeOperations !== undefined && match.excludeOperations.includes(candidate.operationName)) {
+    return false;
+  }
+  if (
+    match.operationPrefixes !== undefined
+    && !match.operationPrefixes.some((prefix) => candidate.operationName.startsWith(prefix))
+  ) {
+    return false;
+  }
+  if (match.httpMethods !== undefined) {
+    if (candidate.target !== "route" || !candidate.httpMethod || !match.httpMethods.includes(candidate.httpMethod)) {
+      return false;
+    }
+  }
+  if (match.pathPrefixes !== undefined) {
+    if (candidate.target !== "route" || candidate.routePath === undefined) {
+      return false;
+    }
+    const routePath = candidate.routePath;
+    const matchesPathPrefix = match.pathPrefixes.some((rawPrefix) => {
+      const trimmed = rawPrefix.trim();
+      if (!trimmed) return false;
+      const norm = trimmed === "/"
+        ? "/"
+        : (trimmed.startsWith("/") ? trimmed : `/${trimmed}`).replace(/\/+$/, "");
+      return norm === "/" || routePath === norm || routePath.startsWith(`${norm}/`);
+    });
+    if (!matchesPathPrefix) return false;
+  }
+  if (match.auth !== undefined) {
+    if (candidate.target !== "route" || !candidate.effectiveAuth || !match.auth.includes(candidate.effectiveAuth)) {
+      return false;
+    }
+  }
+  if (match.transactional !== undefined && (candidate.transactional === true) !== match.transactional) {
+    return false;
+  }
+  if (match.streaming !== undefined && (candidate.streaming === true) !== match.streaming) {
     return false;
   }
   return true;
@@ -643,51 +709,31 @@ interface AspectTargetContractContext {
   readonly hasCacheTags: boolean;
 }
 
-function checkSingleEligibilityRule(
+function evaluateSingleEligibilityFailure(
   aspectName: string,
   rule: AspectEligibilityConfig,
   targetCtx: AspectTargetEligibilityContext,
   ownerLabel: string,
-  file: string,
-  diagnostics: Diagnostic[],
-  explicitFix?: DiagnosticFix,
-): void {
-  const ineligibleMeta = COMPILER_DIAGNOSTIC_CODES["aspect-ineligible-target"];
-  const report = (reason: string, suggestion: string) => {
-    diagnostics.push({
-      severity: "error",
-      code: "aspect-ineligible-target",
-      errorCode: ineligibleMeta?.code ?? "SC4035",
-      ...(ineligibleMeta ? { docsUrl: ineligibleMeta.docsUrl } : {}),
-      file,
-      message: `Aspect "${aspectName}" is ineligible for ${ownerLabel}: ${reason}`,
-      suggestion,
-      ...(explicitFix ? { fix: explicitFix } : {}),
-    });
-  };
-
+): { readonly reason: string; readonly suggestion: string } | undefined {
   if (rule.allowedTargets && rule.allowedTargets.length > 0 && !rule.allowedTargets.includes(targetCtx.kind)) {
-    report(
-      `allowedTargets restricts "${aspectName}" to [${rule.allowedTargets.join(", ")}] boundaries.`,
-      `Remove "${aspectName}" from ${ownerLabel} or narrow the policy/fabric selector to [${rule.allowedTargets.join(", ")}].`,
-    );
-    return;
+    return {
+      reason: `allowedTargets restricts "${aspectName}" to [${rule.allowedTargets.join(", ")}] boundaries.`,
+      suggestion: `Remove "${aspectName}" from ${ownerLabel} or narrow the policy/fabric selector to [${rule.allowedTargets.join(", ")}].`,
+    };
   }
 
   if (rule.httpMethods && rule.httpMethods.length > 0) {
     if (targetCtx.kind !== "route") {
-      report(
-        `httpMethods [${rule.httpMethods.join(", ")}] only permits HTTP route boundaries.`,
-        `Target "route" instead of "${targetCtx.kind}", or remove httpMethods from "${aspectName}" eligibility.`,
-      );
-      return;
+      return {
+        reason: `httpMethods [${rule.httpMethods.join(", ")}] only permits HTTP route boundaries.`,
+        suggestion: `Target "route" instead of "${targetCtx.kind}", or remove httpMethods from "${aspectName}" eligibility.`,
+      };
     }
     if (!rule.httpMethods.includes(targetCtx.method)) {
-      report(
-        `HTTP method ${targetCtx.method} is not in allowed httpMethods [${rule.httpMethods.join(", ")}].`,
-        `Restrict match.operations to ${rule.httpMethods.join("/")} routes or skip "${aspectName}" on ${ownerLabel}.`,
-      );
-      return;
+      return {
+        reason: `HTTP method ${targetCtx.method} is not in allowed httpMethods [${rule.httpMethods.join(", ")}].`,
+        suggestion: `Restrict match.operations to ${rule.httpMethods.join("/")} routes or skip "${aspectName}" on ${ownerLabel}.`,
+      };
     }
   }
 
@@ -697,36 +743,78 @@ function checkSingleEligibilityRule(
       && (targetCtx.method === "GET" || targetCtx.method === "HEAD" || targetCtx.method === "OPTIONS")
       && !targetCtx.insideTransaction;
     if (!isReadOnlyRoute) {
-      report(
-        `readOnlyOnly forbids weaving "${aspectName}" onto mutating or non-GET/HEAD boundaries.`,
-        `Apply "${aspectName}" only to read-only GET/HEAD routes without transactional command bindings.`,
-      );
-      return;
+      return {
+        reason: `readOnlyOnly forbids weaving "${aspectName}" onto mutating or non-GET/HEAD boundaries.`,
+        suggestion: `Apply "${aspectName}" only to read-only GET/HEAD routes without transactional command bindings.`,
+      };
     }
   }
 
   if (rule.forbidInsideTransaction === true && targetCtx.insideTransaction) {
-    report(
-      `forbidInsideTransaction forbids weaving "${aspectName}" inside a database transaction (transaction: "required").`,
-      `Move "${aspectName}" outside transactional @Command boundaries (e.g. to an outer non-transactional route or external command with transaction: "none").`,
-    );
-    return;
+    return {
+      reason: `forbidInsideTransaction forbids weaving "${aspectName}" inside a database transaction (transaction: "required").`,
+      suggestion: `Move "${aspectName}" outside transactional @Command boundaries (e.g. to an outer non-transactional route or external command with transaction: "none").`,
+    };
   }
 
   if (rule.requireIdempotency === true && !targetCtx.idempotencyRequired) {
-    report(
-      `requireIdempotency requires idempotency: "required" on the target operation.`,
-      `Declare idempotency: "required" on ${ownerLabel} before weaving "${aspectName}".`,
-    );
-    return;
+    return {
+      reason: `requireIdempotency requires idempotency: "required" on the target operation.`,
+      suggestion: `Declare idempotency: "required" on ${ownerLabel} before weaving "${aspectName}".`,
+    };
   }
 
   if (rule.requireAuth === true && targetCtx.kind === "route" && targetCtx.auth === "public") {
-    report(
-      `requireAuth forbids weaving "${aspectName}" onto an unauthenticated auth: "public" route.`,
-      `Require authentication/permission on ${ownerLabel} or narrow the aspect selector to exclude public routes.`,
-    );
+    return {
+      reason: `requireAuth forbids weaving "${aspectName}" onto an unauthenticated auth: "public" route.`,
+      suggestion: `Require authentication/permission on ${ownerLabel} or narrow the aspect selector to exclude public routes.`,
+    };
   }
+
+  return undefined;
+}
+
+function isPolicyEntryEligibleForTarget(
+  entry: ResolvedPolicyEntry,
+  aspectRules: AspectRulesMap | undefined,
+  targetCtx: AspectTargetEligibilityContext,
+  ownerLabel: string,
+): boolean {
+  const rules: readonly (AspectEligibilityConfig | undefined)[] = [
+    entry.ref.intrinsicEligibility,
+    aspectRules?.[entry.ref.name]?.eligibility,
+    entry.policy.eligibility,
+  ];
+  for (const rule of rules) {
+    if (rule && evaluateSingleEligibilityFailure(entry.ref.name, rule, targetCtx, ownerLabel) !== undefined) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function checkSingleEligibilityRule(
+  aspectName: string,
+  rule: AspectEligibilityConfig,
+  targetCtx: AspectTargetEligibilityContext,
+  ownerLabel: string,
+  file: string,
+  diagnostics: Diagnostic[],
+  explicitFix?: DiagnosticFix,
+): void {
+  const failure = evaluateSingleEligibilityFailure(aspectName, rule, targetCtx, ownerLabel);
+  if (!failure) return;
+  const ineligibleMeta = COMPILER_DIAGNOSTIC_CODES["aspect-ineligible-target"];
+  diagnostics.push({
+    severity: "error",
+    code: "aspect-ineligible-target",
+    errorCode: ineligibleMeta?.code ?? "SC4035",
+    ...(ineligibleMeta ? { docsUrl: ineligibleMeta.docsUrl } : {}),
+    file,
+    message: `Aspect "${aspectName}" is ineligible for ${ownerLabel}: ${failure.reason}`,
+    suggestion: failure.suggestion,
+    ...(explicitFix ? { fix: explicitFix } : {}),
+  });
 }
 
 function checkSingleTargetContractRule(
@@ -1183,6 +1271,31 @@ function validateGlobalAspectRuleCycles(
   }
 }
 
+type JsonPlainObject = { readonly [key: string]: StaticAspectJsonValue };
+
+function isPlainJsonObject(val: StaticAspectJsonValue | undefined): val is JsonPlainObject {
+  return val !== undefined && val !== null && typeof val === "object" && !Array.isArray(val);
+}
+
+function deepMergeJsonObjects(base: JsonPlainObject, override: JsonPlainObject): JsonPlainObject {
+  const out: Record<string, StaticAspectJsonValue> = { ...base };
+  for (const [key, overVal] of Object.entries(override)) {
+    const baseVal = out[key];
+    out[key] = isPlainJsonObject(baseVal) && isPlainJsonObject(overVal)
+      ? deepMergeJsonObjects(baseVal, overVal)
+      : overVal;
+  }
+  return out;
+}
+
+type AspectSpecificityTier = 0 | 1 | 2 | 3 | 4 | 5;
+
+interface TierAspectOccurrence {
+  readonly tier: AspectSpecificityTier;
+  readonly ref: AspectRefNode;
+  readonly policy?: AspectPolicyConfig;
+}
+
 async function weaveAspects(
   defaults: readonly AspectRefNode[],
   matchedPolicies: readonly ResolvedPolicyEntry[],
@@ -1201,8 +1314,13 @@ async function weaveAspects(
   suppressTargetOrderCycles: boolean,
   explicitTarget?: { readonly ownerKind: "route" | "command" | "job"; readonly ownerClass: string; readonly routeHandler?: string },
 ): Promise<AspectRefNode[] | undefined> {
-  // Collect prerequisite names reachable from explicit/default/policy aspects so audited skips of transitive requires do not trigger SC4032
+  // Collect prerequisite & inherited/controller cascaded names so audited skips never trigger spurious SC4032
   const effectiveConfiguredNames = new Set<string>(configuredNames);
+  for (const exp of explicit ?? []) {
+    if (exp.declaredBy === "inherited" || exp.declaredBy === "controller") {
+      effectiveConfiguredNames.add(exp.name);
+    }
+  }
   for (const cand of [...defaults, ...matchedPolicies.map((m) => m.ref), ...(explicit ?? [])]) {
     for (const req of cand.intrinsicRequires ?? []) effectiveConfiguredNames.add(req.name.trim());
     for (const req of aspectRules?.[cand.name]?.requires ?? []) effectiveConfiguredNames.add(req.name.trim());
@@ -1232,74 +1350,167 @@ async function weaveAspects(
     }
   }
 
+  // Pre-filter `ifEligible: true` (`AddAspectIfEligible`) policies before conflict checking and weaving
+  const eligibleMatchedPolicies = matchedPolicies.filter(
+    (entry) =>
+      !skipSet.has(entry.ref.name)
+      && (entry.policy.ifEligible !== true || isPolicyEntryEligibleForTarget(entry, aspectRules, targetCtx, ownerLabel)),
+  );
+
+  const tier1Policies = eligibleMatchedPolicies.filter((e) => !e.policy.fabricId?.startsWith("module:"));
+  const tier2Policies = eligibleMatchedPolicies.filter((e) => Boolean(e.policy.fabricId?.startsWith("module:")));
+
   const conflictMeta = COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"];
-  const seenPolicyByAspect = new Map<string, { policyId: string; argsKey?: string }>();
-  for (const entry of matchedPolicies) {
-    if (skipSet.has(entry.ref.name)) continue;
-    const currArgsKey = entry.ref.factoryArgs !== undefined ? canonical(entry.ref.factoryArgs) : undefined;
-    const first = seenPolicyByAspect.get(entry.ref.name);
-    if (first !== undefined) {
-      const argDiffDetail =
-        first.argsKey !== undefined || currArgsKey !== undefined
-          ? ` (args: ${first.argsKey ?? "none"} vs ${currArgsKey ?? "none"})`
-          : "";
-      const conflictFile = entry.policy.fabricId?.startsWith("module:") ? fallbackFile : "supacloud.config.ts";
-      diagnostics.push({
-        severity: "error",
-        code: "aspect-policy-conflict",
-        errorCode: conflictMeta?.code ?? "SC4033",
-        ...(conflictMeta ? { docsUrl: conflictMeta.docsUrl } : {}),
-        file: conflictFile,
-        message: `${ownerLabel} matched conflicting aspectPolicies "${first.policyId}" and "${entry.policy.id}" that both weave aspect "${entry.ref.name}"${argDiffDetail}.`,
-        suggestion: `Narrow match selectors on "${first.policyId}" and "${entry.policy.id}" so at most one policy weaves "${entry.ref.name}" onto ${ownerLabel}, or consolidate them into a single policy.`,
-        fix: entry.policy.fabricId
-          ? {
-              type: "remove_fabric_weave_rule",
-              targetFile: conflictFile,
-              policyId: entry.policy.id,
-              fabricId: entry.policy.fabricId,
-              ...(entry.policy.fabricId.startsWith("module:")
-                ? { targetModule: entry.policy.fabricId.slice("module:".length) }
-                : {}),
-            }
-          : {
-              type: "remove_aspect_policy",
-              targetFile: "supacloud.config.ts",
-              policyId: entry.policy.id,
-            },
-      });
-    } else {
-      seenPolicyByAspect.set(entry.ref.name, {
-        policyId: entry.policy.id,
-        ...(currArgsKey !== undefined ? { argsKey: currArgsKey } : {}),
-      });
+  const detectSameTierPolicyConflicts = (
+    entries: readonly ResolvedPolicyEntry[],
+    isModuleTier: boolean,
+  ): Set<string> => {
+    const conflictedNames = new Set<string>();
+    const seen = new Map<string, { policyId: string; argsKey?: string }>();
+    for (const entry of entries) {
+      const currArgsKey = entry.ref.factoryArgs !== undefined ? canonical(entry.ref.factoryArgs) : undefined;
+      const first = seen.get(entry.ref.name);
+      if (first !== undefined) {
+        conflictedNames.add(entry.ref.name);
+        const argDiffDetail =
+          first.argsKey !== undefined || currArgsKey !== undefined
+            ? ` (args: ${first.argsKey ?? "none"} vs ${currArgsKey ?? "none"})`
+            : "";
+        const conflictFile = isModuleTier ? fallbackFile : "supacloud.config.ts";
+        diagnostics.push({
+          severity: "error",
+          code: "aspect-policy-conflict",
+          errorCode: conflictMeta?.code ?? "SC4033",
+          ...(conflictMeta ? { docsUrl: conflictMeta.docsUrl } : {}),
+          file: conflictFile,
+          message: `${ownerLabel} matched conflicting aspectPolicies "${first.policyId}" and "${entry.policy.id}" that both weave aspect "${entry.ref.name}"${argDiffDetail}.`,
+          suggestion: `Narrow match selectors on "${first.policyId}" and "${entry.policy.id}" so at most one policy weaves "${entry.ref.name}" onto ${ownerLabel}, or consolidate them into a single policy.`,
+          fix: entry.policy.fabricId
+            ? {
+                type: "remove_fabric_weave_rule",
+                targetFile: conflictFile,
+                policyId: entry.policy.id,
+                fabricId: entry.policy.fabricId,
+                ...(entry.policy.fabricId.startsWith("module:")
+                  ? { targetModule: entry.policy.fabricId.slice("module:".length) }
+                  : {}),
+              }
+            : {
+                type: "remove_aspect_policy",
+                targetFile: "supacloud.config.ts",
+                policyId: entry.policy.id,
+              },
+        });
+      } else {
+        seen.set(entry.ref.name, {
+          policyId: entry.policy.id,
+          ...(currArgsKey !== undefined ? { argsKey: currArgsKey } : {}),
+        });
+      }
+    }
+    return conflictedNames;
+  };
+
+  const tier1Conflicts = detectSameTierPolicyConflicts(tier1Policies, false);
+  const tier2Conflicts = detectSameTierPolicyConflicts(tier2Policies, true);
+
+  // 6-tier specificity cascade:
+  // Tier 0: defaultAspects
+  // Tier 1: project fabrics / aspectPolicies
+  // Tier 2: colocated @Module({ fabric })
+  // Tier 3: base-class inherited aspects
+  // Tier 4: @Controller({ aspects })
+  // Tier 5: operation-explicit @Get/@Post/@Command/@Job
+  const activeExplicit = (explicit ?? []).filter((ref) => !skipSet.has(ref.name));
+  const allOccurrences: TierAspectOccurrence[] = [
+    ...defaults
+      .filter((ref) => !skipSet.has(ref.name))
+      .map((ref): TierAspectOccurrence => ({ tier: 0, ref })),
+    ...tier1Policies.map((e): TierAspectOccurrence => ({ tier: 1, ref: e.ref, policy: e.policy })),
+    ...tier2Policies.map((e): TierAspectOccurrence => ({ tier: 2, ref: e.ref, policy: e.policy })),
+    ...activeExplicit
+      .filter((ref) => ref.declaredBy === "inherited")
+      .map((ref): TierAspectOccurrence => ({ tier: 3, ref })),
+    ...activeExplicit
+      .filter((ref) => ref.declaredBy === "controller")
+      .map((ref): TierAspectOccurrence => ({ tier: 4, ref })),
+    ...activeExplicit
+      .filter((ref) => ref.declaredBy !== "inherited" && ref.declaredBy !== "controller")
+      .map((ref): TierAspectOccurrence => ({ tier: 5, ref })),
+  ];
+  if (allOccurrences.length === 0) return undefined;
+
+  const occurrencesByName = new Map<string, TierAspectOccurrence[]>();
+  for (const occ of allOccurrences) {
+    const list = occurrencesByName.get(occ.ref.name) ?? [];
+    list.push(occ);
+    occurrencesByName.set(occ.ref.name, list);
+  }
+
+  const selectedWinnerSet = new Set<TierAspectOccurrence>();
+  const mergedWinnerRef = new Map<TierAspectOccurrence, AspectRefNode>();
+
+  for (const [name, occs] of occurrencesByName.entries()) {
+    const maxTier = occs[occs.length - 1]!.tier;
+    const maxTierOccs = occs.filter((o) => o.tier === maxTier);
+    const hasSameTierConflict =
+      (maxTier === 1 && tier1Conflicts.has(name))
+      || (maxTier === 2 && tier2Conflicts.has(name));
+    if (hasSameTierConflict) {
+      for (const conflictOcc of maxTierOccs) {
+        selectedWinnerSet.add(conflictOcc);
+      }
+      continue;
+    }
+
+    const winner = maxTierOccs[maxTierOccs.length - 1]!;
+    selectedWinnerSet.add(winner);
+
+    const strategy = [...occs].reverse().find((o) => o.ref.optionsStrategy !== undefined)?.ref.optionsStrategy ?? "replace";
+    if (strategy === "merge" && occs.length > 1) {
+      let mergedObj: JsonPlainObject | undefined;
+      for (const occ of occs) {
+        const firstArg = occ.ref.factoryArgs?.[0];
+        if (isPlainJsonObject(firstArg)) {
+          mergedObj = mergedObj === undefined ? firstArg : deepMergeJsonObjects(mergedObj, firstArg);
+        }
+      }
+      if (mergedObj !== undefined) {
+        const tailArgs = winner.ref.factoryArgs !== undefined ? winner.ref.factoryArgs.slice(1) : [];
+        const mergedArgs: StaticAspectJsonValue[] = [mergedObj, ...tailArgs];
+        const updatedRef: AspectRefNode = {
+          ...winner.ref,
+          factoryArgs: mergedArgs,
+          expression: `${winner.ref.name}(${mergedArgs.map((arg) => JSON.stringify(arg)).join(", ")})`,
+        };
+        const hydratedMerged = await hydrateExplicitAspectRef(updatedRef, projectRoot, rootDir, metaCache);
+        mergedWinnerRef.set(winner, hydratedMerged);
+      }
     }
   }
 
-  const explicitNames = new Set((explicit ?? []).map((item) => item.name));
-  const prependedDefaults = defaults.filter((ref) => !skipSet.has(ref.name) && !explicitNames.has(ref.name));
-  const defaultWovenNames = new Set(prependedDefaults.map((ref) => ref.name));
-  const activePolicyEntries = matchedPolicies.filter(
-    (entry) => !skipSet.has(entry.ref.name) && !explicitNames.has(entry.ref.name) && !defaultWovenNames.has(entry.ref.name),
-  );
-  const prependedPolicies = activePolicyEntries.map((entry) => entry.ref);
-  const activeExplicit = (explicit ?? []).filter((ref) => !skipSet.has(ref.name));
-  const seedCombined = [...prependedDefaults, ...prependedPolicies, ...activeExplicit];
-  if (seedCombined.length === 0) return undefined;
-
+  const seedCombined: AspectRefNode[] = [];
   const policyByAspect = new Map<string, AspectPolicyConfig>();
   const policyOrderByAspect = new Map<string, AspectOrderConfig>();
-  for (const entry of activePolicyEntries) {
-    if (!policyByAspect.has(entry.ref.name)) {
-      policyByAspect.set(entry.ref.name, entry.policy);
-    }
-    if (entry.policy.before !== undefined || entry.policy.after !== undefined) {
-      policyOrderByAspect.set(entry.ref.name, {
-        ...(entry.policy.before !== undefined ? { before: entry.policy.before } : {}),
-        ...(entry.policy.after !== undefined ? { after: entry.policy.after } : {}),
-      });
+
+  for (const occ of allOccurrences) {
+    if (!selectedWinnerSet.has(occ)) continue;
+    const finalRef = mergedWinnerRef.get(occ) ?? occ.ref;
+    seedCombined.push(finalRef);
+    if (occ.policy !== undefined) {
+      if (!policyByAspect.has(finalRef.name)) {
+        policyByAspect.set(finalRef.name, occ.policy);
+      }
+      if (occ.policy.before !== undefined || occ.policy.after !== undefined) {
+        policyOrderByAspect.set(finalRef.name, {
+          ...(occ.policy.before !== undefined ? { before: occ.policy.before } : {}),
+          ...(occ.policy.after !== undefined ? { after: occ.policy.after } : {}),
+        });
+      }
     }
   }
+
+  if (seedCombined.length === 0) return undefined;
 
   // 1. Expand transitive prerequisite child aspects (`requires` — Metalama IAspect.AddAspect)
   const combined = await expandAspectPrerequisites(
@@ -1415,13 +1626,13 @@ export async function resolveDefaultAspects(
   const hasGlobalRuleCycle = diagnostics.some((d) => d.code === "aspect-order-cycle");
 
   const hasAnySkip = graph.modules.some((mod) =>
-    mod.controllers.some((c) => c.routes.some((r) => (r.skipAspects?.length ?? 0) > 0))
+    mod.controllers.some((c) => (c.skipAspects?.length ?? 0) > 0 || c.routes.some((r) => (r.skipAspects?.length ?? 0) > 0))
     || mod.commands.some((cmd) => (cmd.skipAspects?.length ?? 0) > 0)
     || (mod.jobs ?? []).some((job) => (job.skipAspects?.length ?? 0) > 0),
   );
   const hasAnyExplicitAspect = graph.modules.some((mod) =>
     (mod.aspects?.length ?? 0) > 0
-    || mod.controllers.some((c) => c.routes.some((r) => (r.aspects?.length ?? 0) > 0))
+    || mod.controllers.some((c) => (c.aspects?.length ?? 0) > 0 || c.routes.some((r) => (r.aspects?.length ?? 0) > 0))
     || mod.commands.some((cmd) => (cmd.aspects?.length ?? 0) > 0)
     || (mod.jobs ?? []).some((job) => (job.aspects?.length ?? 0) > 0),
   );
@@ -1561,12 +1772,22 @@ export async function resolveDefaultAspects(
     const controllers = await Promise.all(mod.controllers.map(async (ctrl) => ({
       ...ctrl,
       routes: await Promise.all(ctrl.routes.map(async (route) => {
-        const operationName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
+        const fullRoutePath = joinRoutePaths(ctrl.path, route.path);
+        const operationName = `${route.method} ${fullRoutePath}`;
         const featureTransition = featureTransitionForRoute(mod, ctrl, route);
         const effectiveCommandRef = route.command ?? featureTransition?.command;
         const boundCommand = effectiveCommandRef === undefined
           ? undefined
           : mod.commands.find((c) => c.className === effectiveCommandRef || c.name === effectiveCommandRef);
+        const effectivePermission = route.permission ?? boundCommand?.permission ?? featureTransition?.permission;
+        const effectiveAuth: RouteAuth = route.auth ?? (effectivePermission === undefined ? "public" : "permission");
+        const isStreamingRoute =
+          route.sse !== undefined
+          || route.ndjson !== undefined
+          || route.contract?.response === "stream";
+        const isTransactionalRoute =
+          (route.command !== undefined && boundCommand?.transaction === "required")
+          || featureTransition?.transaction === "required";
         const targetCtx: AspectTargetEligibilityContext = {
           kind: "route",
           method: route.method,
@@ -1613,6 +1834,11 @@ export async function resolveDefaultAspects(
             moduleName: mod.name,
             moduleTags,
             operationName,
+            httpMethod: route.method,
+            routePath: fullRoutePath,
+            effectiveAuth,
+            transactional: isTransactionalRoute,
+            streaming: isStreamingRoute,
           }),
         );
         const woven = await weaveAspects(
@@ -1633,20 +1859,24 @@ export async function resolveDefaultAspects(
           hasGlobalRuleCycle,
           { ownerKind: "route", ownerClass: ctrl.className, routeHandler: route.handler },
         );
-        return {
-          ...route,
-          ...(woven === undefined ? {} : { aspects: woven }),
-        };
+        const nextRoute: RouteNode = { ...route };
+        if (woven === undefined) {
+          delete nextRoute.aspects;
+        } else {
+          nextRoute.aspects = woven;
+        }
+        return nextRoute;
       })),
     })));
 
     const commands = await Promise.all(mod.commands.map(async (cmd) => {
+      const isTransactionalCmd =
+        cmd.transaction === "required"
+        || (cmd.branches?.some((b) => b.transaction === "required") ?? false);
       const targetCtx: AspectTargetEligibilityContext = {
         kind: "command",
         idempotencyRequired: cmd.idempotency === "required",
-        insideTransaction:
-          cmd.transaction === "required"
-          || (cmd.branches?.some((b) => b.transaction === "required") ?? false),
+        insideTransaction: isTransactionalCmd,
       };
       const contractCtx: AspectTargetContractContext = {
         kind: "command",
@@ -1677,6 +1907,8 @@ export async function resolveDefaultAspects(
           moduleName: mod.name,
           moduleTags,
           operationName: cmd.name,
+          transactional: isTransactionalCmd,
+          streaming: false,
         }),
       );
       const woven = await weaveAspects(
@@ -1697,10 +1929,13 @@ export async function resolveDefaultAspects(
         hasGlobalRuleCycle,
         { ownerKind: "command", ownerClass: cmd.className },
       );
-      return {
-        ...cmd,
-        ...(woven === undefined ? {} : { aspects: woven }),
-      };
+      const nextCmd = { ...cmd };
+      if (woven === undefined) {
+        delete nextCmd.aspects;
+      } else {
+        nextCmd.aspects = woven;
+      }
+      return nextCmd;
     }));
 
     const jobs = mod.jobs === undefined
@@ -1733,6 +1968,8 @@ export async function resolveDefaultAspects(
               moduleName: mod.name,
               moduleTags,
               operationName: job.name,
+              transactional: false,
+              streaming: false,
             }),
           );
           const woven = await weaveAspects(
@@ -1753,10 +1990,13 @@ export async function resolveDefaultAspects(
             hasGlobalRuleCycle,
             { ownerKind: "job", ownerClass: job.className },
           );
-          return {
-            ...job,
-            ...(woven === undefined ? {} : { aspects: woven }),
-          };
+          const nextJob = { ...job };
+          if (woven === undefined) {
+            delete nextJob.aspects;
+          } else {
+            nextJob.aspects = woven;
+          }
+          return nextJob;
         }));
 
     return {

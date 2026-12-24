@@ -118,6 +118,29 @@ export class CheckoutController {
 export class PaymentsVaultModule {}
 @Module({ name: "marketing", tags: ["tier:public-edge"], imports: [PaymentsVaultModule] })
 export class MarketingModule {}`,
+  SC4039: `@Module({
+  name: "ai-sandbox",
+  experimental: "LLM pipeline API under active iteration",
+})
+export class AiSandboxModule {}
+@Module({ name: "checkout", imports: [AiSandboxModule] })
+export class CheckoutModule {}`,
+  SC4216: `@Module({
+  name: "billing",
+  controllers: [BillingResource],
+  fabric: defineModuleFabric({
+    verify: { namingConventions: { controllerClassPattern: "Controller$", routePathPrefix: "/billing" } },
+  }),
+})
+export class BillingModule {}`,
+  SC4217: `@Module({
+  name: "billing",
+  imports: [LegacySoapModule],
+  fabric: defineModuleFabric({
+    verify: { forbidDependOnModules: ["legacy-soap"] },
+  }),
+})
+export class BillingModule {}`,
   SC4240: `defineSupacloudConfig({
   architectureRules: [
     { id: "vault-only-billing", kind: "can-only-be-used-from", targetModules: ["vault"], allowedModules: ["billing"] },
@@ -874,6 +897,9 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4035") return "Narrow the policy/fabric selector, skip the aspect with an audited skipAspects reason, or update target governance (HTTP method, auth, idempotency, or transaction boundary) to satisfy the aspect eligibility contract.";
   if (entry.code === "SC4036") return "Satisfy the target contract required by the aspect (Effect error mappings, concrete response/output schema, command audit action, enclosing @Module tags, non-public auth, or cache/invalidation tags), or remove the aspect from that operation.";
   if (entry.code === "SC4037") return "Remove the forbidden module import, route the interaction through an authorized facade module listed in fabric.importers.onlyModules, or align the importing module tags with fabric.importers.";
+  if (entry.code === "SC4039") return "Declare allowExperimental: [\"<targetName>\"] (or [\"*\"]) on the consuming @Module to explicitly opt into the experimental module, provider, or static aspect, or switch to a stable non-experimental dependency.";
+  if (entry.code === "SC4216") return "Rename the controller, command, job, or route path prefix to conform to the configured fabric namingConventions rule.";
+  if (entry.code === "SC4217") return "Remove the disallowed outbound module dependency (or apply the remove_module_import quickfix) and route cross-domain interactions through an allowed port or module layer.";
   if (entry.code === "SC4240") return "Remove the restricted import/token usage or widen allowedModules/allowedTags in the can-only-be-used-from architecture rule.";
   if (entry.code === "SC4241") return "Bind the required static aspect or semantic role explicitly, via defaultAspects/aspectPolicies, or via a fabric.";
   if (entry.code === "SC4242") return "Replace the experimental module/token/import with a stable API or explicitly opt in via allowModules/allowTags.";

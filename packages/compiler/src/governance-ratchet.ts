@@ -8,8 +8,11 @@ import {
   routeSchemaGraphKey,
   type AotCoverageReport,
 } from "./route-schema-aot";
-import type { ApplicationGraph, Diagnostic, GovernanceProfileName } from "./types";
+import type { ApplicationGraph, Diagnostic, GovernanceProfileName, NamingConventionsConfig } from "./types";
 import { joinRoutePaths } from "./util";
+
+const isNamingConventionsConfigObject = (value: unknown): value is NamingConventionsConfig =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 export interface GovernanceRatchetResult {
   readonly ok: boolean;
@@ -85,19 +88,439 @@ function parseDbGovernanceField(source: string, field: "mode" | "ownership"): st
   return fieldMatch?.[1];
 }
 
+type ConfigAstNode =
+  | { readonly kind: "object"; readonly props: ReadonlyMap<string, ConfigAstNode> }
+  | { readonly kind: "array"; readonly items: readonly ConfigAstNode[] }
+  | { readonly kind: "string"; readonly value: string }
+  | { readonly kind: "boolean"; readonly value: boolean }
+  | { readonly kind: "number"; readonly value: number }
+  | { readonly kind: "other"; readonly raw: string };
+
+interface ConfigToken {
+  readonly kind: "punct" | "string" | "ident" | "number";
+  readonly value: string;
+}
+
+function tokenizeTsConfigSource(source: string): ConfigToken[] {
+  const tokens: ConfigToken[] = [];
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i]!;
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      i += 2;
+      while (i < n && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "\"" || ch === "'" || ch === "`") {
+      const quote = ch;
+      i += 1;
+      let val = "";
+      while (i < n && source[i] !== quote) {
+        if (source[i] === "\\" && i + 1 < n) {
+          const esc = source[i + 1]!;
+          if (esc === "n") val += "\n";
+          else if (esc === "r") val += "\r";
+          else if (esc === "t") val += "\t";
+          else val += esc;
+          i += 2;
+          continue;
+        }
+        val += source[i]!;
+        i += 1;
+      }
+      i += 1;
+      tokens.push({ kind: "string", value: val });
+      continue;
+    }
+    if (ch === "." && source[i + 1] === "." && source[i + 2] === ".") {
+      tokens.push({ kind: "punct", value: "..." });
+      i += 3;
+      continue;
+    }
+    if ("{}[]():,;".includes(ch)) {
+      tokens.push({ kind: "punct", value: ch });
+      i += 1;
+      continue;
+    }
+    if ((ch === "-" && /[0-9]/.test(source[i + 1] ?? "")) || /[0-9]/.test(ch)) {
+      let numStr = ch;
+      i += 1;
+      while (i < n && /[0-9._eE+-]/.test(source[i]!)) {
+        numStr += source[i]!;
+        i += 1;
+      }
+      tokens.push({ kind: "number", value: numStr.replaceAll("_", "") });
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let id = ch;
+      i += 1;
+      while (i < n && /[A-Za-z0-9_$]/.test(source[i]!)) {
+        id += source[i]!;
+        i += 1;
+      }
+      tokens.push({ kind: "ident", value: id });
+      continue;
+    }
+    tokens.push({ kind: "punct", value: ch });
+    i += 1;
+  }
+  return tokens;
+}
+
+function parseSupacloudConfigTree(source: string): ReadonlyMap<string, ConfigAstNode> | undefined {
+  const tokens = tokenizeTsConfigSource(source);
+  let pos = 0;
+
+  const skipTrailingTypeAssertions = (): void => {
+    while (pos < tokens.length) {
+      const tok = tokens[pos];
+      if (!tok || tok.kind !== "ident" || (tok.value !== "as" && tok.value !== "satisfies")) break;
+      pos += 1;
+      let depth = 0;
+      while (pos < tokens.length) {
+        const cur = tokens[pos]!;
+        if (depth === 0 && cur.kind === "punct" && (cur.value === "," || cur.value === "}" || cur.value === "]" || cur.value === ")" || cur.value === ";")) {
+          break;
+        }
+        if (cur.kind === "punct" && (cur.value === "{" || cur.value === "[" || cur.value === "(" || cur.value === "<")) depth += 1;
+        else if (cur.kind === "punct" && (cur.value === "}" || cur.value === "]" || cur.value === ")" || cur.value === ">")) {
+          if (depth === 0) break;
+          depth -= 1;
+        }
+        pos += 1;
+      }
+    }
+  };
+
+  const skipBalanced = (openPunct: string, closePunct: string): void => {
+    let depth = 1;
+    while (pos < tokens.length && depth > 0) {
+      const t = tokens[pos]!;
+      if (t.kind === "punct" && t.value === openPunct) depth += 1;
+      else if (t.kind === "punct" && t.value === closePunct) depth -= 1;
+      pos += 1;
+    }
+  };
+
+  const skipExpressionUntilDelimiter = (): string => {
+    const start = pos;
+    let brace = 0;
+    let bracket = 0;
+    let paren = 0;
+    while (pos < tokens.length) {
+      const t = tokens[pos]!;
+      if (brace === 0 && bracket === 0 && paren === 0 && t.kind === "punct" && (t.value === "," || t.value === "}" || t.value === "]" || t.value === ")")) {
+        break;
+      }
+      if (t.kind === "punct") {
+        if (t.value === "{") brace += 1;
+        else if (t.value === "}") brace = Math.max(0, brace - 1);
+        else if (t.value === "[") bracket += 1;
+        else if (t.value === "]") bracket = Math.max(0, bracket - 1);
+        else if (t.value === "(") paren += 1;
+        else if (t.value === ")") paren = Math.max(0, paren - 1);
+      }
+      pos += 1;
+    }
+    return tokens.slice(start, pos).map((x) => x.value).join(" ");
+  };
+
+  const parseValue = (): ConfigAstNode => {
+    const tok = tokens[pos];
+    if (!tok) return { kind: "other", raw: "" };
+    if (tok.kind === "punct" && tok.value === "{") {
+      pos += 1;
+      const props = parseObjectProps();
+      skipTrailingTypeAssertions();
+      return { kind: "object", props };
+    }
+    if (tok.kind === "punct" && tok.value === "[") {
+      pos += 1;
+      const items: ConfigAstNode[] = [];
+      while (pos < tokens.length) {
+        const cur = tokens[pos]!;
+        if (cur.kind === "punct" && cur.value === "]") {
+          pos += 1;
+          break;
+        }
+        if (cur.kind === "punct" && cur.value === ",") {
+          pos += 1;
+          continue;
+        }
+        if (cur.kind === "punct" && cur.value === "...") {
+          pos += 1;
+          skipExpressionUntilDelimiter();
+          continue;
+        }
+        items.push(parseValue());
+        skipTrailingTypeAssertions();
+        if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === ",") {
+          pos += 1;
+        }
+      }
+      skipTrailingTypeAssertions();
+      return { kind: "array", items };
+    }
+    if (tok.kind === "string") {
+      pos += 1;
+      skipTrailingTypeAssertions();
+      return { kind: "string", value: tok.value };
+    }
+    if (tok.kind === "number") {
+      pos += 1;
+      skipTrailingTypeAssertions();
+      return { kind: "number", value: Number(tok.value) };
+    }
+    if (tok.kind === "ident" && (tok.value === "true" || tok.value === "false")) {
+      pos += 1;
+      skipTrailingTypeAssertions();
+      return { kind: "boolean", value: tok.value === "true" };
+    }
+    const raw = skipExpressionUntilDelimiter();
+    return { kind: "other", raw };
+  };
+
+  const parseObjectProps = (): Map<string, ConfigAstNode> => {
+    const props = new Map<string, ConfigAstNode>();
+    while (pos < tokens.length) {
+      const cur = tokens[pos]!;
+      if (cur.kind === "punct" && cur.value === "}") {
+        pos += 1;
+        break;
+      }
+      if (cur.kind === "punct" && cur.value === ",") {
+        pos += 1;
+        continue;
+      }
+      if (cur.kind === "punct" && cur.value === "...") {
+        pos += 1;
+        skipExpressionUntilDelimiter();
+        continue;
+      }
+      if (cur.kind === "ident" || cur.kind === "string" || cur.kind === "number") {
+        const key = cur.value;
+        pos += 1;
+        if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === ":") {
+          pos += 1;
+          const val = parseValue();
+          props.set(key, val);
+        } else if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === "(") {
+          pos += 1;
+          skipBalanced("(", ")");
+          if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === "{") {
+            pos += 1;
+            skipBalanced("{", "}");
+          }
+        } else {
+          props.set(key, { kind: "other", raw: key });
+        }
+        if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === ",") {
+          pos += 1;
+        }
+        continue;
+      }
+      skipExpressionUntilDelimiter();
+      if (tokens[pos]?.kind === "punct" && tokens[pos]!.value === ",") {
+        pos += 1;
+      }
+    }
+    return props;
+  };
+
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const t = tokens[idx]!;
+    if (t.kind === "ident" && t.value === "defineSupacloudConfig") {
+      if (tokens[idx + 1]?.kind === "punct" && tokens[idx + 1]!.value === "(" && tokens[idx + 2]?.kind === "punct" && tokens[idx + 2]!.value === "{") {
+        pos = idx + 3;
+        return parseObjectProps();
+      }
+    }
+  }
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    if (
+      tokens[idx]?.kind === "ident" && tokens[idx]!.value === "export"
+      && tokens[idx + 1]?.kind === "ident" && tokens[idx + 1]!.value === "default"
+      && tokens[idx + 2]?.kind === "punct" && tokens[idx + 2]!.value === "{"
+    ) {
+      pos = idx + 3;
+      return parseObjectProps();
+    }
+  }
+  return undefined;
+}
+
+function astObjectOf(node: ConfigAstNode | undefined): ReadonlyMap<string, ConfigAstNode> | undefined {
+  return node?.kind === "object" ? node.props : undefined;
+}
+
+function astArrayOf(node: ConfigAstNode | undefined): readonly ConfigAstNode[] | undefined {
+  return node?.kind === "array" ? node.items : undefined;
+}
+
+function astStringOf(node: ConfigAstNode | undefined): string | undefined {
+  return node?.kind === "string" ? node.value : undefined;
+}
+
+function astBooleanOf(node: ConfigAstNode | undefined): boolean | undefined {
+  return node?.kind === "boolean" ? node.value : undefined;
+}
+
+function astStringSetOf(node: ConfigAstNode | undefined): Set<string> | undefined {
+  const arr = astArrayOf(node);
+  if (!arr) return undefined;
+  const set = new Set<string>();
+  for (const item of arr) {
+    const s = astStringOf(item);
+    if (s !== undefined) set.add(s);
+  }
+  return set;
+}
+
+function compareVerifyObjectAst(
+  ownerLabel: string,
+  baseVerify: ReadonlyMap<string, ConfigAstNode>,
+  currVerify: ReadonlyMap<string, ConfigAstNode>,
+  diagnostics: Diagnostic[],
+): void {
+  const pushErr = (detail: string): void => {
+    diagnostics.push({
+      severity: "error",
+      code: "ratchet-governance-downgrade",
+      errorCode: "SC4230",
+      file: "supacloud.config.ts",
+      message: `Governance ratchet rejected weakening ${ownerLabel}: ${detail}.`,
+      suggestion: "Preserve existing fabric verify architecture invariants and fix violations at their source.",
+    });
+  };
+  const baseSev = astStringOf(baseVerify.get("severity")) ?? "error";
+  const currSev = astStringOf(currVerify.get("severity")) ?? "error";
+  if (baseSev === "error" && currSev === "warn") {
+    pushErr(`severity downgraded from "error" to "warn"`);
+  }
+  for (const boolKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute"] as const) {
+    if (astBooleanOf(baseVerify.get(boolKey)) === true && astBooleanOf(currVerify.get(boolKey)) !== true) {
+      pushErr(`${boolKey} disabled or removed`);
+    }
+  }
+  for (const forbidArrKey of ["forbidImports", "forbidDependOnModules", "forbidDependOnModulesWithTags"] as const) {
+    const baseSet = astStringSetOf(baseVerify.get(forbidArrKey));
+    if (!baseSet || baseSet.size === 0) continue;
+    const currSet = astStringSetOf(currVerify.get(forbidArrKey));
+    if (!currSet || currSet.size === 0) {
+      pushErr(`${forbidArrKey} removed or cleared`);
+      continue;
+    }
+    for (const item of baseSet) {
+      if (!currSet.has(item)) {
+        pushErr(`${forbidArrKey} dropped ${JSON.stringify(item)}`);
+      }
+    }
+  }
+  for (const onlyArrKey of ["onlyDependOnModules", "onlyDependOnModulesWithTags"] as const) {
+    const baseSet = astStringSetOf(baseVerify.get(onlyArrKey));
+    if (!baseSet || baseSet.size === 0) continue;
+    const currSet = astStringSetOf(currVerify.get(onlyArrKey));
+    if (!currSet || currSet.size === 0) {
+      pushErr(`${onlyArrKey} removed or cleared`);
+      continue;
+    }
+    for (const added of currSet) {
+      if (!baseSet.has(added)) {
+        pushErr(`${onlyArrKey} widened with ${JSON.stringify(added)}`);
+      }
+    }
+  }
+  const baseRcg = astObjectOf(baseVerify.get("requireCommandGovernance"));
+  if (baseRcg && baseRcg.size > 0) {
+    const currRcg = astObjectOf(currVerify.get("requireCommandGovernance"));
+    if (!currRcg || currRcg.size === 0) {
+      pushErr("requireCommandGovernance removed or cleared");
+    } else {
+      for (const bKey of ["requirePermission", "requireAudit", "requireIdempotency"] as const) {
+        if (astBooleanOf(baseRcg.get(bKey)) === true && astBooleanOf(currRcg.get(bKey)) !== true) {
+          pushErr(`requireCommandGovernance.${bKey} disabled or removed`);
+        }
+      }
+      const baseReqAsp = astStringSetOf(baseRcg.get("requireAspects"));
+      if (baseReqAsp && baseReqAsp.size > 0) {
+        const currReqAsp = astStringSetOf(currRcg.get("requireAspects"));
+        for (const req of baseReqAsp) {
+          if (!currReqAsp?.has(req)) {
+            pushErr(`requireCommandGovernance.requireAspects dropped ${JSON.stringify(req)}`);
+          }
+        }
+      }
+    }
+  }
+  const baseNc = astObjectOf(baseVerify.get("namingConventions"));
+  if (baseNc && baseNc.size > 0) {
+    const currNc = astObjectOf(currVerify.get("namingConventions"));
+    if (!currNc || currNc.size === 0) {
+      pushErr("namingConventions removed or cleared");
+    } else {
+      for (const [ncKey, baseNcVal] of baseNc.entries()) {
+        const currNcVal = currNc.get(ncKey);
+        if (!currNcVal) {
+          pushErr(`namingConventions.${ncKey} removed`);
+        } else if (astStringOf(baseNcVal) !== undefined && astStringOf(currNcVal) !== astStringOf(baseNcVal)) {
+          pushErr(`namingConventions.${ncKey} changed from ${JSON.stringify(astStringOf(baseNcVal))} to ${JSON.stringify(astStringOf(currNcVal))}`);
+        }
+      }
+    }
+  }
+}
+
 function hasNonEmptyArraySetting(source: string, key: string): { present: boolean; empty: boolean } {
+  const tree = parseSupacloudConfigTree(source);
+  if (tree) {
+    const node = tree.get(key);
+    if (!node) return { present: false, empty: false };
+    const arr = astArrayOf(node);
+    return arr ? { present: true, empty: arr.length === 0 } : { present: true, empty: false };
+  }
   const match = new RegExp(`\\b${key}\\s*:\\s*\\[([\\s\\S]*?)\\]`).exec(source);
   if (!match) return { present: false, empty: false };
   return { present: true, empty: (match[1] ?? "").trim().length === 0 };
 }
 
 function hasDefaultAspectsSetting(source: string): { present: boolean; empty: boolean } {
+  const tree = parseSupacloudConfigTree(source);
+  if (tree) {
+    const node = tree.get("defaultAspects");
+    if (!node) return { present: false, empty: false };
+    const obj = astObjectOf(node);
+    if (!obj) return { present: true, empty: false };
+    if (obj.size === 0) return { present: true, empty: true };
+    const hasAnyNonEmptyBoundary = ["route", "command", "job"].some(
+      (b) => (astArrayOf(obj.get(b))?.length ?? 0) > 0,
+    );
+    return { present: true, empty: !hasAnyNonEmptyBoundary };
+  }
   const match = /\bdefaultAspects\s*:\s*\{([^}]*)\}/s.exec(source);
   if (!match) return { present: false, empty: false };
   return { present: true, empty: (match[1] ?? "").trim().length === 0 };
 }
 
 function hasNonEmptyObjectSetting(source: string, key: string): { present: boolean; empty: boolean } {
+  const tree = parseSupacloudConfigTree(source);
+  if (tree) {
+    const node = tree.get(key);
+    if (!node) return { present: false, empty: false };
+    const obj = astObjectOf(node);
+    return obj ? { present: true, empty: obj.size === 0 } : { present: true, empty: false };
+  }
   const match = new RegExp(`\\b${key}\\s*:\\s*\\{([^}]*)\\}`, "s").exec(source);
   if (!match) return { present: false, empty: false };
   return { present: true, empty: (match[1] ?? "").trim().length === 0 };
@@ -765,6 +1188,9 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       });
     }
 
+    const baseTree = parseSupacloudConfigTree(base);
+    const currTree = parseSupacloudConfigTree(curr);
+
     const baseArch = hasNonEmptyArraySetting(base, "architectureRules");
     const currArch = hasNonEmptyArraySetting(curr, "architectureRules");
     if (baseArch.present && !baseArch.empty && (!currArch.present || currArch.empty)) {
@@ -776,6 +1202,46 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         message: "Governance ratchet rejected removal or clearing of architectureRules.",
         suggestion: "Keep architectureRules enabled and fix module/layer violations.",
       });
+    } else if (baseTree && currTree) {
+      const baseRules = astArrayOf(baseTree.get("architectureRules")) ?? [];
+      const currRules = astArrayOf(currTree.get("architectureRules")) ?? [];
+      if (baseRules.length > 0 && currRules.length > 0) {
+        const currById = new Map<string, ReadonlyMap<string, ConfigAstNode>>();
+        for (const item of currRules) {
+          const obj = astObjectOf(item);
+          const id = astStringOf(obj?.get("id"));
+          if (obj && id) currById.set(id, obj);
+        }
+        for (const item of baseRules) {
+          const obj = astObjectOf(item);
+          const id = astStringOf(obj?.get("id"));
+          if (!obj || !id) continue;
+          const currObj = currById.get(id);
+          if (!currObj) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected removal of architectureRules entry "${id}".`,
+              suggestion: "Keep existing architectureRules entries active and resolve violations at their source.",
+            });
+            continue;
+          }
+          const baseSev = astStringOf(obj.get("severity")) ?? "error";
+          const currSev = astStringOf(currObj.get("severity")) ?? "error";
+          if (baseSev === "error" && currSev === "warn") {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected severity downgrade of architectureRules entry "${id}" from "error" to "warn".`,
+              suggestion: "Keep error-level enforcement on existing architectureRules entries.",
+            });
+          }
+        }
+      }
     }
 
     const baseAspects = hasDefaultAspectsSetting(base);
@@ -789,6 +1255,32 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         message: "Governance ratchet rejected removal or clearing of defaultAspects.",
         suggestion: "Use explicit skipAspects: [{ name, reason }] on specific operations instead of removing project defaultAspects.",
       });
+    } else if (baseTree && currTree) {
+      const baseDefObj = astObjectOf(baseTree.get("defaultAspects"));
+      const currDefObj = astObjectOf(currTree.get("defaultAspects"));
+      if (baseDefObj && currDefObj) {
+        for (const boundary of ["route", "command", "job"] as const) {
+          const baseList = astArrayOf(baseDefObj.get(boundary)) ?? [];
+          if (baseList.length === 0) continue;
+          const currList = astArrayOf(currDefObj.get(boundary)) ?? [];
+          const currNames = new Set(
+            currList.map((item) => astStringOf(astObjectOf(item)?.get("name"))).filter((s): s is string => Boolean(s)),
+          );
+          for (const item of baseList) {
+            const name = astStringOf(astObjectOf(item)?.get("name"));
+            if (name && !currNames.has(name)) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected removal of defaultAspects.${boundary} aspect "${name}".`,
+                suggestion: "Use audited skipAspects: [{ name, reason }] on specific operations instead of deleting project defaultAspects entries.",
+              });
+            }
+          }
+        }
+      }
     }
 
     const baseFabrics = hasNonEmptyArraySetting(base, "fabrics");
@@ -802,6 +1294,92 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         message: "Governance ratchet rejected removal or clearing of fabrics.",
         suggestion: "Keep compile-time fabrics enabled and use audited skipAspects: [{ name, reason }] for narrow exemptions.",
       });
+    } else if (baseTree && currTree) {
+      const baseFabList = astArrayOf(baseTree.get("fabrics")) ?? [];
+      const currFabList = astArrayOf(currTree.get("fabrics")) ?? [];
+      if (baseFabList.length > 0 && currFabList.length > 0) {
+        const currFabById = new Map<string, ReadonlyMap<string, ConfigAstNode>>();
+        for (const item of currFabList) {
+          const obj = astObjectOf(item);
+          const id = astStringOf(obj?.get("id"));
+          if (obj && id) currFabById.set(id, obj);
+        }
+        for (const item of baseFabList) {
+          const baseFabObj = astObjectOf(item);
+          const fabId = astStringOf(baseFabObj?.get("id"));
+          if (!baseFabObj || !fabId) continue;
+          const currFabObj = currFabById.get(fabId);
+          if (!currFabObj) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected removal of fabrics entry "${fabId}".`,
+              suggestion: "Keep compile-time fabrics entries intact and fix violations at their source.",
+            });
+            continue;
+          }
+          const baseVerify = astObjectOf(baseFabObj.get("verify"));
+          const currVerify = astObjectOf(currFabObj.get("verify"));
+          if (baseVerify && baseVerify.size > 0) {
+            if (!currVerify || currVerify.size === 0) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected removal of fabrics "${fabId}" verify contract.`,
+                suggestion: "Preserve fabrics verify architecture rules.",
+              });
+            } else {
+              compareVerifyObjectAst(`fabrics "${fabId}" verify`, baseVerify, currVerify, diagnostics);
+            }
+          }
+          const baseWeave = astArrayOf(baseFabObj.get("weave")) ?? [];
+          if (baseWeave.length > 0) {
+            const currWeave = astArrayOf(currFabObj.get("weave")) ?? [];
+            if (currWeave.length === 0) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected removal of fabrics "${fabId}" weave rules.`,
+                suggestion: "Preserve fabrics weave rules and use audited skipAspects for narrow exemptions.",
+              });
+            } else {
+              const weaveIdentity = (wObj: ReadonlyMap<string, ConfigAstNode>, idx: number): string => {
+                const explicitId = astStringOf(wObj.get("id"));
+                if (explicitId) return explicitId;
+                const target = astStringOf(wObj.get("target")) ?? "?";
+                const aspName = astStringOf(astObjectOf(wObj.get("aspect"))?.get("name")) ?? `#${String(idx)}`;
+                return `${target}:${aspName}`;
+              };
+              const currWeaveKeys = new Set<string>();
+              currWeave.forEach((w, idx) => {
+                const wObj = astObjectOf(w);
+                if (wObj) currWeaveKeys.add(weaveIdentity(wObj, idx));
+              });
+              baseWeave.forEach((w, idx) => {
+                const wObj = astObjectOf(w);
+                if (!wObj) return;
+                const wKey = weaveIdentity(wObj, idx);
+                if (!currWeaveKeys.has(wKey)) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected removal of weave rule "${wKey}" from fabrics "${fabId}".`,
+                    suggestion: "Keep fabric weave rules intact and use audited skipAspects for narrow exemptions.",
+                  });
+                }
+              });
+            }
+          }
+        }
+      }
     }
 
     const basePolicies = hasNonEmptyArraySetting(base, "aspectPolicies");
@@ -815,6 +1393,35 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         message: "Governance ratchet rejected removal or clearing of aspectPolicies.",
         suggestion: "Keep declarative aspectPolicies intact and use audited skipAspects: [{ name, reason }] for narrow exemptions.",
       });
+    } else if (baseTree && currTree) {
+      const basePolList = astArrayOf(baseTree.get("aspectPolicies")) ?? [];
+      const currPolList = astArrayOf(currTree.get("aspectPolicies")) ?? [];
+      if (basePolList.length > 0 && currPolList.length > 0) {
+        const currPolIds = new Set<string>();
+        for (const item of currPolList) {
+          const id = astStringOf(astObjectOf(item)?.get("id"));
+          if (id) currPolIds.add(id);
+        }
+        for (const fabItem of astArrayOf(currTree.get("fabrics")) ?? []) {
+          for (const wItem of astArrayOf(astObjectOf(fabItem)?.get("weave")) ?? []) {
+            const wId = astStringOf(astObjectOf(wItem)?.get("id"));
+            if (wId) currPolIds.add(wId);
+          }
+        }
+        for (const item of basePolList) {
+          const id = astStringOf(astObjectOf(item)?.get("id"));
+          if (id && !currPolIds.has(id)) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected removal of aspectPolicies entry "${id}".`,
+              suggestion: "Keep declarative aspectPolicies entries intact and use audited skipAspects for narrow exemptions.",
+            });
+          }
+        }
+      }
     }
 
     const baseAspectRules = hasNonEmptyObjectSetting(base, "aspectRules");
@@ -828,6 +1435,41 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         message: "Governance ratchet rejected removal or clearing of aspectRules.",
         suggestion: "Preserve topological ordering and target eligibility constraints in aspectRules.",
       });
+    } else if (baseTree && currTree) {
+      const baseArObj = astObjectOf(baseTree.get("aspectRules"));
+      const currArObj = astObjectOf(currTree.get("aspectRules"));
+      if (baseArObj && currArObj && baseArObj.size > 0 && currArObj.size > 0) {
+        for (const [aspectKey, baseRuleNode] of baseArObj.entries()) {
+          const currRuleNode = currArObj.get(aspectKey);
+          if (!currRuleNode) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected removal of aspectRules["${aspectKey}"].`,
+              suggestion: "Preserve aspectRules entries for ordering, eligibility, prerequisites, and target contracts.",
+            });
+            continue;
+          }
+          const baseRuleObj = astObjectOf(baseRuleNode);
+          const currRuleObj = astObjectOf(currRuleNode);
+          if (baseRuleObj && currRuleObj) {
+            for (const subKey of ["eligibility", "requireTargetContract", "requires", "before", "after"] as const) {
+              if (baseRuleObj.has(subKey) && !currRuleObj.has(subKey)) {
+                diagnostics.push({
+                  severity: "error",
+                  code: "ratchet-governance-downgrade",
+                  errorCode: "SC4230",
+                  file: "supacloud.config.ts",
+                  message: `Governance ratchet rejected removal of aspectRules["${aspectKey}"].${subKey}.`,
+                  suggestion: "Preserve aspectRules sub-constraints instead of weakening aspect governance.",
+                });
+              }
+            }
+          }
+        }
+      }
     }
 
     const baseContracts = hasNonEmptyArraySetting(base, "contracts");
@@ -916,18 +1558,128 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       } else if (baseMod.fabric.importers && currMod.fabric?.importers) {
         const baseImp = baseMod.fabric.importers;
         const currImp = currMod.fabric.importers;
-        for (const listKey of ["onlyModules", "forbidModules", "onlyModulesWithTags", "forbidModulesWithTags"] as const) {
-          if ((baseImp[listKey]?.length ?? 0) > 0 && (currImp[listKey]?.length ?? 0) === 0) {
-            droppedSections.push(`importers.${listKey}`);
+        for (const forbidKey of ["forbidModules", "forbidModulesWithTags"] as const) {
+          const bList = baseImp[forbidKey] ?? [];
+          if (bList.length === 0) continue;
+          const cSet = new Set(currImp[forbidKey] ?? []);
+          if (cSet.size === 0 || bList.some((item) => !cSet.has(item))) {
+            droppedSections.push(`importers.${forbidKey}`);
+          }
+        }
+        for (const onlyKey of ["onlyModules", "onlyModulesWithTags"] as const) {
+          const bList = baseImp[onlyKey] ?? [];
+          if (bList.length === 0) continue;
+          const bSet = new Set(bList);
+          const cList = currImp[onlyKey] ?? [];
+          if (cList.length === 0 || cList.some((item) => !bSet.has(item))) {
+            droppedSections.push(`importers.${onlyKey}`);
           }
         }
         if (baseImp.includeTransitive === true && currImp.includeTransitive !== true) {
           droppedSections.push("importers.includeTransitive");
         }
       }
-      if (baseMod.fabric.verify && !currMod.fabric?.verify) droppedSections.push("verify");
-      if (baseMod.fabric.weave && baseMod.fabric.weave.length > 0 && (!currMod.fabric?.weave || currMod.fabric.weave.length === 0)) {
-        droppedSections.push("weave");
+      if (baseMod.fabric.verify && !currMod.fabric?.verify) {
+        droppedSections.push("verify");
+      } else if (baseMod.fabric.verify && currMod.fabric?.verify) {
+        const bv = baseMod.fabric.verify;
+        const cv = currMod.fabric.verify;
+        if (bv.scope === "module-and-importers" && cv.scope !== "module-and-importers") {
+          droppedSections.push("verify.scope");
+        }
+        if ((bv.severity ?? "error") === "error" && cv.severity === "warn") {
+          droppedSections.push("verify.severity");
+        }
+        for (const bKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute"] as const) {
+          if (bv[bKey] === true && cv[bKey] !== true) {
+            droppedSections.push(`verify.${bKey}`);
+          }
+        }
+        for (const fKey of ["forbidImports", "forbidDependOnModules", "forbidDependOnModulesWithTags"] as const) {
+          const bList = bv[fKey] ?? [];
+          if (bList.length > 0) {
+            const cSet = new Set(cv[fKey] ?? []);
+            if (cSet.size === 0 || bList.some((x) => !cSet.has(x))) {
+              droppedSections.push(`verify.${fKey}`);
+            }
+          }
+        }
+        for (const oKey of ["onlyDependOnModules", "onlyDependOnModulesWithTags"] as const) {
+          const bList = bv[oKey] ?? [];
+          if (bList.length > 0) {
+            const bSet = new Set(bList);
+            const cList = cv[oKey] ?? [];
+            if (cList.length === 0 || cList.some((x) => !bSet.has(x))) {
+              droppedSections.push(`verify.${oKey}`);
+            }
+          }
+        }
+        if (bv.requireCommandGovernance && !cv.requireCommandGovernance) {
+          droppedSections.push("verify.requireCommandGovernance");
+        }
+        if (bv.namingConventions) {
+          if (!cv.namingConventions) {
+            droppedSections.push("verify.namingConventions");
+          } else if (Array.isArray(bv.namingConventions) || Array.isArray(cv.namingConventions)) {
+            const baseRules = bv.namingConventions;
+            const currRules = cv.namingConventions;
+            if (!Array.isArray(baseRules) || !Array.isArray(currRules)) {
+              droppedSections.push("verify.namingConventions");
+            } else if (
+              baseRules.length !== currRules.length
+              || baseRules.some((baseRule, idx) => {
+                const currRule = currRules[idx];
+                return (
+                  !currRule
+                  || baseRule.target !== currRule.target
+                  || baseRule.pattern !== currRule.pattern
+                  || baseRule.prefix !== currRule.prefix
+                  || baseRule.suffix !== currRule.suffix
+                );
+              })
+            ) {
+              droppedSections.push("verify.namingConventions");
+            }
+          } else if (
+            isNamingConventionsConfigObject(bv.namingConventions)
+            && isNamingConventionsConfigObject(cv.namingConventions)
+          ) {
+            const baseNaming = bv.namingConventions;
+            const currNaming = cv.namingConventions;
+            for (const ncKey of [
+              "controllerClassPattern",
+              "commandClassPattern",
+              "jobClassPattern",
+              "commandNamePrefixMode",
+              "jobNamePrefixMode",
+              "routePathPrefix",
+            ] as const) {
+              if (baseNaming[ncKey] !== undefined && currNaming[ncKey] !== baseNaming[ncKey]) {
+                droppedSections.push(`verify.namingConventions.${ncKey}`);
+              }
+            }
+          } else {
+            droppedSections.push("verify.namingConventions");
+          }
+        }
+      }
+      if (baseMod.fabric.weave && baseMod.fabric.weave.length > 0) {
+        const currWeave = currMod.fabric?.weave ?? [];
+        if (currWeave.length === 0) {
+          droppedSections.push("weave");
+        } else {
+          const currKeys = new Set(
+            currWeave.map((w, idx) => w.id?.trim() || `${w.target}:${w.aspect.name}#${String(idx)}`),
+          );
+          const currTargetAspects = new Set(currWeave.map((w) => `${w.target}:${w.aspect.name}`));
+          for (const [idx, bw] of baseMod.fabric.weave.entries()) {
+            const exactKey = bw.id?.trim() || `${bw.target}:${bw.aspect.name}#${String(idx)}`;
+            const taKey = `${bw.target}:${bw.aspect.name}`;
+            if (bw.id ? !currKeys.has(exactKey) : !currTargetAspects.has(taKey)) {
+              droppedSections.push(`weave(${bw.id ?? taKey})`);
+            }
+          }
+        }
       }
       if (droppedSections.length > 0) {
         diagnostics.push({

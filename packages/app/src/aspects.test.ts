@@ -905,6 +905,111 @@ test("defineInjectableAspectFactory and defineStaticAspectFactory compose parame
   expect(transitiveFabric.importers?.includeTransitive).toBe(true);
 });
 
+test("Phase 5 static aspect metadata (optionsStrategy, inheritable, experimental) and @Controller/@Module/@Injectable options round-trip cleanly", async () => {
+  const {
+    defineModuleFabric,
+    defineStaticAspect,
+    defineStaticAspectFactory,
+    getStaticAspectMeta,
+  } = await import("./aspects");
+  const {
+    Controller,
+    Injectable,
+    Module,
+    getControllerMeta,
+    getInjectableMeta,
+    getModuleMeta,
+  } = await import("./decorators");
+
+  const inheritedAudit = defineStaticAspect(
+    {
+      effectKind: "observer",
+      inheritable: true,
+      experimental: "Preview audit telemetry v2",
+    },
+    async (_ctx, next) => await next(),
+  );
+  expect(getStaticAspectMeta(inheritedAudit)).toEqual({
+    effectKind: "observer",
+    inheritable: true,
+    experimental: "Preview audit telemetry v2",
+  });
+
+  const hierarchicalQuotaFactory = defineStaticAspectFactory<{ readonly rps?: number; readonly burst?: number }>(
+    {
+      effectKind: "guard",
+      optionsStrategy: "merge",
+      inheritable: true,
+    },
+    () => async (_ctx, next) => await next(),
+  );
+  expect(getStaticAspectMeta(hierarchicalQuotaFactory)).toEqual({
+    effectKind: "guard",
+    optionsStrategy: "merge",
+    inheritable: true,
+  });
+
+  @Injectable({
+    scope: "application",
+    experimental: "Experimental ledger engine",
+  })
+  class ExperimentalLedgerService {}
+
+  expect(getInjectableMeta(ExperimentalLedgerService)?.experimental).toBe("Experimental ledger engine");
+
+  @Controller({
+    path: "/orders",
+    aspects: [inheritedAudit],
+    skipAspects: [{ name: "defaultTimingAspect", reason: "high-frequency probe" }],
+  })
+  class OrdersController {}
+
+  expect(getControllerMeta(OrdersController)).toEqual({
+    path: "/orders",
+    aspects: [inheritedAudit],
+    skipAspects: [{ name: "defaultTimingAspect", reason: "high-frequency probe" }],
+  });
+
+  const outboundFabric = defineModuleFabric({
+    verify: {
+      onlyDependOnModulesWithTags: ["layer:shared"],
+      forbidDependOnModules: ["legacy-monolith"],
+      namingConventions: {
+        controllerClassPattern: "^[A-Z][A-Za-z0-9]*Controller$",
+        commandNamePrefixMode: "module",
+        routePathPrefix: "/orders",
+      },
+    },
+    weave: [
+      {
+        id: "eligible-cache",
+        target: "route",
+        aspect: inheritedAudit,
+        httpMethods: ["GET"],
+        pathPrefixes: ["/orders"],
+        ifEligible: true,
+      },
+    ],
+  });
+
+  @Module({
+    name: "orders-v2",
+    experimental: "Orders v2 beta",
+    allowExperimental: ["ExperimentalLedgerService", "inheritedAudit"],
+    controllers: [OrdersController],
+    providers: [ExperimentalLedgerService],
+    fabric: outboundFabric,
+  })
+  class OrdersV2Module {}
+
+  expect(getModuleMeta(OrdersV2Module)?.experimental).toBe("Orders v2 beta");
+  expect(getModuleMeta(OrdersV2Module)?.allowExperimental).toEqual([
+    "ExperimentalLedgerService",
+    "inheritedAudit",
+  ]);
+  expect(getModuleMeta(OrdersV2Module)?.fabric).toBe(outboundFabric);
+});
+
 test("createCacheInvalidationAspect deletes keys and prefixes strictly after next() and preserves command identity", async () => {
   const store = createInMemoryReadCacheStore(() => 1000);
   await store.set("orders:1", { id: 1 }, 60);

@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import type {
   ApplicationGraph,
+  AspectDeclaredBy,
   AspectPolicyConfig,
   AspectRefNode,
   DefaultAspectsConfig,
@@ -37,15 +38,7 @@ export type AspectBindingBoundary = "module" | "route" | "command" | "job";
 export interface AspectBindingProvenance {
   readonly name: string;
   readonly binding: "default" | "policy" | "explicit";
-  readonly declaredBy:
-    | "defaultAspects"
-    | "aspectPolicies"
-    | "fabrics"
-    | "moduleFabric"
-    | "module"
-    | "route"
-    | "command"
-    | "job";
+  readonly declaredBy: AspectDeclaredBy;
   /** Boundary whose static list originally declared this binding. */
   readonly boundary: AspectBindingBoundary;
   /** Declarative policy identifier when woven via aspectPolicies or fabrics. */
@@ -400,6 +393,7 @@ function sanitizeContextModule(module: ModuleNode): ModuleNode {
     ...(module.aspects === undefined ? {} : { aspects: module.aspects.map(sanitizeAspect) }),
     controllers: module.controllers.map((controller) => ({
       ...controller,
+      ...(controller.aspects === undefined ? {} : { aspects: controller.aspects.map(sanitizeAspect) }),
       ...(controller.functionalInjects === undefined ? {} : {
         functionalInjects: controller.functionalInjects.map((inject) => ({ ...inject, expression: "[omitted]" })),
       }),
@@ -990,7 +984,7 @@ export function formatGovernancePrSummaryMarkdown(input: {
   }
 
   const boundaryCount = input.diagnostics.filter((d) =>
-    ["SC4204", "SC4205", "SC4206", "SC4207", "SC4208", "SC4209", "SC4214", "SC4215"].includes(d.errorCode ?? ""),
+    ["SC4204", "SC4205", "SC4206", "SC4207", "SC4208", "SC4209", "SC4214", "SC4215", "SC4216", "SC4217", "SC4039"].includes(d.errorCode ?? ""),
   ).length;
   const hygieneCount = input.diagnostics.filter((d) =>
     ["SC4220", "SC4221", "SC4222"].includes(d.errorCode ?? ""),

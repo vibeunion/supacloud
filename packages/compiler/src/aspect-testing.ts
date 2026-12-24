@@ -10,6 +10,7 @@ import { canonical } from "./delivery-files";
 import { createExecutionPlans } from "./inspect";
 import type {
   ApplicationGraph,
+  AspectDeclaredBy,
   AspectEffectKind,
   AspectPolicyTarget,
   AspectRefNode,
@@ -27,15 +28,7 @@ export type AspectPipelineExecutionMode = "monomorphic-unrolled" | "strict-ledge
 export interface AspectTestWovenAspectReport {
   readonly name: string;
   readonly binding: "default" | "policy" | "explicit";
-  readonly declaredBy:
-    | "defaultAspects"
-    | "aspectPolicies"
-    | "fabrics"
-    | "moduleFabric"
-    | "module"
-    | "route"
-    | "command"
-    | "job";
+  readonly declaredBy: AspectDeclaredBy;
   readonly boundary: "module" | "route" | "command" | "job";
   readonly policyId?: string;
   readonly fabricId?: string;

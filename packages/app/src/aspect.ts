@@ -100,6 +100,8 @@ export type StaticAspectPrerequisiteSpec =
       readonly args?: readonly StaticAspectJsonValue[];
     };
 
+export type StaticAspectOptionsStrategy = "replace" | "merge";
+
 export interface StaticAspectMeta {
   /**
    * Controls AOT / FTL JIT pipeline specialization on non-command boundaries:
@@ -118,6 +120,16 @@ export interface StaticAspectMeta {
   readonly requires?: readonly StaticAspectPrerequisiteSpec[];
   /** Structural contracts required on any target boundary weaving this aspect (`SC4036`). */
   readonly requireTargetContract?: StaticAspectTargetContractMeta;
+  /**
+   * Compile-time hierarchical configuration cascade strategy (`IHierarchicalOptions<T>` equivalent):
+   * - `"replace"` (default): higher-specificity binding replaces lower-specificity `factoryArgs`.
+   * - `"merge"`: plain-object `factoryArgs[0]` from lower tiers (`defaultAspects` -> project `fabrics` -> `moduleFabric` -> `inherited` -> `controller` -> `operation`) are recursively merged at compile time.
+   */
+  readonly optionsStrategy?: StaticAspectOptionsStrategy;
+  /** When true, base-class aspect bindings propagate at compile time across `extends` derived classes (`[Inherited]` equivalent). */
+  readonly inheritable?: boolean;
+  /** Marks this static aspect as experimental; cross-module usage requires `allowExperimental` on the consuming `@Module` (`SC4039`). */
+  readonly experimental?: string;
 }
 
 export interface AspectContext<Input = unknown, Services extends object = Record<string, unknown>> {
@@ -236,6 +248,15 @@ export interface ModuleFabricVerifyCommandGovernanceRule {
   readonly requireAspects?: readonly string[];
 }
 
+export interface ModuleFabricNamingConventions {
+  readonly controllerClassPattern?: string;
+  readonly commandClassPattern?: string;
+  readonly jobClassPattern?: string;
+  readonly commandNamePrefixMode?: "module";
+  readonly jobNamePrefixMode?: "module";
+  readonly routePathPrefix?: string;
+}
+
 export interface ModuleFabricVerifyOperationAspectsRule {
   readonly targets?: readonly AspectKind[];
   readonly methods?: readonly StaticAspectHttpMethod[];
@@ -254,9 +275,13 @@ export interface ModuleFabricVerifyRule {
   /** Scope of `verify` enforcement: `"module"` (default) or `"module-and-importers"`. */
   readonly scope?: "module" | "module-and-importers";
   readonly forbidImports?: readonly string[];
+  readonly onlyDependOnModules?: readonly string[];
+  readonly forbidDependOnModules?: readonly string[];
+  readonly onlyDependOnModulesWithTags?: readonly string[];
+  readonly forbidDependOnModulesWithTags?: readonly string[];
   readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;
   readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];
-  readonly namingConventions?: readonly ModuleFabricNamingConventionRule[];
+  readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];
   readonly forbidControllerWriteSql?: boolean;
   readonly forbidUnguardedMutationRoute?: boolean;
   readonly severity?: "error" | "warn";
@@ -267,6 +292,15 @@ export interface ModuleFabricWeaveRule {
   readonly target: AspectKind;
   readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;
   readonly operations?: readonly string[];
+  readonly excludeOperations?: readonly string[];
+  readonly httpMethods?: readonly StaticAspectHttpMethod[];
+  readonly pathPrefixes?: readonly string[];
+  readonly operationPrefixes?: readonly string[];
+  readonly auth?: readonly ("public" | "authenticated" | "permission")[];
+  readonly transactional?: boolean;
+  readonly streaming?: boolean;
+  /** Weave only onto targets satisfying merged `eligibility` without emitting `SC4035` (`AddAspectIfEligible` equivalent). */
+  readonly ifEligible?: boolean;
   readonly before?: readonly string[];
   readonly after?: readonly string[];
   readonly eligibility?: StaticAspectEligibilityMeta;
@@ -293,6 +327,11 @@ function freezeStaticAspectMeta(meta: StaticAspectMeta): Readonly<StaticAspectMe
   const normalized: StaticAspectMeta = {
     ...(meta.effectKind !== undefined ? { effectKind: meta.effectKind } : {}),
     ...(meta.role !== undefined ? { role: meta.role } : {}),
+    ...(meta.optionsStrategy !== undefined ? { optionsStrategy: meta.optionsStrategy } : {}),
+    ...(meta.inheritable !== undefined ? { inheritable: meta.inheritable } : {}),
+    ...(meta.experimental !== undefined && meta.experimental.trim().length > 0
+      ? { experimental: meta.experimental.trim() }
+      : {}),
     ...(meta.order !== undefined
       ? {
           order: Object.freeze({

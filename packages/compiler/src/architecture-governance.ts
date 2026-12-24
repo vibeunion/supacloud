@@ -1,8 +1,17 @@
 import { basename, posix } from "node:path";
 import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
 import type { DataCatalogDocument } from "./data-catalog";
+import { collectModuleConsumers, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute } from "./feature";
-import type { ApplicationGraph, AspectRefNode, AspectSemanticRole, Diagnostic, GovernanceProfileName } from "./types";
+import type {
+  ApplicationGraph,
+  AspectRefNode,
+  AspectSemanticRole,
+  Diagnostic,
+  GovernanceProfileName,
+  NamingConventionsConfig,
+} from "./types";
+import { joinRoutePaths } from "./util";
 
 export type NamingConventionTarget =
   | "module"
@@ -92,6 +101,18 @@ export type ArchitectureRule =
     }
   | {
       readonly id: string;
+      readonly kind: "module-dependency";
+      readonly fromModules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly onlyDependOnModules?: readonly string[];
+      readonly forbidDependOnModules?: readonly string[];
+      readonly onlyDependOnModulesWithTags?: readonly string[];
+      readonly forbidDependOnModulesWithTags?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
       readonly kind: "can-only-be-used-from";
       readonly targetModules?: readonly string[];
       readonly targetTokens?: readonly string[];
@@ -133,6 +154,15 @@ export type ArchitectureRule =
       readonly pattern?: string;
       readonly prefix?: string;
       readonly suffix?: string;
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "require-naming-convention";
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly namingConventions: NamingConventionsConfig;
       readonly severity?: "error" | "warn";
       readonly message?: string;
     };
@@ -769,6 +799,253 @@ export function lintArchitectureRules(input: {
       continue;
     }
 
+    if (rule.kind === "module-dependency") {
+      const outboundByConsumer = new Map<string, ModuleFabricAccessEdge[]>();
+      for (const targetMod of input.graph.modules) {
+        for (const edge of collectModuleConsumers(input.graph, targetMod)) {
+          const list = outboundByConsumer.get(edge.consumer.name) ?? [];
+          list.push(edge);
+          outboundByConsumer.set(edge.consumer.name, list);
+        }
+      }
+      const describeEdge = (edge: ModuleFabricAccessEdge): string => {
+        switch (edge.kind) {
+          case "direct-import":
+            return `direct @Module import`;
+          case "re-exported-module":
+            return `re-exported module chain ${edge.chain.join(" -> ")}`;
+          case "re-exported-provider":
+            return `re-exported provider "${edge.token}"`;
+          case "root-provider":
+            return `providedIn: "root" provider "${edge.token}"`;
+          case "transitive-import":
+            return `transitive import chain ${edge.chain.join(" -> ")}`;
+        }
+      };
+
+      for (const mod of input.graph.modules) {
+        if (rule.fromModules && rule.fromModules.length > 0) {
+          if (!rule.fromModules.includes(mod.name)) continue;
+        } else if (mod.className === "SupaCloudRootProviders") {
+          continue;
+        }
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) {
+          continue;
+        }
+
+        const outboundEdges = outboundByConsumer.get(mod.name) ?? [];
+        for (const edge of outboundEdges) {
+          const target = edge.target;
+          const targetTags = target.tags ?? [];
+          const directRemoveFix: Diagnostic["fix"] | undefined = edge.kind === "direct-import"
+            ? {
+                type: "remove_module_import",
+                targetFile: mod.file,
+                targetModule: mod.name,
+                importedModule: target.name,
+                importedSymbol: target.className,
+              }
+            : undefined;
+
+          if (rule.forbidDependOnModules?.includes(target.name)) {
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4217",
+              file: mod.file,
+              line: mod.line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}" forbids module "${mod.name}" from depending on module "${target.name}" (${describeEdge(edge)}).`,
+              suggestion: `Remove "${target.name}" from "${mod.name}" dependencies or invert the dependency via an application port.`,
+              ...(directRemoveFix ? { fix: directRemoveFix } : {}),
+            });
+            continue;
+          }
+
+          const forbiddenTag = rule.forbidDependOnModulesWithTags?.find((t) => targetTags.includes(t));
+          if (forbiddenTag !== undefined) {
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4217",
+              file: mod.file,
+              line: mod.line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}" forbids module "${mod.name}" from depending on module "${target.name}" carrying forbidden tag "${forbiddenTag}" (${describeEdge(edge)}).`,
+              suggestion: `Remove dependency on "${target.name}" or extract shared contracts into an allowed module layer.`,
+              ...(directRemoveFix ? { fix: directRemoveFix } : {}),
+            });
+            continue;
+          }
+
+          if (target.className === "SupaCloudRootProviders") {
+            continue;
+          }
+
+          if (
+            rule.onlyDependOnModules
+            && rule.onlyDependOnModules.length > 0
+            && !rule.onlyDependOnModules.includes(target.name)
+          ) {
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4217",
+              file: mod.file,
+              line: mod.line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": module "${mod.name}" may only depend on [${rule.onlyDependOnModules.join(", ")}], but depends on "${target.name}" (${describeEdge(edge)}).`,
+              suggestion: `Remove dependency on "${target.name}" or add "${target.name}" to onlyDependOnModules if architecturally permitted.`,
+              ...(directRemoveFix ? { fix: directRemoveFix } : {}),
+            });
+            continue;
+          }
+
+          if (
+            rule.onlyDependOnModulesWithTags
+            && rule.onlyDependOnModulesWithTags.length > 0
+            && !rule.onlyDependOnModulesWithTags.some((t) => targetTags.includes(t))
+          ) {
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4217",
+              file: mod.file,
+              line: mod.line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": module "${mod.name}" may only depend on modules tagged [${rule.onlyDependOnModulesWithTags.join(", ")}], but "${target.name}" has tags [${targetTags.join(", ") || "none"}] (${describeEdge(edge)}).`,
+              suggestion: `Depend only on modules carrying [${rule.onlyDependOnModulesWithTags.join(", ")}] or tag "${target.name}" appropriately.`,
+              ...(directRemoveFix ? { fix: directRemoveFix } : {}),
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "require-naming-convention") {
+      const nc = rule.namingConventions;
+      const ctrlRegex = nc.controllerClassPattern !== undefined ? new RegExp(nc.controllerClassPattern) : undefined;
+      const cmdRegex = nc.commandClassPattern !== undefined ? new RegExp(nc.commandClassPattern) : undefined;
+      const jobRegex = nc.jobClassPattern !== undefined ? new RegExp(nc.jobClassPattern) : undefined;
+      const rawRoutePrefix = nc.routePathPrefix?.trim();
+      const normalizedRoutePrefix = rawRoutePrefix === undefined
+        ? undefined
+        : rawRoutePrefix === "/"
+          ? "/"
+          : (rawRoutePrefix.startsWith("/") ? rawRoutePrefix : `/${rawRoutePrefix}`).replace(/\/+$/, "");
+
+      for (const mod of input.graph.modules) {
+        if (mod.className === "SupaCloudRootProviders") continue;
+        if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
+
+        for (const ctrl of mod.controllers) {
+          if (ctrlRegex && !ctrlRegex.test(ctrl.className)) {
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4216",
+              file: ctrl.file,
+              line: 1,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": Controller class "${ctrl.className}" in module "${mod.name}" must match pattern /${nc.controllerClassPattern!}/.`,
+              suggestion: `Rename "${ctrl.className}" to match /${nc.controllerClassPattern!}/.`,
+            });
+          }
+          if (normalizedRoutePrefix !== undefined && normalizedRoutePrefix !== "/") {
+            for (const route of ctrl.routes) {
+              const fullPath = joinRoutePaths(ctrl.path, route.path);
+              if (fullPath !== normalizedRoutePrefix && !fullPath.startsWith(`${normalizedRoutePrefix}/`)) {
+                diagnostics.push({
+                  severity,
+                  code: `arch-rule-${rule.id}`,
+                  errorCode: "SC4216",
+                  file: ctrl.file,
+                  line: 1,
+                  message:
+                    rule.message
+                    ?? `Architecture rule "${rule.id}": Route ${route.method} ${fullPath} on "${ctrl.className}" in module "${mod.name}" must start with path prefix "${normalizedRoutePrefix}".`,
+                  suggestion: `Mount "${ctrl.className}" or route "${route.handler}" under "${normalizedRoutePrefix}".`,
+                });
+              }
+            }
+          }
+        }
+
+        for (const cmd of mod.commands) {
+          if (cmdRegex && !cmdRegex.test(cmd.className)) {
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4216",
+              file: cmd.file ?? mod.file,
+              line: mod.line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": Command class "${cmd.className}" in module "${mod.name}" must match pattern /${nc.commandClassPattern!}/.`,
+              suggestion: `Rename "${cmd.className}" to match /${nc.commandClassPattern!}/.`,
+            });
+          }
+          if (
+            nc.commandNamePrefixMode === "module"
+            && !cmd.name.startsWith(`${mod.name}.`)
+            && !cmd.name.startsWith(`${mod.name}:`)
+          ) {
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4216",
+              file: cmd.file ?? mod.file,
+              line: mod.line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": Command "${cmd.name}" (${cmd.className}) in module "${mod.name}" must be prefixed with "${mod.name}." or "${mod.name}:".`,
+              suggestion: `Rename command "${cmd.name}" to "${mod.name}.${cmd.name}".`,
+            });
+          }
+        }
+
+        for (const job of mod.jobs ?? []) {
+          if (jobRegex && !jobRegex.test(job.className)) {
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4216",
+              file: mod.file,
+              line: mod.line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": Job class "${job.className}" in module "${mod.name}" must match pattern /${nc.jobClassPattern!}/.`,
+              suggestion: `Rename "${job.className}" to match /${nc.jobClassPattern!}/.`,
+            });
+          }
+          if (
+            nc.jobNamePrefixMode === "module"
+            && !job.name.startsWith(`${mod.name}.`)
+            && !job.name.startsWith(`${mod.name}:`)
+          ) {
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4216",
+              file: mod.file,
+              line: mod.line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": Job "${job.name}" (${job.className}) in module "${mod.name}" must be prefixed with "${mod.name}." or "${mod.name}:".`,
+              suggestion: `Rename job "${job.name}" to "${mod.name}.${job.name}".`,
+            });
+          }
+        }
+      }
+      continue;
+    }
     if (rule.kind === "can-only-be-used-from") {
       const targetMods = new Set(rule.targetModules ?? []);
       const targetTokens = new Set(rule.targetTokens ?? []);

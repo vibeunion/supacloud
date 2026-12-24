@@ -281,7 +281,7 @@
     {
       "name": "CommandOptions",
       "kind": "type",
-      "signature": "export interface CommandOptions {\n    name: string;\n    rpc?: string;\n    branches?: CommandBranchOptions[];\n    branchesFallback?: \"reject\" | \"command\";\n    permission: string;\n    transaction?: \"required\" | \"none\";\n    audit?: string;\n    idempotency?: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\";\n    standalone?: boolean;\n    uses?: InfraResourceUse[];\n    aspects?: Array<Aspect | AnyAspect>;\n    skipAspects?: readonly AspectSkipDeclaration[];\n}"
+      "signature": "export interface CommandOptions {\n    name: string;\n    rpc?: string;\n    branches?: CommandBranchOptions[];\n    branchesFallback?: \"reject\" | \"command\";\n    permission: string;\n    transaction?: \"required\" | \"none\";\n    audit?: string;\n    idempotency?: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\";\n    standalone?: boolean;\n    uses?: InfraResourceUse[];\n    aspects?: Array<Aspect | AnyAspect>;\n    skipAspects?: readonly AspectSkipDeclaration[];\n    experimental?: string;\n}"
     },
     {
       "name": "CommandOutcome",
@@ -376,12 +376,12 @@
     {
       "name": "ControllerMeta",
       "kind": "type",
-      "signature": "export interface ControllerMeta {\n    path: string;\n    standalone?: boolean;\n}"
+      "signature": "export interface ControllerMeta {\n    path: string;\n    standalone?: boolean;\n    aspects?: Array<Aspect | AnyAspect>;\n    skipAspects?: readonly AspectSkipDeclaration[];\n}"
     },
     {
       "name": "ControllerOptions",
       "kind": "type",
-      "signature": "export interface ControllerOptions {\n    path?: string;\n    standalone?: boolean;\n}"
+      "signature": "export interface ControllerOptions {\n    path?: string;\n    standalone?: boolean;\n    aspects?: Array<Aspect | AnyAspect>;\n    skipAspects?: readonly AspectSkipDeclaration[];\n}"
     },
     {
       "name": "Cookie",
@@ -1121,12 +1121,12 @@
     {
       "name": "InjectableMeta",
       "kind": "type",
-      "signature": "export interface InjectableMeta {\n    scope: Scope;\n    providedIn?: \"root\";\n    deps: ProviderDep[];\n}"
+      "signature": "export interface InjectableMeta {\n    scope: Scope;\n    providedIn?: \"root\";\n    deps: ProviderDep[];\n    experimental?: string;\n}"
     },
     {
       "name": "InjectableOptions",
       "kind": "type",
-      "signature": "export interface InjectableOptions {\n    scope?: Scope;\n    providedIn?: \"root\";\n    deps?: ProviderDep[];\n}"
+      "signature": "export interface InjectableOptions {\n    scope?: Scope;\n    providedIn?: \"root\";\n    deps?: ProviderDep[];\n    experimental?: string;\n}"
     },
     {
       "name": "InjectionToken",
@@ -1246,7 +1246,7 @@
     {
       "name": "JobOptions",
       "kind": "type",
-      "signature": "export interface JobOptions<TInputSchema extends TSchema = TSchema, TOutputSchema extends TSchema = TSchema> {\n    name: string;\n    input?: TInputSchema;\n    output?: TOutputSchema;\n    mode?: JobMode;\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: JobIdempotency;\n    tenantScope?: \"required\" | \"none\";\n    aspects?: Array<Aspect | AnyAspect>;\n    skipAspects?: readonly AspectSkipDeclaration[];\n    uses?: InfraResourceUse[];\n    schedule?: JobScheduleOptions;\n}"
+      "signature": "export interface JobOptions<TInputSchema extends TSchema = TSchema, TOutputSchema extends TSchema = TSchema> {\n    name: string;\n    input?: TInputSchema;\n    output?: TOutputSchema;\n    mode?: JobMode;\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: JobIdempotency;\n    tenantScope?: \"required\" | \"none\";\n    aspects?: Array<Aspect | AnyAspect>;\n    skipAspects?: readonly AspectSkipDeclaration[];\n    uses?: InfraResourceUse[];\n    schedule?: JobScheduleOptions;\n    experimental?: string;\n}"
     },
     {
       "name": "JobOutput",
@@ -1339,6 +1339,11 @@
       "signature": "export interface ModuleFabricImporterRule {\n    readonly onlyModules?: readonly string[];\n    readonly forbidModules?: readonly string[];\n    readonly onlyModulesWithTags?: readonly string[];\n    readonly forbidModulesWithTags?: readonly string[];\n    readonly includeTransitive?: boolean;\n    readonly message?: string;\n}"
     },
     {
+      "name": "ModuleFabricNamingConventions",
+      "kind": "type",
+      "signature": "export interface ModuleFabricNamingConventions {\n    readonly controllerClassPattern?: string;\n    readonly commandClassPattern?: string;\n    readonly jobClassPattern?: string;\n    readonly commandNamePrefixMode?: \"module\";\n    readonly jobNamePrefixMode?: \"module\";\n    readonly routePathPrefix?: string;\n}"
+    },
+    {
       "name": "ModuleFabricSpec",
       "kind": "type",
       "signature": "export interface ModuleFabricSpec {\n    readonly importers?: ModuleFabricImporterRule;\n    readonly verify?: ModuleFabricVerifyRule;\n    readonly weave?: readonly ModuleFabricWeaveRule[];\n}"
@@ -1351,22 +1356,22 @@
     {
       "name": "ModuleFabricVerifyRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly namingConventions?: readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "ModuleFabricWeaveRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricWeaveRule {\n    readonly id?: string;\n    readonly target: AspectKind;\n    readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly before?: readonly string[];\n    readonly after?: readonly string[];\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n}"
+      "signature": "export interface ModuleFabricWeaveRule {\n    readonly id?: string;\n    readonly target: AspectKind;\n    readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly excludeOperations?: readonly string[];\n    readonly httpMethods?: readonly StaticAspectHttpMethod[];\n    readonly pathPrefixes?: readonly string[];\n    readonly operationPrefixes?: readonly string[];\n    readonly auth?: readonly (\"public\" | \"authenticated\" | \"permission\")[];\n    readonly transactional?: boolean;\n    readonly streaming?: boolean;\n    readonly ifEligible?: boolean;\n    readonly before?: readonly string[];\n    readonly after?: readonly string[];\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n}"
     },
     {
       "name": "ModuleMeta",
       "kind": "type",
-      "signature": "export interface ModuleMeta extends Required<Omit<ModuleOptions, \"exports\" | \"tags\" | \"aspects\" | \"resources\" | \"fabric\">> {\n    tags?: string[];\n    aspects: Array<Aspect | AnyAspect>;\n    resources?: Array<Type<unknown>>;\n    fabric?: ModuleFabricSpec;\n    exports: Token[];\n}"
+      "signature": "export interface ModuleMeta extends Required<Omit<ModuleOptions, \"exports\" | \"tags\" | \"aspects\" | \"resources\" | \"fabric\" | \"experimental\" | \"allowExperimental\">> {\n    tags?: string[];\n    aspects: Array<Aspect | AnyAspect>;\n    resources?: Array<Type<unknown>>;\n    fabric?: ModuleFabricSpec;\n    experimental?: string;\n    allowExperimental?: readonly string[];\n    exports: Token[];\n}"
     },
     {
       "name": "ModuleOptions",
       "kind": "type",
-      "signature": "export interface ModuleOptions {\n    name: string;\n    tags?: string[];\n    imports?: Array<Type<unknown>>;\n    providers?: Array<Provider | EnvironmentProviders>;\n    controllers?: Array<Type<unknown>>;\n    commands?: Array<Type<unknown>>;\n    jobs?: Array<Type<unknown>>;\n    queries?: Array<Type<unknown>>;\n    resources?: Array<Type<unknown>>;\n    aspects?: Array<Aspect | AnyAspect>;\n    fabric?: ModuleFabricSpec;\n    exports?: Token[];\n}"
+      "signature": "export interface ModuleOptions {\n    name: string;\n    tags?: string[];\n    imports?: Array<Type<unknown>>;\n    providers?: Array<Provider | EnvironmentProviders>;\n    controllers?: Array<Type<unknown>>;\n    commands?: Array<Type<unknown>>;\n    jobs?: Array<Type<unknown>>;\n    queries?: Array<Type<unknown>>;\n    resources?: Array<Type<unknown>>;\n    aspects?: Array<Aspect | AnyAspect>;\n    fabric?: ModuleFabricSpec;\n    experimental?: string;\n    allowExperimental?: readonly string[];\n    exports?: Token[];\n}"
     },
     {
       "name": "NavigationExtras",
@@ -2021,7 +2026,12 @@
     {
       "name": "StaticAspectMeta",
       "kind": "type",
-      "signature": "export interface StaticAspectMeta {\n    readonly effectKind?: StaticAspectEffectKind;\n    readonly role?: StaticAspectSemanticRole;\n    readonly order?: StaticAspectOrderMeta;\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n}"
+      "signature": "export interface StaticAspectMeta {\n    readonly effectKind?: StaticAspectEffectKind;\n    readonly role?: StaticAspectSemanticRole;\n    readonly order?: StaticAspectOrderMeta;\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n    readonly optionsStrategy?: StaticAspectOptionsStrategy;\n    readonly inheritable?: boolean;\n    readonly experimental?: string;\n}"
+    },
+    {
+      "name": "StaticAspectOptionsStrategy",
+      "kind": "type",
+      "signature": "export type StaticAspectOptionsStrategy = \"replace\" | \"merge\";"
     },
     {
       "name": "StaticAspectOrderMeta",

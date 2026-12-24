@@ -786,17 +786,19 @@ export function paramTypeTokenName(param: ParameterDeclaration, ctx: AnalysisCon
 export async function parseInjectableOptions(
   cls: ClassDeclaration,
   ctx?: AnalysisContext,
-): Promise<{ scope?: Scope; providedIn?: "root"; deps?: string[] } | undefined> {
+): Promise<{ scope?: Scope; providedIn?: "root"; deps?: string[]; experimental?: string } | undefined> {
   const dec = findDecorator(cls, "Injectable");
   if (!dec) return undefined;
   const obj = decoratorObjectArg(dec);
   if (!obj) return {};
   const scope = stringLiteralProp(obj, "scope");
   const providedIn = stringLiteralProp(obj, "providedIn");
+  const experimental = stringLiteralProp(obj, "experimental")?.trim();
   const depsExpr = getProp(obj, "deps");
   return {
     ...(scope && isScope(scope) ? { scope } : {}),
     ...(providedIn === "root" ? { providedIn } : {}),
+    ...(experimental ? { experimental } : {}),
     ...(depsExpr ? { deps: (await ts.asyncMap(arrayProp(obj, "deps"), async (el) => (ctx ? (await tokenNameOf(el, ctx)).name : nodeText(el)))) } : {}),
   };
 }
@@ -1622,6 +1624,102 @@ export async function parseAspectRefs(
     if (parsed) refs.push(parsed);
   }
   return refs;
+}
+
+/**
+ * Walks the `extends` heritage chain of a `@Controller`, `@Command`, or `@Job` class
+ * from furthest base ancestor to immediate parent, collecting static aspects marked
+ * `inheritable: true` from base decorator options (`@Controller/@Command/@Job({ aspects })`)
+ * or base `static readonly aspects = [...]` declarations (`declaredBy: "inherited"`).
+ */
+export async function collectInheritedClassAspects(
+  cls: ClassDeclaration,
+  ctx: AnalysisContext,
+): Promise<AspectRefNode[]> {
+  const ancestors: ClassDeclaration[] = [];
+  const visited = new Set<ClassDeclaration>([cls]);
+  let current: ClassDeclaration | undefined = cls;
+
+  while (current?.heritageClauses) {
+    let nextBase: ClassDeclaration | undefined;
+    for (const clause of current.heritageClauses) {
+      if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
+      const baseType = clause.types[0];
+      if (!baseType) continue;
+      let baseIdent: Identifier | undefined;
+      if (ts.isExpressionWithTypeArguments(baseType)) {
+        const baseExpr = unwrapForwardRef(baseType.expression);
+        baseIdent = ts.isIdentifier(baseExpr)
+          ? baseExpr
+          : ts.isPropertyAccessExpression(baseExpr) && ts.isIdentifier(baseExpr.name)
+            ? baseExpr.name
+            : undefined;
+      } else if (ts.isTypeReferenceNode(baseType)) {
+        baseIdent = ts.isIdentifier(baseType.typeName)
+          ? baseType.typeName
+          : ts.isIdentifier(baseType.typeName.right)
+            ? baseType.typeName.right
+            : undefined;
+      }
+      if (!baseIdent) continue;
+      const resolvedDecls = await resolveDeclaration(baseIdent, ctx);
+      const foundCls = resolvedDecls.find(ts.isClassDeclaration)
+        ?? ctx.classesByName.get(baseIdent.text)?.decl;
+      if (foundCls && !visited.has(foundCls)) {
+        visited.add(foundCls);
+        nextBase = foundCls;
+        break;
+      }
+    }
+    if (!nextBase) break;
+    ancestors.unshift(nextBase);
+    current = nextBase;
+  }
+
+  if (ancestors.length === 0) return [];
+
+  const inherited: AspectRefNode[] = [];
+  for (const baseCls of ancestors) {
+    const baseName = baseCls.name?.text ?? "<anonymous>";
+    const candidateAspectExprs: Expression[] = [];
+
+    for (const decName of ["Controller", "Command", "Job"] as const) {
+      const dec = findDecorator(baseCls, decName);
+      if (!dec) continue;
+      const arg0 = decoratorArguments(dec)[0];
+      if (arg0 && ts.isObjectLiteralExpression(arg0)) {
+        const aspExpr = getProp(arg0, "aspects");
+        if (aspExpr) candidateAspectExprs.push(aspExpr);
+      }
+    }
+
+    for (const member of baseCls.members) {
+      if (
+        ts.isPropertyDeclaration(member)
+        && (member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) ?? false)
+        && member.name !== undefined
+        && propertyName(member.name) === "aspects"
+        && member.initializer !== undefined
+      ) {
+        candidateAspectExprs.push(member.initializer);
+      }
+    }
+
+    for (const aspExpr of candidateAspectExprs) {
+      const refs = await parseAspectRefs(aspExpr, ctx, `base class ${baseName}`);
+      for (const ref of refs) {
+        if (ref.inheritable === true) {
+          inherited.push({
+            ...ref,
+            binding: "explicit",
+            declaredBy: "inherited",
+          });
+        }
+      }
+    }
+  }
+
+  return inherited;
 }
 
 export function parseSkipAspects(
