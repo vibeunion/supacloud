@@ -93,6 +93,18 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "POST /v1/storage/:project_ref/transform/video/frame",
     "POST /v1/storage/:project_ref/transform/video/frames",
     "GET /v1/storage/image-transform/health",
+    "GET /v1/storage/status",
+    "GET /v1/storage/default/buckets",
+    "GET /v1/storage/:project_ref/buckets",
+    "POST /v1/storage/:project_ref/buckets",
+    "GET /v1/storage/:project_ref/buckets/:bucket/files",
+    "GET /v1/storage/:project_ref/buckets/:bucket/files/content",
+    "DELETE /v1/storage/:project_ref/buckets/:bucket/files/content",
+    "GET /v1/storage/:project_ref/buckets/:bucket/files/public-url",
+    "DELETE /v1/storage/:project_ref/buckets/:bucket/files/:filename",
+    "POST /v1/storage/:project_ref/buckets/:bucket/upload",
+    "GET /v1/storage/:project_ref/render/image/public/:bucket/*key",
+    "GET /v1/storage/:project_ref/transform/:operation/:bucket/*key",
     "ANY /auth/v1",
     "ANY /auth/v1/",
     "ANY /auth/v1/*rest",
@@ -385,6 +397,7 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         .layer(TraceLayer::new_for_http());
     let router = crate::storage_compat::storage_compat_routes(router);
     let router = crate::storage_transform_routes::legacy_storage_transform_routes(router);
+    let router = crate::legacy_storage_compat_routes::legacy_storage_compat_routes(router);
     router.with_state(state)
 }
 
