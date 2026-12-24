@@ -21,7 +21,7 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
 
 1. **核心全量离线底座包 (`supacloud-offline-v<ver>-linux-<arch>.run` 与 `.tar.xz`)**
    - 内置全部 **12 个核心组件**：PostgreSQL 19（`supacloud-postgres-19.oci.tar`，含核心扩展）、Postrust、GoTrue、Realtime Gateway、Pingap、Management API、Edge Runtime、pgredis-runtime、Image Gateway、JIT Gateway、VictoriaLogs、Web Console。
-   - Image Gateway 同时内置标准版 `core/bin/supacloud-image` 与 ONNX 完整版 `core/bin/supacloud-image-onnx`（manifest 额外记录 `image-gateway-onnx`，约增加 25 MB 未压缩 / 7–9 MB 压缩体积）。ONNX 能力仍默认关闭，需在 image-service 环境显式设置 `IMGPROXY_ENABLE_ONNX=1` 并配置检测/分类模型路径后生效；模型文件不随核心包内置。
+   - Image Gateway 同时内置标准版 `core/bin/supacloud-image` 与 Candle 视觉完整版 `core/bin/supacloud-image-candle`（manifest 额外记录 `image-gateway-candle`，零 glibc 静态 musl 构建）。视觉推理默认关闭，需在 image-service 环境显式设置 `IMGPROXY_ENABLE_CANDLE=1` 并配置 `.safetensors` 检测/分类模型路径后生效；模型文件不随核心包内置。
    - 自带 `install.sh`、`bin/supacloudctl`、`systemd/*.service`（含 `systemd/external/*.service` 外部数据库单元模板）、`SUPACLOUD-OFFLINE-BUNDLE.json`、`SUPACLOUD-OFFLINE-BUNDLE.sig`（Ed25519 离线签名）与 `SHA256SUMS`。
    - 官方 `.run` 为单文件自解压安装包：内嵌静态 `unxz`（XZ Utils 5.8.4，0BSD 许可）与 `.tar.xz` 载荷，目标宿主机无需安装 `xz` 即可一条命令解压安装。
 2. **可选热插拔扩展包 (`addon-*.tar.xz` / `.tar.gz`，全部非必须)**

@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
-pub enum OnnxError {
+pub enum CandleError {
     #[error("model loading failed: {0}")]
     Model(String),
     #[error("image decode failed: {0}")]
@@ -114,7 +114,7 @@ impl SessionCache {
     }
 
     fn max_sessions() -> usize {
-        std::env::var("IMGPROXY_ONNX_MAX_SESSIONS")
+        std::env::var("IMGPROXY_CANDLE_MAX_SESSIONS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(DEFAULT_MAX_CACHED_SESSIONS)
@@ -162,13 +162,13 @@ fn sessions() -> &'static Mutex<SessionCache> {
     SESSIONS.get_or_init(|| Mutex::new(SessionCache::new()))
 }
 
-fn rayon_pool(threads: usize) -> Result<Arc<rayon::ThreadPool>, OnnxError> {
+fn rayon_pool(threads: usize) -> Result<Arc<rayon::ThreadPool>, CandleError> {
     static POOLS: OnceLock<Mutex<HashMap<usize, Arc<rayon::ThreadPool>>>> = OnceLock::new();
     let count = threads.clamp(1, 32);
     let pools = POOLS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = pools
-        .lock()
-        .map_err(|_| OnnxError::Inference("inference thread pool cache is poisoned".to_string()))?;
+    let mut guard = pools.lock().map_err(|_| {
+        CandleError::Inference("inference thread pool cache is poisoned".to_string())
+    })?;
     if let Some(pool) = guard.get(&count) {
         return Ok(Arc::clone(pool));
     }
@@ -177,7 +177,7 @@ fn rayon_pool(threads: usize) -> Result<Arc<rayon::ThreadPool>, OnnxError> {
             .num_threads(count)
             .build()
             .map_err(|error| {
-                OnnxError::Inference(format!("failed to create thread pool: {error}"))
+                CandleError::Inference(format!("failed to create thread pool: {error}"))
             })?,
     );
     guard.insert(count, Arc::clone(&pool));
@@ -188,17 +188,17 @@ fn read_model_bytes(
     model_path: &str,
     kind: &str,
     net_type: &str,
-) -> Result<(String, Vec<u8>), OnnxError> {
+) -> Result<(String, Vec<u8>), CandleError> {
     let path = Path::new(model_path);
     if !path.is_file() {
-        return Err(OnnxError::Model(format!(
+        return Err(CandleError::Model(format!(
             "model file does not exist: {model_path}"
         )));
     }
     let metadata = std::fs::metadata(path)
-        .map_err(|error| OnnxError::Model(format!("failed to stat model file: {error}")))?;
+        .map_err(|error| CandleError::Model(format!("failed to stat model file: {error}")))?;
     if metadata.len() > MAX_MODEL_FILE_BYTES {
-        return Err(OnnxError::Model(format!(
+        return Err(CandleError::Model(format!(
             "model file exceeds {MAX_MODEL_FILE_BYTES} byte limit: {model_path}"
         )));
     }
@@ -220,7 +220,7 @@ fn read_model_bytes(
         }
     }
     let bytes = std::fs::read(path)
-        .map_err(|error| OnnxError::Model(format!("failed to read model file: {error}")))?;
+        .map_err(|error| CandleError::Model(format!("failed to read model file: {error}")))?;
     Ok((key, bytes))
 }
 
@@ -229,7 +229,7 @@ fn load_model_cached<F>(
     model_path: &str,
     net_type: &str,
     build: F,
-) -> Result<Arc<CachedModel>, OnnxError>
+) -> Result<Arc<CachedModel>, CandleError>
 where
     F: FnOnce(Vec<u8>) -> Result<CachedModel, String>,
 {
@@ -237,21 +237,21 @@ where
     {
         let mut cache = sessions()
             .lock()
-            .map_err(|_| OnnxError::Model("model cache is poisoned".to_string()))?;
+            .map_err(|_| CandleError::Model("model cache is poisoned".to_string()))?;
         if let Some(model) = cache.get(&key) {
             return Ok(model);
         }
     }
     let bytes = if bytes.is_empty() {
         std::fs::read(model_path)
-            .map_err(|error| OnnxError::Model(format!("failed to read model file: {error}")))?
+            .map_err(|error| CandleError::Model(format!("failed to read model file: {error}")))?
     } else {
         bytes
     };
-    let built = Arc::new(build(bytes).map_err(OnnxError::Model)?);
+    let built = Arc::new(build(bytes).map_err(CandleError::Model)?);
     let mut cache = sessions()
         .lock()
-        .map_err(|_| OnnxError::Model("model cache is poisoned".to_string()))?;
+        .map_err(|_| CandleError::Model("model cache is poisoned".to_string()))?;
     if let Some(existing) = cache.get(&key) {
         return Ok(existing);
     }
@@ -259,7 +259,7 @@ where
     Ok(built)
 }
 
-fn load_detection_model(model_path: &str, net_type: &str) -> Result<Arc<CachedModel>, OnnxError> {
+fn load_detection_model(model_path: &str, net_type: &str) -> Result<Arc<CachedModel>, CandleError> {
     load_model_cached("det", model_path, net_type, |bytes| {
         let device = select_device()?;
         DetectionModel::load(bytes, net_type, &device).map(|m| CachedModel::Detection(Box::new(m)))
@@ -269,7 +269,7 @@ fn load_detection_model(model_path: &str, net_type: &str) -> Result<Arc<CachedMo
 fn load_classification_model(
     model_path: &str,
     net_type: &str,
-) -> Result<Arc<CachedModel>, OnnxError> {
+) -> Result<Arc<CachedModel>, CandleError> {
     load_model_cached("cls", model_path, net_type, |bytes| {
         let device = select_device()?;
         ClassificationModel::load(bytes, net_type, &device).map(CachedModel::Classification)
@@ -304,13 +304,13 @@ impl Drop for InferenceSlotGuard {
     }
 }
 
-fn acquire_inference_slot() -> Result<InferenceSlotGuard, OnnxError> {
-    let limit = std::env::var("IMGPROXY_ONNX_MAX_CONCURRENCY")
+fn acquire_inference_slot() -> Result<InferenceSlotGuard, CandleError> {
+    let limit = std::env::var("IMGPROXY_CANDLE_MAX_CONCURRENCY")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(DEFAULT_MAX_CONCURRENT_INFERENCE)
         .clamp(1, 64);
-    let timeout_ms = std::env::var("IMGPROXY_ONNX_QUEUE_TIMEOUT_MS")
+    let timeout_ms = std::env::var("IMGPROXY_CANDLE_QUEUE_TIMEOUT_MS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(5_000)
@@ -324,7 +324,7 @@ fn acquire_inference_slot() -> Result<InferenceSlotGuard, OnnxError> {
     while *active >= limit {
         let now = std::time::Instant::now();
         if now >= deadline {
-            return Err(OnnxError::Busy(format!(
+            return Err(CandleError::Busy(format!(
                 "timed out after {timeout_ms}ms waiting for an inference slot"
             )));
         }
@@ -335,7 +335,7 @@ fn acquire_inference_slot() -> Result<InferenceSlotGuard, OnnxError> {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         active = guard;
         if wait_result.timed_out() && *active >= limit {
-            return Err(OnnxError::Busy(format!(
+            return Err(CandleError::Busy(format!(
                 "timed out after {timeout_ms}ms waiting for an inference slot"
             )));
         }
@@ -344,12 +344,12 @@ fn acquire_inference_slot() -> Result<InferenceSlotGuard, OnnxError> {
     Ok(InferenceSlotGuard)
 }
 
-fn decode_rgb(input: &[u8]) -> Result<image::RgbImage, OnnxError> {
+fn decode_rgb(input: &[u8]) -> Result<image::RgbImage, CandleError> {
     ImageReader::new(std::io::Cursor::new(input))
         .with_guessed_format()
-        .map_err(|error| OnnxError::Decode(error.to_string()))?
+        .map_err(|error| CandleError::Decode(error.to_string()))?
         .decode()
-        .map_err(|error| OnnxError::Decode(error.to_string()))
+        .map_err(|error| CandleError::Decode(error.to_string()))
         .map(|img| img.to_rgb8())
 }
 
@@ -404,7 +404,7 @@ fn prepare_image_tensor(
     swap_rb: bool,
     normalization: &str,
     letterbox: bool,
-) -> Result<(ImageTensor, ImageMapping), OnnxError> {
+) -> Result<(ImageTensor, ImageMapping), CandleError> {
     let width = width.max(1);
     let height = height.max(1);
     const MAX_INPUT_ELEMENTS: usize = 16_000_000;
@@ -412,7 +412,7 @@ fn prepare_image_tensor(
         .saturating_mul(height as usize)
         .saturating_mul(3);
     if input_elements > MAX_INPUT_ELEMENTS {
-        return Err(OnnxError::Inference(format!(
+        return Err(CandleError::Inference(format!(
             "input tensor too large: {width}x{height} exceeds {MAX_INPUT_ELEMENTS} elements"
         )));
     }
@@ -628,13 +628,13 @@ fn detect_with_dimensions(
     config: &DetectConfig<'_>,
     input_width: u32,
     input_height: u32,
-) -> Result<Vec<Detection>, OnnxError> {
+) -> Result<Vec<Detection>, CandleError> {
     let _slot = acquire_inference_slot()?;
     let model = load_detection_model(config.model_path, config.net_type)?;
     let det_model = match model.as_ref() {
         CachedModel::Detection(m) => m,
         CachedModel::Classification(_) => {
-            return Err(OnnxError::Model(
+            return Err(CandleError::Model(
                 "cached model entry is not a detection model".to_string(),
             ));
         }
@@ -649,13 +649,13 @@ fn detect_with_dimensions(
         config.normalization,
         config.letterbox,
     )?;
-    let device = select_device().map_err(OnnxError::Inference)?;
+    let device = select_device().map_err(CandleError::Inference)?;
     let tensor = Tensor::from_vec(img_tensor.data, img_tensor.shape.as_slice(), &device)
-        .map_err(|error| OnnxError::Inference(error.to_string()))?;
+        .map_err(|error| CandleError::Inference(error.to_string()))?;
     let pool = rayon_pool(config.threads)?;
     let (num_classes, shape, values) = pool
         .install(|| det_model.forward(&tensor))
-        .map_err(OnnxError::Inference)?;
+        .map_err(CandleError::Inference)?;
     let detections = decode_yolov8_output(
         &values,
         &shape,
@@ -663,14 +663,14 @@ fn detect_with_dimensions(
         &mapping,
         config.confidence_threshold,
     )
-    .ok_or(OnnxError::Output)?;
+    .ok_or(CandleError::Output)?;
     Ok(nms(detections, config.nms_threshold))
 }
 
 pub fn detect_with_config(
     input: &[u8],
     config: &DetectConfig<'_>,
-) -> Result<Vec<Detection>, OnnxError> {
+) -> Result<Vec<Detection>, CandleError> {
     let input_size = config.input_size.max(32);
     detect_with_dimensions(input, config, input_size, input_size)
 }
@@ -678,13 +678,13 @@ pub fn detect_with_config(
 pub fn classify_with_config(
     input: &[u8],
     config: &ClassifyConfig<'_>,
-) -> Result<Vec<Classification>, OnnxError> {
+) -> Result<Vec<Classification>, CandleError> {
     let _slot = acquire_inference_slot()?;
     let model = load_classification_model(config.model_path, config.net_type)?;
     let cls_model = match model.as_ref() {
         CachedModel::Classification(m) => m,
         CachedModel::Detection(_) => {
-            return Err(OnnxError::Model(
+            return Err(CandleError::Model(
                 "cached model entry is not a classification model".to_string(),
             ));
         }
@@ -692,22 +692,22 @@ pub fn classify_with_config(
     let size = config.input_size.max(cls_model.min_input_size());
     let (img_tensor, _) =
         prepare_image_tensor(input, size, size, false, config.normalization, false)?;
-    let device = select_device().map_err(OnnxError::Inference)?;
+    let device = select_device().map_err(CandleError::Inference)?;
     let tensor = Tensor::from_vec(img_tensor.data, img_tensor.shape.as_slice(), &device)
-        .map_err(|error| OnnxError::Inference(error.to_string()))?;
+        .map_err(|error| CandleError::Inference(error.to_string()))?;
     let pool = rayon_pool(config.threads)?;
     let (shape, values) = pool
         .install(|| cls_model.forward(&tensor))
-        .map_err(OnnxError::Inference)?;
+        .map_err(CandleError::Inference)?;
     let elements = shape
         .iter()
         .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
-        .ok_or(OnnxError::Output)?;
+        .ok_or(CandleError::Output)?;
     if elements == 0 || elements > MAX_OUTPUT_ELEMENTS || elements != values.len() {
-        return Err(OnnxError::Output);
+        return Err(CandleError::Output);
     }
     if values.iter().any(|value| !value.is_finite()) {
-        return Err(OnnxError::Output);
+        return Err(CandleError::Output);
     }
     let output_type = config.output_type.trim().to_ascii_lowercase();
     let all_probabilities = values.iter().all(|v| (0.0..=1.0).contains(v));
@@ -715,7 +715,7 @@ pub fn classify_with_config(
         "logits" => true,
         "probabilities" => false,
         "auto" => !all_probabilities,
-        _ => return Err(OnnxError::Output),
+        _ => return Err(CandleError::Output),
     };
     let scores: Vec<f32> = if use_softmax {
         let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -746,7 +746,7 @@ pub fn detect(
     input_height: u32,
     threads: usize,
     confidence_threshold: f32,
-) -> Result<Vec<Detection>, OnnxError> {
+) -> Result<Vec<Detection>, CandleError> {
     detect_with_dimensions(
         input,
         &DetectConfig {
@@ -773,7 +773,7 @@ pub fn classify(
     input_width: u32,
     input_height: u32,
     threads: usize,
-) -> Result<Vec<Classification>, OnnxError> {
+) -> Result<Vec<Classification>, CandleError> {
     classify_with_config(
         input,
         &ClassifyConfig {
@@ -915,7 +915,7 @@ mod tests {
         let path2 = p2.to_string_lossy().into_owned();
         let path3 = p3.to_string_lossy().into_owned();
 
-        std::env::set_var("IMGPROXY_ONNX_MAX_SESSIONS", "2");
+        std::env::set_var("IMGPROXY_CANDLE_MAX_SESSIONS", "2");
         {
             let mut cache = sessions().lock().expect("session cache");
             cache.entries.clear();
@@ -936,7 +936,7 @@ mod tests {
             assert!(cache.entries.keys().any(|key| key.contains(&path3)));
             assert!(!cache.entries.keys().any(|key| key.contains(&path2)));
         }
-        std::env::remove_var("IMGPROXY_ONNX_MAX_SESSIONS");
+        std::env::remove_var("IMGPROXY_CANDLE_MAX_SESSIONS");
     }
 
     #[test]

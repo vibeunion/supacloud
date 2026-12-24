@@ -1,7 +1,7 @@
-#![cfg(feature = "onnx")]
+#![cfg(feature = "candle")]
 #![allow(clippy::too_many_arguments)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::body::to_bytes;
@@ -290,14 +290,6 @@ fn write_tiny_convnext_rgb(path: &Path) {
     b.write_to(path);
 }
 
-fn legacy_onnx_fixture(name: &str) -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../image-core/tests/fixtures/onnx")
-        .join(name)
-        .to_string_lossy()
-        .into_owned()
-}
-
 fn base_config() -> ImgproxyConfig {
     ImgproxyConfig {
         keys: vec![hex::decode(KEY_HEX).expect("key")],
@@ -314,7 +306,7 @@ fn candle_config(dir: &Path) -> ImgproxyConfig {
     write_tiny_resnet_rgb(&cls);
 
     let mut config = base_config();
-    config.enable_onnx = true;
+    config.enable_candle = true;
     config.object_detection_model_path = det.to_string_lossy().into_owned();
     config.object_detection_net_type = "yolov8".to_string();
     config.object_detection_net_size = 32;
@@ -478,9 +470,9 @@ async fn candle_detection_info_and_processing_use_real_yolov8_model() {
     assert!(info["crop"]["width"].as_f64().is_some());
     assert!(info["crop"]["height"].as_f64().is_some());
 
-    // Feature remains explicit: model path without enable_onnx is rejected.
+    // Feature remains explicit: model path without enable_candle is rejected.
     let mut disabled = config.clone();
-    disabled.enable_onnx = false;
+    disabled.enable_candle = false;
     let req = sign(&disabled, &format!("/rs:fill:16:16/g:obj/f:png/{src}"));
     let (status, _, _) = exec(&disabled, Method::GET, &req, HeaderMap::new()).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -623,10 +615,12 @@ async fn candle_info_detection_uses_selected_animation_page() {
 }
 
 #[tokio::test]
-async fn candle_gateway_rejects_legacy_onnx_file_with_422() {
+async fn candle_gateway_rejects_invalid_weights_file_with_422() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = candle_config(dir.path());
-    config.classification_model_path = legacy_onnx_fixture("classifier_pairs.onnx");
+    let invalid = dir.path().join("invalid.bin");
+    std::fs::write(&invalid, b"not-a-safetensors-file").expect("write invalid weights");
+    config.classification_model_path = invalid.to_string_lossy().into_owned();
     let red = solid_png(32, 32, [255, 0, 0]);
     let src = data_source(&red, "image/png", "png");
     let path = format!("/cl:1/{src}");

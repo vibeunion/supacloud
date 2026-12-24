@@ -36,7 +36,7 @@ fn inspect_safetensors_shapes(
 ) -> std::result::Result<HashMap<String, Vec<usize>>, String> {
     let st = SliceSafetensors::new(bytes).map_err(|error| {
         format!(
-            "failed to parse .safetensors weights ({error}); arbitrary .onnx files are not supported by the pure-Rust Candle backend"
+            "failed to parse .safetensors weights ({error}); Candle requires .safetensors model weights"
         )
     })?;
     let mut shapes = HashMap::new();

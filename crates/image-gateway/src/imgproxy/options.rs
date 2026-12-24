@@ -63,7 +63,7 @@ fn require_object_detection(config: &ImgproxyConfig) -> Result<(), GatewayError>
         Ok(())
     } else {
         Err(GatewayError::unprocessable(
-            "object detection requires ONNX build (supacloud-image-onnx), IMGPROXY_ENABLE_ONNX=1, and IMGPROXY_OBJECT_DETECTION_NET",
+            "object detection requires Candle build (supacloud-image-candle), IMGPROXY_ENABLE_CANDLE=1, and IMGPROXY_OBJECT_DETECTION_NET",
         ))
     }
 }
@@ -243,7 +243,7 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
         keep_c2pa: config.keep_c2pa,
         object_detection_model_path: (!config.object_detection_model_path.is_empty())
             .then(|| config.object_detection_model_path.clone()),
-        onnx_threads: Some(config.onnx_threads),
+        candle_threads: Some(config.candle_threads),
         object_detection_confidence: Some(config.object_detection_confidence),
         watermark_font_path: config.watermark_font_path.clone(),
         watermark_opacity: config.watermark_opacity,
@@ -1334,7 +1334,7 @@ pub fn parse_info_options(
                 if top_k > 0 {
                     if !config.classification_ready() {
                         return Err(GatewayError::unprocessable(
-                            "classify requires ONNX build (supacloud-image-onnx), IMGPROXY_ENABLE_ONNX=1, and IMGPROXY_CLASSIFICATION_NET",
+                            "classify requires Candle build (supacloud-image-candle), IMGPROXY_ENABLE_CANDLE=1, and IMGPROXY_CLASSIFICATION_NET",
                         ));
                     }
                     options.classify = true;

@@ -1,19 +1,11 @@
-#![cfg(feature = "onnx")]
+#![cfg(feature = "candle")]
 
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder, RgbaImage};
-use std::path::{Path, PathBuf};
-use supacloud_image_core::onnx::{
+use std::path::Path;
+use supacloud_image_core::candle::{
     classify_with_config, detect_with_config, ClassifyConfig, DetectConfig,
 };
-
-fn legacy_onnx_fixture(name: &str) -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/onnx")
-        .join(name)
-        .to_string_lossy()
-        .into_owned()
-}
 
 fn solid_png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     let mut image = RgbaImage::new(width, height);
@@ -494,9 +486,14 @@ fn resnet_and_convnext_classification_and_output_modes() {
 }
 
 #[test]
-fn rejects_missing_model_legacy_onnx_and_unsupported_arch() {
+fn rejects_missing_model_invalid_weights_and_unsupported_arch() {
     let img = solid_png(32, 32, [128, 128, 128]);
-    let missing = legacy_onnx_fixture("does-not-exist.safetensors");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir
+        .path()
+        .join("does-not-exist.safetensors")
+        .to_string_lossy()
+        .into_owned();
     let det_err = detect_with_config(
         &img,
         &DetectConfig {
@@ -516,11 +513,13 @@ fn rejects_missing_model_legacy_onnx_and_unsupported_arch() {
     .expect_err("missing model must fail");
     assert!(det_err.to_string().contains("model file does not exist"));
 
-    let legacy_onnx = legacy_onnx_fixture("classifier_pairs.onnx");
-    let onnx_err = classify_with_config(
+    let invalid_weights = dir.path().join("invalid.bin");
+    std::fs::write(&invalid_weights, b"not-a-safetensors-file").expect("write invalid weights");
+    let invalid_str = invalid_weights.to_string_lossy().into_owned();
+    let invalid_err = classify_with_config(
         &img,
         &ClassifyConfig {
-            model_path: &legacy_onnx,
+            model_path: &invalid_str,
             net_type: "auto",
             input_size: 32,
             threads: 1,
@@ -529,13 +528,12 @@ fn rejects_missing_model_legacy_onnx_and_unsupported_arch() {
             output_type: "auto",
         },
     )
-    .expect_err("legacy .onnx file must be rejected");
+    .expect_err("invalid weights file must be rejected");
     assert!(
-        onnx_err.to_string().contains(".safetensors"),
-        "unexpected error: {onnx_err}"
+        invalid_err.to_string().contains(".safetensors"),
+        "unexpected error: {invalid_err}"
     );
 
-    let dir = tempfile::tempdir().expect("tempdir");
     let resnet_path = dir.path().join("tiny_resnet.safetensors");
     write_tiny_resnet_rgb(&resnet_path, 4, None);
     let resnet_str = resnet_path.to_string_lossy().into_owned();

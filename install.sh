@@ -5199,12 +5199,12 @@ install_image_service_binary() {
     local variant="${SUPACLOUD_IMAGE_VARIANT:-standard}"
     supacloud_resolve_artifact_policy || return 1
     local prefix="supacloud-image"
-    local banner_re='supacloud-image .* \(rust(\+onnx)?\)'
+    local banner_re='supacloud-image .* \(rust(\+candle)?\)'
     local -a build_flags=()
-    if [[ "$variant" == "onnx" ]]; then
-        prefix="supacloud-image-onnx"
-        banner_re='supacloud-image .* \(rust\+onnx\)'
-        build_flags=(--onnx --outfile supacloud-image-onnx)
+    if [[ "$variant" == "candle" ]]; then
+        prefix="supacloud-image-candle"
+        banner_re='supacloud-image .* \(rust\+candle\)'
+        build_flags=(--candle --outfile supacloud-image-candle)
     fi
 
     local release_candidate=""

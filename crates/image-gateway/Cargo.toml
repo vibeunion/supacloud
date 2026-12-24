@@ -15,10 +15,9 @@ path = "src/main.rs"
 
 [features]
 default = []
-onnx = ["supacloud-image-core/onnx"]
-candle = ["onnx"]
-cuda = ["onnx", "supacloud-image-core/cuda"]
-metal = ["onnx", "supacloud-image-core/metal"]
+candle = ["supacloud-image-core/candle"]
+cuda = ["candle", "supacloud-image-core/cuda"]
+metal = ["candle", "supacloud-image-core/metal"]
 pdfium = ["supacloud-image-core/pdfium"]
 
 [dependencies]

@@ -156,7 +156,7 @@ pub(super) fn apply_filters(
     }
 
     if let Some(ref bd) = options.blur_detections {
-        let dets = run_onnx_detections(&img, options)?;
+        let dets = run_candle_detections(&img, options)?;
         let matched: Vec<_> = dets
             .into_iter()
             .filter(|d| {
@@ -173,7 +173,7 @@ pub(super) fn apply_filters(
 
     if let Some(ref dd) = options.draw_detections {
         if dd.enabled {
-            let dets = run_onnx_detections(&img, options)?;
+            let dets = run_candle_detections(&img, options)?;
             let matched: Vec<_> = dets
                 .into_iter()
                 .filter(|d| {

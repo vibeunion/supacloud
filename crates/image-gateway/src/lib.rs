@@ -17,12 +17,12 @@ pub mod server;
 pub mod types;
 pub mod watermark;
 
-#[cfg(feature = "onnx")]
+#[cfg(feature = "candle")]
 pub const VERSION_BANNER: &str = concat!(
     "supacloud-image ",
     env!("CARGO_PKG_VERSION"),
-    " (rust+onnx)"
+    " (rust+candle)"
 );
 
-#[cfg(not(feature = "onnx"))]
+#[cfg(not(feature = "candle"))]
 pub const VERSION_BANNER: &str = concat!("supacloud-image ", env!("CARGO_PKG_VERSION"), " (rust)");

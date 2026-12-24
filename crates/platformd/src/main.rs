@@ -28,9 +28,9 @@ use support::{ensure_default_ssl_cert_file, unsupported_role};
 use supacloud_ops_tooling::{
     backup_acceptance, branch_clone, control_plane_safety, doctor_health, fault_drill,
     host_install_upgrade, host_maintenance_cli, infra_cli, linux_acceptance, offline_bundle,
-    offline_bundle_verify, onnx_fixtures, pg_major_upgrade, pigsty_hba, realtime_slot_isolation,
-    release_manifest, self_host_env, sigstore_bundle, single_node_acceptance, supacloudctl,
-    upgrade_lock, worker_acceptance,
+    offline_bundle_verify, pg_major_upgrade, pigsty_hba, realtime_slot_isolation, release_manifest,
+    self_host_env, sigstore_bundle, single_node_acceptance, supacloudctl, upgrade_lock,
+    worker_acceptance,
 };
 
 fn role_for(personality: DaemonPersonality) -> &'static str {
@@ -189,13 +189,6 @@ fn main() {
         #[cfg(feature = "role-ops-tooling")]
         DaemonPersonality::RealtimeSlotIsolation => {
             exit_on_coded_err(realtime_slot_isolation::run_realtime_slot_isolation_cli(
-                &forwarded_args,
-            ));
-            return;
-        }
-        #[cfg(feature = "role-ops-tooling")]
-        DaemonPersonality::GenerateOnnxFixtures => {
-            exit_on_err(onnx_fixtures::run_generate_onnx_fixtures_cli(
                 &forwarded_args,
             ));
             return;

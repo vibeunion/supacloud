@@ -5,7 +5,7 @@ name: Rust Services
 #
 # PRs run rust-fmt, rust-clippy, and 4 domain-grouped rust-test jobs sharing a
 # single rust-cache key (avoiding both 24x duplication and single-job OOM/link
-# spikes). Heavy release LTO builds and ONNX feature builds run only on
+# spikes). Heavy release LTO builds and Candle feature builds run only on
 # main/dev pushes, nightly schedules, or manual workflow_dispatch.
 
 on:
@@ -27,7 +27,7 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/rust.yml"
   schedule:
-    # Nightly ONNX & release verification at 02:30 UTC
+    # Nightly Candle & release verification at 02:30 UTC
     - cron: "30 2 * * *"
   workflow_dispatch:
 
@@ -188,8 +188,8 @@ jobs:
         working-directory: crates
         run: cargo test --locked ${{ matrix.packages }}
 
-  rust-onnx:
-    name: Rust ONNX Variant (Push / Nightly)
+  rust-candle:
+    name: Rust Candle Variant (Push / Nightly)
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -207,13 +207,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates -> target
-          shared-key: rust-workspace-onnx
+          shared-key: rust-workspace-candle
 
-      - name: Lint and test ONNX image crates
+      - name: Lint and test Candle image crates
         working-directory: crates
         run: |
-          cargo clippy -p supacloud-image-core -p supacloud-image-gateway --all-targets --locked --features onnx -- -D warnings
-          cargo test -p supacloud-image-core -p supacloud-image-gateway --locked --features onnx
+          cargo clippy -p supacloud-image-core -p supacloud-image-gateway --all-targets --locked --features candle -- -D warnings
+          cargo test -p supacloud-image-core -p supacloud-image-gateway --locked --features candle
 
   rust-release-build:
     name: Rust Release Binaries (Push / Dispatch)

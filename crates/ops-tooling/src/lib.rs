@@ -16,7 +16,6 @@ pub mod infra_cli;
 pub mod linux_acceptance;
 pub mod offline_bundle;
 pub mod offline_bundle_verify;
-pub mod onnx_fixtures;
 pub mod pg_major_upgrade;
 pub mod pigsty_hba;
 pub mod realtime_slot_isolation;
