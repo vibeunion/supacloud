@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.171.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.171.0...management-api-v0.171.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **release:** build non-ONNX Linux release binaries as static musl ([#3477](https://github.com/vibeunion/supacloud/issues/3477)) ([587188e](https://github.com/vibeunion/supacloud/commit/587188ec04291a8b292db792efe89794e2cce24b))
+
 ## [0.171.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.5.0...management-api-v0.171.0) (2026-12-24)
 
 
