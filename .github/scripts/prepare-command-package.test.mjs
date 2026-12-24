@@ -77,11 +77,12 @@ const recoveryInput = {
 };
 const recoveryCommit = 'a'.repeat(40);
 /**
- * @param {{ commit?: string, unmerged?: boolean, version?: string, release?: Record<string, unknown> }} [overrides]
+ * @param {{ commit?: string, head?: string, unmerged?: boolean, version?: string, release?: Record<string, unknown> }} [overrides]
  * @returns {(command: string, args: readonly string[]) => string}
  */
 function recoveryRunner(overrides = {}) {
   return (command, args) => {
+    if (command === 'git' && args[0] === 'rev-parse' && args[1] === 'HEAD') return overrides.head ?? recoveryCommit;
     if (command === 'git' && args[0] === 'rev-parse') return overrides.commit ?? recoveryCommit;
     if (command === 'git' && args[0] === 'merge-base') {
       assert.deepEqual(args, ['merge-base', '--is-ancestor', recoveryCommit, 'HEAD']);
@@ -120,10 +121,20 @@ test('Management recovery rejects unmerged commits, mismatched versions and occu
     { release: { tagName: 'management-api-v0.86.0' } },
   ]) assert.throws(() => resolveManagementRecovery(recoveryInput, recoveryRunner(overrides)));
 });
-test('Management recovery fails closed when the signing workflow is newer than the tagged source', () => {
+test('Management recovery accepts historical tagged sources signed by the current main workflow', () => {
+  const historicalWorkflowCommit = 'b'.repeat(40);
+  assert.deepEqual(
+    resolveManagementRecovery(
+      { ...recoveryInput, workflowCommit: historicalWorkflowCommit },
+      recoveryRunner({ head: historicalWorkflowCommit }),
+    ),
+    { tag: recoveryInput.tag, sourceCommit: recoveryCommit },
+  );
+});
+test('Management recovery fails closed when checkout does not match the signing workflow commit', () => {
   assert.throws(
     () => resolveManagementRecovery({ ...recoveryInput, workflowCommit: 'b'.repeat(40) }, recoveryRunner()),
-    /provenance protocol upgrade/,
+    /checkout must match the signing workflow commit/,
   );
 });
 test('Management recovery pins source and preserves signed non-overwriting publication', () => {
@@ -133,7 +144,7 @@ test('Management recovery pins source and preserves signed non-overwriting publi
   const management = workflow.split('  publish-management-api-binaries:')[1]?.split('  publish-edge-runtime-binaries:')[0] ?? '';
   assert.match(management, /--source-commit "\$\(git rev-parse HEAD\)"/);
   assert.match(management, /uses: actions\/attest-build-provenance@v4/);
-  assert.match(management, /--source-digest "\$\(git rev-parse HEAD\)"/);
+  assert.match(management, /--source-digest "\$\{\{ github\.sha \}\}"/);
   assert.ok(management.indexOf('name: Verify recovered assets') < management.indexOf('name: Upload binaries'));
   const recoveryUpload = management.split('if [[ -n "$RECOVERY_TAG" ]]; then')[1]?.split('else')[0] ?? '';
   assert.match(recoveryUpload, /refs\/tags\/\$RELEASE_TAG\^\{commit\}/);

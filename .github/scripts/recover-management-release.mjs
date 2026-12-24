@@ -37,8 +37,9 @@ export function resolveManagementRecovery(input, run = execute) {
   }
   const sourceCommit = run('git', ['rev-parse', '--verify', `refs/tags/${input.tag}^{commit}`]);
   if (!/^[0-9a-f]{40}$/.test(sourceCommit)) throw new Error('Invalid release commit');
-  if (sourceCommit !== input.workflowCommit) {
-    throw new Error('Historical recovery requires a provenance protocol upgrade: the tag commit differs from the signing workflow commit');
+  if (typeof input.workflowCommit !== 'string' || !/^[0-9a-f]{40}$/.test(input.workflowCommit)
+    || run('git', ['rev-parse', 'HEAD']) !== input.workflowCommit) {
+    throw new Error('Recovery checkout must match the signing workflow commit');
   }
   run('git', ['merge-base', '--is-ancestor', sourceCommit, 'HEAD']);
   const manifest = JSON.parse(run('git', ['show', `${sourceCommit}:crates/platformd/package.json`]));
