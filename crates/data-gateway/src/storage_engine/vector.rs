@@ -832,20 +832,17 @@ async fn list_vector_buckets(
     Ok(Json(Value::Object(object)).into_response())
 }
 
-fn validate_index_input(
-    body: &Value,
-) -> Result<
-    (
-        String,
-        String,
-        i32,
-        String,
-        String,
-        Option<i32>,
-        Option<Value>,
-    ),
-    Response,
-> {
+type ValidatedIndexInput = (
+    String,
+    String,
+    i32,
+    String,
+    String,
+    Option<i32>,
+    Option<Value>,
+);
+
+fn validate_index_input(body: &Value) -> Result<ValidatedIndexInput, Response> {
     let bucket = validate_resource_name(body.get("vectorBucketName"), "vectorBucketName")?;
     let index_name = validate_resource_name(body.get("indexName"), "indexName")?;
     if body.get("dataType").and_then(Value::as_str) != Some("float32") {
@@ -908,7 +905,7 @@ fn validate_index_input(
                 };
                 let unique: std::collections::BTreeSet<_> =
                     items.iter().filter_map(Value::as_str).collect();
-                let valid = items.len() >= 1
+                let valid = !items.is_empty()
                     && items.len() <= 10
                     && unique.len() == items.len()
                     && items.iter().all(|item| {
@@ -1516,7 +1513,7 @@ async fn list_vectors(
         .filter(|record| {
             after
                 .as_deref()
-                .map_or(true, |after_key| record.key.as_str() > after_key)
+                .is_none_or(|after_key| record.key.as_str() > after_key)
         })
         .collect::<Vec<_>>();
     vectors.sort_by(|left, right| left.key.cmp(&right.key));

@@ -1116,7 +1116,8 @@ mod tests {
             MemoryAuditSink, StudioSessionManager,
         };
 
-        let captured: Arc<Mutex<Vec<(String, Option<String>, Option<String>, Vec<u8>)>>> =
+        type CapturedStorageLegacyRequest = (String, Option<String>, Option<String>, Vec<u8>);
+        let captured: Arc<Mutex<Vec<CapturedStorageLegacyRequest>>> =
             Arc::new(Mutex::new(Vec::new()));
         let captured_for_route = Arc::clone(&captured);
         let upstream = Router::new().route(
