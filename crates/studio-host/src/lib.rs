@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod cli_auth_flows;
 pub mod config;
 pub mod grafana_proxy;
 pub mod mcp_server;
@@ -10,6 +11,9 @@ pub mod server;
 pub mod static_assets;
 pub mod studio_auth;
 pub mod ws_bus;
+
+#[cfg(test)]
+mod parity_contract_tests;
 
 pub use config::{
     resolve_web_console_dir, StudioHostConfig, DEFAULT_STUDIO_HOST_BIND,

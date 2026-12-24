@@ -18,7 +18,7 @@ pub struct LoginRequestBody {
     pub password: String,
 }
 
-fn json_err(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+pub(crate) fn json_err(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     let msg = message.into();
     (
         status,
@@ -361,7 +361,7 @@ pub async fn post_cli_logout(
         .into_response()
 }
 
-async fn require_studio_platform_admin(
+pub(crate) async fn require_studio_platform_admin(
     state: &StudioHostState,
     method: &Method,
     uri: &Uri,
