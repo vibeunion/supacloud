@@ -3,7 +3,7 @@
 # the configured baseline (default: 2.28).
 #
 # Usage:
-#   bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static] [--skip-pattern '*onnx*'] <file_or_dir>...
+#   bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static] [--skip-pattern <glob>] <file_or_dir>...
 #
 # Exit codes:
 #   0  All inspected ELF binaries satisfy GLIBC <= max_glibc (or are statically linked)

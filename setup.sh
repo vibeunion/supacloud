@@ -235,8 +235,8 @@ download_binaries() {
         exit 1
     fi
 
-    if [[ "${SUPACLOUD_IMAGE_VARIANT:-standard}" == "onnx" ]]; then
-        IMAGE_BIN_NAME="${IMAGE_BIN_NAME/supacloud-image-/supacloud-image-onnx-}"
+    if [[ "${SUPACLOUD_IMAGE_VARIANT:-standard}" == "candle" ]]; then
+        IMAGE_BIN_NAME="${IMAGE_BIN_NAME/supacloud-image-/supacloud-image-candle-}"
     fi
 
     mkdir -p dist

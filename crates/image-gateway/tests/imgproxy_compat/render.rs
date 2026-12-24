@@ -252,7 +252,7 @@ async fn imgproxy_local_filesystem_boundary_svg_hashsum_and_disposition() {
 }
 
 #[tokio::test]
-async fn imgproxy_info_icc_c2pa_and_onnx_feature_gate() {
+async fn imgproxy_info_icc_c2pa_and_candle_feature_gate() {
     let config = base_config();
     let png = make_png(48, 36);
     let c2pa_png =
@@ -296,8 +296,8 @@ async fn imgproxy_info_icc_c2pa_and_onnx_feature_gate() {
     assert_ne!(p3_decoded.rgba, orig_decoded.rgba);
     assert!(supacloud_image_core::c2pa::extract_c2pa_payload(&processed.bytes).is_some());
 
-    // ONNX object-detection /info option returns 422 when feature is disabled
-    #[cfg(not(feature = "onnx"))]
+    // Candle object-detection /info option returns 422 when feature is disabled
+    #[cfg(not(feature = "candle"))]
     {
         let do_sig = sign_path(
             &format!("/do:1/{src}"),
@@ -812,7 +812,7 @@ async fn imgproxy_pango_rich_text_watermark_and_detections_gate() {
         .any(|p| p[0] > 180 && p[1] < 80 && p[2] < 80);
     assert!(has_red, "Pango rich-text watermark must render red pixels");
 
-    // draw_detections returns 422 without ONNX model configured
+    // draw_detections returns 422 without Candle model configured
     let dd_req = sign(&config, &format!("/dd:1/f:png/{src}"));
     let (st, _, _) = exec(&config, Method::GET, &dd_req, HeaderMap::new()).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
@@ -1001,12 +1001,12 @@ async fn imgproxy_info_extended_fields_pages_and_crop() {
 }
 
 #[tokio::test]
-async fn imgproxy_onnx_dependent_options_require_explicit_onnx_enable() {
+async fn imgproxy_candle_dependent_options_require_explicit_candle_enable() {
     let mut config = base_config();
-    // Even when a model path is configured, ONNX is disabled unless explicitly enabled.
-    config.object_detection_model_path = "/tmp/nonexistent-model.onnx".to_string();
-    config.classification_model_path = "/tmp/nonexistent-classifier.onnx".to_string();
-    config.enable_onnx = false;
+    // Even when a model path is configured, Candle inference is disabled unless explicitly enabled.
+    config.object_detection_model_path = "/tmp/nonexistent-model.safetensors".to_string();
+    config.classification_model_path = "/tmp/nonexistent-classifier.safetensors".to_string();
+    config.enable_candle = false;
     let png = make_png(24, 24);
     let src = data_source(&png, "image/png", "png");
 
@@ -1035,7 +1035,7 @@ async fn imgproxy_onnx_dependent_options_require_explicit_onnx_enable() {
             "expected 422 for {options}"
         );
     }
-    // Disabling an ONNX option explicitly remains accepted.
+    // Disabling a Candle option explicitly remains accepted.
     let req = sign(&config, &format!("/dd:0/f:png/{src}"));
     let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
     assert_eq!(st, StatusCode::OK);

@@ -176,9 +176,9 @@ const CORE_ARTIFACT_SPECS: &[CoreArtifactSpec] = &[
     },
 ];
 
-const EXTRA_ONNX_SPEC: CoreArtifactSpec = CoreArtifactSpec {
-    id: "image-gateway-onnx",
-    relative_path: "core/bin/supacloud-image-onnx",
+const EXTRA_CANDLE_SPEC: CoreArtifactSpec = CoreArtifactSpec {
+    id: "image-gateway-candle",
+    relative_path: "core/bin/supacloud-image-candle",
     delivery_kind: "native-binary",
     default_version: "0.159.0",
     systemd_unit: "supacloud-image.service",
@@ -868,7 +868,7 @@ pub fn build_offline_bundle(
                     .is_some_and(|dir| dir.join(EXTRA_RUNTIME_LIB_SPEC.relative_path).is_file());
             let mut core_specs: Vec<&CoreArtifactSpec> = CORE_ARTIFACT_SPECS
                 .iter()
-                .chain(std::iter::once(&EXTRA_ONNX_SPEC))
+                .chain(std::iter::once(&EXTRA_CANDLE_SPEC))
                 .collect();
             if include_private_runtime {
                 core_specs.push(&EXTRA_RUNTIME_LIB_SPEC);
@@ -879,12 +879,12 @@ pub fn build_offline_bundle(
                 } else {
                     spec.default_version
                 };
-                let risk = if spec.id == EXTRA_ONNX_SPEC.id || spec.id == EXTRA_RUNTIME_LIB_SPEC.id
-                {
-                    "class-a"
-                } else {
-                    classify_upgrade_risk(spec.id)
-                };
+                let risk =
+                    if spec.id == EXTRA_CANDLE_SPEC.id || spec.id == EXTRA_RUNTIME_LIB_SPEC.id {
+                        "class-a"
+                    } else {
+                        classify_upgrade_risk(spec.id)
+                    };
                 let (sha256, size_bytes) = materialize_component_file(
                     &staging_root,
                     spec.relative_path,
@@ -990,7 +990,7 @@ pub fn build_offline_bundle(
             let target = options.target_component.as_ref().expect("validated target");
             let spec = CORE_ARTIFACT_SPECS
                 .iter()
-                .chain(std::iter::once(&EXTRA_ONNX_SPEC))
+                .chain(std::iter::once(&EXTRA_CANDLE_SPEC))
                 .chain(std::iter::once(&EXTRA_RUNTIME_LIB_SPEC))
                 .find(|s| s.id == target);
             let rel_path = spec.map_or_else(

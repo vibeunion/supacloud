@@ -275,20 +275,20 @@ pub fn resize_rgba(
     })
 }
 
-#[cfg(feature = "onnx")]
-pub(crate) fn gateway_onnx_error(
+#[cfg(feature = "candle")]
+pub(crate) fn gateway_candle_error(
     context: &str,
-    error: supacloud_image_core::onnx::OnnxError,
+    error: supacloud_image_core::candle::CandleError,
 ) -> GatewayError {
     match error {
-        supacloud_image_core::onnx::OnnxError::Busy(reason) => {
+        supacloud_image_core::candle::CandleError::Busy(reason) => {
             GatewayError::service_unavailable(format!("{context}: {reason}")).with_retry_after(1)
         }
         other => GatewayError::unprocessable(format!("{context}: {other}")),
     }
 }
 
-pub(super) fn run_onnx_detections(
+pub(super) fn run_candle_detections(
     img: &RgbaBuffer,
     options: &TransformOptions,
 ) -> Result<Vec<crate::detections::DetectionBox>, GatewayError> {
@@ -298,29 +298,29 @@ pub(super) fn run_onnx_detections(
         .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| {
             GatewayError::unprocessable(
-                "object detection requires IMGPROXY_OBJECT_DETECTION_NET (and ONNX build)",
+                "object detection requires IMGPROXY_OBJECT_DETECTION_NET (and Candle build)",
             )
         })?;
-    #[cfg(not(feature = "onnx"))]
+    #[cfg(not(feature = "candle"))]
     {
         let _ = (img, model_path);
         Err(GatewayError::unprocessable(
-            "object detection requires ONNX build (supacloud-image-onnx)",
+            "object detection requires Candle build (supacloud-image-candle)",
         ))
     }
-    #[cfg(feature = "onnx")]
+    #[cfg(feature = "candle")]
     {
         let mut png_bytes = Vec::new();
         PngEncoder::new(&mut png_bytes)
             .write_image(&img.data, img.width, img.height, ExtendedColorType::Rgba8)
             .map_err(|err| GatewayError::internal(err.to_string()))?;
-        let detections = supacloud_image_core::onnx::detect_with_config(
+        let detections = supacloud_image_core::candle::detect_with_config(
             &png_bytes,
-            &supacloud_image_core::onnx::DetectConfig {
+            &supacloud_image_core::candle::DetectConfig {
                 model_path,
                 net_type: &options.object_detection_net_type,
                 input_size: options.object_detection_net_size,
-                threads: options.onnx_threads.unwrap_or(1),
+                threads: options.candle_threads.unwrap_or(1),
                 confidence_threshold: options.object_detection_confidence.unwrap_or(0.2),
                 nms_threshold: options.object_detection_nms_threshold,
                 swap_rb: options.object_detection_swap_rb,
@@ -330,7 +330,7 @@ pub(super) fn run_onnx_detections(
                 output_schema: &options.object_detection_output_schema,
             },
         )
-        .map_err(|err| gateway_onnx_error("Object detection failed", err))?;
+        .map_err(|err| gateway_candle_error("Object detection failed", err))?;
         Ok(detections
             .into_iter()
             .map(|d| crate::detections::DetectionBox {
@@ -354,7 +354,7 @@ pub(super) fn object_focus_rect_for_size(
 ) -> Result<Option<CropRect>, GatewayError> {
     let cw = cw.clamp(1, img.width);
     let ch = ch.clamp(1, img.height);
-    let detections = run_onnx_detections(img, options)?;
+    let detections = run_candle_detections(img, options)?;
     if detections.is_empty() {
         return Ok(None);
     }
@@ -460,7 +460,7 @@ pub(super) fn crop_objects_rect(
     crop: &crate::types::CropObjectsOptions,
     options: &TransformOptions,
 ) -> Result<Option<CropRect>, GatewayError> {
-    let detections = run_onnx_detections(img, options)?;
+    let detections = run_candle_detections(img, options)?;
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;

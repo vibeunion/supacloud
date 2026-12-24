@@ -12,14 +12,14 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 - 支持 JPEG、PNG、WebP、AVIF、HEIC、JXL（外部 `cjxl`）、GIF、BMP、TIFF、ICO 输出，支持 JPEG/PNG/WebP/AVIF/JXL/BMP/TIFF/ICO/SVG/GIF 输入。
 - 保留原有 Thumbor 风格 POST API 和管理 API，不改变现有调用方。
 
-它适合作为 imgproxy OSS 的日常替代，也已覆盖主要 imgproxy Pro 能力，尤其是“对象存储 + CDN + 签名缩略图”与音视频衍生处理场景。PDF 通过同一套 URL 协议和 storage 的认证 transform 路由提供（`pdftocairo` / `pdfinfo` 或按需配置的 PDFium），默认渲染第 0 页并支持 `/info` 返回页数。视频通过 `ffmpeg` / `ffprobe` 提供首帧与指定秒数截取（`vts`）、关键帧（`vtk`）、雪碧图拼图（`vtt`）、动图生成（`vta`）及 `/info` 视频元数据（`vm`）。构建按 **标准版（`supacloud-image`，约 16MB，无 ONNX 依赖）** 与 **ONNX 完整版（`supacloud-image-onnx`，`--onnx` 开启）** 双变体发布，用户或部署可通过 `SUPACLOUD_IMAGE_VARIANT=onnx` 自由选择；标准版已经直接包含 imgproxy OSS 与 imgproxy Pro 除 ONNX 之外的能力（几何/水印/编码/PDF/视频/Info 等），ONNX 完整版只额外提供可选 ONNX 检测与分类，不再把 Pro 能力另拆一个版本。离线核心包同样同时内置 `core/bin/supacloud-image` 与 `core/bin/supacloud-image-onnx` 两个二进制，模型文件不随包内置。所有依赖 ONNX 的能力默认关闭，必须同时满足“ONNX 变体构建 + 显式启用 `IMGPROXY_ENABLE_ONNX=1` + 配置对应模型”才生效；仅配置模型路径不会自动开启 ONNX；其余情况下 `do`/`cl`/`dd`/`bd`/`crop_objects`/`g:obj`/`g:objw` 统一显式返回 `422`，不会静默回退为近似算法。
+它适合作为 imgproxy OSS 的日常替代，也已覆盖主要 imgproxy Pro 能力，尤其是“对象存储 + CDN + 签名缩略图”与音视频衍生处理场景。PDF 通过同一套 URL 协议和 storage 的认证 transform 路由提供（默认内置纯 Rust `hayro`，也可显式配置外部 `pdftocairo` / `pdfinfo` 或自定义 `--features pdfium`），默认渲染第 0 页并支持 `/info` 返回页数。视频通过 `ffmpeg` / `ffprobe` 提供首帧与指定秒数截取（`vts`）、关键帧（`vtk`）、雪碧图拼图（`vtt`）、动图生成（`vta`）及 `/info` 视频元数据（`vm`）。构建按 **标准版（`supacloud-image`，约 16MB，无 ML 依赖）** 与 **Candle 视觉完整版（`supacloud-image-candle`，`--candle` 开启）** 双变体发布，两者均为零 glibc 静态 musl 二进制，用户或部署可通过 `SUPACLOUD_IMAGE_VARIANT=candle` 自由选择；标准版已经直接包含 imgproxy OSS 与 imgproxy Pro 除视觉检测/分类之外的能力（几何/水印/编码/PDF/视频/Info 等），Candle 完整版只额外提供内置 `YOLOv8` / `ResNet` / `ConvNeXt` `.safetensors` 推理。离线核心包同样同时内置 `core/bin/supacloud-image` 与 `core/bin/supacloud-image-candle` 两个二进制，模型文件不随包内置。所有依赖检测/分类的能力默认关闭，必须同时满足“Candle 变体构建 + 显式启用 `IMGPROXY_ENABLE_CANDLE=1` + 配置对应 `.safetensors` 模型”才生效；仅配置模型路径不会自动开启；其余情况下 `do`/`cl`/`dd`/`bd`/`crop_objects`/`g:obj`/`g:objw` 统一显式返回 `422`，不会静默回退为近似算法。
 
 ## 兼容目标分层
 
 “100% 兼容”只按下面三层验收，不承诺跟随 imgproxy 无限升级：
 
 - **协议 100%**：URL 形态、签名、鉴权、presets、`expires`/`hashsum`/`raw`/`skip_processing`、错误码。
-- **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染；Pro 的链式 pipeline、安全选项开关、允许选项白名单与 ONNX 显式开关均按协议对齐。
+- **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染；Pro 的链式 pipeline、安全选项开关、允许选项白名单与 Candle 视觉显式开关均按协议对齐。
 - **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj` 等保持文档化的近似实现；`thumb_hash` 已切换为标准 ThumbHash，`autoquality:dssim` 已切换为自研多尺度 Lab SSIM/DSSIM 实现（兼容 imgproxy autoquality 参数协议；评分公式、感知权重和质量搜索策略独立实现，不保证与 imgproxy Pro 或 dssim-core 数值及输出质量完全一致）。
 
 明确不做 100% 的项目：数字相机 RAW 输入。内部结果缓存（含 `bypass_cache`/`cache_tags`/ETag/Vary）、Prometheus 指标、S3/MinIO/GCS/Azure/Swift 原生源、IPTC/XMP 写回、HEIC 编码、JXL（外部 `cjxl`，`IMGPROXY_JXL_ENCODER_PATH`）、`cp:cmyk` CMYK JPEG 输出（内置 Apache-2.0 `CMYK-to-XYZ.icc`，仅 JPEG 输出）、`preserve_hdr`（16-bit PNG / AVIF/HEIC HDR 线性光管线，支持 resize/format/quality 与 PNG16/AVIF/HEIC/JXL 输出）均已内置；live 差分测试与 Supabase 边界契约测试也已加入仓库。
@@ -146,9 +146,9 @@ const signature = createHmac("sha256", key)
 | `zoom` / `dpr` | 是 | 是 | 是 | 支持 `z:x` 与 `z:x:y` 独立缩放；`dpr` 影响尺寸与偏移 |
 | `gravity` 基础方向 | 是 | 是 | 是 | `no/so/ea/we/noea/nowe/soea/sowe/ce/fp` |
 | `gravity:sm` 智能裁剪 | 是 | 是 | 是 | 基于 saliency |
-| `gravity:obj` / `objw` | 否 | 是 | 按需（ONNX） | 需显式开启 ONNX 与检测模型；支持类别、权重、`all` 伪类与 `objects_position`；未开启返回 422，不再回退 saliency |
+| `gravity:obj` / `objw` | 否 | 是 | 按需（Candle） | 需显式开启 Candle 与 `.safetensors` 检测模型；支持类别、权重、`all` 伪类与 `objects_position`；未开启返回 422，不再回退 saliency |
 | `crop` / `crop_aspect_ratio` | 是 | 是 | 是 | 支持 `crop_aspect_ratio` 的 `enlarge` 参数 |
-| `objects_position` | 否 | 是 | 按需（ONNX） | 调整检测对象在裁剪区域中的位置，缺省 `ce` |
+| `objects_position` | 否 | 是 | 按需（Candle） | 调整检测对象在裁剪区域中的位置，缺省 `ce` |
 | 链式 pipeline（`-`） | 否 | 是 | 是 | 支持多段 `-` 分隔 pipeline 顺序处理；`IMGPROXY_MAX_CHAINED_PIPELINES` 可限制段数 |
 | `trim` | 是 | 是 | 近似 | 角点平均色作为背景 |
 | `padding` | 是 | 是 | 是 | |
@@ -221,10 +221,10 @@ const signature = createHmac("sha256", key)
 | `dominant_colors` | 是 | 是 | 是 | 量化近似 |
 | `iptc` / `xmp` | 视版本 | 是 | 是 | 解析 JPEG APP13/APP1、PNG `iTXt`/`tEXt`、WebP `XMP ` 与 TIFF IPTC 标签 |
 | `video_meta` | 否 | 是 | 是 | 通过 `ffprobe` 返回视频尺寸、封装格式、时长与编码 |
-| `detect_objects` / `classify` | 否 | 是 | 按需（ONNX） | 需显式开启 ONNX 与模型；支持 `cl:top_k:class...`、分类阈值/归一化/布局及类别过滤；返回 `objects`（相对坐标 + `class_name`）与 `classes`；未开启返回 422 |
+| `detect_objects` / `classify` | 否 | 是 | 按需（Candle） | 需显式开启 Candle 与 `.safetensors` 模型；支持 `cl:top_k:class...`、分类阈值/归一化/布局及类别过滤；返回 `objects`（相对坐标 + `class_name`）与 `classes`；未开启返回 422 |
 | `bands` / `sample_format` / `pages_number` | 视版本 | 是 | 是 | 返回通道数、样本格式与页/动画帧数 |
 | `alpha` / `has_transparency` | 视版本 | 是 | 是 | `a:1` 检查 alpha 通道，`a:1:1` 额外检查实际透明像素 |
-| `crop` / `objects_position` | 否 | 是 | 是 | 返回相对裁剪坐标；`obj`/`objw` 需 ONNX |
+| `crop` / `objects_position` | 否 | 是 | 是 | 返回相对裁剪坐标；`obj`/`objw` 需 Candle |
 | `palette` / `average` | 视版本 | 是 | 是 | 调色板量化（2–256 色）与平均色（可忽略全透明像素） |
 | `thumb_hash` / `perceptual_hash` / `calc_hashsums` | 视版本 | 是 | 是 / 近似 / 是 | `thumb_hash` 使用标准 ThumbHash（MIT `thumbhash` crate，21–25 字节十六进制，超过 100px 先等比缩放）；`perceptual_hash` 为 dHash；`chs` 支持 md5/sha1/sha256/sha512 |
 | `page` / `vts` / `vtk` / `expires` / `hashsum` / `max_*` | 视版本 | 是 | 是 | 支持多页 Info 选页、过期/哈希校验及安全选项开关限制 |
@@ -234,24 +234,23 @@ const signature = createHmac("sha256", key)
 
 | 能力 | SupaCloud | 行为 |
 | --- | --- | --- |
-| ONNX 物体检测 / 分类 | 按需且默认关闭 | 使用 `bash scripts/build_supacloud_image.sh --all` 构建 `supacloud-image-onnx`（或 `SUPACLOUD_IMAGE_VARIANT=onnx`），并显式设置 `IMGPROXY_ENABLE_ONNX=1` 后生效（仅配置 `IMGPROXY_OBJECT_DETECTION_NET` / `IMGPROXY_CLASSIFICATION_NET` 不会自动开启）；标准版、关闭开关或缺少模型均返回 422 |
-| `gravity:obj` / `objw` | 按需（ONNX） | 按检测框、类别权重与 `objects_position` 裁剪；支持 `all` 伪类与类别文件默认权重；未开启 ONNX 返回 422；无检测结果时按 `IMGPROXY_OBJECT_DETECTION_FALLBACK_TO_SMART_CROP` 回退 saliency/center |
-| `crop_objects` | 按需（ONNX） | 支持 `scale_factor` 与类别过滤，裁剪到所有检测对象包围盒；未开启 ONNX 返回 422 |
-| `blur_detections` | 按需（ONNX） | 仅模糊匹配类别的检测区域；未开启 ONNX 返回 422，无匹配对象时不修改图像 |
-| `draw_detections` | 按需（ONNX） | 按类别绘制边框、类别名与置信度标签；未开启 ONNX 返回 422 |
-| ONNX 检测模型类型 | 部分 | 支持 `yolox`（自动识别 `[1,N,5+C]` raw grid 输出及 decoded/flat N×6）、`yolov4`/`yolov5`/`yolov6`/`yolov7`/`yolov8`/`yolov9`/`yolov10`/`yolov11`/`yolo-nas` 常见矩阵输出；支持置信度阈值、NMS、`swap_rb`、归一化/布局/letterbox、输出 schema、类别文件；小模型 ORT 端到端测试位于 `crates/image-core/tests/onnx_models.rs` 与 `crates/image-gateway/tests/onnx_models.rs` |
+| Candle 物体检测 / 分类 | 按需且默认关闭 | 使用 `bash scripts/build_supacloud_image.sh --all` 构建 `supacloud-image-candle`（或 `SUPACLOUD_IMAGE_VARIANT=candle`），并显式设置 `IMGPROXY_ENABLE_CANDLE=1` 后生效（仅配置 `IMGPROXY_OBJECT_DETECTION_NET` / `IMGPROXY_CLASSIFICATION_NET` 不会自动开启）；标准版、关闭开关或缺少模型均返回 422 |
+| `gravity:obj` / `objw` | 按需（Candle） | 按检测框、类别权重与 `objects_position` 裁剪；支持 `all` 伪类与类别文件默认权重；未开启 Candle 返回 422；无检测结果时按 `IMGPROXY_OBJECT_DETECTION_FALLBACK_TO_SMART_CROP` 回退 saliency/center |
+| `crop_objects` | 按需（Candle） | 支持 `scale_factor` 与类别过滤，裁剪到所有检测对象包围盒；未开启 Candle 返回 422 |
+| `blur_detections` | 按需（Candle） | 仅模糊匹配类别的检测区域；未开启 Candle 返回 422，无匹配对象时不修改图像 |
+| `draw_detections` | 按需（Candle） | 按类别绘制边框、类别名与置信度标签；未开启 Candle 返回 422 |
+| 视觉模型架构 | 固定内置 | 检测支持 `YOLOv8`（`yolov8n/s/m/l/x` + `auto`，兼容 `lmz/candle-yolo-v8` `.safetensors`）；分类支持 `ResNet`（`resnet18/34/50/101/152`）与 `ConvNeXt`（`convnext-{atto..huge}`）；端到端测试位于 `crates/image-core/tests/candle_models.rs` 与 `crates/image-gateway/tests/candle_models.rs` |
 | 视频生成（`vts` / `vtk` / `vtt` / `vta`） | 是 | 支持指定秒数、关键帧抽样、雪碧图拼图（`vtt`）与动图（`vta`） |
 | C2PA | 是 | 支持 `/info` 解析与处理保留 |
 | `max_animation_frames` / `max_animation_frame_resolution` | 是 | 强制限制帧数与单帧分辨率，超限返回 422 |
 
-#### ONNX 模型契约与测试夹具
+#### Candle 模型契约与测试夹具
 
-- 测试夹具位于 `crates/image-core/tests/fixtures/onnx/`，由 `supacloud-platformd generate-onnx-fixtures` 原生确定性编码生成；CI 通过真实 ONNX Runtime 执行：
-  - YOLOX matrix `[1,10,6]`、YOLOX raw grid `[1,21,6]`（自动 grid/exp 解码、letterbox 坐标反变换）；
-  - YOLOv8 attr-major `[1,6,10]` + `swap_rb`；
-  - NCHW/ImageNet 分类 logits、NHWC/half 分类概率、class-pairs 布局。
-- 网关端到端测试覆盖 `/info` 的 `do`/`cl`/`crop`、`g:obj`/`c_obj`/`dd`/`bd`、类别过滤、多页 GIF 选页检测以及 ONNX 显式开关返回 `422`。
-- 真实预训练权重（YOLOX/YOLOv8n/MobileNetV2）体积较大，不进入仓库与核心离线包；模型权重应独立打包并携带 source/version/sha256/license 清单。ONNX Runtime 许可说明见根目录 `ONNX-RUNTIME-NOTICE.txt`。
+- 测试在临时目录以纯 Rust 确定性生成 `.safetensors` 权重，端到端覆盖：
+  - `YOLOv8`（`swap_rb`、`letterbox` 坐标反变换与边界裁剪）；
+  - `ResNet` 与 `ConvNeXt`（linear MLP / conv MLP、`probabilities` / `logits` 模式）。
+- 网关端到端测试覆盖 `/info` 的 `do`/`cl`/`crop`、`g:obj`/`c_obj`/`dd`/`bd`、类别过滤、多页 GIF 选页检测、显式开关及无效权重文件返回 `422`。
+- 真实预训练权重（`yolov8n.safetensors` / `resnet50.safetensors` / `convnext-*.safetensors`）体积较大，不进入仓库与核心离线包；模型权重应独立打包并携带 source/version/sha256/license 清单。
 
 ## 动画与多页
 
@@ -263,17 +262,20 @@ const signature = createHmac("sha256", key)
 | `disable_animation` | 是 | 输出单帧（默认第 0 帧或指定 `pg`） |
 | 多页 TIFF | 是 | 支持 `pg:N` 选择任意页并在 `/info` 中返回 `pages` |
 
-## ONNX 可选能力与显式开关
+## Candle 视觉模型可选能力与显式开关
 
-ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或配置了环境变量而隐式启用：
+视觉推理不进入核心默认依赖，改为纯 Rust **Candle**（`candle-core` + `candle-nn`）内置固定架构 + `.safetensors` 权重，支持零 glibc 静态 musl CPU 发布，也可按需通过 `--features cuda` / `--features metal` 开启 GPU 加速：
 
-1. **构建隔离**：默认构建 `supacloud-image` 不编译 ONNX；完整版通过 `bash scripts/build_supacloud_image.sh --onnx`（或 `--all`）产出 `supacloud-image-onnx`。
-2. **运行时开关**：即使使用完整版，也必须显式设置 `IMGPROXY_ENABLE_ONNX=1`；仅配置 `IMGPROXY_OBJECT_DETECTION_NET` / `IMGPROXY_CLASSIFICATION_NET` 不会自动开启。显式设置 `IMGPROXY_ENABLE_ONNX=0` 或未设置均保持关闭。
-3. **能力独立**：物体检测与分类分别需要各自的模型路径；`do`/`cl`/`dd`/`bd`/`crop_objects`/`g:obj`/`g:objw`（及与它们联用的 `objects_position`）在对应能力未就绪时统一返回 `422`，不会降级为 saliency 或全图模糊。
-4. **推荐模型配置**（兼容 imgproxy Pro 环境变量名，同时保留旧别名 `IMGPROXY_OBJECT_DETECTION_MODEL` / `IMGPROXY_CLASSIFICATION_MODEL`）：
-   - 物体检测：`IMGPROXY_OBJECT_DETECTION_NET`、`IMGPROXY_OBJECT_DETECTION_NET_TYPE`（默认 `yolox`）、`IMGPROXY_OBJECT_DETECTION_NET_SIZE`（默认 `416`）、`IMGPROXY_OBJECT_DETECTION_CLASSES`（每行一个类名，可写 `person=2` 默认权重）、`IMGPROXY_OBJECT_DETECTION_CONFIDENCE_THRESHOLD`、`IMGPROXY_OBJECT_DETECTION_NMS_THRESHOLD`、`IMGPROXY_OBJECT_DETECTION_SWAP_RB`、`IMGPROXY_OBJECT_DETECTION_FALLBACK_TO_SMART_CROP`。
-   - 图像分类：`IMGPROXY_CLASSIFICATION_NET`、`IMGPROXY_CLASSIFICATION_CLASSES`、`IMGPROXY_CLASSIFICATION_NET_SIZE`、`IMGPROXY_CLASSIFICATION_THRESHOLD`、`IMGPROXY_CLASSIFICATION_NORMALIZATION`（`none`/`half`/`full`/`imagenet`）、`IMGPROXY_CLASSIFICATION_LAYOUT`（`nhwc`/`nchw`）。
-   - 公共：`IMGPROXY_ONNX_THREADS`；模型按路径缓存 session，按线程数共享。
+1. **构建隔离**：默认构建 `supacloud-image` 不编译推理引擎；完整版通过 `bash scripts/build_supacloud_image.sh --candle`（或 `--all`）产出 `supacloud-image-candle`。
+2. **运行时开关**：即使使用完整版，也必须显式设置 `IMGPROXY_ENABLE_CANDLE=1`；仅配置 `IMGPROXY_OBJECT_DETECTION_NET` / `IMGPROXY_CLASSIFICATION_NET` 不会自动开启。显式设置 `IMGPROXY_ENABLE_CANDLE=0` 或未设置均保持关闭。
+3. **内置架构与权重格式**（仅支持 `.safetensors`）：
+   - **物体检测**：`YOLOv8`（`yolov8n/s/m/l/x` 与 `auto`，权重布局兼容 HuggingFace `lmz/candle-yolo-v8` `.safetensors`）。
+   - **图像分类**：`ResNet`（`resnet18/34/50/101/152`）与 `ConvNeXt`（`convnext-{atto,femto,pico,nano,tiny,small,base,large,xlarge,huge}`，含 v1 `gamma` 与 v2 GRN），通过 `IMGPROXY_CLASSIFICATION_NET_TYPE` 指定或默认 `auto` 自动识别。
+4. **能力独立**：物体检测与分类分别需要各自的模型路径；`do`/`cl`/`dd`/`bd`/`crop_objects`/`g:obj`/`g:objw`（及与它们联用的 `objects_position`）在对应能力未就绪时统一返回 `422`，不会降级为 saliency 或全图模糊。
+5. **推荐模型配置**（保留 imgproxy 环境变量名，同时兼容旧别名 `IMGPROXY_OBJECT_DETECTION_MODEL` / `IMGPROXY_CLASSIFICATION_MODEL`）：
+   - 物体检测：`IMGPROXY_OBJECT_DETECTION_NET`、`IMGPROXY_OBJECT_DETECTION_NET_TYPE`（默认 `yolov8`）、`IMGPROXY_OBJECT_DETECTION_NET_SIZE`（默认 `416`，内部按 32 向上对齐）、`IMGPROXY_OBJECT_DETECTION_CLASSES`（每行一个类名，可写 `person=2` 默认权重）、`IMGPROXY_OBJECT_DETECTION_CONFIDENCE_THRESHOLD`、`IMGPROXY_OBJECT_DETECTION_NMS_THRESHOLD`、`IMGPROXY_OBJECT_DETECTION_SWAP_RB`、`IMGPROXY_OBJECT_DETECTION_FALLBACK_TO_SMART_CROP`。
+   - 图像分类：`IMGPROXY_CLASSIFICATION_NET`、`IMGPROXY_CLASSIFICATION_NET_TYPE`（默认 `auto`）、`IMGPROXY_CLASSIFICATION_CLASSES`、`IMGPROXY_CLASSIFICATION_NET_SIZE`（默认 `224`）、`IMGPROXY_CLASSIFICATION_THRESHOLD`、`IMGPROXY_CLASSIFICATION_NORMALIZATION`（默认 `imagenet`）、`IMGPROXY_CLASSIFICATION_LAYOUT`（默认 `nchw`，Candle 内部固定 NCHW）。
+   - 公共：`IMGPROXY_CANDLE_THREADS`（通过 Rayon 线程池控制单次推理线程数，不会分裂模型缓存）与 `IMGPROXY_CANDLE_MAX_CONCURRENCY`（控制并发推理数，已加载模型通过 `Arc` 无锁共享）。
 
 ## 配置项
 
@@ -296,7 +298,7 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_LEGACY_COMPAT_PREFIX` | 空 | 旧 OSS/七牛查询参数兼容路由前缀（如 `/legacy`）；为空关闭，必须与 `_SOURCE` 同时配置 |
 | `IMGPROXY_LEGACY_COMPAT_SOURCE` | 空 | 兼容路由映射的源基础地址（如 `s3://bucket`、`https://origin/prefix`），对象 key 追加其后，仍受 `IMGPROXY_ALLOWED_SOURCES` 等源安全配置约束 |
 | `SUPACLOUD_MEDIA_TOOLS_DIR` | `/opt/supacloud/media-tools` | 静态媒体工具包根目录；未显式覆盖路径时自动探测其下 `bin/ffmpeg`、`bin/ffprobe` 与 `fonts/NotoSansCJKsc-Regular.otf` |
-| `IMGPROXY_PDFIUM_LIBRARY_PATH` | 空 | `libpdfium.so` 动态库路径；为空时默认使用内置纯 Rust `hayro` 渲染 PDF，或按需回退 `pdftocairo` / `pdfinfo` |
+| `IMGPROXY_PDFIUM_LIBRARY_PATH` | 空 | 仅在自定义 glibc `--features pdfium` 构建中加载 `libpdfium.so`；默认纯 Rust/静态 musl 构建（内置 `hayro`）会忽略该变量并记录启动告警，不会阻断 PDF 渲染 |
 | `IMGPROXY_PDF_RENDERER_PATH` | `pdftocairo` | 外部 PDF 页面栅格化程序路径 |
 | `IMGPROXY_PDF_INFO_PATH` | `pdfinfo` | 外部 PDF 页数检测程序路径 |
 | `IMGPROXY_FFMPEG_PATH` | `ffmpeg`（或 `{SUPACLOUD_MEDIA_TOOLS_DIR}/bin/ffmpeg`） | 视频截帧/雪碧图/动图程序路径 |
@@ -350,12 +352,12 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_SKIP_PROCESSING_FORMATS` | 空 | 默认跳过处理的格式 |
 | `IMGPROXY_STRIP_METADATA` | `true` | 是否剥离 EXIF 等元数据 |
 | `IMGPROXY_STRIP_COLOR_PROFILE` | `true` | 是否将非 sRGB ICC 转回 sRGB 并剥离 ICC 轮廓 |
-| `IMGPROXY_ENABLE_ONNX` | `false` | ONNX 显式总开关；默认关闭，必须显式设为 `1` 才启用（仅配置模型路径不会开启） |
-| `IMGPROXY_OBJECT_DETECTION_NET` / `_NET_TYPE` / `_NET_SIZE` / `_CLASSES` / `_CONFIDENCE_THRESHOLD` / `_NMS_THRESHOLD` / `_SWAP_RB` / `_FALLBACK_TO_SMART_CROP` | 空 / `yolox` / `416` / 空 / `0.2` / `0.4` / `false` / `true` | ONNX 物体检测配置；旧别名 `IMGPROXY_OBJECT_DETECTION_MODEL`、`IMGPROXY_OBJECT_DETECTION_CONFIDENCE` 仍兼容 |
-| `IMGPROXY_OBJECT_DETECTION_NORMALIZATION` / `_LAYOUT` / `_LETTERBOX` / `_OUTPUT_SCHEMA` | `half` / `nchw` / `false` / `auto` | 检测预处理与输出语义；`OUTPUT_SCHEMA` 支持 `auto|flat|matrix|yolox-raw`；原版 YOLOX 建议 `none`+`swap_rb=true`+`letterbox=true`（左上 114 填充），YOLOv8 建议 `half`+`letterbox=true`（居中 114 填充）；`auto` 会按 `[1,N,5+C]` grid 候选数识别 YOLOX raw grid 输出 |
-| `IMGPROXY_CLASSIFICATION_OUTPUT_TYPE` / `_NORMALIZATION` / `_LAYOUT` | `auto` / `none` / `nhwc` | 分类输出语义 `auto|logits|probabilities|pairs`；MobileNet 等 logits 模型建议显式 `logits`、`imagenet`、`nchw` |
-| `IMGPROXY_ONNX_THREADS` / `IMGPROXY_ONNX_MAX_SESSIONS` / `IMGPROXY_ONNX_MAX_CONCURRENCY` / `IMGPROXY_ONNX_QUEUE_TIMEOUT_MS` | `1` / `4` / `2` / `5000` | ORT session LRU 上限、全局推理并发上限与排队超时（超时返回 `503` + `Retry-After`）；模型路径变化（mtime/size）会重新加载 |
-| `IMGPROXY_CLASSIFICATION_NET` / `_CLASSES` / `_NET_SIZE` / `_THRESHOLD` / `_NORMALIZATION` / `_LAYOUT` | 空 / 空 / `224` / `0.5` / `none` / `nhwc` | ONNX 图像分类配置；旧别名 `IMGPROXY_CLASSIFICATION_MODEL` 仍兼容 |
+| `IMGPROXY_ENABLE_CANDLE` | `false` | Candle 视觉推理显式总开关；默认关闭，必须显式设为 `1` 才启用（仅配置模型路径不会开启） |
+| `IMGPROXY_OBJECT_DETECTION_NET` / `_NET_TYPE` / `_NET_SIZE` / `_CLASSES` / `_CONFIDENCE_THRESHOLD` / `_NMS_THRESHOLD` / `_SWAP_RB` / `_FALLBACK_TO_SMART_CROP` | 空 / `yolov8` / `416` / 空 / `0.2` / `0.4` / `false` / `true` | Candle YOLOv8 `.safetensors` 物体检测配置（兼容 `auto`/`yolov8`/`yolov8n`/`yolov8s`/`yolov8m`/`yolov8l`/`yolov8x`）；旧别名 `IMGPROXY_OBJECT_DETECTION_MODEL`、`IMGPROXY_OBJECT_DETECTION_CONFIDENCE` 仍兼容 |
+| `IMGPROXY_OBJECT_DETECTION_NORMALIZATION` / `_LAYOUT` / `_LETTERBOX` / `_OUTPUT_SCHEMA` | `half` / `nchw` / `false` / `auto` | 检测预处理配置（Candle 内部固定 `nchw` 输入与 YOLOv8 输出解析；`_LAYOUT`/`_OUTPUT_SCHEMA` 仅保留配置兼容） |
+| `IMGPROXY_CLASSIFICATION_OUTPUT_TYPE` / `_NORMALIZATION` / `_LAYOUT` | `auto` / `imagenet` / `nchw` | 分类输出语义 `auto|logits|probabilities`（Candle 内部固定 `nchw`） |
+| `IMGPROXY_CANDLE_THREADS` / `IMGPROXY_CANDLE_MAX_SESSIONS` / `IMGPROXY_CANDLE_MAX_CONCURRENCY` / `IMGPROXY_CANDLE_QUEUE_TIMEOUT_MS` | `1` / `4` / `2` / `5000` | Candle 推理 Rayon 线程数、模型缓存 LRU 上限（按 `kind`/`model_path`/`size`/`mtime`/`net_type` 键控，无锁共享，不因 `threads` 或 `input_size` 分裂）、全局推理并发上限与排队超时（超时返回 `503` + `Retry-After`） |
+| `IMGPROXY_CLASSIFICATION_NET` / `_NET_TYPE` / `_CLASSES` / `_NET_SIZE` / `_THRESHOLD` / `_NORMALIZATION` / `_LAYOUT` | 空 / `auto` / 空 / `224` / `0.5` / `imagenet` / `nchw` | Candle ResNet / ConvNeXt `.safetensors` 图像分类配置；旧别名 `IMGPROXY_CLASSIFICATION_MODEL` 仍兼容 |
 | `IMGPROXY_WATERMARK_PATH` / `_URL` / `_DATA` / `_OPACITY` | 空 / 空 / 空 / `1` | 配置默认水印源与基础透明度；`wm` 的 opacity 与其相乘 |
 | `IMGPROXY_UNSHARP_MASKING_MODE` / `_WEIGHT` / `_DIVIDER` | `auto` / `1` / `24` | Unsharp masking 默认参数；`ush` 未传参时继承；默认行为保持关闭直至显式 `ush` 或 `mode=always` |
 | `IMGPROXY_VIDEO_THUMBNAIL_SECOND` / `_KEYFRAMES` | `0` / `false` | 视频缩略图默认秒数与关键帧模式（为兼容历史首帧语义默认 0） |
@@ -432,8 +434,8 @@ IMGPROXY_SALT="68656C6C6F"
 媒体工具（`ffmpeg` / `ffprobe` / PDFium / CJK 字体）安装与发现：
 
 - 推荐通过 `scripts/install_supacloud_media_tools.sh` 安装静态运行时包到 `/opt/supacloud/media-tools`（脚本需指定 `RELEASE_TAG=<tag>` 在线下载校验，或指定 `PREBUILT_BUNDLE=/path/to/supacloud-media-tools-linux-{amd64,arm64}.tar.gz` 离线安装；包内包含 `bin/ffmpeg`、`bin/ffprobe`、`lib/libpdfium.so` 与 `fonts/NotoSansCJKsc-Regular.otf`），也可配合 `SUPACLOUD_MEDIA_TOOLS_DIR` 安装到自定义绝对路径。
-- `ffmpeg`、`ffprobe` 与水印字体在进程内按“显式环境变量 `IMGPROXY_FFMPEG_PATH` / `IMGPROXY_FFPROBE_PATH` / `IMAGE_WATERMARK_FONT_PATH` > `SUPACLOUD_MEDIA_TOOLS_DIR`（默认 `/opt/supacloud/media-tools`）> 系统 `PATH`”查找；当 `/etc/supabase` 可写且未设置 `CONFIGURE_SYSTEMD_ENV=false` 时，安装脚本（及 `install.sh`）会自动把上述路径与 `IMGPROXY_PDFIUM_LIBRARY_PATH` 写入 `/etc/supabase/image-service.env`。若后续通过 `SUPACLOUD_MEDIA_TOOLS_DIR` 迁移目录，需同步更新或移除 `image-service.env` 中的显式 `IMGPROXY_*_PATH` 项；使用系统包安装时请确认运行用户可执行 `ffmpeg -version` 与 `ffprobe -version`。
-- 未配置 `IMGPROXY_PDFIUM_LIBRARY_PATH` 或外部 `pdftocairo`/`pdfinfo` 时，常规 PDF 仍由内置纯 Rust `hayro` 引擎直接渲染；缺少 `ffmpeg`/`ffprobe` 时，图片与 PDF 处理不受影响，视频截帧与 `/info` 视频元数据接口会显式返回 `422`。可用 `IMGPROXY_VIDEO_THUMBNAIL_SECOND`、`IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES` 调整默认截帧行为。
+- `ffmpeg`、`ffprobe` 与水印字体在进程内按“显式环境变量 `IMGPROXY_FFMPEG_PATH` / `IMGPROXY_FFPROBE_PATH` / `IMAGE_WATERMARK_FONT_PATH` > `SUPACLOUD_MEDIA_TOOLS_DIR`（默认 `/opt/supacloud/media-tools`）> 系统 `PATH`”查找；当 `/etc/supabase` 可写且未设置 `CONFIGURE_SYSTEMD_ENV=false` 时，安装脚本（及 `install.sh`）会自动把上述三项路径写入 `/etc/supabase/image-service.env`（不再写入 `IMGPROXY_PDFIUM_LIBRARY_PATH`，默认 `supacloud-image` 内置纯 Rust `hayro`）。若后续通过 `SUPACLOUD_MEDIA_TOOLS_DIR` 迁移目录，需同步更新或移除 `image-service.env` 中的显式 `IMGPROXY_*_PATH` 项；使用系统包安装时请确认运行用户可执行 `ffmpeg -version` 与 `ffprobe -version`。
+- 默认情况下常规 PDF 由内置纯 Rust `hayro` 引擎直接渲染（即使存量 env 中仍残留 `IMGPROXY_PDFIUM_LIBRARY_PATH` 也会安全回退到 `hayro` 并打印告警）；如需针对复杂 PDF 强制改用外部 Poppler，可安装 `poppler-utils` 并设置完整路径 `IMGPROXY_PDF_RENDERER_PATH=/usr/bin/pdftocairo` 与 `IMGPROXY_PDF_INFO_PATH=/usr/bin/pdfinfo`（或使用动态 glibc `--features pdfium` 自定义构建）。缺少 `ffmpeg`/`ffprobe` 时，图片与 PDF 处理不受影响，视频截帧与 `/info` 视频元数据接口会显式返回 `422`。可用 `IMGPROXY_VIDEO_THUMBNAIL_SECOND`、`IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES` 调整默认截帧行为。
 
 低内存主机（如 2GB 级 VPS / 容器）建议：
 
@@ -502,7 +504,7 @@ GET /legacy/image/a.jpg?width=200&height=150&resize=fill&format=webp&quality=80
 3. 保持签名算法和路径格式不变，现有 imgproxy 客户端通常无需改动。
 4. 用 `/info` 和签名 URL 做冒烟测试。
 5. S3/GCS/Azure/Swift 原生源可直接迁移，需配置对应端点、凭据和 allowlist；也可继续使用预签名 URL。
-6. ONNX 能力可切换到 `supacloud-image-onnx` 并显式启用模型；HEIC 可直接使用，JXL 需部署 `cjxl`；数字相机 RAW 仍需预转换或保留 imgproxy。
+6. 视觉检测/分类能力可切换到 `supacloud-image-candle` 并显式启用 `.safetensors` 模型；HEIC 可直接使用，JXL 需部署 `cjxl`；数字相机 RAW 仍需预转换或保留 imgproxy。
 
 ### 常用 URL
 
@@ -566,7 +568,7 @@ Rust 兼容层（`control-bff` 代理到 `data-gateway`）与原生 `/v1/storage
   - 兼容入口 `GET /storage/v1/render/image/{public,authenticated,sign}/:bucket/*` 与 `GET /storage/v1/object/*?...` 同样支持 `application/pdf` 对象及 `page`/`dpi`/`maxWidth`/`format`/`quality` 参数。
 - **页码约定、加密错误与健康探针**：
   - Storage HTTP 路由与 `/v1/storage/:ref/transform/pdf/*` 对外统一使用 **1-based** 页码（`page >= 1`）；`image-gateway` 内部 Thumbor/imgproxy 协议保持 **0-based**（`pg:0` 为第 1 页），由 Rust 兼容层在边界转换。
-  - 加密 PDF 返回 `422` 与稳定错误码 `PDF_PASSWORD_REQUIRED`；`/v1/storage/image-transform/health` 返回 `media` 探针（含 `pdfium_available`、`pdftocairo_available`、`heic_supported`、`cjk_fonts_detected` 等）。
+  - 加密 PDF 返回 `422` 与稳定错误码 `PDF_PASSWORD_REQUIRED`；`/v1/storage/image-transform/health` 返回 `media` 探针（含 `hayro_available`、`pdfium_compiled`、`pdf_engine`、`pdfium_available`、`pdftocairo_available`、`pdfinfo_available`、`heic_supported`、`cjk_fonts_detected` 等）。
 - **格式、缩放与 CORS 暴露头**：支持 `format=webp|jpeg|png|avif|gif|origin`、`width`、`height`、`maxWidth`（自动等比缩放且不放大）、`resize`、`quality`，并在 CORS 中暴露 `X-PDF-Page-Count`、`X-Image-Engine` 与 `X-SupaCloud-Transform-Cache`。
 - **字节流与单次解析批量出图**：
   - `POST /v1/storage/:ref/transform/pdf/meta`
@@ -600,6 +602,6 @@ Rust 兼容层（`control-bff` 代理到 `data-gateway`）与原生 `/v1/storage
 - 数字相机 RAW 输入；`preserve_hdr` 不支持复杂滤镜/裁剪/水印（显式 422）。
 - HDR 10-bit 保留当前支持 16-bit PNG、AVIF/HEIC HDR 输入与 PNG16/AVIF/HEIC/JXL 输出（保留 alpha；PNG16 完整写回可解析元数据，AVIF/HEIC 写回 EXIF/XMP/IPTC/ICC），几何/滤镜能力有限（复杂变换显式 422）；`cp:cmyk` 支持 JPEG 输出（GCR 数学分色 + 内嵌内置 `CMYK-to-XYZ.icc`，非完整 ICC CMM 设备链接转换；非 JPEG 显式 422）。
 - `autoquality:dssim` 使用自研多尺度 CIE L*a*b* SSIM/DSSIM 实现（公式 `1/SSIM - 1`，基于 Wang et al. 2004 论文的 clean-room 实现，不包含或派生自 AGPL `dssim`/`dssim-core` 代码；与上游实现及 imgproxy Pro 不保证数值等价）；`thumb_hash` 使用标准 ThumbHash；`ml` autoquality 默认显式拒绝，需设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 显式回退 `dssim`。
-- ONNX 推理仅支持列出的 YOLO/分类模型家族；其他模型输出布局会显式报错。ONNX 默认关闭，需单独构建并显式启用；仓库已覆盖小模型 ORT 端到端回归，但真实预训练权重验收仍需独立模型包/测试环境。
+- Candle 视觉推理仅支持内置的 `YOLOv8` / `ResNet` / `ConvNeXt` `.safetensors` 架构；其他权重布局会显式报错。该能力默认关闭，需单独构建并显式启用；仓库已覆盖确定性小模型端到端回归，但真实预训练权重验收仍需独立模型包/测试环境。
 
-这些差距不影响最常见的“缩放、裁剪、格式转换、质量、水印、签名、Info、链式 pipeline”工作流。若业务强依赖上述 Pro 能力，建议按路由分流：普通图片和 PDF 单页缩略图走 SupaCloud 图片服务；需要 ONNX 时启用 `supacloud-image-onnx` 并显式配置模型，视频继续走现有媒体路径或 imgproxy Pro。
+这些差距不影响最常见的“缩放、裁剪、格式转换、质量、水印、签名、Info、链式 pipeline”工作流。若业务强依赖上述 Pro 能力，建议按路由分流：普通图片和 PDF 单页缩略图走 SupaCloud 图片服务；需要视觉检测/分类时启用 `supacloud-image-candle` 并显式配置 `.safetensors` 模型，视频继续走现有媒体路径或 imgproxy Pro。

@@ -4,6 +4,7 @@ use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use image::ImageEncoder;
+#[cfg(feature = "pdfium")]
 use pdfium_render::prelude::*;
 use serde::Serialize;
 use std::sync::Arc;
@@ -51,6 +52,7 @@ fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, PdfE
     Ok(png)
 }
 
+#[cfg(feature = "pdfium")]
 fn resolve_explicit_pdfium_path(explicit_path: Option<&str>) -> Option<String> {
     if let Some(p) = explicit_path.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(p.to_owned());
@@ -61,14 +63,27 @@ fn resolve_explicit_pdfium_path(explicit_path: Option<&str>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Pure-Rust `hayro` rasterizer is always available with zero external C shared libraries;
-/// if an explicit `libpdfium` path is supplied, verifies that `pdfium-render` can bind it.
+/// Returns whether this build was compiled with the optional `pdfium` FFI adapter.
+pub fn is_pdfium_compiled() -> bool {
+    cfg!(feature = "pdfium")
+}
+
+/// Pure-Rust `hayro` rasterizer is always available with zero external C shared libraries.
+/// When compiled with the optional `pdfium` feature and an explicit `libpdfium` path is
+/// supplied, verifies that `pdfium-render` can bind it.
+/// Without the `pdfium` feature, explicit `libpdfium` paths are ignored and `hayro` is used.
 pub fn is_pdfium_available(explicit_path: Option<&str>) -> bool {
-    if let Some(path) = resolve_explicit_pdfium_path(explicit_path) {
-        Pdfium::bind_to_library(path).is_ok()
-    } else {
-        true
+    #[cfg(feature = "pdfium")]
+    {
+        if let Some(path) = resolve_explicit_pdfium_path(explicit_path) {
+            return Pdfium::bind_to_library(path).is_ok();
+        }
     }
+    #[cfg(not(feature = "pdfium"))]
+    {
+        let _ = explicit_path;
+    }
+    true
 }
 
 fn parse_hayro_pdf(input: &[u8]) -> Result<Pdf, PdfError> {
@@ -90,6 +105,7 @@ pub fn inspect_pdf(input: &[u8], explicit_path: Option<&str>) -> Result<PdfMetad
     if input.is_empty() {
         return Err(PdfError::InvalidInput("PDF input is empty".to_string()));
     }
+    #[cfg(feature = "pdfium")]
     if let Some(lib_path) = resolve_explicit_pdfium_path(explicit_path) {
         let bindings = Pdfium::bind_to_library(lib_path).map_err(|_| PdfError::LibraryNotFound)?;
         let pdfium = Pdfium::new(bindings);
@@ -107,6 +123,10 @@ pub fn inspect_pdf(input: &[u8], explicit_path: Option<&str>) -> Result<PdfMetad
             ));
         }
         return Ok(PdfMetadata { pages: count });
+    }
+    #[cfg(not(feature = "pdfium"))]
+    {
+        let _ = explicit_path;
     }
 
     let pdf = parse_hayro_pdf(input)?;
@@ -186,6 +206,7 @@ fn render_hayro_pages(
     })
 }
 
+#[cfg(feature = "pdfium")]
 fn render_pdfium_pages(
     input: &[u8],
     pages_1based: &[u32],
@@ -271,8 +292,13 @@ pub fn render_pdf_pages_png(
         }
     }
     let safe_dpi = dpi.clamp(36, 600);
+    #[cfg(feature = "pdfium")]
     if let Some(lib_path) = resolve_explicit_pdfium_path(explicit_path) {
         return render_pdfium_pages(input, pages_1based, safe_dpi, &lib_path);
+    }
+    #[cfg(not(feature = "pdfium"))]
+    {
+        let _ = explicit_path;
     }
     render_hayro_pages(input, pages_1based, safe_dpi)
 }
@@ -331,6 +357,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "pdfium")]
     #[test]
     fn missing_explicit_pdfium_library_returns_library_not_found() {
         let err = inspect_pdf(b"%PDF-1.4\n", Some("/definitely/missing/libpdfium.so")).unwrap_err();
@@ -338,6 +365,35 @@ mod tests {
         assert!(!is_pdfium_available(Some(
             "/definitely/missing/libpdfium.so"
         )));
+    }
+
+    #[cfg(not(feature = "pdfium"))]
+    #[test]
+    fn falls_back_to_hayro_when_pdfium_feature_is_disabled_even_with_explicit_path() {
+        let minimal_pdf = b"%PDF-1.4\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >> endobj\n\
+4 0 obj << /Length 26 >> stream\n0.9 0.1 0.1 rg 0 0 72 72 re f\nendstream endobj\n\
+xref\n0 5\n\
+0000000000 65535 f \n\
+0000000009 00000 n \n\
+0000000058 00000 n \n\
+0000000115 00000 n \n\
+0000000196 00000 n \n\
+trailer << /Size 5 /Root 1 0 R >>\n\
+startxref\n271\n%%EOF\n";
+        let legacy_path = Some("/opt/supacloud/media-tools/lib/libpdfium.so");
+
+        assert!(is_pdfium_available(legacy_path));
+        assert!(!is_pdfium_compiled());
+        let meta = inspect_pdf(minimal_pdf, legacy_path).expect("hayro fallback inspect_pdf");
+        assert_eq!(meta.pages, 1);
+
+        let (png, count) = render_pdf_page_with_count(minimal_pdf, 1, 72, legacy_path)
+            .expect("hayro fallback render_pdf_page_with_count");
+        assert_eq!(count, 1);
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]

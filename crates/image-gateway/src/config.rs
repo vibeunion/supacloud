@@ -78,7 +78,7 @@ pub struct ImgproxyConfig {
     pub internal_source_max_bytes: usize,
     pub object_detection_model_path: String,
     pub classification_model_path: String,
-    pub onnx_threads: usize,
+    pub candle_threads: usize,
     pub object_detection_confidence: f32,
     pub keep_c2pa: bool,
     pub watermark_font_path: Option<String>,
@@ -92,7 +92,7 @@ pub struct ImgproxyConfig {
     pub auto_avif: bool,
     pub enforce_avif: bool,
     pub preserve_hdr: bool,
-    pub enable_onnx: bool,
+    pub enable_candle: bool,
     pub object_detection_net_type: String,
     pub object_detection_net_size: u32,
     pub object_detection_nms_threshold: f32,
@@ -105,6 +105,7 @@ pub struct ImgproxyConfig {
     pub object_detection_classes_path: String,
     pub object_class_names: Vec<String>,
     pub object_class_weights: Vec<f64>,
+    pub classification_net_type: String,
     pub classification_net_size: u32,
     pub classification_threshold: f32,
     pub classification_normalization: String,
@@ -202,7 +203,7 @@ impl Default for ImgproxyConfig {
             internal_source_max_bytes: 256 * 1024 * 1024,
             object_detection_model_path: String::new(),
             classification_model_path: String::new(),
-            onnx_threads: 1,
+            candle_threads: 1,
             object_detection_confidence: 0.2,
             keep_c2pa: false,
             watermark_font_path: None,
@@ -216,8 +217,8 @@ impl Default for ImgproxyConfig {
             auto_avif: false,
             enforce_avif: false,
             preserve_hdr: false,
-            enable_onnx: false,
-            object_detection_net_type: "yolox".to_string(),
+            enable_candle: false,
+            object_detection_net_type: "yolov8".to_string(),
             object_detection_net_size: 416,
             object_detection_nms_threshold: 0.4,
             object_detection_swap_rb: false,
@@ -229,10 +230,11 @@ impl Default for ImgproxyConfig {
             object_detection_classes_path: String::new(),
             object_class_names: Vec::new(),
             object_class_weights: Vec::new(),
+            classification_net_type: "auto".to_string(),
             classification_net_size: 224,
             classification_threshold: 0.5,
-            classification_normalization: "none".to_string(),
-            classification_layout: "nhwc".to_string(),
+            classification_normalization: "imagenet".to_string(),
+            classification_layout: "nchw".to_string(),
             classification_output_type: "auto".to_string(),
             classification_classes_path: String::new(),
             classification_class_names: Vec::new(),
@@ -530,9 +532,9 @@ impl ImgproxyConfig {
             ],
             "",
         );
-        let enable_onnx = bool_env_opt("IMGPROXY_ENABLE_ONNX").unwrap_or(false);
+        let enable_candle = bool_env_opt("IMGPROXY_ENABLE_CANDLE").unwrap_or(false);
         let object_detection_classes_path = env_str("IMGPROXY_OBJECT_DETECTION_CLASSES", "");
-        let (object_class_names, object_class_weights) = if enable_onnx {
+        let (object_class_names, object_class_weights) = if enable_candle {
             load_class_file(
                 "IMGPROXY_OBJECT_DETECTION_CLASSES",
                 &object_detection_classes_path,
@@ -542,7 +544,7 @@ impl ImgproxyConfig {
             (Vec::new(), Vec::new())
         };
         let classification_classes_path = env_str("IMGPROXY_CLASSIFICATION_CLASSES", "");
-        let (classification_class_names, _) = if enable_onnx {
+        let (classification_class_names, _) = if enable_candle {
             load_class_file(
                 "IMGPROXY_CLASSIFICATION_CLASSES",
                 &classification_classes_path,
@@ -689,7 +691,7 @@ impl ImgproxyConfig {
             },
             object_detection_model_path: detection_net,
             classification_model_path: classification_net,
-            onnx_threads: int_env("IMGPROXY_ONNX_THREADS", 1).max(1) as usize,
+            candle_threads: int_env("IMGPROXY_CANDLE_THREADS", 1).max(1) as usize,
             object_detection_confidence: (float_env(
                 "IMGPROXY_OBJECT_DETECTION_CONFIDENCE_THRESHOLD",
                 float_env("IMGPROXY_OBJECT_DETECTION_CONFIDENCE", 0.2),
@@ -714,8 +716,8 @@ impl ImgproxyConfig {
                 || bool_env("IMGPROXY_ENABLE_AVIF_DETECTION", false),
             enforce_avif: bool_env("IMGPROXY_ENFORCE_AVIF", false),
             preserve_hdr: bool_env("IMGPROXY_PRESERVE_HDR", false),
-            enable_onnx,
-            object_detection_net_type: env_str("IMGPROXY_OBJECT_DETECTION_NET_TYPE", "yolox")
+            enable_candle,
+            object_detection_net_type: env_str("IMGPROXY_OBJECT_DETECTION_NET_TYPE", "yolov8")
                 .to_ascii_lowercase(),
             object_detection_net_size: int_env(
                 "IMGPROXY_OBJECT_DETECTION_NET_SIZE",
@@ -748,13 +750,18 @@ impl ImgproxyConfig {
             object_detection_classes_path,
             object_class_names,
             object_class_weights,
+            classification_net_type: env_str("IMGPROXY_CLASSIFICATION_NET_TYPE", "auto")
+                .to_ascii_lowercase(),
             classification_net_size: int_env("IMGPROXY_CLASSIFICATION_NET_SIZE", 224)
                 .clamp(16, 4096) as u32,
             classification_threshold: (float_env("IMGPROXY_CLASSIFICATION_THRESHOLD", 0.5) as f32)
                 .clamp(0.0, 1.0),
-            classification_normalization: env_str("IMGPROXY_CLASSIFICATION_NORMALIZATION", "none")
-                .to_ascii_lowercase(),
-            classification_layout: env_str("IMGPROXY_CLASSIFICATION_LAYOUT", "nhwc")
+            classification_normalization: env_str(
+                "IMGPROXY_CLASSIFICATION_NORMALIZATION",
+                "imagenet",
+            )
+            .to_ascii_lowercase(),
+            classification_layout: env_str("IMGPROXY_CLASSIFICATION_LAYOUT", "nchw")
                 .to_ascii_lowercase(),
             classification_output_type: env_str("IMGPROXY_CLASSIFICATION_OUTPUT_TYPE", "auto")
                 .to_ascii_lowercase(),
@@ -846,20 +853,37 @@ impl ImgproxyConfig {
         }
         if !matches!(
             config.object_detection_net_type.as_str(),
-            "yolox"
-                | "yolov4"
-                | "yolov5"
-                | "yolov6"
-                | "yolov7"
-                | "yolov8"
-                | "yolov9"
-                | "yolov10"
-                | "yolov11"
-                | "yolo-nas"
+            "auto" | "yolov8" | "yolov8n" | "yolov8s" | "yolov8m" | "yolov8l" | "yolov8x"
         ) {
             return Err(ImgproxyConfigError(format!(
-                "Unsupported IMGPROXY_OBJECT_DETECTION_NET_TYPE: {}",
+                "Unsupported IMGPROXY_OBJECT_DETECTION_NET_TYPE: {} (expected auto, yolov8, yolov8n, yolov8s, yolov8m, yolov8l, or yolov8x)",
                 config.object_detection_net_type
+            )));
+        }
+        if !matches!(
+            config.classification_net_type.as_str(),
+            "auto"
+                | "resnet"
+                | "resnet18"
+                | "resnet34"
+                | "resnet50"
+                | "resnet101"
+                | "resnet152"
+                | "convnext"
+                | "convnext-atto"
+                | "convnext-femto"
+                | "convnext-pico"
+                | "convnext-nano"
+                | "convnext-tiny"
+                | "convnext-small"
+                | "convnext-base"
+                | "convnext-large"
+                | "convnext-xlarge"
+                | "convnext-huge"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_CLASSIFICATION_NET_TYPE: {}",
+                config.classification_net_type
             )));
         }
         if !matches!(
@@ -916,11 +940,13 @@ impl ImgproxyConfig {
 
 impl ImgproxyConfig {
     pub fn object_detection_ready(&self) -> bool {
-        cfg!(feature = "onnx") && self.enable_onnx && !self.object_detection_model_path.is_empty()
+        cfg!(feature = "candle")
+            && self.enable_candle
+            && !self.object_detection_model_path.is_empty()
     }
 
     pub fn classification_ready(&self) -> bool {
-        cfg!(feature = "onnx") && self.enable_onnx && !self.classification_model_path.is_empty()
+        cfg!(feature = "candle") && self.enable_candle && !self.classification_model_path.is_empty()
     }
 }
 
@@ -956,43 +982,47 @@ mod tests {
         );
     }
     #[test]
-    fn default_onnx_preprocess_and_confidence_match_env_defaults() {
+    fn default_candle_preprocess_and_confidence_match_env_defaults() {
         let default = ImgproxyConfig::default();
+        assert_eq!(default.object_detection_net_type, "yolov8");
         assert_eq!(default.object_detection_confidence, 0.2);
         assert_eq!(default.object_detection_normalization, "half");
         assert_eq!(default.object_detection_layout, "nchw");
         assert!(!default.object_detection_letterbox);
         assert_eq!(default.object_detection_output_schema, "auto");
+        assert_eq!(default.classification_net_type, "auto");
+        assert_eq!(default.classification_normalization, "imagenet");
+        assert_eq!(default.classification_layout, "nchw");
         assert_eq!(default.classification_output_type, "auto");
         assert_eq!(default.autoquality_dssim_max_dimension, 1024);
     }
 
     #[test]
-    fn onnx_requires_explicit_enable_even_with_model_paths() {
+    fn candle_requires_explicit_enable_even_with_model_paths() {
         let keys = [
             "IMGPROXY_OBJECT_DETECTION_NET",
             "IMGPROXY_CLASSIFICATION_NET",
-            "IMGPROXY_ENABLE_ONNX",
+            "IMGPROXY_ENABLE_CANDLE",
         ];
         for key in keys {
             std::env::remove_var(key);
         }
-        std::env::set_var("IMGPROXY_OBJECT_DETECTION_NET", "/tmp/model.onnx");
-        std::env::set_var("IMGPROXY_CLASSIFICATION_NET", "/tmp/classifier.onnx");
+        std::env::set_var("IMGPROXY_OBJECT_DETECTION_NET", "/tmp/model.safetensors");
+        std::env::set_var("IMGPROXY_CLASSIFICATION_NET", "/tmp/classifier.safetensors");
         let disabled = ImgproxyConfig::from_env().expect("config");
-        assert!(!disabled.enable_onnx);
+        assert!(!disabled.enable_candle);
         assert!(!disabled.object_detection_ready());
         assert!(!disabled.classification_ready());
 
-        std::env::set_var("IMGPROXY_ENABLE_ONNX", "1");
+        std::env::set_var("IMGPROXY_ENABLE_CANDLE", "1");
         let enabled = ImgproxyConfig::from_env().expect("config");
-        assert!(enabled.enable_onnx);
-        assert!(enabled.object_detection_ready() == cfg!(feature = "onnx"));
-        assert!(enabled.classification_ready() == cfg!(feature = "onnx"));
+        assert!(enabled.enable_candle);
+        assert!(enabled.object_detection_ready() == cfg!(feature = "candle"));
+        assert!(enabled.classification_ready() == cfg!(feature = "candle"));
 
-        std::env::set_var("IMGPROXY_ENABLE_ONNX", "0");
+        std::env::set_var("IMGPROXY_ENABLE_CANDLE", "0");
         let overridden = ImgproxyConfig::from_env().expect("config");
-        assert!(!overridden.enable_onnx);
+        assert!(!overridden.enable_candle);
 
         for key in keys {
             std::env::remove_var(key);
