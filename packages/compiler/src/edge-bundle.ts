@@ -161,6 +161,19 @@ export function createEdgeRuntimePlugins(options: {
             resolveDir: dirname(args.path),
           };
         }
+        if (/\/node_modules\/zod\/(?:src\/)?v4\/core\/(?:util|doc|compile)\.(?:[cm]?js|ts)$/u.test(normalizedPath)) {
+          const zodSource = readFileSync(args.path, "utf8");
+          if (zodSource.includes("const F = Function;")) {
+            return {
+              contents: zodSource.replaceAll(
+                "const F = Function;",
+                'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };',
+              ),
+              loader: normalizedPath.endsWith(".ts") ? "ts" : "js",
+              resolveDir: dirname(args.path),
+            };
+          }
+        }
         if (
           /\/elysia\/dist\/type\/(?:typebox-(?:type|value|system-require)|validator\/exact-mirror)\.mjs$/u.test(
             normalizedPath,

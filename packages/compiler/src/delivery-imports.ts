@@ -12,7 +12,20 @@ export async function staticDeliveryImports(path: string, contents: Uint8Array):
   if (/\/node_modules\/function-bind\/(?:index|implementation)\.js$/u.test(normalizedPath)) {
     return new TextEncoder().encode("module.exports = Function.prototype.bind;\n");
   }
-  const syntax = await ts.createSourceFile(path, new TextDecoder().decode(contents));
+  const decoded = new TextDecoder().decode(contents);
+  // Zod v4 (`@zenstackhq/orm` transitive dependency) probes `const F = Function; new F("")` in
+  // `v4/core/{util,doc,compile}` and falls back to its built-in jitless zero-eval interpreter on throw.
+  if (
+    /\/node_modules\/zod\/(?:src\/)?v4\/core\/(?:util|doc|compile)\.(?:[cm]?js|ts)$/u.test(normalizedPath)
+    && decoded.includes("const F = Function;")
+  ) {
+    const jitless = decoded.replaceAll(
+      "const F = Function;",
+      'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };',
+    );
+    return new TextEncoder().encode(jitless);
+  }
+  const syntax = await ts.createSourceFile(path, decoded);
   let source: ts.SourceFile = syntax;
   const computed: ts.CallExpression[] = [];
   function scan(node: ts.Node): void {
