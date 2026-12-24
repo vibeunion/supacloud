@@ -521,10 +521,11 @@ export class SupaCloudLanguageServer {
     }
     if (this.options.analyze) {
       const custom = await this.options.analyze(analyzeRoot, buffers);
+      const deepDiagnostics = await this.runDeepDiagnostics(custom.graph, analyzeRoot, buffers);
       this.cachedAnalysis = {
         rootDir: custom.rootDir ?? analyzeRoot,
         graph: custom.graph,
-        diagnostics: custom.diagnostics,
+        diagnostics: [...custom.diagnostics, ...deepDiagnostics],
       };
       return this.cachedAnalysis;
     }

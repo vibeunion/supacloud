@@ -56,8 +56,8 @@ export const boundaryHeaderGuard = defineBoundaryAdvice({
   role: "authz",
   before(ctx) {
     lifecycleLog.push(\`guard:before:\${ctx.name}\`);
-    const payload = ctx.input as { readonly deny?: boolean } | undefined;
-    if (payload?.deny === true) {
+    const payload = ctx.input;
+    if (typeof payload === "object" && payload !== null && "deny" in payload && payload.deny === true) {
       throw new Error("BOUNDARY_DENIED");
     }
   },
@@ -80,7 +80,7 @@ export const quotaGuardFactory = defineStaticAspectFactory<QuotaFactoryConfig>(
     role: "backpressure",
   },
   (cfg) => {
-    let seen = 0;
+    let seen: number = 0;
     return async (ctx, next) => {
       seen += 1;
       lifecycleLog.push(\`quota:\${cfg.tier}:\${seen}/\${cfg.maxCalls}:\${ctx.name}\`);
@@ -129,7 +129,7 @@ export const settlementsFabric = defineModuleFabric({
     {
       id: "settlements-log-redaction-observer",
       target: "route",
-      aspect: createRedactionAspect({ redactResponse: false }),
+      aspect: createRedactionAspect({ fields: [], redactResponse: false }),
     },
     {
       id: "settlements-default-quota",
@@ -190,7 +190,6 @@ export class SettlementsController {
   @Post("/capture", {
     permission: "settlements:capture",
     command: CaptureSettlementCommand,
-    effect: false,
   })
   async capture() {
     return { ok: true };
@@ -246,7 +245,7 @@ export class TreasuryModule {}
         name: "createRedactionAspect",
         declaredBy: "moduleFabric",
         effectKind: "observer",
-        factoryArgs: [{ redactResponse: false }],
+        factoryArgs: [{ fields: [], redactResponse: false }],
       },
       {
         name: "quotaGuardFactory",
@@ -441,9 +440,9 @@ export class TreasuryModule {}
     expect(Object.isFrozen(rawCmdResult)).toBe(true);
     expect(Object.isFrozen(rawCmdResult.nested)).toBe(true);
     expect(aspectsRuntime.lifecycleLog).toEqual([
+      "guard:before:settlements.capture",
       "observer:ok:settlements.capture:object",
       "observer:finally:settlements.capture:settlements",
-      "guard:before:settlements.capture",
       "guard:finally:settlements.capture",
     ]);
   });
@@ -533,7 +532,7 @@ import { sdkVersion } from "./untrusted-third-party-sdk";
 
 @Controller("/payments")
 export class PaymentsController {
-  @Post("/raw-charge", { auth: "authenticated", effect: false })
+  @Post("/raw-charge", { auth: "authenticated" })
   async rawCharge() {
     return { sdkVersion };
   }
@@ -642,8 +641,7 @@ export class OrdersModule {}
     expect(errorCodesB).toContain("SC4011");
     expect(errorCodesB).toContain("SC4033");
     const sc4033 = factoryDiagScenario.diagnostics.find((d) => d.errorCode === "SC4033")!;
-    expect(sc4033.message).toContain('args=([{"limit":5}])');
-    expect(sc4033.message).toContain('args=([{"limit":50}])');
+    expect(sc4033.message).toContain('args: [{"limit":5}] vs [{"limit":50}]');
   });
 
   test("tracks factoryArgs and colocated module.fabric in semantic snapshots, live LSP diagnostics, and SC4230 governance ratchets", async () => {

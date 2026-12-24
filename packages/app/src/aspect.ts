@@ -197,7 +197,7 @@ export interface BoundaryAdviceOptions<TResult = unknown>
   readonly afterSuccess?: (context: AspectContext, result: TResult) => void | Promise<void>;
   /** Post-failure observer hook; `error` is always rethrown after observation. */
   readonly afterError?: (context: AspectContext, error: unknown) => void | Promise<void>;
-  /** Settlement hook executed in `finally` whenever `before` succeeded and `next()` was entered. */
+  /** Settlement hook executed in `finally` whenever the advice scope exits, including a failing `before` guard. */
   readonly finally?: (context: AspectContext) => void | Promise<void>;
 }
 
@@ -384,10 +384,10 @@ export function defineBoundaryAdvice<TResult = unknown>(
       effectKind,
     },
     async (context, next) => {
-      if (before) {
-        await before(context);
-      }
       try {
+        if (before) {
+          await before(context);
+        }
         const result = await next();
         if (afterSuccess) {
           await afterSuccess(context, result);
