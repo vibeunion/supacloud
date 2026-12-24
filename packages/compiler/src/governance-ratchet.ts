@@ -1483,6 +1483,58 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         message: "Governance ratchet rejected removal or clearing of compile-time contracts.",
         suggestion: "Preserve declarative contract validator specifications in supacloud.config.ts contracts.",
       });
+    } else if (baseTree && currTree) {
+      const baseContractsList = astArrayOf(baseTree.get("contracts"));
+      const currContractsList = astArrayOf(currTree.get("contracts"));
+      if (baseContractsList && currContractsList && baseContractsList.length > 0 && currContractsList.length > 0) {
+        const indexValidators = (items: typeof baseContractsList) => {
+          const map = new Map<string, NonNullable<ReturnType<typeof astObjectOf>>>();
+          for (const item of items) {
+            const obj = astObjectOf(item);
+            const name = astStringOf(obj?.get("name"));
+            if (obj && name) map.set(name, obj);
+          }
+          return map;
+        };
+        const baseValidators = indexValidators(baseContractsList);
+        const currValidators = indexValidators(currContractsList);
+        for (const [validatorName, baseValObj] of baseValidators.entries()) {
+          const currValObj = currValidators.get(validatorName);
+          if (!currValObj) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected removal of compile-time contract validator "${validatorName}" from contracts.`,
+              suggestion: "Keep declared compile-time contract validators in supacloud.config.ts contracts.",
+            });
+            continue;
+          }
+          const baseFields = astArrayOf(baseValObj.get("fields"));
+          const currFields = astArrayOf(currValObj.get("fields"));
+          if (baseFields && currFields) {
+            const currFieldPaths = new Set<string>();
+            for (const f of currFields) {
+              const p = astStringOf(astObjectOf(f)?.get("path"));
+              if (p) currFieldPaths.add(p);
+            }
+            for (const f of baseFields) {
+              const p = astStringOf(astObjectOf(f)?.get("path"));
+              if (p && !currFieldPaths.has(p)) {
+                diagnostics.push({
+                  severity: "error",
+                  code: "ratchet-governance-downgrade",
+                  errorCode: "SC4230",
+                  file: "supacloud.config.ts",
+                  message: `Governance ratchet rejected removal of field "${p}" from compile-time contract validator "${validatorName}".`,
+                  suggestion: "Preserve existing field rules in compile-time contract validators.",
+                });
+              }
+            }
+          }
+        }
+      }
     }
   }
 

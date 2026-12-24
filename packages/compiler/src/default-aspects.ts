@@ -277,7 +277,12 @@ export function matchesAspectPolicy(
   ) {
     return false;
   }
-  if (match.excludeTags !== undefined && match.excludeTags.some((tag) => candidate.moduleTags.includes(tag))) {
+  if (
+    match.excludeTags !== undefined
+    && (useGlob
+      ? match.excludeTags.some((pat) => candidate.moduleTags.some((tag) => matchAspectWildcardPattern(pat, tag)))
+      : match.excludeTags.some((tag) => candidate.moduleTags.includes(tag)))
+  ) {
     return false;
   }
   if (
@@ -288,7 +293,12 @@ export function matchesAspectPolicy(
   ) {
     return false;
   }
-  if (match.excludeOperations !== undefined && match.excludeOperations.includes(candidate.operationName)) {
+  if (
+    match.excludeOperations !== undefined
+    && (useGlob
+      ? match.excludeOperations.some((pat) => matchAspectWildcardPattern(pat, candidate.operationName))
+      : match.excludeOperations.includes(candidate.operationName))
+  ) {
     return false;
   }
   if (

@@ -500,6 +500,12 @@ export type DiagnosticFix =
       aspect: string;
     }
   | {
+      type: "allow_experimental_dependency";
+      targetFile: string;
+      targetModule: string;
+      dependency: string;
+    }
+  | {
       type: "replace_client_service_role_env";
       targetFile: string;
     }

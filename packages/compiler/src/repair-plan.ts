@@ -72,6 +72,11 @@ function classifyFix(fix: DiagnosticFix): Pick<DiagnosticRepair, "readiness" | "
         return { readiness: "input-required", reason: "Supply the target owner class and aspect identifier before previewing." };
       }
       break;
+    case "allow_experimental_dependency":
+      if (!fix.targetModule?.trim() || !fix.dependency?.trim()) {
+        return { readiness: "input-required", reason: "Supply the target module name and experimental dependency identifier before previewing." };
+      }
+      break;
     case "replace_client_service_role_env":
       break;
     case "remove_escape_hatch_comment":
