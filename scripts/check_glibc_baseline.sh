@@ -3,7 +3,7 @@
 # the configured baseline (default: 2.28).
 #
 # Usage:
-#   bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--skip-pattern '*onnx*'] <file_or_dir>...
+#   bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static] [--skip-pattern '*onnx*'] <file_or_dir>...
 #
 # Exit codes:
 #   0  All inspected ELF binaries satisfy GLIBC <= max_glibc (or are statically linked)
@@ -12,15 +12,17 @@
 set -euo pipefail
 
 MAX_GLIBC="${SUPACLOUD_MAX_GLIBC_VERSION:-2.28}"
+REQUIRE_STATIC=false
 SKIP_PATTERNS=()
 INPUTS=()
 
 usage() {
     cat <<'EOF'
-Usage: bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--skip-pattern GLOB]... <binary_or_dir>...
+Usage: bash scripts/check_glibc_baseline.sh [--max-glibc 2.28] [--require-static] [--skip-pattern GLOB]... <binary_or_dir>...
 
 Scans Linux ELF binaries with readelf/objdump and fails if any referenced
-GLIBC_<major>.<minor> symbol version exceeds --max-glibc.
+GLIBC_<major>.<minor> symbol version exceeds --max-glibc. With --require-static,
+any GLIBC symbol version reference is rejected (musl/static binaries pass).
 EOF
 }
 
@@ -32,6 +34,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --max-glibc=*)
             MAX_GLIBC="${1#*=}"
+            shift
+            ;;
+        --require-static)
+            REQUIRE_STATIC=true
             shift
             ;;
         --skip-pattern)
@@ -161,6 +167,19 @@ for bin in "${FILES[@]}"; do
     versions="$(extract_glibc_versions "$bin")"
     if [[ -z "$versions" ]]; then
         echo "[PASS] ${bin} -> STATIC / no GLIBC symbol versions"
+        continue
+    fi
+
+    if [[ "$REQUIRE_STATIC" == true ]]; then
+        max_found="0.0"
+        while IFS= read -r ver; do
+            [[ -n "$ver" ]] || continue
+            if version_gt "$ver" "$max_found"; then
+                max_found="$ver"
+            fi
+        done <<<"$versions"
+        echo "[FAIL] ${bin} -> dynamically linked against GLIBC_${max_found}; --require-static requires a static musl binary" >&2
+        failed=$((failed + 1))
         continue
     fi
 

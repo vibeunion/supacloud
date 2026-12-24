@@ -206,12 +206,12 @@ jobs:
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
 
       - name: Ensure the requested Rust targets are installed
         shell: bash
         run: |
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do rustup target add "$target"; done
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do rustup target add "$target"; done
 
       - name: Install Linux cross tooling, Zig, and cargo-zigbuild
         run: |
@@ -231,30 +231,29 @@ jobs:
       - name: Sync Cargo.lock with the release package version
         run: cargo metadata --manifest-path crates/Cargo.toml --format-version 1 > /dev/null
 
-      - name: Build release binaries (glibc 2.28 baseline via cargo-zigbuild)
+      - name: Build release binaries (static musl via cargo-zigbuild)
         env:
           SUPACLOUD_USE_ZIGBUILD: "true"
-          SUPACLOUD_GLIBC_VERSION: "2.28"
         run: |
           set -euo pipefail
           mkdir -p dist
           OUT_DIR=dist/image-amd64 \
-            SUPACLOUD_IMAGE_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_IMAGE_TARGET=x86_64-unknown-linux-musl \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-amd64 \
             bash scripts/build_supacloud_image.sh
           OUT_DIR=dist/image-arm64 \
-            SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-musl \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-arm64 \
             bash scripts/build_supacloud_image.sh
           cp dist/image-amd64/supacloud-image-linux-amd64 dist/
           cp dist/image-arm64/supacloud-image-linux-arm64 dist/
           rm -rf dist/image-amd64 dist/image-arm64
           OUT_DIR=dist/realtime-amd64 \
-            SUPACLOUD_REALTIME_GATEWAY_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_REALTIME_GATEWAY_TARGET=x86_64-unknown-linux-musl \
             SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway-linux-amd64 \
             bash scripts/build_supacloud_realtime_gateway.sh
           OUT_DIR=dist/realtime-arm64 \
-            SUPACLOUD_REALTIME_GATEWAY_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_REALTIME_GATEWAY_TARGET=aarch64-unknown-linux-musl \
             SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway-linux-arm64 \
             bash scripts/build_supacloud_realtime_gateway.sh
           cp dist/realtime-amd64/supacloud-realtime-gateway-linux-amd64 dist/
@@ -264,7 +263,7 @@ jobs:
             SUPACLOUD_EMIT_PLATFORMD=true \
             SUPACLOUD_EMIT_API=true \
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
-            SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_RUST_OPS_TARGET=x86_64-unknown-linux-musl \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-amd64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
@@ -272,7 +271,7 @@ jobs:
             SUPACLOUD_EMIT_PLATFORMD=true \
             SUPACLOUD_EMIT_API=true \
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
-            SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_RUST_OPS_TARGET=aarch64-unknown-linux-musl \
             SUPACLOUD_RUST_OPS_SUFFIX=-linux-arm64 \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
             bash scripts/build_supacloud_rust_ops.sh
@@ -290,14 +289,13 @@ jobs:
             x86_64-unknown-linux-gnu supacloud-image-onnx-linux-amd64 \
             aarch64-unknown-linux-gnu supacloud-image-onnx-linux-arm64
 
-      - name: Build Pingap Edge Gateway binaries (glibc 2.28 baseline)
+      - name: Build Pingap Edge Gateway binaries (static musl)
         env:
           SUPACLOUD_USE_ZIGBUILD: "true"
-          SUPACLOUD_GLIBC_VERSION: "2.28"
-        run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64,linux-arm64 OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
+        run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64-musl,linux-arm64-musl OUT_DIR=dist bash scripts/build_supacloud_edge_gateway.sh
 
-      - name: Verify GLIBC <= 2.28 baseline on release binaries
-        run: bash scripts/check_glibc_baseline.sh --max-glibc 2.28 --skip-pattern '*onnx*' dist
+      - name: Verify non-ONNX release binaries are static (no GLIBC dependency)
+        run: bash scripts/check_glibc_baseline.sh --require-static --max-glibc 2.28 --skip-pattern '*onnx*' dist
 
       - name: Verify ONNX image binaries <= GLIBC 2.34 baseline
         run: bash scripts/check_glibc_baseline.sh --max-glibc 2.34 dist/supacloud-image-onnx-linux-amd64 dist/supacloud-image-onnx-linux-arm64
