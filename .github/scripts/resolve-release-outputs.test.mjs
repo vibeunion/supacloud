@@ -224,3 +224,38 @@ test('delayed releases cannot hide omitted components behind an unchanged event 
     /Release output source mismatch/);
   assert.equal(f.writes.length, 0);
 });
+
+test('recovers a crates/platformd management-api release with its component tag', () => {
+  const current = { 'crates/platformd': '0.2.3' };
+  const previous = { 'crates/platformd': '0.2.2' };
+  const config = { packages: { 'crates/platformd': { component: 'management-api' } } };
+  const release = {
+    tag_name: 'management-api-v0.2.3', target_commitish: sha, draft: false, prerelease: false,
+    published_at: '2026-12-24T03:00:00Z', assets: [],
+  };
+  const writes = [];
+  const run = (command, args) => {
+    if (command === 'gh' && args[0] === 'issue') {
+      writes.push(args);
+      return '';
+    }
+    if (command === 'gh' && args[1].endsWith('/pulls')) {
+      return JSON.stringify([{
+        number: 3500, merged_at: '2026-12-24T03:00:00Z', merge_commit_sha: sha,
+        base: { ref: 'main', repo: { full_name: repository } },
+        head: { ref: 'release-please--branches--main', repo: { full_name: repository } },
+      }]);
+    }
+    if (command === 'gh') return JSON.stringify(release);
+    if (args[0] === 'rev-parse') return sha;
+    if (args[1] === `${sha}:.release-please-manifest.json`) return JSON.stringify(current);
+    if (args[1] === `${sha}^:.release-please-manifest.json`) return JSON.stringify(previous);
+    if (args[1] === `${sha}:release-please-config.json`) return JSON.stringify(config);
+    if (args[1] === `${sha}:crates/platformd/package.json`) return JSON.stringify({ version: '0.2.3' });
+    throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+  };
+  const outputs = resolveReleaseOutputs(input, run);
+  assert.equal(outputs['crates/platformd--release_created'], 'true');
+  assert.equal(outputs['crates/platformd--tag_name'], 'management-api-v0.2.3');
+  assert.equal(writes.length, 1);
+});
