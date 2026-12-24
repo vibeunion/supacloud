@@ -44,6 +44,8 @@ GRANT supabase_admin TO postgres;
 
 -- Set supabase_auth_admin default search_path (required by GoTrue)
 ALTER ROLE supabase_auth_admin SET search_path TO auth, public;
+-- Keep GoTrue able to authenticate when ordinary connection slots are saturated.
+GRANT pg_use_reserved_connections TO supabase_auth_admin;
 
 -- 2. Auth Schema
 CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin;

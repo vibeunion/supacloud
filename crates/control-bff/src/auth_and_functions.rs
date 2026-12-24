@@ -865,18 +865,54 @@ pub async fn proxy_dataplane_compat(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if headers.contains_key("x-supacloud-dataplane-hop") {
-        return json_error(
-            StatusCode::LOOP_DETECTED,
-            "DATA_GATEWAY_LOOP_DETECTED",
-            "Detected recursive storage/data-plane proxy loop between control-bff and data-gateway",
-        );
-    }
     if uri.path().starts_with("/rest/v1") && is_blocked_postrust_compat_path(uri.path()) {
         return json_error(
             StatusCode::FORBIDDEN,
             "POSTRUST_PATH_BLOCKED",
             "Requested Postrust system path is blocked on the public SDK gateway",
+        );
+    }
+    let project_ref = compat_project_ref(&headers);
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref).await
+}
+
+/// 兼容已退役 Management API 的 `/v1/storage/:ref/transform/*` 与
+/// `/v1/storage/image-transform/health`，转发到 data-gateway 的 Rust 实现。
+/// 鉴权继续由 data-gateway 使用租户投影校验 `service_role`。
+pub async fn proxy_storage_legacy_compat(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let project_ref = storage_legacy_project_ref(uri.path());
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref).await
+}
+
+fn storage_legacy_project_ref(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/storage/")?;
+    let (project_ref, _) = rest.split_once('/')?;
+    let candidate = project_ref.trim();
+    if candidate.is_empty() || candidate == "image-transform" {
+        return None;
+    }
+    Some(candidate.to_owned())
+}
+
+async fn forward_dataplane_to_gateway(
+    state: &ControlBffState,
+    method: Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: Body,
+    project_ref: Option<String>,
+) -> Response {
+    if headers.contains_key("x-supacloud-dataplane-hop") {
+        return json_error(
+            StatusCode::LOOP_DETECTED,
+            "DATA_GATEWAY_LOOP_DETECTED",
+            "Detected recursive storage/data-plane proxy loop between control-bff and data-gateway",
         );
     }
     let base = state.data_gateway_url.trim_end_matches('/');
@@ -890,13 +926,12 @@ pub async fn proxy_dataplane_compat(
     // Host header is stripped before forwarding to data-gateway. Preserve the
     // project context explicitly so data-gateway never falls back to parsing
     // the internal upstream address (`127.0.0.1`) as a project reference.
-    let project_ref = compat_project_ref(&headers);
     let mut req = state
         .proxy_http
         .request(method.clone(), &target)
         .header("x-supacloud-dataplane-hop", "1");
     let mut sanitized = HeaderMap::new();
-    sanitize_proxy_request_headers(&headers, &mut sanitized);
+    sanitize_proxy_request_headers(headers, &mut sanitized);
     for (k, v) in &sanitized {
         let lower = k.as_str().to_ascii_lowercase();
         if lower == "x-supacloud-dataplane-hop" {
@@ -955,6 +990,111 @@ pub fn fence_snapshot_for_test(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn storage_legacy_project_ref_extracts_path_prefix() {
+        assert_eq!(
+            storage_legacy_project_ref("/v1/storage/vxmnblbzsxzutzrjntyu/transform/bytes")
+                .as_deref(),
+            Some("vxmnblbzsxzutzrjntyu")
+        );
+        assert_eq!(
+            storage_legacy_project_ref("/v1/storage/image-transform/health"),
+            None
+        );
+        assert_eq!(storage_legacy_project_ref("/v1/storage/"), None);
+    }
+
+    #[tokio::test]
+    async fn proxy_storage_legacy_compat_forwards_transform_path_and_project_header() {
+        use axum::body::Bytes;
+        use axum::routing::any;
+        use axum::Router;
+        use std::sync::{Arc, Mutex};
+        use supacloud_meta_db::{
+            ControlPlaneAuthResolver, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+            MemoryAuditSink, StudioSessionManager,
+        };
+
+        let captured: Arc<Mutex<Vec<(String, Option<String>, Option<String>, Vec<u8>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let captured_for_route = Arc::clone(&captured);
+        let upstream = Router::new().route(
+            "/v1/storage/{project_ref}/transform/{*rest}",
+            any(move |uri: Uri, headers: HeaderMap, body: Bytes| {
+                let captured = Arc::clone(&captured_for_route);
+                async move {
+                    captured.lock().unwrap().push((
+                        uri.path().to_owned(),
+                        uri.query().map(str::to_owned),
+                        headers
+                            .get("x-supacloud-project-ref")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned),
+                        body.to_vec(),
+                    ));
+                    (StatusCode::OK, "forwarded")
+                }
+            }),
+        );
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind upstream");
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream).await;
+        });
+
+        let sessions = StudioSessionManager::new(
+            Arc::new(InMemoryStudioSessionStore::new()),
+            "admin",
+            "test-password",
+        );
+        let auth = ControlPlaneAuthResolver::new(
+            None,
+            sessions,
+            Arc::new(InMemoryProjectCatalogStore::default()),
+        );
+        let state = Arc::new(ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::new()),
+            "0123456789abcdef0123456789abcdef-enc-key",
+            "edge-runtime",
+            format!("http://{upstream_addr}"),
+            format!("{}://127.0.0.1:9", "http"),
+        ));
+        let app = crate::build_control_bff_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind bff");
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let response = reqwest::Client::new()
+            .post(format!(
+                "http://{addr}/v1/storage/vxmnblbzsxzutzrjntyu/transform/bytes?width=640&format=png"
+            ))
+            .bearer_auth("service-role-token")
+            .header("content-type", "image/png")
+            .body("image-bytes")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), "forwarded");
+        let recorded = captured.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(
+            recorded[0].0,
+            "/v1/storage/vxmnblbzsxzutzrjntyu/transform/bytes"
+        );
+        assert_eq!(recorded[0].1.as_deref(), Some("width=640&format=png"));
+        assert_eq!(recorded[0].2.as_deref(), Some("vxmnblbzsxzutzrjntyu"));
+        assert_eq!(recorded[0].3, b"image-bytes");
+    }
 
     #[test]
     fn compat_project_ref_prefers_headers_and_falls_back_to_host() {

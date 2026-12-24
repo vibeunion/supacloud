@@ -549,7 +549,7 @@ GET /legacy/image/a.jpg?width=200&height=150&resize=fill&format=webp&quality=80
 
 ## Storage 图片/PDF 渲染、批量光栅化与 `@supacloud/js`
 
-Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完整的图片与 PDF 渲染、元信息、单飞去重（singleflight）与服务端有界结果缓存（支持 `If-None-Match` -> `304`、`X-PDF-Page-Count` 与隔离态 `423 Locked` 拦截）：
+Rust 兼容层（`control-bff` 代理到 `data-gateway`）与原生 `/v1/storage/:ref/transform/*` 提供了完整的图片与 PDF 渲染、元信息与批量出图能力（`packages/management-api` 退役后已恢复该兼容入口，支持 `X-PDF-Page-Count`）：
 
 - **图片兼容路由与安全加固**：
   - 支持 `GET /storage/v1/render/image/{public,authenticated,sign}/:bucket/*` 与 `GET /storage/v1/render/image/info/{public,authenticated,sign}/:bucket/*`（带用户 JWT+RLS / Signed URL / 服务端缓存 + 304）。
@@ -565,7 +565,7 @@ Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完
   - `GET /storage/v1/render/pdf/pages/{public,authenticated,sign}/:bucket/*?pages=1-6&dpi=150&format=webp`（单次下载 + 单次解析批量出图，并自动预热单页缓存）
   - 兼容入口 `GET /storage/v1/render/image/{public,authenticated,sign}/:bucket/*` 与 `GET /storage/v1/object/*?...` 同样支持 `application/pdf` 对象及 `page`/`dpi`/`maxWidth`/`format`/`quality` 参数。
 - **页码约定、加密错误与健康探针**：
-  - Storage HTTP 路由与 `/v1/storage/:ref/transform/pdf/*` 对外统一使用 **1-based** 页码（`page >= 1`）；`image-gateway` 内部 Thumbor/imgproxy 协议保持 **0-based**（`pg:0` 为第 1 页），由 Management API 在边界层自动转换。
+  - Storage HTTP 路由与 `/v1/storage/:ref/transform/pdf/*` 对外统一使用 **1-based** 页码（`page >= 1`）；`image-gateway` 内部 Thumbor/imgproxy 协议保持 **0-based**（`pg:0` 为第 1 页），由 Rust 兼容层在边界转换。
   - 加密 PDF 返回 `422` 与稳定错误码 `PDF_PASSWORD_REQUIRED`；`/v1/storage/image-transform/health` 返回 `media` 探针（含 `pdfium_available`、`pdftocairo_available`、`heic_supported`、`cjk_fonts_detected` 等）。
 - **格式、缩放与 CORS 暴露头**：支持 `format=webp|jpeg|png|avif|gif|origin`、`width`、`height`、`maxWidth`（自动等比缩放且不放大）、`resize`、`quality`，并在 CORS 中暴露 `X-PDF-Page-Count`、`X-Image-Engine` 与 `X-SupaCloud-Transform-Cache`。
 - **字节流与单次解析批量出图**：

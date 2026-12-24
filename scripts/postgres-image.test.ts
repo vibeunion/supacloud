@@ -71,6 +71,23 @@ describe("PostgreSQL image release contract", () => {
     expect(read("docker/self-host/docker-compose.yml")).not.toContain("args:\n        ENABLE_PG_DURABLE");
   });
 
+  test("reserves PostgreSQL connection headroom for GoTrue during connection bursts", () => {
+    for (const profile of ["docker", "podman"]) {
+      const configure = read(`${profile}/self-host/postgres/initdb/00-configure-postgres.sh`);
+      const authBootstrap = read(`${profile}/self-host/postgres/initdb/04-bootstrap-auth.sql`);
+      expect(configure).toContain("ALTER SYSTEM SET max_connections = '300';");
+      expect(configure).toContain("ALTER SYSTEM SET reserved_connections = '10';");
+      expect(authBootstrap).toContain("GRANT pg_use_reserved_connections TO supabase_auth_admin;");
+    }
+    expect(read("scripts/pre_start_recovery.sh")).toContain(
+      "GRANT pg_use_reserved_connections TO supabase_auth_admin;",
+    );
+    expect(read("infra/postgres/pg_tune.sh")).toContain('alter_system "reserved_connections"');
+    expect(read("crates/meta-db/sql/schemas/supabase.sql")).toContain(
+      "GRANT pg_use_reserved_connections TO supabase_auth_admin;",
+    );
+  });
+
   test("does not package the retired PostgreSQL GraphQL extension", () => {
     expect(dockerfile).not.toContain("pg_graphql");
     expect(verifier).not.toContain("pg_graphql");
