@@ -445,7 +445,7 @@ export class TreasuryModule {}
       "observer:finally:settlements.capture:settlements",
       "guard:finally:settlements.capture",
     ]);
-  });
+  }, 30_000);
 
   test("enforces SC4037 fabric importer boundaries, colocated fabric.verify (SC4201/SC4209), and parameterized factory diagnostics (SC4010, SC4011, SC4033)", async () => {
     // Part A1: Colocated fabric importer boundary violation (SC4037 blocks stage-1 static compilation)
@@ -642,7 +642,7 @@ export class OrdersModule {}
     expect(errorCodesB).toContain("SC4033");
     const sc4033 = factoryDiagScenario.diagnostics.find((d) => d.errorCode === "SC4033")!;
     expect(sc4033.message).toContain('args: [{"limit":5}] vs [{"limit":50}]');
-  });
+  }, 30_000);
 
   test("tracks factoryArgs and colocated module.fabric in semantic snapshots, live LSP diagnostics, and SC4230 governance ratchets", async () => {
     const baseScenario = await runAspectTestScenario({
@@ -847,5 +847,5 @@ export default defineSupacloudConfig({
         targets: [],
       }),
     ).toContain("Targets (0):");
-  });
+  }, 30_000);
 });

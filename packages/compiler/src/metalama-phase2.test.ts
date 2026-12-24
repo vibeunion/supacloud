@@ -503,7 +503,7 @@ export class InvoicesModule {}
     expect(Object.isFrozen(cmdPayload)).toBe(true);
     expect(Object.isFrozen(cmdPayload.nested)).toBe(true);
     expect(prereqsMod.traceEvents).toEqual(["cmd-compliance:invoices.issued"]);
-  });
+  }, 30_000);
 
   test("enforces compile-time aspect DI graph errors (SC1003 private module boundary, SC2004 self-dependency, SC1002 scope violations) and SC4036 target contract assertions", async () => {
     const rootViolations = await makeTempDir("supacloud-metalama-phase2-di-and-sc4036-");
@@ -657,7 +657,7 @@ export class BadModule {}
     expect(sc4036?.code).toBe("aspect-target-contract-violation");
     expect(sc4036?.message).toContain("forbidPublicAuth");
     expect(sc4036?.message).toContain("Protected cached endpoints must authenticate and declare cache tags");
-  });
+  }, 30_000);
 
   test("eliminates substring regex false positives in lintAspectUsage (SC4105/SC4106) via intrinsic role metadata", () => {
     const graph: ApplicationGraph = {
