@@ -3,8 +3,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileProject } from "./compile";
+import { createDeliveryPlan } from "./delivery-plan";
 import {
   DEPRECATION_REGISTRY,
+  collectDeprecationDiagnostics,
   compareSemver,
   currentCompilerVersion,
   evaluateDeprecationLifecycle,
@@ -56,6 +58,10 @@ describe("compiler deprecation registry and version-gated auto-retirement", () =
       "SC9003",
       "SC9004",
       "SC9005",
+      "SC9006",
+      "SC9007",
+      "SC9008",
+      "SC9009",
     ]);
     expect(findOverdueDeprecations(currentCompilerVersion())).toEqual([]);
     expect(findOverdueDeprecations("0.93.0")).toEqual([]);
@@ -75,6 +81,10 @@ describe("compiler deprecation registry and version-gated auto-retirement", () =
       "SC9003",
       "SC9004",
       "SC9005",
+      "SC9006",
+      "SC9007",
+      "SC9008",
+      "SC9009",
     ]);
   });
 
@@ -272,5 +282,128 @@ export default defineSupacloudConfig({
     } finally {
       await rm(rootDir, { recursive: true, force: true });
     }
+  });
+
+  test("emits SC9006-SC9009 diagnostics and escalates under strictDeprecations", () => {
+    const emptyGraph = { modules: [], externalTokens: [] };
+    const defaultDiags = collectDeprecationDiagnostics(emptyGraph, {
+      compileOptions: {
+        openApi: {},
+        databaseGovernance: { mode: "off", rpcBoundary: { registry: "rpc.json" } },
+        permissions: { syntax: "colon" },
+      },
+      deliveryOptions: { build: {} },
+    });
+    expect(defaultDiags).toEqual([]);
+
+    const warnDiags = collectDeprecationDiagnostics(emptyGraph, {
+      compileOptions: {
+        openApi: { snapshots: true },
+        databaseGovernance: { mode: "off", rpcBoundary: { legacy: "legacy.json" } },
+        permissions: { syntax: "dot" },
+      },
+      deliveryOptions: { build: { legacyAllowRuntimeEval: true } },
+    });
+    expect(warnDiags.map((d) => [d.errorCode, d.severity])).toEqual([
+      ["SC9006", "warn"],
+      ["SC9007", "warn"],
+      ["SC9008", "warn"],
+      ["SC9009", "warn"],
+    ]);
+
+    const strictDiags = collectDeprecationDiagnostics(emptyGraph, {
+      strictDeprecations: true,
+      compileOptions: {
+        openApi: { snapshots: true },
+        databaseGovernance: { mode: "off", rpcBoundary: { legacy: "legacy.json" } },
+        permissions: { syntax: "dot" },
+      },
+      deliveryOptions: { build: { legacyAllowRuntimeEval: true } },
+    });
+    expect(strictDiags.map((d) => [d.errorCode, d.severity])).toEqual([
+      ["SC9006", "error"],
+      ["SC9007", "error"],
+      ["SC9008", "error"],
+      ["SC9009", "error"],
+    ]);
+
+    const planWarn = createDeliveryPlan(emptyGraph, {
+      version: 1,
+      build: { legacyAllowRuntimeEval: true },
+    });
+    expect(planWarn.ok).toBe(true);
+    expect(planWarn.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        severity: "warn",
+        code: "deprecated-delivery-legacy-allow-runtime-eval",
+      }),
+    ]));
+
+    const planStrict = createDeliveryPlan(
+      emptyGraph,
+      { version: 1, build: { legacyAllowRuntimeEval: true } },
+      { strict: true, strictDeprecations: true } as Parameters<typeof createDeliveryPlan>[2],
+    );
+    expect(planStrict.ok).toBe(false);
+    expect(planStrict.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        severity: "error",
+        code: "deprecated-delivery-legacy-allow-runtime-eval",
+      }),
+    ]));
+  });
+
+  test("codemods migrate openApi.snapshots, flag SC9006/SC9008/SC9009, and rewrite deprecated imports", async () => {
+    const configSource = `import { defineSupacloudConfig } from "@supacloud/compiler";
+
+export default defineSupacloudConfig({
+  root: "./src",
+  hostTarget: "elysia",
+  openApi: {
+    snapshots: true,
+  },
+  permissions: {
+    syntax: "dot",
+  },
+  databaseGovernance: {
+    mode: "check",
+    rpcBoundary: {
+      registry: "rpc.json",
+      legacy: "legacy.json",
+    },
+  },
+  delivery: {
+    version: 1,
+    build: {
+      legacyAllowRuntimeEval: true,
+    },
+  },
+});
+`;
+    const configResult = await migrateDeprecatedCompilerConfig(configSource, "supacloud.config.ts");
+    expect(configResult.changed).toBe(true);
+    expect(configResult.content).toContain("snapshots: false");
+    expect(configResult.issues.map((item) => item.code)).toEqual([
+      "deprecated-dot-permission-syntax-manual",
+      "deprecated-legacy-rpc-boundary-manual",
+      "deprecated-delivery-legacy-allow-runtime-eval-manual",
+    ]);
+
+    const importSource = `import { createHost } from "@supacloud/elysia/bun-native";
+export { createRouter } from '@supacloud/elysia/bun-native/router';
+import type { DevToolsEvent } from "@supacloud/devtools-contract";
+import { reportDefinition } from "@supacloud/approval/example";
+export { createHost, reportDefinition };
+export type { DevToolsEvent };
+`;
+    const importResult = await migrateElysiaHostTarget(importSource, "src/app.ts");
+    expect(importResult.changed).toBe(true);
+    expect(importResult.replacements).toBe(3);
+    expect(importResult.content).toContain('from "@supacloud/host"');
+    expect(importResult.content).toContain("from '@supacloud/host/router'");
+    expect(importResult.content).toContain('from "@vibeunion/devtools-protocol"');
+    expect(importResult.issues).toMatchObject([
+      { code: "deprecated-approval-example-import", file: "src/app.ts" },
+    ]);
   });
 });

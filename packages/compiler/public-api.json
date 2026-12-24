@@ -556,7 +556,7 @@
     {
       "name": "CollectDeprecationOptions",
       "kind": "type",
-      "signature": "export interface CollectDeprecationOptions extends DeprecationEvaluationOptions {\n    readonly compileOptions?: Pick<CompileOptions, \"typeSafety\" | \"databaseGovernance\" | \"hostTarget\" | \"strictDeprecations\">;\n}"
+      "signature": "export interface CollectDeprecationOptions extends DeprecationEvaluationOptions {\n    readonly compileOptions?: Pick<CompileOptions, \"typeSafety\" | \"databaseGovernance\" | \"hostTarget\" | \"strictDeprecations\" | \"openApi\" | \"permissions\">;\n    readonly deliveryOptions?: {\n        readonly build?: {\n            readonly legacyAllowRuntimeEval?: boolean;\n        };\n    };\n}"
     },
     {
       "name": "CollectedCompiledRouteValidators",

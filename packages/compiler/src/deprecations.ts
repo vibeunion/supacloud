@@ -31,8 +31,13 @@ export interface DeprecationEvaluationOptions {
 export interface CollectDeprecationOptions extends DeprecationEvaluationOptions {
   readonly compileOptions?: Pick<
     CompileOptions,
-    "typeSafety" | "databaseGovernance" | "hostTarget" | "strictDeprecations"
+    "typeSafety" | "databaseGovernance" | "hostTarget" | "strictDeprecations" | "openApi" | "permissions"
   >;
+  readonly deliveryOptions?: {
+    readonly build?: {
+      readonly legacyAllowRuntimeEval?: boolean;
+    };
+  };
 }
 
 const ROUTE_RESPONSE_META = COMPILER_DIAGNOSTIC_CODES["deprecated-route-response"]!;
@@ -40,6 +45,10 @@ const TYPE_SAFETY_NOOP_META = COMPILER_DIAGNOSTIC_CODES["deprecated-type-safety-
 const DATABASE_URL_ENV_META = COMPILER_DIAGNOSTIC_CODES["deprecated-database-url-env"]!;
 const ELYSIA_HOST_TARGET_META = COMPILER_DIAGNOSTIC_CODES["deprecated-elysia-host-target"]!;
 const LEGACY_ALLOW_EVAL_META = COMPILER_DIAGNOSTIC_CODES["deprecated-legacy-allow-eval"]!;
+const DELIVERY_LEGACY_ALLOW_RUNTIME_EVAL_META = COMPILER_DIAGNOSTIC_CODES["deprecated-delivery-legacy-allow-runtime-eval"]!;
+const OPENAPI_EAGER_SNAPSHOTS_META = COMPILER_DIAGNOSTIC_CODES["deprecated-openapi-eager-snapshots"]!;
+const LEGACY_RPC_BOUNDARY_META = COMPILER_DIAGNOSTIC_CODES["deprecated-legacy-rpc-boundary"]!;
+const DOT_PERMISSION_SYNTAX_META = COMPILER_DIAGNOSTIC_CODES["deprecated-dot-permission-syntax"]!;
 
 export const DEPRECATION_REGISTRY: readonly DeprecationEntry[] = [
   {
@@ -95,6 +104,50 @@ export const DEPRECATION_REGISTRY: readonly DeprecationEntry[] = [
     removeIn: "0.98.0",
     summary: "`bundle-edge --legacy-allow-eval` bypasses zero-eval verification and is deprecated.",
     remediation: "Remove `--legacy-allow-eval` and patch or replace dependencies emitting dynamic `eval` / `new Function` so `bundle-edge --verify-zero-eval` passes.",
+  },
+  {
+    id: "delivery-legacy-allow-runtime-eval",
+    diagnosticCode: "deprecated-delivery-legacy-allow-runtime-eval",
+    errorCode: DELIVERY_LEGACY_ALLOW_RUNTIME_EVAL_META.code,
+    docsUrl: DELIVERY_LEGACY_ALLOW_RUNTIME_EVAL_META.docsUrl,
+    introducedIn: "0.97.0",
+    removeIn: "0.99.0",
+    migrationId: "remove-deprecated-compiler-config",
+    summary: "`delivery.build.legacyAllowRuntimeEval` bypasses zero-eval and AOT verification and is deprecated.",
+    remediation: "Remove `legacyAllowRuntimeEval` from `delivery.build` and eliminate dependencies emitting `eval`, `new Function`, or `ElysiaAdapter`.",
+  },
+  {
+    id: "openapi-eager-snapshots",
+    diagnosticCode: "deprecated-openapi-eager-snapshots",
+    errorCode: OPENAPI_EAGER_SNAPSHOTS_META.code,
+    docsUrl: OPENAPI_EAGER_SNAPSHOTS_META.docsUrl,
+    introducedIn: "0.97.0",
+    removeIn: "0.99.0",
+    migrationId: "remove-deprecated-compiler-config",
+    summary: "Explicit `openApi.snapshots: true` eager OpenAPI snapshots are deprecated; prefer factory-only `createOpenApiDocument()`.",
+    remediation: "Run `supacloud-compiler migrate --write` or set `openApi: { snapshots: false }` and import `createOpenApiDocument`.",
+  },
+  {
+    id: "legacy-rpc-boundary",
+    diagnosticCode: "deprecated-legacy-rpc-boundary",
+    errorCode: LEGACY_RPC_BOUNDARY_META.code,
+    docsUrl: LEGACY_RPC_BOUNDARY_META.docsUrl,
+    introducedIn: "0.97.0",
+    removeIn: "0.99.0",
+    migrationId: "remove-deprecated-compiler-config",
+    summary: "`databaseGovernance.rpcBoundary.legacy` is deprecated; move RPC allowlists to governed `registry` / `catalog` contracts.",
+    remediation: "Adopt remaining legacy RPC functions into `rpcBoundary.registry` / `rpcBoundary.catalog` and remove `rpcBoundary.legacy`.",
+  },
+  {
+    id: "dot-permission-syntax",
+    diagnosticCode: "deprecated-dot-permission-syntax",
+    errorCode: DOT_PERMISSION_SYNTAX_META.code,
+    docsUrl: DOT_PERMISSION_SYNTAX_META.docsUrl,
+    introducedIn: "0.97.0",
+    removeIn: "0.99.0",
+    migrationId: "remove-deprecated-compiler-config",
+    summary: "`permissions.syntax: \"dot\"` legacy dot-separated permission syntax is deprecated in favor of `\"colon\"` (`resource:action`).",
+    remediation: "Migrate permission identifiers to `resource:action` and set `permissions: { syntax: \"colon\" }`.",
   },
 ];
 
@@ -259,6 +312,20 @@ export function collectDeprecationDiagnostics(
     }
   }
 
+  const deliveryLegacyEvalEntry = getDeprecationEntry("delivery-legacy-allow-runtime-eval");
+  if (deliveryLegacyEvalEntry && options.deliveryOptions?.build?.legacyAllowRuntimeEval === true) {
+    const evaluation = evaluateDeprecationLifecycle(deliveryLegacyEvalEntry, evalOptions);
+    diagnostics.push({
+      severity: evaluation.severity,
+      code: deliveryLegacyEvalEntry.diagnosticCode,
+      errorCode: deliveryLegacyEvalEntry.errorCode,
+      docsUrl: deliveryLegacyEvalEntry.docsUrl,
+      file: "supacloud.config.ts",
+      message: `${deliveryLegacyEvalEntry.summary} ${formatLifecycleNote(deliveryLegacyEvalEntry, evaluation)}`,
+      suggestion: deliveryLegacyEvalEntry.remediation,
+    });
+  }
+
   const compileOptions = options.compileOptions;
   if (!compileOptions) return diagnostics;
 
@@ -310,6 +377,48 @@ export function collectDeprecationDiagnostics(
       file: "supacloud.config.ts",
       message: `Compiler option hostTarget: "elysia" is deprecated in favor of "bun-native". ${formatLifecycleNote(elysiaHostEntry, evaluation)}`,
       suggestion: elysiaHostEntry.remediation,
+    });
+  }
+
+  const openApiSnapshotsEntry = getDeprecationEntry("openapi-eager-snapshots");
+  if (openApiSnapshotsEntry && compileOptions.openApi?.snapshots === true) {
+    const evaluation = evaluateDeprecationLifecycle(openApiSnapshotsEntry, evalOptions);
+    diagnostics.push({
+      severity: evaluation.severity,
+      code: openApiSnapshotsEntry.diagnosticCode,
+      errorCode: openApiSnapshotsEntry.errorCode,
+      docsUrl: openApiSnapshotsEntry.docsUrl,
+      file: "supacloud.config.ts",
+      message: `${openApiSnapshotsEntry.summary} ${formatLifecycleNote(openApiSnapshotsEntry, evaluation)}`,
+      suggestion: openApiSnapshotsEntry.remediation,
+    });
+  }
+
+  const legacyRpcBoundaryEntry = getDeprecationEntry("legacy-rpc-boundary");
+  if (legacyRpcBoundaryEntry && compileOptions.databaseGovernance?.rpcBoundary?.legacy !== undefined) {
+    const evaluation = evaluateDeprecationLifecycle(legacyRpcBoundaryEntry, evalOptions);
+    diagnostics.push({
+      severity: evaluation.severity,
+      code: legacyRpcBoundaryEntry.diagnosticCode,
+      errorCode: legacyRpcBoundaryEntry.errorCode,
+      docsUrl: legacyRpcBoundaryEntry.docsUrl,
+      file: "supacloud.config.ts",
+      message: `${legacyRpcBoundaryEntry.summary} ${formatLifecycleNote(legacyRpcBoundaryEntry, evaluation)}`,
+      suggestion: legacyRpcBoundaryEntry.remediation,
+    });
+  }
+
+  const dotPermissionSyntaxEntry = getDeprecationEntry("dot-permission-syntax");
+  if (dotPermissionSyntaxEntry && compileOptions.permissions?.syntax === "dot") {
+    const evaluation = evaluateDeprecationLifecycle(dotPermissionSyntaxEntry, evalOptions);
+    diagnostics.push({
+      severity: evaluation.severity,
+      code: dotPermissionSyntaxEntry.diagnosticCode,
+      errorCode: dotPermissionSyntaxEntry.errorCode,
+      docsUrl: dotPermissionSyntaxEntry.docsUrl,
+      file: "supacloud.config.ts",
+      message: `${dotPermissionSyntaxEntry.summary} ${formatLifecycleNote(dotPermissionSyntaxEntry, evaluation)}`,
+      suggestion: dotPermissionSyntaxEntry.remediation,
     });
   }
 

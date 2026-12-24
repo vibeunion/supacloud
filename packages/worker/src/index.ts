@@ -143,6 +143,7 @@ export interface ProcessWorkerOptions {
 }
 export interface QueueWorkerOptions extends ProcessWorkerOptions, QueueBinding {
   visibilityTimeoutSeconds?: number;
+  /** @deprecated Configure `policy.maxRetries` instead; `retryLimit` is a legacy flat alias. */
   retryLimit?: number;
   /** One in-flight message per worker instance; not a distributed queue lock. */
   serial?: boolean;
