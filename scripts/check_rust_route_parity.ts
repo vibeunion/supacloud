@@ -684,7 +684,7 @@ function main(): void {
 
   if (report.missing404.length > 0) {
     console.error(`\nMissing 404 routes (${report.missing404.length}):`);
-    for (const item of report.missing404.sort((a, b) =>
+    for (const item of [...report.missing404].sort((a, b) =>
       a.call.normalizedPath.localeCompare(b.call.normalizedPath),
     )) {
       const verb = item.call.inferredMethod ?? "?";
@@ -696,7 +696,7 @@ function main(): void {
 
   if (report.methodMismatch405.length > 0) {
     console.error(`\nHTTP 405 method mismatches (${report.methodMismatch405.length}):`);
-    for (const item of report.methodMismatch405.sort((a, b) =>
+    for (const item of [...report.methodMismatch405].sort((a, b) =>
       a.call.normalizedPath.localeCompare(b.call.normalizedPath),
     )) {
       console.error(
