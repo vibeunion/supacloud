@@ -42,3 +42,6 @@ metrics.workspace = true
 reqwest.workspace = true
 tokio-tungstenite = "0.28"
 tempfile.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+mimalloc.workspace = true

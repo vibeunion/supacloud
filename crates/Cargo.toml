@@ -150,6 +150,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
 libc = "0.2"
+mimalloc = { version = "3.7.3", default-features = false }
 tempfile = "3"
 
 # Unified Media, Document & Office Crates

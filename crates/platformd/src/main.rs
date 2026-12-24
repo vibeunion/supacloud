@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[cfg(feature = "role-api")]
 mod control_plane_ops;
 mod personality;

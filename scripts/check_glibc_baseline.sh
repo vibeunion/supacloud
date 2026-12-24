@@ -136,6 +136,24 @@ extract_glibc_versions() {
         | sort -u || true
 }
 
+extract_interp() {
+    local path="$1"
+    if [[ -n "$READELF_BIN" ]]; then
+        "$READELF_BIN" -l "$path" 2>/dev/null | grep -E '^[[:space:]]*INTERP[[:space:]]' || true
+    else
+        "$OBJDUMP_BIN" -p "$path" 2>/dev/null | grep -E '^[[:space:]]*INTERP[[:space:]]' || true
+    fi
+}
+
+extract_needed() {
+    local path="$1"
+    if [[ -n "$READELF_BIN" ]]; then
+        "$READELF_BIN" -d "$path" 2>/dev/null | grep -E '\(NEEDED\)|Shared library:' || true
+    else
+        "$OBJDUMP_BIN" -p "$path" 2>/dev/null | grep -E '^[[:space:]]*NEEDED[[:space:]]' || true
+    fi
+}
+
 FILES=()
 for item in "${INPUTS[@]}"; do
     if [[ -d "$item" ]]; then
@@ -165,21 +183,36 @@ for bin in "${FILES[@]}"; do
 
     checked=$((checked + 1))
     versions="$(extract_glibc_versions "$bin")"
-    if [[ -z "$versions" ]]; then
-        echo "[PASS] ${bin} -> STATIC / no GLIBC symbol versions"
+
+    if [[ "$REQUIRE_STATIC" == true ]]; then
+        if [[ -n "$versions" ]]; then
+            max_found="0.0"
+            while IFS= read -r ver; do
+                [[ -n "$ver" ]] || continue
+                if version_gt "$ver" "$max_found"; then
+                    max_found="$ver"
+                fi
+            done <<<"$versions"
+            echo "[FAIL] ${bin} -> dynamically linked against GLIBC_${max_found}; --require-static requires a static musl binary" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        interp="$(extract_interp "$bin")"
+        needed="$(extract_needed "$bin")"
+        if [[ -n "$interp" || -n "$needed" ]]; then
+            echo "[FAIL] ${bin} -> NOT fully static (interp=$(test -n "$interp" && echo yes || echo no) needed=$(test -n "$needed" && echo yes || echo no)); --require-static requires a static musl binary" >&2
+            if [[ -n "$needed" ]]; then
+                printf '%s\n' "$needed" | sed 's/^/  /' >&2
+            fi
+            failed=$((failed + 1))
+            continue
+        fi
+        echo "[PASS] ${bin} -> STATIC ELF (zero glibc / zero dynamic linker)"
         continue
     fi
 
-    if [[ "$REQUIRE_STATIC" == true ]]; then
-        max_found="0.0"
-        while IFS= read -r ver; do
-            [[ -n "$ver" ]] || continue
-            if version_gt "$ver" "$max_found"; then
-                max_found="$ver"
-            fi
-        done <<<"$versions"
-        echo "[FAIL] ${bin} -> dynamically linked against GLIBC_${max_found}; --require-static requires a static musl binary" >&2
-        failed=$((failed + 1))
+    if [[ -z "$versions" ]]; then
+        echo "[PASS] ${bin} -> STATIC / no GLIBC symbol versions"
         continue
     fi
 

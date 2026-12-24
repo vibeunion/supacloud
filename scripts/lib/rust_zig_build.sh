@@ -14,6 +14,8 @@
 #                            resolved target is Linux GNU or musl.
 #   SUPACLOUD_GLIBC_VERSION  Minimum glibc symbol ceiling for *-unknown-linux-gnu
 #                            when zigbuild is active (default: 2.28).
+#   SUPACLOUD_MUSL_STACK_SIZE Default pthread stack size in bytes for static musl
+#                            binaries (default: 2097152 = 2 MiB).
 
 supacloud_resolve_linux_gnu_target() {
     local target="${1:-}"
@@ -69,6 +71,25 @@ supacloud_should_use_zigbuild() {
     esac
 }
 
+# supacloud_configure_musl_rustflags <target>
+# Sets target-specific RUSTFLAGS for fully static zero-glibc ELF output with a
+# safe thread stack size (musl defaults to 128 KiB vs glibc's 8 MiB).
+supacloud_configure_musl_rustflags() {
+    local target="$1"
+    local stack_size="${SUPACLOUD_MUSL_STACK_SIZE:-2097152}"
+    local upper_target
+    upper_target="$(printf '%s' "$target" | tr '[:lower:]-.' '[:upper:]__')"
+    local env_var="CARGO_TARGET_${upper_target}_RUSTFLAGS"
+    local current="${!env_var:-}"
+    if [[ " ${current} " != *"target-feature=+crt-static"* ]]; then
+        current="${current:+${current} }-C target-feature=+crt-static"
+    fi
+    if [[ " ${current} " != *"stack-size="* ]]; then
+        current="${current:+${current} }-C link-arg=-Wl,-z,stack-size=${stack_size}"
+    fi
+    export "${env_var}=${current}"
+}
+
 # supacloud_cargo_build <target_or_empty> <cargo_build_args...>
 # Calls either `cargo zigbuild --target <target>[.<glibc>] ...` or `cargo build [--target <target>] ...`.
 # musl targets are passed through unchanged; only GNU targets receive the glibc suffix.
@@ -89,6 +110,10 @@ supacloud_cargo_build() {
         if [[ "$rc" -eq 2 ]]; then
             return 2
         fi
+    fi
+
+    if [[ "$effective_target" == *-unknown-linux-musl ]]; then
+        supacloud_configure_musl_rustflags "$effective_target"
     fi
 
     if [[ "$use_zig" -eq 0 ]]; then
