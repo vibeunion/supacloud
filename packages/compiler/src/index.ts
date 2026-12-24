@@ -201,6 +201,7 @@ export {
   defineSupacloudConfig,
   loadSupacloudConfig,
   lowerFabricsConfig,
+  lowerModuleFabricsFromGraph,
   mergeLoweredFabricsIntoOptions,
   resolveGovernanceProfile,
   resolveSupacloudConfig,
@@ -230,6 +231,9 @@ export type {
   FabricConfig,
   FabricVerifyConfig,
   FabricWeaveConfig,
+  ModuleFabricImporterNode,
+  ModuleFabricNode,
+  ModuleFabricVerifyNode,
   CachedModuleEntry,
   CheckProjectResult,
   CommandExecutionCapabilities,
@@ -275,6 +279,8 @@ export type {
   AspectSemanticRole,
   AspectTargetContractConfig,
   SliceHygieneOptions,
+  StaticAspectJsonPrimitive,
+  StaticAspectJsonValue,
   StaticAspectRefSpec,
   TokenKind,
   TypeSafetyOptions,
@@ -461,11 +467,29 @@ export type {
   TrustAxiomsManifest,
 } from "./trust-axioms";
 export {
+  BUILTIN_ASPECT_FACTORY_NAMES,
   BUILTIN_ASPECT_INTRINSIC_META,
+  extractStaticAspectJsonLiteral,
   extractStaticAspectMetadataForSpec,
+  extractStaticAspectMetadataFromDeclarationOrExpression,
   extractStaticAspectMetadataFromExpression,
+  isStaticAspectBuilderCall,
+  isStaticAspectFactoryBuilderCall,
 } from "./aspect-metadata-ast";
 export type { ExtractedStaticAspectMetadata } from "./aspect-metadata-ast";
+export {
+  classifyAspectPipelineExecutionMode,
+  formatAspectTestSnapshot,
+  runAspectTestScenario,
+} from "./aspect-testing";
+export type {
+  AspectPipelineExecutionMode,
+  AspectTestModuleFabricSummary,
+  AspectTestScenarioInput,
+  AspectTestScenarioResult,
+  AspectTestTargetReport,
+  AspectTestWovenAspectReport,
+} from "./aspect-testing";
 export { matchesAspectPolicy, resolveDefaultAspects } from "./default-aspects";
 export { runDeepGovernanceChecks } from "./deep-governance";
 export {

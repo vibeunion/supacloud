@@ -191,7 +191,7 @@
     {
       "name": "AspectBindingProvenance",
       "kind": "type",
-      "signature": "export interface AspectBindingProvenance {\n    readonly name: string;\n    readonly binding: \"default\" | \"policy\" | \"explicit\";\n    readonly declaredBy: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"module\" | \"route\" | \"command\" | \"job\";\n    readonly boundary: AspectBindingBoundary;\n    readonly policyId?: string;\n    readonly fabricId?: string;\n    readonly requiredBy?: string;\n}"
+      "signature": "export interface AspectBindingProvenance {\n    readonly name: string;\n    readonly binding: \"default\" | \"policy\" | \"explicit\";\n    readonly declaredBy: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"moduleFabric\" | \"module\" | \"route\" | \"command\" | \"job\";\n    readonly boundary: AspectBindingBoundary;\n    readonly policyId?: string;\n    readonly fabricId?: string;\n    readonly requiredBy?: string;\n    readonly factoryArgs?: readonly StaticAspectJsonValue[];\n}"
     },
     {
       "name": "AspectEffectKind",
@@ -219,6 +219,11 @@
       "signature": "export interface AspectOrderConfig {\n    readonly before?: readonly string[];\n    readonly after?: readonly string[];\n}"
     },
     {
+      "name": "AspectPipelineExecutionMode",
+      "kind": "type",
+      "signature": "export type AspectPipelineExecutionMode = \"monomorphic-unrolled\" | \"strict-ledger\" | \"direct\";"
+    },
+    {
       "name": "AspectPolicyConfig",
       "kind": "type",
       "signature": "export interface AspectPolicyConfig extends AspectOrderConfig {\n    readonly id: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly match?: AspectPolicyMatchConfig;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n    readonly fabricId?: string;\n}"
@@ -236,7 +241,7 @@
     {
       "name": "AspectRefNode",
       "kind": "type",
-      "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n    binding?: \"default\" | \"policy\" | \"explicit\";\n    declaredBy?: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"module\" | \"route\" | \"command\" | \"job\";\n    policyId?: string;\n    fabricId?: string;\n    requiredBy?: string;\n    effectKind?: AspectEffectKind;\n    role?: AspectSemanticRole;\n    diScope?: Scope;\n    deps?: string[];\n    dependencyOptions?: DependencyOptions[];\n    intrinsicOrder?: AspectOrderConfig;\n    intrinsicEligibility?: AspectEligibilityConfig;\n    intrinsicTargetContract?: AspectTargetContractConfig;\n    intrinsicRequires?: StaticAspectRefSpec[];\n}"
+      "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n    binding?: \"default\" | \"policy\" | \"explicit\";\n    declaredBy?: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"moduleFabric\" | \"module\" | \"route\" | \"command\" | \"job\";\n    policyId?: string;\n    fabricId?: string;\n    requiredBy?: string;\n    factoryArgs?: StaticAspectJsonValue[];\n    effectKind?: AspectEffectKind;\n    role?: AspectSemanticRole;\n    diScope?: Scope;\n    deps?: string[];\n    dependencyOptions?: DependencyOptions[];\n    intrinsicOrder?: AspectOrderConfig;\n    intrinsicEligibility?: AspectEligibilityConfig;\n    intrinsicTargetContract?: AspectTargetContractConfig;\n    intrinsicRequires?: StaticAspectRefSpec[];\n}"
     },
     {
       "name": "AspectRuleConfig",
@@ -262,6 +267,31 @@
       "name": "AspectTargetContractConfig",
       "kind": "type",
       "signature": "export interface AspectTargetContractConfig {\n    readonly requireErrorMappings?: boolean;\n    readonly requireResponseSchema?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireModuleTags?: readonly string[];\n    readonly forbidPublicAuth?: boolean;\n    readonly requireCacheTags?: boolean;\n    readonly message?: string;\n}"
+    },
+    {
+      "name": "AspectTestModuleFabricSummary",
+      "kind": "type",
+      "signature": "export interface AspectTestModuleFabricSummary {\n    readonly module: string;\n    readonly fabric: ModuleFabricNode;\n}"
+    },
+    {
+      "name": "AspectTestScenarioInput",
+      "kind": "type",
+      "signature": "export interface AspectTestScenarioInput {\n    readonly files: Readonly<Record<string, string>>;\n    readonly config?: SupaCloudConfig;\n    readonly targetFilter?: string;\n}"
+    },
+    {
+      "name": "AspectTestScenarioResult",
+      "kind": "type",
+      "signature": "export interface AspectTestScenarioResult {\n    readonly ok: boolean;\n    readonly diagnostics: readonly Diagnostic[];\n    readonly graph: ApplicationGraph;\n    readonly targets: readonly AspectTestTargetReport[];\n    readonly moduleFabrics: readonly AspectTestModuleFabricSummary[];\n    readonly applicationCode?: string;\n    readonly snapshot: string;\n}"
+    },
+    {
+      "name": "AspectTestTargetReport",
+      "kind": "type",
+      "signature": "export interface AspectTestTargetReport {\n    readonly module: string;\n    readonly kind: AspectPolicyTarget;\n    readonly operation: string;\n    readonly executionMode: AspectPipelineExecutionMode;\n    readonly aspects: readonly AspectTestWovenAspectReport[];\n    readonly stages: readonly string[];\n    readonly skippedAspects: ReadonlyArray<{\n        readonly name: string;\n        readonly reason: string;\n    }>;\n}"
+    },
+    {
+      "name": "AspectTestWovenAspectReport",
+      "kind": "type",
+      "signature": "export interface AspectTestWovenAspectReport {\n    readonly name: string;\n    readonly binding: \"default\" | \"policy\" | \"explicit\";\n    readonly declaredBy: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"moduleFabric\" | \"module\" | \"route\" | \"command\" | \"job\";\n    readonly boundary: \"module\" | \"route\" | \"command\" | \"job\";\n    readonly policyId?: string;\n    readonly fabricId?: string;\n    readonly requiredBy?: string;\n    readonly effectKind?: AspectEffectKind;\n    readonly role?: AspectSemanticRole;\n    readonly diScope?: Scope;\n    readonly deps?: readonly string[];\n    readonly factoryArgs?: readonly StaticAspectJsonValue[];\n}"
     },
     {
       "name": "assertCompatibleRuntimeAbi",
@@ -369,6 +399,11 @@
       "signature": "export interface BuildTrustAxiomsOptions {\n    readonly catalog?: DataCatalogDocument;\n}"
     },
     {
+      "name": "BUILTIN_ASPECT_FACTORY_NAMES",
+      "kind": "value",
+      "signature": "export declare const BUILTIN_ASPECT_FACTORY_NAMES: any;"
+    },
+    {
       "name": "BUILTIN_ASPECT_INTRINSIC_META",
       "kind": "value",
       "signature": "export declare const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAspectIntrinsicMeta>>;"
@@ -462,6 +497,11 @@
       "name": "classifyAgentOperationSemantics",
       "kind": "value",
       "signature": "export declare function classifyAgentOperationSemantics(input: ClassifyAgentOperationInput): AgentOperationSemantics;"
+    },
+    {
+      "name": "classifyAspectPipelineExecutionMode",
+      "kind": "value",
+      "signature": "export declare function classifyAspectPipelineExecutionMode(input: {\n    readonly kind: AspectPolicyTarget;\n    readonly moduleAspects: readonly AspectRefNode[] | undefined;\n    readonly targetAspects: readonly AspectRefNode[] | undefined;\n    readonly boundCommandAspects?: readonly AspectRefNode[] | undefined;\n    readonly isCommandBoundRoute?: boolean;\n}): AspectPipelineExecutionMode;"
     },
     {
       "name": "classifyNativeRoutePipelineReasons",
@@ -1424,14 +1464,24 @@
       "signature": "export declare function extractPredicateColumnsFromRlsExpr(expr: string, tableName: string, knownColumns?: ReadonlySet<string>): string[];"
     },
     {
+      "name": "extractStaticAspectJsonLiteral",
+      "kind": "value",
+      "signature": "export declare function extractStaticAspectJsonLiteral(rawExpr: ts.Expression, resolveConstInitializer?: (id: ts.Identifier) => Promise<ts.Expression | undefined> | ts.Expression | undefined, seenNodes?: Set<ts.Node>): Promise<{\n    readonly ok: true;\n    readonly value: StaticAspectJsonValue;\n} | {\n    readonly ok: false;\n    readonly reason: string;\n}>;"
+    },
+    {
       "name": "extractStaticAspectMetadataForSpec",
       "kind": "value",
-      "signature": "export declare function extractStaticAspectMetadataForSpec(input: {\n    readonly symbolName: string;\n    readonly importModule?: string;\n    readonly resolvedLocalFile?: string;\n    readonly projectRoot: string;\n}): Promise<ExtractedAspectIntrinsicMeta>;"
+      "signature": "export declare function extractStaticAspectMetadataForSpec(input: {\n    readonly symbolName: string;\n    readonly importModule?: string;\n    readonly resolvedLocalFile?: string;\n    readonly projectRoot: string;\n    readonly factoryArgs?: readonly StaticAspectJsonValue[];\n}): Promise<ExtractedAspectIntrinsicMeta>;"
+    },
+    {
+      "name": "extractStaticAspectMetadataFromDeclarationOrExpression",
+      "kind": "value",
+      "signature": "export declare function extractStaticAspectMetadataFromDeclarationOrExpression(node: ts.Declaration | ts.Expression, options: {\n    readonly projectRoot: string;\n    readonly resolveTokenName?: (expr: ts.Expression) => Promise<string>;\n    readonly factoryArgs?: readonly StaticAspectJsonValue[];\n}): Promise<ExtractedAspectIntrinsicMeta>;"
     },
     {
       "name": "extractStaticAspectMetadataFromExpression",
       "kind": "value",
-      "signature": "export declare function extractStaticAspectMetadataFromExpression(rawExpr: ts.Expression, options: {\n    readonly projectRoot: string;\n    readonly resolveTokenName?: (expr: ts.Expression) => Promise<string>;\n}): Promise<ExtractedAspectIntrinsicMeta>;"
+      "signature": "export declare function extractStaticAspectMetadataFromExpression(rawExpr: ts.Expression, options: {\n    readonly projectRoot: string;\n    readonly resolveTokenName?: (expr: ts.Expression) => Promise<string>;\n    readonly factoryArgs?: readonly StaticAspectJsonValue[];\n}): Promise<ExtractedAspectIntrinsicMeta>;"
     },
     {
       "name": "extractStaticSchemaFromDeclaration",
@@ -1512,6 +1562,11 @@
       "name": "formatAspectInspectionText",
       "kind": "value",
       "signature": "export declare function formatAspectInspectionText(report: AspectInspectionReport): string;"
+    },
+    {
+      "name": "formatAspectTestSnapshot",
+      "kind": "value",
+      "signature": "export declare function formatAspectTestSnapshot(input: {\n    readonly diagnostics: readonly Diagnostic[];\n    readonly targets: readonly AspectTestTargetReport[];\n    readonly moduleFabrics?: readonly AspectTestModuleFabricSummary[];\n}): string;"
     },
     {
       "name": "formatAsyncApiDiff",
@@ -1924,6 +1979,16 @@
       "signature": "export declare function isSchemaCompletelyOptional(schema: Record<string, unknown> | undefined): boolean;"
     },
     {
+      "name": "isStaticAspectBuilderCall",
+      "kind": "value",
+      "signature": "export declare function isStaticAspectBuilderCall(expr: ts.Expression): boolean;"
+    },
+    {
+      "name": "isStaticAspectFactoryBuilderCall",
+      "kind": "value",
+      "signature": "export declare function isStaticAspectFactoryBuilderCall(expr: ts.Expression): boolean;"
+    },
+    {
       "name": "JobContractBoundary",
       "kind": "type",
       "signature": "export type JobContractBoundary = \"input\" | \"output\";"
@@ -2022,6 +2087,11 @@
       "name": "lowerFabricsConfig",
       "kind": "value",
       "signature": "export declare function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {\n    readonly architectureRules: ArchitectureRule[];\n    readonly aspectPolicies: AspectPolicyConfig[];\n};"
+    },
+    {
+      "name": "lowerModuleFabricsFromGraph",
+      "kind": "value",
+      "signature": "export declare function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {\n    readonly architectureRules: ArchitectureRule[];\n    readonly aspectPolicies: AspectPolicyConfig[];\n};"
     },
     {
       "name": "LspAnalysisResult",
@@ -2169,9 +2239,24 @@
       "signature": "export declare class ModuleDependencyGraph {\n    private readonly imports;\n    private readonly dependents;\n    private readonly fileOwners;\n    private readonly moduleMap;\n    constructor(modules?: ModuleNode[], ownedFilesByModule?: ReadonlyMap<string, readonly string[]>);\n    rebuild(modules: ModuleNode[], ownedFilesByModule?: ReadonlyMap<string, readonly string[]>): void;\n    private indexFile;\n    getModulesOwningFile(filePath: string): string[];\n    getAffectedModules(changedFiles: string[]): string[];\n    getDirectImports(moduleName: string): string[];\n    getDirectDependents(moduleName: string): string[];\n}"
     },
     {
+      "name": "ModuleFabricImporterNode",
+      "kind": "type",
+      "signature": "export interface ModuleFabricImporterNode {\n    readonly onlyModules?: string[];\n    readonly onlyModulesWithTags?: string[];\n    readonly forbidModulesWithTags?: string[];\n    readonly message?: string;\n}"
+    },
+    {
+      "name": "ModuleFabricNode",
+      "kind": "type",
+      "signature": "export interface ModuleFabricNode {\n    readonly importers?: ModuleFabricImporterNode;\n    readonly verify?: ModuleFabricVerifyNode;\n    readonly weave?: FabricWeaveConfig[];\n}"
+    },
+    {
+      "name": "ModuleFabricVerifyNode",
+      "kind": "type",
+      "signature": "export interface ModuleFabricVerifyNode extends FabricVerifyConfig {\n    readonly scope?: \"module\" | \"module-and-importers\";\n}"
+    },
+    {
       "name": "ModuleNode",
       "kind": "type",
-      "signature": "export interface ModuleNode {\n    name: string;\n    className: string;\n    tags?: string[];\n    file: string;\n    line: number;\n    imports: string[];\n    providers: ProviderNode[];\n    controllers: ControllerNode[];\n    commands: CommandNode[];\n    jobs?: JobNode[];\n    queries: QueryNode[];\n    resources?: string[];\n    aspects?: AspectRefNode[];\n    exports: string[];\n    featureSpec?: FeatureSpecNode;\n}"
+      "signature": "export interface ModuleNode {\n    name: string;\n    className: string;\n    tags?: string[];\n    file: string;\n    line: number;\n    imports: string[];\n    providers: ProviderNode[];\n    controllers: ControllerNode[];\n    commands: CommandNode[];\n    jobs?: JobNode[];\n    queries: QueryNode[];\n    resources?: string[];\n    aspects?: AspectRefNode[];\n    fabric?: ModuleFabricNode;\n    exports: string[];\n    featureSpec?: FeatureSpecNode;\n}"
     },
     {
       "name": "MultiLangTarget",
@@ -2699,6 +2784,11 @@
       "signature": "export declare function routeSchemaGraphKey(importPath: string | undefined, symbol: string): string;"
     },
     {
+      "name": "runAspectTestScenario",
+      "kind": "value",
+      "signature": "export declare function runAspectTestScenario(input: AspectTestScenarioInput): Promise<AspectTestScenarioResult>;"
+    },
+    {
       "name": "runDatabaseContractsFile",
       "kind": "value",
       "signature": "export declare function runDatabaseContractsFile(path: string, check?: boolean): unknown;"
@@ -2979,9 +3069,19 @@
       "signature": "export declare function startStdioLanguageServer(options?: SupaCloudLanguageServerOptions): void;"
     },
     {
+      "name": "StaticAspectJsonPrimitive",
+      "kind": "type",
+      "signature": "export type StaticAspectJsonPrimitive = string | number | boolean | null;"
+    },
+    {
+      "name": "StaticAspectJsonValue",
+      "kind": "type",
+      "signature": "export type StaticAspectJsonValue = StaticAspectJsonPrimitive | readonly StaticAspectJsonValue[] | {\n    readonly [key: string]: StaticAspectJsonValue;\n};"
+    },
+    {
       "name": "StaticAspectRefSpec",
       "kind": "type",
-      "signature": "export interface StaticAspectRefSpec {\n    readonly name: string;\n    readonly from: string;\n}"
+      "signature": "export interface StaticAspectRefSpec {\n    readonly name: string;\n    readonly from: string;\n    readonly args?: readonly StaticAspectJsonValue[];\n}"
     },
     {
       "name": "StaticHttpDecoderEntry",

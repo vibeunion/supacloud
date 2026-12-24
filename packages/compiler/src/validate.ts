@@ -211,6 +211,10 @@ COMPILER_DIAGNOSTIC_CODES["aspect-target-contract-violation"] = {
   code: "SC4036",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4036`,
 };
+COMPILER_DIAGNOSTIC_CODES["fabric-importer-violation"] = {
+  code: "SC4037",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4037`,
+};
 
 interface ProviderRef {
   module: ModuleNode;
@@ -1259,6 +1263,54 @@ export function validateGraph(
                 module.line,
               );
             }
+          }
+        }
+      }
+    }
+  }
+
+  // Colocated Module Fabric importer contracts (`SC4037` — Metalama CanOnlyBeUsedFrom / CannotBeUsedFrom equivalent)
+  for (const module of graph.modules) {
+    const sourceTags = module.tags ?? [];
+    for (const importName of module.imports) {
+      const targetModule = graph.modules.find((m) => m.name === importName);
+      const importerRule = targetModule?.fabric?.importers;
+      if (!targetModule || !importerRule) continue;
+      const rationale = importerRule.message ? ` (${importerRule.message})` : "";
+
+      if (importerRule.onlyModules && importerRule.onlyModules.length > 0 && !importerRule.onlyModules.includes(module.name)) {
+        error(
+          "fabric-importer-violation",
+          `Module "${module.name}" cannot import module "${targetModule.name}": colocated fabric.importers.onlyModules restricts access to [${importerRule.onlyModules.join(", ")}]${rationale}.`,
+          module.file,
+          module.line,
+          `Remove "${targetModule.name}" from @Module("${module.name}").imports, or add "${module.name}" to "${targetModule.name}" fabric.importers.onlyModules.`,
+        );
+      }
+
+      if (importerRule.onlyModulesWithTags && importerRule.onlyModulesWithTags.length > 0) {
+        const hasAllowedTag = sourceTags.some((tag) => importerRule.onlyModulesWithTags!.includes(tag));
+        if (!hasAllowedTag) {
+          error(
+            "fabric-importer-violation",
+            `Module "${module.name}" (tags: [${sourceTags.join(", ") || "none"}]) cannot import module "${targetModule.name}": colocated fabric.importers.onlyModulesWithTags requires one of [${importerRule.onlyModulesWithTags.join(", ")}]${rationale}.`,
+            module.file,
+            module.line,
+            `Add an authorized tag from [${importerRule.onlyModulesWithTags.join(", ")}] to @Module("${module.name}"), or remove the dependency on "${targetModule.name}".`,
+          );
+        }
+      }
+
+      if (importerRule.forbidModulesWithTags && importerRule.forbidModulesWithTags.length > 0) {
+        for (const forbiddenTag of importerRule.forbidModulesWithTags) {
+          if (sourceTags.includes(forbiddenTag)) {
+            error(
+              "fabric-importer-violation",
+              `Module "${module.name}" (tags: [${sourceTags.join(", ")}]) cannot import module "${targetModule.name}": colocated fabric.importers.forbidModulesWithTags forbids tag "${forbiddenTag}"${rationale}.`,
+              module.file,
+              module.line,
+              `Decouple @Module("${module.name}") from "${targetModule.name}" via a public domain port or remove forbidden tag "${forbiddenTag}".`,
+            );
           }
         }
       }

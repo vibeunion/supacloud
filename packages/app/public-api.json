@@ -14,6 +14,11 @@
       "signature": "export interface AbstractControlOptions {\n    validators?: ValidatorFn | ValidatorFn[] | null;\n    asyncValidators?: AsyncValidatorFn | AsyncValidatorFn[] | null;\n}"
     },
     {
+      "name": "AnyAspect",
+      "kind": "type",
+      "signature": "export type AnyAspect = (context: AspectContext, next: () => never) => unknown;"
+    },
+    {
       "name": "APP_BASE_HREF",
       "kind": "value",
       "signature": "export declare const APP_BASE_HREF: any;"
@@ -204,6 +209,11 @@
       "signature": "export declare function booleanAttribute(value: unknown): boolean;"
     },
     {
+      "name": "BoundaryAdviceOptions",
+      "kind": "type",
+      "signature": "export interface BoundaryAdviceOptions<TResult = unknown> extends Omit<StaticAspectMeta, \"effectKind\"> {\n    readonly before?: (context: AspectContext) => void | Promise<void>;\n    readonly afterSuccess?: (context: AspectContext, result: TResult) => void | Promise<void>;\n    readonly afterError?: (context: AspectContext, error: unknown) => void | Promise<void>;\n    readonly finally?: (context: AspectContext) => void | Promise<void>;\n}"
+    },
+    {
       "name": "CAN_DEACTIVATE_METADATA",
       "kind": "value",
       "signature": "export declare const CAN_DEACTIVATE_METADATA = \"supacloud:guards:can-deactivate\";"
@@ -271,7 +281,7 @@
     {
       "name": "CommandOptions",
       "kind": "type",
-      "signature": "export interface CommandOptions {\n    name: string;\n    rpc?: string;\n    branches?: CommandBranchOptions[];\n    branchesFallback?: \"reject\" | \"command\";\n    permission: string;\n    transaction?: \"required\" | \"none\";\n    audit?: string;\n    idempotency?: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\";\n    standalone?: boolean;\n    uses?: InfraResourceUse[];\n    aspects?: Aspect[];\n    skipAspects?: readonly AspectSkipDeclaration[];\n}"
+      "signature": "export interface CommandOptions {\n    name: string;\n    rpc?: string;\n    branches?: CommandBranchOptions[];\n    branchesFallback?: \"reject\" | \"command\";\n    permission: string;\n    transaction?: \"required\" | \"none\";\n    audit?: string;\n    idempotency?: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\";\n    standalone?: boolean;\n    uses?: InfraResourceUse[];\n    aspects?: Array<Aspect | AnyAspect>;\n    skipAspects?: readonly AspectSkipDeclaration[];\n}"
     },
     {
       "name": "CommandOutcome",
@@ -499,6 +509,11 @@
       "signature": "export declare class DefaultUrlSerializer implements UrlSerializer {\n    parse(url: string): UrlTree;\n    serialize(tree: UrlTree): string;\n}"
     },
     {
+      "name": "defineBoundaryAdvice",
+      "kind": "value",
+      "signature": "export declare function defineBoundaryAdvice<TResult = unknown>(options: BoundaryAdviceOptions<TResult>): Aspect<TResult>;"
+    },
+    {
       "name": "defineCommandCapabilities",
       "kind": "value",
       "signature": "export declare function defineCommandCapabilities(capabilities: CommandRuntimeCapabilities): CommandRuntimeCapabilities;\nexport declare function defineCommandCapabilities(capabilities: CommandRuntimeCapabilitiesFor<\"database\">): CommandRuntimeCapabilitiesFor<\"database\">;\nexport declare function defineCommandCapabilities(capabilities: CommandRuntimeCapabilitiesFor<\"external\">): CommandRuntimeCapabilitiesFor<\"external\">;"
@@ -524,6 +539,11 @@
       "signature": "export declare function defineModule(options: ModuleOptions): Type<unknown>;"
     },
     {
+      "name": "defineModuleFabric",
+      "kind": "value",
+      "signature": "export declare function defineModuleFabric(spec: ModuleFabricSpec): Readonly<ModuleFabricSpec>;"
+    },
+    {
       "name": "defineOperationAspect",
       "kind": "value",
       "signature": "export declare function defineOperationAspect<Input, Result, Capabilities extends object>(contract: OperationAspectContract<Input, Result, Capabilities>, run: (context: OperationAspectContext<Input, Capabilities>, next: () => Promise<ReadonlyAspectData<Result>>) => ReadonlyAspectData<Result> | Promise<ReadonlyAspectData<Result>>): Aspect;"
@@ -542,6 +562,11 @@
       "name": "defineStaticAspect",
       "kind": "value",
       "signature": "export declare function defineStaticAspect<TResult = unknown>(meta: StaticAspectMeta, run: Aspect<TResult>): Aspect<TResult>;"
+    },
+    {
+      "name": "defineStaticAspectFactory",
+      "kind": "value",
+      "signature": "export declare function defineStaticAspectFactory<TConfig = StaticAspectJsonValue, TResult = unknown>(meta: StaticAspectMeta, create: (config: TConfig) => Aspect<TResult>): StaticAspectFactory<TConfig, TResult>;"
     },
     {
       "name": "defineTypedRoute",
@@ -1154,6 +1179,11 @@
       "signature": "export declare function isScopeViolation(from: Scope, to: Scope): boolean;"
     },
     {
+      "name": "isStaticAspectFactory",
+      "kind": "value",
+      "signature": "export declare function isStaticAspectFactory(value: unknown): value is StaticAspectFactory<never, unknown>;"
+    },
+    {
       "name": "isValueProvider",
       "kind": "value",
       "signature": "export declare function isValueProvider<T>(provider: Provider<T>): provider is ValueProvider<T>;"
@@ -1206,7 +1236,7 @@
     {
       "name": "JobOptions",
       "kind": "type",
-      "signature": "export interface JobOptions<TInputSchema extends TSchema = TSchema, TOutputSchema extends TSchema = TSchema> {\n    name: string;\n    input?: TInputSchema;\n    output?: TOutputSchema;\n    mode?: JobMode;\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: JobIdempotency;\n    tenantScope?: \"required\" | \"none\";\n    aspects?: Aspect[];\n    skipAspects?: readonly AspectSkipDeclaration[];\n    uses?: InfraResourceUse[];\n    schedule?: JobScheduleOptions;\n}"
+      "signature": "export interface JobOptions<TInputSchema extends TSchema = TSchema, TOutputSchema extends TSchema = TSchema> {\n    name: string;\n    input?: TInputSchema;\n    output?: TOutputSchema;\n    mode?: JobMode;\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: JobIdempotency;\n    tenantScope?: \"required\" | \"none\";\n    aspects?: Array<Aspect | AnyAspect>;\n    skipAspects?: readonly AspectSkipDeclaration[];\n    uses?: InfraResourceUse[];\n    schedule?: JobScheduleOptions;\n}"
     },
     {
       "name": "JobOutput",
@@ -1289,14 +1319,44 @@
       "signature": "export declare const MODULE_METADATA = \"supacloud:module\";"
     },
     {
+      "name": "ModuleFabricAspectRefSpec",
+      "kind": "type",
+      "signature": "export interface ModuleFabricAspectRefSpec {\n    readonly name: string;\n    readonly from: string;\n    readonly args?: readonly StaticAspectJsonValue[];\n}"
+    },
+    {
+      "name": "ModuleFabricImporterRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricImporterRule {\n    readonly onlyModules?: readonly string[];\n    readonly onlyModulesWithTags?: readonly string[];\n    readonly forbidModulesWithTags?: readonly string[];\n    readonly message?: string;\n}"
+    },
+    {
+      "name": "ModuleFabricSpec",
+      "kind": "type",
+      "signature": "export interface ModuleFabricSpec {\n    readonly importers?: ModuleFabricImporterRule;\n    readonly verify?: ModuleFabricVerifyRule;\n    readonly weave?: readonly ModuleFabricWeaveRule[];\n}"
+    },
+    {
+      "name": "ModuleFabricVerifyCommandGovernanceRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricVerifyCommandGovernanceRule {\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n}"
+    },
+    {
+      "name": "ModuleFabricVerifyRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
+    },
+    {
+      "name": "ModuleFabricWeaveRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricWeaveRule {\n    readonly id?: string;\n    readonly target: AspectKind;\n    readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly before?: readonly string[];\n    readonly after?: readonly string[];\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n}"
+    },
+    {
       "name": "ModuleMeta",
       "kind": "type",
-      "signature": "export interface ModuleMeta extends Required<Omit<ModuleOptions, \"exports\" | \"tags\" | \"aspects\" | \"resources\">> {\n    tags?: string[];\n    aspects: Aspect[];\n    resources?: Array<Type<unknown>>;\n    exports: Token[];\n}"
+      "signature": "export interface ModuleMeta extends Required<Omit<ModuleOptions, \"exports\" | \"tags\" | \"aspects\" | \"resources\" | \"fabric\">> {\n    tags?: string[];\n    aspects: Array<Aspect | AnyAspect>;\n    resources?: Array<Type<unknown>>;\n    fabric?: ModuleFabricSpec;\n    exports: Token[];\n}"
     },
     {
       "name": "ModuleOptions",
       "kind": "type",
-      "signature": "export interface ModuleOptions {\n    name: string;\n    tags?: string[];\n    imports?: Array<Type<unknown>>;\n    providers?: Array<Provider | EnvironmentProviders>;\n    controllers?: Array<Type<unknown>>;\n    commands?: Array<Type<unknown>>;\n    jobs?: Array<Type<unknown>>;\n    queries?: Array<Type<unknown>>;\n    resources?: Array<Type<unknown>>;\n    aspects?: Aspect[];\n    exports?: Token[];\n}"
+      "signature": "export interface ModuleOptions {\n    name: string;\n    tags?: string[];\n    imports?: Array<Type<unknown>>;\n    providers?: Array<Provider | EnvironmentProviders>;\n    controllers?: Array<Type<unknown>>;\n    commands?: Array<Type<unknown>>;\n    jobs?: Array<Type<unknown>>;\n    queries?: Array<Type<unknown>>;\n    resources?: Array<Type<unknown>>;\n    aspects?: Array<Aspect | AnyAspect>;\n    fabric?: ModuleFabricSpec;\n    exports?: Token[];\n}"
     },
     {
       "name": "NavigationExtras",
@@ -1701,7 +1761,7 @@
     {
       "name": "RouteOptions",
       "kind": "type",
-      "signature": "export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContractSchemas> {\n    permission?: string;\n    auth?: RouteAuth;\n    idempotency?: \"required\" | \"none\";\n    tags?: readonly string[];\n    invalidateTags?: readonly string[];\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    body?: Schemas[\"body\"] extends TSchema ? Schemas[\"body\"] : unknown;\n    params?: Schemas[\"params\"] extends TSchema ? Schemas[\"params\"] : unknown;\n    query?: Schemas[\"query\"] extends TSchema ? Schemas[\"query\"] : unknown;\n    headers?: Schemas[\"headers\"] extends TSchema ? Schemas[\"headers\"] : unknown;\n    cookie?: Schemas[\"cookie\"] extends TSchema ? Schemas[\"cookie\"] : unknown;\n    response?: Schemas[\"response\"] extends TSchema ? Schemas[\"response\"] : unknown;\n    responses?: Schemas[\"responses\"] extends Readonly<Record<string | number, unknown>> ? Schemas[\"responses\"] : Readonly<Record<string | number, unknown>>;\n    sse?: Schemas[\"sse\"] extends TSchema ? Schemas[\"sse\"] : Schemas[\"sse\"] extends Readonly<Record<string, unknown>> ? Schemas[\"sse\"] : unknown;\n    ndjson?: Schemas[\"ndjson\"] extends TSchema ? Schemas[\"ndjson\"] : unknown;\n    effect?: EffectRouteOptions | false;\n    command?: Type<unknown>;\n    guards?: Array<CanActivateFn | string>;\n    canMatch?: Array<CanMatchFn | string>;\n    canDeactivate?: Array<CanDeactivateFn | string>;\n    resolvers?: Record<string, ResolveFn | string>;\n    redirectTo?: string;\n    pathMatch?: \"full\" | \"prefix\";\n    title?: string;\n    data?: Record<string, unknown>;\n    aspects?: Aspect[];\n    skipAspects?: readonly AspectSkipDeclaration[];\n}"
+      "signature": "export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContractSchemas> {\n    permission?: string;\n    auth?: RouteAuth;\n    idempotency?: \"required\" | \"none\";\n    tags?: readonly string[];\n    invalidateTags?: readonly string[];\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"trusted-json\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    body?: Schemas[\"body\"] extends TSchema ? Schemas[\"body\"] : unknown;\n    params?: Schemas[\"params\"] extends TSchema ? Schemas[\"params\"] : unknown;\n    query?: Schemas[\"query\"] extends TSchema ? Schemas[\"query\"] : unknown;\n    headers?: Schemas[\"headers\"] extends TSchema ? Schemas[\"headers\"] : unknown;\n    cookie?: Schemas[\"cookie\"] extends TSchema ? Schemas[\"cookie\"] : unknown;\n    response?: Schemas[\"response\"] extends TSchema ? Schemas[\"response\"] : unknown;\n    responses?: Schemas[\"responses\"] extends Readonly<Record<string | number, unknown>> ? Schemas[\"responses\"] : Readonly<Record<string | number, unknown>>;\n    sse?: Schemas[\"sse\"] extends TSchema ? Schemas[\"sse\"] : Schemas[\"sse\"] extends Readonly<Record<string, unknown>> ? Schemas[\"sse\"] : unknown;\n    ndjson?: Schemas[\"ndjson\"] extends TSchema ? Schemas[\"ndjson\"] : unknown;\n    effect?: EffectRouteOptions | false;\n    command?: Type<unknown>;\n    guards?: Array<CanActivateFn | string>;\n    canMatch?: Array<CanMatchFn | string>;\n    canDeactivate?: Array<CanDeactivateFn | string>;\n    resolvers?: Record<string, ResolveFn | string>;\n    redirectTo?: string;\n    pathMatch?: \"full\" | \"prefix\";\n    title?: string;\n    data?: Record<string, unknown>;\n    aspects?: Array<Aspect | AnyAspect>;\n    skipAspects?: readonly AspectSkipDeclaration[];\n}"
     },
     {
       "name": "RouteParamBinding",
@@ -1909,6 +1969,11 @@
       "signature": "export type StateKey<T> = string & {\n    readonly __type_brand?: T;\n};"
     },
     {
+      "name": "STATIC_ASPECT_FACTORY_META",
+      "kind": "value",
+      "signature": "export declare const STATIC_ASPECT_FACTORY_META: unique symbol;"
+    },
+    {
       "name": "STATIC_ASPECT_META",
       "kind": "value",
       "signature": "export declare const STATIC_ASPECT_META: unique symbol;"
@@ -1924,9 +1989,24 @@
       "signature": "export interface StaticAspectEligibilityMeta {\n    readonly allowedTargets?: readonly AspectKind[];\n    readonly httpMethods?: readonly StaticAspectHttpMethod[];\n    readonly readOnlyOnly?: boolean;\n    readonly forbidInsideTransaction?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAuth?: boolean;\n}"
     },
     {
+      "name": "StaticAspectFactory",
+      "kind": "type",
+      "signature": "export interface StaticAspectFactory<TConfig = StaticAspectJsonValue, TResult = unknown> {\n    (config: TConfig): Aspect<TResult>;\n}"
+    },
+    {
       "name": "StaticAspectHttpMethod",
       "kind": "type",
       "signature": "export type StaticAspectHttpMethod = \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";"
+    },
+    {
+      "name": "StaticAspectJsonPrimitive",
+      "kind": "type",
+      "signature": "export type StaticAspectJsonPrimitive = string | number | boolean | null;"
+    },
+    {
+      "name": "StaticAspectJsonValue",
+      "kind": "type",
+      "signature": "export type StaticAspectJsonValue = StaticAspectJsonPrimitive | readonly StaticAspectJsonValue[] | {\n    readonly [key: string]: StaticAspectJsonValue;\n};"
     },
     {
       "name": "StaticAspectMeta",
@@ -1941,7 +2021,7 @@
     {
       "name": "StaticAspectPrerequisiteSpec",
       "kind": "type",
-      "signature": "export type StaticAspectPrerequisiteSpec = Aspect | {\n    readonly name: string;\n    readonly from?: string;\n};"
+      "signature": "export type StaticAspectPrerequisiteSpec = Aspect | AnyAspect | {\n    readonly name: string;\n    readonly from?: string;\n    readonly args?: readonly StaticAspectJsonValue[];\n};"
     },
     {
       "name": "StaticAspectSemanticRole",
@@ -1956,7 +2036,7 @@
     {
       "name": "StaticAspectTargetMeta",
       "kind": "type",
-      "signature": "export interface StaticAspectTargetMeta {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly module: string;\n    readonly moduleTags: readonly string[];\n    readonly controller?: string;\n    readonly handler?: string;\n    readonly httpMethod?: StaticAspectHttpMethod;\n    readonly routePath?: string;\n    readonly auth?: \"public\" | \"authenticated\" | \"permission\";\n    readonly permission?: string;\n    readonly idempotency: \"required\" | \"none\";\n    readonly transaction: \"required\" | \"none\";\n    readonly audit?: string;\n    readonly cacheTags: readonly string[];\n    readonly invalidateTags: readonly string[];\n}"
+      "signature": "export interface StaticAspectTargetMeta {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly module: string;\n    readonly moduleTags: readonly string[];\n    readonly controller?: string;\n    readonly handler?: string;\n    readonly httpMethod?: StaticAspectHttpMethod;\n    readonly routePath?: string;\n    readonly auth?: \"public\" | \"authenticated\" | \"permission\";\n    readonly permission?: string;\n    readonly idempotency?: \"required\" | \"none\";\n    readonly transaction?: \"required\" | \"none\";\n    readonly audit?: string;\n    readonly cacheTags?: readonly string[];\n    readonly invalidateTags?: readonly string[];\n}"
     },
     {
       "name": "stripTrailingSlash",

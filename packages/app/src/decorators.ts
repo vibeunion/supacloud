@@ -4,7 +4,7 @@ import { flattenProviders } from "./provider";
 import type { Scope } from "./scope";
 import { DEFAULT_SCOPE } from "./scope";
 import type { StaticDecode, TSchema } from "typebox";
-import type { Aspect } from "./aspect";
+import type { AnyAspect, Aspect, ModuleFabricSpec } from "./aspect";
 import type { RouteContractSchemas } from "./route_contract";
 
 /**
@@ -99,15 +99,19 @@ export interface ModuleOptions {
   /** Logical infrastructure resources this module requires. Declaration only; no credentials. */
   resources?: Array<Type<unknown>>;
   /** Explicit static aspects applied to every route and command in this module. */
-  aspects?: Aspect[];
+  aspects?: Array<Aspect | AnyAspect>;
+  /** Colocated compile-time Fabric (`importers`, `verify`, `weave`) owned by this module. */
+  fabric?: ModuleFabricSpec;
   exports?: Token[];
 }
 
-export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "tags" | "aspects" | "resources">> {
+export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "tags" | "aspects" | "resources" | "fabric">> {
   tags?: string[];
-  aspects: Aspect[];
+  aspects: Array<Aspect | AnyAspect>;
   /** Present only when the module declared one or more resources. */
   resources?: Array<Type<unknown>>;
+  /** Present only when the module declared a colocated compile-time Fabric. */
+  fabric?: ModuleFabricSpec;
   exports: Token[];
 }
 
@@ -140,7 +144,7 @@ export interface CommandOptions {
   /** Infrastructure resources this command uses, with the operations it performs. */
   uses?: InfraResourceUse[];
   /** Explicit static aspects applied around this command invocation. */
-  aspects?: Aspect[];
+  aspects?: Array<Aspect | AnyAspect>;
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
 }
@@ -187,7 +191,7 @@ export interface JobOptions<
   idempotency?: JobIdempotency;
   tenantScope?: "required" | "none";
   /** Explicit static aspects applied around this job invocation. */
-  aspects?: Aspect[];
+  aspects?: Array<Aspect | AnyAspect>;
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
   /** Infrastructure resources this job uses, with the operations it performs. */
@@ -320,7 +324,7 @@ export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContra
   /** Static route metadata dictionary (modeled after Angular Route.data). */
   data?: Record<string, unknown>;
   /** Explicit static aspects applied around this route invocation. */
-  aspects?: Aspect[];
+  aspects?: Array<Aspect | AnyAspect>;
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
 }
@@ -556,12 +560,13 @@ export function Module(options: ModuleOptions): ClassDecorator {
       name: options.name,
       tags: options.tags ?? [],
       imports: options.imports ?? [],
-    providers: options.providers ? flattenProviders(options.providers) : [],
+      providers: options.providers ? flattenProviders(options.providers) : [],
       controllers: options.controllers ?? [],
       commands: options.commands ?? [],
       jobs: options.jobs ?? [],
       queries: options.queries ?? [],
       ...(options.resources ? { resources: options.resources } : {}),
+      ...(options.fabric ? { fabric: options.fabric } : {}),
       aspects: options.aspects ?? [],
       exports: options.exports ?? [],
     };

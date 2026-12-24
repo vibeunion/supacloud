@@ -12,6 +12,7 @@ import type {
   ProviderNode,
   RouteNode,
   Scope,
+  StaticAspectJsonValue,
   ValidateOptions,
   WebMcpOptions,
 } from "./types";
@@ -1637,11 +1638,31 @@ function indent(text: string, spaces: number): string {
 }
 
 
+function renderStaticAspectJsonLiteral(value: StaticAspectJsonValue): string {
+  if (
+    value === null
+    || typeof value === "string"
+    || typeof value === "number"
+    || typeof value === "boolean"
+  ) {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => renderStaticAspectJsonLiteral(item)).join(", ")}]`;
+  }
+  const obj = value as Readonly<Record<string, StaticAspectJsonValue>>;
+  const entries = Object.keys(obj)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}: ${renderStaticAspectJsonLiteral(obj[key]!)}`);
+  return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
+}
+
 /** Factory functions and CompiledModule descriptor generation for a single module. */
 class ModuleGenerator {
   private readonly pascal: string;
   private multiInstance = 0;
   private readonly injectableAspects: AspectRefNode[];
+  private readonly configuredAspectVarByKey = new Map<string, string>();
   private readonly targetMetaVarByKey = new Map<string, string>();
   private readonly targetConstantLines: string[] = [];
   private moduleTargetsMapVarName?: string;
@@ -1671,7 +1692,41 @@ class ModuleGenerator {
     this.injectableAspects = collectModuleWovenAspects(module).filter(
       (aspect) => aspect.deps !== undefined || aspect.diScope !== undefined,
     );
+    this.initConfiguredAspectConstants();
     this.initAspectTargetConstants();
+  }
+
+  private configuredAspectKey(aspect: AspectRefNode): string {
+    return `${aspect.importModule ?? aspect.importPath ?? ""}::${aspect.name}::${canonical(aspect.factoryArgs ?? [])}`;
+  }
+
+  /** Hoists module-top-level configured aspect instances once per unique (factory, canonicalArgs) tuple. */
+  private initConfiguredAspectConstants(): void {
+    const allRefs: AspectRefNode[] = [
+      ...(this.module.aspects ?? []),
+      ...this.module.controllers.flatMap((c) => c.routes.flatMap((r) => r.aspects ?? [])),
+      ...this.module.commands.flatMap((cmd) => cmd.aspects ?? []),
+      ...(this.module.jobs ?? []).flatMap((job) => job.aspects ?? []),
+    ];
+    for (const aspect of allRefs) {
+      if (aspect.factoryArgs === undefined) continue;
+      const key = this.configuredAspectKey(aspect);
+      if (this.configuredAspectVarByKey.has(key)) continue;
+      const hash8 = createHash("sha256").update(key).digest("hex").slice(0, 8);
+      const varName = `__configuredAspect_${this.pascal}_${camelName(aspect.name)}_${hash8}`;
+      const factoryIdent = this.imports.add(aspect.name, aspect.importPath, aspect.importModule);
+      const argsCode = aspect.factoryArgs.map((arg) => renderStaticAspectJsonLiteral(arg)).join(", ");
+      this.targetConstantLines.push(`const ${varName}: CompiledAspect = ${factoryIdent}(${argsCode});`);
+      this.configuredAspectVarByKey.set(key, varName);
+    }
+  }
+
+  private resolveStaticAspectIdent(aspect: AspectRefNode): string {
+    if (aspect.factoryArgs !== undefined) {
+      const hoisted = this.configuredAspectVarByKey.get(this.configuredAspectKey(aspect));
+      if (hoisted) return hoisted;
+    }
+    return this.imports.add(aspect.name, aspect.importPath, aspect.importModule);
   }
 
   private injectableAspectsForKind(kind: FactoryKind): AspectRefNode[] {
@@ -2314,7 +2369,7 @@ class ModuleGenerator {
   }
 
   private renderAspects(aspects: Array<AspectRefNode>): string {
-    return `[${aspects.map((aspect) => this.imports.add(aspect.name, aspect.importPath, aspect.importModule)).join(", ")}]`;
+    return `[${aspects.map((aspect) => this.resolveStaticAspectIdent(aspect)).join(", ")}]`;
   }
 
   private renderAspectPipeline(
@@ -2329,7 +2384,7 @@ class ModuleGenerator {
     const callTargets: string[] = [];
     for (let index = 0; index < aspects.length; index++) {
       const aspect = aspects[index]!;
-      const importedIdent = this.imports.add(aspect.name, aspect.importPath, aspect.importModule);
+      const importedIdent = this.resolveStaticAspectIdent(aspect);
       if (aspect.deps !== undefined || aspect.diScope !== undefined) {
         const bagExpr = aspect.diScope === "request" || aspect.diScope === "job"
           ? "context.scope"

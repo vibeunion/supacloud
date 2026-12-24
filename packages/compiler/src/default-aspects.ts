@@ -6,6 +6,8 @@ import {
   extractStaticAspectMetadataForSpec,
   type ExtractedStaticAspectMetadata,
 } from "./aspect-metadata-ast";
+import { lowerModuleFabricsFromGraph } from "./config";
+import { canonical } from "./delivery-files";
 import { collectModuleWovenAspects } from "./di-resolution";
 import { featureTransitionForRoute } from "./feature";
 import type {
@@ -22,6 +24,7 @@ import type {
   Diagnostic,
   RouteAuth,
   RouteNode,
+  StaticAspectJsonValue,
   StaticAspectRefSpec,
 } from "./types";
 import { joinRoutePaths } from "./util";
@@ -120,8 +123,10 @@ function getCachedIntrinsicMetadata(
   symbolName: string,
   cache: AspectMetadataCache,
   relativeBaseDir?: string,
+  factoryArgs?: readonly StaticAspectJsonValue[],
 ): Promise<ExtractedStaticAspectMetadata> {
-  const key = `${relativeBaseDir ?? ""}::${fromSpecifier}::${symbolName}`;
+  const argsSuffix = factoryArgs !== undefined ? `::args=${canonical(factoryArgs)}` : "";
+  const key = `${relativeBaseDir ?? ""}::${fromSpecifier}::${symbolName}${argsSuffix}`;
   const existing = cache.get(key);
   if (existing) return existing;
   const resolvedLocal = isLocalAspectSpecifier(fromSpecifier)
@@ -133,6 +138,7 @@ function getCachedIntrinsicMetadata(
       ? (resolvedLocal ? { resolvedLocalFile: resolvedLocal } : {})
       : { importModule: fromSpecifier }),
     projectRoot,
+    ...(factoryArgs !== undefined ? { factoryArgs } : {}),
   });
   cache.set(key, pending);
   return pending;
@@ -173,13 +179,29 @@ async function hydrateExplicitAspectRef(
   metaCache: AspectMetadataCache,
 ): Promise<AspectRefNode> {
   if (ref.importModule) {
-    const meta = await getCachedIntrinsicMetadata(projectRoot, rootDir, ref.importModule, ref.name, metaCache);
+    const meta = await getCachedIntrinsicMetadata(
+      projectRoot,
+      rootDir,
+      ref.importModule,
+      ref.name,
+      metaCache,
+      undefined,
+      ref.factoryArgs,
+    );
     return mergeAspectIntrinsicMetadata(ref, meta);
   }
   const localRel = ref.file ?? ref.importPath;
   if (localRel) {
     const spec = localRel.startsWith(".") || localRel.startsWith("/") ? localRel : `./${localRel}`;
-    const meta = await getCachedIntrinsicMetadata(projectRoot, rootDir, spec, ref.name, metaCache);
+    const meta = await getCachedIntrinsicMetadata(
+      projectRoot,
+      rootDir,
+      spec,
+      ref.name,
+      metaCache,
+      undefined,
+      ref.factoryArgs,
+    );
     return mergeAspectIntrinsicMetadata(ref, meta);
   }
   return ref;
@@ -191,6 +213,7 @@ type AspectConfigOrigin =
       readonly kind: "policy";
       readonly policyId: string;
       readonly fabricId?: string;
+      readonly sourceFile?: string;
       readonly target: AspectPolicyTarget;
     };
 
@@ -226,26 +249,37 @@ async function resolveSpecToAspectRef(
   diagnostics: Diagnostic[],
 ): Promise<AspectRefNode | undefined> {
   const invalidRefMeta = COMPILER_DIAGNOSTIC_CODES["invalid-aspect-reference"];
+  const isModuleFabric = origin.kind === "policy" && Boolean(origin.fabricId?.startsWith("module:"));
+  const originDiagFile = origin.kind === "policy" && origin.sourceFile ? origin.sourceFile : "supacloud.config.ts";
   const label = origin.kind === "default"
     ? `defaultAspects.${origin.boundary}`
-    : origin.fabricId
-      ? `fabrics "${origin.fabricId}" policy "${origin.policyId}" (${origin.target})`
-      : `aspectPolicies "${origin.policyId}" (${origin.target})`;
+    : isModuleFabric
+      ? `module "${origin.fabricId!.slice("module:".length)}" fabric policy "${origin.policyId}" (${origin.target})`
+      : origin.fabricId
+        ? `fabrics "${origin.fabricId}" policy "${origin.policyId}" (${origin.target})`
+        : `aspectPolicies "${origin.policyId}" (${origin.target})`;
   const provenance: Pick<AspectRefNode, "binding" | "declaredBy" | "policyId" | "fabricId"> =
     origin.kind === "default"
       ? { binding: "default", declaredBy: "defaultAspects" }
-      : origin.fabricId
+      : isModuleFabric
         ? {
             binding: "policy",
-            declaredBy: "fabrics",
+            declaredBy: "moduleFabric",
             policyId: origin.policyId,
-            fabricId: origin.fabricId,
+            fabricId: origin.fabricId!,
           }
-        : {
-            binding: "policy",
-            declaredBy: "aspectPolicies",
-            policyId: origin.policyId,
-          };
+        : origin.fabricId
+          ? {
+              binding: "policy",
+              declaredBy: "fabrics",
+              policyId: origin.policyId,
+              fabricId: origin.fabricId,
+            }
+          : {
+              binding: "policy",
+              declaredBy: "aspectPolicies",
+              policyId: origin.policyId,
+            };
 
   const name = spec.name.trim();
   const from = spec.from.trim();
@@ -255,21 +289,35 @@ async function resolveSpecToAspectRef(
       code: "invalid-aspect-reference",
       errorCode: invalidRefMeta?.code ?? "SC4011",
       ...(invalidRefMeta ? { docsUrl: invalidRefMeta.docsUrl } : {}),
-      file: "supacloud.config.ts",
+      file: originDiagFile,
       message: `${label} entry requires non-empty static name and from specifier.`,
       suggestion: "Specify { name: \"otelAspect\", from: \"./src/aspects/otel.ts\" }.",
     });
     return undefined;
   }
 
+  const factoryArgsField = spec.args !== undefined ? { factoryArgs: [...spec.args] } : {};
+  const expression = spec.args !== undefined
+    ? `${name}(${spec.args.map((arg) => JSON.stringify(arg)).join(", ")})`
+    : name;
+
   const projectRoot = dirname(rootDir);
   if (!isLocalAspectSpecifier(from)) {
-    const meta = await getCachedIntrinsicMetadata(projectRoot, rootDir, from, name, metaCache);
+    const meta = await getCachedIntrinsicMetadata(
+      projectRoot,
+      rootDir,
+      from,
+      name,
+      metaCache,
+      undefined,
+      spec.args,
+    );
     return mergeAspectIntrinsicMetadata(
       {
         name,
-        expression: name,
+        expression,
         importModule: from,
+        ...factoryArgsField,
         ...provenance,
       },
       meta,
@@ -283,11 +331,13 @@ async function resolveSpecToAspectRef(
       code: "invalid-aspect-reference",
       errorCode: invalidRefMeta?.code ?? "SC4011",
       ...(invalidRefMeta ? { docsUrl: invalidRefMeta.docsUrl } : {}),
-      file: "supacloud.config.ts",
+      file: originDiagFile,
       message: `${label} aspect "${name}" module "${from}" does not exist inside project root.`,
       suggestion: origin.kind === "default"
         ? "Check the file path in supacloud.config.ts defaultAspects."
-        : `Check the file path for ${label} in supacloud.config.ts.`,
+        : isModuleFabric
+          ? `Check the file path for ${label}.`
+          : `Check the file path for ${label} in supacloud.config.ts.`,
     });
     return undefined;
   }
@@ -300,23 +350,32 @@ async function resolveSpecToAspectRef(
       errorCode: invalidRefMeta?.code ?? "SC4011",
       ...(invalidRefMeta ? { docsUrl: invalidRefMeta.docsUrl } : {}),
       file: origin.kind === "policy"
-        ? "supacloud.config.ts"
+        ? originDiagFile
         : relative(rootDir, resolved).split(sep).join("/"),
       message: `${label} module "${from}" does not export static aspect "${name}".`,
-      suggestion: `Export \`${name}\` from "${from}" or update ${label} in supacloud.config.ts.`,
+      suggestion: `Export \`${name}\` from "${from}" or update ${label}.`,
     });
     return undefined;
   }
 
   const relToRoot = relative(rootDir, resolved).split(sep).join("/");
   const relToProject = `./${relative(projectRoot, resolved).split(sep).join("/")}`;
-  const meta = await getCachedIntrinsicMetadata(projectRoot, rootDir, relToProject, name, metaCache);
+  const meta = await getCachedIntrinsicMetadata(
+    projectRoot,
+    rootDir,
+    relToProject,
+    name,
+    metaCache,
+    undefined,
+    spec.args,
+  );
   return mergeAspectIntrinsicMetadata(
     {
       name,
-      expression: name,
+      expression,
       file: relToRoot,
       importPath: relToRoot.replace(/\.(ts|tsx|js|mts|cts)$/, ""),
+      ...factoryArgsField,
       ...provenance,
     },
     meta,
@@ -336,7 +395,9 @@ async function resolvePrerequisiteSpecToAspectRef(
   const invalidRefMeta = COMPILER_DIAGNOSTIC_CODES["invalid-aspect-reference"];
   const name = spec.name.trim();
   const from = spec.from.trim();
-  const diagFile = parent.binding === "explicit" ? (parent.file ?? fallbackFile) : "supacloud.config.ts";
+  const diagFile = parent.binding === "explicit" || parent.declaredBy === "moduleFabric"
+    ? (parent.file ?? fallbackFile)
+    : "supacloud.config.ts";
   if (!name || !from) {
     diagnostics.push({
       severity: "error",
@@ -357,14 +418,27 @@ async function resolvePrerequisiteSpecToAspectRef(
     ...(parent.fabricId !== undefined ? { fabricId: parent.fabricId } : {}),
     requiredBy: parent.name,
   };
+  const factoryArgsField = spec.args !== undefined ? { factoryArgs: [...spec.args] } : {};
+  const expression = spec.args !== undefined
+    ? `${name}(${spec.args.map((arg) => JSON.stringify(arg)).join(", ")})`
+    : name;
 
   if (!isLocalAspectSpecifier(from)) {
-    const meta = await getCachedIntrinsicMetadata(projectRoot, rootDir, from, name, metaCache);
+    const meta = await getCachedIntrinsicMetadata(
+      projectRoot,
+      rootDir,
+      from,
+      name,
+      metaCache,
+      undefined,
+      spec.args,
+    );
     return mergeAspectIntrinsicMetadata(
       {
         name,
-        expression: name,
+        expression,
         importModule: from,
+        ...factoryArgsField,
         ...inheritedProvenance,
       },
       meta,
@@ -406,13 +480,22 @@ async function resolvePrerequisiteSpecToAspectRef(
 
   const relToRoot = relative(rootDir, resolved).split(sep).join("/");
   const relToProject = `./${relative(projectRoot, resolved).split(sep).join("/")}`;
-  const meta = await getCachedIntrinsicMetadata(projectRoot, rootDir, relToProject, name, metaCache);
+  const meta = await getCachedIntrinsicMetadata(
+    projectRoot,
+    rootDir,
+    relToProject,
+    name,
+    metaCache,
+    undefined,
+    spec.args,
+  );
   return mergeAspectIntrinsicMetadata(
     {
       name,
-      expression: name,
+      expression,
       file: relToRoot,
       importPath: relToRoot.replace(/\.(ts|tsx|js|mts|cts)$/, ""),
+      ...factoryArgsField,
       ...inheritedProvenance,
     },
     meta,
@@ -1082,19 +1165,25 @@ async function weaveAspects(
   }
 
   const conflictMeta = COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"];
-  const seenPolicyByAspect = new Map<string, string>();
+  const seenPolicyByAspect = new Map<string, { policyId: string; argsKey?: string }>();
   for (const entry of matchedPolicies) {
     if (skipSet.has(entry.ref.name)) continue;
-    const firstPolicyId = seenPolicyByAspect.get(entry.ref.name);
-    if (firstPolicyId !== undefined) {
+    const currArgsKey = entry.ref.factoryArgs !== undefined ? canonical(entry.ref.factoryArgs) : undefined;
+    const first = seenPolicyByAspect.get(entry.ref.name);
+    if (first !== undefined) {
+      const argDiffDetail =
+        first.argsKey !== undefined || currArgsKey !== undefined
+          ? ` (args: ${first.argsKey ?? "none"} vs ${currArgsKey ?? "none"})`
+          : "";
+      const conflictFile = entry.policy.fabricId?.startsWith("module:") ? fallbackFile : "supacloud.config.ts";
       diagnostics.push({
         severity: "error",
         code: "aspect-policy-conflict",
         errorCode: conflictMeta?.code ?? "SC4033",
         ...(conflictMeta ? { docsUrl: conflictMeta.docsUrl } : {}),
-        file: "supacloud.config.ts",
-        message: `${ownerLabel} matched conflicting aspectPolicies "${firstPolicyId}" and "${entry.policy.id}" that both weave aspect "${entry.ref.name}".`,
-        suggestion: `Narrow match selectors on "${firstPolicyId}" and "${entry.policy.id}" in supacloud.config.ts so at most one policy weaves "${entry.ref.name}" onto ${ownerLabel}, or consolidate them into a single policy.`,
+        file: conflictFile,
+        message: `${ownerLabel} matched conflicting aspectPolicies "${first.policyId}" and "${entry.policy.id}" that both weave aspect "${entry.ref.name}"${argDiffDetail}.`,
+        suggestion: `Narrow match selectors on "${first.policyId}" and "${entry.policy.id}" so at most one policy weaves "${entry.ref.name}" onto ${ownerLabel}, or consolidate them into a single policy.`,
         ...(entry.policy.fabricId
           ? {}
           : {
@@ -1106,7 +1195,10 @@ async function weaveAspects(
             }),
       });
     } else {
-      seenPolicyByAspect.set(entry.ref.name, entry.policy.id);
+      seenPolicyByAspect.set(entry.ref.name, {
+        policyId: entry.policy.id,
+        ...(currArgsKey !== undefined ? { argsKey: currArgsKey } : {}),
+      });
     }
   }
 
@@ -1156,7 +1248,8 @@ async function weaveAspects(
     const globalElig = aspectRules?.[ref.name]?.eligibility;
     const pol = policyByAspect.get(ref.name);
     const polElig = pol?.eligibility;
-    const diagFile = ref.binding === "explicit" ? fallbackFile : "supacloud.config.ts";
+    const polDiagFile = pol?.fabricId?.startsWith("module:") ? fallbackFile : "supacloud.config.ts";
+    const diagFile = ref.binding === "explicit" || ref.declaredBy === "moduleFabric" ? fallbackFile : "supacloud.config.ts";
     if (intrinsicElig) {
       checkSingleEligibilityRule(ref.name, intrinsicElig, targetCtx, ownerLabel, diagFile, diagnostics);
     }
@@ -1164,7 +1257,7 @@ async function weaveAspects(
       checkSingleEligibilityRule(ref.name, globalElig, targetCtx, ownerLabel, diagFile, diagnostics);
     }
     if (polElig) {
-      checkSingleEligibilityRule(ref.name, polElig, targetCtx, ownerLabel, "supacloud.config.ts", diagnostics);
+      checkSingleEligibilityRule(ref.name, polElig, targetCtx, ownerLabel, polDiagFile, diagnostics);
     }
 
     const intrinsicContract = ref.intrinsicTargetContract;
@@ -1177,7 +1270,7 @@ async function weaveAspects(
       checkSingleTargetContractRule(ref.name, globalContract, contractCtx, ownerLabel, diagFile, diagnostics);
     }
     if (polContract) {
-      checkSingleTargetContractRule(ref.name, polContract, contractCtx, ownerLabel, "supacloud.config.ts", diagnostics);
+      checkSingleTargetContractRule(ref.name, polContract, contractCtx, ownerLabel, polDiagFile, diagnostics);
     }
   }
 
@@ -1200,10 +1293,11 @@ async function weaveAspects(
 
 /**
  * Statically weaves configured `defaultAspects`, declarative `aspectPolicies` / `fabrics`,
- * transitive `requires` prerequisite aspects, intrinsic + configured topological `before` / `after`
- * ordering (`SC4034`), compile-time target `eligibility` guards (`SC4035`), and target contract
- * assertions (`SC4036`) into module, route, command, and job boundaries while honoring audited
- * `skipAspects: [{ name, reason }]` and detecting policy conflicts (`SC4033`).
+ * colocated `@Module({ fabric })` weave rules, transitive `requires` prerequisite aspects,
+ * intrinsic + configured topological `before` / `after` ordering (`SC4034`), compile-time target
+ * `eligibility` guards (`SC4035`), and target contract assertions (`SC4036`) into module, route,
+ * command, and job boundaries while honoring audited `skipAspects: [{ name, reason }]` and
+ * detecting policy conflicts (`SC4033`).
  * Zero runtime reflection or pointcut scanning; results emit directly into
  * `generated/application.ts` and `executionPlan`.
  */
@@ -1218,7 +1312,15 @@ export async function resolveDefaultAspects(
   const routeSpecs = defaultAspects?.route ?? [];
   const commandSpecs = defaultAspects?.command ?? [];
   const jobSpecs = defaultAspects?.job ?? [];
-  const policies = aspectPolicies ?? [];
+  const loweredModuleFabrics = lowerModuleFabricsFromGraph(graph);
+  const existingPolicyIds = new Set((aspectPolicies ?? []).map((p) => p.id));
+  const policies: readonly AspectPolicyConfig[] = [
+    ...(aspectPolicies ?? []),
+    ...loweredModuleFabrics.aspectPolicies.filter((p) => !existingPolicyIds.has(p.id)),
+  ];
+  const moduleFileByFabricId = new Map<string, string>(
+    graph.modules.map((m) => [`module:${m.name}`, m.file]),
+  );
   const hasAspectRules = aspectRules !== undefined && Object.keys(aspectRules).length > 0;
 
   if (hasAspectRules) {
@@ -1270,12 +1372,14 @@ export async function resolveDefaultAspects(
 
   const resolvedPolicies: ResolvedPolicyEntry[] = [];
   for (const policy of policies) {
+    const sourceFile = policy.fabricId ? moduleFileByFabricId.get(policy.fabricId) : undefined;
     const ref = await resolveSpecToAspectRef(
       policy.aspect,
       {
         kind: "policy",
         policyId: policy.id.trim(),
         ...(policy.fabricId !== undefined ? { fabricId: policy.fabricId } : {}),
+        ...(sourceFile !== undefined ? { sourceFile } : {}),
         target: policy.target,
       },
       rootDir,

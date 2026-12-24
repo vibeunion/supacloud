@@ -13,6 +13,7 @@ import type {
   DependencyOptions,
   RouteNode,
   Scope,
+  StaticAspectJsonValue,
   StaticAspectRefSpec,
 } from "./types";
 
@@ -81,8 +82,22 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
   createRoutePermissionAspect: { effectKind: "guard", role: "authz" },
 };
 
+/** Built-in `@supacloud/app` symbols that are parameterized aspect factories (`(options) => Aspect`). */
+export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
+  "createOtelAspect",
+  "createRateLimitAspect",
+  "createBulkheadAspect",
+  "createCircuitBreakerAspect",
+  "createReadCacheAspect",
+  "createRedactionAspect",
+  "createCompiledRedactorAspect",
+  "createTimeoutAspect",
+  "createRoutePermissionAspect",
+]);
+
 const STATIC_ASPECT_BUILDER_NAMES = new Set<string>([
   "defineStaticAspect",
+  "defineBoundaryAdvice",
   "defineInjectableAspect",
   ...Object.keys(BUILTIN_ASPECT_INTRINSIC_META),
 ]);
@@ -108,6 +123,10 @@ function calleeLeafName(expr: ts.Expression): string | undefined {
   return undefined;
 }
 
+/**
+ * Returns true when `expr` is a call expression producing a concrete `Aspect` instance
+ * (`defineStaticAspect`, `defineBoundaryAdvice`, `defineInjectableAspect`, or an invoked built-in factory).
+ */
 export function isStaticAspectBuilderCall(expr: ts.Expression): boolean {
   const unwrapped = unwrapExpr(expr);
   if (!ts.isCallExpression(unwrapped)) return false;
@@ -115,11 +134,33 @@ export function isStaticAspectBuilderCall(expr: ts.Expression): boolean {
   return leaf !== undefined && STATIC_ASPECT_BUILDER_NAMES.has(leaf);
 }
 
+/**
+ * Returns true when `expr` is a `defineStaticAspectFactory(...)` call producing a parameterized
+ * `StaticAspectFactory` (which must be invoked with static JSON arguments rather than referenced bare).
+ */
+export function isStaticAspectFactoryBuilderCall(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpr(expr);
+  if (!ts.isCallExpression(unwrapped)) return false;
+  return calleeLeafName(unwrapped.expression) === "defineStaticAspectFactory";
+}
+
 function propNameText(name: ts.PropertyName): string | undefined {
   if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
     return name.text;
   }
   return undefined;
+}
+
+function hasObjectMemberNamed(obj: ts.ObjectLiteralExpression, key: string): boolean {
+  return obj.properties.some((prop) => {
+    if (
+      (ts.isPropertyAssignment(prop) || ts.isMethodDeclaration(prop) || ts.isGetAccessorDeclaration(prop))
+      && propNameText(prop.name) === key
+    ) {
+      return true;
+    }
+    return ts.isShorthandPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === key;
+  });
 }
 
 function getObjProp(obj: ts.ObjectLiteralExpression, key: string): ts.Expression | undefined {
@@ -132,6 +173,168 @@ function getObjProp(obj: ts.ObjectLiteralExpression, key: string): ts.Expression
     }
   }
   return undefined;
+}
+
+/**
+ * Parses an AST expression into a guaranteed compile-time static JSON literal
+ * (`string | number | boolean | null | array | plain object`), optionally following
+ * `const` variable initializers via `resolveConstInitializer`. Rejects closures,
+ * runtime variables, spreads, getters, and `undefined`.
+ */
+export async function extractStaticAspectJsonLiteral(
+  rawExpr: ts.Expression,
+  resolveConstInitializer?: (id: ts.Identifier) => Promise<ts.Expression | undefined> | ts.Expression | undefined,
+  seenNodes: Set<ts.Node> = new Set(),
+): Promise<{ readonly ok: true; readonly value: StaticAspectJsonValue } | { readonly ok: false; readonly reason: string }> {
+  const expr = unwrapExpr(rawExpr);
+  if (seenNodes.has(expr)) {
+    return { ok: false, reason: "cyclic constant reference" };
+  }
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+    return { ok: true, value: expr.text };
+  }
+  if (ts.isNumericLiteral(expr)) {
+    const num = Number(expr.text);
+    return Number.isFinite(num)
+      ? { ok: true, value: num }
+      : { ok: false, reason: `non-finite numeric literal '${expr.text}'` };
+  }
+  if (
+    ts.isPrefixUnaryExpression(expr)
+    && (expr.operator === ts.SyntaxKind.MinusToken || expr.operator === ts.SyntaxKind.PlusToken)
+  ) {
+    const operand = unwrapExpr(expr.operand);
+    if (ts.isNumericLiteral(operand)) {
+      const raw = Number(operand.text);
+      const signed = expr.operator === ts.SyntaxKind.MinusToken ? -raw : raw;
+      return Number.isFinite(signed)
+        ? { ok: true, value: signed }
+        : { ok: false, reason: `non-finite numeric literal` };
+    }
+  }
+  if (expr.kind === ts.SyntaxKind.TrueKeyword) return { ok: true, value: true };
+  if (expr.kind === ts.SyntaxKind.FalseKeyword) return { ok: true, value: false };
+  if (expr.kind === ts.SyntaxKind.NullKeyword) return { ok: true, value: null };
+
+  if (ts.isArrayLiteralExpression(expr)) {
+    const nextSeen = new Set(seenNodes).add(expr);
+    const items: StaticAspectJsonValue[] = [];
+    for (const el of expr.elements) {
+      if (ts.isSpreadElement(el)) {
+        return { ok: false, reason: "array spread is not allowed in static aspect factory arguments" };
+      }
+      if (ts.isOmittedExpression(el)) {
+        return { ok: false, reason: "sparse array hole is not allowed in static aspect factory arguments" };
+      }
+      const parsed = await extractStaticAspectJsonLiteral(el, resolveConstInitializer, nextSeen);
+      if (!parsed.ok) return parsed;
+      items.push(parsed.value);
+    }
+    return { ok: true, value: items };
+  }
+
+  if (ts.isObjectLiteralExpression(expr)) {
+    const nextSeen = new Set(seenNodes).add(expr);
+    const record: Record<string, StaticAspectJsonValue> = {};
+    for (const prop of expr.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        return { ok: false, reason: "object spread is not allowed in static aspect factory arguments" };
+      }
+      if (ts.isPropertyAssignment(prop)) {
+        if (ts.isComputedPropertyName(prop.name)) {
+          return { ok: false, reason: "computed property names are not allowed in static aspect factory arguments" };
+        }
+        const key = propNameText(prop.name);
+        if (!key) {
+          return { ok: false, reason: "unsupported property key in static aspect factory arguments" };
+        }
+        const parsed = await extractStaticAspectJsonLiteral(prop.initializer, resolveConstInitializer, nextSeen);
+        if (!parsed.ok) return parsed;
+        record[key] = parsed.value;
+        continue;
+      }
+      if (ts.isShorthandPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
+        const parsed = await extractStaticAspectJsonLiteral(prop.name, resolveConstInitializer, nextSeen);
+        if (!parsed.ok) return parsed;
+        record[prop.name.text] = parsed.value;
+        continue;
+      }
+      return { ok: false, reason: "functions, methods, or accessors are not allowed in static aspect factory arguments" };
+    }
+    return { ok: true, value: record };
+  }
+
+  if (ts.isIdentifier(expr)) {
+    if (expr.text === "undefined" || expr.text === "NaN" || expr.text === "Infinity") {
+      return { ok: false, reason: `'${expr.text}' is not a valid static JSON literal` };
+    }
+    if (resolveConstInitializer) {
+      const nextSeen = new Set(seenNodes).add(expr);
+      const init = await resolveConstInitializer(expr);
+      if (init) {
+        return await extractStaticAspectJsonLiteral(init, resolveConstInitializer, nextSeen);
+      }
+    }
+    return { ok: false, reason: `runtime or non-const identifier '${expr.text}'` };
+  }
+
+  return { ok: false, reason: `dynamic expression '${expr.getText(expr.getSourceFile())}'` };
+}
+
+function parseSyncStaticJsonArray(expr: ts.Expression): StaticAspectJsonValue[] | undefined {
+  const unwrapped = unwrapExpr(expr);
+  if (!ts.isArrayLiteralExpression(unwrapped)) return undefined;
+  const parseSyncValue = (node: ts.Expression): { ok: true; value: StaticAspectJsonValue } | { ok: false } => {
+    const inner = unwrapExpr(node);
+    if (ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner)) return { ok: true, value: inner.text };
+    if (ts.isNumericLiteral(inner)) {
+      const n = Number(inner.text);
+      return Number.isFinite(n) ? { ok: true, value: n } : { ok: false };
+    }
+    if (
+      ts.isPrefixUnaryExpression(inner)
+      && (inner.operator === ts.SyntaxKind.MinusToken || inner.operator === ts.SyntaxKind.PlusToken)
+      && ts.isNumericLiteral(unwrapExpr(inner.operand))
+    ) {
+      const n = Number((unwrapExpr(inner.operand) as ts.NumericLiteral).text);
+      const signed = inner.operator === ts.SyntaxKind.MinusToken ? -n : n;
+      return Number.isFinite(signed) ? { ok: true, value: signed } : { ok: false };
+    }
+    if (inner.kind === ts.SyntaxKind.TrueKeyword) return { ok: true, value: true };
+    if (inner.kind === ts.SyntaxKind.FalseKeyword) return { ok: true, value: false };
+    if (inner.kind === ts.SyntaxKind.NullKeyword) return { ok: true, value: null };
+    if (ts.isArrayLiteralExpression(inner)) {
+      const arr: StaticAspectJsonValue[] = [];
+      for (const el of inner.elements) {
+        if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) return { ok: false };
+        const p = parseSyncValue(el);
+        if (!p.ok) return { ok: false };
+        arr.push(p.value);
+      }
+      return { ok: true, value: arr };
+    }
+    if (ts.isObjectLiteralExpression(inner)) {
+      const obj: Record<string, StaticAspectJsonValue> = {};
+      for (const prop of inner.properties) {
+        if (!ts.isPropertyAssignment(prop) || ts.isComputedPropertyName(prop.name)) return { ok: false };
+        const k = propNameText(prop.name);
+        if (!k) return { ok: false };
+        const p = parseSyncValue(prop.initializer);
+        if (!p.ok) return { ok: false };
+        obj[k] = p.value;
+      }
+      return { ok: true, value: obj };
+    }
+    return { ok: false };
+  };
+  const out: StaticAspectJsonValue[] = [];
+  for (const el of unwrapped.elements) {
+    if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) return undefined;
+    const parsed = parseSyncValue(el);
+    if (!parsed.ok) return undefined;
+    out.push(parsed.value);
+  }
+  return out;
 }
 
 function readStringProp(obj: ts.ObjectLiteralExpression, key: string): string | undefined {
@@ -294,6 +497,24 @@ function parseRequiresArray(
       }
       continue;
     }
+    if (ts.isCallExpression(item)) {
+      const callee = unwrapExpr(item.expression);
+      if (ts.isIdentifier(callee)) {
+        const syntheticArr = ts.factory.createArrayLiteralExpression([...item.arguments]);
+        const parsedArgs = parseSyncStaticJsonArray(syntheticArr);
+        if (parsedArgs !== undefined) {
+          const imported = importBindings.get(callee.text);
+          specs.push({
+            name: imported ? imported.exportedName : callee.text,
+            from: imported
+              ? normalizePrerequisiteFrom(imported.moduleSpecifier, sf.fileName, projectRoot)
+              : selfFileProjectSpecifier(sf.fileName, projectRoot),
+            args: parsedArgs,
+          });
+        }
+      }
+      continue;
+    }
     if (ts.isObjectLiteralExpression(item)) {
       const name = readStringProp(item, "name")?.trim();
       if (!name) continue;
@@ -301,7 +522,13 @@ function parseRequiresArray(
       const from = rawFrom
         ? normalizePrerequisiteFrom(rawFrom, sf.fileName, projectRoot)
         : selfFileProjectSpecifier(sf.fileName, projectRoot);
-      specs.push({ name, from });
+      const argsProp = getObjProp(item, "args");
+      const parsedArgs = argsProp ? parseSyncStaticJsonArray(argsProp) : undefined;
+      specs.push({
+        name,
+        from,
+        ...(parsedArgs !== undefined ? { args: parsedArgs } : {}),
+      });
     }
   }
   return specs.length > 0 ? specs : undefined;
@@ -369,6 +596,72 @@ async function parseInjectableDeps(
   return { deps, dependencyOptions };
 }
 
+function extractReturnedExpressionFromFunction(
+  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
+): ts.Expression | undefined {
+  if (!fn.body) return undefined;
+  if (!ts.isBlock(fn.body)) {
+    return unwrapExpr(fn.body);
+  }
+  for (const stmt of fn.body.statements) {
+    if (ts.isReturnStatement(stmt) && stmt.expression) {
+      return unwrapExpr(stmt.expression);
+    }
+  }
+  return undefined;
+}
+
+function refineBuiltinMetadataWithFactoryArgs(
+  symbolName: string,
+  base: ExtractedAspectIntrinsicMeta,
+  factoryArgs?: readonly StaticAspectJsonValue[],
+): ExtractedAspectIntrinsicMeta {
+  if (symbolName === "createRedactionAspect" || symbolName === "createCompiledRedactorAspect") {
+    const first = factoryArgs?.[0];
+    if (
+      first !== null
+      && first !== undefined
+      && typeof first === "object"
+      && !Array.isArray(first)
+      && (first as Readonly<Record<string, StaticAspectJsonValue>>)["redactResponse"] === false
+    ) {
+      return { ...base, effectKind: "observer" };
+    }
+  }
+  return { ...base };
+}
+
+/**
+ * Extracts compile-time Metalama metadata (`effectKind`, `role`, `order`, `eligibility`,
+ * `requires`, `requireTargetContract`, and static DI `deps`/`diScope`) from an aspect
+ * or static aspect factory AST declaration/initializer expression.
+ */
+export async function extractStaticAspectMetadataFromDeclarationOrExpression(
+  node: ts.Declaration | ts.Expression,
+  options: {
+    readonly projectRoot: string;
+    readonly resolveTokenName?: (expr: ts.Expression) => Promise<string>;
+    readonly factoryArgs?: readonly StaticAspectJsonValue[];
+  },
+): Promise<ExtractedAspectIntrinsicMeta> {
+  if (ts.isFunctionDeclaration(node)) {
+    const ret = extractReturnedExpressionFromFunction(node);
+    return ret ? await extractStaticAspectMetadataFromExpression(ret, options) : {};
+  }
+  if (ts.isVariableDeclaration(node)) {
+    return node.initializer ? await extractStaticAspectMetadataFromExpression(node.initializer, options) : {};
+  }
+  if (
+    node.kind === ts.SyntaxKind.Parameter
+    || ts.isClassDeclaration(node)
+    || ts.isImportSpecifier(node)
+    || ts.isExportSpecifier(node)
+  ) {
+    return {};
+  }
+  return await extractStaticAspectMetadataFromExpression(node as ts.Expression, options);
+}
+
 /**
  * Extracts compile-time Metalama metadata (`effectKind`, `role`, `order`, `eligibility`,
  * `requires`, `requireTargetContract`, and static DI `deps`/`diScope`) from an aspect
@@ -379,13 +672,20 @@ export async function extractStaticAspectMetadataFromExpression(
   options: {
     readonly projectRoot: string;
     readonly resolveTokenName?: (expr: ts.Expression) => Promise<string>;
+    readonly factoryArgs?: readonly StaticAspectJsonValue[];
   },
 ): Promise<ExtractedAspectIntrinsicMeta> {
   const expr = unwrapExpr(rawExpr);
   if (ts.isIdentifier(expr)) {
     const builtinConst = BUILTIN_ASPECT_INTRINSIC_META[expr.text];
-    if (builtinConst) return { ...builtinConst };
+    if (builtinConst) {
+      return refineBuiltinMetadataWithFactoryArgs(expr.text, builtinConst, options.factoryArgs);
+    }
     return {};
+  }
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+    const ret = extractReturnedExpressionFromFunction(expr);
+    return ret ? await extractStaticAspectMetadataFromExpression(ret, options) : {};
   }
   if (!ts.isCallExpression(expr)) {
     return {};
@@ -395,17 +695,22 @@ export async function extractStaticAspectMetadataFromExpression(
 
   const builtin = BUILTIN_ASPECT_INTRINSIC_META[leaf];
   if (builtin) {
-    // Refine redaction effectKind when `redactResponse: false` literal is passed
     if (leaf === "createRedactionAspect" || leaf === "createCompiledRedactorAspect") {
       const firstArg = expr.arguments[0] ? unwrapExpr(expr.arguments[0]) : undefined;
       if (firstArg && ts.isObjectLiteralExpression(firstArg) && readBooleanProp(firstArg, "redactResponse") === false) {
         return { ...builtin, effectKind: "observer" };
       }
+      return refineBuiltinMetadataWithFactoryArgs(leaf, builtin, options.factoryArgs);
     }
     return { ...builtin };
   }
 
-  if (leaf !== "defineStaticAspect" && leaf !== "defineInjectableAspect") {
+  if (
+    leaf !== "defineStaticAspect"
+    && leaf !== "defineBoundaryAdvice"
+    && leaf !== "defineStaticAspectFactory"
+    && leaf !== "defineInjectableAspect"
+  ) {
     return {};
   }
 
@@ -416,9 +721,14 @@ export async function extractStaticAspectMetadataFromExpression(
 
   const sf = metaArg.getSourceFile();
   const rawEffectKind = readStringProp(metaArg, "effectKind");
-  const effectKind = rawEffectKind && VALID_EFFECT_KINDS.has(rawEffectKind as AspectEffectKind)
-    ? (rawEffectKind as AspectEffectKind)
-    : undefined;
+  let effectKind: AspectEffectKind | undefined =
+    rawEffectKind && VALID_EFFECT_KINDS.has(rawEffectKind as AspectEffectKind)
+      ? (rawEffectKind as AspectEffectKind)
+      : undefined;
+  if (leaf === "defineBoundaryAdvice") {
+    effectKind = hasObjectMemberNamed(metaArg, "before") ? "guard" : "observer";
+  }
+
   const rawRole = readStringProp(metaArg, "role");
   const role = rawRole && VALID_ROLES.has(rawRole as AspectSemanticRole)
     ? (rawRole as AspectSemanticRole)
@@ -454,7 +764,19 @@ export async function extractStaticAspectMetadataFromExpression(
     };
   }
 
+  let innerFactoryMeta: ExtractedAspectIntrinsicMeta = {};
+  if (leaf === "defineStaticAspectFactory" && expr.arguments[1]) {
+    const callbackArg = unwrapExpr(expr.arguments[1]);
+    if (ts.isArrowFunction(callbackArg) || ts.isFunctionExpression(callbackArg)) {
+      const ret = extractReturnedExpressionFromFunction(callbackArg);
+      if (ret) {
+        innerFactoryMeta = await extractStaticAspectMetadataFromExpression(ret, options);
+      }
+    }
+  }
+
   return {
+    ...innerFactoryMeta,
     ...(effectKind ? { effectKind } : {}),
     ...(role ? { role } : {}),
     ...(intrinsicOrder ? { intrinsicOrder } : {}),
@@ -476,13 +798,14 @@ function resolveRelativeFileCandidate(baseDir: string, specifier: string): strin
 /**
  * Extracts intrinsic aspect metadata for a symbol exported from a local file or
  * `@supacloud/app` package specifier (used by `defaultAspects`, `aspectPolicies`,
- * `fabrics`, and transitive `requires` resolution).
+ * `fabrics`, colocated `moduleFabric`, and transitive `requires` resolution).
  */
 export async function extractStaticAspectMetadataForSpec(input: {
   readonly symbolName: string;
   readonly importModule?: string;
   readonly resolvedLocalFile?: string;
   readonly projectRoot: string;
+  readonly factoryArgs?: readonly StaticAspectJsonValue[];
 }): Promise<ExtractedAspectIntrinsicMeta> {
   if (
     input.importModule === "@supacloud/app/aspects"
@@ -491,13 +814,20 @@ export async function extractStaticAspectMetadataForSpec(input: {
     || input.importModule === "@supacloud/app/execution"
   ) {
     const builtin = BUILTIN_ASPECT_INTRINSIC_META[input.symbolName];
-    return builtin ? { ...builtin } : {};
+    return builtin
+      ? refineBuiltinMetadataWithFactoryArgs(input.symbolName, builtin, input.factoryArgs)
+      : {};
   }
   if (!input.resolvedLocalFile || !existsSync(input.resolvedLocalFile)) {
     return {};
   }
 
   const visited = new Set<string>();
+  const exprOpts = {
+    projectRoot: input.projectRoot,
+    ...(input.factoryArgs !== undefined ? { factoryArgs: input.factoryArgs } : {}),
+  };
+
   const inspectFile = async (absFile: string, targetSymbol: string): Promise<ExtractedAspectIntrinsicMeta> => {
     const key = `${absFile}::${targetSymbol}`;
     if (visited.has(key)) return {};
@@ -506,9 +836,13 @@ export async function extractStaticAspectMetadataForSpec(input: {
     const content = await readFile(absFile, "utf8");
     const ast = await ts.createSourceFile(absFile, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     const localDecls = new Map<string, ts.VariableDeclaration>();
+    const localFuncs = new Map<string, ts.FunctionDeclaration>();
     const imports = collectFileImportBindings(ast);
 
     for (const stmt of ast.statements) {
+      if (ts.isFunctionDeclaration(stmt) && stmt.name?.text) {
+        localFuncs.set(stmt.name.text, stmt);
+      }
       if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
           if (ts.isIdentifier(decl.name)) {
@@ -526,14 +860,19 @@ export async function extractStaticAspectMetadataForSpec(input: {
               const targetFile = resolveRelativeFileCandidate(dirname(absFile), modText);
               if (targetFile) return await inspectFile(targetFile, origName);
             } else if (modText.startsWith("@supacloud/app")) {
-              return BUILTIN_ASPECT_INTRINSIC_META[origName] ?? {};
+              const builtin = BUILTIN_ASPECT_INTRINSIC_META[origName];
+              return builtin
+                ? refineBuiltinMetadataWithFactoryArgs(origName, builtin, input.factoryArgs)
+                : {};
             }
           } else {
+            const localFn = localFuncs.get(origName);
+            if (localFn) {
+              return await extractStaticAspectMetadataFromDeclarationOrExpression(localFn, exprOpts);
+            }
             const local = localDecls.get(origName);
             if (local?.initializer) {
-              return await extractStaticAspectMetadataFromExpression(local.initializer, {
-                projectRoot: input.projectRoot,
-              });
+              return await extractStaticAspectMetadataFromExpression(local.initializer, exprOpts);
             }
           }
         }
@@ -549,6 +888,11 @@ export async function extractStaticAspectMetadataForSpec(input: {
       }
     }
 
+    const foundFn = localFuncs.get(targetSymbol);
+    if (foundFn) {
+      return await extractStaticAspectMetadataFromDeclarationOrExpression(foundFn, exprOpts);
+    }
+
     const foundDecl = localDecls.get(targetSymbol);
     if (foundDecl?.initializer) {
       const init = unwrapExpr(foundDecl.initializer);
@@ -559,13 +903,14 @@ export async function extractStaticAspectMetadataForSpec(input: {
             const targetFile = resolveRelativeFileCandidate(dirname(absFile), imp.moduleSpecifier);
             if (targetFile) return await inspectFile(targetFile, imp.exportedName);
           } else if (imp.moduleSpecifier.startsWith("@supacloud/app")) {
-            return BUILTIN_ASPECT_INTRINSIC_META[imp.exportedName] ?? {};
+            const builtin = BUILTIN_ASPECT_INTRINSIC_META[imp.exportedName];
+            return builtin
+              ? refineBuiltinMetadataWithFactoryArgs(imp.exportedName, builtin, input.factoryArgs)
+              : {};
           }
         }
       }
-      return await extractStaticAspectMetadataFromExpression(foundDecl.initializer, {
-        projectRoot: input.projectRoot,
-      });
+      return await extractStaticAspectMetadataFromExpression(foundDecl.initializer, exprOpts);
     }
     return {};
   };

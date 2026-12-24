@@ -152,3 +152,24 @@ route/job 切面仍可短路或映射；进入绑定 Command 的 HTTP 路由后�
 - [NestJS interceptors](https://docs.nestjs.com/interceptors)：处理器执行上下文和 RxJS CallHandler 边界。
 - [AdonisJS middleware](https://docs.adonisjs.com/guides/basics/middleware)：server/router/named 三类 HTTP middleware。
 - [Micronaut AOP](https://docs.micronaut.io/5.2.x/core/#core-aop)：编译期 AOP 的设计参考，不作为 SupaCloud 运行时依赖。
+
+## Complete Metalama Compile-Time Capability Matrix (Waves 1–3)
+
+SupaCloud converges every Metalama capability compatible with Two-Layer Static Codegen (`verifyZeroEval`, Bun Native AOT, JSC FTL JIT) while forbidding runtime reflection, `Proxy`, or business method-body AST rewriting:
+
+| Metalama Concept | SupaCloud Static Equivalent | Compile-Time Enforcement & Codegen Output |
+| --- | --- | --- |
+| `ProjectFabric` | `defineSupacloudConfig({ fabrics })` | Unified `match -> verify (SC4201–SC4209) + weave` lowering |
+| `TypeFabric` / `NamespaceFabric` & `CanOnlyBeUsedFrom` | `@Module({ fabric: defineModuleFabric({ importers, verify, weave }) })` | `SC4037` (`fabric-importer-violation`), `verify.scope: "module" \| "module-and-importers"`, colocated `moduleFabric` weaving |
+| `OverrideMethodAspect` / Intrinsic Metadata | `defineStaticAspect(meta, run)` | AST-extracted `effectKind`, `role`, `order`, `eligibility`, `requires`, `requireTargetContract` |
+| `OnMethodBoundaryAspect` | `defineBoundaryAdvice({ before, afterSuccess, afterError, finally })` | Infers `"guard" \| "observer"`, preserves `Object.is` frozen `@Command` ledger result identity |
+| Parameterized `[RateLimit(250)]` Attributes | `defineStaticAspectFactory(meta, (cfg) => Aspect)` & policy `args` | Rejects dynamic args (`SC4010`), uncalled factories (`SC4011`), conflicting policy args (`SC4033`); hoists deduplicated `__configuredAspect_<Module>_<name>_<hash8>` |
+| Compile-Time Aspect Dependency Injection | `defineInjectableAspect({ deps, scope }, (...deps) => Aspect)` | Validated in unified DI graph (`SC1002`, `SC1003`, `SC2004`, `SC5001`), instantiated via static `.instantiate(...)` |
+| `meta.Target` Reflection Replacement | Pre-frozen `ctx.target` (`StaticAspectTargetMeta`) | Hoisted module-top-level `Object.freeze(...)` constants (`__aspectTarget_<Module>_<N>`) with zero per-request allocation |
+| `[AspectOrder]` | Intrinsic `order` + `aspectRules` + policy `before`/`after` | Deterministic min-index Kahn topological sort (`SC4034` on cycles) |
+| `BuildEligibility` | Intrinsic `eligibility` + `aspectRules` + policy `eligibility` | Compile-time target/method/auth/idempotency/transaction guard (`SC4035`) |
+| `IAspect.AddAspect` Child Aspects | `requires: [...]` | Cycle-safe transitive prerequisite weaving (`requiredBy` provenance) |
+| Target Contract Assertions | `requireTargetContract` | Asserts Effect error mappings, concrete schemas, audit, module tags, non-public auth, cache tags (`SC4036`) |
+| Zero-Closure Inlining | Monomorphic direct-call unrolling | Non-command `observer \| guard` pipelines emit direct nested `await a0(ctx, () => a1(ctx, next))` without closure arrays |
+| `Metalama.Testing.AspectTesting` | `runAspectTestScenario` & `formatAspectTestSnapshot` | Isolated compile-time scenario runner with deterministic golden snapshots & `SupaCloudLanguageServer` live expansion preview |
+| Anti-Regression Governance | `checkGovernanceRatchet` (`SC4230`) | Blocks PRs that delete or weaken `fabrics`, `aspectPolicies`, `aspectRules`, or colocated `@Module({ fabric })` |

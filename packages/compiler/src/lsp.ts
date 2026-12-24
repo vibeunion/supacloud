@@ -4,15 +4,19 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, emitPolicyRls, emitSoftDeleteProjection, PolicyRlsError } from "@supacloud/db";
 import { analyzeProject } from "./analyze";
+import { lintArchitectureRules, type SourceTextFile } from "./architecture-governance";
+import { classifyAspectPipelineExecutionMode } from "./aspect-testing";
+import { lowerModuleFabricsFromGraph } from "./config";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { resolveDefaultAspects } from "./default-aspects";
+import { canonical } from "./delivery-files";
 import { createEditorCodeActions, toEditorDiagnostics } from "./diagnostics";
 import { applyDiagnosticFix } from "./fixes";
 import { createDependencyGraphCache } from "./incremental";
 import { createExecutionPlans, explainGraph } from "./inspect";
 import { lintRlsIndexes } from "./rls-index-lint";
-import type { ApplicationGraph, DependencyGraphCache, Diagnostic } from "./types";
+import type { ApplicationGraph, DependencyGraphCache, Diagnostic, StaticAspectJsonValue } from "./types";
 import { joinRoutePaths } from "./util";
 import { validateGraph } from "./validate";
 
@@ -245,6 +249,11 @@ function findDeclarationLines(text: string): Array<{ line: number; endChar: numb
 }
 
 const BUILTIN_ASPECT_COMPLETIONS = [
+  { label: "defineStaticAspect", detail: "@supacloud/app · Intrinsic metadata static aspect" },
+  { label: "defineBoundaryAdvice", detail: "@supacloud/app · Result-preserving before/after/finally advice" },
+  { label: "defineStaticAspectFactory", detail: "@supacloud/app · Compile-time parameterized static aspect factory" },
+  { label: "defineInjectableAspect", detail: "@supacloud/app · Static DI-backed aspect" },
+  { label: "defineModuleFabric", detail: "@supacloud/app · Colocated module importers/verify/weave fabric" },
   { label: "createOtelAspect", detail: "@supacloud/app/aspects · OTel span observer" },
   { label: "createRateLimitAspect", detail: "@supacloud/app/aspects · Fixed-window rate limiter" },
   { label: "createBulkheadAspect", detail: "@supacloud/app/aspects · Concurrency bulkhead" },
@@ -261,14 +270,18 @@ function formatLspAspectProvenance(item: {
   readonly policyId?: string;
   readonly fabricId?: string;
   readonly requiredBy?: string;
+  readonly factoryArgs?: readonly StaticAspectJsonValue[];
 }): string {
+  const argsPart = item.factoryArgs !== undefined
+    ? `(${item.factoryArgs.map((a) => canonical(a)).join(", ")})`
+    : "";
   const baseOrigin = item.fabricId
     ? `${item.binding}/${item.declaredBy}:${item.fabricId}${item.policyId ? `(${item.policyId})` : ""}`
     : item.policyId
       ? `${item.binding}/${item.declaredBy}:${item.policyId}`
       : `${item.binding}/${item.declaredBy}`;
   const origin = item.requiredBy ? `${baseOrigin} <- ${item.requiredBy}` : baseOrigin;
-  return `${item.name} (${origin})`;
+  return `${item.name}${argsPart} (${origin})`;
 }
 
 /**
@@ -288,8 +301,25 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
     if (cmd) {
       const plan = plans.find((p) => p.kind === "command" && p.name === cmd.name);
       const stages = plan?.stages ?? ["permission", "transaction", "idempotency", `${cmd.className}.execute`];
-      lines.push(`// Module: ${mod.name} | Command: ${cmd.name}`);
+      const execMode = classifyAspectPipelineExecutionMode({
+        kind: "command",
+        moduleAspects: mod.aspects,
+        targetAspects: cmd.aspects,
+      });
+      const allCmdAspects = [...(mod.aspects ?? []), ...(cmd.aspects ?? [])];
+      lines.push(`// Module: ${mod.name} | Command: ${cmd.name} | Execution Mode: ${execMode}`);
       lines.push(`// Permission: ${cmd.permission ?? "none"} | Transaction: ${cmd.transaction} | Idempotency: ${cmd.idempotency}`);
+      if (allCmdAspects.length > 0) {
+        lines.push(`// Pre-frozen Target Meta: Object.freeze({ kind: "command", name: ${JSON.stringify(cmd.name)}, module: ${JSON.stringify(mod.name)} })`);
+      }
+      for (const asp of allCmdAspects) {
+        if (asp.factoryArgs !== undefined) {
+          lines.push(`// Hoisted Configured Aspect: ${asp.name}(${asp.factoryArgs.map((a) => canonical(a)).join(", ")})`);
+        }
+        if (asp.diScope || (asp.deps && asp.deps.length > 0)) {
+          lines.push(`// Static DI Aspect (${asp.diScope ?? "application"}): ${asp.name}.instantiate(${(asp.deps ?? []).join(", ")})`);
+        }
+      }
       lines.push(`export async function dispatch_${cmd.className.replace(/[^A-Za-z0-9_]/g, "_")}(ctx: OperationContext, input: unknown) {`);
       const aspectProvenance = plan?.aspectProvenance ?? [
         ...(mod.aspects ?? []).map((aspect) => ({
@@ -300,6 +330,7 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
           ...(aspect.policyId === undefined ? {} : { policyId: aspect.policyId }),
           ...(aspect.fabricId === undefined ? {} : { fabricId: aspect.fabricId }),
           ...(aspect.requiredBy === undefined ? {} : { requiredBy: aspect.requiredBy }),
+          ...(aspect.factoryArgs === undefined ? {} : { factoryArgs: aspect.factoryArgs }),
         })),
         ...(cmd.aspects ?? []).map((aspect) => ({
           name: aspect.name,
@@ -309,12 +340,13 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
           ...(aspect.policyId === undefined ? {} : { policyId: aspect.policyId }),
           ...(aspect.fabricId === undefined ? {} : { fabricId: aspect.fabricId }),
           ...(aspect.requiredBy === undefined ? {} : { requiredBy: aspect.requiredBy }),
+          ...(aspect.factoryArgs === undefined ? {} : { factoryArgs: aspect.factoryArgs }),
         })),
       ];
       if (aspectProvenance.length > 0) {
         lines.push(`  // Compiled aspect chain: ${aspectProvenance.map(formatLspAspectProvenance).join(" -> ")}`);
       }
-      let indent = "  ";
+      const indent = "  ";
       for (const stage of stages) {
         lines.push(`${indent}// Stage: ${stage}`);
       }
@@ -328,10 +360,23 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
     if (ctrl) {
       lines.push(`// Module: ${mod.name} | Controller: ${ctrl.className} (${ctrl.path})`);
       for (const route of ctrl.routes) {
+        const fullPath = joinRoutePaths(ctrl.path, route.path);
         const plan = plans.find((p) =>
-          p.kind === "route" && p.module === mod.name && p.name === `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`);
+          p.kind === "route" && p.module === mod.name && p.name === `${route.method} ${fullPath}`);
+        const boundCmd = route.command === undefined
+          ? undefined
+          : mod.commands.find((c) => c.className === route.command || c.name === route.command);
+        const mode = classifyAspectPipelineExecutionMode({
+          kind: "route",
+          moduleAspects: mod.aspects,
+          targetAspects: route.aspects,
+          boundCommandAspects: boundCmd?.aspects,
+          isCommandBoundRoute: route.command !== undefined,
+        });
         const chain = plan?.aspectProvenance?.map(formatLspAspectProvenance).join(", ");
-        lines.push(`// ${route.method} ${route.path} -> [${(plan?.stages ?? [route.handler]).join(" -> ")}]${chain ? ` | aspects: ${chain}` : ""}`);
+        lines.push(
+          `// ${route.method} ${route.path} [mode=${mode}] -> [${(plan?.stages ?? [route.handler]).join(" -> ")}]${chain ? ` | aspects: ${chain}` : ""}`,
+        );
       }
       return lines.join("\n");
     }
@@ -339,7 +384,12 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
     const job = (mod.jobs ?? []).find((j) => j.className === subject || j.name === subject);
     if (job) {
       const plan = plans.find((p) => p.kind === "job" && p.name === job.name);
-      lines.push(`// Module: ${mod.name} | Job: ${job.name}`);
+      const mode = classifyAspectPipelineExecutionMode({
+        kind: "job",
+        moduleAspects: mod.aspects,
+        targetAspects: job.aspects,
+      });
+      lines.push(`// Module: ${mod.name} | Job: ${job.name} | Execution Mode: ${mode}`);
       lines.push(`// Stages: ${(plan?.stages ?? [`${job.className}.run`]).join(" -> ")}`);
       if (plan?.aspectProvenance && plan.aspectProvenance.length > 0) {
         lines.push(`// Aspects: ${plan.aspectProvenance.map(formatLspAspectProvenance).join(" -> ")}`);
@@ -352,6 +402,13 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
       lines.push(`// Providers: ${mod.providers.map((p) => `${p.token} [${p.scope ?? "singleton"}]`).join(", ") || "none"}`);
       lines.push(`// Commands: ${mod.commands.map((c) => c.name).join(", ") || "none"}`);
       lines.push(`// Controllers: ${mod.controllers.map((c) => c.className).join(", ") || "none"}`);
+      if (mod.fabric) {
+        const fabSummary: string[] = [];
+        if (mod.fabric.importers) fabSummary.push("importers");
+        if (mod.fabric.verify) fabSummary.push(`verify(scope=${mod.fabric.verify.scope ?? "module"})`);
+        if (mod.fabric.weave) fabSummary.push(`weave(${mod.fabric.weave.length})`);
+        lines.push(`// Colocated Fabric: ${fabSummary.join(" + ")}`);
+      }
       return lines.join("\n");
     }
   }
@@ -418,6 +475,36 @@ export class SupaCloudLanguageServer {
       ...lintEffectErrorExhaustiveness(graph),
     ];
     const catalog = await this.loadOptionalCatalog(analyzeRoot);
+    const loweredModFabrics = lowerModuleFabricsFromGraph(graph);
+    if (loweredModFabrics.architectureRules.length > 0) {
+      const sourceFiles: SourceTextFile[] = [];
+      const seenRel = new Set<string>();
+      for (const [absFile, content] of buffers.entries()) {
+        const rel = relative(analyzeRoot, absFile).replaceAll("\\", "/");
+        if (rel !== "" && !rel.startsWith("..")) {
+          seenRel.add(rel);
+          sourceFiles.push({ file: rel, content });
+        }
+      }
+      for (const mod of graph.modules) {
+        for (const rel of [mod.file, ...mod.providers.map((p) => p.file), ...mod.controllers.map((c) => c.file)]) {
+          if (seenRel.has(rel)) continue;
+          const abs = resolve(analyzeRoot, rel);
+          if (existsSync(abs)) {
+            seenRel.add(rel);
+            sourceFiles.push({ file: rel, content: await readFile(abs, "utf8") });
+          }
+        }
+      }
+      diags.push(
+        ...lintArchitectureRules({
+          graph,
+          rules: loweredModFabrics.architectureRules,
+          sourceFiles,
+          ...(catalog ? { catalog } : {}),
+        }),
+      );
+    }
     if (catalog) {
       for (const [file, content] of buffers.entries()) {
         diags.push(...lintSqlAgainstCatalog({ sourceText: content, file, catalog }));

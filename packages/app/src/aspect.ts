@@ -49,11 +49,11 @@ export interface StaticAspectTargetMeta {
   readonly routePath?: string;
   readonly auth?: "public" | "authenticated" | "permission";
   readonly permission?: string;
-  readonly idempotency: "required" | "none";
-  readonly transaction: "required" | "none";
+  readonly idempotency?: "required" | "none";
+  readonly transaction?: "required" | "none";
   readonly audit?: string;
-  readonly cacheTags: readonly string[];
-  readonly invalidateTags: readonly string[];
+  readonly cacheTags?: readonly string[];
+  readonly invalidateTags?: readonly string[];
 }
 
 export interface StaticAspectEligibilityMeta {
@@ -93,9 +93,11 @@ export interface StaticAspectTargetContractMeta {
 
 export type StaticAspectPrerequisiteSpec =
   | Aspect
+  | AnyAspect
   | {
       readonly name: string;
       readonly from?: string;
+      readonly args?: readonly StaticAspectJsonValue[];
     };
 
 export interface StaticAspectMeta {
@@ -138,6 +140,12 @@ export type Aspect<TResult = unknown> = (
   next: AspectNext<TResult>,
 ) => TResult | Promise<TResult>;
 
+/** Variance-safe supertype accepting `Aspect<TResult>` for any concrete `TResult` without `any`. */
+export type AnyAspect = (
+  context: AspectContext,
+  next: () => never,
+) => unknown;
+
 export type RouteAspect = Aspect;
 export type CommandAspect = Aspect;
 export type JobAspect = Aspect;
@@ -173,6 +181,89 @@ export class AspectExecutionError extends Error {
 
 export const STATIC_ASPECT_META: unique symbol = Symbol.for("supacloud.staticAspectMeta");
 export const INJECTABLE_ASPECT_META: unique symbol = Symbol.for("supacloud.injectableAspectMeta");
+export const STATIC_ASPECT_FACTORY_META: unique symbol = Symbol.for("supacloud.staticAspectFactoryMeta");
+
+export type StaticAspectJsonPrimitive = string | number | boolean | null;
+export type StaticAspectJsonValue =
+  | StaticAspectJsonPrimitive
+  | readonly StaticAspectJsonValue[]
+  | { readonly [key: string]: StaticAspectJsonValue };
+
+export interface BoundaryAdviceOptions<TResult = unknown>
+  extends Omit<StaticAspectMeta, "effectKind"> {
+  /** Pre-invocation guard hook executed prior to entering `next()`. */
+  readonly before?: (context: AspectContext) => void | Promise<void>;
+  /** Post-success observer hook; return value is ignored so `result` identity is preserved untouched. */
+  readonly afterSuccess?: (context: AspectContext, result: TResult) => void | Promise<void>;
+  /** Post-failure observer hook; `error` is always rethrown after observation. */
+  readonly afterError?: (context: AspectContext, error: unknown) => void | Promise<void>;
+  /** Settlement hook executed in `finally` whenever `before` succeeded and `next()` was entered. */
+  readonly finally?: (context: AspectContext) => void | Promise<void>;
+}
+
+export interface StaticAspectFactory<
+  TConfig = StaticAspectJsonValue,
+  TResult = unknown,
+> {
+  (config: TConfig): Aspect<TResult>;
+}
+
+export interface ModuleFabricAspectRefSpec {
+  readonly name: string;
+  readonly from: string;
+  readonly args?: readonly StaticAspectJsonValue[];
+}
+
+export interface ModuleFabricImporterRule {
+  /** Restrict importers of this module to these exact module names (`SC4037`). */
+  readonly onlyModules?: readonly string[];
+  /** Restrict importers of this module to modules declaring at least one of these tags (`SC4037`). */
+  readonly onlyModulesWithTags?: readonly string[];
+  /** Forbid modules carrying any of these tags from importing this module (`SC4037`). */
+  readonly forbidModulesWithTags?: readonly string[];
+  /** Optional architectural rationale surfaced in `SC4037` diagnostics. */
+  readonly message?: string;
+}
+
+export interface ModuleFabricVerifyCommandGovernanceRule {
+  readonly requirePermission?: boolean;
+  readonly requireAudit?: boolean;
+  readonly requireIdempotency?: boolean;
+  readonly requireAspects?: readonly string[];
+}
+
+export interface ModuleFabricVerifyRule {
+  /** Scope of `verify` enforcement: `"module"` (default) or `"module-and-importers"`. */
+  readonly scope?: "module" | "module-and-importers";
+  readonly forbidImports?: readonly string[];
+  readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;
+  readonly forbidControllerWriteSql?: boolean;
+  readonly forbidUnguardedMutationRoute?: boolean;
+  readonly severity?: "error" | "warn";
+}
+
+export interface ModuleFabricWeaveRule {
+  readonly id?: string;
+  readonly target: AspectKind;
+  readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;
+  readonly operations?: readonly string[];
+  readonly before?: readonly string[];
+  readonly after?: readonly string[];
+  readonly eligibility?: StaticAspectEligibilityMeta;
+  readonly requires?: readonly StaticAspectPrerequisiteSpec[];
+  readonly requireTargetContract?: StaticAspectTargetContractMeta;
+}
+
+/**
+ * Colocated compile-time Fabric attached to `@Module({ fabric })`, `defineModule({ fabric })`,
+ * or `defineFeatureSlice({ fabric })` (Metalama `TypeFabric` / `NamespaceFabric` +
+ * `CanOnlyBeUsedFrom` / `CannotBeUsedFrom` equivalent).
+ */
+export interface ModuleFabricSpec {
+  readonly importers?: ModuleFabricImporterRule;
+  readonly verify?: ModuleFabricVerifyRule;
+  readonly weave?: readonly ModuleFabricWeaveRule[];
+}
 
 function freezeShallowArray<T>(items: readonly T[] | undefined): readonly T[] | undefined {
   return items === undefined ? undefined : Object.freeze([...items]);
@@ -225,7 +316,7 @@ function freezeStaticAspectMeta(meta: StaticAspectMeta): Readonly<StaticAspectMe
   return Object.freeze(normalized);
 }
 
-/** Reads intrinsic compile-time aspect metadata attached via `defineStaticAspect` or `defineInjectableAspect`. */
+/** Reads intrinsic compile-time aspect metadata attached via `defineStaticAspect`, `defineBoundaryAdvice`, `defineStaticAspectFactory`, or `defineInjectableAspect`. */
 export function getStaticAspectMeta(aspect: unknown): Readonly<StaticAspectMeta> | undefined {
   if (typeof aspect !== "function" && (typeof aspect !== "object" || aspect === null)) {
     return undefined;
@@ -234,6 +325,11 @@ export function getStaticAspectMeta(aspect: unknown): Readonly<StaticAspectMeta>
   return candidate !== null && typeof candidate === "object"
     ? (candidate as Readonly<StaticAspectMeta>)
     : undefined;
+}
+
+/** Returns true when `value` was created via `defineStaticAspectFactory`. */
+export function isStaticAspectFactory(value: unknown): value is StaticAspectFactory<never, unknown> {
+  return typeof value === "function" && (value as unknown as Record<symbol, unknown>)[STATIC_ASPECT_FACTORY_META] === true;
 }
 
 /**
@@ -256,6 +352,122 @@ export function defineStaticAspect<TResult = unknown>(
     writable: false,
   });
   return wrapped;
+}
+
+/**
+ * Structured result-preserving boundary advice (`[Before]` / `[After]` / `[Finally]` / `OnException` equivalent).
+ *
+ * Structurally guarantees single `next()` continuation, untouched `Object.is` return identity
+ * (safe on strict `@Command` boundaries without risking `ASPECT_RESULT_REPLACED`), and automatic
+ * `effectKind` inference (`"guard"` when `before` is provided, otherwise `"observer"`) so
+ * non-command pipelines automatically qualify for AOT / FTL JIT monomorphic unrolling.
+ */
+export function defineBoundaryAdvice<TResult = unknown>(
+  options: BoundaryAdviceOptions<TResult>,
+): Aspect<TResult> {
+  const before = options.before;
+  const afterSuccess = options.afterSuccess;
+  const afterError = options.afterError;
+  const onFinally = options.finally;
+  if (
+    typeof before !== "function"
+    && typeof afterSuccess !== "function"
+    && typeof afterError !== "function"
+    && typeof onFinally !== "function"
+  ) {
+    throw new TypeError("defineBoundaryAdvice requires at least one of before, afterSuccess, afterError, or finally");
+  }
+  const effectKind: StaticAspectEffectKind = typeof before === "function" ? "guard" : "observer";
+  return defineStaticAspect<TResult>(
+    {
+      ...options,
+      effectKind,
+    },
+    async (context, next) => {
+      if (before) {
+        await before(context);
+      }
+      try {
+        const result = await next();
+        if (afterSuccess) {
+          await afterSuccess(context, result);
+        }
+        return result;
+      } catch (error) {
+        if (afterError) {
+          await afterError(context, error);
+        }
+        throw error;
+      } finally {
+        if (onFinally) {
+          await onFinally(context);
+        }
+      }
+    },
+  );
+}
+
+/**
+ * Declares a compile-time parameterized static aspect factory (Metalama parameterized `[Aspect(...)]` equivalent).
+ *
+ * When invoked with static literal arguments inside decorator `aspects: [factory({ ... })]` or
+ * policy/fabric `args`, `@supacloud/compiler` hoists a single pre-configured top-level constant
+ * per unique canonical argument tuple with zero per-request allocation or reflection.
+ */
+export function defineStaticAspectFactory<
+  TConfig = StaticAspectJsonValue,
+  TResult = unknown,
+>(
+  meta: StaticAspectMeta,
+  create: (config: TConfig) => Aspect<TResult>,
+): StaticAspectFactory<TConfig, TResult> {
+  if (typeof create !== "function") {
+    throw new TypeError("defineStaticAspectFactory requires a factory function returning an Aspect");
+  }
+  const frozenFactoryMeta = freezeStaticAspectMeta(meta);
+  const factory = ((config: TConfig): Aspect<TResult> => {
+    const instance = create(config);
+    if (typeof instance !== "function") {
+      throw new TypeError("defineStaticAspectFactory callback must return a callable Aspect");
+    }
+    const instanceMeta = getStaticAspectMeta(instance);
+    const mergedMeta: StaticAspectMeta = instanceMeta
+      ? { ...frozenFactoryMeta, ...instanceMeta }
+      : frozenFactoryMeta;
+    return defineStaticAspect(mergedMeta, instance);
+  }) as StaticAspectFactory<TConfig, TResult>;
+
+  Object.defineProperties(factory, {
+    [STATIC_ASPECT_META]: {
+      value: frozenFactoryMeta,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    },
+    [STATIC_ASPECT_FACTORY_META]: {
+      value: true,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    },
+  });
+  return factory;
+}
+
+/**
+ * Pure compile-time marker helper declaring a colocated module Fabric (`importers`, `verify`, `weave`)
+ * for `@Module({ fabric })`, `defineModule({ fabric })`, or `defineFeatureSlice({ fabric })`.
+ */
+export function defineModuleFabric(
+  spec: ModuleFabricSpec,
+): Readonly<ModuleFabricSpec> {
+  if (spec === null || typeof spec !== "object" || Array.isArray(spec)) {
+    throw new TypeError("defineModuleFabric requires a static ModuleFabricSpec object");
+  }
+  if (spec.importers === undefined && spec.verify === undefined && spec.weave === undefined) {
+    throw new TypeError("defineModuleFabric requires at least one of importers, verify, or weave");
+  }
+  return Object.freeze({ ...spec });
 }
 
 export type InferAspectDepValue<TDep> =

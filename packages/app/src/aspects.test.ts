@@ -654,3 +654,143 @@ test("defineStaticAspect, defineInjectableAspect, and built-in aspects expose in
   expect(out).toBe("approved");
   expect(auditTrail).toEqual(["orders:250"]);
 });
+
+test("defineBoundaryAdvice, defineStaticAspectFactory, and defineModuleFabric preserve command ledger invariants and attach static metadata", async () => {
+  const {
+    defineBoundaryAdvice,
+    defineModuleFabric,
+    defineStaticAspectFactory,
+    getStaticAspectMeta,
+    isStaticAspectFactory,
+  } = await import("./aspects");
+  const { Module, getModuleMeta } = await import("./decorators");
+  const { defineModule } = await import("./module");
+
+  const lifecycle: string[] = [];
+  const guardAdvice = defineBoundaryAdvice<{ readonly id: string }>({
+    role: "authz",
+    order: { before: ["defaultTimingAspect"] },
+    before: (ctx) => {
+      lifecycle.push(`before:${ctx.name}`);
+    },
+    afterSuccess: (_ctx, res) => {
+      lifecycle.push(`afterSuccess:${res.id}`);
+    },
+    afterError: (_ctx, err) => {
+      lifecycle.push(`afterError:${err instanceof Error ? err.message : String(err)}`);
+    },
+    finally: (ctx) => {
+      lifecycle.push(`finally:${ctx.name}`);
+    },
+  });
+
+  expect(getStaticAspectMeta(guardAdvice)).toEqual({
+    effectKind: "guard",
+    role: "authz",
+    order: { before: ["defaultTimingAspect"] },
+  });
+
+  const observerOnlyAdvice = defineBoundaryAdvice({
+    afterSuccess: () => {
+      lifecycle.push("observerOnly");
+    },
+  });
+  expect(getStaticAspectMeta(observerOnlyAdvice)?.effectKind).toBe("observer");
+
+  const commandResult = Object.freeze({ id: "cmd-77" });
+  const got = await invokeAspect(
+    { kind: "command", name: "orders.approve", input: {} },
+    guardAdvice,
+    async () => commandResult,
+  );
+  expect(got).toBe(commandResult);
+  expect(lifecycle).toEqual([
+    "before:orders.approve",
+    "afterSuccess:cmd-77",
+    "finally:orders.approve",
+  ]);
+
+  lifecycle.length = 0;
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "orders.approve", input: {} },
+      guardAdvice,
+      async () => {
+        throw new Error("domain-conflict");
+      },
+    ),
+  ).rejects.toThrow("domain-conflict");
+  expect(lifecycle).toEqual([
+    "before:orders.approve",
+    "afterError:domain-conflict",
+    "finally:orders.approve",
+  ]);
+
+  expect(() => defineBoundaryAdvice({})).toThrow("defineBoundaryAdvice requires at least one");
+
+  // Verify defineStaticAspectFactory attaches intrinsic metadata onto both factory and produced Aspect instances
+  const tenantTagFactory = defineStaticAspectFactory<{ readonly tier: string; readonly maxRps: number }>(
+    {
+      effectKind: "guard",
+      role: "backpressure",
+      eligibility: { allowedTargets: ["route", "command"] },
+    },
+    (cfg) => async (ctx, next) => {
+      if (cfg.maxRps < 1) {
+        throw new Error(`blocked:${cfg.tier}:${ctx.name}`);
+      }
+      return await next();
+    },
+  );
+  expect(isStaticAspectFactory(tenantTagFactory)).toBe(true);
+  expect(getStaticAspectMeta(tenantTagFactory)).toEqual({
+    effectKind: "guard",
+    role: "backpressure",
+    eligibility: { allowedTargets: ["route", "command"] },
+  });
+  const proAspect = tenantTagFactory({ tier: "pro", maxRps: 100 });
+  expect(isStaticAspectFactory(proAspect)).toBe(false);
+  expect(getStaticAspectMeta(proAspect)).toEqual({
+    effectKind: "guard",
+    role: "backpressure",
+    eligibility: { allowedTargets: ["route", "command"] },
+  });
+  expect(
+    await invokeAspect({ kind: "command", name: "orders.create", input: {} }, proAspect, async () => commandResult),
+  ).toBe(commandResult);
+
+  // Verify defineModuleFabric & @Module({ fabric }) / defineModule({ fabric })
+  const fabric = defineModuleFabric({
+    importers: {
+      onlyModulesWithTags: ["tier:pci", "scope:checkout"],
+      forbidModulesWithTags: ["type:public-edge"],
+      message: "Billing internals are restricted to PCI checkout modules.",
+    },
+    verify: {
+      scope: "module-and-importers",
+      forbidControllerWriteSql: true,
+    },
+    weave: [
+      {
+        id: "billing-guard",
+        target: "command",
+        aspect: guardAdvice,
+      },
+    ],
+  });
+  expect(Object.isFrozen(fabric)).toBe(true);
+
+  @Module({
+    name: "billing-core",
+    tags: ["tier:pci"],
+    fabric,
+  })
+  class BillingCoreModule {}
+
+  expect(getModuleMeta(BillingCoreModule)?.fabric).toBe(fabric);
+  const functionalMod = defineModule({
+    name: "billing-functional",
+    fabric,
+  });
+  expect(getModuleMeta(functionalMod)?.fabric).toBe(fabric);
+});

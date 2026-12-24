@@ -206,7 +206,8 @@ function node(
 }
 
 function aspectNames(aspects: ModuleNode["aspects"]): string[] {
-  return sorted((aspects ?? []).map(aspect => aspect.name));
+  return sorted((aspects ?? []).map(aspect =>
+    aspect.factoryArgs !== undefined ? `${aspect.name}(${canonical(aspect.factoryArgs)})` : aspect.name));
 }
 
 function routeValue(module: ModuleNode, controller: ModuleNode["controllers"][number], route: RouteNode): unknown {
@@ -493,6 +494,7 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
       tags: sorted(module.tags ?? []),
       resources: sorted(module.resources ?? []),
       aspects: aspectNames(module.aspects),
+      ...(module.fabric === undefined ? {} : { fabric: module.fabric }),
       featureSpec: module.featureSpec,
       ...(controllerDi.length > 0 ? { controllers: controllerDi } : {}),
     }, module.imports.map(imported => `module:${imported}`), module.name, module.file, sourceHashes));

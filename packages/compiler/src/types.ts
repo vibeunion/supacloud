@@ -21,9 +21,17 @@ export interface SliceHygieneOptions {
   readonly detectDeadCommands?: boolean;
 }
 
+export type StaticAspectJsonPrimitive = string | number | boolean | null;
+export type StaticAspectJsonValue =
+  | StaticAspectJsonPrimitive
+  | readonly StaticAspectJsonValue[]
+  | { readonly [key: string]: StaticAspectJsonValue };
+
 export interface StaticAspectRefSpec {
   readonly name: string;
   readonly from: string;
+  /** Optional compile-time static JSON arguments passed to a parameterized static aspect factory. */
+  readonly args?: readonly StaticAspectJsonValue[];
 }
 
 export interface DefaultAspectsConfig {
@@ -239,14 +247,16 @@ export interface AspectRefNode {
   importModule?: string;
   /** Static binding provenance: project default, declarative policy/fabric, or explicit declaration. */
   binding?: "default" | "policy" | "explicit";
-  /** Where the static binding originated; defaults, policies, and fabrics are woven from supacloud.config.ts. */
-  declaredBy?: "defaultAspects" | "aspectPolicies" | "fabrics" | "module" | "route" | "command" | "job";
+  /** Where the static binding originated; defaults, policies, and fabrics are woven from supacloud.config.ts or colocated @Module({ fabric }). */
+  declaredBy?: "defaultAspects" | "aspectPolicies" | "fabrics" | "moduleFabric" | "module" | "route" | "command" | "job";
   /** Declarative policy identifier when woven via aspectPolicies or fabrics. */
   policyId?: string;
-  /** Unified Metalama-style Fabric identifier when woven via fabrics. */
+  /** Unified Metalama-style Fabric identifier when woven via fabrics or colocated module fabric. */
   fabricId?: string;
   /** Parent composite aspect name when transitively woven via `requires`. */
   requiredBy?: string;
+  /** Compile-time static JSON literal arguments when invoking a parameterized static aspect factory. */
+  factoryArgs?: StaticAspectJsonValue[];
   /** Intrinsic compile-time effect classification for AOT/FTL JIT pipeline unrolling. */
   effectKind?: AspectEffectKind;
   /** Intrinsic semantic role for deterministic compile-time governance without regex guessing. */
@@ -911,6 +921,23 @@ export interface FeatureSpecNode {
   line?: number;
 }
 
+export interface ModuleFabricImporterNode {
+  readonly onlyModules?: string[];
+  readonly onlyModulesWithTags?: string[];
+  readonly forbidModulesWithTags?: string[];
+  readonly message?: string;
+}
+
+export interface ModuleFabricVerifyNode extends FabricVerifyConfig {
+  readonly scope?: "module" | "module-and-importers";
+}
+
+export interface ModuleFabricNode {
+  readonly importers?: ModuleFabricImporterNode;
+  readonly verify?: ModuleFabricVerifyNode;
+  readonly weave?: FabricWeaveConfig[];
+}
+
 export interface ModuleNode {
   /** Name from @Module({ name }) or defineModule. */
   name: string;
@@ -930,6 +957,8 @@ export interface ModuleNode {
   resources?: string[];
   /** Explicit aspects applied to all routes and commands in this module. */
   aspects?: AspectRefNode[];
+  /** Colocated compile-time Fabric (`importers`, `verify`, `weave`) declared on the module. */
+  fabric?: ModuleFabricNode;
   /** Exported token names. */
   exports: string[];
   featureSpec?: FeatureSpecNode;
