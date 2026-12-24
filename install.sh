@@ -110,6 +110,10 @@ SUPACLOUD_INSTALL_KEYS=(
     PGREDIS_RUNTIME_INTERNAL_URL
     SUPACLOUD_PGBACKREST_CONFIG SUPACLOUD_PGBACKREST_STANZA
     SUPACLOUD_PGBACKREST_USER SUPACLOUD_PGBACKREST_BIN SUPACLOUD_PITR_ENABLED
+    SUPACLOUD_AUTOBACKUP_ENABLED SUPACLOUD_AUTOBACKUP_DIR SUPACLOUD_AUTOBACKUP_INTERVAL_SECS
+    SUPACLOUD_AUTOBACKUP_KEEP_RECENT SUPACLOUD_AUTOBACKUP_HOURLY_HOURS
+    SUPACLOUD_AUTOBACKUP_DAILY_DAYS SUPACLOUD_AUTOBACKUP_WEEKLY_WEEKS
+    SUPACLOUD_AUTOBACKUP_MONTHLY_MONTHS SUPACLOUD_EDGE_FUNCTION_VERSION_RETENTION
 )
 SUPACLOUD_EXPLICIT_INSTALL_KEYS=()
 SUPACLOUD_EXPLICIT_INSTALL_VALUES=()
@@ -1400,8 +1404,9 @@ write_supacloud_pgbackrest_config() {
     cat > "$config_path" << PGCONF
 [global]
 repo1-path=$PGBACKREST_REPO_DIR
-repo1-retention-full=2
-repo1-retention-diff=7
+# 智能保留：保留最近 4 份全量（约 4 周）与 14 份差异备份（约 2 周）。
+repo1-retention-full=4
+repo1-retention-diff=14
 
 [$stanza]
 pg1-path=$PGBACKREST_PGDATA_DIR
@@ -5622,14 +5627,29 @@ deploy_rust_ops_services() {
     tenants_dir="${TENANT_CONFIG_DIR:-/etc/supabase/tenants}"
     local effective_storage_type="${storage_type:-${s3_type:-juicefs}}"
     local tus_spool_dir="${SUPACLOUD_TUS_SPOOL_DIR:-/var/lib/supacloud/tus-spool}"
-    mkdir -p /etc/supabase "$tenants_dir" "$functions_dir" /var/lib/supacloud/runtime "$tus_spool_dir" "${log_state_dir:-/var/lib/supacloud/log-collector}" "$PGREDIS_TENANT_CONFIG_DIR"
-    chmod 700 "$tus_spool_dir"
+    local autobackup_dir="${SUPACLOUD_AUTOBACKUP_DIR:-/var/lib/supacloud/backups/platform}"
+    mkdir -p /etc/supabase "$tenants_dir" "$functions_dir" /var/lib/supacloud/runtime "$tus_spool_dir" "${log_state_dir:-/var/lib/supacloud/log-collector}" "$PGREDIS_TENANT_CONFIG_DIR" "$autobackup_dir"
+    chmod 700 "$tus_spool_dir" "$autobackup_dir"
     supacloud_write_service_env_pairs /etc/supabase/opsd.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
         TENANT_CONFIG_DIR "$tenants_dir" \
         SUPACLOUD_FUNCTIONS_DIR "$functions_dir" \
-        SUPACLOUD_SNAPSHOT_DIR /var/lib/supacloud/runtime || return 1
+        SUPACLOUD_SNAPSHOT_DIR /var/lib/supacloud/runtime \
+        SUPACLOUD_AUTOBACKUP_ENABLED "${SUPACLOUD_AUTOBACKUP_ENABLED:-true}" \
+        SUPACLOUD_AUTOBACKUP_DIR "$autobackup_dir" \
+        SUPACLOUD_AUTOBACKUP_INTERVAL_SECS "${SUPACLOUD_AUTOBACKUP_INTERVAL_SECS:-21600}" \
+        SUPACLOUD_AUTOBACKUP_KEEP_RECENT "${SUPACLOUD_AUTOBACKUP_KEEP_RECENT:-4}" \
+        SUPACLOUD_AUTOBACKUP_HOURLY_HOURS "${SUPACLOUD_AUTOBACKUP_HOURLY_HOURS:-48}" \
+        SUPACLOUD_AUTOBACKUP_DAILY_DAYS "${SUPACLOUD_AUTOBACKUP_DAILY_DAYS:-14}" \
+        SUPACLOUD_AUTOBACKUP_WEEKLY_WEEKS "${SUPACLOUD_AUTOBACKUP_WEEKLY_WEEKS:-8}" \
+        SUPACLOUD_AUTOBACKUP_MONTHLY_MONTHS "${SUPACLOUD_AUTOBACKUP_MONTHLY_MONTHS:-6}" \
+        SUPACLOUD_EDGE_FUNCTION_VERSION_RETENTION "${SUPACLOUD_EDGE_FUNCTION_VERSION_RETENTION:-20}" \
+        SUPACLOUD_PGBACKREST_CONFIG "${pgbackrest_config:-}" \
+        SUPACLOUD_PGBACKREST_STANZA "${SUPACLOUD_PGBACKREST_STANZA:-db-main}" \
+        SUPACLOUD_PGBACKREST_USER "${SUPACLOUD_PGBACKREST_USER:-postgres}" \
+        SUPACLOUD_PGBACKREST_BIN "${SUPACLOUD_PGBACKREST_BIN:-pgbackrest}" \
+        SUPACLOUD_BACKUP_MANAGER "${SUPACLOUD_BACKUP_MANAGER:-/opt/supacloud/scripts/lib/backup_manager.sh}" || return 1
     supacloud_write_service_env_pairs /etc/supabase/data-gateway.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \

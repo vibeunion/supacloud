@@ -12,6 +12,8 @@ pub mod frontend_activation;
 pub mod frontend_archive_cutover;
 pub mod frontend_release;
 pub mod mutation_store;
+pub mod platform_backup;
+pub mod platform_maintenance;
 pub mod postrust_attestation;
 pub mod postrust_gate;
 pub mod postrust_watchdog;

@@ -773,6 +773,37 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         }
     }
 
+    if raw_args.first().map(String::as_str) == Some("maintenance") {
+        let config = crate::platform_backup::PlatformBackupConfig::from_env(
+            functions_root.clone(),
+            snapshot_dir.clone(),
+        );
+        let policy = supacloud_fs_authority::FunctionRetentionPolicy::from_env();
+        let force_backup = raw_args
+            .iter()
+            .skip(1)
+            .any(|arg| arg == "--backup" || arg == "--force");
+        let report = crate::platform_maintenance::run_maintenance_once(
+            &config,
+            &policy,
+            std::time::SystemTime::now(),
+            force_backup,
+        );
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
+        );
+        let failed = report.backup_error.is_some()
+            || report
+                .pgbackrest
+                .as_ref()
+                .is_some_and(|pg| pg.status == "error");
+        if failed {
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let postrust_runtime = Arc::new(HostPostrustRuntime::new(Arc::new(|_ref| {
         Some((3101, "local-jwt-secret".to_owned()))
     })));
@@ -802,6 +833,10 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         pg_pool.clone(),
         Arc::clone(&dataplane),
     ));
+    let maintenance_config = crate::platform_backup::PlatformBackupConfig::from_env(
+        functions_root.clone(),
+        snapshot_dir.clone(),
+    );
     let app = build_opsd_router(Arc::new(OpsdAppState {
         orchestrator,
         cutover,
@@ -818,6 +853,7 @@ pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
         Duration::from_secs(30),
         uds_cancel.clone(),
     );
+    crate::platform_maintenance::spawn_platform_maintenance(maintenance_config, uds_cancel.clone());
     #[cfg(unix)]
     let uds_task = std::env::var("OPSD_UDS_PATH")
         .ok()

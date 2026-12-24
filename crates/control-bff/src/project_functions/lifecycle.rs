@@ -159,7 +159,39 @@ pub(super) fn write_single_config_manifest(
         &project_dir.join(format!("{slug}.config.json")),
         &bytes,
         0o644,
+    )?;
+    // 追加激活世代日志，供函数版本保留策略验证旧版本确实曾经激活。
+    if !is_safe_segment(&authority.activation_id, true) || authority.activation_id.starts_with('.')
+    {
+        return Err("activation_id is invalid for generation journal".to_owned());
+    }
+    let journal_dir = project_dir.join(".activation-generations").join(slug);
+    fs::create_dir_all(&journal_dir)
+        .map_err(|e| format!("create activation generation dir failed: {e}"))?;
+    atomic_write(
+        &journal_dir.join(format!("{}.json", authority.activation_id)),
+        &bytes,
+        0o444,
     )
+}
+
+pub(super) fn prune_obsolete_function_versions(root: &FsPath, project_ref: &str, slug: &str) {
+    let policy = supacloud_fs_authority::FunctionRetentionPolicy::from_env();
+    match supacloud_fs_authority::prune_function_slug(root, project_ref, slug, policy.keep_versions)
+    {
+        Ok(removed) if !removed.is_empty() => {
+            tracing::info!(
+                project_ref,
+                slug,
+                removed = removed.len(),
+                "pruned obsolete function versions"
+            );
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(project_ref, slug, %err, "failed to prune obsolete function versions");
+        }
+    }
 }
 
 pub(super) struct ReleaseMemberUpdate {
@@ -590,6 +622,7 @@ pub async fn deploy_project_function(
             err,
         );
     }
+    prune_obsolete_function_versions(&root, &project_ref, &slug);
 
     let mut receipt_config = config.clone();
     receipt_config.insert("activation_id".to_owned(), json!(new_activation_id));

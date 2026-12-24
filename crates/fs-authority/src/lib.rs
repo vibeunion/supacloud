@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod authority;
+pub mod function_retention;
 pub mod safe_fs;
 pub mod tenant_env;
 
@@ -9,6 +10,12 @@ pub use authority::{
     StoredFrontendActiveAuthority, StoredFunctionMemberEntry, StoredFunctionReleaseAuthority,
     DATA_PLANE_SNAPSHOT_FILE, FRONTEND_ACTIVE_RELEASE_FILE, FRONTEND_ACTIVE_RELEASE_SCHEMA,
     PROJECT_FUNCTION_RELEASE_FILE, PROJECT_FUNCTION_RELEASE_SCHEMA,
+};
+pub use function_retention::{
+    prune_function_slug, prune_function_versions, prune_function_versions_at,
+    FunctionRetentionPolicy, FunctionRetentionReport, RemovedFunctionVersion,
+    DEFAULT_FUNCTION_PENDING_MAX_AGE_SECS, DEFAULT_FUNCTION_VERSION_RETENTION,
+    FUNCTION_PENDING_MAX_AGE_ENV, FUNCTION_VERSION_RETENTION_ENV,
 };
 pub use safe_fs::{
     atomic_remove_confined, atomic_remove_if_exists, atomic_write_confined, atomic_write_durable,
