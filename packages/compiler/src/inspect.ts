@@ -35,11 +35,13 @@ export type AspectBindingBoundary = "module" | "route" | "command" | "job";
 export interface AspectBindingProvenance {
   readonly name: string;
   readonly binding: "default" | "policy" | "explicit";
-  readonly declaredBy: "defaultAspects" | "aspectPolicies" | "module" | "route" | "command" | "job";
+  readonly declaredBy: "defaultAspects" | "aspectPolicies" | "fabrics" | "module" | "route" | "command" | "job";
   /** Boundary whose static list originally declared this binding. */
   readonly boundary: AspectBindingBoundary;
-  /** Declarative policy identifier when woven via aspectPolicies. */
+  /** Declarative policy identifier when woven via aspectPolicies or fabrics. */
   readonly policyId?: string;
+  /** Unified Metalama-style Fabric identifier when woven via fabrics. */
+  readonly fabricId?: string;
 }
 
 export interface ExecutionPlan {
@@ -731,6 +733,7 @@ function collectAspectProvenance(
       declaredBy,
       boundary,
       ...(ref.policyId !== undefined ? { policyId: ref.policyId } : {}),
+      ...(ref.fabricId !== undefined ? { fabricId: ref.fabricId } : {}),
     };
   });
 }
@@ -857,9 +860,11 @@ export function inspectApplicationAspects(
 }
 
 function formatAspectProvenanceItem(item: AspectBindingProvenance): string {
-  const origin = item.policyId
-    ? `${item.binding}/${item.declaredBy}:${item.policyId}`
-    : `${item.binding}/${item.declaredBy}`;
+  const origin = item.fabricId
+    ? `${item.binding}/${item.declaredBy}:${item.fabricId}${item.policyId ? `(${item.policyId})` : ""}`
+    : item.policyId
+      ? `${item.binding}/${item.declaredBy}:${item.policyId}`
+      : `${item.binding}/${item.declaredBy}`;
   return `${item.name} [${origin}]`;
 }
 

@@ -40,11 +40,75 @@ export interface AspectPolicyMatchConfig {
   readonly tags?: readonly string[];
 }
 
-export interface AspectPolicyConfig {
+export interface AspectEligibilityConfig {
+  /** Restrict which operation boundary kinds this aspect may weave onto. */
+  readonly allowedTargets?: readonly AspectPolicyTarget[];
+  /** Restrict allowed HTTP methods when weaving onto a route boundary. */
+  readonly httpMethods?: readonly RouteNode["method"][];
+  /** When true, forbids mutating HTTP methods (POST/PUT/PATCH/DELETE), commands, and jobs. */
+  readonly readOnlyOnly?: boolean;
+  /** When true, forbids weaving onto commands (or routes bound to commands) with transaction: "required". */
+  readonly forbidInsideTransaction?: boolean;
+  /** When true, requires target route/command/job to declare idempotency: "required". */
+  readonly requireIdempotency?: boolean;
+  /** When true, forbids weaving onto routes with auth: "public". */
+  readonly requireAuth?: boolean;
+}
+
+export interface AspectOrderConfig {
+  /** Aspect names that this aspect must execute before (outermost-first). */
+  readonly before?: readonly string[];
+  /** Aspect names that this aspect must execute after (inner). */
+  readonly after?: readonly string[];
+}
+
+export interface AspectRuleConfig extends AspectOrderConfig {
+  /** Compile-time target eligibility guard (Metalama BuildEligibility equivalent). */
+  readonly eligibility?: AspectEligibilityConfig;
+}
+
+export type AspectRulesMap = Readonly<Record<string, AspectRuleConfig>>;
+
+export interface AspectPolicyConfig extends AspectOrderConfig {
   readonly id: string;
   readonly target: AspectPolicyTarget;
   readonly aspect: StaticAspectRefSpec;
   readonly match?: AspectPolicyMatchConfig;
+  readonly eligibility?: AspectEligibilityConfig;
+  /** Set when lowered from a unified Metalama-style Fabric declaration. */
+  readonly fabricId?: string;
+}
+
+export interface FabricVerifyConfig {
+  /** Regex patterns of module specifiers forbidden across matched modules (SC4201). */
+  readonly forbidImports?: readonly string[];
+  /** Mandatory @Command governance invariants across matched modules (SC4202). */
+  readonly requireCommandGovernance?: {
+    readonly requirePermission?: boolean;
+    readonly requireAudit?: boolean;
+    readonly requireIdempotency?: boolean;
+    readonly requireAspects?: readonly string[];
+  };
+  /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
+  readonly forbidControllerWriteSql?: boolean;
+  /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
+  readonly forbidUnguardedMutationRoute?: boolean;
+  readonly severity?: "error" | "warn";
+}
+
+export interface FabricWeaveConfig extends AspectOrderConfig {
+  readonly id?: string;
+  readonly target: AspectPolicyTarget;
+  readonly aspect: StaticAspectRefSpec;
+  readonly operations?: readonly string[];
+  readonly eligibility?: AspectEligibilityConfig;
+}
+
+export interface FabricConfig {
+  readonly id: string;
+  readonly match?: AspectPolicyMatchConfig;
+  readonly verify?: FabricVerifyConfig;
+  readonly weave?: readonly FabricWeaveConfig[];
 }
 
 export interface PiiRedactorSpec {
@@ -137,12 +201,14 @@ export interface AspectRefNode {
   importPath?: string;
   /** Package module specifier for a library aspect. */
   importModule?: string;
-  /** Static binding provenance: project default, declarative policy, or explicit declaration. */
+  /** Static binding provenance: project default, declarative policy/fabric, or explicit declaration. */
   binding?: "default" | "policy" | "explicit";
-  /** Where the static binding originated; defaults and policies are woven from supacloud.config.ts. */
-  declaredBy?: "defaultAspects" | "aspectPolicies" | "module" | "route" | "command" | "job";
-  /** Declarative policy identifier when woven via aspectPolicies. */
+  /** Where the static binding originated; defaults, policies, and fabrics are woven from supacloud.config.ts. */
+  declaredBy?: "defaultAspects" | "aspectPolicies" | "fabrics" | "module" | "route" | "command" | "job";
+  /** Declarative policy identifier when woven via aspectPolicies or fabrics. */
   policyId?: string;
+  /** Unified Metalama-style Fabric identifier when woven via fabrics. */
+  fabricId?: string;
 }
 
 export interface Diagnostic {
@@ -939,6 +1005,10 @@ export interface CompileOptions {
   defaultAspects?: DefaultAspectsConfig;
   /** Compile-time declarative static aspect policies woven between defaultAspects and explicit aspects. */
   aspectPolicies?: readonly AspectPolicyConfig[];
+  /** Compile-time topological ordering (before/after) and target eligibility rules keyed by aspect name. */
+  aspectRules?: AspectRulesMap;
+  /** Unified Metalama-style compile-time Fabrics combining architecture verification and static aspect weaving. */
+  fabrics?: readonly FabricConfig[];
   /** Emit authoritative @Command client contracts and 4-state scope runner in commands.ts. */
   generateCommandContracts?: boolean;
   /** Emit FK-topologically-ordered fixture builders and SQL graph seeders in factories.ts. */

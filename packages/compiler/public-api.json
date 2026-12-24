@@ -181,7 +181,7 @@
     {
       "name": "ArchitectureRule",
       "kind": "type",
-      "signature": "export type ArchitectureRule = {\n    readonly id: string;\n    readonly kind: \"forbid-import\";\n    readonly fromModules?: readonly string[];\n    readonly forbidPattern: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-command-governance\";\n    readonly modules?: readonly string[];\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-controller-write-sql\";\n    readonly modules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-shared-business-io\";\n    readonly sharedPaths?: readonly string[];\n    readonly forbidPatterns?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unowned-src-files\";\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-client-write-bypass\";\n    readonly clientPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-table-write\";\n    readonly tableOwnership?: Readonly<Record<string, string>>;\n    readonly allowModules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-deep-import\";\n    readonly allowModules?: readonly string[];\n    readonly allowPublicFiles?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unguarded-mutation-route\";\n    readonly allowModules?: readonly string[];\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n};"
+      "signature": "export type ArchitectureRule = {\n    readonly id: string;\n    readonly kind: \"forbid-import\";\n    readonly fromModules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly forbidPattern: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-command-governance\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-controller-write-sql\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-shared-business-io\";\n    readonly sharedPaths?: readonly string[];\n    readonly forbidPatterns?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unowned-src-files\";\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-client-write-bypass\";\n    readonly clientPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-table-write\";\n    readonly tableOwnership?: Readonly<Record<string, string>>;\n    readonly allowModules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-deep-import\";\n    readonly allowModules?: readonly string[];\n    readonly allowPublicFiles?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unguarded-mutation-route\";\n    readonly modules?: readonly string[];\n    readonly matchTags?: readonly string[];\n    readonly allowModules?: readonly string[];\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n};"
     },
     {
       "name": "AspectBindingBoundary",
@@ -191,7 +191,12 @@
     {
       "name": "AspectBindingProvenance",
       "kind": "type",
-      "signature": "export interface AspectBindingProvenance {\n    readonly name: string;\n    readonly binding: \"default\" | \"policy\" | \"explicit\";\n    readonly declaredBy: \"defaultAspects\" | \"aspectPolicies\" | \"module\" | \"route\" | \"command\" | \"job\";\n    readonly boundary: AspectBindingBoundary;\n    readonly policyId?: string;\n}"
+      "signature": "export interface AspectBindingProvenance {\n    readonly name: string;\n    readonly binding: \"default\" | \"policy\" | \"explicit\";\n    readonly declaredBy: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"module\" | \"route\" | \"command\" | \"job\";\n    readonly boundary: AspectBindingBoundary;\n    readonly policyId?: string;\n    readonly fabricId?: string;\n}"
+    },
+    {
+      "name": "AspectEligibilityConfig",
+      "kind": "type",
+      "signature": "export interface AspectEligibilityConfig {\n    readonly allowedTargets?: readonly AspectPolicyTarget[];\n    readonly httpMethods?: readonly RouteNode[\"method\"][];\n    readonly readOnlyOnly?: boolean;\n    readonly forbidInsideTransaction?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAuth?: boolean;\n}"
     },
     {
       "name": "AspectInspectionReport",
@@ -204,9 +209,14 @@
       "signature": "export interface AspectOperationInspection {\n    readonly module: string;\n    readonly kind: \"route\" | \"command\" | \"job\";\n    readonly operation: string;\n    readonly defaultAspects: readonly string[];\n    readonly policyAspects?: readonly string[];\n    readonly explicitAspects: readonly string[];\n    readonly effectiveStages: readonly string[];\n    readonly skippedAspects: ReadonlyArray<{\n        readonly name: string;\n        readonly reason: string;\n    }>;\n    readonly aspectProvenance?: readonly AspectBindingProvenance[];\n}"
     },
     {
+      "name": "AspectOrderConfig",
+      "kind": "type",
+      "signature": "export interface AspectOrderConfig {\n    readonly before?: readonly string[];\n    readonly after?: readonly string[];\n}"
+    },
+    {
       "name": "AspectPolicyConfig",
       "kind": "type",
-      "signature": "export interface AspectPolicyConfig {\n    readonly id: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly match?: AspectPolicyMatchConfig;\n}"
+      "signature": "export interface AspectPolicyConfig extends AspectOrderConfig {\n    readonly id: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly match?: AspectPolicyMatchConfig;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly fabricId?: string;\n}"
     },
     {
       "name": "AspectPolicyMatchConfig",
@@ -221,7 +231,17 @@
     {
       "name": "AspectRefNode",
       "kind": "type",
-      "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n    binding?: \"default\" | \"policy\" | \"explicit\";\n    declaredBy?: \"defaultAspects\" | \"aspectPolicies\" | \"module\" | \"route\" | \"command\" | \"job\";\n    policyId?: string;\n}"
+      "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n    binding?: \"default\" | \"policy\" | \"explicit\";\n    declaredBy?: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"module\" | \"route\" | \"command\" | \"job\";\n    policyId?: string;\n    fabricId?: string;\n}"
+    },
+    {
+      "name": "AspectRuleConfig",
+      "kind": "type",
+      "signature": "export interface AspectRuleConfig extends AspectOrderConfig {\n    readonly eligibility?: AspectEligibilityConfig;\n}"
+    },
+    {
+      "name": "AspectRulesMap",
+      "kind": "type",
+      "signature": "export type AspectRulesMap = Readonly<Record<string, AspectRuleConfig>>;"
     },
     {
       "name": "AspectSkipNode",
@@ -516,7 +536,7 @@
     {
       "name": "CompileOptions",
       "kind": "type",
-      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: PermissionGovernanceOptions;\n    rootDir: string;\n    include?: readonly string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: readonly ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateTrustAxioms?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n}"
+      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: PermissionGovernanceOptions;\n    rootDir: string;\n    include?: readonly string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: readonly ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateTrustAxioms?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    aspectRules?: AspectRulesMap;\n    fabrics?: readonly FabricConfig[];\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n}"
     },
     {
       "name": "compileOptionsFromConfig",
@@ -891,7 +911,7 @@
     {
       "name": "DEFAULT_SUPACLOUD_CONFIG",
       "kind": "value",
-      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\" | \"architectureRules\" | \"envSchema\" | \"zmodel\" | \"generateFeatureManifest\" | \"generateCommandContracts\" | \"generateFactories\" | \"generateUiCatalog\" | \"generateRlsMatrixTests\" | \"generateAiDigest\" | \"generateFsm\" | \"generateHybridSearch\" | \"generateDevPersonas\" | \"generateContractSnapshot\" | \"generateCacheTags\" | \"generateQueryBridge\" | \"generateOutboxEvents\" | \"generateApprovals\" | \"generateApiSmoke\" | \"generateI18n\" | \"generateOfficeContracts\" | \"omitRuntimeSchemas\" | \"generateRouteValidators\" | \"generateRouteDecoders\" | \"generateResponseSerializers\" | \"generateValidators\" | \"warnOnAotFallback\" | \"requireStaticAot\" | \"standaloneClientTypes\" | \"generateWebMcp\" | \"webMcp\" | \"governance\" | \"hygiene\" | \"defaultAspects\" | \"aspectPolicies\" | \"permissions\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
+      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\" | \"architectureRules\" | \"envSchema\" | \"zmodel\" | \"generateFeatureManifest\" | \"generateCommandContracts\" | \"generateFactories\" | \"generateUiCatalog\" | \"generateRlsMatrixTests\" | \"generateAiDigest\" | \"generateFsm\" | \"generateHybridSearch\" | \"generateDevPersonas\" | \"generateContractSnapshot\" | \"generateCacheTags\" | \"generateQueryBridge\" | \"generateOutboxEvents\" | \"generateApprovals\" | \"generateApiSmoke\" | \"generateI18n\" | \"generateOfficeContracts\" | \"omitRuntimeSchemas\" | \"generateRouteValidators\" | \"generateRouteDecoders\" | \"generateResponseSerializers\" | \"generateValidators\" | \"warnOnAotFallback\" | \"requireStaticAot\" | \"standaloneClientTypes\" | \"generateWebMcp\" | \"webMcp\" | \"governance\" | \"hygiene\" | \"defaultAspects\" | \"aspectPolicies\" | \"aspectRules\" | \"fabrics\" | \"permissions\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
     },
     {
       "name": "DefaultAspectsConfig",
@@ -1387,6 +1407,21 @@
       "name": "extractStaticSqlQueriesFromSource",
       "kind": "value",
       "signature": "export declare function extractStaticSqlQueriesFromSource(files: readonly SqlSourceFileInput[]): SqlPrepareQuerySpec[];"
+    },
+    {
+      "name": "FabricConfig",
+      "kind": "type",
+      "signature": "export interface FabricConfig {\n    readonly id: string;\n    readonly match?: AspectPolicyMatchConfig;\n    readonly verify?: FabricVerifyConfig;\n    readonly weave?: readonly FabricWeaveConfig[];\n}"
+    },
+    {
+      "name": "FabricVerifyConfig",
+      "kind": "type",
+      "signature": "export interface FabricVerifyConfig {\n    readonly forbidImports?: readonly string[];\n    readonly requireCommandGovernance?: {\n        readonly requirePermission?: boolean;\n        readonly requireAudit?: boolean;\n        readonly requireIdempotency?: boolean;\n        readonly requireAspects?: readonly string[];\n    };\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
+    },
+    {
+      "name": "FabricWeaveConfig",
+      "kind": "type",
+      "signature": "export interface FabricWeaveConfig extends AspectOrderConfig {\n    readonly id?: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly eligibility?: AspectEligibilityConfig;\n}"
     },
     {
       "name": "FeatureDatabaseSourceNode",
@@ -1949,6 +1984,11 @@
       "signature": "export declare function loadSupacloudConfig(cwd?: any): Promise<SupaCloudConfig>;"
     },
     {
+      "name": "lowerFabricsConfig",
+      "kind": "value",
+      "signature": "export declare function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {\n    readonly architectureRules: ArchitectureRule[];\n    readonly aspectPolicies: AspectPolicyConfig[];\n};"
+    },
+    {
       "name": "LspAnalysisResult",
       "kind": "type",
       "signature": "export interface LspAnalysisResult {\n    readonly rootDir?: string;\n    readonly graph: ApplicationGraph;\n    readonly diagnostics: Diagnostic[];\n}"
@@ -1967,6 +2007,11 @@
       "name": "mergeDeployManifestIntoSupacloudJson",
       "kind": "value",
       "signature": "export declare function mergeDeployManifestIntoSupacloudJson(existingRaw: Readonly<Record<string, unknown>>, projected: ProjectedSupacloudDeployManifest): {\n    readonly nextConfig: Record<string, unknown>;\n    readonly changed: boolean;\n    readonly driftReasons: readonly string[];\n};"
+    },
+    {
+      "name": "mergeLoweredFabricsIntoOptions",
+      "kind": "value",
+      "signature": "export declare function mergeLoweredFabricsIntoOptions<T extends {\n    readonly fabrics?: readonly FabricConfig[];\n    readonly architectureRules?: readonly ArchitectureRule[];\n    readonly aspectPolicies?: readonly AspectPolicyConfig[];\n}>(options: T): T;"
     },
     {
       "name": "MigrateFileResult",
@@ -2244,6 +2289,16 @@
       "signature": "export declare function parseSemanticSnapshot(input: unknown): SemanticSnapshot;"
     },
     {
+      "name": "pgParamTypeToTsType",
+      "kind": "value",
+      "signature": "export declare function pgParamTypeToTsType(sqlType: string): string;"
+    },
+    {
+      "name": "pgTypeOidToTsType",
+      "kind": "value",
+      "signature": "export declare function pgTypeOidToTsType(oid: number | undefined, nullable?: boolean): string;"
+    },
+    {
       "name": "PII_CODEGEN_DIAGNOSTIC_CODES",
       "kind": "value",
       "signature": "export declare const PII_CODEGEN_DIAGNOSTIC_CODES: {\n    readonly \"pii-unknown-field\": {\n        readonly errorCode: \"SC6012\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6012\";\n    };\n    readonly \"pii-invalid-path\": {\n        readonly errorCode: \"SC6013\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6013\";\n    };\n};"
@@ -2489,6 +2544,16 @@
       "signature": "export interface RenderTypeBoxValidatorsModuleOptions {\n    readonly registryExportName?: string;\n    readonly selfContained?: boolean;\n}"
     },
     {
+      "name": "renderTypedSqlQueriesModule",
+      "kind": "value",
+      "signature": "export declare function renderTypedSqlQueriesModule(options: RenderTypedSqlQueriesOptions): string;"
+    },
+    {
+      "name": "RenderTypedSqlQueriesOptions",
+      "kind": "type",
+      "signature": "export interface RenderTypedSqlQueriesOptions {\n    readonly cache: SqlPrepareCacheDocument;\n    readonly queries?: readonly SqlPrepareQuerySpec[];\n}"
+    },
+    {
       "name": "renderWebMcpModule",
       "kind": "value",
       "signature": "export declare function renderWebMcpModule(graph: ApplicationGraph, options?: {\n    readonly webMcp?: WebMcpOptions;\n    readonly catalog?: DataCatalogDocument;\n}): string;"
@@ -2496,7 +2561,7 @@
     {
       "name": "resolveDefaultAspects",
       "kind": "value",
-      "signature": "export declare function resolveDefaultAspects(graph: ApplicationGraph, defaultAspects: DefaultAspectsConfig | undefined, rootDir: string, aspectPolicies?: readonly AspectPolicyConfig[]): Promise<{\n    graph: ApplicationGraph;\n    diagnostics: Diagnostic[];\n}>;"
+      "signature": "export declare function resolveDefaultAspects(graph: ApplicationGraph, defaultAspects: DefaultAspectsConfig | undefined, rootDir: string, aspectPolicies?: readonly AspectPolicyConfig[], aspectRules?: AspectRulesMap): Promise<{\n    graph: ApplicationGraph;\n    diagnostics: Diagnostic[];\n}>;"
     },
     {
       "name": "resolveEnvironmentBindings",
@@ -2521,7 +2586,7 @@
     {
       "name": "resolveSupacloudConfig",
       "kind": "value",
-      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    requireRoutePermissions: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n};"
+      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    requireRoutePermissions: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    aspectRules?: AspectRulesMap;\n    fabrics?: readonly FabricConfig[];\n};"
     },
     {
       "name": "resolveWebMcpRouteMeta",
@@ -2816,7 +2881,7 @@
     {
       "name": "SqlPrepareColumnMeta",
       "kind": "type",
-      "signature": "export interface SqlPrepareColumnMeta {\n    readonly name: string;\n    readonly typeOid?: number;\n}"
+      "signature": "export interface SqlPrepareColumnMeta {\n    readonly name: string;\n    readonly typeOid?: number;\n    readonly nullable?: boolean;\n}"
     },
     {
       "name": "SqlPrepareExecutor",
@@ -2931,7 +2996,7 @@
     {
       "name": "SupaCloudConfig",
       "kind": "type",
-      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: readonly string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient?: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n}"
+      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: readonly string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    requireRoutePermissions?: boolean;\n    permissions?: NonNullable<CompileOptions[\"permissions\"]>;\n    generateClient?: boolean;\n    standaloneClientTypes?: boolean;\n    generateWebMcp?: boolean;\n    webMcp?: WebMcpOptions;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    generateCommandContracts?: boolean;\n    generateFactories?: boolean;\n    generateUiCatalog?: boolean;\n    generateRlsMatrixTests?: boolean;\n    generateAiDigest?: boolean;\n    generateFsm?: boolean;\n    generateHybridSearch?: boolean;\n    generateDevPersonas?: boolean;\n    generateContractSnapshot?: boolean;\n    generateCacheTags?: boolean;\n    generateQueryBridge?: boolean;\n    generateOutboxEvents?: boolean;\n    generateApprovals?: boolean;\n    generateApiSmoke?: boolean;\n    generateI18n?: boolean;\n    generateOfficeContracts?: boolean;\n    hostTarget?: CompilerHostTarget;\n    omitRuntimeSchemas?: boolean;\n    generateRouteValidators?: boolean;\n    generateRouteDecoders?: boolean;\n    generateResponseSerializers?: boolean;\n    generateValidators?: boolean;\n    warnOnAotFallback?: boolean;\n    requireStaticAot?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    governance?: GovernanceProfileName;\n    architectureRules?: readonly ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n    aspectPolicies?: readonly AspectPolicyConfig[];\n    aspectRules?: AspectRulesMap;\n    fabrics?: readonly FabricConfig[];\n}"
     },
     {
       "name": "SupaCloudContentLoaderPluginOptions",

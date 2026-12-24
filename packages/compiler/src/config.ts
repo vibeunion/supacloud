@@ -9,14 +9,19 @@ import { assertDatabaseGovernance } from "./database-governance";
 import { parseDeliveryOptions, type DeliveryOptions } from "./delivery-schema";
 import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaConfig } from "./architecture-governance";
 import type {
+  AspectEligibilityConfig,
   AspectPolicyConfig,
+  AspectPolicyMatchConfig,
+  AspectRulesMap,
   CommandExecutionCapabilities,
   CompileOptions,
   CompilerHostTarget,
   DefaultAspectsConfig,
+  FabricConfig,
   GovernanceProfileName,
   GraphqlOptions,
   ModuleBoundaryPresetName,
+  RouteNode,
   SliceHygieneOptions,
   WebMcpOptions,
 } from "./types";
@@ -85,6 +90,8 @@ export interface SupaCloudConfig {
   hygiene?: SliceHygieneOptions;
   defaultAspects?: DefaultAspectsConfig;
   aspectPolicies?: readonly AspectPolicyConfig[];
+  aspectRules?: AspectRulesMap;
+  fabrics?: readonly FabricConfig[];
 }
 
 export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
@@ -99,7 +106,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
-  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "permissions"
+  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "permissions"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -211,6 +218,125 @@ export function resolveGovernanceProfile(profile: GovernanceProfileName): Govern
   };
 }
 
+/**
+ * Deterministically lowers unified Metalama-style `FabricConfig[]` (`match -> verify + weave`)
+ * into static `ArchitectureRule[]` and `AspectPolicyConfig[]` (tagged with `fabricId`).
+ */
+export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
+  readonly architectureRules: ArchitectureRule[];
+  readonly aspectPolicies: AspectPolicyConfig[];
+} {
+  const architectureRules: ArchitectureRule[] = [];
+  const aspectPolicies: AspectPolicyConfig[] = [];
+
+  for (const fabric of fabrics) {
+    const fabricId = fabric.id.trim();
+    const modules = fabric.match?.modules ? [...fabric.match.modules] : undefined;
+    const tags = fabric.match?.tags ? [...fabric.match.tags] : undefined;
+
+    if (fabric.verify) {
+      const severity = fabric.verify.severity ?? "error";
+      for (const [idx, pattern] of (fabric.verify.forbidImports ?? []).entries()) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:forbid-import:${idx}`,
+          kind: "forbid-import",
+          ...(modules ? { fromModules: modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          forbidPattern: pattern,
+          severity,
+        });
+      }
+      if (fabric.verify.requireCommandGovernance) {
+        const rcg = fabric.verify.requireCommandGovernance;
+        architectureRules.push({
+          id: `fabric:${fabricId}:require-command-governance`,
+          kind: "require-command-governance",
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          ...(rcg.requirePermission !== undefined ? { requirePermission: rcg.requirePermission } : {}),
+          ...(rcg.requireAudit !== undefined ? { requireAudit: rcg.requireAudit } : {}),
+          ...(rcg.requireIdempotency !== undefined ? { requireIdempotency: rcg.requireIdempotency } : {}),
+          ...(rcg.requireAspects !== undefined ? { requireAspects: [...rcg.requireAspects] } : {}),
+          severity,
+        });
+      }
+      if (fabric.verify.forbidControllerWriteSql) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:forbid-controller-write-sql`,
+          kind: "forbid-controller-write-sql",
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          severity,
+        });
+      }
+      if (fabric.verify.forbidUnguardedMutationRoute) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:forbid-unguarded-mutation-route`,
+          kind: "forbid-unguarded-mutation-route",
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          severity,
+        });
+      }
+    }
+
+    for (const [wIdx, weave] of (fabric.weave ?? []).entries()) {
+      const policyId = weave.id?.trim() || `${fabricId}#${wIdx}`;
+      const operations = weave.operations && fabric.match?.operations
+        ? fabric.match.operations.filter((op) => weave.operations!.includes(op))
+        : (weave.operations ? [...weave.operations] : (fabric.match?.operations ? [...fabric.match.operations] : undefined));
+      const match: AspectPolicyMatchConfig | undefined =
+        modules !== undefined || tags !== undefined || operations !== undefined
+          ? {
+              ...(modules !== undefined ? { modules } : {}),
+              ...(tags !== undefined ? { tags } : {}),
+              ...(operations !== undefined ? { operations } : {}),
+            }
+          : undefined;
+      aspectPolicies.push({
+        id: policyId,
+        fabricId,
+        target: weave.target,
+        aspect: { name: weave.aspect.name, from: weave.aspect.from },
+        ...(match !== undefined ? { match } : {}),
+        ...(weave.before !== undefined ? { before: [...weave.before] } : {}),
+        ...(weave.after !== undefined ? { after: [...weave.after] } : {}),
+        ...(weave.eligibility !== undefined ? { eligibility: weave.eligibility } : {}),
+      });
+    }
+  }
+
+  return { architectureRules, aspectPolicies };
+}
+
+export function mergeLoweredFabricsIntoOptions<T extends {
+  readonly fabrics?: readonly FabricConfig[];
+  readonly architectureRules?: readonly ArchitectureRule[];
+  readonly aspectPolicies?: readonly AspectPolicyConfig[];
+}>(options: T): T {
+  if (!options.fabrics || options.fabrics.length === 0) return options;
+  const lowered = lowerFabricsConfig(options.fabrics);
+  const existingRuleIds = new Set((options.architectureRules ?? []).map((r) => r.id));
+  const mergedArchRules = [
+    ...(options.architectureRules ?? []),
+    ...lowered.architectureRules.filter((r) => !existingRuleIds.has(r.id)),
+  ];
+  const existingPolicyIds = new Set((options.aspectPolicies ?? []).map((p) => p.id));
+  const mergedAspectPolicies = [
+    ...(options.aspectPolicies ?? []),
+    ...lowered.aspectPolicies.filter((p) => !existingPolicyIds.has(p.id)),
+  ];
+  return {
+    ...options,
+    ...(mergedArchRules.length > 0 || options.architectureRules !== undefined
+      ? { architectureRules: mergedArchRules }
+      : {}),
+    ...(mergedAspectPolicies.length > 0 || options.aspectPolicies !== undefined
+      ? { aspectPolicies: mergedAspectPolicies }
+      : {}),
+  };
+}
+
 export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudConfig {
   if (config.databaseGovernance !== undefined) assertDatabaseGovernance(config.databaseGovernance);
   if (config.delivery !== undefined) parseDeliveryOptions(config.delivery);
@@ -227,9 +353,9 @@ export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudCo
   const mergedHygiene = config.hygiene === undefined
     ? profileDefaults?.hygiene
     : { ...(profileDefaults?.hygiene ?? {}), ...config.hygiene };
-  const mergedArchRules = config.architectureRules ?? profileDefaults?.architectureRules;
+  const baseArchRules = config.architectureRules ?? profileDefaults?.architectureRules;
   const mergedDbGov = config.databaseGovernance ?? profileDefaults?.databaseGovernance ?? DEFAULT_SUPACLOUD_CONFIG.databaseGovernance;
-  return {
+  const assembled: SupaCloudConfig = {
     ...DEFAULT_SUPACLOUD_CONFIG,
     ...(profileDefaults ? {
       strict: profileDefaults.strict,
@@ -240,9 +366,10 @@ export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudCo
     include: config.include ?? [...DEFAULT_SUPACLOUD_CONFIG.include],
     graphql: config.graphql ?? DEFAULT_SUPACLOUD_CONFIG.graphql,
     effect: mergedEffect,
-    ...(mergedArchRules !== undefined ? { architectureRules: mergedArchRules } : {}),
+    ...(baseArchRules !== undefined ? { architectureRules: baseArchRules } : {}),
     ...(mergedHygiene !== undefined ? { hygiene: mergedHygiene } : {}),
   };
+  return mergeLoweredFabricsIntoOptions(assembled);
 }
 
 /** Configuration modules are executable inputs; reject invalid new rule options before compiling. */
@@ -262,6 +389,8 @@ function validateGovernanceConfig(config: {
   hygiene?: unknown;
   defaultAspects?: unknown;
   aspectPolicies?: unknown;
+  aspectRules?: unknown;
+  fabrics?: unknown;
   zmodel?: unknown;
   generateFeatureManifest?: unknown;
   generateCommandContracts?: unknown;
@@ -486,22 +615,89 @@ function validateGovernanceConfig(config: {
       }
     }
   }
+  const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  };
+  const VALID_HTTP_METHODS = new Set<RouteNode["method"]>([
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
+  ]);
+  const validateEligibilityObject = (elig: unknown, label: string): AspectEligibilityConfig => {
+    if (
+      !isPlainRecord(elig)
+      || Object.keys(elig).some((k) => ![
+        "allowedTargets",
+        "httpMethods",
+        "readOnlyOnly",
+        "forbidInsideTransaction",
+        "requireIdempotency",
+        "requireAuth",
+      ].includes(k))
+    ) {
+      throw new Error(`${label} eligibility contains unsupported or dynamic properties.`);
+    }
+    if (elig["allowedTargets"] !== undefined) {
+      if (
+        !Array.isArray(elig["allowedTargets"])
+        || elig["allowedTargets"].length === 0
+        || (elig["allowedTargets"] as unknown[]).some((t) => t !== "route" && t !== "command" && t !== "job")
+      ) {
+        throw new Error(`${label} eligibility.allowedTargets must be a non-empty array of "route" | "command" | "job".`);
+      }
+    }
+    if (elig["httpMethods"] !== undefined) {
+      if (
+        !Array.isArray(elig["httpMethods"])
+        || elig["httpMethods"].length === 0
+        || (elig["httpMethods"] as unknown[]).some((m) => typeof m !== "string" || !VALID_HTTP_METHODS.has(m as RouteNode["method"]))
+      ) {
+        throw new Error(`${label} eligibility.httpMethods must be a non-empty array of valid uppercase HTTP methods.`);
+      }
+    }
+    for (const boolKey of ["readOnlyOnly", "forbidInsideTransaction", "requireIdempotency", "requireAuth"] as const) {
+      if (elig[boolKey] !== undefined && typeof elig[boolKey] !== "boolean") {
+        throw new Error(`${label} eligibility.${boolKey} must be boolean.`);
+      }
+    }
+    return elig as AspectEligibilityConfig;
+  };
+  const validateOrderFields = (obj: Record<string, unknown>, label: string): void => {
+    for (const ordKey of ["before", "after"] as const) {
+      const val = obj[ordKey];
+      if (val === undefined) continue;
+      if (!isStrings(val) || val.length === 0) {
+        throw new Error(`${label} ${ordKey} must be a non-empty array of non-empty aspect names.`);
+      }
+    }
+  };
+  const validateMatchObject = (match: unknown, label: string): void => {
+    if (
+      !isPlainRecord(match)
+      || Object.keys(match).some((key) => !["modules", "operations", "tags"].includes(key))
+    ) {
+      throw new Error(`${label} match only supports static string arrays modules, operations, and tags.`);
+    }
+    for (const selectorKey of ["modules", "operations", "tags"] as const) {
+      const selectorVal = match[selectorKey];
+      if (selectorVal === undefined) continue;
+      if (!isStrings(selectorVal) || selectorVal.length === 0) {
+        throw new Error(`${label} match.${selectorKey} must be a non-empty array of non-empty strings.`);
+      }
+    }
+  };
+
+  const seenPolicyIds = new Set<string>();
   if (config.aspectPolicies !== undefined) {
-    const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
-      if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-      const proto: unknown = Object.getPrototypeOf(value);
-      return proto === Object.prototype || proto === null;
-    };
     if (!Array.isArray(config.aspectPolicies)) {
       throw new Error("aspectPolicies must be an array.");
     }
-    const seenPolicyIds = new Set<string>();
     for (const entry of config.aspectPolicies as unknown[]) {
       if (
         !isPlainRecord(entry)
-        || Object.keys(entry).some((key) => !["id", "target", "aspect", "match"].includes(key))
+        || Object.keys(entry).some((key) => !["id", "target", "aspect", "match", "before", "after", "eligibility", "fabricId"].includes(key))
       ) {
-        throw new Error("Each aspectPolicies entry must be a static object with id, target, aspect, and optional match.");
+        throw new Error("Each aspectPolicies entry must be a static object with id, target, aspect, and optional match/before/after/eligibility.");
       }
       const id = entry["id"];
       if (typeof id !== "string" || !id.trim()) {
@@ -525,19 +721,146 @@ function validateGovernanceConfig(config: {
       ) {
         throw new Error(`aspectPolicies "${trimmedId}" aspect requires non-empty static string name and from.`);
       }
-      const match = entry["match"];
-      if (match !== undefined) {
+      if (entry["match"] !== undefined) {
+        validateMatchObject(entry["match"], `aspectPolicies "${trimmedId}"`);
+      }
+      validateOrderFields(entry, `aspectPolicies "${trimmedId}"`);
+      if (entry["eligibility"] !== undefined) {
+        validateEligibilityObject(entry["eligibility"], `aspectPolicies "${trimmedId}"`);
+      }
+    }
+  }
+
+  if (config.aspectRules !== undefined) {
+    if (!isPlainRecord(config.aspectRules)) {
+      throw new Error("aspectRules must be a static plain object keyed by aspect name.");
+    }
+    for (const [aspectName, rule] of Object.entries(config.aspectRules)) {
+      if (!aspectName.trim() || !isPlainRecord(rule) || Object.keys(rule).some((k) => !["before", "after", "eligibility"].includes(k))) {
+        throw new Error(`Invalid aspectRules entry for "${aspectName}".`);
+      }
+      validateOrderFields(rule, `aspectRules["${aspectName}"]`);
+      if (rule["eligibility"] !== undefined) {
+        validateEligibilityObject(rule["eligibility"], `aspectRules["${aspectName}"]`);
+      }
+    }
+  }
+
+  if (config.fabrics !== undefined) {
+    if (!Array.isArray(config.fabrics)) {
+      throw new Error("fabrics must be an array.");
+    }
+    const seenFabricIds = new Set<string>();
+    for (const fabric of config.fabrics as unknown[]) {
+      if (
+        !isPlainRecord(fabric)
+        || Object.keys(fabric).some((k) => !["id", "match", "verify", "weave"].includes(k))
+      ) {
+        throw new Error("Each fabrics entry must be a static plain object with id and optional match, verify, and weave.");
+      }
+      const rawId = fabric["id"];
+      if (typeof rawId !== "string" || !rawId.trim()) {
+        throw new Error("Each fabrics entry requires a non-empty string id.");
+      }
+      const fabricId = rawId.trim();
+      if (seenFabricIds.has(fabricId)) {
+        throw new Error(`Duplicate fabrics id "${fabricId}".`);
+      }
+      seenFabricIds.add(fabricId);
+      if (fabric["match"] !== undefined) {
+        validateMatchObject(fabric["match"], `fabrics "${fabricId}"`);
+      }
+      const verify = fabric["verify"];
+      const weave = fabric["weave"];
+      if (verify === undefined && weave === undefined) {
+        throw new Error(`fabrics "${fabricId}" must declare at least verify or weave.`);
+      }
+      if (verify !== undefined) {
         if (
-          !isPlainRecord(match)
-          || Object.keys(match).some((key) => !["modules", "operations", "tags"].includes(key))
+          !isPlainRecord(verify)
+          || Object.keys(verify).some((k) => ![
+            "forbidImports",
+            "requireCommandGovernance",
+            "forbidControllerWriteSql",
+            "forbidUnguardedMutationRoute",
+            "severity",
+          ].includes(k))
         ) {
-          throw new Error(`aspectPolicies "${trimmedId}" match only supports static string arrays modules, operations, and tags.`);
+          throw new Error(`fabrics "${fabricId}" verify contains unsupported properties.`);
         }
-        for (const selectorKey of ["modules", "operations", "tags"] as const) {
-          const selectorVal = match[selectorKey];
-          if (selectorVal === undefined) continue;
-          if (!isStrings(selectorVal) || selectorVal.length === 0) {
-            throw new Error(`aspectPolicies "${trimmedId}" match.${selectorKey} must be a non-empty array of non-empty strings.`);
+        if (verify["forbidImports"] !== undefined && (!isStrings(verify["forbidImports"]) || verify["forbidImports"].length === 0)) {
+          throw new Error(`fabrics "${fabricId}" verify.forbidImports must be a non-empty array of regex pattern strings.`);
+        }
+        if (verify["forbidControllerWriteSql"] !== undefined && typeof verify["forbidControllerWriteSql"] !== "boolean") {
+          throw new Error(`fabrics "${fabricId}" verify.forbidControllerWriteSql must be boolean.`);
+        }
+        if (verify["forbidUnguardedMutationRoute"] !== undefined && typeof verify["forbidUnguardedMutationRoute"] !== "boolean") {
+          throw new Error(`fabrics "${fabricId}" verify.forbidUnguardedMutationRoute must be boolean.`);
+        }
+        if (verify["severity"] !== undefined && verify["severity"] !== "error" && verify["severity"] !== "warn") {
+          throw new Error(`fabrics "${fabricId}" verify.severity must be "error" or "warn".`);
+        }
+        if (verify["requireCommandGovernance"] !== undefined) {
+          const rcg = verify["requireCommandGovernance"];
+          if (
+            !isPlainRecord(rcg)
+            || Object.keys(rcg).some((k) => !["requirePermission", "requireAudit", "requireIdempotency", "requireAspects"].includes(k))
+          ) {
+            throw new Error(`fabrics "${fabricId}" verify.requireCommandGovernance contains unsupported properties.`);
+          }
+          for (const bKey of ["requirePermission", "requireAudit", "requireIdempotency"] as const) {
+            if (rcg[bKey] !== undefined && typeof rcg[bKey] !== "boolean") {
+              throw new Error(`fabrics "${fabricId}" verify.requireCommandGovernance.${bKey} must be boolean.`);
+            }
+          }
+          if (rcg["requireAspects"] !== undefined && (!isStrings(rcg["requireAspects"]) || rcg["requireAspects"].length === 0)) {
+            throw new Error(`fabrics "${fabricId}" verify.requireCommandGovernance.requireAspects must be a non-empty string array.`);
+          }
+        }
+      }
+      if (weave !== undefined) {
+        if (!Array.isArray(weave) || weave.length === 0) {
+          throw new Error(`fabrics "${fabricId}" weave must be a non-empty array.`);
+        }
+        for (const [wIdx, wEntry] of (weave as unknown[]).entries()) {
+          if (
+            !isPlainRecord(wEntry)
+            || Object.keys(wEntry).some((k) => !["id", "target", "aspect", "operations", "before", "after", "eligibility"].includes(k))
+          ) {
+            throw new Error(`fabrics "${fabricId}" weave[${wIdx}] contains unsupported properties.`);
+          }
+          if (wEntry["id"] !== undefined && (typeof wEntry["id"] !== "string" || !wEntry["id"].trim())) {
+            throw new Error(`fabrics "${fabricId}" weave[${wIdx}] id must be a non-empty string.`);
+          }
+          const effectiveWeaveId = typeof wEntry["id"] === "string" ? wEntry["id"].trim() : `${fabricId}#${wIdx}`;
+          // Allow re-validating an already-normalized SupaCloudConfig whose lowered policies already carry fabricId
+          const alreadyLoweredFromSameFabric = Array.isArray(config.aspectPolicies)
+            && (config.aspectPolicies as unknown[]).some(
+              (p) => isPlainRecord(p) && p["id"] === effectiveWeaveId && p["fabricId"] === fabricId,
+            );
+          if (!alreadyLoweredFromSameFabric && seenPolicyIds.has(effectiveWeaveId)) {
+            throw new Error(`Duplicate weave policy id "${effectiveWeaveId}" in fabrics "${fabricId}".`);
+          }
+          seenPolicyIds.add(effectiveWeaveId);
+          const wTarget = wEntry["target"];
+          if (wTarget !== "route" && wTarget !== "command" && wTarget !== "job") {
+            throw new Error(`fabrics "${fabricId}" weave[${wIdx}] target must be "route", "command", or "job".`);
+          }
+          const wAspect = wEntry["aspect"];
+          if (
+            !isPlainRecord(wAspect)
+            || typeof wAspect["name"] !== "string" || !wAspect["name"].trim()
+            || typeof wAspect["from"] !== "string" || !wAspect["from"].trim()
+            || Object.keys(wAspect).some((k) => k !== "name" && k !== "from")
+          ) {
+            throw new Error(`fabrics "${fabricId}" weave[${wIdx}] aspect requires non-empty static string name and from.`);
+          }
+          if (wEntry["operations"] !== undefined && (!isStrings(wEntry["operations"]) || wEntry["operations"].length === 0)) {
+            throw new Error(`fabrics "${fabricId}" weave[${wIdx}] operations must be a non-empty string array.`);
+          }
+          validateOrderFields(wEntry, `fabrics "${fabricId}" weave[${wIdx}]`);
+          if (wEntry["eligibility"] !== undefined) {
+            validateEligibilityObject(wEntry["eligibility"], `fabrics "${fabricId}" weave[${wIdx}]`);
           }
         }
       }
@@ -616,6 +939,8 @@ export function resolveSupacloudConfig(
   hygiene?: SliceHygieneOptions;
   defaultAspects?: DefaultAspectsConfig;
   aspectPolicies?: readonly AspectPolicyConfig[];
+  aspectRules?: AspectRulesMap;
+  fabrics?: readonly FabricConfig[];
 } {
   const resolved = defineSupacloudConfig(config);
   return {
@@ -682,6 +1007,8 @@ export function resolveSupacloudConfig(
     ...(resolved.hygiene ? { hygiene: resolved.hygiene } : {}),
     ...(resolved.defaultAspects ? { defaultAspects: resolved.defaultAspects } : {}),
     ...(resolved.aspectPolicies !== undefined ? { aspectPolicies: resolved.aspectPolicies } : {}),
+    ...(resolved.aspectRules !== undefined ? { aspectRules: resolved.aspectRules } : {}),
+    ...(resolved.fabrics !== undefined ? { fabrics: resolved.fabrics } : {}),
     ...(resolved.graphql === undefined || resolved.graphql === false ? {} : { graphql: {
       ...resolved.graphql,
       schema: resolve(cwd, resolved.graphql.schema),
