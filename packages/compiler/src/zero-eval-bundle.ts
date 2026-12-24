@@ -64,17 +64,79 @@ const VM_BUILTIN_SPECIFIER_PATTERN = /^(?:node:)?vm(?:\/promises)?$/u;
 const FFI_BUILTIN_SPECIFIER_PATTERN = /^bun:ffi$/u;
 const NATIVE_NODE_ADDON_PATTERN = /\.node(?:[?#].*)?$/iu;
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "delete",
+  "void",
+  "typeof",
+  "instanceof",
+  "in",
+  "of",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do",
+]);
+
+function tryMaskRegexLiteral(source: string, slashIndex: number): { nextIndex: number; masked: string } | null {
+  const len = source.length;
+  let j = slashIndex + 1;
+  let inCharClass = false;
+  while (j < len) {
+    const rc = source[j]!;
+    if (rc === "\n" || rc === "\r") return null;
+    if (rc === "\\") {
+      if (j + 1 >= len || source[j + 1] === "\n" || source[j + 1] === "\r") return null;
+      j += 2;
+      continue;
+    }
+    if (rc === "[") {
+      inCharClass = true;
+      j += 1;
+      continue;
+    }
+    if (rc === "]") {
+      inCharClass = false;
+      j += 1;
+      continue;
+    }
+    if (rc === "/" && !inCharClass) {
+      let end = j + 1;
+      while (end < len && /[A-Za-z]/u.test(source[end]!)) end += 1;
+      const bodyLen = Math.max(1, j - slashIndex - 1);
+      return {
+        nextIndex: end,
+        masked: `/${" ".repeat(bodyLen)}/${source.slice(j + 1, end)}`,
+      };
+    }
+    j += 1;
+  }
+  return null;
+}
+
 /**
- * Masks comments and non-interpolated string characters with spaces while keeping
- * `${...}` template expression payloads intact so zero-eval pattern scans never
- * false-positive on error messages or string literals.
+ * Masks comments, regex literal bodies, and non-interpolated string characters with spaces
+ * while keeping `${...}` template expression payloads intact so zero-eval pattern scans never
+ * false-positive on error messages or get desynchronized by quotes inside regex literals.
  */
 export function stripJsCommentsAndStringPayloads(source: string): string {
   const out: string[] = [];
   const templateBraceDepths: number[] = [];
   let braceDepth = 0;
+  let prevToken = "";
+  let prevWord = "";
   let i = 0;
   const len = source.length;
+
+  const canStartRegex = (): boolean => {
+    if (prevToken === "") return true;
+    if (prevWord !== "") return REGEX_PRECEDING_KEYWORDS.has(prevWord);
+    if (prevToken === "++" || prevToken === "--") return false;
+    return "([{:;,=?!&|^~<>+-*%".includes(prevToken);
+  };
 
   const consumeTemplateBody = (): void => {
     while (i < len) {
@@ -86,11 +148,15 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
       }
       if (c === "`") {
         out.push("`");
+        prevToken = "`";
+        prevWord = "";
         i += 1;
         return;
       }
       if (c === "$" && source[i + 1] === "{") {
         out.push("${");
+        prevToken = "{";
+        prevWord = "";
         i += 2;
         templateBraceDepths.push(braceDepth);
         braceDepth += 1;
@@ -126,6 +192,16 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
       }
       continue;
     }
+    if (ch === "/" && next !== "/" && next !== "*" && canStartRegex()) {
+      const maskedRegex = tryMaskRegexLiteral(source, i);
+      if (maskedRegex) {
+        out.push(maskedRegex.masked);
+        prevToken = "/";
+        prevWord = "";
+        i = maskedRegex.nextIndex;
+        continue;
+      }
+    }
     if (ch === "\"" || ch === "'") {
       const quote = ch;
       out.push(quote);
@@ -145,6 +221,8 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
         out.push(cur === "\n" ? "\n" : " ");
         i += 1;
       }
+      prevToken = quote;
+      prevWord = "";
       continue;
     }
     if (ch === "`") {
@@ -156,6 +234,8 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
     if (ch === "{") {
       braceDepth += 1;
       out.push(ch);
+      prevToken = "{";
+      prevWord = "";
       i += 1;
       continue;
     }
@@ -172,10 +252,37 @@ export function stripJsCommentsAndStringPayloads(source: string): string {
         continue;
       }
       out.push(ch);
+      prevToken = "}";
+      prevWord = "";
       i += 1;
       continue;
     }
+    if (/\s/u.test(ch)) {
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+    if (/[A-Za-z_$]/u.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < len && /[A-Za-z0-9_$]/u.test(source[i]!)) i += 1;
+      const word = source.slice(start, i);
+      out.push(word);
+      prevToken = "id";
+      prevWord = word;
+      continue;
+    }
+    if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
+      const op = `${ch}${next}`;
+      out.push(op);
+      prevToken = op;
+      prevWord = "";
+      i += 2;
+      continue;
+    }
     out.push(ch);
+    prevToken = ch;
+    prevWord = "";
     i += 1;
   }
   return out.join("");

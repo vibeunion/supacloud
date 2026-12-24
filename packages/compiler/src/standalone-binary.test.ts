@@ -305,4 +305,20 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("zero-eval lexical stripper masks regex literals with quotes so /[\"']/ cannot hide eval() or desynchronize string quotes", () => {
+    expect(() =>
+      verifySelfContainedZeroEvalBundle(
+        'const a = /["\']/;\neval("1 + 1");\nconst b = /[\'"]/;',
+        { label: "regex-quote-eval-bypass", disallowEval: true },
+      ),
+    ).toThrow(ZeroEvalBundleVerificationError);
+
+    // A regex with character-class quotes followed by an error string mentioning ElysiaAdapter must not false-positive
+    const summary = verifySelfContainedZeroEvalBundle(
+      'const re = /\\bfrom\\s*["\']bun:ffi["\']/u;\nif (re.test("x")) { throw new Error("ElysiaAdapter is not allowed"); }\n',
+      { label: "regex-quote-clean", disallowEval: true, disallowElysiaAdapter: true },
+    );
+    expect(summary.runtimeImports).toEqual([]);
+  });
 });

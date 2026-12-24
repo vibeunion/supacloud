@@ -21,12 +21,70 @@ export type BundleFunctionReceipt = {
 
 const REMOVED_DENO_API_PATTERN = /\bDeno\s*\.\s*(?:serve|env|readTextFile|writeTextFile|openKv|connect)\b/;
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "delete",
+  "void",
+  "typeof",
+  "instanceof",
+  "in",
+  "of",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do",
+]);
+
+function tryConsumeRegexLiteralEnd(source: string, slashIndex: number): number | null {
+  const len = source.length;
+  let j = slashIndex + 1;
+  let inCharClass = false;
+  while (j < len) {
+    const rc = source[j]!;
+    if (rc === "\n" || rc === "\r") return null;
+    if (rc === "\\") {
+      if (j + 1 >= len || source[j + 1] === "\n" || source[j + 1] === "\r") return null;
+      j += 2;
+      continue;
+    }
+    if (rc === "[") {
+      inCharClass = true;
+      j += 1;
+      continue;
+    }
+    if (rc === "]") {
+      inCharClass = false;
+      j += 1;
+      continue;
+    }
+    if (rc === "/" && !inCharClass) {
+      let end = j + 1;
+      while (end < len && /[A-Za-z]/u.test(source[end]!)) end += 1;
+      return end;
+    }
+    j += 1;
+  }
+  return null;
+}
+
 function stripCommentsAndStringLiterals(source: string): string {
   const out: string[] = [];
   const len = source.length;
   let i = 0;
   const templateBraceDepthStack: number[] = [];
   let braceDepth = 0;
+  let prevToken = "";
+  let prevWord = "";
+
+  const canStartRegex = (): boolean => {
+    if (prevToken === "") return true;
+    if (prevWord !== "") return REGEX_PRECEDING_KEYWORDS.has(prevWord);
+    if (prevToken === "++" || prevToken === "--") return false;
+    return "([{:;,=?!&|^~<>+-*%".includes(prevToken);
+  };
 
   const resumeTemplateTail = (): void => {
     out.push("`\"\"`");
@@ -37,12 +95,16 @@ function stripCommentsAndStringLiterals(source: string): string {
         continue;
       }
       if (tc === "`") {
+        prevToken = "`";
+        prevWord = "";
         i += 1;
         return;
       }
       if (tc === "$" && source[i + 1] === "{") {
         templateBraceDepthStack.push(braceDepth);
         out.push("+(");
+        prevToken = "(";
+        prevWord = "";
         i += 2;
         return;
       }
@@ -69,6 +131,16 @@ function stripCommentsAndStringLiterals(source: string): string {
       out.push(" ");
       continue;
     }
+    if (ch === "/" && next !== "/" && next !== "*" && canStartRegex()) {
+      const regexEnd = tryConsumeRegexLiteralEnd(source, i);
+      if (regexEnd !== null) {
+        out.push("/ /");
+        prevToken = "/";
+        prevWord = "";
+        i = regexEnd;
+        continue;
+      }
+    }
     if (ch === "'" || ch === "\"") {
       const quote = ch;
       out.push(`${quote}${quote}`);
@@ -82,6 +154,8 @@ function stripCommentsAndStringLiterals(source: string): string {
         i += 1;
         if (sc === quote) break;
       }
+      prevToken = quote;
+      prevWord = "";
       continue;
     }
     if (ch === "`") {
@@ -92,6 +166,8 @@ function stripCommentsAndStringLiterals(source: string): string {
     if (ch === "{") {
       braceDepth += 1;
       out.push("{");
+      prevToken = "{";
+      prevWord = "";
       i += 1;
       continue;
     }
@@ -108,10 +184,37 @@ function stripCommentsAndStringLiterals(source: string): string {
       }
       if (braceDepth > 0) braceDepth -= 1;
       out.push("}");
+      prevToken = "}";
+      prevWord = "";
       i += 1;
       continue;
     }
+    if (/\s/u.test(ch)) {
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+    if (/[A-Za-z_$]/u.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < len && /[A-Za-z0-9_$]/u.test(source[i]!)) i += 1;
+      const word = source.slice(start, i);
+      out.push(word);
+      prevToken = "id";
+      prevWord = word;
+      continue;
+    }
+    if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
+      const op = `${ch}${next}`;
+      out.push(op);
+      prevToken = op;
+      prevWord = "";
+      i += 2;
+      continue;
+    }
     out.push(ch);
+    prevToken = ch;
+    prevWord = "";
     i += 1;
   }
   return out.join("");
