@@ -1108,7 +1108,8 @@ async function isInvokedStaticAspectFactoryInitializer(
         || ts.isArrowFunction(cand.initializer)
         || ts.isFunctionExpression(cand.initializer)
       );
-    const isFactoryFn = ts.isFunctionDeclaration(cand);
+    const isFactoryFn = ts.isFunctionDeclaration(cand)
+      && cand.name?.text !== "defineOperationAspect";
     const isLibraryFactory =
       (builtinImp !== undefined && BUILTIN_ASPECT_FACTORY_NAMES.has(builtinImp.exportedName))
       || (
