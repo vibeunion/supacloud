@@ -197,11 +197,18 @@ pub fn validate_bucket_and_key(
     }
 }
 
+mod compat;
 mod download;
 pub(crate) mod physical;
 mod routes;
 mod upload;
 
+pub use compat::{
+    legacy_create_bucket, legacy_default_buckets, legacy_delete_file, legacy_delete_filename,
+    legacy_download_file, legacy_list_buckets, legacy_list_files, legacy_public_url,
+    legacy_render_public_image, legacy_storage_status, legacy_transform_object,
+    legacy_upload_file,
+};
 pub use download::serve_native_object_download;
 pub use physical::checkout_tenant_pool_opt;
 pub use routes::handle_native_storage_request;

@@ -7,6 +7,7 @@ pub mod data_kernels;
 pub mod frontend_plane;
 pub mod function_auth;
 pub mod gateway;
+pub mod legacy_storage_compat_routes;
 pub mod locks;
 pub mod pgredis;
 pub mod sdk_proxy;

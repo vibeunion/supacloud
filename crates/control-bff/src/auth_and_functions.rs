@@ -873,7 +873,7 @@ pub async fn proxy_dataplane_compat(
         );
     }
     let project_ref = compat_project_ref(&headers);
-    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref).await
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
 }
 
 /// 兼容已退役 Management API 的 `/v1/storage/:ref/transform/*` 与
@@ -887,7 +887,7 @@ pub async fn proxy_storage_legacy_compat(
     body: Body,
 ) -> Response {
     let project_ref = storage_legacy_project_ref(uri.path());
-    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref).await
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
 }
 
 fn storage_legacy_project_ref(path: &str) -> Option<String> {
@@ -900,6 +900,80 @@ fn storage_legacy_project_ref(path: &str) -> Option<String> {
     Some(candidate.to_owned())
 }
 
+/// 兼容已退役 Management API 的 `/v1/storage` 管理面（bucket / 文件 / 状态 / 旧对象渲染）。
+/// 管理面先按 control-bff 的 admin 或项目 RBAC 完成鉴权，再以内部信任头转发给 data-gateway。
+pub async fn proxy_storage_management_compat(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let project_ref = storage_legacy_management_project_ref(uri.path());
+    match project_ref.as_deref() {
+        Some(project_ref) => {
+            if let Err(resp) = crate::state::authorize_project_route(
+                &state, &method, &uri, &headers, project_ref,
+            )
+            .await
+            {
+                return resp;
+            }
+        }
+        None => {
+            if let Err(resp) =
+                crate::state::authorize_admin(&state, &method, &uri, &headers).await
+            {
+                return resp;
+            }
+        }
+    }
+    let mut extra = Vec::new();
+    let internal_token = state
+        .master_token
+        .clone()
+        .or_else(|| std::env::var("DATA_GATEWAY_INTERNAL_TOKEN").ok())
+        .or_else(|| std::env::var("MASTER_TOKEN").ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(token) = internal_token {
+        extra.push(("x-supacloud-internal-auth".to_owned(), token));
+    }
+    let base_domain = std::env::var("SUPACLOUD_BASE_DOMAIN")
+        .or_else(|_| std::env::var("BASE_DOMAIN"))
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(base_domain) = base_domain {
+        extra.push(("x-supacloud-base-domain".to_owned(), base_domain));
+    }
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &extra).await
+}
+
+/// 旧 `/v1/storage/:ref/render/image/public/*` 公开对象别名，与 data-gateway 原生
+/// `/storage/v1/render/image/public/*` 一样允许匿名访问（由 data-gateway 校验 bucket public）。
+pub async fn proxy_storage_legacy_public_render(
+    State(state): State<Arc<ControlBffState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let project_ref = storage_legacy_management_project_ref(uri.path());
+    forward_dataplane_to_gateway(&state, method, &uri, &headers, body, project_ref, &[]).await
+}
+
+fn storage_legacy_management_project_ref(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/storage/")?;
+    let (first, _) = rest.split_once('/')?;
+    let candidate = first.trim();
+    if candidate.is_empty() || matches!(candidate, "status" | "default" | "migrate") {
+        return None;
+    }
+    Some(candidate.to_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn forward_dataplane_to_gateway(
     state: &ControlBffState,
     method: Method,
@@ -907,6 +981,7 @@ async fn forward_dataplane_to_gateway(
     headers: &HeaderMap,
     body: Body,
     project_ref: Option<String>,
+    extra_headers: &[(String, String)],
 ) -> Response {
     if headers.contains_key("x-supacloud-dataplane-hop") {
         return json_error(
@@ -934,7 +1009,10 @@ async fn forward_dataplane_to_gateway(
     sanitize_proxy_request_headers(headers, &mut sanitized);
     for (k, v) in &sanitized {
         let lower = k.as_str().to_ascii_lowercase();
-        if lower == "x-supacloud-dataplane-hop" {
+        if lower == "x-supacloud-dataplane-hop"
+            || lower == "x-supacloud-internal-auth"
+            || lower == "x-supacloud-base-domain"
+        {
             continue;
         }
         if project_ref.is_some()
@@ -948,6 +1026,9 @@ async fn forward_dataplane_to_gateway(
         req = req
             .header("x-supacloud-project-ref", &project_ref)
             .header("x-project-ref", project_ref);
+    }
+    for (name, value) in extra_headers {
+        req = req.header(name.as_str(), value.as_str());
     }
     if !matches!(method, Method::GET | Method::HEAD) {
         req = req.body(reqwest::Body::wrap_stream(body.into_data_stream()));
@@ -1003,6 +1084,27 @@ mod tests {
             None
         );
         assert_eq!(storage_legacy_project_ref("/v1/storage/"), None);
+    }
+
+    #[test]
+    fn storage_legacy_management_project_ref_extracts_path_prefix() {
+        assert_eq!(
+            storage_legacy_management_project_ref("/v1/storage/vxmnblbzsxzutzrjntyu/buckets")
+                .as_deref(),
+            Some("vxmnblbzsxzutzrjntyu")
+        );
+        assert_eq!(
+            storage_legacy_management_project_ref("/v1/storage/status"),
+            None
+        );
+        assert_eq!(
+            storage_legacy_management_project_ref("/v1/storage/default/buckets"),
+            None
+        );
+        assert_eq!(
+            storage_legacy_management_project_ref("/v1/storage/migrate/job-1"),
+            None
+        );
     }
 
     #[tokio::test]

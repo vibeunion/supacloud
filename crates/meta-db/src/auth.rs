@@ -156,6 +156,7 @@ pub fn is_cross_origin_browser_request(
 pub fn extract_project_ref_from_path(pathname: &str) -> Option<&str> {
     for prefix in [
         "/v1/projects/",
+        "/v1/storage/",
         "/api/platform/projects/",
         "/platform/projects/",
     ] {
