@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.1](https://github.com/vibeunion/supacloud/compare/db-v0.44.0...db-v0.44.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **db,compiler,opsd:** automate Bun SQL host pool lifecycle and URL boundary validation ([#3485](https://github.com/vibeunion/supacloud/issues/3485)) ([bba926b](https://github.com/vibeunion/supacloud/commit/bba926b455ca4b597d27a3b468004830c04f5efb))
+
 ## [0.44.0](https://github.com/vibeunion/supacloud/compare/db-v0.43.0...db-v0.44.0) (2026-12-24)
 
 
