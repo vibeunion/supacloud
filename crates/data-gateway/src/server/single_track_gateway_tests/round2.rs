@@ -1034,3 +1034,52 @@ async fn tus_resumable_upload_persists_across_gateway_restart_and_streams_chunks
     assert_eq!(downloaded.status(), StatusCode::OK);
     assert_eq!(downloaded.text().await.unwrap(), "hello world");
 }
+
+#[tokio::test]
+async fn storage_auth_verifies_hs256_user_jwt_with_tenant_env_secret() {
+    let tmp = TempDir::new().unwrap();
+    let state = test_gateway_state(&tmp, String::new());
+    let tenant_secret = b"tenant-hs256-signing-secret-for-tests!!";
+    std::fs::write(
+        tmp.path().join(format!("{PROJECT}.env")),
+        format!("JWT_SECRET={}\n", String::from_utf8_lossy(tenant_secret)),
+    )
+    .unwrap();
+    let tenant = state.snapshots.resolve_active_tenant(PROJECT).unwrap();
+    let now = current_epoch_ms() / 1000;
+    let token_for = |secret: &[u8]| {
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &json!({
+                "aud": "authenticated",
+                "role": "authenticated",
+                "sub": "00000000-0000-4000-8000-000000000001",
+                "exp": now + 600,
+            }),
+            &jsonwebtoken::EncodingKey::from_secret(secret).unwrap(),
+        )
+        .unwrap()
+    };
+    let headers_with = |token: &str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "apikey",
+            axum::http::HeaderValue::from_static("sb_publishable_demo"),
+        );
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        headers
+    };
+    let role =
+        crate::server::storage_principal(&state, &tenant, &headers_with(&token_for(tenant_secret)))
+            .expect("tenant env HS256 user JWT should authenticate");
+    assert_eq!(role, ApiPrincipalRole::Authenticated);
+
+    let wrong = headers_with(&token_for(b"another-tenant-hs256-secret-for-tests!!"));
+    assert!(matches!(
+        crate::server::storage_principal(&state, &tenant, &wrong),
+        Err(crate::gateway::DataGatewayError::Unauthorized(_))
+    ));
+}

@@ -67,11 +67,16 @@ pub(super) async fn handle_function_dispatch(
             "missing credential".to_owned(),
         ))
     } else {
+        let jwt_secret = crate::gateway::resolve_tenant_jwt_hs256_secret(
+            tenants_dir,
+            &project_ref,
+            state.jwt_secret_fallback.as_deref(),
+        );
         authenticate_credential_with_verifier(
             &tenant,
             raw_cred,
             &state.jwt_verifier,
-            state.jwt_secret_fallback.as_deref(),
+            jwt_secret.as_deref(),
             now,
         )
     };

@@ -334,6 +334,28 @@ fn hs256_session_role(role: Option<&str>) -> Result<ApiPrincipalRole, DataGatewa
     ))
 }
 
+/// Resolve the HS256 verification key for a tenant.
+///
+/// Multi-tenant deployments persist each tenant's GoTrue signing secret in
+/// `/etc/supabase/tenants/<ref>.env`. Prefer that per-tenant secret and only
+/// fall back to the process-wide `JWT_SECRET` when the tenant has none.
+pub fn resolve_tenant_jwt_hs256_secret(
+    tenants_dir: &std::path::Path,
+    project_ref: &str,
+    fallback: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    let tenant_secret =
+        supacloud_fs_authority::tenant_env::read_tenant_env(tenants_dir, project_ref)
+            .ok()
+            .and_then(|env| env.get("JWT_SECRET").cloned())
+            .map(|secret| secret.trim().to_owned())
+            .filter(|secret| !secret.is_empty());
+    if let Some(secret) = tenant_secret {
+        return Some(secret.into_bytes());
+    }
+    fallback.map(ToOwned::to_owned)
+}
+
 pub fn authenticate_credential(
     tenant: &TenantDataPlaneProjection,
     raw_credential: &str,
@@ -911,6 +933,31 @@ mod tests {
     use std::collections::BTreeMap;
     use supacloud_ai_gateway::{AiGatewayRegistry, DefaultSecretResolver};
     use tempfile::TempDir;
+
+    #[test]
+    fn resolve_tenant_jwt_secret_prefers_tenant_env_over_process_fallback() {
+        let dir = TempDir::new().expect("tempdir");
+        let project = "vxmnblbzsxzutzrjntyu";
+        let fallback = b"process-wide-fallback-secret-32b!!";
+        assert_eq!(
+            resolve_tenant_jwt_hs256_secret(dir.path(), project, Some(fallback)),
+            Some(fallback.to_vec())
+        );
+        std::fs::write(
+            dir.path().join(format!("{project}.env")),
+            "JWT_SECRET=\"tenant-hs256-secret-40-bytes-long-padded\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_tenant_jwt_hs256_secret(dir.path(), project, Some(fallback)),
+            Some(b"tenant-hs256-secret-40-bytes-long-padded".to_vec())
+        );
+        std::fs::write(dir.path().join(format!("{project}.env")), "OTHER=value\n").unwrap();
+        assert_eq!(
+            resolve_tenant_jwt_hs256_secret(dir.path(), project, Some(fallback)),
+            Some(fallback.to_vec())
+        );
+    }
 
     #[test]
     fn data_plane_jwt_requires_expiration_claim() {
