@@ -184,3 +184,4 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC8106](SC8106.md) | `missing-environment-binding` | compiler |
 | [SC8107](SC8107.md) | `unknown-environment-binding` | compiler |
 | [SC8108](SC8108.md) | `invalid-environment-binding` | compiler |
+| [SC9001](SC9001.md) | `deprecated-route-response` | compiler |

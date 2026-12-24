@@ -189,6 +189,20 @@ export type {
   SupaCloudMigration,
 } from "./migrations";
 export { validateGraph, COMPILER_DIAGNOSTIC_CODES } from "./validate";
+export {
+  DEPRECATION_REGISTRY,
+  collectDeprecationDiagnostics,
+  compareSemver,
+  currentCompilerVersion,
+  evaluateDeprecationLifecycle,
+  findOverdueDeprecations,
+} from "./deprecations";
+export type {
+  DeprecationEntry,
+  DeprecationEvaluation,
+  DeprecationEvaluationOptions,
+  DeprecationLifecycleStage,
+} from "./deprecations";
 export { renderPermissionsManifest } from "./generate";
 export { normalizePermissionSyntax } from "./permission-syntax";
 export { scanGeneratedArtifacts, scanProductionSource, TYPE_SAFETY_DIAGNOSTIC_CODES } from "./type-safety";

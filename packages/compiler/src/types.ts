@@ -883,6 +883,8 @@ export interface CompileOptions {
   outDir: string;
   /** Upgrade warn-level diagnostics to error. */
   strict?: boolean;
+  /** Escalate active SC9xxx deprecation warnings to errors immediately (before their removeIn auto-retirement version). */
+  strictDeprecations?: boolean;
   /** Built-in architecture boundary preset (for example, 'modular-monolith'). */
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
   /** Module boundary and architecture governance rules inspired by Nx enforce-module-boundaries. */

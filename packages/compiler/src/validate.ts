@@ -199,6 +199,10 @@ COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"] = {
   code: "SC4033",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4033`,
 };
+COMPILER_DIAGNOSTIC_CODES["deprecated-route-response"] = {
+  code: "SC9001",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9001`,
+};
 
 interface ProviderRef {
   module: ModuleNode;
