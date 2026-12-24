@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { Type, type Static } from "typebox";
-import { createContextPack, createExecutionPlans } from "./inspect";
+import { createContextPack, createExecutionPlans, type ExecutionPlan } from "./inspect";
 import { createDiagnosticRepairPlan } from "./repair-plan";
 import { createPrecompiledTypeBoxCheck } from "./typebox-aot";
 import type { ApplicationGraph } from "./types";
@@ -54,8 +54,19 @@ export function executionSourceFile(file: string | undefined): string | undefine
 
 /** Persist structural metadata only, never expressions, request data or diagnostic messages. */
 export function createExecutionSnapshot(graph: ApplicationGraph, subjects = graph.modules.map(module => module.name)): ExecutionSnapshot {
+  const plans = createExecutionPlans(graph).map((plan): ExecutionPlan => {
+    const { module, kind, name, command, stages, stagePaths } = plan;
+    return {
+      module,
+      kind,
+      name,
+      ...(command === undefined ? {} : { command }),
+      stages,
+      ...(stagePaths === undefined ? {} : { stagePaths }),
+    };
+  });
   return {
-    version: 1, plans: createExecutionPlans(graph),
+    version: 1, plans,
     commandAliases: graph.modules.flatMap(module => module.commands.map(command =>
       ({ module: module.name, name: command.name, alias: command.className }))),
     contexts: subjects.map(subject => {

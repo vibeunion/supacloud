@@ -9,6 +9,7 @@ import { assertDatabaseGovernance } from "./database-governance";
 import { parseDeliveryOptions, type DeliveryOptions } from "./delivery-schema";
 import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaConfig } from "./architecture-governance";
 import type {
+  AspectPolicyConfig,
   CommandExecutionCapabilities,
   CompileOptions,
   CompilerHostTarget,
@@ -83,6 +84,7 @@ export interface SupaCloudConfig {
   envSchema?: EnvSchemaConfig;
   hygiene?: SliceHygieneOptions;
   defaultAspects?: DefaultAspectsConfig;
+  aspectPolicies?: readonly AspectPolicyConfig[];
 }
 
 export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
@@ -97,7 +99,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
-  | "governance" | "hygiene" | "defaultAspects" | "permissions"
+  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "permissions"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -259,6 +261,7 @@ function validateGovernanceConfig(config: {
   envSchema?: unknown;
   hygiene?: unknown;
   defaultAspects?: unknown;
+  aspectPolicies?: unknown;
   zmodel?: unknown;
   generateFeatureManifest?: unknown;
   generateCommandContracts?: unknown;
@@ -483,6 +486,63 @@ function validateGovernanceConfig(config: {
       }
     }
   }
+  if (config.aspectPolicies !== undefined) {
+    const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+      const proto: unknown = Object.getPrototypeOf(value);
+      return proto === Object.prototype || proto === null;
+    };
+    if (!Array.isArray(config.aspectPolicies)) {
+      throw new Error("aspectPolicies must be an array.");
+    }
+    const seenPolicyIds = new Set<string>();
+    for (const entry of config.aspectPolicies as unknown[]) {
+      if (
+        !isPlainRecord(entry)
+        || Object.keys(entry).some((key) => !["id", "target", "aspect", "match"].includes(key))
+      ) {
+        throw new Error("Each aspectPolicies entry must be a static object with id, target, aspect, and optional match.");
+      }
+      const id = entry["id"];
+      if (typeof id !== "string" || !id.trim()) {
+        throw new Error("Each aspectPolicies entry requires a non-empty string id.");
+      }
+      const trimmedId = id.trim();
+      if (seenPolicyIds.has(trimmedId)) {
+        throw new Error(`Duplicate aspectPolicies id "${trimmedId}".`);
+      }
+      seenPolicyIds.add(trimmedId);
+      const target = entry["target"];
+      if (target !== "route" && target !== "command" && target !== "job") {
+        throw new Error(`aspectPolicies "${trimmedId}" target must be "route", "command", or "job".`);
+      }
+      const aspect = entry["aspect"];
+      if (
+        !isPlainRecord(aspect)
+        || typeof aspect["name"] !== "string" || !aspect["name"].trim()
+        || typeof aspect["from"] !== "string" || !aspect["from"].trim()
+        || Object.keys(aspect).some((k) => k !== "name" && k !== "from")
+      ) {
+        throw new Error(`aspectPolicies "${trimmedId}" aspect requires non-empty static string name and from.`);
+      }
+      const match = entry["match"];
+      if (match !== undefined) {
+        if (
+          !isPlainRecord(match)
+          || Object.keys(match).some((key) => !["modules", "operations", "tags"].includes(key))
+        ) {
+          throw new Error(`aspectPolicies "${trimmedId}" match only supports static string arrays modules, operations, and tags.`);
+        }
+        for (const selectorKey of ["modules", "operations", "tags"] as const) {
+          const selectorVal = match[selectorKey];
+          if (selectorVal === undefined) continue;
+          if (!isStrings(selectorVal) || selectorVal.length === 0) {
+            throw new Error(`aspectPolicies "${trimmedId}" match.${selectorKey} must be a non-empty array of non-empty strings.`);
+          }
+        }
+      }
+    }
+  }
   if (config.envSchema !== undefined) {
     if (!isRecord(config.envSchema)) {
       throw new Error("envSchema must be a record of variable rules.");
@@ -555,6 +615,7 @@ export function resolveSupacloudConfig(
   envSchema?: EnvSchemaConfig;
   hygiene?: SliceHygieneOptions;
   defaultAspects?: DefaultAspectsConfig;
+  aspectPolicies?: readonly AspectPolicyConfig[];
 } {
   const resolved = defineSupacloudConfig(config);
   return {
@@ -620,6 +681,7 @@ export function resolveSupacloudConfig(
     ...(resolved.envSchema ? { envSchema: resolved.envSchema } : {}),
     ...(resolved.hygiene ? { hygiene: resolved.hygiene } : {}),
     ...(resolved.defaultAspects ? { defaultAspects: resolved.defaultAspects } : {}),
+    ...(resolved.aspectPolicies !== undefined ? { aspectPolicies: resolved.aspectPolicies } : {}),
     ...(resolved.graphql === undefined || resolved.graphql === false ? {} : { graphql: {
       ...resolved.graphql,
       schema: resolve(cwd, resolved.graphql.schema),

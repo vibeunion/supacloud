@@ -65,6 +65,25 @@ describe("diagnostic repair plan", () => {
       .toEqual(["manual", "manual", "manual", "manual"]);
   });
 
+  test("classifies remove_aspect_policy as preview-ready without writing", () => {
+    const fix: DiagnosticFix = {
+      type: "remove_aspect_policy",
+      targetFile: "supacloud.config.ts",
+      policyId: "pci-tag-wide",
+    };
+    expect(createDiagnosticRepairPlan([diagnostic(fix)])).toEqual([{
+      code: "test",
+      errorCode: "SC4012",
+      file: "src/app.ts",
+      line: 3,
+      type: "remove_aspect_policy",
+      targetFile: "supacloud.config.ts",
+      fix,
+      readiness: "preview",
+      reason: expect.any(String),
+    }]);
+  });
+
   test("diagnostics without semantic suggestions do not invent fixes", () => {
     expect(createDiagnosticRepairPlan([{ severity: "warn", code: "test", message: "manual investigation" }])).toEqual([]);
   });

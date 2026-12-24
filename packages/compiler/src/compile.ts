@@ -362,7 +362,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir);
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies);
   const graph = woven.graph;
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
@@ -533,7 +533,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir);
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies);
   const graph = woven.graph;
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));

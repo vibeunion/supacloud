@@ -441,6 +441,7 @@ function optionsKeyOf(options: CompileOptions): string {
     architectureRules: options.architectureRules,
     hygiene: options.hygiene,
     defaultAspects: options.defaultAspects,
+    aspectPolicies: options.aspectPolicies,
     permissions: options.permissions,
     requireRoutePermissions: options.requireRoutePermissions,
     moduleBoundaryPreset: options.moduleBoundaryPreset,

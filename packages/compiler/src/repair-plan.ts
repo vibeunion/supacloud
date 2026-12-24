@@ -56,6 +56,8 @@ function classifyFix(fix: DiagnosticFix): Pick<DiagnosticRepair, "readiness" | "
       break;
     case "remove_obsolete_skip_aspect":
       break;
+    case "remove_aspect_policy":
+      break;
     case "replace_client_service_role_env":
       break;
     case "remove_escape_hatch_comment":

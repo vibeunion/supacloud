@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import type {
   ApplicationGraph,
+  AspectPolicyConfig,
   AspectRefNode,
   DefaultAspectsConfig,
   Diagnostic,
@@ -29,6 +30,18 @@ import { createSemanticSnapshot, type SemanticSnapshot } from "./semantic";
 import { buildTrustAxiomsManifest, type TrustAxiomsManifest } from "./trust-axioms";
 import { joinRoutePaths } from "./util";
 
+export type AspectBindingBoundary = "module" | "route" | "command" | "job";
+
+export interface AspectBindingProvenance {
+  readonly name: string;
+  readonly binding: "default" | "policy" | "explicit";
+  readonly declaredBy: "defaultAspects" | "aspectPolicies" | "module" | "route" | "command" | "job";
+  /** Boundary whose static list originally declared this binding. */
+  readonly boundary: AspectBindingBoundary;
+  /** Declarative policy identifier when woven via aspectPolicies. */
+  readonly policyId?: string;
+}
+
 export interface ExecutionPlan {
   module: string;
   kind: "route" | "command" | "job";
@@ -38,6 +51,8 @@ export interface ExecutionPlan {
   stages: string[];
   /** Alternative stage sequences for commands with conditional execution paths. */
   stagePaths?: string[][];
+  /** Static aspect bindings in effective execution order; present when at least one aspect applies. */
+  aspectProvenance?: AspectBindingProvenance[];
 }
 
 export interface ContextGovernanceSkippedAspect {
@@ -69,6 +84,7 @@ export interface ContextPackGovernanceOptions {
   profile?: GovernanceProfileName;
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
   defaultAspects?: DefaultAspectsConfig;
+  aspectPolicies?: readonly AspectPolicyConfig[];
   architectureRules?: readonly ArchitectureRule[];
   hygiene?: SliceHygieneOptions;
 }
@@ -466,6 +482,7 @@ function planStages(paths: string[][], branches: boolean): Pick<ExecutionPlan, "
 export function createExecutionPlans(graph: ApplicationGraph): ExecutionPlan[] {
   const aspects = (boundary: string, refs: AspectRefNode[] = []) =>
     refs.map((ref, index) => `${boundary}.aspect[${index}]:${ref.name}`);
+  const withProvenance = (items: AspectBindingProvenance[]) => (items.length > 0 ? { aspectProvenance: items } : {});
   return graph.modules.flatMap((module): ExecutionPlan[] => [
     ...module.controllers.flatMap((controller) => controller.routes.map((route): ExecutionPlan => {
       const featureTransition = featureTransitionForRoute(module, controller, route);
@@ -480,6 +497,11 @@ export function createExecutionPlans(graph: ApplicationGraph): ExecutionPlan[] {
         ...aspects("route", route.aspects),
         ...aspects("command", boundCommand?.aspects),
       ];
+      const aspectProvenance = [
+        ...collectAspectProvenance("module", module.aspects),
+        ...collectAspectProvenance("route", route.aspects),
+        ...collectAspectProvenance("command", boundCommand?.aspects),
+      ];
       const stagePaths = boundCommand === undefined ? undefined : commandStagePaths(boundCommand, routeAspects);
       const plannedStages = stagePaths === undefined
         ? { stages: [...routeAspects, "handler"] }
@@ -490,6 +512,7 @@ export function createExecutionPlans(graph: ApplicationGraph): ExecutionPlan[] {
         name: `${route.method} ${path.length > 1 ? path.replace(/\/+$/, "") : path}`,
         ...(command ? { command: command.name } : {}),
         ...plannedStages,
+        ...withProvenance(aspectProvenance),
       };
     })),
     ...module.commands.map((command): ExecutionPlan => {
@@ -500,6 +523,10 @@ export function createExecutionPlans(graph: ApplicationGraph): ExecutionPlan[] {
       return {
         module: module.name, kind: "command", name: command.name, command: command.name,
         ...planStages(stagePaths, Boolean(command.branches?.length)),
+        ...withProvenance([
+          ...collectAspectProvenance("module", module.aspects),
+          ...collectAspectProvenance("command", command.aspects),
+        ]),
       };
     }),
     ...(module.jobs ?? []).map((job): ExecutionPlan => ({
@@ -507,6 +534,10 @@ export function createExecutionPlans(graph: ApplicationGraph): ExecutionPlan[] {
       kind: "job",
       name: job.name,
       stages: [...aspects(`module:${module.name}`, module.aspects), ...aspects("job", job.aspects), "jobExecutor", "handler"],
+      ...withProvenance([
+        ...collectAspectProvenance("module", module.aspects),
+        ...collectAspectProvenance("job", job.aspects),
+      ]),
     })),
   ]);
 }
@@ -654,9 +685,12 @@ export interface AspectOperationInspection {
   readonly kind: "route" | "command" | "job";
   readonly operation: string;
   readonly defaultAspects: readonly string[];
+  readonly policyAspects?: readonly string[];
   readonly explicitAspects: readonly string[];
   readonly effectiveStages: readonly string[];
   readonly skippedAspects: ReadonlyArray<{ readonly name: string; readonly reason: string }>;
+  /** Static aspect bindings in effective execution order. */
+  readonly aspectProvenance?: readonly AspectBindingProvenance[];
 }
 
 export interface AspectInspectionReport {
@@ -666,8 +700,39 @@ export interface AspectInspectionReport {
     readonly command: ReadonlyArray<{ readonly name: string; readonly from: string }>;
     readonly job: ReadonlyArray<{ readonly name: string; readonly from: string }>;
   };
+  readonly aspectPolicies?: ReadonlyArray<{
+    readonly id: string;
+    readonly target: "route" | "command" | "job";
+    readonly aspect: { readonly name: string; readonly from: string };
+  }>;
   readonly operations: readonly AspectOperationInspection[];
   readonly totalSkippedCount: number;
+}
+
+function collectAspectProvenance(
+  boundary: AspectBindingBoundary,
+  refs: readonly AspectRefNode[] | undefined,
+  defaultNames?: ReadonlySet<string>,
+): AspectBindingProvenance[] {
+  return (refs ?? []).map((ref) => {
+    // Compatibility for hand-built graphs/tests created before provenance was recorded.
+    const inferredDefault = defaultNames?.has(ref.name) ?? false;
+    const binding = ref.binding ?? (inferredDefault ? "default" : "explicit");
+    const declaredBy = ref.declaredBy ?? (
+      binding === "default"
+        ? "defaultAspects"
+        : binding === "policy"
+          ? "aspectPolicies"
+          : boundary
+    );
+    return {
+      name: ref.name,
+      binding,
+      declaredBy,
+      boundary,
+      ...(ref.policyId !== undefined ? { policyId: ref.policyId } : {}),
+    };
+  });
 }
 
 /**
@@ -709,47 +774,74 @@ export function inspectApplicationAspects(
         const opName = `${route.method} ${joinedPath.length > 1 ? joinedPath.replace(/\/+$/, "") : joinedPath}`;
         if (!matchesFilter(mod.name, opName)) continue;
         const plan = planByKey.get(`route:${mod.name}:${opName}`);
-        const aspects = (route.aspects ?? []).map((a) => a.name);
+        const featureTransition = featureTransitionForRoute(mod, ctrl, route);
+        const commandRef = route.command ?? featureTransition?.command;
+        const command = mod.commands.find((item) =>
+          item.className === commandRef || item.name === commandRef);
+        const boundCommand = route.command === undefined ? undefined : command;
+        const provenance = [
+          ...collectAspectProvenance("module", mod.aspects),
+          ...collectAspectProvenance("route", route.aspects, defaultRouteSet),
+          ...collectAspectProvenance("command", boundCommand?.aspects, defaultCommandSet),
+        ];
         operations.push({
           module: mod.name,
           kind: "route",
           operation: opName,
-          defaultAspects: aspects.filter((name) => defaultRouteSet.has(name)),
-          explicitAspects: aspects.filter((name) => !defaultRouteSet.has(name)),
+          defaultAspects: provenance.filter((item) => item.binding === "default").map((item) => item.name),
+          policyAspects: provenance.filter((item) => item.binding === "policy").map((item) => item.name),
+          explicitAspects: provenance.filter((item) => item.binding === "explicit").map((item) => item.name),
           effectiveStages: plan?.stages ?? ["handler"],
           skippedAspects: (route.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
+          ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
         });
       }
     }
     for (const cmd of mod.commands) {
       if (!matchesFilter(mod.name, cmd.name) && !(cmd.className.toLowerCase().includes(filter ?? ""))) continue;
       const plan = planByKey.get(`command:${mod.name}:${cmd.name}`);
-      const aspects = (cmd.aspects ?? []).map((a) => a.name);
+      const provenance = [
+        ...collectAspectProvenance("module", mod.aspects),
+        ...collectAspectProvenance("command", cmd.aspects, defaultCommandSet),
+      ];
       operations.push({
         module: mod.name,
         kind: "command",
         operation: cmd.name,
-        defaultAspects: aspects.filter((name) => defaultCommandSet.has(name)),
-        explicitAspects: aspects.filter((name) => !defaultCommandSet.has(name)),
+        defaultAspects: provenance.filter((item) => item.binding === "default").map((item) => item.name),
+        policyAspects: provenance.filter((item) => item.binding === "policy").map((item) => item.name),
+        explicitAspects: provenance.filter((item) => item.binding === "explicit").map((item) => item.name),
         effectiveStages: plan?.stages ?? ["handler"],
         skippedAspects: (cmd.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
+        ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
       });
     }
     for (const job of mod.jobs ?? []) {
       if (!matchesFilter(mod.name, job.name) && !(job.className.toLowerCase().includes(filter ?? ""))) continue;
       const plan = planByKey.get(`job:${mod.name}:${job.name}`);
-      const aspects = (job.aspects ?? []).map((a) => a.name);
+      const provenance = [
+        ...collectAspectProvenance("module", mod.aspects),
+        ...collectAspectProvenance("job", job.aspects, defaultJobSet),
+      ];
       operations.push({
         module: mod.name,
         kind: "job",
         operation: job.name,
-        defaultAspects: aspects.filter((name) => defaultJobSet.has(name)),
-        explicitAspects: aspects.filter((name) => !defaultJobSet.has(name)),
+        defaultAspects: provenance.filter((item) => item.binding === "default").map((item) => item.name),
+        policyAspects: provenance.filter((item) => item.binding === "policy").map((item) => item.name),
+        explicitAspects: provenance.filter((item) => item.binding === "explicit").map((item) => item.name),
         effectiveStages: plan?.stages ?? ["handler"],
         skippedAspects: (job.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
+        ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
       });
     }
   }
+
+  const policySummaries = governanceOptions?.aspectPolicies?.map((p) => ({
+    id: p.id,
+    target: p.target,
+    aspect: { name: p.aspect.name, from: p.aspect.from },
+  }));
 
   return {
     ...(governanceOptions?.profile ? { profile: governanceOptions.profile } : {}),
@@ -758,9 +850,17 @@ export function inspectApplicationAspects(
       command: commandDefaults,
       job: jobDefaults,
     },
+    ...(policySummaries === undefined ? {} : { aspectPolicies: policySummaries }),
     operations,
     totalSkippedCount: operations.reduce((sum, op) => sum + op.skippedAspects.length, 0),
   };
+}
+
+function formatAspectProvenanceItem(item: AspectBindingProvenance): string {
+  const origin = item.policyId
+    ? `${item.binding}/${item.declaredBy}:${item.policyId}`
+    : `${item.binding}/${item.declaredBy}`;
+  return `${item.name} [${origin}]`;
 }
 
 /** Formats `AspectInspectionReport` as human-readable onion layers and skip audit text. */
@@ -770,11 +870,17 @@ export function formatAspectInspectionText(report: AspectInspectionReport): stri
     `  defaultAspects.route: ${report.defaultAspects.route.map((a) => `${a.name} (${a.from})`).join(", ") || "(none)"}`,
     `  defaultAspects.command: ${report.defaultAspects.command.map((a) => `${a.name} (${a.from})`).join(", ") || "(none)"}`,
     `  defaultAspects.job: ${report.defaultAspects.job.map((a) => `${a.name} (${a.from})`).join(", ") || "(none)"}`,
+    ...(report.aspectPolicies === undefined
+      ? []
+      : [`  aspectPolicies: ${report.aspectPolicies.map((p) => `${p.id} [${p.target}] -> ${p.aspect.name} (${p.aspect.from})`).join(", ") || "(none)"}`]),
     `  operations (${report.operations.length}):`,
   ];
   for (const op of report.operations) {
     lines.push(`  - [${op.module}] ${op.kind} ${op.operation}`);
     lines.push(`      onion: ${op.effectiveStages.join(" -> ")}`);
+    if (op.aspectProvenance && op.aspectProvenance.length > 0) {
+      lines.push(`      bindings: ${op.aspectProvenance.map(formatAspectProvenanceItem).join(" -> ")}`);
+    }
     if (op.skippedAspects.length > 0) {
       lines.push(`      skipped: ${op.skippedAspects.map((s) => `${s.name} (reason: ${s.reason})`).join("; ")}`);
     }

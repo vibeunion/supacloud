@@ -177,3 +177,30 @@ test("preserves sse and ndjson schemaKinds across compiler projection and delive
   expect(parsed.routes.find((r) => r.path === "/orders/events")?.schemaKinds).toEqual({ sse: "declared" });
   expect(parsed.routes.find((r) => r.path === "/orders/ndjson")?.schemaKinds).toEqual({ ndjson: "opaque" });
 });
+
+test("projects remove_aspect_policy repair through delivery wire validation while redacting policyId", () => {
+  const source = graph();
+  source.diagnostics = [{
+    severity: "error",
+    code: "aspect-policy-conflict",
+    errorCode: "SC4033",
+    file: "supacloud.config.ts",
+    message: "PRIVATE_CONFLICT_MESSAGE",
+    fix: {
+      type: "remove_aspect_policy",
+      targetFile: "supacloud.config.ts",
+      policyId: "PRIVATE_POLICY_ID",
+    },
+  }];
+  const projected = createApplicationDevelopmentContext(source);
+  const parsed = parseApplicationDevelopmentContext(projected);
+  expect(parsed.diagnostics).toEqual([{
+    code: "aspect-policy-conflict",
+    severity: "error",
+    file: "supacloud.config.ts",
+    repair: { type: "remove_aspect_policy", readiness: "preview" },
+  }]);
+  const serialized = JSON.stringify(parsed);
+  expect(serialized).not.toContain("PRIVATE_POLICY_ID");
+  expect(serialized).not.toContain("PRIVATE_CONFLICT_MESSAGE");
+});
