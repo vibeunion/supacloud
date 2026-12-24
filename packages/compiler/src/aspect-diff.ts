@@ -9,6 +9,7 @@ import { lowerFabricsConfig } from "./config";
 import { resolveDefaultAspects } from "./default-aspects";
 import { canonical } from "./delivery-files";
 import { createExecutionPlans, inspectApplicationAspects } from "./inspect";
+import { resolveOperationRebacInspection, type OperationRebacInspection } from "./rebac-governance";
 import type {
   ApplicationGraph,
   AspectPolicyConfig,
@@ -127,11 +128,15 @@ function renderAfterPipeline(
   stages: readonly string[],
   executionMode: AspectPipelineExecutionMode,
   bodyCall: string,
+  rebac?: OperationRebacInspection,
 ): string {
   const lines = [
     `// Statically woven ${label} (zero runtime proxies/reflection)`,
     `// executionMode: ${executionMode}`,
     `// stages: ${stages.join(" -> ")}`,
+    ...(rebac
+      ? [`// rebac: domain=${rebac.domainType ?? "(unset)"} permission=${rebac.permission} param=${rebac.resourceParam} via=${rebac.enforcement}`]
+      : []),
     `export async function invoke(context, next, observe) {`,
   ];
 
@@ -231,7 +236,8 @@ export function renderAspectDiffPreview(
         const plan = planByKey.get(`route:${mod.name}:${opName}`);
         const bodyCall = `${ctrl.className}.${route.handler}(context)`;
         const before = renderBeforePipeline(`route ${opName}`, explicitAspects, bodyCall);
-        const after = renderAfterPipeline(`route ${opName}`, allAspects, plan?.stages ?? ["handler"], executionMode, bodyCall);
+        const rebac = resolveOperationRebacInspection({ kind: "route", module: mod, controller: ctrl, route });
+        const after = renderAfterPipeline(`route ${opName}`, allAspects, plan?.stages ?? ["handler"], executionMode, bodyCall, rebac);
         entries.push({
           module: mod.name,
           kind: "route",
@@ -260,7 +266,8 @@ export function renderAspectDiffPreview(
       const file = cmd.file ?? mod.file;
       const bodyCall = `commandExecutor.execute(${JSON.stringify(cmd.name)}, context, () => ${cmd.className}.execute(context))`;
       const before = renderBeforePipeline(`command ${cmd.name}`, explicitAspects, bodyCall);
-      const after = renderAfterPipeline(`command ${cmd.name}`, allAspects, plan?.stages ?? ["handler"], executionMode, bodyCall);
+      const rebac = resolveOperationRebacInspection({ kind: "command", module: mod, command: cmd });
+      const after = renderAfterPipeline(`command ${cmd.name}`, allAspects, plan?.stages ?? ["handler"], executionMode, bodyCall, rebac);
       entries.push({
         module: mod.name,
         kind: "command",
@@ -288,7 +295,8 @@ export function renderAspectDiffPreview(
       const file = job.file ?? mod.file;
       const bodyCall = `${job.className}.run(context)`;
       const before = renderBeforePipeline(`job ${job.name}`, explicitAspects, bodyCall);
-      const after = renderAfterPipeline(`job ${job.name}`, allAspects, plan?.stages ?? ["handler"], executionMode, bodyCall);
+      const rebac = resolveOperationRebacInspection({ kind: "job", module: mod, job });
+      const after = renderAfterPipeline(`job ${job.name}`, allAspects, plan?.stages ?? ["handler"], executionMode, bodyCall, rebac);
       entries.push({
         module: mod.name,
         kind: "job",

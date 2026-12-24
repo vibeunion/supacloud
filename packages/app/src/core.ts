@@ -62,6 +62,7 @@ export type {
   ModuleFabricNamingConventions,
   ModuleFabricSpec,
   ModuleFabricVerifyCommandGovernanceRule,
+  ModuleFabricVerifyRebacGovernanceRule,
   ModuleFabricVerifyRule,
   ModuleFabricWeaveRule,
   OperationAspectContext,

@@ -84,6 +84,28 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
   createTimeoutAspect: { effectKind: "interceptor", role: "timeout" },
   defaultTimeoutAspect: { effectKind: "interceptor", role: "timeout" },
   createRoutePermissionAspect: { effectKind: "guard", role: "authz" },
+  rebacGuardAspect: {
+    effectKind: "guard",
+    role: "authz",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "application",
+    deps: ["RESOURCE_AUTHZ_EXPLAIN_PORT"],
+    intrinsicEligibility: {
+      requireAuth: true,
+      forbidInsideTransaction: true,
+    },
+  },
+  createRebacGuardAspect: {
+    effectKind: "guard",
+    role: "authz",
+    optionsStrategy: "merge",
+    inheritable: true,
+    intrinsicEligibility: {
+      requireAuth: true,
+      forbidInsideTransaction: true,
+    },
+  },
   createCacheInvalidationAspect: {
     effectKind: "observer",
     role: "custom",
@@ -107,6 +129,8 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
   "createCompiledRedactorAspect",
   "createTimeoutAspect",
   "createRoutePermissionAspect",
+  "rebacGuardAspect",
+  "createRebacGuardAspect",
   "createCacheInvalidationAspect",
   "createContractAspect",
   "createMetricsAspect",

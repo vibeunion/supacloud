@@ -14,14 +14,20 @@ import {
   Controller,
   Get,
   RequirePermission,
+  RESOURCE_AUTHZ_EXPLAIN_PORT,
   createBatchResourcePermissionChecker,
   createCommandAuthzAuthorizer,
+  createRebacGuardAspect,
   createResourcePermissionGuard,
   createSqlBatchAuthzPort,
   createSqlExplainAuthzPort,
   createSqlResourceSubjectsPort,
+  extractRebacDomainIdFromAspectInput,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
   normalizeAuthzExplanation,
   normalizeAuthzResourceSubjects,
+  rebacGuardAspect,
   formatAuthzDenyRemediation,
   getRequiredPermissionMeta,
   mapGovernanceError,
@@ -498,6 +504,125 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
     expect(snap.effectiveDomainId).toBe(CASE_ID);
     expect(snap.subjects[0]?.membershipId).toBe("m_owner");
     expect(snap.denies[0]?.permissionOverride).toBe("report:write");
+  });
+
+  test("rebacGuardAspect exposes static DI metadata, merges target permission, extracts domainId, preserves identity, and denies with 403", async () => {
+    const staticMeta = getStaticAspectMeta(rebacGuardAspect);
+    expect(staticMeta).toEqual({
+      effectKind: "guard",
+      role: "authz",
+      optionsStrategy: "merge",
+      inheritable: true,
+      eligibility: {
+        requireAuth: true,
+        forbidInsideTransaction: true,
+      },
+    });
+    const diMeta = getInjectableAspectMeta(rebacGuardAspect);
+    expect(diMeta?.scope).toBe("application");
+    expect(diMeta?.deps).toEqual([RESOURCE_AUTHZ_EXPLAIN_PORT]);
+
+    // Domain ID extraction across params, body, query, flat object, and staticDomainId
+    expect(extractRebacDomainIdFromAspectInput({ params: { caseId: "c_param" } }, "caseId")).toBe("c_param");
+    expect(extractRebacDomainIdFromAspectInput({ body: { caseId: "c_body" } }, "caseId")).toBe("c_body");
+    expect(extractRebacDomainIdFromAspectInput({ query: { caseId: "c_query" } }, "caseId")).toBe("c_query");
+    expect(extractRebacDomainIdFromAspectInput({ caseId: "c_flat" }, "caseId")).toBe("c_flat");
+    expect(extractRebacDomainIdFromAspectInput({ params: { caseId: "ignored" } }, "caseId", "*")).toBe("*");
+
+    const calls: Array<{ permission: string; domainType: string; domainId: string; requestId?: string }> = [];
+    let allow = true;
+    const port = {
+      async explainAccess(req: { permission: string; domainType: string; domainId: string; requestId?: string }) {
+        calls.push(req);
+        return {
+          allowed: allow,
+          status: allow ? 200 : 403,
+          denyReason: allow ? "granted" : "missing_resource_relation",
+          permission: req.permission,
+          domainType: req.domainType,
+          domainId: req.domainId,
+          resourceExistsInTenant: true,
+          permissions: allow ? [req.permission] : ["case:read"],
+          capabilities: allow ? { [req.permission]: true } : { "case:read": true },
+          activeRoles: ["lab_operator"],
+          matchedRelations: allow ? ["owner"] : [],
+          requiredRelations: ["owner"],
+          requiredRoles: ["lab_operator"],
+          grantableByRoles: ["example_admin"],
+          expiredGrantAt: allow ? undefined : "2026-12-01T00:00:00.000Z",
+          inheritedFrom: { domainType: "case", domainId: CASE_ID },
+        };
+      },
+    };
+
+    const instance = rebacGuardAspect({ domainType: "case", resourceParam: "caseId" }).instantiate(port);
+    const sentinel = { rows: [1, 2, 3] };
+    const scope: Record<string, unknown> = {};
+    const result = await instance(
+      {
+        kind: "route",
+        name: "GET /cases/:caseId",
+        input: { params: { caseId: CASE_ID } },
+        request: new Request("http://localhost/cases/case_1", {
+          headers: { "x-request-id": "req_rebac_1" },
+        }),
+        scope,
+        target: Object.freeze({
+          kind: "route" as const,
+          name: "GET /cases/:caseId",
+          module: "cases",
+          moduleTags: Object.freeze([]),
+          permission: "case:read",
+        }),
+      },
+      async () => sentinel,
+    );
+    expect(result).toBe(sentinel);
+    expect(calls[0]).toEqual({
+      permission: "case:read",
+      domainType: "case",
+      domainId: CASE_ID,
+      requestId: "req_rebac_1",
+    });
+    expect((scope["authz"] as AuthzGuardOutcome).explanation.permission).toBe("case:read");
+
+    // Denial blocks next() with structured AuthzDeniedError
+    allow = false;
+    let nextCalled = false;
+    const directAspect = createRebacGuardAspect(port, {
+      domainType: "case",
+      permission: "case:export",
+      staticDomainId: "*",
+    });
+    await expect(
+      directAspect(
+        { kind: "job", name: "cases.export", input: {} },
+        async () => {
+          nextCalled = true;
+          return sentinel;
+        },
+      ),
+    ).rejects.toBeInstanceOf(AuthzDeniedError);
+    expect(nextCalled).toBe(false);
+    expect(calls[1]).toEqual({
+      permission: "case:export",
+      domainType: "case",
+      domainId: "*",
+    });
+
+    // Missing domainType / permission fail closed with AuthzInputInvalidError
+    await expect(
+      createRebacGuardAspect(port, { permission: "case:read" })(
+        { kind: "route", name: "GET /x", input: {} },
+        async () => sentinel,
+      ),
+    ).rejects.toBeInstanceOf(AuthzInputInvalidError);
+    await expect(
+      createRebacGuardAspect(port, { domainType: "case" })(
+        { kind: "route", name: "GET /x", input: {} },
+        async () => sentinel,
+      ),
+    ).rejects.toBeInstanceOf(AuthzInputInvalidError);
   });
 
 });

@@ -259,6 +259,7 @@ export type {
   ModuleFabricNode,
   ModuleFabricVerifyNode,
   NamingConventionsConfig,
+  RebacOperationContractNode,
   CachedModuleEntry,
   CheckProjectResult,
   CommandExecutionCapabilities,
@@ -492,6 +493,14 @@ export type {
   SkippedAspectAxiom,
   TrustAxiomsManifest,
 } from "./trust-axioms";
+export {
+  REBAC_ASPECT_NAMES,
+  resolveOperationRebacInspection,
+  tryParseZModelRebacSpec,
+  validateRebacOperationContracts,
+  validateRebacZModelCatalog,
+} from "./rebac-governance";
+export type { OperationRebacInspection } from "./rebac-governance";
 export {
   BUILTIN_ASPECT_FACTORY_NAMES,
   BUILTIN_ASPECT_INTRINSIC_META,

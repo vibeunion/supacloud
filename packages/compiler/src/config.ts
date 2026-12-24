@@ -384,8 +384,37 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
           ...(roa.methods ? { methods: [...roa.methods] } : {}),
           ...(roa.requireAspects ? { requireAspects: [...roa.requireAspects] } : {}),
           ...(roa.requireRoles ? { requireRoles: [...roa.requireRoles] } : {}),
+          ...(roa.skipPublicRoutes !== undefined ? { skipPublicRoutes: roa.skipPublicRoutes } : {}),
+          ...(roa.exemptCommandBoundRoutes !== undefined ? { exemptCommandBoundRoutes: roa.exemptCommandBoundRoutes } : {}),
           severity,
         });
+      }
+      if (fabric.verify.requireRebacGovernance) {
+        const rrg = fabric.verify.requireRebacGovernance === true ? {} : fabric.verify.requireRebacGovernance;
+        if (rrg.requireCommandPermission !== false) {
+          architectureRules.push({
+            id: `fabric:${fabricId}:rebac-commands`,
+            kind: "require-command-governance",
+            ...(modules ? { modules } : {}),
+            ...(tags ? { matchTags: tags } : {}),
+            requirePermission: true,
+            severity,
+          });
+        }
+        if (rrg.requireRouteAuthzAspect !== false) {
+          architectureRules.push({
+            id: `fabric:${fabricId}:rebac-routes`,
+            kind: "require-operation-aspects",
+            ...(modules ? { modules } : {}),
+            ...(tags ? { matchTags: tags } : {}),
+            targets: ["route"],
+            ...(rrg.routeMethods && rrg.routeMethods.length > 0 ? { methods: [...rrg.routeMethods] } : {}),
+            requireRoles: ["authz"],
+            skipPublicRoutes: true,
+            exemptCommandBoundRoutes: true,
+            severity,
+          });
+        }
       }
       const namingConventionRules = fabric.verify.namingConventions;
       for (const [idx, nc] of (isNamingConventionRuleList(namingConventionRules) ? namingConventionRules : []).entries()) {
@@ -599,8 +628,35 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
           ...(roa.methods ? { methods: [...roa.methods] } : {}),
           ...(roa.requireAspects ? { requireAspects: [...roa.requireAspects] } : {}),
           ...(roa.requireRoles ? { requireRoles: [...roa.requireRoles] } : {}),
+          ...(roa.skipPublicRoutes !== undefined ? { skipPublicRoutes: roa.skipPublicRoutes } : {}),
+          ...(roa.exemptCommandBoundRoutes !== undefined ? { exemptCommandBoundRoutes: roa.exemptCommandBoundRoutes } : {}),
           severity,
         });
+      }
+      if (fabric.verify.requireRebacGovernance) {
+        const rrg = fabric.verify.requireRebacGovernance === true ? {} : fabric.verify.requireRebacGovernance;
+        if (rrg.requireCommandPermission !== false) {
+          architectureRules.push({
+            id: `module-fabric:${mod.name}:rebac-commands`,
+            kind: "require-command-governance",
+            modules: targetModules,
+            requirePermission: true,
+            severity,
+          });
+        }
+        if (rrg.requireRouteAuthzAspect !== false) {
+          architectureRules.push({
+            id: `module-fabric:${mod.name}:rebac-routes`,
+            kind: "require-operation-aspects",
+            modules: targetModules,
+            targets: ["route"],
+            ...(rrg.routeMethods && rrg.routeMethods.length > 0 ? { methods: [...rrg.routeMethods] } : {}),
+            requireRoles: ["authz"],
+            skipPublicRoutes: true,
+            exemptCommandBoundRoutes: true,
+            severity,
+          });
+        }
       }
       const namingConventionRules = fabric.verify.namingConventions;
       for (const [idx, nc] of (isNamingConventionRuleList(namingConventionRules) ? namingConventionRules : []).entries()) {
@@ -1346,6 +1402,7 @@ function validateGovernanceConfig(config: {
             "forbidDependOnModulesWithTags",
             "requireCommandGovernance",
             "requireOperationAspects",
+            "requireRebacGovernance",
             "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
@@ -1404,6 +1461,32 @@ function validateGovernanceConfig(config: {
         if (verify["requireOperationAspects"] !== undefined) {
           if (!Array.isArray(verify["requireOperationAspects"])) {
             throw new Error(`fabrics "${fabricId}" verify.requireOperationAspects must be an array.`);
+          }
+        }
+        if (verify["requireRebacGovernance"] !== undefined) {
+          const rrg = verify["requireRebacGovernance"];
+          if (typeof rrg !== "boolean") {
+            if (
+              !isPlainRecord(rrg)
+              || Object.keys(rrg).some((k) => !["requireCommandPermission", "requireRouteAuthzAspect", "routeMethods"].includes(k))
+            ) {
+              throw new Error(`fabrics "${fabricId}" verify.requireRebacGovernance must be a boolean or plain object with requireCommandPermission, requireRouteAuthzAspect, routeMethods.`);
+            }
+            for (const bKey of ["requireCommandPermission", "requireRouteAuthzAspect"] as const) {
+              if (rrg[bKey] !== undefined && typeof rrg[bKey] !== "boolean") {
+                throw new Error(`fabrics "${fabricId}" verify.requireRebacGovernance.${bKey} must be boolean.`);
+              }
+            }
+            if (rrg["routeMethods"] !== undefined) {
+              const rm = rrg["routeMethods"];
+              if (
+                !Array.isArray(rm)
+                || rm.length === 0
+                || (rm as unknown[]).some((m) => typeof m !== "string" || !VALID_HTTP_METHODS.has(m as RouteNode["method"]))
+              ) {
+                throw new Error(`fabrics "${fabricId}" verify.requireRebacGovernance.routeMethods must be a non-empty array of valid uppercase HTTP methods.`);
+              }
+            }
           }
         }
         if (verify["namingConventions"] !== undefined && isNamingConventionRuleList(verify["namingConventions"])) {

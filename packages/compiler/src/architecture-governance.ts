@@ -131,6 +131,8 @@ export type ArchitectureRule =
       readonly methods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
       readonly requireAspects?: readonly string[];
       readonly requireRoles?: readonly AspectSemanticRole[];
+      readonly skipPublicRoutes?: boolean;
+      readonly exemptCommandBoundRoutes?: boolean;
       readonly severity?: "error" | "warn";
       readonly message?: string;
     }
@@ -1200,6 +1202,17 @@ export function lintArchitectureRules(input: {
           for (const ctrl of mod.controllers) {
             for (const route of ctrl.routes) {
               if (methodSet && !methodSet.has(route.method)) continue;
+              const featureTransition = featureTransitionForRoute(mod, ctrl, route);
+              const boundCmdRef = route.command ?? featureTransition?.command;
+              if (rule.exemptCommandBoundRoutes === true && boundCmdRef !== undefined) continue;
+              if (rule.skipPublicRoutes === true) {
+                const boundCmd = boundCmdRef === undefined
+                  ? undefined
+                  : mod.commands.find((c) => c.className === boundCmdRef || c.name === boundCmdRef);
+                const effectivePerm = route.permission ?? boundCmd?.permission ?? featureTransition?.permission;
+                const effectiveAuth = route.auth ?? (effectivePerm === undefined ? "public" : "permission");
+                if (effectiveAuth === "public") continue;
+              }
               verifyAspects(
                 `route ${route.method} ${route.path} on "${ctrl.className}"`,
                 [...modAspects, ...(route.aspects ?? [])],

@@ -179,7 +179,20 @@ export interface FabricVerifyConfig {
     readonly methods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
     readonly requireAspects?: readonly string[];
     readonly requireRoles?: readonly AspectSemanticRole[];
+    readonly skipPublicRoutes?: boolean;
+    readonly exemptCommandBoundRoutes?: boolean;
   }[];
+  /**
+   * Shorthand ReBAC v1.2 governance bundle: enforces command permission declarations (`SC4202`)
+   * and requires non-public, non-command-bound routes to weave an `authz`-role static aspect (`SC4241`).
+   */
+  readonly requireRebacGovernance?:
+    | boolean
+    | {
+        readonly requireCommandPermission?: boolean;
+        readonly requireRouteAuthzAspect?: boolean;
+        readonly routeMethods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
+      };
   /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
   readonly forbidControllerWriteSql?: boolean;
   /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
@@ -680,6 +693,17 @@ export type RouteReturnProvenanceNode =
       readonly events: Readonly<Record<string, RouteReturnProvenanceNode>>;
     };
 
+export interface RebacOperationContractNode {
+  readonly domainType?: string;
+  readonly permission?: string;
+  readonly resourceParam?: string;
+  readonly staticDomainId?: string;
+  readonly forbiddenCode?: string;
+  readonly source: "aspect" | "decorator";
+  readonly file?: string;
+  readonly line?: number;
+}
+
 export interface RouteNode {
   permission?: string;
   /** Explicit auth classification; public/authenticated routes may omit permission. */
@@ -757,6 +781,8 @@ export interface RouteNode {
   aspects?: AspectRefNode[];
   /** Explicit audit-justified skips for configured default aspects. */
   skipAspects?: AspectSkipNode[];
+  /** Optional ReBAC contract metadata parsed from `@RequirePermission(...)`. */
+  rebac?: RebacOperationContractNode;
 }
 
 export interface ControllerNode {
@@ -784,6 +810,8 @@ export interface ControllerNode {
   aspects?: AspectRefNode[];
   /** Explicit controller-level skipAspects cascaded onto every route of this controller. */
   skipAspects?: AspectSkipNode[];
+  /** Optional ReBAC contract metadata parsed from class-level `@RequirePermission(...)`. */
+  rebac?: RebacOperationContractNode;
   routes: RouteNode[];
   file: string;
   importPath: string;
@@ -811,6 +839,8 @@ export interface CommandNode {
   aspects?: AspectRefNode[];
   /** Explicit audit-justified skips for configured default aspects. */
   skipAspects?: AspectSkipNode[];
+  /** Optional ReBAC contract metadata parsed from `@RequirePermission(...)`. */
+  rebac?: RebacOperationContractNode;
   /** Marks this command as experimental (`SC4039`). */
   experimental?: string;
 }
@@ -859,6 +889,8 @@ export interface JobNode {
   uses?: InfraResourceUseRef[];
   aspects?: AspectRefNode[];
   skipAspects?: AspectSkipNode[];
+  /** Optional ReBAC contract metadata parsed from `@RequirePermission(...)`. */
+  rebac?: RebacOperationContractNode;
   /** Declarative cron schedule from @Schedule(...) or @Job({ schedule }). */
   schedule?: JobScheduleNode;
   /** Marks this job as experimental (`SC4039`). */

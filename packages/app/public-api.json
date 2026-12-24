@@ -424,6 +424,11 @@
       "signature": "export declare function createHeaderInterceptor(headers: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)): HttpInterceptorFn;"
     },
     {
+      "name": "createRebacGuardAspect",
+      "kind": "value",
+      "signature": "export declare function createRebacGuardAspect(port: AuthzExplainPort, config?: RebacGuardAspectConfig): Aspect;"
+    },
+    {
       "name": "createResourcePermissionGuard",
       "kind": "value",
       "signature": "export declare function createResourcePermissionGuard(port: AuthzExplainPort, options?: ResourcePermissionGuardOptions): (input: CheckResourcePermissionInput) => Promise<AuthzGuardOutcome>;"
@@ -682,6 +687,11 @@
       "name": "ExistingProvider",
       "kind": "type",
       "signature": "export interface ExistingProvider<T = unknown> extends BaseProvider {\n    provide: Token<T>;\n    useExisting: Token<T>;\n}"
+    },
+    {
+      "name": "extractRebacDomainIdFromAspectInput",
+      "kind": "value",
+      "signature": "export declare function extractRebacDomainIdFromAspectInput(input: unknown, resourceParam?: string, staticDomainId?: string): string;"
     },
     {
       "name": "FactoryProvider",
@@ -1354,9 +1364,14 @@
       "signature": "export interface ModuleFabricVerifyCommandGovernanceRule {\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n}"
     },
     {
+      "name": "ModuleFabricVerifyRebacGovernanceRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricVerifyRebacGovernanceRule {\n    readonly requireCommandPermission?: boolean;\n    readonly requireRouteAuthzAspect?: boolean;\n    readonly routeMethods?: readonly StaticAspectHttpMethod[];\n}"
+    },
+    {
       "name": "ModuleFabricVerifyRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "ModuleFabricWeaveRule",
@@ -1592,6 +1607,16 @@
       "name": "readRoutePermissionMetadata",
       "kind": "value",
       "signature": "export declare function readRoutePermissionMetadata(metadata: unknown): RoutePermissionMetadata;"
+    },
+    {
+      "name": "rebacGuardAspect",
+      "kind": "value",
+      "signature": "export declare const rebacGuardAspect: InjectableAspectFactory<RebacGuardAspectConfig, readonly [typeof RESOURCE_AUTHZ_EXPLAIN_PORT]>;"
+    },
+    {
+      "name": "RebacGuardAspectConfig",
+      "kind": "type",
+      "signature": "export interface RebacGuardAspectConfig extends ResourcePermissionGuardOptions {\n    readonly domainType?: string;\n    readonly permission?: string;\n    readonly resourceParam?: string;\n    readonly staticDomainId?: string;\n    readonly forbiddenCode?: string;\n    readonly scopeKey?: string;\n}"
     },
     {
       "name": "RedirectCommand",

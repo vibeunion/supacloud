@@ -16,6 +16,7 @@ import { resolveModuleBoundaries } from "./profiles";
 import { findClosestMatch } from "./util";
 import { collectModuleConsumers, collectModuleWovenAspects, dependencyFlags, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute, validateFeatureSpec } from "./feature";
+import { validateRebacOperationContracts } from "./rebac-governance";
 import { validateWebMcpInputCollisions } from "./webmcp-codegen";
 
 export const COMPILER_DIAGNOSTIC_CODES: Record<string, { code: string; docsUrl: string }> = {
@@ -218,6 +219,22 @@ COMPILER_DIAGNOSTIC_CODES["fabric-importer-violation"] = {
 COMPILER_DIAGNOSTIC_CODES["experimental-dependency-usage"] = {
   code: "SC4039",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4039`,
+};
+COMPILER_DIAGNOSTIC_CODES["rebac-missing-contract"] = {
+  code: "SC4040",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4040`,
+};
+COMPILER_DIAGNOSTIC_CODES["rebac-unknown-resource-param"] = {
+  code: "SC4041",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4041`,
+};
+COMPILER_DIAGNOSTIC_CODES["rebac-catalog-mismatch"] = {
+  code: "SC4042",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4042`,
+};
+COMPILER_DIAGNOSTIC_CODES["rebac-spec-invariant"] = {
+  code: "SC4043",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4043`,
 };
 COMPILER_DIAGNOSTIC_CODES["arch-require-naming-convention"] = {
   code: "SC4216",
@@ -1655,6 +1672,7 @@ export function validateGraph(
   if (typeof options === "object" && options.detectOrphanModules) {
     diagnostics.push(...detectOrphanModules(graph));
   }
+  diagnostics.push(...validateRebacOperationContracts(graph));
   diagnostics.push(...validateWebMcpInputCollisions(graph, typeof options === "object" ? {
     ...(options.generateWebMcp !== undefined ? { generateWebMcp: options.generateWebMcp } : {}),
     ...(options.webMcp !== undefined ? { webMcp: options.webMcp } : {}),

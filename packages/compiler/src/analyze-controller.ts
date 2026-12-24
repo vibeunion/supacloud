@@ -40,6 +40,7 @@ import {
   parseBindingOptions,
   parseInjectableOptions,
   parseObjectLiteralValues,
+  parseRequirePermissionDecorator,
   parseScopeProp,
   parseSkipAspects,
   propertyName,
@@ -1156,6 +1157,7 @@ export async function parseController(
 
   const { deps, dependencyOptions, optionalDeps, selfDeps, skipSelfDeps, hostDeps, functionalInjects, missing } = await classDeps(decl, ctx);
   const file = sourcePath(ctx.rootDir, decl.getSourceFile().fileName);
+  const controllerRebac = parseRequirePermissionDecorator(decl, file);
   if (missing) {
     warn(ctx, "missing-deps", `controller ${decl.name?.text} 的部分构造依赖无法静态解析`, file, lineOf(decl));
   }
@@ -1185,6 +1187,13 @@ export async function parseController(
         path: routePath,
         handler: propertyName(method.name),
       };
+      const routeRebac = parseRequirePermissionDecorator(method, file);
+      if (routeRebac) {
+        route.rebac = routeRebac;
+        if (routeRebac.permission) {
+          route.permission = routeRebac.permission;
+        }
+      }
       const signature = (await ctx.checker.getSignatureFromDeclaration(method));
       const returnType = (await signature?.getReturnType());
       const resultType = returnType && (await ctx.checker.typeToString(returnType));
@@ -2095,6 +2104,7 @@ export async function parseController(
     ...(standalone ? { standalone: true } : {}),
     ...(controllerAspects.length > 0 ? { aspects: controllerAspects } : {}),
     ...(controllerSkipAspects.length > 0 ? { skipAspects: controllerSkipAspects } : {}),
+    ...(controllerRebac ? { rebac: controllerRebac } : {}),
     routes,
     file,
     importPath: modulePath(ctx.rootDir, decl.getSourceFile().fileName),

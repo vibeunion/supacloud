@@ -29,6 +29,7 @@ import {
   type ResponseSerializerTrustMode,
 } from "./route-schema-aot";
 import { featureTransitionForRoute } from "./feature";
+import { resolveOperationRebacInspection, type OperationRebacInspection } from "./rebac-governance";
 import { createSemanticSnapshot, type SemanticSnapshot } from "./semantic";
 import { buildTrustAxiomsManifest, type TrustAxiomsManifest } from "./trust-axioms";
 import { joinRoutePaths } from "./util";
@@ -701,6 +702,8 @@ export interface AspectOperationInspection {
   readonly skippedAspects: ReadonlyArray<{ readonly name: string; readonly reason: string }>;
   /** Static aspect bindings in effective execution order. */
   readonly aspectProvenance?: readonly AspectBindingProvenance[];
+  /** Effective ReBAC contract metadata resolved from aspects, decorators, or bound commands. */
+  readonly rebac?: OperationRebacInspection;
 }
 
 export interface AspectInspectionReport {
@@ -797,6 +800,12 @@ export function inspectApplicationAspects(
           ...collectAspectProvenance("route", route.aspects, defaultRouteSet),
           ...collectAspectProvenance("command", boundCommand?.aspects, defaultCommandSet),
         ];
+        const rebac = resolveOperationRebacInspection({
+          kind: "route",
+          module: mod,
+          controller: ctrl,
+          route,
+        });
         operations.push({
           module: mod.name,
           kind: "route",
@@ -807,6 +816,7 @@ export function inspectApplicationAspects(
           effectiveStages: plan?.stages ?? ["handler"],
           skippedAspects: (route.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
           ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
+          ...(rebac !== undefined ? { rebac } : {}),
         });
       }
     }
@@ -817,6 +827,11 @@ export function inspectApplicationAspects(
         ...collectAspectProvenance("module", mod.aspects),
         ...collectAspectProvenance("command", cmd.aspects, defaultCommandSet),
       ];
+      const rebac = resolveOperationRebacInspection({
+        kind: "command",
+        module: mod,
+        command: cmd,
+      });
       operations.push({
         module: mod.name,
         kind: "command",
@@ -827,6 +842,7 @@ export function inspectApplicationAspects(
         effectiveStages: plan?.stages ?? ["handler"],
         skippedAspects: (cmd.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
         ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
+        ...(rebac !== undefined ? { rebac } : {}),
       });
     }
     for (const job of mod.jobs ?? []) {
@@ -836,6 +852,11 @@ export function inspectApplicationAspects(
         ...collectAspectProvenance("module", mod.aspects),
         ...collectAspectProvenance("job", job.aspects, defaultJobSet),
       ];
+      const rebac = resolveOperationRebacInspection({
+        kind: "job",
+        module: mod,
+        job,
+      });
       operations.push({
         module: mod.name,
         kind: "job",
@@ -846,6 +867,7 @@ export function inspectApplicationAspects(
         effectiveStages: plan?.stages ?? ["handler"],
         skippedAspects: (job.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
         ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
+        ...(rebac !== undefined ? { rebac } : {}),
       });
     }
   }
@@ -907,6 +929,9 @@ export function formatAspectInspectionText(report: AspectInspectionReport): stri
     lines.push(`      onion: ${op.effectiveStages.join(" -> ")}`);
     if (op.aspectProvenance && op.aspectProvenance.length > 0) {
       lines.push(`      bindings: ${op.aspectProvenance.map(formatAspectProvenanceItem).join(" -> ")}`);
+    }
+    if (op.rebac) {
+      lines.push(`      rebac: domain=${op.rebac.domainType ?? "(unset)"} permission=${op.rebac.permission} param=${op.rebac.resourceParam} via=${op.rebac.enforcement}`);
     }
     if (op.skippedAspects.length > 0) {
       lines.push(`      skipped: ${op.skippedAspects.map((s) => `${s.name} (reason: ${s.reason})`).join("; ")}`);

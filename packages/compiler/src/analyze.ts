@@ -84,6 +84,7 @@ import {
   parseJobInteger,
   parseJobOptions,
   parseModuleInfraResources,
+  parseRequirePermissionDecorator,
   parseSingleAspectElement,
   parseSkipAspects,
   propertyName,
@@ -1220,7 +1221,9 @@ async function parseModule(
           ctx,
           `command ${cls.name?.text ?? "<anonymous>"}`,
         );
-        const permission = stringLiteralProp(meta, "permission");
+        const cmdFile = sourcePath(ctx.rootDir, cls.getSourceFile().fileName);
+        const cmdRebac = parseRequirePermissionDecorator(cls, cmdFile);
+        const permission = stringLiteralProp(meta, "permission") ?? cmdRebac?.permission;
         const rpc = checkedRpc(meta, ctx);
         const branches = checkedBranches(meta, ctx);
         const branchesFallback = checkedBranchesFallback(meta, ctx);
@@ -1231,15 +1234,15 @@ async function parseModule(
           infraResourceProp(meta, "uses", ctx),
           ctx,
           `command ${commandName}`,
-          sourcePath(ctx.rootDir, cls.getSourceFile().fileName),
+          cmdFile,
           lineOf(cls),
         ));
-        rejectUndeclaredResourceUses(uses, moduleResourceNames, ctx, `command ${commandName}`, sourcePath(ctx.rootDir, cls.getSourceFile().fileName), lineOf(cls));
+        rejectUndeclaredResourceUses(uses, moduleResourceNames, ctx, `command ${commandName}`, cmdFile, lineOf(cls));
         const tenantScope = commandModeProp(meta, "tenantScope");
         commands.push({
           className: cls.name?.text ?? "<anonymous>",
           name: commandName,
-          file: sourcePath(ctx.rootDir, cls.getSourceFile().fileName),
+          file: cmdFile,
           ...(permission === undefined ? {} : { permission }),
           ...(rpc === undefined ? {} : { rpc }),
           ...(branches === undefined ? {} : { branches }),
@@ -1252,6 +1255,7 @@ async function parseModule(
           ...(uses.length > 0 ? { uses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
+          ...(cmdRebac ? { rebac: cmdRebac } : {}),
           ...(cmdExperimental ? { experimental: cmdExperimental } : {}),
         });
       }
@@ -1325,6 +1329,8 @@ async function parseModule(
         const inlineSchedProp = getProp(meta, "schedule");
         const inlineSchedObj = inlineSchedProp && ts.isObjectLiteralExpression(inlineSchedProp) ? inlineSchedProp : undefined;
         const schedule = parseScheduleObj(scheduleDec ? decoratorObjectArg(scheduleDec) : undefined) ?? parseScheduleObj(inlineSchedObj);
+        const jobFile = sourcePath(ctx.rootDir, cls.getSourceFile().fileName);
+        const jobRebac = parseRequirePermissionDecorator(cls, jobFile);
         jobs.push({
           className,
           name: stringLiteralProp(meta, "name") ?? className,
@@ -1335,9 +1341,10 @@ async function parseModule(
           ...(jobUses.length > 0 ? { uses: jobUses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
+          ...(jobRebac ? { rebac: jobRebac } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
           ...(jobExperimental ? { experimental: jobExperimental } : {}),
-          file: sourcePath(ctx.rootDir, cls.getSourceFile().fileName),
+          file: jobFile,
           line: lineOf(cls),
         });
       }
@@ -1611,6 +1618,7 @@ async function parseModuleFabric(
             "forbidDependOnModulesWithTags",
             "requireCommandGovernance",
             "requireOperationAspects",
+            "requireRebacGovernance",
             "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
@@ -1701,6 +1709,38 @@ async function parseModuleFabric(
         });
       }
       if (items.length > 0) requireOperationAspects = items;
+    }
+    let requireRebacGovernance: ModuleFabricVerifyNode["requireRebacGovernance"];
+    const rrgExpr = getProp(verifyExpr, "requireRebacGovernance");
+    if (rrgExpr) {
+      if (rrgExpr.kind === ts.SyntaxKind.TrueKeyword) {
+        requireRebacGovernance = true;
+      } else if (rrgExpr.kind === ts.SyntaxKind.FalseKeyword) {
+        requireRebacGovernance = false;
+      } else if (
+        ts.isObjectLiteralExpression(rrgExpr)
+        && rrgExpr.properties.every(
+          (prop) =>
+            ts.isPropertyAssignment(prop)
+            && !ts.isComputedPropertyName(prop.name)
+            && ["requireCommandPermission", "requireRouteAuthzAspect", "routeMethods"].includes(propertyName(prop.name)),
+        )
+      ) {
+        const requireCommandPermission = booleanProp(rrgExpr, "requireCommandPermission");
+        const requireRouteAuthzAspect = booleanProp(rrgExpr, "requireRouteAuthzAspect");
+        const routeMethods = readNonEmptyStringArray(rrgExpr, "routeMethods", `module ${moduleName} fabric.verify.requireRebacGovernance`)
+          ?.filter((m): m is RouteNode["method"] => VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]));
+        requireRebacGovernance = {
+          ...(requireCommandPermission !== undefined ? { requireCommandPermission } : {}),
+          ...(requireRouteAuthzAspect !== undefined ? { requireRouteAuthzAspect } : {}),
+          ...(routeMethods && routeMethods.length > 0 ? { routeMethods } : {}),
+        };
+      } else {
+        return reportInvalid(
+          rrgExpr,
+          `module ${moduleName} 的 fabric.verify.requireRebacGovernance 必须是布尔字面量或包含 requireCommandPermission/requireRouteAuthzAspect/routeMethods 的静态对象`,
+        );
+      }
     }
     let namingConventions: ModuleFabricVerifyNode["namingConventions"];
     const ncExpr = getProp(verifyExpr, "namingConventions");
@@ -1811,6 +1851,7 @@ async function parseModuleFabric(
       ...(forbidDependOnModulesWithTags !== undefined ? { forbidDependOnModulesWithTags } : {}),
       ...(requireCommandGovernance !== undefined ? { requireCommandGovernance } : {}),
       ...(requireOperationAspects !== undefined ? { requireOperationAspects } : {}),
+      ...(requireRebacGovernance !== undefined ? { requireRebacGovernance } : {}),
       ...(namingConventions !== undefined ? { namingConventions } : {}),
       ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),
       ...(forbidUnguardedMutationRoute !== undefined ? { forbidUnguardedMutationRoute } : {}),
