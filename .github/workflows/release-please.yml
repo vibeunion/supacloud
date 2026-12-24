@@ -199,6 +199,10 @@ jobs:
         working-directory: packages/delivery
         run: bun install --frozen-lockfile
 
+      - name: Install Edge Runtime dependencies
+        working-directory: packages/edge-runtime
+        run: bun install --frozen-lockfile
+
       - name: Install the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:

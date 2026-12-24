@@ -153,6 +153,19 @@ test('Management recovery pins source and preserves signed non-overwriting publi
   assert.doesNotMatch(recoveryUpload, /--clobber/);
 });
 
+test('Management release smoke installs Edge Runtime dependencies before proxying', () => {
+  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
+  const management = workflow.split('  publish-management-api-binaries:')[1]?.split('  publish-edge-runtime-binaries:')[0] ?? '';
+  assert.match(
+    management,
+    /- name: Install Edge Runtime dependencies\n\s+working-directory: packages\/edge-runtime\n\s+run: bun install --frozen-lockfile/,
+  );
+  assert.ok(
+    management.indexOf('name: Install Edge Runtime dependencies') <
+      management.indexOf('name: Smoke Pingap Edge Gateway to Edge Runtime proxy'),
+  );
+});
+
 const siblings = new Map([
   ['@supacloud/cli', { name: '@supacloud/cli', version: '0.14.4' }],
   ['@supacloud/contracts', { name: '@supacloud/contracts', version: '0.1.0' }],
