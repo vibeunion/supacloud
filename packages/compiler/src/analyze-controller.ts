@@ -1,5 +1,5 @@
 import * as ts from "@supacloud/db/typescript";
-import type { ControllerNode, DependencyOptions, EffectErrorMappingNode, EffectRouteNode, HandlerParamNode, FunctionalInjectNode, ProviderNode, RouteNode, Scope } from "./types";
+import type { AspectRefNode, AspectSkipNode, ControllerNode, DependencyOptions, EffectErrorMappingNode, EffectRouteNode, HandlerParamNode, FunctionalInjectNode, ProviderNode, RouteNode, Scope } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 import { isJobContextToken, isRequestContextToken, joinRoutePaths } from "./util";
 import { routeReturnProvenanceKey, routeSchemaGraphKey } from "./route-schema-aot";
@@ -17,6 +17,7 @@ import {
   booleanProp,
   canonicalRouteResponseSelector,
   classDeps,
+  collectInheritedClassAspects,
   decoratorArguments,
   decoratorName,
   decoratorsOf,
@@ -427,6 +428,7 @@ export async function parseProvider(
       ...(hostDeps.length > 0 ? { hostDeps } : {}),
       ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
       ...(injectable?.providedIn ? { providedIn: injectable.providedIn } : {}),
+      ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
       ...(cls && hasDestroyHook(cls) ? { hasOnDestroy: true } : {}),
       ...(cls && hasInitHook(cls) ? { hasOnInit: true } : {}),
       exported: exportsSet.has(className),
@@ -501,6 +503,7 @@ export async function parseProvider(
       ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
       ...(multi === undefined ? {} : { multi }),
       ...(injectable?.providedIn ? { providedIn: injectable.providedIn } : {}),
+      ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
       ...(cls && hasMethod(cls, "onDestroy") ? { hasOnDestroy: true } : {}),
       ...(cls && hasInitHook(cls) ? { hasOnInit: true } : {}),
       exported: exportsSet.has(token),
@@ -1119,8 +1122,11 @@ export async function parseController(
   if (!decl) return undefined;
   const controllerDec = findDecorator(decl, "Controller");
   if (!controllerDec) return undefined;
+  const controllerClassName = decl.name?.text ?? "<anonymous>";
   let path: string = "/";
   let standalone: boolean | undefined;
+  let controllerAspects: AspectRefNode[] = [];
+  let controllerSkipAspects: AspectSkipNode[] = [];
   const pathArg = decoratorArguments(controllerDec)[0];
   if (pathArg) {
     if (ts.isStringLiteral(pathArg)) {
@@ -1129,8 +1135,24 @@ export async function parseController(
       const p = stringLiteralProp(pathArg, "path");
       if (p) path = p;
       standalone = booleanProp(pathArg, "standalone");
+      const rawCtrlAspects = await parseAspectRefs(
+        getProp(pathArg, "aspects"),
+        ctx,
+        `controller ${controllerClassName}`,
+      );
+      controllerAspects = rawCtrlAspects.map((ref) => ({
+        ...ref,
+        binding: "explicit",
+        declaredBy: "controller",
+      }));
+      controllerSkipAspects = parseSkipAspects(
+        getProp(pathArg, "skipAspects"),
+        ctx,
+        `controller ${controllerClassName}`,
+      );
     }
   }
+  const inheritedControllerAspects = await collectInheritedClassAspects(decl, ctx);
 
   const { deps, dependencyOptions, optionalDeps, selfDeps, skipSelfDeps, hostDeps, functionalInjects, missing } = await classDeps(decl, ctx);
   const file = sourcePath(ctx.rootDir, decl.getSourceFile().fileName);
@@ -2036,6 +2058,19 @@ export async function parseController(
           );
         }
       }
+      if (inheritedControllerAspects.length > 0 || controllerAspects.length > 0) {
+        route.aspects = [
+          ...inheritedControllerAspects.map((ref) => ({ ...ref })),
+          ...controllerAspects.map((ref) => ({ ...ref })),
+          ...(route.aspects ?? []),
+        ];
+      }
+      if (controllerSkipAspects.length > 0) {
+        const routeSkipByName = new Map<string, AspectSkipNode>();
+        for (const skip of controllerSkipAspects) routeSkipByName.set(skip.name, { ...skip });
+        for (const skip of route.skipAspects ?? []) routeSkipByName.set(skip.name, skip);
+        route.skipAspects = [...routeSkipByName.values()];
+      }
       routes.push(route);
     }
   }
@@ -2045,7 +2080,7 @@ export async function parseController(
     ?? await inferDefaultControllerScope(deps, skipSelfDeps, hasOnDestroyFlag, moduleProviders, ctx);
 
   return {
-    className: decl.name?.text ?? "<anonymous>",
+    className: controllerClassName,
     path,
     scope: effectiveScope,
     deps,
@@ -2058,6 +2093,8 @@ export async function parseController(
     ...(hostDeps.length > 0 ? { hostDeps } : {}),
     ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
     ...(standalone ? { standalone: true } : {}),
+    ...(controllerAspects.length > 0 ? { aspects: controllerAspects } : {}),
+    ...(controllerSkipAspects.length > 0 ? { skipAspects: controllerSkipAspects } : {}),
     routes,
     file,
     importPath: modulePath(ctx.rootDir, decl.getSourceFile().fileName),

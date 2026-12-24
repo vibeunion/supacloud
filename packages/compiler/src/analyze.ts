@@ -27,9 +27,11 @@ import type {
   ModuleFabricNode,
   ModuleFabricVerifyNode,
   ModuleNode,
+  NamingConventionsConfig,
   ProviderNode,
   QueryNode,
   ResourceUseNode,
+  RouteAuth,
   RouteNode,
   Scope,
   StaticAspectJsonValue,
@@ -57,6 +59,7 @@ import {
   checkedCommandMode,
   checkedRpc,
   classDeps,
+  collectInheritedClassAspects,
   collectModuleRouteSchemaSkips,
   collectModuleRouteSchemas,
   commandModeProp,
@@ -609,6 +612,7 @@ async function analyzeProjectNow(
           ...(hostDeps.length > 0 ? { hostDeps } : {}),
           ...(functionalInjects.length > 0 ? { functionalInjects } : {}),
           providedIn: "root",
+          ...(injectable.experimental ? { experimental: injectable.experimental } : {}),
           ...(hasDestroyHook(classInfo.decl) ? { hasOnDestroy: true } : {}),
           ...(hasInitHook(classInfo.decl) ? { hasOnInit: true } : {}),
           exported: true,
@@ -641,6 +645,7 @@ async function analyzeProjectNow(
           const branches = checkedBranches(meta, ctx);
           const branchesFallback = checkedBranchesFallback(meta, ctx);
           const audit = stringLiteralProp(meta, "audit");
+          const experimental = stringLiteralProp(meta, "experimental")?.trim();
           const standaloneName = stringLiteralProp(meta, "name") ?? classInfo.decl.name?.text ?? name;
           const standaloneUses = (await parseInfraResourceUseRefs(
             infraResourceProp(meta, "uses", ctx),
@@ -651,6 +656,12 @@ async function analyzeProjectNow(
           ));
           rejectUndeclaredResourceUses(standaloneUses, standaloneResourceNames, ctx,
             `command ${standaloneName}`, sourcePath(ctx.rootDir, classInfo.file), lineOf(classInfo.decl));
+          const inheritedCmdAspects = await collectInheritedClassAspects(classInfo.decl, ctx);
+          const ownCmdAspects = await parseAspectRefs(
+            getProp(meta, "aspects"),
+            ctx,
+            `command ${classInfo.decl.name?.text ?? name}`,
+          );
           standaloneCommands.push({
             className: classInfo.decl.name?.text ?? name,
             name: standaloneName,
@@ -663,11 +674,8 @@ async function analyzeProjectNow(
             idempotency: checkedCommandMode(meta, "idempotency", ctx, classInfo.decl.name?.text ?? name) ?? "none",
             standalone: true,
             ...(standaloneUses.length > 0 ? { uses: standaloneUses } : {}),
-            aspects: (await parseAspectRefs(
-              getProp(meta, "aspects"),
-              ctx,
-              `command ${classInfo.decl.name?.text ?? name}`,
-            )),
+            ...(experimental ? { experimental } : {}),
+            aspects: [...inheritedCmdAspects, ...ownCmdAspects],
           });
         }
       }
@@ -1044,6 +1052,28 @@ async function parseModule(
   const tags = arrayProp(options, "tags")
     .map((el) => (ts.isStringLiteral(el) ? el.text : nodeText(el).replace(/['"]/g, "")))
     .filter(Boolean);
+  const experimental = stringLiteralProp(options, "experimental")?.trim();
+  const allowExperimental = (await ts.asyncMap(arrayProp(options, "allowExperimental"), async (el) => {
+    if (ts.isStringLiteral(el)) return el.text.trim();
+    const unwrapped = unwrapForwardRef(el);
+    if (ts.isIdentifier(unwrapped)) {
+      const decl = (await resolveDeclaration(unwrapped, ctx))[0];
+      if (decl) {
+        const known = nameByNode.get(decl);
+        if (known) return known;
+        if (ts.isClassDeclaration(decl)) {
+          const modDec = findDecorator(decl, "Module");
+          const modOpts = modDec && decoratorObjectArg(modDec);
+          const modName = modOpts && stringLiteralProp(modOpts, "name");
+          return modName ?? decl.name?.text ?? unwrapped.text;
+        }
+        if (ts.isVariableDeclaration(decl)) return variableName(decl);
+        if (ts.isFunctionDeclaration(decl) && decl.name) return decl.name.text;
+      }
+      return unwrapped.text;
+    }
+    return "";
+  })).filter(Boolean);
   const aspects = (await parseAspectRefs(
     getProp(options, "aspects"),
     ctx,
@@ -1127,6 +1157,7 @@ async function parseModule(
       ...(deps.skipSelfDeps.length > 0 ? { skipSelfDeps: deps.skipSelfDeps } : {}),
       ...(deps.hostDeps.length > 0 ? { hostDeps: deps.hostDeps } : {}),
       ...(deps.functionalInjects.length > 0 ? { functionalInjects: deps.functionalInjects } : {}),
+      ...(injectable?.experimental ? { experimental: injectable.experimental } : {}),
       ...(hasDestroyHook(decl) ? { hasOnDestroy: true } : {}),
       ...(hasInitHook(decl) ? { hasOnInit: true } : {}),
       exported: exportsSet.has(className),
@@ -1176,11 +1207,13 @@ async function parseModule(
     if (commandDec) {
       const meta = decoratorObjectArg(commandDec);
       if (meta) {
-        const aspects = (await parseAspectRefs(
+        const inheritedCmdAspects = await collectInheritedClassAspects(cls, ctx);
+        const ownCmdAspects = (await parseAspectRefs(
           getProp(meta, "aspects"),
           ctx,
           `command ${cls.name?.text ?? "<anonymous>"}`,
         ));
+        const aspects = [...inheritedCmdAspects, ...ownCmdAspects];
         const skipAspects = parseSkipAspects(
           getProp(meta, "skipAspects"),
           ctx,
@@ -1191,6 +1224,7 @@ async function parseModule(
         const branches = checkedBranches(meta, ctx);
         const branchesFallback = checkedBranchesFallback(meta, ctx);
         const audit = stringLiteralProp(meta, "audit");
+        const cmdExperimental = stringLiteralProp(meta, "experimental")?.trim();
         const commandName = stringLiteralProp(meta, "name") ?? cls.name?.text ?? "<anonymous>";
         const uses = (await parseInfraResourceUseRefs(
           infraResourceProp(meta, "uses", ctx),
@@ -1217,6 +1251,7 @@ async function parseModule(
           ...(uses.length > 0 ? { uses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
+          ...(cmdExperimental ? { experimental: cmdExperimental } : {}),
         });
       }
     }
@@ -1242,16 +1277,19 @@ async function parseModule(
             docsUrl: "https://supacloud.dev/errors/SC4007",
           });
         }
-        const aspects = (await parseAspectRefs(
+        const inheritedJobAspects = await collectInheritedClassAspects(cls, ctx);
+        const ownJobAspects = (await parseAspectRefs(
           getProp(meta, "aspects"),
           ctx,
           `job ${className}`,
         ));
+        const aspects = [...inheritedJobAspects, ...ownJobAspects];
         const skipAspects = parseSkipAspects(
           getProp(meta, "skipAspects"),
           ctx,
           `job ${className}`,
         );
+        const jobExperimental = stringLiteralProp(meta, "experimental")?.trim();
         const contract = (await parseJobOptions(meta, className, ctx));
         const jobUses = (await parseInfraResourceUseRefs(
           infraResourceProp(meta, "uses", ctx),
@@ -1297,6 +1335,7 @@ async function parseModule(
           ...(aspects.length > 0 ? { aspects } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
+          ...(jobExperimental ? { experimental: jobExperimental } : {}),
         });
       }
     }
@@ -1331,6 +1370,8 @@ async function parseModule(
     ...(moduleResourceNames.size > 0 ? { resources: [...moduleResourceNames].sort() } : {}),
     ...(aspects.length > 0 ? { aspects } : {}),
     ...(fabric ? { fabric } : {}),
+    ...(experimental ? { experimental } : {}),
+    ...(allowExperimental.length > 0 ? { allowExperimental } : {}),
     exports,
     ...(featureSpec ? { featureSpec } : {}),
   };
@@ -1454,6 +1495,49 @@ async function parseModuleFabric(
     return items;
   };
 
+  const readModuleRefArrayFrom = async (
+    containerObj: ObjectLiteralExpression,
+    key: string,
+    labelPrefix: string,
+  ): Promise<string[] | undefined | null> => {
+    const modsExpr = getProp(containerObj, key);
+    if (!modsExpr) return undefined;
+    if (!ts.isArrayLiteralExpression(modsExpr) || modsExpr.elements.length === 0) {
+      reportInvalid(modsExpr, `${labelPrefix}.${key} 必须是非空静态数组`);
+      return null;
+    }
+    const list: string[] = [];
+    for (const el of modsExpr.elements) {
+      if (ts.isStringLiteral(el) && el.text.trim()) {
+        list.push(el.text.trim());
+        continue;
+      }
+      const unwrapped = unwrapForwardRef(el);
+      if (ts.isIdentifier(unwrapped)) {
+        const decl = (await resolveDeclaration(unwrapped, ctx))[0];
+        const known = decl ? nameByNode.get(decl) : undefined;
+        if (known) {
+          list.push(known);
+          continue;
+        }
+        if (decl && ts.isClassDeclaration(decl)) {
+          const dec = findDecorator(decl, "Module");
+          const decOpts = dec && decoratorObjectArg(dec);
+          const decName = decOpts && stringLiteralProp(decOpts, "name");
+          list.push(decName ?? decl.name?.text ?? unwrapped.text);
+          continue;
+        }
+        if (decl && ts.isVariableDeclaration(decl)) {
+          list.push(variableName(decl));
+          continue;
+        }
+      }
+      reportInvalid(el, `${labelPrefix}.${key} 项必须是模块名字符串字面量或模块标识符`);
+      return null;
+    }
+    return list;
+  };
+
   let importers: ModuleFabricImporterNode | undefined;
   const importersExpr = getProp(input, "importers");
   if (importersExpr) {
@@ -1478,48 +1562,10 @@ async function parseModuleFabric(
         `module ${moduleName} 的 fabric.importers 仅支持静态属性 onlyModules、forbidModules、onlyModulesWithTags、forbidModulesWithTags、includeTransitive、message`,
       );
     }
-    const readModuleRefArray = async (key: "onlyModules" | "forbidModules"): Promise<string[] | undefined | null> => {
-      const modsExpr = getProp(importersExpr, key);
-      if (!modsExpr) return undefined;
-      if (!ts.isArrayLiteralExpression(modsExpr) || modsExpr.elements.length === 0) {
-        reportInvalid(modsExpr, `module ${moduleName} 的 fabric.importers.${key} 必须是非空静态数组`);
-        return null;
-      }
-      const list: string[] = [];
-      for (const el of modsExpr.elements) {
-        if (ts.isStringLiteral(el) && el.text.trim()) {
-          list.push(el.text.trim());
-          continue;
-        }
-        const unwrapped = unwrapForwardRef(el);
-        if (ts.isIdentifier(unwrapped)) {
-          const decl = (await resolveDeclaration(unwrapped, ctx))[0];
-          const known = decl ? nameByNode.get(decl) : undefined;
-          if (known) {
-            list.push(known);
-            continue;
-          }
-          if (decl && ts.isClassDeclaration(decl)) {
-            const dec = findDecorator(decl, "Module");
-            const decOpts = dec && decoratorObjectArg(dec);
-            const decName = decOpts && stringLiteralProp(decOpts, "name");
-            list.push(decName ?? decl.name?.text ?? unwrapped.text);
-            continue;
-          }
-          if (decl && ts.isVariableDeclaration(decl)) {
-            list.push(variableName(decl));
-            continue;
-          }
-        }
-        reportInvalid(el, `module ${moduleName} 的 fabric.importers.${key} 项必须是模块名字符串字面量或模块标识符`);
-        return null;
-      }
-      return list;
-    };
 
-    const onlyModules = await readModuleRefArray("onlyModules");
+    const onlyModules = await readModuleRefArrayFrom(importersExpr, "onlyModules", `module ${moduleName} 的 fabric.importers`);
     if (onlyModules === null) return undefined;
-    const forbidModules = await readModuleRefArray("forbidModules");
+    const forbidModules = await readModuleRefArrayFrom(importersExpr, "forbidModules", `module ${moduleName} 的 fabric.importers`);
     if (forbidModules === null) return undefined;
 
     const onlyModulesWithTags = readNonEmptyStringArray(importersExpr, "onlyModulesWithTags", `module ${moduleName} fabric.importers`);
@@ -1556,7 +1602,12 @@ async function parseModuleFabric(
           || ![
             "scope",
             "forbidImports",
+            "onlyDependOnModules",
+            "forbidDependOnModules",
+            "onlyDependOnModulesWithTags",
+            "forbidDependOnModulesWithTags",
             "requireCommandGovernance",
+            "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
             "severity",
@@ -1577,6 +1628,12 @@ async function parseModuleFabric(
       return reportInvalid(getProp(verifyExpr, "severity")!, `module ${moduleName} 的 fabric.verify.severity 必须是 "error" 或 "warn"`);
     }
     const forbidImports = readNonEmptyStringArray(verifyExpr, "forbidImports", `module ${moduleName} fabric.verify`);
+    const onlyDependOnModules = await readModuleRefArrayFrom(verifyExpr, "onlyDependOnModules", `module ${moduleName} 的 fabric.verify`);
+    if (onlyDependOnModules === null) return undefined;
+    const forbidDependOnModules = await readModuleRefArrayFrom(verifyExpr, "forbidDependOnModules", `module ${moduleName} 的 fabric.verify`);
+    if (forbidDependOnModules === null) return undefined;
+    const onlyDependOnModulesWithTags = readNonEmptyStringArray(verifyExpr, "onlyDependOnModulesWithTags", `module ${moduleName} fabric.verify`);
+    const forbidDependOnModulesWithTags = readNonEmptyStringArray(verifyExpr, "forbidDependOnModulesWithTags", `module ${moduleName} fabric.verify`);
     const forbidControllerWriteSql = booleanProp(verifyExpr, "forbidControllerWriteSql");
     const forbidUnguardedMutationRoute = booleanProp(verifyExpr, "forbidUnguardedMutationRoute");
     let requireCommandGovernance: ModuleFabricVerifyNode["requireCommandGovernance"];
@@ -1604,10 +1661,74 @@ async function parseModuleFabric(
         ...(requireAspects !== undefined ? { requireAspects } : {}),
       };
     }
+    let namingConventions: NamingConventionsConfig | undefined;
+    const ncExpr = getProp(verifyExpr, "namingConventions");
+    if (ncExpr) {
+      if (
+        !ts.isObjectLiteralExpression(ncExpr)
+        || ncExpr.properties.some(
+          (prop) =>
+            !ts.isPropertyAssignment(prop)
+            || ts.isComputedPropertyName(prop.name)
+            || ![
+              "controllerClassPattern",
+              "commandClassPattern",
+              "jobClassPattern",
+              "commandNamePrefixMode",
+              "jobNamePrefixMode",
+              "routePathPrefix",
+            ].includes(propertyName(prop.name)),
+        )
+      ) {
+        return reportInvalid(ncExpr, `module ${moduleName} 的 fabric.verify.namingConventions 必须是静态对象字面量`);
+      }
+      for (const patKey of ["controllerClassPattern", "commandClassPattern", "jobClassPattern"] as const) {
+        const patNode = getProp(ncExpr, patKey);
+        if (!patNode) continue;
+        const patText = stringLiteralProp(ncExpr, patKey)?.trim();
+        if (!patText) {
+          return reportInvalid(patNode, `module ${moduleName} 的 fabric.verify.namingConventions.${patKey} 必须是非空正则表达式字符串字面量`);
+        }
+        try {
+          new RegExp(patText);
+        } catch {
+          return reportInvalid(patNode, `module ${moduleName} 的 fabric.verify.namingConventions.${patKey} 正则表达式无效: ${patText}`);
+        }
+      }
+      for (const modeKey of ["commandNamePrefixMode", "jobNamePrefixMode"] as const) {
+        const modeNode = getProp(ncExpr, modeKey);
+        if (modeNode && stringLiteralProp(ncExpr, modeKey) !== "module") {
+          return reportInvalid(modeNode, `module ${moduleName} 的 fabric.verify.namingConventions.${modeKey} 仅支持 "module"`);
+        }
+      }
+      const routePrefixNode = getProp(ncExpr, "routePathPrefix");
+      const routePathPrefix = stringLiteralProp(ncExpr, "routePathPrefix")?.trim();
+      if (routePrefixNode && (!routePathPrefix || !routePathPrefix.startsWith("/"))) {
+        return reportInvalid(routePrefixNode, `module ${moduleName} 的 fabric.verify.namingConventions.routePathPrefix 必须是以 "/" 开头的路径前缀字符串字面量`);
+      }
+      const controllerClassPattern = stringLiteralProp(ncExpr, "controllerClassPattern")?.trim();
+      const commandClassPattern = stringLiteralProp(ncExpr, "commandClassPattern")?.trim();
+      const jobClassPattern = stringLiteralProp(ncExpr, "jobClassPattern")?.trim();
+      const commandNamePrefixMode = stringLiteralProp(ncExpr, "commandNamePrefixMode");
+      const jobNamePrefixMode = stringLiteralProp(ncExpr, "jobNamePrefixMode");
+      namingConventions = {
+        ...(controllerClassPattern ? { controllerClassPattern } : {}),
+        ...(commandClassPattern ? { commandClassPattern } : {}),
+        ...(jobClassPattern ? { jobClassPattern } : {}),
+        ...(commandNamePrefixMode === "module" ? { commandNamePrefixMode } : {}),
+        ...(jobNamePrefixMode === "module" ? { jobNamePrefixMode } : {}),
+        ...(routePathPrefix ? { routePathPrefix } : {}),
+      };
+    }
     verify = {
       ...(scopeRaw === "module" || scopeRaw === "module-and-importers" ? { scope: scopeRaw } : {}),
       ...(forbidImports !== undefined ? { forbidImports } : {}),
+      ...(onlyDependOnModules !== undefined ? { onlyDependOnModules } : {}),
+      ...(forbidDependOnModules !== undefined ? { forbidDependOnModules } : {}),
+      ...(onlyDependOnModulesWithTags !== undefined ? { onlyDependOnModulesWithTags } : {}),
+      ...(forbidDependOnModulesWithTags !== undefined ? { forbidDependOnModulesWithTags } : {}),
       ...(requireCommandGovernance !== undefined ? { requireCommandGovernance } : {}),
+      ...(namingConventions !== undefined ? { namingConventions } : {}),
       ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),
       ...(forbidUnguardedMutationRoute !== undefined ? { forbidUnguardedMutationRoute } : {}),
       ...(severityRaw === "error" || severityRaw === "warn" ? { severity: severityRaw } : {}),
@@ -1693,6 +1814,14 @@ async function parseModuleFabric(
               "target",
               "aspect",
               "operations",
+              "excludeOperations",
+              "httpMethods",
+              "pathPrefixes",
+              "operationPrefixes",
+              "auth",
+              "transactional",
+              "streaming",
+              "ifEligible",
               "before",
               "after",
               "eligibility",
@@ -1719,6 +1848,30 @@ async function parseModuleFabric(
       if (!aspectSpec) return undefined;
 
       const operations = readNonEmptyStringArray(rawEntry, "operations", label);
+      const excludeOperations = readNonEmptyStringArray(rawEntry, "excludeOperations", label);
+      const rawHttpMethods = readNonEmptyStringArray(rawEntry, "httpMethods", label);
+      if (rawHttpMethods && rawHttpMethods.some((m) => !VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]))) {
+        return reportInvalid(getProp(rawEntry, "httpMethods")!, `${label}.httpMethods 仅支持合法大写 HTTP 方法`);
+      }
+      const httpMethods = rawHttpMethods as RouteNode["method"][] | undefined;
+      const pathPrefixes = readNonEmptyStringArray(rawEntry, "pathPrefixes", label);
+      if (pathPrefixes && pathPrefixes.some((p) => !p.startsWith("/"))) {
+        return reportInvalid(getProp(rawEntry, "pathPrefixes")!, `${label}.pathPrefixes 必须以 "/" 开头`);
+      }
+      const operationPrefixes = readNonEmptyStringArray(rawEntry, "operationPrefixes", label);
+      const rawAuth = readNonEmptyStringArray(rawEntry, "auth", label);
+      if (rawAuth && rawAuth.some((a) => a !== "public" && a !== "authenticated" && a !== "permission")) {
+        return reportInvalid(getProp(rawEntry, "auth")!, `${label}.auth 仅支持 "public" | "authenticated" | "permission"`);
+      }
+      const auth = rawAuth as RouteAuth[] | undefined;
+      for (const boolKey of ["transactional", "streaming", "ifEligible"] as const) {
+        if (getProp(rawEntry, boolKey) !== undefined && booleanProp(rawEntry, boolKey) === undefined) {
+          return reportInvalid(getProp(rawEntry, boolKey)!, `${label}.${boolKey} 必须是布尔字面量`);
+        }
+      }
+      const transactional = booleanProp(rawEntry, "transactional");
+      const streaming = booleanProp(rawEntry, "streaming");
+      const ifEligible = booleanProp(rawEntry, "ifEligible");
       const before = readNonEmptyStringArray(rawEntry, "before", label);
       const after = readNonEmptyStringArray(rawEntry, "after", label);
 
@@ -1731,14 +1884,14 @@ async function parseModuleFabric(
         const rawTargets = readNonEmptyStringArray(eligExpr, "allowedTargets", `${label}.eligibility`);
         const allowedTargets = rawTargets?.filter((t): t is AspectPolicyTarget => t === "route" || t === "command" || t === "job");
         const rawMethods = readNonEmptyStringArray(eligExpr, "httpMethods", `${label}.eligibility`);
-        const httpMethods = rawMethods?.filter((m): m is RouteNode["method"] => VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]));
+        const eligHttpMethods = rawMethods?.filter((m): m is RouteNode["method"] => VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]));
         const readOnlyOnly = booleanProp(eligExpr, "readOnlyOnly");
         const forbidInsideTransaction = booleanProp(eligExpr, "forbidInsideTransaction");
         const requireIdempotency = booleanProp(eligExpr, "requireIdempotency");
         const requireAuth = booleanProp(eligExpr, "requireAuth");
         eligibility = {
           ...(allowedTargets && allowedTargets.length > 0 ? { allowedTargets } : {}),
-          ...(httpMethods && httpMethods.length > 0 ? { httpMethods } : {}),
+          ...(eligHttpMethods && eligHttpMethods.length > 0 ? { httpMethods: eligHttpMethods } : {}),
           ...(readOnlyOnly !== undefined ? { readOnlyOnly } : {}),
           ...(forbidInsideTransaction !== undefined ? { forbidInsideTransaction } : {}),
           ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
@@ -1792,6 +1945,14 @@ async function parseModuleFabric(
         target: targetRaw,
         aspect: aspectSpec,
         ...(operations !== undefined ? { operations } : {}),
+        ...(excludeOperations !== undefined ? { excludeOperations } : {}),
+        ...(httpMethods !== undefined ? { httpMethods } : {}),
+        ...(pathPrefixes !== undefined ? { pathPrefixes } : {}),
+        ...(operationPrefixes !== undefined ? { operationPrefixes } : {}),
+        ...(auth !== undefined ? { auth } : {}),
+        ...(transactional !== undefined ? { transactional } : {}),
+        ...(streaming !== undefined ? { streaming } : {}),
+        ...(ifEligible !== undefined ? { ifEligible } : {}),
         ...(before !== undefined ? { before } : {}),
         ...(after !== undefined ? { after } : {}),
         ...(eligibility !== undefined ? { eligibility } : {}),

@@ -53,12 +53,15 @@ export interface InjectableOptions {
   providedIn?: "root";
   /** Explicit constructor dependency tokens, in parameter order. */
   deps?: ProviderDep[];
+  /** Marks this provider as experimental; cross-module injection requires `allowExperimental` on the consuming `@Module` (`SC4039`). */
+  experimental?: string;
 }
 
 export interface InjectableMeta {
   scope: Scope;
   providedIn?: "root";
   deps: ProviderDep[];
+  experimental?: string;
 }
 
 export type InfraResourceKind = "database" | "bucket" | "queue" | "config" | "secret";
@@ -102,16 +105,22 @@ export interface ModuleOptions {
   aspects?: Array<Aspect | AnyAspect>;
   /** Colocated compile-time Fabric (`importers`, `verify`, `weave`) owned by this module. */
   fabric?: ModuleFabricSpec;
+  /** Marks this module as experimental; cross-module imports require `allowExperimental` on the importing `@Module` (`SC4039`). */
+  experimental?: string;
+  /** Explicit opt-in list of experimental module, provider, or aspect names (or `"*"`) permitted in this module (`SC4039`). */
+  allowExperimental?: readonly string[];
   exports?: Token[];
 }
 
-export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "tags" | "aspects" | "resources" | "fabric">> {
+export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "tags" | "aspects" | "resources" | "fabric" | "experimental" | "allowExperimental">> {
   tags?: string[];
   aspects: Array<Aspect | AnyAspect>;
   /** Present only when the module declared one or more resources. */
   resources?: Array<Type<unknown>>;
   /** Present only when the module declared a colocated compile-time Fabric. */
   fabric?: ModuleFabricSpec;
+  experimental?: string;
+  allowExperimental?: readonly string[];
   exports: Token[];
 }
 
@@ -147,6 +156,8 @@ export interface CommandOptions {
   aspects?: Array<Aspect | AnyAspect>;
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
+  /** Marks this command as experimental (`SC4039`). */
+  experimental?: string;
 }
 
 export interface CommandBranchOptions {
@@ -198,6 +209,8 @@ export interface JobOptions<
   uses?: InfraResourceUse[];
   /** Optional declarative cron schedule projected into supacloud.json backend.schedules. */
   schedule?: JobScheduleOptions;
+  /** Marks this job as experimental (`SC4039`). */
+  experimental?: string;
 }
 
 export type ScheduleOverlapPolicy = "skip" | "buffer_one" | "allow";
@@ -233,11 +246,17 @@ export type QueryMeta = QueryOptions;
 export interface ControllerMeta {
   path: string;
   standalone?: boolean;
+  aspects?: Array<Aspect | AnyAspect>;
+  skipAspects?: readonly AspectSkipDeclaration[];
 }
 
 export interface ControllerOptions {
   path?: string;
   standalone?: boolean;
+  /** Explicit static aspects cascaded onto every route in this controller (`declaredBy: "controller"`). */
+  aspects?: Array<Aspect | AnyAspect>;
+  /** Explicit audit-justified skips for configured project default aspects across every route in this controller. */
+  skipAspects?: readonly AspectSkipDeclaration[];
 }
 
 export type CanActivateFn<TContext = import("./route_pipeline").RoutePipelineContext> = (
@@ -415,6 +434,7 @@ export function Injectable(options: InjectableOptions = {}): ClassDecorator {
       scope: options.scope ?? DEFAULT_SCOPE,
       ...(options.providedIn === undefined ? {} : { providedIn: options.providedIn }),
       deps: options.deps ?? [],
+      ...(options.experimental !== undefined ? { experimental: options.experimental } : {}),
     };
     defineMetadata(target, INJECTABLE_METADATA, meta);
   };
@@ -566,6 +586,8 @@ export function Module(options: ModuleOptions): ClassDecorator {
       jobs: options.jobs ?? [],
       queries: options.queries ?? [],
       ...(options.resources ? { resources: options.resources } : {}),
+      ...(options.experimental !== undefined ? { experimental: options.experimental } : {}),
+      ...(options.allowExperimental !== undefined ? { allowExperimental: [...options.allowExperimental] } : {}),
       ...(options.fabric ? { fabric: options.fabric } : {}),
       aspects: options.aspects ?? [],
       exports: options.exports ?? [],

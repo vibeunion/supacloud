@@ -72,8 +72,17 @@ export interface AspectTargetContractConfig {
 
 export interface AspectPolicyMatchConfig {
   readonly modules?: readonly string[];
+  readonly excludeModules?: readonly string[];
   readonly operations?: readonly string[];
+  readonly excludeOperations?: readonly string[];
   readonly tags?: readonly string[];
+  readonly excludeTags?: readonly string[];
+  readonly httpMethods?: readonly RouteNode["method"][];
+  readonly pathPrefixes?: readonly string[];
+  readonly operationPrefixes?: readonly string[];
+  readonly auth?: readonly RouteAuth[];
+  readonly transactional?: boolean;
+  readonly streaming?: boolean;
 }
 
 export interface AspectEligibilityConfig {
@@ -114,6 +123,8 @@ export interface AspectPolicyConfig extends AspectOrderConfig {
   readonly target: AspectPolicyTarget;
   readonly aspect: StaticAspectRefSpec;
   readonly match?: AspectPolicyMatchConfig;
+  /** When true, silently skips targets failing merged eligibility instead of emitting SC4035 (`AddAspectIfEligible` equivalent). */
+  readonly ifEligible?: boolean;
   readonly eligibility?: AspectEligibilityConfig;
   readonly requires?: readonly StaticAspectRefSpec[];
   readonly requireTargetContract?: AspectTargetContractConfig;
@@ -121,9 +132,26 @@ export interface AspectPolicyConfig extends AspectOrderConfig {
   readonly fabricId?: string;
 }
 
+export interface NamingConventionsConfig {
+  readonly controllerClassPattern?: string;
+  readonly commandClassPattern?: string;
+  readonly jobClassPattern?: string;
+  readonly commandNamePrefixMode?: "module";
+  readonly jobNamePrefixMode?: "module";
+  readonly routePathPrefix?: string;
+}
+
 export interface FabricVerifyConfig {
   /** Regex patterns of module specifiers forbidden across matched modules (SC4201). */
   readonly forbidImports?: readonly string[];
+  /** Restrict outbound module dependencies of matched modules to these exact module names (SC4217). */
+  readonly onlyDependOnModules?: readonly string[];
+  /** Forbid outbound module dependencies of matched modules on these exact module names (SC4217). */
+  readonly forbidDependOnModules?: readonly string[];
+  /** Restrict outbound module dependencies of matched modules to modules carrying at least one of these tags (SC4217). */
+  readonly onlyDependOnModulesWithTags?: readonly string[];
+  /** Forbid outbound module dependencies of matched modules on modules carrying any of these tags (SC4217). */
+  readonly forbidDependOnModulesWithTags?: readonly string[];
   /** Mandatory @Command governance invariants across matched modules (SC4202). */
   readonly requireCommandGovernance?: {
     readonly requirePermission?: boolean;
@@ -131,6 +159,8 @@ export interface FabricVerifyConfig {
     readonly requireIdempotency?: boolean;
     readonly requireAspects?: readonly string[];
   };
+  /** Structural class/operation/route naming convention invariants across matched modules (SC4216). */
+  readonly namingConventions?: NamingConventionsConfig;
   /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
   readonly forbidControllerWriteSql?: boolean;
   /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
@@ -143,6 +173,15 @@ export interface FabricWeaveConfig extends AspectOrderConfig {
   readonly target: AspectPolicyTarget;
   readonly aspect: StaticAspectRefSpec;
   readonly operations?: readonly string[];
+  readonly excludeOperations?: readonly string[];
+  readonly httpMethods?: readonly RouteNode["method"][];
+  readonly pathPrefixes?: readonly string[];
+  readonly operationPrefixes?: readonly string[];
+  readonly auth?: readonly RouteAuth[];
+  readonly transactional?: boolean;
+  readonly streaming?: boolean;
+  /** Weave only onto targets satisfying merged eligibility without emitting SC4035 (`AddAspectIfEligible` equivalent). */
+  readonly ifEligible?: boolean;
   readonly eligibility?: AspectEligibilityConfig;
   readonly requires?: readonly StaticAspectRefSpec[];
   readonly requireTargetContract?: AspectTargetContractConfig;
@@ -232,6 +271,20 @@ export interface AspectSkipNode {
   line?: number;
 }
 
+export type AspectOptionsStrategy = "replace" | "merge";
+
+export type AspectDeclaredBy =
+  | "defaultAspects"
+  | "aspectPolicies"
+  | "fabrics"
+  | "moduleFabric"
+  | "module"
+  | "inherited"
+  | "controller"
+  | "route"
+  | "command"
+  | "job";
+
 export interface AspectRefNode {
   /** Operation-specific factory binding, verified against the selected static boundary. */
   operation?: { kind: "route" | "command" | "job"; name: string };
@@ -247,8 +300,8 @@ export interface AspectRefNode {
   importModule?: string;
   /** Static binding provenance: project default, declarative policy/fabric, or explicit declaration. */
   binding?: "default" | "policy" | "explicit";
-  /** Where the static binding originated; defaults, policies, and fabrics are woven from supacloud.config.ts or colocated @Module({ fabric }). */
-  declaredBy?: "defaultAspects" | "aspectPolicies" | "fabrics" | "moduleFabric" | "module" | "route" | "command" | "job";
+  /** Where the static binding originated; defaults, policies, fabrics, base-class inheritance, controller cascade, or operation decorator. */
+  declaredBy?: AspectDeclaredBy;
   /** Declarative policy identifier when woven via aspectPolicies or fabrics. */
   policyId?: string;
   /** Unified Metalama-style Fabric identifier when woven via fabrics or colocated module fabric. */
@@ -257,6 +310,12 @@ export interface AspectRefNode {
   requiredBy?: string;
   /** Compile-time static JSON literal arguments when invoking a parameterized static aspect factory. */
   factoryArgs?: StaticAspectJsonValue[];
+  /** Compile-time hierarchical option cascade strategy (`"replace"` default | `"merge"` plain-object recursive merge). */
+  optionsStrategy?: AspectOptionsStrategy;
+  /** When true, propagates across `extends` derived controller/command/job classes (`[Inherited]` equivalent). */
+  inheritable?: boolean;
+  /** Marks this aspect as experimental; cross-module usage requires `allowExperimental` on consuming `@Module` (`SC4039`). */
+  experimental?: string;
   /** Intrinsic compile-time effect classification for AOT/FTL JIT pipeline unrolling. */
   effectKind?: AspectEffectKind;
   /** Intrinsic semantic role for deterministic compile-time governance without regex guessing. */
@@ -460,6 +519,8 @@ export interface ProviderNode {
   hasOnDestroy?: boolean;
   /** Class exposes an application startup hook. */
   hasOnInit?: boolean;
+  /** Marks this provider as experimental; cross-module injection requires `allowExperimental` on consuming `@Module` (`SC4039`). */
+  experimental?: string;
   exported: boolean;
   file: string;
   line: number;
@@ -674,6 +735,10 @@ export interface ControllerNode {
   functionalInjects?: FunctionalInjectNode[];
   /** Automatically registered without manual module declaration (Angular standalone controller style). */
   standalone?: boolean;
+  /** Explicit controller-level aspects cascaded onto every route of this controller. */
+  aspects?: AspectRefNode[];
+  /** Explicit controller-level skipAspects cascaded onto every route of this controller. */
+  skipAspects?: AspectSkipNode[];
   routes: RouteNode[];
   file: string;
   importPath: string;
@@ -701,6 +766,8 @@ export interface CommandNode {
   aspects?: AspectRefNode[];
   /** Explicit audit-justified skips for configured default aspects. */
   skipAspects?: AspectSkipNode[];
+  /** Marks this command as experimental (`SC4039`). */
+  experimental?: string;
 }
 
 export interface CommandBranchNode {
@@ -749,6 +816,8 @@ export interface JobNode {
   skipAspects?: AspectSkipNode[];
   /** Declarative cron schedule from @Schedule(...) or @Job({ schedule }). */
   schedule?: JobScheduleNode;
+  /** Marks this job as experimental (`SC4039`). */
+  experimental?: string;
 }
 
 /** Static provider information exposed to deployment and tooling consumers. */
@@ -975,6 +1044,10 @@ export interface ModuleNode {
   aspects?: AspectRefNode[];
   /** Colocated compile-time Fabric (`importers`, `verify`, `weave`) declared on the module. */
   fabric?: ModuleFabricNode;
+  /** Marks this module as experimental; cross-module consumption requires `allowExperimental` (`SC4039`). */
+  experimental?: string;
+  /** Explicit opt-in list of experimental module, provider, or aspect names (or `"*"`) permitted in this module (`SC4039`). */
+  allowExperimental?: string[];
   /** Exported token names. */
   exports: string[];
   featureSpec?: FeatureSpecNode;

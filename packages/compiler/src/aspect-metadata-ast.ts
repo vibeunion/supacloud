@@ -5,6 +5,7 @@ import * as ts from "@supacloud/db/typescript";
 import type {
   AspectEffectKind,
   AspectEligibilityConfig,
+  AspectOptionsStrategy,
   AspectOrderConfig,
   AspectPolicyTarget,
   AspectRefNode,
@@ -21,6 +22,9 @@ export type ExtractedAspectIntrinsicMeta = Pick<
   AspectRefNode,
   | "effectKind"
   | "role"
+  | "optionsStrategy"
+  | "inheritable"
+  | "experimental"
   | "diScope"
   | "deps"
   | "dependencyOptions"
@@ -737,6 +741,14 @@ export async function extractStaticAspectMetadataFromExpression(
   const role = rawRole && VALID_ROLES.has(rawRole as AspectSemanticRole)
     ? (rawRole as AspectSemanticRole)
     : undefined;
+  const rawOptionsStrategy = readStringProp(metaArg, "optionsStrategy");
+  const optionsStrategy: AspectOptionsStrategy | undefined =
+    rawOptionsStrategy === "replace" || rawOptionsStrategy === "merge"
+      ? rawOptionsStrategy
+      : undefined;
+  const inheritable = readBooleanProp(metaArg, "inheritable");
+  const experimentalRaw = readStringProp(metaArg, "experimental")?.trim();
+  const experimental = experimentalRaw && experimentalRaw.length > 0 ? experimentalRaw : undefined;
 
   const orderProp = getObjProp(metaArg, "order");
   const intrinsicOrder = orderProp && ts.isObjectLiteralExpression(orderProp)
@@ -783,6 +795,9 @@ export async function extractStaticAspectMetadataFromExpression(
     ...innerFactoryMeta,
     ...(effectKind ? { effectKind } : {}),
     ...(role ? { role } : {}),
+    ...(optionsStrategy ? { optionsStrategy } : {}),
+    ...(inheritable !== undefined ? { inheritable } : {}),
+    ...(experimental ? { experimental } : {}),
     ...(intrinsicOrder ? { intrinsicOrder } : {}),
     ...(intrinsicEligibility ? { intrinsicEligibility } : {}),
     ...(intrinsicTargetContract ? { intrinsicTargetContract } : {}),

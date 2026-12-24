@@ -215,6 +215,18 @@ COMPILER_DIAGNOSTIC_CODES["fabric-importer-violation"] = {
   code: "SC4037",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4037`,
 };
+COMPILER_DIAGNOSTIC_CODES["experimental-dependency-usage"] = {
+  code: "SC4039",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4039`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-require-naming-convention"] = {
+  code: "SC4216",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4216`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-module-dependency"] = {
+  code: "SC4217",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4217`,
+};
 COMPILER_DIAGNOSTIC_CODES["deprecated-route-response"] = {
   code: "SC9001",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9001`,
@@ -1378,6 +1390,115 @@ export function validateGraph(
           }
         }
       }
+    }
+  }
+
+  // Metalama [Experimental] compile-time opt-in gate (`SC4039`):
+  // Blocks cross-module imports, cross-module DI injection, and external/cross-module aspect weaving
+  // of experimental modules/providers/commands/jobs/aspects unless listed in consumer `allowExperimental`.
+  const isSameFeatureDirectory = (modFileRaw: string, candidateFileRaw: string | undefined): boolean => {
+    if (!candidateFileRaw) return false;
+    const normMod = modFileRaw.replaceAll("\\", "/").replace(/^\.\//, "");
+    const normCand = candidateFileRaw.replaceAll("\\", "/").replace(/^\.\//, "");
+    if (normMod === normCand) return true;
+    const slashIdx = normMod.lastIndexOf("/");
+    if (slashIdx <= 0) return false;
+    const modDir = normMod.slice(0, slashIdx + 1);
+    return normCand.startsWith(modDir);
+  };
+  const consumerAllowsExperimental = (
+    consumer: ModuleNode,
+    identifiers: readonly (string | undefined)[],
+  ): boolean => {
+    const allow = consumer.allowExperimental;
+    if (!allow || allow.length === 0) return false;
+    if (allow.includes("*")) return true;
+    return identifiers.some((id) => Boolean(id && allow.includes(id)));
+  };
+
+  const reportedExperimentalPairs = new Set<string>();
+  for (const targetModule of graph.modules) {
+    if (!targetModule.experimental) continue;
+    for (const edge of collectModuleConsumers(graph, targetModule)) {
+      const consumer = edge.consumer;
+      if (consumer.className === "SupaCloudRootProviders") continue;
+      if (consumerAllowsExperimental(consumer, [targetModule.name, targetModule.className])) continue;
+      const pairKey = `mod:${consumer.name}->${targetModule.name}`;
+      if (reportedExperimentalPairs.has(pairKey)) continue;
+      reportedExperimentalPairs.add(pairKey);
+      error(
+        "experimental-dependency-usage",
+        `Module "${consumer.name}" depends on experimental module "${targetModule.name}" (${targetModule.experimental}) without opting in via allowExperimental.`,
+        consumer.file,
+        consumer.line,
+        `Add allowExperimental: [${JSON.stringify(targetModule.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
+      );
+    }
+  }
+
+  for (const consumer of graph.modules) {
+    if (consumer.className === "SupaCloudRootProviders") continue;
+    const checkExperimentalDep = (
+      token: string,
+      scope: Scope,
+      flags: { self?: boolean; skipSelf?: boolean },
+      ownerFile: string,
+      ownerLine?: number,
+    ): void => {
+      const res = resolveDependency(graph, consumer, token, scope, flags);
+      if (res.kind !== "provider") return;
+      const targetProv = res.target.provider;
+      const targetMod = res.target.module;
+      if (!targetProv.experimental) return;
+      if (targetMod.name === consumer.name) return;
+      if (targetMod.className === "SupaCloudRootProviders" && isSameFeatureDirectory(consumer.file, targetProv.file)) {
+        return;
+      }
+      if (consumerAllowsExperimental(consumer, [targetProv.token, targetProv.useClass, targetMod.name, targetMod.className])) {
+        return;
+      }
+      const pairKey = `prov:${consumer.name}->${targetProv.token}`;
+      if (reportedExperimentalPairs.has(pairKey)) return;
+      reportedExperimentalPairs.add(pairKey);
+      error(
+        "experimental-dependency-usage",
+        `Module "${consumer.name}" injects experimental provider "${targetProv.token}" (${targetProv.experimental}) from "${targetMod.name}" without opting in via allowExperimental.`,
+        ownerFile,
+        ownerLine,
+        `Add allowExperimental: [${JSON.stringify(targetProv.token)}] to @Module("${consumer.name}") to explicitly opt in.`,
+      );
+    };
+
+    for (const owner of [...consumer.providers, ...consumer.controllers]) {
+      const ownerLine = "line" in owner ? owner.line : undefined;
+      for (const [idx, dep] of owner.deps.entries()) {
+        checkExperimentalDep(dep, owner.scope, dependencyFlags(owner, dep, idx), owner.file, ownerLine);
+      }
+      if ("useExisting" in owner && owner.useExisting) {
+        checkExperimentalDep(owner.useExisting, owner.scope, {}, owner.file, ownerLine);
+      }
+    }
+
+    for (const aspect of collectModuleWovenAspects(consumer)) {
+      const aspectScope = aspect.diScope ?? "application";
+      for (const [idx, dep] of (aspect.deps ?? []).entries()) {
+        checkExperimentalDep(dep, aspectScope, dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, dep, idx), consumer.file, consumer.line);
+      }
+      if (!aspect.experimental) continue;
+      const aspectLocalFile = aspect.file ?? (aspect.importPath ? `${aspect.importPath}.ts` : undefined);
+      const isSameModuleAspect = aspect.importModule === undefined && isSameFeatureDirectory(consumer.file, aspectLocalFile);
+      if (isSameModuleAspect) continue;
+      if (consumerAllowsExperimental(consumer, [aspect.name, aspect.importModule])) continue;
+      const pairKey = `asp:${consumer.name}->${aspect.name}`;
+      if (reportedExperimentalPairs.has(pairKey)) continue;
+      reportedExperimentalPairs.add(pairKey);
+      error(
+        "experimental-dependency-usage",
+        `Module "${consumer.name}" weaves experimental aspect "${aspect.name}" (${aspect.experimental}) without opting in via allowExperimental.`,
+        consumer.file,
+        consumer.line,
+        `Add allowExperimental: [${JSON.stringify(aspect.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
+      );
     }
   }
 

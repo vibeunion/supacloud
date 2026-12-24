@@ -241,7 +241,9 @@ export {
 } from "./profiles";
 export type {
   ApplicationGraph,
+  AspectDeclaredBy,
   AspectEligibilityConfig,
+  AspectOptionsStrategy,
   AspectOrderConfig,
   AspectPolicyConfig,
   AspectPolicyMatchConfig,
@@ -256,6 +258,7 @@ export type {
   ModuleFabricImporterNode,
   ModuleFabricNode,
   ModuleFabricVerifyNode,
+  NamingConventionsConfig,
   CachedModuleEntry,
   CheckProjectResult,
   CommandExecutionCapabilities,

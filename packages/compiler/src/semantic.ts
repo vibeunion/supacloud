@@ -257,6 +257,7 @@ function commandValue(command: CommandNode): unknown {
     branchesFallback: command.branchesFallback,
     uses: sortedValues(command.uses),
     aspects: aspectNames(command.aspects),
+    ...(command.experimental === undefined ? {} : { experimental: command.experimental }),
   };
 }
 
@@ -486,6 +487,8 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
         ...(controller.hostDeps ? { hostDeps: sorted(controller.hostDeps) } : {}),
         ...(controller.hasOnInit ? { hasOnInit: controller.hasOnInit } : {}),
         ...(controller.hasOnDestroy ? { hasOnDestroy: controller.hasOnDestroy } : {}),
+        ...(controller.aspects ? { aspects: aspectNames(controller.aspects) } : {}),
+        ...(controller.skipAspects ? { skipAspects: sorted(controller.skipAspects.map(s => s.name)) } : {}),
       }));
     nodes.push(node("module", moduleId, module.name, {
       name: module.name,
@@ -495,6 +498,8 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
       resources: sorted(module.resources ?? []),
       aspects: aspectNames(module.aspects),
       ...(module.fabric === undefined ? {} : { fabric: module.fabric }),
+      ...(module.experimental === undefined ? {} : { experimental: module.experimental }),
+      ...(module.allowExperimental === undefined ? {} : { allowExperimental: sorted(module.allowExperimental) }),
       featureSpec: module.featureSpec,
       ...(controllerDi.length > 0 ? { controllers: controllerDi } : {}),
     }, module.imports.map(imported => `module:${imported}`), module.name, module.file, sourceHashes));
@@ -508,6 +513,7 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
         selfDeps: provider.selfDeps, skipSelfDeps: provider.skipSelfDeps, hostDeps: provider.hostDeps,
         multi: provider.multi, providedIn: provider.providedIn, hasOnDestroy: provider.hasOnDestroy,
         hasOnInit: provider.hasOnInit, exported: provider.exported,
+        ...(provider.experimental === undefined ? {} : { experimental: provider.experimental }),
       }, provider.deps.map(dependency => `${moduleId}/provider:${dependency}`), module.name, provider.file, sourceHashes));
     }
 
@@ -553,6 +559,7 @@ export function createSemanticSnapshot(graph: ApplicationGraph, options: Semanti
         input: job.input, output: job.output, schemaKinds: job.schemaKinds, mode: job.mode,
         timeoutSec: job.timeoutSec, maxAttempts: job.maxAttempts, idempotency: job.idempotency,
         tenantScope: job.tenantScope, uses: sortedValues(job.uses), aspects: aspectNames(job.aspects),
+        ...(job.experimental === undefined ? {} : { experimental: job.experimental }),
         ...(schemaDigests === undefined ? {} : { schemaDigests }),
       }, [moduleId, ...(job.uses ?? []).map(use => `resource:${use.resource}`)], module.name, module.file, sourceHashes));
     }
