@@ -472,7 +472,12 @@ async fn round2_dynamic_release_background_routes_idempotency_gotrue_port_and_re
 async fn security_regression_s3_sigv4_fail_closed_db_dev_sessions_tail_and_signed_transform() {
     let tmp = TempDir::new().unwrap();
     let mut state = test_gateway_state(&tmp, String::new());
-    Arc::get_mut(&mut state).unwrap().storage_upstream_url.clear();
+    {
+        let st = Arc::get_mut(&mut state).unwrap();
+        st.storage_upstream_url.clear();
+        st.storage_cfg.storage_type = "file".to_owned();
+        st.storage_cfg.mount_point = tmp.path().join("native-storage");
+    }
     let gw = serve_test_router(build_data_gateway_router(state.clone())).await;
     let client = reqwest::Client::new();
 

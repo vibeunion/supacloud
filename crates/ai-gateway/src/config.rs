@@ -206,6 +206,8 @@ pub struct AiHookConfig {
     pub timeout_ms: u64,
     #[serde(default = "default_enabled")]
     pub fail_open: bool,
+    #[serde(default)]
+    pub allow_private_hooks: bool,
 }
 
 impl AiHookConfig {

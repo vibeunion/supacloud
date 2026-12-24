@@ -107,7 +107,7 @@ pub(crate) async fn build_pinned_hook_client(
     let pinned = supacloud_runtime_core::ssrf::resolve_and_pin_outbound_url(
         url,
         allow_private,
-        allow_private,
+        false,
     )
     .await?;
     if pinned.host.parse::<std::net::IpAddr>().is_ok() || pinned.resolved_addrs.is_empty() {
@@ -136,7 +136,8 @@ pub async fn invoke_pre_request_hook(
         return Ok(AiPreRequestDecision::Allow);
     };
     let timeout = Duration::from_millis(cfg.timeout_ms.clamp(100, 30_000));
-    let client = match build_pinned_hook_client(http, url, allow_private_hook_targets(), timeout).await {
+    let allow_private = cfg.allow_private_hooks || allow_private_hook_targets();
+    let client = match build_pinned_hook_client(http, url, allow_private, timeout).await {
         Ok(c) => c,
         Err(ssrf_err) => {
             metrics::counter!(
@@ -210,7 +211,7 @@ pub fn spawn_post_response_hook(
     };
     let timeout = Duration::from_millis(cfg.timeout_ms.clamp(100, 30_000));
     let token = resolved_token.filter(|s| !s.trim().is_empty());
-    let allow_private = allow_private_hook_targets();
+    let allow_private = cfg.allow_private_hooks || allow_private_hook_targets();
     executor.try_spawn(async move {
         let Ok(client) = build_pinned_hook_client(&http, &url, allow_private, timeout).await else {
             return;
@@ -228,12 +229,13 @@ pub fn spawn_shadow_report(
     http: reqwest::Client,
     report_url: Option<String>,
     resolved_token: Option<String>,
+    allow_private_hooks: bool,
     report: AiShadowReport,
 ) -> bool {
     let Some(url) = report_url.filter(|s| !s.trim().is_empty()) else {
         return false;
     };
-    let allow_private = allow_private_hook_targets();
+    let allow_private = allow_private_hooks || allow_private_hook_targets();
     executor.try_spawn(async move {
         let timeout = Duration::from_secs(5);
         let Ok(client) = build_pinned_hook_client(&http, &url, allow_private, timeout).await else {

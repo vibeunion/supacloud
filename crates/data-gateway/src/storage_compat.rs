@@ -684,7 +684,10 @@ pub async fn tus_patch(
             {
                 Ok(_) => {
                     lease_guard.defuse();
-                    state.storage_compat.tus_uploads.remove(&upload_id);
+                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
+                        upload.state = "complete".to_owned();
+                        upload.updated_at = now_epoch_secs();
+                    }
                     let _ = tokio::fs::remove_file(&meta.spool_path).await;
                 }
                 Err(err_resp) => {
@@ -723,7 +726,10 @@ pub async fn tus_patch(
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     lease_guard.defuse();
-                    state.storage_compat.tus_uploads.remove(&upload_id);
+                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
+                        upload.state = "complete".to_owned();
+                        upload.updated_at = now_epoch_secs();
+                    }
                     let _ = tokio::fs::remove_file(&meta.spool_path).await;
                 }
                 Ok(resp) => {

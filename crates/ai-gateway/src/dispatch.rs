@@ -418,10 +418,15 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         })
         .filter(|s| !s.trim().is_empty());
 
+    let allow_private =
+        cfg.allow_private_upstream || ctx.engine.registry.env_allow_private_upstream();
+    let mut effective_hooks = cfg.hooks.clone();
+    effective_hooks.allow_private_hooks |= allow_private;
+
     // Optional Rust -> Bun pre_request governance hook (zero-hop skipped when disabled)
     let mut override_upstream_id: Option<String> = None;
     let hooks_active =
-        cfg.hooks.enabled && ctx.virtual_key.as_ref().is_none_or(|vk| vk.hooks_enabled);
+        effective_hooks.enabled && ctx.virtual_key.as_ref().is_none_or(|vk| vk.hooks_enabled);
     if hooks_active {
         let hook_input = AiPreRequestHookInput {
             request_id: request_id.clone(),
@@ -434,7 +439,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
         };
         match invoke_pre_request_hook(
             ctx.http,
-            &cfg.hooks,
+            &effective_hooks,
             resolved_hook_token.as_deref(),
             &hook_input,
         )
@@ -469,9 +474,6 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
             }
         }
     }
-
-    let allow_private =
-        cfg.allow_private_upstream || ctx.engine.registry.env_allow_private_upstream();
     let selection = select_route_candidates(
         &cfg,
         ctx.project_ref,
@@ -723,6 +725,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
                         http_c,
                         report_url,
                         report_token,
+                        allow_private,
                         AiShadowReport {
                             request_id: req_id_c,
                             project_ref: proj_c,
@@ -883,7 +886,7 @@ pub async fn dispatch_ai_request(ctx: AiDispatchContext<'_>) -> Response {
             spawn_post_response_hook(
                 &ctx.engine.hook_executor,
                 ctx.http.clone(),
-                cfg.hooks.clone(),
+                effective_hooks,
                 resolved_hook_token,
                 AiPostResponseHookInput {
                     request_id,
