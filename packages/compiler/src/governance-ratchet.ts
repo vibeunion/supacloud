@@ -464,6 +464,30 @@ function compareVerifyObjectAst(
       }
     }
   }
+  const baseRrgNode = baseVerify.get("requireRebacGovernance");
+  if (baseRrgNode) {
+    const baseRrgBool = astBooleanOf(baseRrgNode);
+    const baseRrgObj = astObjectOf(baseRrgNode);
+    if (baseRrgBool === true || baseRrgObj !== undefined) {
+      const currRrgNode = currVerify.get("requireRebacGovernance");
+      const currRrgBool = currRrgNode ? astBooleanOf(currRrgNode) : undefined;
+      const currRrgObj = currRrgNode ? astObjectOf(currRrgNode) : undefined;
+      if (!currRrgNode || currRrgBool === false) {
+        pushErr("requireRebacGovernance disabled or removed");
+      } else if (currRrgObj) {
+        const baseCmdPerm = baseRrgBool === true ? true : (astBooleanOf(baseRrgObj?.get("requireCommandPermission")) ?? true);
+        const baseRouteAuthz = baseRrgBool === true ? true : (astBooleanOf(baseRrgObj?.get("requireRouteAuthzAspect")) ?? true);
+        const currCmdPerm = astBooleanOf(currRrgObj.get("requireCommandPermission")) ?? true;
+        const currRouteAuthz = astBooleanOf(currRrgObj.get("requireRouteAuthzAspect")) ?? true;
+        if (baseCmdPerm && !currCmdPerm) {
+          pushErr("requireRebacGovernance.requireCommandPermission disabled");
+        }
+        if (baseRouteAuthz && !currRouteAuthz) {
+          pushErr("requireRebacGovernance.requireRouteAuthzAspect disabled");
+        }
+      }
+    }
+  }
   const baseNc = astObjectOf(baseVerify.get("namingConventions"));
   if (baseNc && baseNc.size > 0) {
     const currNc = astObjectOf(currVerify.get("namingConventions"));
@@ -1668,6 +1692,20 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         }
         if (bv.requireCommandGovernance && !cv.requireCommandGovernance) {
           droppedSections.push("verify.requireCommandGovernance");
+        }
+        if (bv.requireRebacGovernance) {
+          const bCmdPerm = bv.requireRebacGovernance === true ? true : bv.requireRebacGovernance.requireCommandPermission !== false;
+          const bRouteAuthz = bv.requireRebacGovernance === true ? true : bv.requireRebacGovernance.requireRouteAuthzAspect !== false;
+          if (!cv.requireRebacGovernance) {
+            droppedSections.push("verify.requireRebacGovernance");
+          } else if (cv.requireRebacGovernance !== true) {
+            if (bCmdPerm && cv.requireRebacGovernance.requireCommandPermission === false) {
+              droppedSections.push("verify.requireRebacGovernance.requireCommandPermission");
+            }
+            if (bRouteAuthz && cv.requireRebacGovernance.requireRouteAuthzAspect === false) {
+              droppedSections.push("verify.requireRebacGovernance.requireRouteAuthzAspect");
+            }
+          }
         }
         if (bv.namingConventions) {
           if (!cv.namingConventions) {

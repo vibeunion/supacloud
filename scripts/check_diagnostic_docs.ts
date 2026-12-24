@@ -125,6 +125,37 @@ export class MarketingModule {}`,
 export class AiSandboxModule {}
 @Module({ name: "checkout", imports: [AiSandboxModule] })
 export class CheckoutModule {}`,
+  SC4040: `@Controller({ path: "/cases", aspects: [rebacGuardAspect({})] })
+export class CasesController {
+  @Get("/:caseId")
+  getCase() {
+    return { ok: true };
+  }
+}
+// rebacGuardAspect lacks a resolved domainType and permission.`,
+  SC4041: `@Controller({ path: "/cases", aspects: [rebacGuardAspect({ domainType: "case" })] })
+export class CasesController {
+  @Get("/:caseId", { permission: "case:read" })
+  getCase(@Param("caseId") caseId: string) {
+    return { caseId };
+  }
+}
+// Default resourceParam "id" does not match route path parameter ":caseId".`,
+  SC4042: `// schema.zmodel declares domain=case with case:read only.
+@Controller({ path: "/cases", aspects: [rebacGuardAspect({ domainType: "case", resourceParam: "caseId" })] })
+export class CasesController {
+  @Get("/:caseId", { permission: "case:unknown_action" })
+  getCase(@Param("caseId") caseId: string) {
+    return { caseId };
+  }
+}`,
+  SC4043: `model Case {
+  id String @id @default(uuid())
+  tenantId String @map("tenant_id")
+  @@meta("supacloud:rebacRoles", "viewer=case:read")
+  @@meta("supacloud:rebac", "domain=case;relations=viewer:case:read|case:delete")
+}
+// Permission "case:delete" is granted by a relation but missing from every RBAC role ceiling.`,
   SC4216: `@Module({
   name: "billing",
   controllers: [BillingResource],
@@ -924,6 +955,10 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4036") return "Satisfy the target contract required by the aspect (Effect error mappings, concrete response/output schema, command audit action, enclosing @Module tags, non-public auth, or cache/invalidation tags), or remove the aspect from that operation.";
   if (entry.code === "SC4037") return "Remove the forbidden module import, route the interaction through an authorized facade module listed in fabric.importers.onlyModules, or align the importing module tags with fabric.importers.";
   if (entry.code === "SC4039") return "Declare allowExperimental: [\"<targetName>\"] (or [\"*\"]) on the consuming @Module to explicitly opt into the experimental module, provider, or static aspect, or switch to a stable non-experimental dependency.";
+  if (entry.code === "SC4040") return "Provide both domainType and permission on rebacGuardAspect(...) (or cascade them from a fabric / @Controller via optionsStrategy: \"merge\" and route/command permission metadata).";
+  if (entry.code === "SC4041") return "Align resourceParam with a declared string path/query/body/input field name, change the field schema to accept string values, or explicitly set staticDomainId: \"*\" for collection-level checks.";
+  if (entry.code === "SC4042") return "Update domainType or permission to match the catalog declared in ZModel supacloud:rebac / supacloud:rebacRoles, or add the missing domain/permission to schema.zmodel.";
+  if (entry.code === "SC4043") return "Reconcile ZModel supacloud:rebac relations, supacloud:rebacRoles ceilings, supacloud:rebacDutyScope, and RLS policies so every declared permission is reachable and every grantable/default relation exists.";
   if (entry.code === "SC4216") return "Rename the controller, command, job, or route path prefix to conform to the configured fabric namingConventions rule.";
   if (entry.code === "SC4217") return "Remove the disallowed outbound module dependency (or apply the remove_module_import quickfix) and route cross-domain interactions through an allowed port or module layer.";
   if (entry.code === "SC4240") return "Remove the restricted import/token usage or widen allowedModules/allowedTags in the can-only-be-used-from architecture rule.";

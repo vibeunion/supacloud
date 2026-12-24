@@ -33,6 +33,7 @@ import type {
   ModuleNode,
   ProviderNode,
   QueryNode,
+  RebacOperationContractNode,
   ResourceUseNode,
   RouteNode,
   RouteReturnProvenanceNode,
@@ -2066,4 +2067,47 @@ export function warn(
     severity: "warn", code, message,
     ...(file === undefined ? {} : { file }), ...(line === undefined ? {} : { line }),
   });
+}
+
+/**
+ * Parses `@RequirePermission(permission, { domainType, resourceParam, staticDomainId, forbiddenCode })`
+ * into static ReBAC operation contract metadata for compile-time validation & inspection.
+ */
+export function parseRequirePermissionDecorator(
+  target: ts.ClassDeclaration | ts.MethodDeclaration,
+  file: string,
+): RebacOperationContractNode | undefined {
+  const dec = decoratorsOf(target).find((d) => decoratorName(d) === "RequirePermission");
+  if (!dec) return undefined;
+  const args = decoratorArguments(dec);
+  const permArg = args[0];
+  let permission: string | undefined;
+  let optsObj: ts.ObjectLiteralExpression | undefined;
+
+  if (permArg && ts.isStringLiteral(permArg) && permArg.text.trim().length > 0) {
+    permission = permArg.text.trim();
+    const secondArg = args[1];
+    if (secondArg && ts.isObjectLiteralExpression(secondArg)) {
+      optsObj = secondArg;
+    }
+  } else if (permArg && ts.isObjectLiteralExpression(permArg)) {
+    optsObj = permArg;
+    permission = stringLiteralProp(optsObj, "permission")?.trim() || undefined;
+  }
+
+  const domainType = optsObj ? stringLiteralProp(optsObj, "domainType")?.trim() || undefined : undefined;
+  const resourceParam = optsObj ? stringLiteralProp(optsObj, "resourceParam")?.trim() || undefined : undefined;
+  const staticDomainId = optsObj ? stringLiteralProp(optsObj, "staticDomainId")?.trim() || undefined : undefined;
+  const forbiddenCode = optsObj ? stringLiteralProp(optsObj, "forbiddenCode")?.trim() || undefined : undefined;
+
+  return {
+    ...(domainType !== undefined ? { domainType } : {}),
+    ...(permission !== undefined ? { permission } : {}),
+    ...(resourceParam !== undefined ? { resourceParam } : {}),
+    ...(staticDomainId !== undefined ? { staticDomainId } : {}),
+    ...(forbiddenCode !== undefined ? { forbiddenCode } : {}),
+    source: "decorator",
+    file,
+    line: lineOf(target),
+  };
 }

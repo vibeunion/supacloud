@@ -271,6 +271,15 @@ export interface ModuleFabricNamingConventionRule {
   readonly suffix?: string;
 }
 
+export interface ModuleFabricVerifyRebacGovernanceRule {
+  /** Require all `@Command` writes in matched modules to declare non-empty `permission` (`SC4202`). Defaults to `true`. */
+  readonly requireCommandPermission?: boolean;
+  /** Require non-public, non-command-bound HTTP routes in matched modules to weave an `authz` role aspect (`SC4241`). Defaults to `true`. */
+  readonly requireRouteAuthzAspect?: boolean;
+  /** Optional HTTP methods scoped for `requireRouteAuthzAspect`. */
+  readonly routeMethods?: readonly StaticAspectHttpMethod[];
+}
+
 export interface ModuleFabricVerifyRule {
   /** Scope of `verify` enforcement: `"module"` (default) or `"module-and-importers"`. */
   readonly scope?: "module" | "module-and-importers";
@@ -281,6 +290,7 @@ export interface ModuleFabricVerifyRule {
   readonly forbidDependOnModulesWithTags?: readonly string[];
   readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;
   readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];
+  readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;
   readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];
   readonly forbidControllerWriteSql?: boolean;
   readonly forbidUnguardedMutationRoute?: boolean;

@@ -16,6 +16,7 @@ import { createEditorCodeActions, toEditorDiagnostics } from "./diagnostics";
 import { applyDiagnosticFix } from "./fixes";
 import { createDependencyGraphCache } from "./incremental";
 import { createExecutionPlans, explainGraph } from "./inspect";
+import { resolveOperationRebacInspection, validateRebacZModelCatalog } from "./rebac-governance";
 import { lintRlsIndexes } from "./rls-index-lint";
 import type { ApplicationGraph, CompileOptions, DependencyGraphCache, Diagnostic, StaticAspectJsonValue } from "./types";
 import { joinRoutePaths } from "./util";
@@ -599,6 +600,45 @@ export class SupaCloudLanguageServer {
         diags.push(...lintSqlAgainstCatalog({ sourceText: content, file, catalog }));
       }
     }
+    const zmodelCandidates: string[] = [];
+    if (projectOptions?.zmodel) {
+      zmodelCandidates.push(
+        projectOptions.zmodel.startsWith("/") ? projectOptions.zmodel : resolve(analyzeRoot, projectOptions.zmodel),
+      );
+    }
+    zmodelCandidates.push(
+      resolve(analyzeRoot, "zenstack", "schema.zmodel"),
+      resolve(analyzeRoot, "prisma", "schema.zmodel"),
+      resolve(analyzeRoot, "schema.zmodel"),
+    );
+    let zmodelFile: string | undefined;
+    let zmodelText: string | undefined;
+    for (const [bufFile, bufText] of buffers.entries()) {
+      if (bufFile.endsWith(".zmodel")) {
+        zmodelFile = relative(analyzeRoot, bufFile).replaceAll("\\", "/") || "schema.zmodel";
+        zmodelText = bufText;
+        break;
+      }
+    }
+    if (!zmodelText) {
+      for (const candidate of zmodelCandidates) {
+        if (!existsSync(candidate)) continue;
+        try {
+          zmodelText = await readFile(candidate, "utf8");
+          zmodelFile = relative(analyzeRoot, candidate).replaceAll("\\", "/") || "schema.zmodel";
+          break;
+        } catch {
+          // Ignore unreadable optional zmodel during live editing.
+        }
+      }
+    }
+    if (zmodelText) {
+      diags.push(...validateRebacZModelCatalog({
+        graph,
+        zmodelText,
+        ...(zmodelFile !== undefined ? { zmodelFile } : {}),
+      }));
+    }
     return diags;
   }
 
@@ -714,6 +754,10 @@ export class SupaCloudLanguageServer {
           });
         }
       }
+      zDiags.push(...validateRebacZModelCatalog({
+        zmodelText,
+        zmodelFile: filePath,
+      }));
       this.emit("textDocument/publishDiagnostics", {
         uri,
         diagnostics: toEditorDiagnostics(zDiags),
@@ -1201,6 +1245,7 @@ export class SupaCloudLanguageServer {
           const job = (mod.jobs ?? []).find((j) => j.className === word || j.name === word);
           if (job) {
             const plan = plans.find((pl) => pl.kind === "job" && pl.module === mod.name && pl.name === job.name);
+            const rebac = resolveOperationRebacInspection({ kind: "job", module: mod, job });
             return {
               contents: {
                 kind: "markdown",
@@ -1208,6 +1253,7 @@ export class SupaCloudLanguageServer {
                   `### Background Job \`${job.name}\``,
                   `- Module: \`${mod.name}\``,
                   `- Mode: \`${job.mode}\` | Idempotency: \`${job.idempotency}\``,
+                  ...(rebac ? [`- ReBAC: \`${rebac.permission}\` on domain \`${rebac.domainType ?? "(unset)"}\` (param: \`${rebac.resourceParam}\`, via \`${rebac.enforcement}\`)`] : []),
                   ...(job.experimental ? [`- Experimental: \`${job.experimental}\``] : []),
                   ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),
                 ].join("\n"),
@@ -1246,6 +1292,7 @@ export class SupaCloudLanguageServer {
             const cmd = mod.commands.find((c) => c.className === word || c.name === word);
             if (cmd) {
               const plan = plans.find((pl) => pl.kind === "command" && pl.name === cmd.name);
+              const rebac = resolveOperationRebacInspection({ kind: "command", module: mod, command: cmd });
               return {
                 contents: {
                   kind: "markdown",
@@ -1254,6 +1301,7 @@ export class SupaCloudLanguageServer {
                     `- Module: \`${mod.name}\``,
                     `- Transaction: \`${cmd.transaction}\` | Idempotency: \`${cmd.idempotency}\``,
                     ...(cmd.permission ? [`- Permission: \`${cmd.permission}\``] : []),
+                    ...(rebac ? [`- ReBAC: \`${rebac.permission}\` on domain \`${rebac.domainType ?? "(unset)"}\` (param: \`${rebac.resourceParam}\`, via \`${rebac.enforcement}\`)`] : []),
                     ...(cmd.experimental ? [`- Experimental: \`${cmd.experimental}\``] : []),
                     ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),
                   ].join("\n"),
@@ -1271,12 +1319,14 @@ export class SupaCloudLanguageServer {
                   ? `permission: \`${route.permission}\``
                   : `auth: \`${route.auth ?? "public"}\``;
                 const bindings = (route.aspects ?? []).map(formatHoverAspect);
+                const rebac = resolveOperationRebacInspection({ kind: "route", module: mod, controller: c, route });
                 return {
                   contents: {
                     kind: "markdown",
                     value: [
                       `### Route \`${opName}\``,
                       `- Module: \`${mod.name}\` | Controller: \`${c.className}\` | ${authLabel}`,
+                      ...(rebac ? [`- ReBAC: \`${rebac.permission}\` on domain \`${rebac.domainType ?? "(unset)"}\` (param: \`${rebac.resourceParam}\`, via \`${rebac.enforcement}\`)`] : []),
                       ...(bindings.length > 0 ? [`- Aspects: ${bindings.join(" → ")}`] : []),
                       ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),
                     ].join("\n"),

@@ -8,6 +8,7 @@ import { lowerModuleFabricsFromGraph } from "./config";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { canonical } from "./delivery-files";
+import { validateRebacZModelCatalog } from "./rebac-governance";
 import { lintRlsIndexes, lintSplinterRules, type RlsIndexLintPolicyInput } from "./rls-index-lint";
 import { lintSliceHygiene } from "./slice-hygiene";
 import type { ApplicationGraph, CompileOptions, Diagnostic } from "./types";
@@ -213,6 +214,11 @@ export async function runDeepGovernanceChecks(input: {
         }
         diagnostics.push(...rlsDiagnostics);
       }
+      diagnostics.push(...validateRebacZModelCatalog({
+        graph,
+        zmodelText,
+        zmodelFile: relZmodel,
+      }));
     } catch {
       // Missing/unreadable zmodel is handled by loadCatalogFromZModel when explicitly configured.
     }
