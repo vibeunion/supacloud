@@ -309,11 +309,12 @@ pub(super) async fn handle_bucket_routes(
                     )
                     .await
                 {
-                    let msg = e.to_string();
-                    return if msg.contains("duplicate key") {
+                    let code = e.as_db_error().map(|db| db.code().code());
+                    let detail = pg_error_detail(&e);
+                    return if code == Some("23505") || detail.contains("duplicate key") {
                         storage_err(StatusCode::CONFLICT, "Duplicate", "The resource already exists")
                     } else {
-                        storage_err(StatusCode::BAD_REQUEST, "DatabaseError", msg)
+                        storage_err(StatusCode::BAD_REQUEST, "DatabaseError", detail)
                     };
                 }
                 let _ = tx.commit().await;
@@ -726,7 +727,11 @@ pub(super) async fn handle_move_or_copy(
             )
             .await
         {
-            return storage_err(StatusCode::BAD_REQUEST, "DatabaseError", e.to_string());
+            return storage_err(
+                StatusCode::BAD_REQUEST,
+                "DatabaseError",
+                pg_error_detail(&e),
+            );
         }
         if is_move {
             let _ = tx

@@ -25,7 +25,7 @@ pub async fn authorize_object_operation(
         storage_err(
             StatusCode::SERVICE_UNAVAILABLE,
             "DatabaseUnavailable",
-            e.to_string(),
+            pg_error_detail(&e),
         )
     })?;
     let claims = extract_verified_caller_claims(state, project_ref, role, headers);
@@ -37,7 +37,13 @@ pub async fn authorize_object_operation(
             &[&bucket],
         )
         .await
-        .map_err(|e| storage_err(StatusCode::BAD_REQUEST, "DatabaseError", e.to_string()))?;
+        .map_err(|e| {
+            storage_err(
+                StatusCode::BAD_REQUEST,
+                "DatabaseError",
+                pg_error_detail(&e),
+            )
+        })?;
     let Some(b_row) = bucket_row else {
         return Err(storage_err(
             StatusCode::NOT_FOUND,
@@ -137,7 +143,7 @@ pub async fn store_uploaded_file_from_disk(
             storage_err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "DatabaseUnavailable",
-                e.to_string(),
+                pg_error_detail(&e),
             )
         })?;
         let claims = extract_verified_caller_claims(state, project_ref, role, headers);
@@ -164,24 +170,7 @@ pub async fn store_uploaded_file_from_disk(
         let row = tx
             .query_one(sql, &[&bucket, &clean_key, &owner_uuid, &meta])
             .await
-            .map_err(|e| {
-                let msg = e.to_string();
-                if msg.contains("duplicate key") {
-                    storage_err(
-                        StatusCode::CONFLICT,
-                        "Duplicate",
-                        "The resource already exists",
-                    )
-                } else if msg.contains("row-level security") || msg.contains("permission denied") {
-                    storage_err(
-                        StatusCode::FORBIDDEN,
-                        "Unauthorized",
-                        "new row violates row-level security policy",
-                    )
-                } else {
-                    storage_err(StatusCode::BAD_REQUEST, "DatabaseError", msg)
-                }
-            })?;
+            .map_err(|e| map_storage_insert_error(&e))?;
         obj_id = row.get(0);
         write_physical_from_path(state, project_ref, bucket, &clean_key, spool_path).await?;
         if let Err(e) = tx.commit().await {
@@ -191,7 +180,7 @@ pub async fn store_uploaded_file_from_disk(
             return Err(storage_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "DatabaseError",
-                e.to_string(),
+                pg_error_detail(&e),
             ));
         }
     } else {
