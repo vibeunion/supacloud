@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.44.0](https://github.com/vibeunion/supacloud/compare/db-v0.43.0...db-v0.44.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,db:** add Metalama fabrics, aspect ordering/eligibility, and data-plane contracts ([#3427](https://github.com/vibeunion/supacloud/issues/3427)) ([0db5df0](https://github.com/vibeunion/supacloud/commit/0db5df0b3bc184d93dae1e032f5ffe02a73945a2))
+
+
+### Bug Fixes
+
+* **db,postgres:** bound idle app pools and reserve GoTrue connections ([#3441](https://github.com/vibeunion/supacloud/issues/3441)) ([132cf70](https://github.com/vibeunion/supacloud/commit/132cf702914f27fe7e0fdce5125e51fbbb1e8e6e))
+* **db:** accept db-zenstack 0.10 in peer range ([#3434](https://github.com/vibeunion/supacloud/issues/3434)) ([14199c2](https://github.com/vibeunion/supacloud/commit/14199c232e3461e14852688320dbcf0b3e8aba88))
+
 ## [0.43.0](https://github.com/vibeunion/supacloud/compare/db-v0.42.2...db-v0.43.0) (2026-12-24)
 
 

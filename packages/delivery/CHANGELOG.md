@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.42.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.41.0...delivery-v0.42.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,delivery:** version-gated deprecation auto-retirement (SC9001-SC9005) & migration codemods ([#3432](https://github.com/vibeunion/supacloud/issues/3432)) ([c02d350](https://github.com/vibeunion/supacloud/commit/c02d350ca9c4e7214b733d09317c643491924a79))
+
+
+### Bug Fixes
+
+* **storage,tus,release:** close 8 production storage, TUS, glibc, and web-console release defects ([#3437](https://github.com/vibeunion/supacloud/issues/3437)) ([ccfca8d](https://github.com/vibeunion/supacloud/commit/ccfca8dddc7be1a6c4795f14426bb08119abd394))
+
 ## [0.41.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.40.1...delivery-v0.41.0) (2026-12-24)
 
 

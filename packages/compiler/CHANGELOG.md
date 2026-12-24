@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.94.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.93.0...compiler-v0.94.0) (2026-12-24)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Phase 2-3 compile-time AOP & fabric alignment ([#3438](https://github.com/vibeunion/supacloud/issues/3438)) ([3da012c](https://github.com/vibeunion/supacloud/commit/3da012c22b72c170ae9b348cb43d14939c141e7d))
+* **compiler,db:** add Metalama fabrics, aspect ordering/eligibility, and data-plane contracts ([#3427](https://github.com/vibeunion/supacloud/issues/3427)) ([0db5df0](https://github.com/vibeunion/supacloud/commit/0db5df0b3bc184d93dae1e032f5ffe02a73945a2))
+* **compiler,delivery:** version-gated deprecation auto-retirement (SC9001-SC9005) & migration codemods ([#3432](https://github.com/vibeunion/supacloud/issues/3432)) ([c02d350](https://github.com/vibeunion/supacloud/commit/c02d350ca9c4e7214b733d09317c643491924a79))
+
+
+### Bug Fixes
+
+* **compiler:** extend SC9001-SC9005 auto-retirement window ([#3444](https://github.com/vibeunion/supacloud/issues/3444)) ([61c7cb3](https://github.com/vibeunion/supacloud/commit/61c7cb349a73793f60764c9d8073993682ec37bd))
+* **db:** accept db-zenstack 0.10 in peer range ([#3434](https://github.com/vibeunion/supacloud/issues/3434)) ([14199c2](https://github.com/vibeunion/supacloud/commit/14199c232e3461e14852688320dbcf0b3e8aba88))
+
 ## [0.93.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.92.2...compiler-v0.93.0) (2026-12-24)
 
 

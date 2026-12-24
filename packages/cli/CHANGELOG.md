@@ -14,6 +14,19 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.157.0](https://github.com/vibeunion/supacloud/compare/cli-v0.156.0...cli-v0.157.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,db:** add Metalama fabrics, aspect ordering/eligibility, and data-plane contracts ([#3427](https://github.com/vibeunion/supacloud/issues/3427)) ([0db5df0](https://github.com/vibeunion/supacloud/commit/0db5df0b3bc184d93dae1e032f5ffe02a73945a2))
+
+
+### Bug Fixes
+
+* **ci:** protect release merge runs from pending cancellation ([#3430](https://github.com/vibeunion/supacloud/issues/3430)) ([e438ab7](https://github.com/vibeunion/supacloud/commit/e438ab78a58546bc9503917e49e104a0040eaf43))
+* **db:** accept db-zenstack 0.10 in peer range ([#3434](https://github.com/vibeunion/supacloud/issues/3434)) ([14199c2](https://github.com/vibeunion/supacloud/commit/14199c232e3461e14852688320dbcf0b3e8aba88))
+
 ## [0.156.0](https://github.com/vibeunion/supacloud/compare/cli-v0.155.4...cli-v0.156.0) (2026-12-24)
 
 

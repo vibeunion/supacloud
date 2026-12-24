@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.76.4](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.3...web-console-v0.76.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **storage,tus,release:** close 8 production storage, TUS, glibc, and web-console release defects ([#3437](https://github.com/vibeunion/supacloud/issues/3437)) ([ccfca8d](https://github.com/vibeunion/supacloud/commit/ccfca8dddc7be1a6c4795f14426bb08119abd394))
+
 ## [0.76.3](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.2...web-console-v0.76.3) (2026-12-24)
 
 

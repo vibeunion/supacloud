@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.56.0](https://github.com/vibeunion/supacloud/compare/app-v0.55.0...app-v0.56.0) (2026-12-24)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Phase 2-3 compile-time AOP & fabric alignment ([#3438](https://github.com/vibeunion/supacloud/issues/3438)) ([3da012c](https://github.com/vibeunion/supacloud/commit/3da012c22b72c170ae9b348cb43d14939c141e7d))
+* **compiler,delivery:** version-gated deprecation auto-retirement (SC9001-SC9005) & migration codemods ([#3432](https://github.com/vibeunion/supacloud/issues/3432)) ([c02d350](https://github.com/vibeunion/supacloud/commit/c02d350ca9c4e7214b733d09317c643491924a79))
+
 ## [0.55.0](https://github.com/vibeunion/supacloud/compare/app-v0.54.0...app-v0.55.0) (2026-12-22)
 
 
