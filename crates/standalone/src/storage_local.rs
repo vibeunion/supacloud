@@ -67,7 +67,7 @@ impl LocalStorageState {
             .map(|s| s.trim().trim_end_matches('/').to_owned())
             .filter(|s| !s.is_empty());
         let tus_spool_dir = storage_root.join(".tus-spool");
-        Self {
+        let state = Self {
             pool,
             secrets: upgraded,
             storage_root,
@@ -80,7 +80,9 @@ impl LocalStorageState {
                 .no_proxy()
                 .build()
                 .expect("storage http client"),
-        }
+        };
+        crate::storage_tus_sign::hydrate_standalone_tus_uploads_sync(&state);
+        state
     }
 }
 

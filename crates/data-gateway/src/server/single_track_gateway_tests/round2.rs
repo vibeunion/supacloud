@@ -611,3 +611,426 @@ async fn security_regression_s3_sigv4_fail_closed_db_dev_sessions_tail_and_signe
         .unwrap();
     assert_eq!(fail_closed.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[tokio::test]
+async fn legacy_supa_prefix_fallback_and_shared_s3_bucket_cross_tenant_isolation_work() {
+    use dashmap::DashMap;
+
+    // Part A: Legacy `supa-<ref>` filesystem fallback (list, download, move -> supacloud-<ref>)
+    let tmp_fs = TempDir::new().unwrap();
+    let mount = tmp_fs.path().join("fs-storage");
+    let legacy_dir = mount.join(format!("supa-{PROJECT}/avatars/legacy"));
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    std::fs::write(legacy_dir.join("old-avatar.txt"), b"from-legacy-supa").unwrap();
+
+    let mut fs_state = test_gateway_state(&tmp_fs, String::new());
+    {
+        let st = Arc::get_mut(&mut fs_state).unwrap();
+        st.storage_cfg.storage_type = "local".to_owned();
+        st.storage_cfg.mount_point = mount.clone();
+    }
+    let fs_gw = serve_test_router(build_data_gateway_router(fs_state)).await;
+    let client = reqwest::Client::new();
+
+    let legacy_dl = client
+        .get(format!(
+            "{fs_gw}/storage/v1/object/avatars/legacy/old-avatar.txt"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy_dl.status(), StatusCode::OK);
+    assert_eq!(legacy_dl.text().await.unwrap(), "from-legacy-supa");
+
+    let listed: Vec<Value> = client
+        .post(format!("{fs_gw}/storage/v1/object/list/avatars"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .json(&json!({ "prefix": "legacy" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(listed.iter().any(|i| i["name"] == "old-avatar.txt"));
+
+    let moved = client
+        .post(format!("{fs_gw}/storage/v1/object/move"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .json(&json!({
+            "bucketId": "avatars",
+            "sourceKey": "legacy/old-avatar.txt",
+            "destinationKey": "legacy/migrated-avatar.txt"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(moved.status(), StatusCode::OK);
+    assert!(!legacy_dir.join("old-avatar.txt").exists());
+    assert!(mount
+        .join(format!(
+            "supacloud-{PROJECT}/avatars/legacy/migrated-avatar.txt"
+        ))
+        .exists());
+
+    // Part B: Mock S3 server testing (1) shared S3 bucket (`aorist`) cross-tenant isolation
+    // and (2) JuiceFS S3 Gateway per-tenant `supacloud-<ref>` bucket creation + `supa-<ref>` fallback.
+    let s3_buckets: Arc<DashMap<String, ()>> = Arc::new(DashMap::new());
+    let s3_objects: Arc<DashMap<String, axum::body::Bytes>> = Arc::new(DashMap::new());
+    s3_buckets.insert("aorist".to_owned(), ());
+    s3_buckets.insert(format!("supa-{PROJECT}"), ());
+    s3_objects.insert(
+        format!("supa-{PROJECT}/avatars/pre-upgrade.txt"),
+        axum::body::Bytes::from_static(b"juicefs-legacy-s3-object"),
+    );
+
+    let b_map = Arc::clone(&s3_buckets);
+    let o_map = Arc::clone(&s3_objects);
+    let mock_s3 = Router::new().route(
+        "/{*s3_path}",
+        any(
+            move |method: Method, headers: HeaderMap, Path(s3_path): Path<String>, body: Body| {
+                let b_map = Arc::clone(&b_map);
+                let o_map = Arc::clone(&o_map);
+                async move {
+                    let trimmed = s3_path.trim_matches('/').to_owned();
+                    if !trimmed.contains('/') {
+                        if method == Method::PUT {
+                            b_map.insert(trimmed, ());
+                            return StatusCode::OK.into_response();
+                        }
+                        return if b_map.contains_key(&trimmed) {
+                            StatusCode::OK.into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        };
+                    }
+                    let (bkt, _) = trimmed.split_once('/').unwrap();
+                    if !b_map.contains_key(bkt) {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    match method {
+                        Method::PUT => {
+                            if let Some(copy_src) = headers
+                                .get("x-amz-copy-source")
+                                .and_then(|v| v.to_str().ok())
+                            {
+                                let clean_src = copy_src.trim_start_matches('/');
+                                if let Some(existing) = o_map.get(clean_src).map(|v| v.clone()) {
+                                    o_map.insert(trimmed, existing);
+                                    return (
+                                    StatusCode::OK,
+                                    "<CopyObjectResult><ETag>\"copied\"</ETag></CopyObjectResult>",
+                                )
+                                    .into_response();
+                                }
+                                return StatusCode::NOT_FOUND.into_response();
+                            }
+                            let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024).await.unwrap();
+                            o_map.insert(trimmed, bytes);
+                            (
+                                StatusCode::OK,
+                                [(axum::http::header::ETAG, "\"mock-etag\"")],
+                                "",
+                            )
+                                .into_response()
+                        }
+                        Method::HEAD => {
+                            if let Some(bytes) = o_map.get(&trimmed) {
+                                Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(
+                                        axum::http::header::CONTENT_LENGTH,
+                                        bytes.len().to_string(),
+                                    )
+                                    .header(axum::http::header::ETAG, "\"mock-etag\"")
+                                    .header(
+                                        axum::http::header::LAST_MODIFIED,
+                                        "Wed, 23 Dec 2026 00:00:00 GMT",
+                                    )
+                                    .body(Body::empty())
+                                    .unwrap()
+                            } else {
+                                StatusCode::NOT_FOUND.into_response()
+                            }
+                        }
+                        Method::GET => {
+                            if let Some(bytes) = o_map.get(&trimmed).map(|v| v.clone()) {
+                                Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(
+                                        axum::http::header::CONTENT_LENGTH,
+                                        bytes.len().to_string(),
+                                    )
+                                    .header(axum::http::header::ETAG, "\"mock-etag\"")
+                                    .header(
+                                        axum::http::header::LAST_MODIFIED,
+                                        "Wed, 23 Dec 2026 00:00:00 GMT",
+                                    )
+                                    .body(Body::from(bytes))
+                                    .unwrap()
+                            } else {
+                                StatusCode::NOT_FOUND.into_response()
+                            }
+                        }
+                        Method::DELETE => {
+                            o_map.remove(&trimmed);
+                            StatusCode::NO_CONTENT.into_response()
+                        }
+                        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                    }
+                }
+            },
+        ),
+    );
+    let mock_s3_url = serve_test_router(mock_s3).await;
+
+    // 1) Shared external S3 bucket (`aorist`) with two active tenants
+    let tenant_b = "otherproject12345678";
+    let tmp_shared = TempDir::new().unwrap();
+    let mut shared_state = test_gateway_state(&tmp_shared, String::new());
+    {
+        let mut snap = shared_state.snapshots.current().as_ref().clone();
+        let mut proj_b = snap.tenants.get(PROJECT).unwrap().clone();
+        proj_b.project_ref = tenant_b.to_owned();
+        snap.tenants.insert(tenant_b.to_owned(), proj_b);
+        snap.generation += 1;
+        SnapshotFileStore::new(tmp_shared.path())
+            .publish_signed(&mut snap, SNAPSHOT_KEY)
+            .unwrap();
+        shared_state.snapshots.reload_from_disk().unwrap();
+
+        let st = Arc::get_mut(&mut shared_state).unwrap();
+        st.storage_cfg.storage_type = "external".to_owned();
+        st.storage_cfg.s3_endpoint = mock_s3_url.clone();
+        st.storage_cfg.s3_bucket = Some("aorist".to_owned());
+    }
+    let shared_gw = serve_test_router(build_data_gateway_router(shared_state)).await;
+
+    let up_a = client
+        .post(format!(
+            "{shared_gw}/storage/v1/object/avatars/shared-name.txt"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .body("tenant-A-payload")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_a.status(), StatusCode::OK);
+
+    let up_b = client
+        .post(format!(
+            "{shared_gw}/storage/v1/object/avatars/shared-name.txt"
+        ))
+        .header("x-supacloud-project-ref", tenant_b)
+        .header("apikey", "sb_publishable_demo")
+        .body("tenant-B-payload")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_b.status(), StatusCode::OK);
+
+    assert!(s3_objects.contains_key(&format!("aorist/{PROJECT}/avatars/shared-name.txt")));
+    assert!(s3_objects.contains_key(&format!("aorist/{tenant_b}/avatars/shared-name.txt")));
+
+    let get_a = client
+        .get(format!(
+            "{shared_gw}/storage/v1/object/avatars/shared-name.txt"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get_a.text().await.unwrap(), "tenant-A-payload");
+
+    let get_b = client
+        .get(format!(
+            "{shared_gw}/storage/v1/object/avatars/shared-name.txt"
+        ))
+        .header("x-supacloud-project-ref", tenant_b)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get_b.text().await.unwrap(), "tenant-B-payload");
+
+    // 2) JuiceFS S3 Gateway per-tenant mode (`storage_type = "juicefs"`, `s3_bucket = None`)
+    let tmp_jfs = TempDir::new().unwrap();
+    let mut jfs_state = test_gateway_state(&tmp_jfs, String::new());
+    {
+        let st = Arc::get_mut(&mut jfs_state).unwrap();
+        st.storage_cfg.storage_type = "juicefs".to_owned();
+        st.storage_cfg.s3_endpoint = mock_s3_url;
+        st.storage_cfg.s3_bucket = None;
+    }
+    let jfs_gw = serve_test_router(build_data_gateway_router(jfs_state)).await;
+
+    let jfs_legacy = client
+        .get(format!(
+            "{jfs_gw}/storage/v1/object/avatars/pre-upgrade.txt"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(jfs_legacy.status(), StatusCode::OK);
+    assert_eq!(jfs_legacy.text().await.unwrap(), "juicefs-legacy-s3-object");
+
+    let jfs_new = client
+        .post(format!(
+            "{jfs_gw}/storage/v1/object/avatars/post-upgrade.txt"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .body("juicefs-new-s3-object")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(jfs_new.status(), StatusCode::OK);
+    assert!(s3_buckets.contains_key(&format!("supacloud-{PROJECT}")));
+    assert!(s3_objects.contains_key(&format!("supacloud-{PROJECT}/avatars/post-upgrade.txt")));
+}
+
+#[tokio::test]
+async fn tus_resumable_upload_persists_across_gateway_restart_and_streams_chunks_with_overflow_rollback(
+) {
+    let tmp = TempDir::new().unwrap();
+    let mount = tmp.path().join("native-storage");
+    let durable_spool = tmp.path().join("durable-tus-spool");
+
+    // Instance 1: Create TUS session and stream first chunk
+    let mut state1 = test_gateway_state(&tmp, String::new());
+    {
+        let st = Arc::get_mut(&mut state1).unwrap();
+        st.storage_cfg.storage_type = "file".to_owned();
+        st.storage_cfg.mount_point = mount.clone();
+        Arc::get_mut(&mut st.storage_compat).unwrap().tus_spool_dir = durable_spool.clone();
+    }
+    let gw1 = serve_test_router(build_data_gateway_router(state1)).await;
+    let client = reqwest::Client::new();
+
+    let created = client
+        .post(format!("{gw1}/storage/v1/upload/resumable"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .header("upload-length", "11")
+        .header(
+            "upload-metadata",
+            "bucketName YXZhdGFycw==,objectName cmVzdW1lZC9oZWxsby50eHQ=,contentType dGV4dC9wbGFpbg==",
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let tus_loc = created.headers()["location"].to_str().unwrap().to_owned();
+    let upload_id = tus_loc.rsplit('/').next().unwrap().to_owned();
+    let part_path = durable_spool.join(format!("{upload_id}.part"));
+    let meta_path = durable_spool.join(format!("{upload_id}.meta.json"));
+    assert!(part_path.exists());
+    assert!(meta_path.exists());
+
+    // Stream chunk 1 ("hello ", 6 bytes) as multi-frame chunked HTTP stream (no Content-Length)
+    let stream_chunk_1 = futures_util::stream::iter(vec![
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"hel")),
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"lo ")),
+    ]);
+    let patch1 = client
+        .patch(format!("{gw1}{tus_loc}"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .header("upload-offset", "0")
+        .body(reqwest::Body::wrap_stream(stream_chunk_1))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch1.status(), StatusCode::NO_CONTENT);
+    assert_eq!(patch1.headers()["upload-offset"], "6");
+    assert_eq!(std::fs::metadata(&part_path).unwrap().len(), 6);
+
+    // Mid-stream overflow without Content-Length header: first 3 bytes fit (6+3=9<=11),
+    // second 5 bytes overflow (6+8=14>11). Must reject with 413 and roll back .part to 6 bytes!
+    let overflow_stream = futures_util::stream::iter(vec![
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"wor")),
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"ld!!!")),
+    ]);
+    let overflow_resp = client
+        .patch(format!("{gw1}{tus_loc}"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .header("upload-offset", "6")
+        .body(reqwest::Body::wrap_stream(overflow_stream))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(overflow_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        std::fs::metadata(&part_path).unwrap().len(),
+        6,
+        "partial bytes from overflowing stream must roll back cleanly to prior offset"
+    );
+
+    // Instance 2: Simulate supacloud-data-gateway restart with empty in-memory DashMap
+    let mut state2 = test_gateway_state(&tmp, String::new());
+    {
+        let st = Arc::get_mut(&mut state2).unwrap();
+        st.storage_cfg.storage_type = "file".to_owned();
+        st.storage_cfg.mount_point = mount.clone();
+        Arc::get_mut(&mut st.storage_compat).unwrap().tus_spool_dir = durable_spool.clone();
+        assert!(st.storage_compat.tus_uploads.is_empty());
+        let hydrated = st
+            .storage_compat
+            .hydrate_persisted_uploads_sync(false, current_epoch_ms() / 1000);
+        assert_eq!(hydrated, 1);
+    }
+    let gw2 = serve_test_router(build_data_gateway_router(state2)).await;
+
+    let head_after_restart = client
+        .head(format!("{gw2}{tus_loc}"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head_after_restart.status(), StatusCode::OK);
+    assert_eq!(head_after_restart.headers()["upload-offset"], "6");
+    assert_eq!(head_after_restart.headers()["upload-length"], "11");
+
+    // Stream remaining 5 bytes ("world") on restarted Instance 2 to finalize object
+    let stream_chunk_2 = futures_util::stream::iter(vec![
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"wo")),
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"rld")),
+    ]);
+    let patch2 = client
+        .patch(format!("{gw2}{tus_loc}"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .header("upload-offset", "6")
+        .body(reqwest::Body::wrap_stream(stream_chunk_2))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch2.status(), StatusCode::NO_CONTENT);
+    assert_eq!(patch2.headers()["upload-offset"], "11");
+    assert!(!part_path.exists(), "completed TUS .part must be removed");
+    assert!(
+        !meta_path.exists(),
+        "completed TUS .meta.json must be removed"
+    );
+
+    let downloaded = client
+        .get(format!("{gw2}/storage/v1/object/avatars/resumed/hello.txt"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_publishable_demo")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.status(), StatusCode::OK);
+    assert_eq!(downloaded.text().await.unwrap(), "hello world");
+}
