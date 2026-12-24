@@ -207,6 +207,10 @@ COMPILER_DIAGNOSTIC_CODES["aspect-ineligible-target"] = {
   code: "SC4035",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4035`,
 };
+COMPILER_DIAGNOSTIC_CODES["deprecated-route-response"] = {
+  code: "SC9001",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9001`,
+};
 
 interface ProviderRef {
   module: ModuleNode;

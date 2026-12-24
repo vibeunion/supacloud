@@ -35,6 +35,8 @@ export interface SupaCloudConfig {
   outDir?: string;
   include?: readonly string[];
   strict?: boolean;
+  /** Escalate active SC9xxx deprecation warnings to errors immediately. */
+  strictDeprecations?: boolean;
   requireRouteContracts?: boolean;
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
@@ -106,7 +108,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
-  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "permissions"
+  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "permissions" | "strictDeprecations"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -379,6 +381,7 @@ function validateGovernanceConfig(config: {
   typeSafety?: unknown;
   allowRouteCommandBindings?: unknown;
   requireRoutePermissions?: unknown;
+  strictDeprecations?: unknown;
   permissions?: unknown;
   disallowControllerDirectDb?: unknown;
   detectOrphanModules?: unknown;
@@ -477,7 +480,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "strictDeprecations", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts", "omitRuntimeSchemas", "generateRouteValidators", "generateRouteDecoders", "generateResponseSerializers", "generateValidators", "warnOnAotFallback", "requireStaticAot", "standaloneClientTypes", "generateWebMcp"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config.webMcp !== undefined) {
@@ -886,6 +889,7 @@ export function resolveSupacloudConfig(
   outDir: string;
   include: string[];
   strict: boolean;
+  strictDeprecations?: boolean;
   requireRouteContracts: boolean;
   requireRoutePermissions: boolean;
   permissions?: NonNullable<CompileOptions["permissions"]>;
@@ -948,6 +952,7 @@ export function resolveSupacloudConfig(
     outDir: resolve(cwd, resolved.outDir ?? DEFAULT_SUPACLOUD_CONFIG.outDir),
     include: [...(resolved.include ?? DEFAULT_SUPACLOUD_CONFIG.include)],
     strict: resolved.strict ?? DEFAULT_SUPACLOUD_CONFIG.strict,
+    ...(resolved.strictDeprecations === undefined ? {} : { strictDeprecations: resolved.strictDeprecations }),
     requireRouteContracts: resolved.requireRouteContracts ?? DEFAULT_SUPACLOUD_CONFIG.requireRouteContracts,
     requireRoutePermissions: resolved.requireRoutePermissions ?? DEFAULT_SUPACLOUD_CONFIG.requireRoutePermissions,
     ...(resolved.permissions === undefined ? {} : { permissions: resolved.permissions }),

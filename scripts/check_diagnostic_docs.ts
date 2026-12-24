@@ -736,6 +736,12 @@ class ItemController {
   @Post("/:id", { params: ItemParams, body: ItemBody, data: { webmcp: true } })
   update() {}
 }`,
+  SC9001: `const ItemResponse = Type.Object({ id: Type.String() });
+@Controller("/items")
+class ItemController {
+  @Get("/", { response: ItemResponse })
+  list() {}
+}`,
 };
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -811,6 +817,7 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code.startsWith("SC5")) return `Remove the unused root provider or make its ownership explicit. Generated output should contain only reachable providers.`;
   if (entry.code.startsWith("SC6")) return `Make the feature state machine and its transitions agree. Use declared states, commands, routes, and governance metadata as the single source of truth.`;
   if (entry.code.startsWith("SC7")) return `Replace the unsafe type escape reported by \`${names}\` with an explicit type, \`unknown\` plus narrowing, or a constrained generic.`;
+  if (entry.code.startsWith("SC9")) return `Migrate off the deprecated declaration reported by \`${names}\` before its scheduled removeIn compiler version (run \`supacloud-compiler migrate --write\` when an automated codemod is registered).`;
   return `Follow the diagnostic suggestion for \`${names}\` and add a focused regression fixture before updating the snapshot.`;
 }
 
