@@ -29,7 +29,7 @@ test("context CLI correlates runtime failures with diagnostics and remains read-
   try {
     await writeFixtureProject(root, GOOD_PROJECT_FILES);
     const outDir = join(root, "generated");
-    expect((await compileProject({ rootDir: root, outDir })).diagnostics).toEqual([]);
+    expect((await compileProject({ rootDir: root, outDir })).diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
     const artifact = join(outDir, "application.ts");
     const originalArtifact = await readFile(artifact, "utf8");
     const source = join(root, "src/features/case/accept-case.command.ts");

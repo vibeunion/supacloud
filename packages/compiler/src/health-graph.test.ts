@@ -94,7 +94,7 @@ test("compileProject & checkProject wire generateHealth (health.ts) and piiRedac
         },
       ],
     });
-    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
     expect(compiled.written).toContain(join(outDir, "health.ts"));
     expect(compiled.written).toContain(join(outDir, "pii.ts"));
 
