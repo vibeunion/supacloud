@@ -1,4 +1,4 @@
-import type { ApplicationGraph, AspectRefNode, ControllerNode, Diagnostic, ModuleNode, ProviderNode, Scope } from "./types";
+import type { ApplicationGraph, AspectRefNode, ControllerNode, DependencyOptions, Diagnostic, ModuleNode, ProviderNode, Scope } from "./types";
 import { isJobContextToken, isRequestContextToken } from "./util";
 
 export interface DependencyFlags { self?: boolean; skipSelf?: boolean }
@@ -10,8 +10,16 @@ export type DependencyResolution =
   | { kind: "missing" }
   | { kind: "ambiguous"; candidates: StaticProvider[] };
 
+export interface DependencyFlagOwner {
+  dependencyOptions?: DependencyOptions[] | undefined;
+  optionalDeps?: string[] | undefined;
+  selfDeps?: string[] | undefined;
+  skipSelfDeps?: string[] | undefined;
+  hostDeps?: string[] | undefined;
+}
+
 export function dependencyFlags(
-  owner: Partial<Pick<ProviderNode | ControllerNode, "dependencyOptions" | "optionalDeps" | "selfDeps" | "skipSelfDeps" | "hostDeps">>,
+  owner: DependencyFlagOwner,
   token: string, index = 0,
 ): { optional: boolean; self: boolean; skipSelf: boolean; host: boolean } {
   const parameter = owner.dependencyOptions?.[index];

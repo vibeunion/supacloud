@@ -53,11 +53,11 @@ export interface StaticAspectTargetMeta {
   readonly routePath?: string;
   readonly auth?: "public" | "authenticated" | "permission";
   readonly permission?: string;
-  readonly idempotency?: "required" | "none";
-  readonly transaction?: "required" | "none";
+  readonly idempotency: "required" | "none";
+  readonly transaction: "required" | "none";
   readonly audit?: string;
-  readonly cacheTags?: readonly string[];
-  readonly invalidateTags?: readonly string[];
+  readonly cacheTags: readonly string[];
+  readonly invalidateTags: readonly string[];
 }
 
 export interface TestAspectContext {

@@ -329,11 +329,11 @@ export interface CompiledAspectTargetMeta {
   readonly routePath?: string;
   readonly auth?: "public" | "authenticated" | "permission";
   readonly permission?: string;
-  readonly idempotency?: "required" | "none";
-  readonly transaction?: "required" | "none";
+  readonly idempotency: "required" | "none";
+  readonly transaction: "required" | "none";
   readonly audit?: string;
-  readonly cacheTags?: readonly string[];
-  readonly invalidateTags?: readonly string[];
+  readonly cacheTags: readonly string[];
+  readonly invalidateTags: readonly string[];
 }
 
 export interface CompiledAspectContext {
@@ -1694,8 +1694,10 @@ class ModuleGenerator {
     if (!hasAnyAspects) return;
 
     const tagsVar = `__aspectModuleTags_${this.pascal}`;
+    const emptyTagsVar = `__aspectEmptyTags_${this.pascal}`;
     this.targetConstantLines.push(
       `const ${tagsVar}: readonly string[] = Object.freeze(${JSON.stringify(this.module.tags ?? [])});`,
+      `const ${emptyTagsVar}: readonly string[] = Object.freeze([]);`,
     );
     let idx = 0;
     const registerConst = (key: string, fields: string[]): void => {
@@ -1722,9 +1724,23 @@ class ModuleGenerator {
             );
         const permission = route.permission ?? command?.permission ?? featureCommand?.permission ?? featureTransition?.permission;
         const auth = route.auth ?? (permission === undefined ? "public" : "permission");
-        const idempotency = route.idempotency ?? command?.idempotency ?? featureTransition?.idempotency;
+        const idempotency = route.idempotency
+          ?? command?.idempotency
+          ?? featureCommand?.idempotency
+          ?? featureTransition?.idempotency
+          ?? "none";
+        const transaction = command?.transaction
+          ?? featureCommand?.transaction
+          ?? featureTransition?.transaction
+          ?? "none";
         const audit = command?.audit ?? featureTransition?.audit;
         const invalidateTags = route.invalidateTags ?? featureTransition?.invalidateTags;
+        const cacheTagsExpr = route.tags && route.tags.length > 0
+          ? `Object.freeze(${JSON.stringify(route.tags)})`
+          : emptyTagsVar;
+        const invalidateTagsExpr = invalidateTags && invalidateTags.length > 0
+          ? `Object.freeze(${JSON.stringify(invalidateTags)})`
+          : emptyTagsVar;
         const fields: string[] = [
           `kind: "route"`,
           `name: ${JSON.stringify(opName)}`,
@@ -1736,13 +1752,11 @@ class ModuleGenerator {
           `routePath: ${JSON.stringify(fullPath)}`,
           `auth: ${JSON.stringify(auth)}`,
           ...(permission ? [`permission: ${JSON.stringify(permission)}`] : []),
-          ...(idempotency ? [`idempotency: ${JSON.stringify(idempotency)}`] : []),
-          ...(command?.transaction ? [`transaction: ${JSON.stringify(command.transaction)}`] : []),
+          `idempotency: ${JSON.stringify(idempotency)}`,
+          `transaction: ${JSON.stringify(transaction)}`,
           ...(audit ? [`audit: ${JSON.stringify(audit)}`] : []),
-          ...(route.tags && route.tags.length > 0 ? [`cacheTags: Object.freeze(${JSON.stringify(route.tags)})`] : []),
-          ...(invalidateTags && invalidateTags.length > 0
-            ? [`invalidateTags: Object.freeze(${JSON.stringify(invalidateTags)})`]
-            : []),
+          `cacheTags: ${cacheTagsExpr}`,
+          `invalidateTags: ${invalidateTagsExpr}`,
         ];
         registerConst(`route:${opName}`, fields);
       }
@@ -1760,6 +1774,8 @@ class ModuleGenerator {
         `idempotency: ${JSON.stringify(command.idempotency)}`,
         `transaction: ${JSON.stringify(command.transaction)}`,
         ...(command.audit ? [`audit: ${JSON.stringify(command.audit)}`] : []),
+        `cacheTags: ${emptyTagsVar}`,
+        `invalidateTags: ${emptyTagsVar}`,
       ];
       registerConst(`command:${command.name}`, fields);
     }
@@ -1772,7 +1788,10 @@ class ModuleGenerator {
         `module: ${JSON.stringify(this.module.name)}`,
         `moduleTags: ${tagsVar}`,
         `handler: ${JSON.stringify(job.className)}`,
-        ...(job.idempotency ? [`idempotency: ${JSON.stringify(job.idempotency)}`] : []),
+        `idempotency: ${JSON.stringify(job.idempotency ?? "none")}`,
+        `transaction: "none"`,
+        `cacheTags: ${emptyTagsVar}`,
+        `invalidateTags: ${emptyTagsVar}`,
       ];
       registerConst(`job:${job.name}`, fields);
     }
