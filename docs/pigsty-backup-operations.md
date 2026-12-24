@@ -6,6 +6,8 @@ SupaCloud uses Pigsty's PostgreSQL backup substrate. The platform does not
 replace pgBackRest or `pig pitr`; it validates their state and records the
 result as a SupaCloud readiness contract.
 
+See also: [Automatic Platform Backup and Cleanup](platform-auto-backup.md).
+
 ## Provider Responsibilities
 
 Pigsty/pgBackRest owns:

@@ -1,4 +1,5 @@
 use super::config::*;
+use super::lifecycle::prune_obsolete_function_versions;
 use super::*;
 
 pub(super) fn release_status_json(
@@ -516,6 +517,9 @@ pub async fn publish_function_release(
             "RELEASE_WRITE_FAILED",
             err,
         );
+    }
+    for entry in &inputs {
+        prune_obsolete_function_versions(&root, &project_ref, &entry.slug);
     }
     let after = read_release(&root, &project_ref).ok().flatten();
     Json(release_status_json(

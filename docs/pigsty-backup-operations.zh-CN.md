@@ -4,6 +4,8 @@
 
 SupaCloud 基于 Pigsty 的 PostgreSQL 备份底座构建。平台并不替代 pgBackRest 或 `pig pitr`；平台负责校验其状态，并将结果记录为 SupaCloud 就绪度契约。
 
+另见：[平台自动备份与清理](platform-auto-backup.zh-CN.md)。
+
 ## 职责划分
 
 Pigsty / pgBackRest 负责：

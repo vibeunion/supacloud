@@ -294,6 +294,11 @@ async fn list_get_deploy_patch_and_delete_functions_on_disk_with_auto_cas() {
     let act_id = receipt["activation_id"].as_str().unwrap().to_owned();
     assert!(is_uuid_v4(&act_id));
     assert_eq!(receipt["config"]["activation_id"], act_id);
+    assert!(root
+        .path()
+        .join("demo/.activation-generations/cards")
+        .join(format!("{act_id}.json"))
+        .is_file());
 
     // 3. GET /functions lists the deployed function with integer version + activation_id
     let list_resp = list_project_functions(
