@@ -832,7 +832,7 @@ describe("Hermetic AST route schema extraction & static TypeBox Code() AOT pipel
         join(project, "src/contracts.ts"),
         [
           'import { Type } from "typebox";',
-          'import { t } from "elysia";',
+          'import { t } from "@supacloud/host";',
           "",
           "export enum TierCode { Basic = 1, Pro = 2 }",
           "",
