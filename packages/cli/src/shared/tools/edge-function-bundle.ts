@@ -167,11 +167,147 @@ function sanitizeAndAssertEdgeCompatible(rawCode: string, slug: string): string 
     return code;
 }
 
-export async function bundleEdgeFunction(
+function stripJsCommentsAndStringsForEvalScan(source: string): string {
+    const out: string[] = [];
+    const len = source.length;
+    let i = 0;
+    const templateBraceDepthStack: number[] = [];
+    let braceDepth = 0;
+
+    const resumeTemplateTail = (): void => {
+        out.push("`\"\"`");
+        while (i < len) {
+            const tc = source[i]!;
+            if (tc === "\\") {
+                i += 2;
+                continue;
+            }
+            if (tc === "`") {
+                i += 1;
+                return;
+            }
+            if (tc === "$" && source[i + 1] === "{") {
+                templateBraceDepthStack.push(braceDepth);
+                out.push("+(");
+                i += 2;
+                return;
+            }
+            i += 1;
+        }
+    };
+
+    while (i < len) {
+        const ch = source[i]!;
+        const next = i + 1 < len ? source[i + 1]! : "";
+        if (ch === "/" && next === "/") {
+            i += 2;
+            while (i < len && source[i] !== "\n" && source[i] !== "\r") i += 1;
+            out.push(" ");
+            continue;
+        }
+        if (ch === "/" && next === "*") {
+            i += 2;
+            while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
+                if (source[i] === "\n") out.push("\n");
+                i += 1;
+            }
+            i += 2;
+            out.push(" ");
+            continue;
+        }
+        if (ch === "'" || ch === "\"") {
+            const quote = ch;
+            out.push(`${quote}${quote}`);
+            i += 1;
+            while (i < len) {
+                const sc = source[i]!;
+                if (sc === "\\") {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                if (sc === quote) break;
+            }
+            continue;
+        }
+        if (ch === "`") {
+            i += 1;
+            resumeTemplateTail();
+            continue;
+        }
+        if (ch === "{") {
+            braceDepth += 1;
+            out.push("{");
+            i += 1;
+            continue;
+        }
+        if (ch === "}") {
+            if (
+                templateBraceDepthStack.length > 0
+                && templateBraceDepthStack[templateBraceDepthStack.length - 1] === braceDepth
+            ) {
+                templateBraceDepthStack.pop();
+                out.push(")+");
+                i += 1;
+                resumeTemplateTail();
+                continue;
+            }
+            if (braceDepth > 0) braceDepth -= 1;
+            out.push("}");
+            i += 1;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    return out.join("");
+}
+
+function assertZeroEvalEdgeBundle(code: string, slug: string): void {
+    const executable = stripJsCommentsAndStringsForEvalScan(code);
+    if (
+        /\bnew\s+Function\s*\(/u.test(executable)
+        || /(?<![.\w$])Function\s*\(/u.test(executable)
+        || /\bglobalThis\s*\.\s*Function\s*\(/u.test(executable)
+    ) {
+        throw new Error(`Function '${slug}' contains dynamic Function(...) code generation forbidden under zero-eval policy`);
+    }
+    if (
+        /(?<![.\w$])eval\s*\(/u.test(executable)
+        || /\(\s*0\s*,\s*eval\s*\)\s*\(/u.test(executable)
+        || /\bglobalThis\s*\.\s*eval\s*\(/u.test(executable)
+    ) {
+        throw new Error(`Function '${slug}' contains direct or indirect eval(...) forbidden under zero-eval policy`);
+    }
+    if (
+        /\bfrom\s*["']bun:ffi["']/u.test(executable)
+        || /\bprocess\s*\.\s*dlopen\s*\(/u.test(executable)
+        || /\.node["']/u.test(executable)
+    ) {
+        throw new Error(`Function '${slug}' contains native addon loading (bun:ffi / process.dlopen / .node) forbidden under zero-eval policy`);
+    }
+    if (/\bElysiaAdapter\b/u.test(executable)) {
+        throw new Error(`Function '${slug}' bundles runtime ElysiaAdapter code forbidden under zero-eval policy; use @supacloud/host`);
+    }
+}
+
+export interface BundleEdgeFunctionOptions {
+    /** Explicit legacy opt-out bypassing zero-eval checks (`false` by default). */
+    readonly legacyAllowEval?: boolean;
+}
+
+export interface BundledEdgeFunctionResult {
+    readonly code: string;
+    readonly zeroEvalVerified: boolean;
+    readonly legacyEvalOptOut?: true;
+}
+
+export async function bundleEdgeFunctionWithMetadata(
     entrypoint: string,
     slug: string,
     projectCwd: string,
-): Promise<string> {
+    options?: BundleEdgeFunctionOptions,
+): Promise<BundledEdgeFunctionResult> {
     const sourcePath = resolve(projectCwd, entrypoint);
     const source = readFileSync(sourcePath, "utf8");
     if (/\bimport\s*\(/u.test(source)) {
@@ -190,5 +326,24 @@ export async function bundleEdgeFunction(
         throw new Error(`Failed to bundle '${slug}': ${result.logs.map((log) => log.message).join("\n")}`);
     }
     const rawCode = await bundledCode(result.outputs);
-    return sanitizeAndAssertEdgeCompatible(rawCode, slug);
+    const code = sanitizeAndAssertEdgeCompatible(rawCode, slug);
+    const verifyZeroEval = options?.legacyAllowEval !== true;
+    if (verifyZeroEval) {
+        assertZeroEvalEdgeBundle(code, slug);
+    }
+    return {
+        code,
+        zeroEvalVerified: verifyZeroEval,
+        ...(verifyZeroEval ? {} : { legacyEvalOptOut: true as const }),
+    };
+}
+
+export async function bundleEdgeFunction(
+    entrypoint: string,
+    slug: string,
+    projectCwd: string,
+    options?: BundleEdgeFunctionOptions,
+): Promise<string> {
+    const result = await bundleEdgeFunctionWithMetadata(entrypoint, slug, projectCwd, options);
+    return result.code;
 }

@@ -57,6 +57,9 @@ export interface EdgeBundleOptions {
   /**
    * Fail closed if the bundled Edge Function retains `new Function(...)`, direct `eval(...)`,
    * or runtime `ElysiaAdapter` dependencies (enforces zero-eval AOT execution).
+   *
+   * Defaults to `true`. Setting `false` is an explicit legacy opt-out and stamps
+   * `zeroEvalVerified: false` and `legacyEvalOptOut: true` onto the returned artifact metadata.
    */
   readonly verifyZeroEval?: boolean;
   /** Optional output file path to persist the single-file bundle. */
@@ -68,6 +71,8 @@ export interface EdgeBundleArtifact {
   readonly code: string;
   readonly bytes: number;
   readonly sha256: string;
+  readonly zeroEvalVerified: boolean;
+  readonly legacyEvalOptOut?: true;
   readonly runtimeCompat: EdgeRuntimeCompatConfig;
   readonly resolvedCompatFlags: ResolvedEdgeRuntimeCompatFlags;
   readonly outfile?: string;
@@ -352,7 +357,8 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
 
   const rawCode = await entryOutput.text();
   const code = sanitizeAndVerifyEdgeBundle(rawCode, slug);
-  if (options.verifyZeroEval === true) {
+  const verifyZeroEval = options.verifyZeroEval !== false;
+  if (verifyZeroEval) {
     verifyZeroEvalEdgeBundle(code, slug);
   }
   const bytes = Buffer.byteLength(code, "utf8");
@@ -370,6 +376,8 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
     code,
     bytes,
     sha256,
+    zeroEvalVerified: verifyZeroEval,
+    ...(verifyZeroEval ? {} : { legacyEvalOptOut: true as const }),
     runtimeCompat,
     resolvedCompatFlags,
     ...(resolvedOutfile === undefined ? {} : { outfile: resolvedOutfile }),

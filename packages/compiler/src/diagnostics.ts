@@ -1,4 +1,5 @@
 import type { Diagnostic } from "./types";
+import { applyDiagnosticFix } from "./fixes";
 import { createDiagnosticRepairPlan } from "./repair-plan";
 import type { DiagnosticRepair } from "./repair-plan";
 
@@ -47,7 +48,6 @@ export function toEditorDiagnostics(diagnostics: readonly Diagnostic[]) {
  * source drift or changed semantic preconditions reject the action.
  */
 export async function createEditorCodeActions(diagnostics: readonly Diagnostic[], options: { rootDir?: string } = {}) {
-  const { applyDiagnosticFix } = await import("./fixes");
   const actions: Array<{
     title: string;
     kind: "quickfix";

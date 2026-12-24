@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
-import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
+import { startStdioContentMapperServer } from "./content-mapper";
+import { compileDataCatalog, parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
+import { runDatabaseContractsFile } from "./database-contracts";
+import { bundleEdgeFunctionArtifact } from "./edge-bundle";
+import { pullGraphqlSchema } from "./graphql-schema";
 import {
   createContextPack,
   doctorProject,
@@ -14,6 +18,8 @@ import {
   formatGraph,
   inspectAotTrustReport,
 } from "./inspect";
+import { startStdioLanguageServer } from "./lsp";
+import { generateMultiLangClient } from "./multi-lang-client";
 import { buildHealthCheckGraph } from "./health-graph";
 import { createExecutionContextPack, readExecutionMetadata, ExecutionContextError } from "./execution-context";
 import { createApplicationDevelopmentContext, formatApplicationDevelopmentContext } from "./application-development";
@@ -32,6 +38,7 @@ import type { Diagnostic, ModuleBoundaryPresetName } from "./types";
 import { compileOptionsFromConfig, loadSupacloudConfig, resolveSupacloudConfig } from "./config";
 import { applyDiagnosticFix } from "./fixes";
 import { runPreviewFixCommand } from "./preview-fix-cli";
+import { runReleaseEvidenceCommand } from "./release-evidence-cli";
 import { createDiagnosticReport, toEditorDiagnostics, createEditorCodeActions } from "./diagnostics";
 import { GraphqlConfigurationError } from "./graphql-options";
 import { planDeliveryProject, formatDeliveryPlan } from "./delivery-plan";
@@ -102,7 +109,7 @@ Usage:
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
-  supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval] [--json]
+  supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval|--legacy-allow-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
   supacloud-compiler fix     <fix.json> [options]
@@ -263,20 +270,19 @@ async function run(): Promise<void> {
     return;
   }
   if (command === "release-evidence") {
-    const { runReleaseEvidenceCommand } = await import("./release-evidence-cli");
     await runReleaseEvidenceCommand(args.slice(1));
     return;
   }
   if (command === "bundle-edge") {
     const entrypoint = args[1];
     if (!entrypoint || entrypoint.startsWith("-")) {
-      throw new Error("bundle-edge requires <entrypoint> and optional --out, --slug, --file-type, --no-minify, --verify-zero-eval, --json");
+      throw new Error("bundle-edge requires <entrypoint> and optional --out, --slug, --file-type, --no-minify, --verify-zero-eval, --legacy-allow-eval, --json");
     }
     let outfile: string | undefined;
     let slug: string | undefined;
     let fileTypeMode: "stub" | "memory-only" = "stub";
     let minify = true;
-    let verifyZeroEval = false;
+    let verifyZeroEval = true;
     let jsonOut = false;
     for (let idx = 2; idx < args.length; idx += 1) {
       const flag = args[idx];
@@ -292,13 +298,14 @@ async function run(): Promise<void> {
         minify = true;
       } else if (flag === "--verify-zero-eval") {
         verifyZeroEval = true;
+      } else if (flag === "--legacy-allow-eval") {
+        verifyZeroEval = false;
       } else if (flag === "--json") {
         jsonOut = true;
       } else {
         throw new Error(`Unsupported bundle-edge option: ${flag ?? ""}`);
       }
     }
-    const { bundleEdgeFunctionArtifact } = await import("./edge-bundle");
     const built = await bundleEdgeFunctionArtifact({
       entrypoint,
       cwd: process.cwd(),
@@ -306,7 +313,7 @@ async function run(): Promise<void> {
       ...(outfile === undefined ? {} : { outfile }),
       fileTypeMode,
       minify,
-      ...(verifyZeroEval ? { verifyZeroEval: true } : {}),
+      verifyZeroEval,
     });
     if (jsonOut) {
       console.log(JSON.stringify({
@@ -314,10 +321,12 @@ async function run(): Promise<void> {
         slug: built.slug,
         bytes: built.bytes,
         sha256: built.sha256,
+        zeroEvalVerified: built.zeroEvalVerified,
+        ...(built.legacyEvalOptOut ? { legacyEvalOptOut: true } : {}),
         ...(built.outfile === undefined ? {} : { outfile: built.outfile }),
       }, null, 2));
     } else if (built.outfile) {
-      console.log(`Edge Function bundle written: ${built.outfile} (${built.bytes} bytes, sha256=${built.sha256})`);
+      console.log(`Edge Function bundle written: ${built.outfile} (${built.bytes} bytes, sha256=${built.sha256}, zeroEvalVerified=${String(built.zeroEvalVerified)})`);
     } else {
       process.stdout.write(built.code);
     }
@@ -328,7 +337,6 @@ async function run(): Promise<void> {
     if (!path || path.startsWith("-") || args.slice(2).some((arg) => arg !== "--check")) {
       throw new Error("database-contracts requires <config.json> and optional --check");
     }
-    const { runDatabaseContractsFile } = await import("./database-contracts");
     const result = await runDatabaseContractsFile(path, args.includes("--check"));
     console.log(JSON.stringify(result, null, 2));
     if (args.includes("--check") && !result.upToDate) process.exitCode = 1;
@@ -340,20 +348,14 @@ async function run(): Promise<void> {
     if (rootFlagIdx !== -1 && args[rootFlagIdx + 1]) {
       lspRoot = resolve(args[rootFlagIdx + 1]!);
     }
-    const { startStdioLanguageServer } = await import("./lsp");
     startStdioLanguageServer({ rootDir: lspRoot });
     await new Promise<never>(() => {});
   }
   if (command === "content-mapper") {
-    const { startStdioContentMapperServer } = await import("./content-mapper");
     startStdioContentMapperServer();
     await new Promise<never>(() => {});
   }
   if (command === "client-sdk") {
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    const { parseDataCatalogDocument } = await import("./data-catalog");
-    const { readOpenApiJson } = await import("./openapi-tools");
-    const { generateMultiLangClient } = await import("./multi-lang-client");
     let language: "python" | "go" | "dart" | undefined;
     let catalogPath: string | undefined;
     let openapiPath: string | undefined;
@@ -812,7 +814,6 @@ async function run(): Promise<void> {
       if (!value) throw new Error(`Required environment variable ${name} is empty`);
       return value;
     };
-    const { pullGraphqlSchema } = await import("./graphql-schema");
     const publishableKey = credential(keyEnv);
     const accessToken = credential(tokenEnv);
     const result = await pullGraphqlSchema({

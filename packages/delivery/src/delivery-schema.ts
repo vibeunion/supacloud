@@ -66,6 +66,12 @@ export const DeliveryOptionsSchema = Type.Object({
   }, objectOptions)),
   build: Type.Optional(Type.Object({
     minify: Type.Optional(Type.Boolean()),
+    /**
+     * Explicit legacy escape hatch allowing runtime `eval` / `new Function` / `ElysiaAdapter`
+     * in delivery bundles. Disabled (`false`) by default; when enabled, emits an explicit
+     * `bundle/legacy-eval-opt-out.json` marker inside the target artifact inventory.
+     */
+    legacyAllowRuntimeEval: Type.Optional(Type.Boolean()),
     environmentContract: Type.Optional(reference),
     migrations: Type.Optional(Type.Array(Type.Object({
       source: DeliveryFilePathSchema,
