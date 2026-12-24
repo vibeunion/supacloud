@@ -8,6 +8,7 @@ import type {
   ApplicationGraph,
   AspectEligibilityConfig,
   AspectPolicyTarget,
+  AspectSemanticRole,
   AspectTargetContractConfig,
   CachedFileImportsEntry,
   CachedModuleEntry,
@@ -1297,6 +1298,8 @@ async function parseModule(
           ...(aspects.length > 0 ? { aspects } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
+          file: sourcePath(ctx.rootDir, cls.getSourceFile().fileName),
+          line: lineOf(cls),
         });
       }
     }
@@ -1557,6 +1560,8 @@ async function parseModuleFabric(
             "scope",
             "forbidImports",
             "requireCommandGovernance",
+            "requireOperationAspects",
+            "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
             "severity",
@@ -1604,10 +1609,87 @@ async function parseModuleFabric(
         ...(requireAspects !== undefined ? { requireAspects } : {}),
       };
     }
+    let requireOperationAspects: ModuleFabricVerifyNode["requireOperationAspects"];
+    const roaExpr = getProp(verifyExpr, "requireOperationAspects");
+    if (roaExpr) {
+      if (!ts.isArrayLiteralExpression(roaExpr)) {
+        return reportInvalid(roaExpr, `module ${moduleName} 的 fabric.verify.requireOperationAspects 必须是静态数组`);
+      }
+      const items: NonNullable<ModuleFabricVerifyNode["requireOperationAspects"]>[number][] = [];
+      for (const el of roaExpr.elements) {
+        if (
+          !ts.isObjectLiteralExpression(el)
+          || el.properties.some(
+            (prop) =>
+              !ts.isPropertyAssignment(prop)
+              || ts.isComputedPropertyName(prop.name)
+              || !["targets", "methods", "requireAspects", "requireRoles"].includes(propertyName(prop.name)),
+          )
+        ) {
+          return reportInvalid(el, `module ${moduleName} 的 fabric.verify.requireOperationAspects 条目必须是静态对象字面量`);
+        }
+        const targets = readNonEmptyStringArray(el, "targets", `module ${moduleName} fabric.verify.requireOperationAspects`)
+          ?.filter((t): t is AspectPolicyTarget => t === "route" || t === "command" || t === "job");
+        const methods = readNonEmptyStringArray(el, "methods", `module ${moduleName} fabric.verify.requireOperationAspects`)
+          ?.filter((m): m is RouteNode["method"] => VALID_FABRIC_HTTP_METHODS.has(m as RouteNode["method"]));
+        const requireAspects = readNonEmptyStringArray(el, "requireAspects", `module ${moduleName} fabric.verify.requireOperationAspects`);
+        const requireRoles = readNonEmptyStringArray(el, "requireRoles", `module ${moduleName} fabric.verify.requireOperationAspects`)
+          ?.filter((r): r is AspectSemanticRole =>
+            ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "custom"].includes(r),
+          );
+        items.push({
+          ...(targets && targets.length > 0 ? { targets } : {}),
+          ...(methods && methods.length > 0 ? { methods } : {}),
+          ...(requireAspects ? { requireAspects } : {}),
+          ...(requireRoles && requireRoles.length > 0 ? { requireRoles } : {}),
+        });
+      }
+      if (items.length > 0) requireOperationAspects = items;
+    }
+
+    let namingConventions: ModuleFabricVerifyNode["namingConventions"];
+    const ncExpr = getProp(verifyExpr, "namingConventions");
+    if (ncExpr) {
+      if (!ts.isArrayLiteralExpression(ncExpr)) {
+        return reportInvalid(ncExpr, `module ${moduleName} 的 fabric.verify.namingConventions 必须是静态数组`);
+      }
+      const ncItems: NonNullable<ModuleFabricVerifyNode["namingConventions"]>[number][] = [];
+      const validTargets = new Set(["module", "controller", "command", "job", "query", "provider", "permission"]);
+      for (const el of ncExpr.elements) {
+        if (
+          !ts.isObjectLiteralExpression(el)
+          || el.properties.some(
+            (prop) =>
+              !ts.isPropertyAssignment(prop)
+              || ts.isComputedPropertyName(prop.name)
+              || !["target", "pattern", "prefix", "suffix"].includes(propertyName(prop.name)),
+          )
+        ) {
+          return reportInvalid(el, `module ${moduleName} 的 fabric.verify.namingConventions 条目必须是静态对象字面量`);
+        }
+        const target = stringLiteralProp(el, "target");
+        if (!target || !validTargets.has(target)) {
+          return reportInvalid(el, `module ${moduleName} 的 fabric.verify.namingConventions.target 非法`);
+        }
+        const pattern = stringLiteralProp(el, "pattern");
+        const prefix = stringLiteralProp(el, "prefix");
+        const suffix = stringLiteralProp(el, "suffix");
+        ncItems.push({
+          target: target as NonNullable<ModuleFabricVerifyNode["namingConventions"]>[number]["target"],
+          ...(pattern !== undefined ? { pattern } : {}),
+          ...(prefix !== undefined ? { prefix } : {}),
+          ...(suffix !== undefined ? { suffix } : {}),
+        });
+      }
+      if (ncItems.length > 0) namingConventions = ncItems;
+    }
+
     verify = {
       ...(scopeRaw === "module" || scopeRaw === "module-and-importers" ? { scope: scopeRaw } : {}),
       ...(forbidImports !== undefined ? { forbidImports } : {}),
       ...(requireCommandGovernance !== undefined ? { requireCommandGovernance } : {}),
+      ...(requireOperationAspects !== undefined ? { requireOperationAspects } : {}),
+      ...(namingConventions !== undefined ? { namingConventions } : {}),
       ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),
       ...(forbidUnguardedMutationRoute !== undefined ? { forbidUnguardedMutationRoute } : {}),
       ...(severityRaw === "error" || severityRaw === "warn" ? { severity: severityRaw } : {}),

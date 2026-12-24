@@ -4,6 +4,7 @@
  */
 
 import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
+import type { ContractValidatorSpec } from "./contract-codegen";
 import type { DataCatalogDocument } from "./data-catalog";
 import type { IncrementalProgramSession } from "./program";
 import type { PiiFieldRule } from "./pii-codegen";
@@ -71,6 +72,12 @@ export interface AspectTargetContractConfig {
 }
 
 export interface AspectPolicyMatchConfig {
+  /**
+   * Selector matching mode:
+   * - `"exact"` (default): literal exact string equality (fail-closed).
+   * - `"glob"`: `*` wildcard matching via `matchAspectWildcardPattern`.
+   */
+  readonly matchMode?: "exact" | "glob";
   readonly modules?: readonly string[];
   readonly operations?: readonly string[];
   readonly tags?: readonly string[];
@@ -131,6 +138,20 @@ export interface FabricVerifyConfig {
     readonly requireIdempotency?: boolean;
     readonly requireAspects?: readonly string[];
   };
+  /** Mandatory operation aspect/role invariants across matched modules (SC4241). */
+  readonly requireOperationAspects?: readonly {
+    readonly targets?: readonly AspectPolicyTarget[];
+    readonly methods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
+    readonly requireAspects?: readonly string[];
+    readonly requireRoles?: readonly AspectSemanticRole[];
+  }[];
+  /** Naming convention rules across matched modules (SC4243). */
+  readonly namingConventions?: readonly {
+    readonly target: "module" | "controller" | "command" | "job" | "query" | "provider" | "permission";
+    readonly pattern?: string;
+    readonly prefix?: string;
+    readonly suffix?: string;
+  }[];
   /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
   readonly forbidControllerWriteSql?: boolean;
   /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
@@ -404,6 +425,22 @@ export type DiagnosticFix =
       targetModule: string;
       importedModule: string;
       importedSymbol?: string;
+    }
+  | {
+      type: "reorder_explicit_aspects";
+      targetFile: string;
+      ownerKind: "module" | "route" | "command" | "job";
+      ownerClass: string;
+      routeHandler?: string;
+      expectedOrder: string[];
+    }
+  | {
+      type: "remove_explicit_aspect";
+      targetFile: string;
+      ownerKind: "module" | "route" | "command" | "job";
+      ownerClass: string;
+      routeHandler?: string;
+      aspect: string;
     }
   | {
       type: "replace_client_service_role_env";
@@ -749,6 +786,10 @@ export interface JobNode {
   skipAspects?: AspectSkipNode[];
   /** Declarative cron schedule from @Schedule(...) or @Job({ schedule }). */
   schedule?: JobScheduleNode;
+  /** Project-relative source file declaring the @Job class. */
+  file?: string;
+  /** 1-based declaration line of the @Job class. */
+  line?: number;
 }
 
 /** Static provider information exposed to deployment and tooling consumers. */
@@ -1085,6 +1126,8 @@ export interface CompileOptions {
   generateHealth?: boolean;
   /** Compile zero-reflection PII redactors into pii.ts. */
   piiRedactors?: readonly PiiRedactorSpec[];
+  /** Compile zero-reflection precondition/postcondition contract validators into contracts.ts. */
+  contracts?: readonly ContractValidatorSpec[];
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental dependency graph cache. */

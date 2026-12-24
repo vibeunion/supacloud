@@ -3,9 +3,14 @@ import { join } from "node:path";
 import { invokeAspect } from "./aspect";
 import {
   createBulkheadAspect,
+  createCacheInvalidationAspect,
   createCircuitBreakerAspect,
   createCompiledRedactorAspect,
+  createContractAspect,
+  createDeterministicCacheKey,
+  createInMemoryMetricsCollector,
   createInMemoryReadCacheStore,
+  createMetricsAspect,
   createOtelAspect,
   createPgRedisCacheStore,
   createPgRedisRateLimitStore,
@@ -13,11 +18,13 @@ import {
   createReadCacheAspect,
   createRedactionAspect,
   createTimeoutAspect,
+  ContractViolationError,
   defaultRateLimitAspect,
   defaultStructuredLogAspect,
   defaultTimeoutAspect,
   defaultTimingAspect,
   getDefaultTimingSnapshot,
+  getStaticAspectMeta,
   resetDefaultTimingSnapshot,
   setDefaultAspectLogSink,
   STANDARD_DEFAULT_ASPECTS_PRESET,
@@ -896,4 +903,245 @@ test("defineInjectableAspectFactory and defineStaticAspectFactory compose parame
   });
   expect(transitiveFabric.importers?.forbidModules).toEqual(["legacy-edge"]);
   expect(transitiveFabric.importers?.includeTransitive).toBe(true);
+});
+
+test("createCacheInvalidationAspect deletes keys and prefixes strictly after next() and preserves command identity", async () => {
+  const store = createInMemoryReadCacheStore(() => 1000);
+  await store.set("orders:1", { id: 1 }, 60);
+  await store.set("orders:list:a", [1], 60);
+  await store.set("orders:list:b", [2], 60);
+  await store.set("users:1", { id: 9 }, 60);
+
+  const deletedDuringHandler: Array<unknown> = [];
+  const invalidate = createCacheInvalidationAspect({
+    store,
+    keys: (_ctx, res) => [`orders:${(res as { id: number }).id}`],
+    prefixes: () => ["orders:list:"],
+  });
+
+  expect(getStaticAspectMeta(invalidate)?.effectKind).toBe("observer");
+  expect(getStaticAspectMeta(invalidate)?.eligibility?.httpMethods).toEqual(["POST", "PUT", "PATCH", "DELETE"]);
+
+  const cmdResult = Object.freeze({ id: 1, status: "updated" });
+  const got = await invokeAspect(
+    { kind: "command", name: "orders.update", input: {} },
+    invalidate,
+    async () => {
+      deletedDuringHandler.push(await store.get("orders:1"));
+      return cmdResult;
+    },
+  );
+  expect(Object.is(got, cmdResult)).toBe(true);
+  expect(deletedDuringHandler).toEqual([{ id: 1 }]);
+  expect(await store.get("orders:1")).toBeUndefined();
+  expect(await store.get("orders:list:a")).toBeUndefined();
+  expect(await store.get("orders:list:b")).toBeUndefined();
+  expect(await store.get("users:1")).toEqual({ id: 9 });
+
+  const deletedRedisKeys: string[] = [];
+  const redisStore = createPgRedisCacheStore({
+    async get() { return null; },
+    async set() { return "OK"; },
+    async del(...keys) { deletedRedisKeys.push(...keys); },
+  });
+  await redisStore.delete?.("orders:1");
+  expect(deletedRedisKeys).toEqual(["orders:1"]);
+});
+
+test("createContractAspect checks preconditions before next(), postconditions after next(), and preserves command result identity", async () => {
+  const violations: string[] = [];
+  const contract = createContractAspect({
+    requiresFields: [
+      { path: "email", rule: { required: true, notEmpty: true, trimmed: true } },
+      { path: "items[].qty", rule: { positive: true } },
+    ],
+    ensuresFields: [
+      { path: "status", rule: { oneOf: ["created", "queued"] } },
+    ],
+    onViolation: (v) => { violations.push(`${v.phase}:${v.checkId}`); },
+  });
+  expect(getStaticAspectMeta(contract)?.effectKind).toBe("guard");
+
+  let calls = 0;
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "orders.create", input: { email: " a@b.com ", items: [{ qty: 0 }] } },
+      contract,
+      async () => { calls += 1; return { status: "created" }; },
+    ),
+  ).rejects.toBeInstanceOf(ContractViolationError);
+  expect(calls).toBe(0);
+  expect(violations).toEqual(["precondition:field:email"]);
+
+  const okResult = Object.freeze({ id: "ord-1", status: "created" });
+  const got = await invokeAspect(
+    { kind: "command", name: "orders.create", input: { email: "a@b.com", items: [{ qty: 3 }] } },
+    contract,
+    async () => { calls += 1; return okResult; },
+  );
+  expect(Object.is(got, okResult)).toBe(true);
+  expect(calls).toBe(1);
+
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "orders.create", input: { email: "a@b.com", items: [{ qty: 1 }] } },
+      contract,
+      async () => ({ id: "ord-2", status: "invalid" }),
+    ),
+  ).rejects.toMatchObject({ code: "ASPECT_POSTCONDITION_FAILED" });
+});
+
+test("createDeterministicCacheKey, tag-based caching/invalidation, enriched contracts, and createMetricsAspect", async () => {
+  // Deterministic canonical key order and cycle safety
+  const keyA = createDeterministicCacheKey("orders", { b: 2, a: [1, { z: true, y: null }] });
+  const keyB = createDeterministicCacheKey("orders", { a: [1, { y: null, z: true }], b: 2 });
+  expect(keyA).toBe(keyB);
+  const cyclic: Record<string, unknown> = { id: 1 };
+  cyclic["self"] = cyclic;
+  expect(createDeterministicCacheKey("cyclic", cyclic)).toContain("[circular]");
+
+  // Tag-based read cache + target.invalidateTags eviction (in-memory)
+  const memStore = createInMemoryReadCacheStore(() => 1000);
+  const readCache = createReadCacheAspect({
+    store: memStore,
+    ttlSeconds: 60,
+    keyFn: (ctx) => createDeterministicCacheKey(ctx.name, ctx.input),
+  });
+  const invCache = createCacheInvalidationAspect({ store: memStore });
+  const targetGet = Object.freeze({
+    kind: "route" as const,
+    name: "GET /orders",
+    module: "orders",
+    moduleTags: Object.freeze([]),
+    cacheTags: Object.freeze(["orders:list"]),
+  });
+  const targetPost = Object.freeze({
+    kind: "route" as const,
+    name: "POST /orders",
+    module: "orders",
+    moduleTags: Object.freeze([]),
+    invalidateTags: Object.freeze(["orders:list"]),
+  });
+  let fetches = 0;
+  await readCache({ kind: "route", name: "GET /orders", input: { p: 1 }, request: { method: "GET" }, target: targetGet }, async () => {
+    fetches += 1;
+    return { items: [1] };
+  });
+  await readCache({ kind: "route", name: "GET /orders", input: { p: 1 }, request: { method: "GET" }, target: targetGet }, async () => {
+    fetches += 1;
+    return { items: [2] };
+  });
+  expect(fetches).toBe(1);
+  await invCache({ kind: "route", name: "POST /orders", input: {}, target: targetPost }, async () => ({ ok: true }));
+  await readCache({ kind: "route", name: "GET /orders", input: { p: 1 }, request: { method: "GET" }, target: targetGet }, async () => {
+    fetches += 1;
+    return { items: [3] };
+  });
+  expect(fetches).toBe(2);
+
+  // Tag-based Redis adapter
+  const tagMembers = new Map<string, Set<string>>();
+  const deleted: string[] = [];
+  const redisTagStore = createPgRedisCacheStore({
+    async get() { return null; },
+    async set() { return "OK"; },
+    async sadd(k, ...members) {
+      const s = tagMembers.get(k) ?? new Set<string>();
+      for (const m of members) s.add(m);
+      tagMembers.set(k, s);
+    },
+    async smembers(k) { return [...(tagMembers.get(k) ?? [])]; },
+    async del(...keys) { deleted.push(...keys); },
+  });
+  await redisTagStore.registerTags?.("orders:k1", ["orders:list"]);
+  expect(await redisTagStore.invalidateTag?.("orders:list")).toBe(1);
+  expect(deleted).toEqual(["orders:k1", "tag:orders:list"]);
+
+  // Enriched contract rules
+  const richContract = createContractAspect({
+    requiresFields: [
+      { path: "count", rule: { integer: true, exclusiveMin: 0, exclusiveMax: 100 } },
+      { path: "email", rule: { email: true } },
+      { path: "id", rule: { uuid: true } },
+      { path: "website", rule: { url: true } },
+      { path: "phone", rule: { phone: true } },
+      { path: "tags", rule: { uniqueItems: true } },
+    ],
+  });
+  const okPayload = Object.freeze({ ok: true });
+  expect(
+    await invokeAspect(
+      {
+        kind: "command",
+        name: "contacts.create",
+        input: {
+          count: 5,
+          email: "ops@supacloud.dev",
+          id: "550e8400-e29b-41d4-a716-446655440000",
+          website: "https://supacloud.dev",
+          phone: "+14155550199",
+          tags: ["vip", "eu"],
+        },
+      },
+      richContract,
+      async () => okPayload,
+    ),
+  ).toBe(okPayload);
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "contacts.create", input: { count: 1.5 } },
+      richContract,
+      async () => okPayload,
+    ),
+  ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "contacts.create", input: { tags: ["a", "a"] } },
+      richContract,
+      async () => okPayload,
+    ),
+  ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
+
+  // Metrics aspect & collector
+  const collector = createInMemoryMetricsCollector();
+  let tick = 10;
+  const metricsAspect = createMetricsAspect({
+    collector,
+    now: () => tick,
+    extractDimensions: () => ({ tier: "pro" }),
+  });
+  expect(getStaticAspectMeta(metricsAspect)?.effectKind).toBe("observer");
+  expect(getStaticAspectMeta(metricsAspect)?.role).toBe("telemetry");
+  const mOut = Object.freeze({ saved: true });
+  const mRes = await invokeAspect(
+    { kind: "command", name: "orders.submit", input: {}, target: targetPost },
+    metricsAspect,
+    async () => {
+      tick += 25;
+      return mOut;
+    },
+  );
+  expect(Object.is(mRes, mOut)).toBe(true);
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "orders.submit", input: {}, target: targetPost },
+      metricsAspect,
+      async () => {
+        tick += 5;
+        throw new Error("boom");
+      },
+    ),
+  ).rejects.toThrow("boom");
+  const snap = collector.snapshot();
+  expect(snap).toHaveLength(1);
+  expect(snap[0]).toMatchObject({
+    total: 2,
+    ok: 1,
+    error: 1,
+    inFlight: 0,
+    maxInFlight: 1,
+    minMs: 5,
+    maxMs: 25,
+    totalMs: 30,
+  });
 });

@@ -236,11 +236,27 @@ export interface ModuleFabricVerifyCommandGovernanceRule {
   readonly requireAspects?: readonly string[];
 }
 
+export interface ModuleFabricVerifyOperationAspectsRule {
+  readonly targets?: readonly AspectKind[];
+  readonly methods?: readonly StaticAspectHttpMethod[];
+  readonly requireAspects?: readonly string[];
+  readonly requireRoles?: readonly StaticAspectSemanticRole[];
+}
+
+export interface ModuleFabricNamingConventionRule {
+  readonly target: "module" | "controller" | "command" | "job" | "query" | "provider" | "permission";
+  readonly pattern?: string;
+  readonly prefix?: string;
+  readonly suffix?: string;
+}
+
 export interface ModuleFabricVerifyRule {
   /** Scope of `verify` enforcement: `"module"` (default) or `"module-and-importers"`. */
   readonly scope?: "module" | "module-and-importers";
   readonly forbidImports?: readonly string[];
   readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;
+  readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];
+  readonly namingConventions?: readonly ModuleFabricNamingConventionRule[];
   readonly forbidControllerWriteSql?: boolean;
   readonly forbidUnguardedMutationRoute?: boolean;
   readonly severity?: "error" | "warn";

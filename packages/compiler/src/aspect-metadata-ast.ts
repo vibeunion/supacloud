@@ -80,6 +80,16 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
   createTimeoutAspect: { effectKind: "interceptor", role: "timeout" },
   defaultTimeoutAspect: { effectKind: "interceptor", role: "timeout" },
   createRoutePermissionAspect: { effectKind: "guard", role: "authz" },
+  createCacheInvalidationAspect: {
+    effectKind: "observer",
+    role: "custom",
+    intrinsicEligibility: {
+      allowedTargets: ["command", "route", "job"],
+      httpMethods: ["POST", "PUT", "PATCH", "DELETE"],
+    },
+  },
+  createContractAspect: { effectKind: "guard", role: "custom" },
+  createMetricsAspect: { effectKind: "observer", role: "telemetry" },
 };
 
 /** Built-in `@supacloud/app` symbols that are parameterized aspect factories (`(options) => Aspect`). */
@@ -93,6 +103,9 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
   "createCompiledRedactorAspect",
   "createTimeoutAspect",
   "createRoutePermissionAspect",
+  "createCacheInvalidationAspect",
+  "createContractAspect",
+  "createMetricsAspect",
 ]);
 
 const STATIC_ASPECT_BUILDER_NAMES = new Set<string>([
@@ -894,7 +907,15 @@ export async function extractStaticAspectMetadataForSpec(input: {
 
     const foundFn = localFuncs.get(targetSymbol);
     if (foundFn) {
-      return await extractStaticAspectMetadataFromDeclarationOrExpression(foundFn, exprOpts);
+      const extracted = await extractStaticAspectMetadataFromDeclarationOrExpression(foundFn, exprOpts);
+      if (
+        Object.keys(extracted).length === 0
+        && /^create[A-Z].*ContractAspect$/.test(targetSymbol)
+        && foundFn.body?.getText(ast).includes("CompiledContractError")
+      ) {
+        return { effectKind: "guard", role: "custom" };
+      }
+      return extracted;
     }
 
     const foundDecl = localDecls.get(targetSymbol);

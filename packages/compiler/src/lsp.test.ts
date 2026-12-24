@@ -147,10 +147,11 @@ test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction
       params: { textDocument: { uri } },
     });
     const lenses = lensesRes?.result as Array<{ command: { title: string; command: string; arguments: unknown[] } }>;
-    expect(lenses).toHaveLength(2);
+    expect(lenses).toHaveLength(3);
     expect(lenses[0]?.command.title).toContain("Command Pipeline:");
     expect(lenses[0]?.command.title).toContain("commandExecutor");
     expect(lenses[1]?.command.command).toBe("supacloud.previewExpandedPipeline");
+    expect(lenses[2]?.command.command).toBe("supacloud.previewAspectDiff");
 
     const previewRes = await server.handleMessage({
       id: 26,

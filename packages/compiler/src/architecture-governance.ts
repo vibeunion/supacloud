@@ -1,7 +1,17 @@
 import { basename, posix } from "node:path";
+import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
 import type { DataCatalogDocument } from "./data-catalog";
 import { featureTransitionForRoute } from "./feature";
-import type { ApplicationGraph, Diagnostic, GovernanceProfileName } from "./types";
+import type { ApplicationGraph, AspectRefNode, AspectSemanticRole, Diagnostic, GovernanceProfileName } from "./types";
+
+export type NamingConventionTarget =
+  | "module"
+  | "controller"
+  | "command"
+  | "job"
+  | "query"
+  | "provider"
+  | "permission";
 
 export type ArchitectureRule =
   | {
@@ -77,6 +87,52 @@ export type ArchitectureRule =
       readonly matchTags?: readonly string[];
       readonly allowModules?: readonly string[];
       readonly allowPaths?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "can-only-be-used-from";
+      readonly targetModules?: readonly string[];
+      readonly targetTokens?: readonly string[];
+      readonly targetImportPattern?: string;
+      readonly allowedModules?: readonly string[];
+      readonly allowedTags?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "require-operation-aspects";
+      readonly targets?: readonly ("route" | "command" | "job")[];
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly methods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
+      readonly requireAspects?: readonly string[];
+      readonly requireRoles?: readonly AspectSemanticRole[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "experimental-api";
+      readonly experimentalModules?: readonly string[];
+      readonly experimentalTokens?: readonly string[];
+      readonly experimentalImportPattern?: string;
+      readonly allowModules?: readonly string[];
+      readonly allowTags?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "naming-convention";
+      readonly target: NamingConventionTarget;
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly pattern?: string;
+      readonly prefix?: string;
+      readonly suffix?: string;
       readonly severity?: "error" | "warn";
       readonly message?: string;
     };
@@ -707,6 +763,344 @@ export function lintArchitectureRules(input: {
                 ?? `Architecture rule "${rule.id}": Mutating route ${method} ${fullPath} on "${ctrl.className}" has no bound @Command, bypassing permission/transaction/idempotency/audit AOP.`,
               suggestion: `Bind a Durable @Command on ${method} ${fullPath} (command: YourCommand), or allow-list non-mutating/auth/webhook paths via allowPaths.`,
             });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "can-only-be-used-from") {
+      const targetMods = new Set(rule.targetModules ?? []);
+      const targetTokens = new Set(rule.targetTokens ?? []);
+      const allowedMods = new Set(rule.allowedModules ?? []);
+      const allowedTags = new Set(rule.allowedTags ?? []);
+      const patternRe = rule.targetImportPattern ? new RegExp(rule.targetImportPattern) : undefined;
+      const isCallerAllowed = (modName: string, tags: readonly string[]): boolean => {
+        if (targetMods.has(modName)) return true;
+        if (allowedMods.has(modName)) return true;
+        if (tags.some((t) => allowedTags.has(t))) return true;
+        return false;
+      };
+      for (const mod of input.graph.modules) {
+        const modTags = mod.tags ?? [];
+        if (isCallerAllowed(mod.name, modTags)) continue;
+        for (const imp of mod.imports) {
+          if (targetMods.has(imp)) {
+            const importedNode = input.graph.modules.find((m) => m.name === imp);
+            diagnostics.push({
+              severity,
+              code: "arch-can-only-be-used-from",
+              errorCode: "SC4240",
+              docsUrl: "https://supacloud.dev/errors/SC4240",
+              file: mod.file,
+              line: mod.line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": module "${mod.name}" is not allowed to import restricted module "${imp}".`,
+              suggestion: `Restrict access to "${imp}" callers listed in allowedModules/allowedTags, or remove the import.`,
+              fix: {
+                type: "remove_module_import",
+                targetFile: mod.file,
+                targetModule: mod.name,
+                importedModule: imp,
+                ...(importedNode?.className ? { importedSymbol: importedNode.className } : {}),
+              },
+            });
+          }
+        }
+        if (targetTokens.size > 0) {
+          const checkDeps = (ownerLabel: string, deps: readonly string[], file: string, line?: number): void => {
+            for (const dep of deps) {
+              if (!targetTokens.has(dep)) continue;
+              diagnostics.push({
+                severity,
+                code: "arch-can-only-be-used-from",
+                errorCode: "SC4240",
+                docsUrl: "https://supacloud.dev/errors/SC4240",
+                file,
+                ...(line !== undefined ? { line } : {}),
+                message:
+                  rule.message
+                  ?? `Architecture rule "${rule.id}": ${ownerLabel} in module "${mod.name}" cannot inject restricted token "${dep}".`,
+                suggestion: `Inject "${dep}" only from allowedModules/allowedTags.`,
+              });
+            }
+          };
+          for (const p of mod.providers) checkDeps(`provider "${p.token}"`, p.deps, p.file, p.line);
+          for (const c of mod.controllers) checkDeps(`controller "${c.className}"`, c.deps, c.file);
+        }
+        if (patternRe) {
+          const candidateFiles = new Set<string>([
+            mod.file.replaceAll("\\", "/"),
+            ...mod.providers.map((p) => p.file.replaceAll("\\", "/")),
+            ...mod.controllers.map((c) => c.file.replaceAll("\\", "/")),
+          ]);
+          const importRe = /^\s*import\s+[^;]*?from\s+["']([^"']+)["']/gm;
+          for (const file of candidateFiles) {
+            const content = sourceByFile.get(file);
+            if (!content) continue;
+            importRe.lastIndex = 0;
+            let match: RegExpExecArray | null;
+            while ((match = importRe.exec(content)) !== null) {
+              const specifier = match[1];
+              if (!specifier || !patternRe.test(specifier)) continue;
+              const line = content.slice(0, match.index).split(/\r?\n/).length;
+              diagnostics.push({
+                severity,
+                code: "arch-can-only-be-used-from",
+                errorCode: "SC4240",
+                docsUrl: "https://supacloud.dev/errors/SC4240",
+                file,
+                line,
+                message:
+                  rule.message
+                  ?? `Architecture rule "${rule.id}": module "${mod.name}" is not allowed to import "${specifier}".`,
+                suggestion: `Move this usage into an allowed module or widen allowedModules/allowedTags.`,
+              });
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "require-operation-aspects") {
+      const targetSet = new Set(rule.targets ?? ["route", "command", "job"]);
+      const methodSet = rule.methods && rule.methods.length > 0 ? new Set(rule.methods) : undefined;
+      const resolveRole = (aspect: AspectRefNode): AspectSemanticRole | undefined =>
+        aspect.role ?? BUILTIN_ASPECT_INTRINSIC_META[aspect.name]?.role;
+      const verifyAspects = (
+        ownerLabel: string,
+        effectiveAspects: readonly AspectRefNode[],
+        file: string,
+        line?: number,
+      ): void => {
+        const names = new Set(effectiveAspects.map((a) => a.name));
+        const roles = new Set(
+          effectiveAspects
+            .map((a) => resolveRole(a))
+            .filter((r): r is AspectSemanticRole => r !== undefined),
+        );
+        for (const reqName of rule.requireAspects ?? []) {
+          if (!names.has(reqName)) {
+            diagnostics.push({
+              severity,
+              code: "arch-require-operation-aspects",
+              errorCode: "SC4241",
+              docsUrl: "https://supacloud.dev/errors/SC4241",
+              file,
+              ...(line !== undefined ? { line } : {}),
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": ${ownerLabel} must bind required aspect "${reqName}".`,
+              suggestion: `Bind "${reqName}" explicitly, via defaultAspects/aspectPolicies, or via a fabric.`,
+            });
+          }
+        }
+        for (const reqRole of rule.requireRoles ?? []) {
+          if (!roles.has(reqRole)) {
+            diagnostics.push({
+              severity,
+              code: "arch-require-operation-aspects",
+              errorCode: "SC4241",
+              docsUrl: "https://supacloud.dev/errors/SC4241",
+              file,
+              ...(line !== undefined ? { line } : {}),
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": ${ownerLabel} must bind an aspect with role "${reqRole}".`,
+              suggestion: `Weave a static aspect declaring role: "${reqRole}" onto ${ownerLabel}.`,
+            });
+          }
+        }
+      };
+
+      for (const mod of input.graph.modules) {
+        if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
+        const modAspects = mod.aspects ?? [];
+        if (targetSet.has("route")) {
+          for (const ctrl of mod.controllers) {
+            for (const route of ctrl.routes) {
+              if (methodSet && !methodSet.has(route.method)) continue;
+              verifyAspects(
+                `route ${route.method} ${route.path} on "${ctrl.className}"`,
+                [...modAspects, ...(route.aspects ?? [])],
+                ctrl.file,
+              );
+            }
+          }
+        }
+        if (targetSet.has("command")) {
+          for (const cmd of mod.commands) {
+            verifyAspects(
+              `command "${cmd.name}"`,
+              [...modAspects, ...(cmd.aspects ?? [])],
+              cmd.file ?? mod.file,
+              mod.line,
+            );
+          }
+        }
+        if (targetSet.has("job")) {
+          for (const job of mod.jobs ?? []) {
+            verifyAspects(
+              `job "${job.name}"`,
+              [...modAspects, ...(job.aspects ?? [])],
+              job.file ?? mod.file,
+              job.line ?? mod.line,
+            );
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "experimental-api") {
+      const expMods = new Set(rule.experimentalModules ?? []);
+      const expTokens = new Set(rule.experimentalTokens ?? []);
+      const allowMods = new Set(rule.allowModules ?? []);
+      const allowTags = new Set(rule.allowTags ?? []);
+      const patternRe = rule.experimentalImportPattern ? new RegExp(rule.experimentalImportPattern) : undefined;
+      const isAllowed = (modName: string, tags: readonly string[]): boolean =>
+        allowMods.has(modName) || tags.some((t) => allowTags.has(t));
+
+      for (const mod of input.graph.modules) {
+        const modTags = mod.tags ?? [];
+        if (isAllowed(mod.name, modTags)) continue;
+        for (const imp of mod.imports) {
+          if (!expMods.has(imp) || imp === mod.name) continue;
+          const importedNode = input.graph.modules.find((m) => m.name === imp);
+          diagnostics.push({
+            severity,
+            code: "arch-experimental-api",
+            errorCode: "SC4242",
+            docsUrl: "https://supacloud.dev/errors/SC4242",
+            file: mod.file,
+            line: mod.line,
+            message:
+              rule.message
+              ?? `Architecture rule "${rule.id}": module "${mod.name}" imports experimental module "${imp}".`,
+            suggestion: `Replace "${imp}" with a stable API or opt in via allowModules/allowTags.`,
+            fix: {
+              type: "remove_module_import",
+              targetFile: mod.file,
+              targetModule: mod.name,
+              importedModule: imp,
+              ...(importedNode?.className ? { importedSymbol: importedNode.className } : {}),
+            },
+          });
+        }
+        if (expTokens.size > 0) {
+          const checkExpDeps = (ownerLabel: string, deps: readonly string[], file: string, line?: number): void => {
+            for (const dep of deps) {
+              if (!expTokens.has(dep)) continue;
+              diagnostics.push({
+                severity,
+                code: "arch-experimental-api",
+                errorCode: "SC4242",
+                docsUrl: "https://supacloud.dev/errors/SC4242",
+                file,
+                ...(line !== undefined ? { line } : {}),
+                message:
+                  rule.message
+                  ?? `Architecture rule "${rule.id}": ${ownerLabel} in module "${mod.name}" depends on experimental token "${dep}".`,
+                suggestion: `Migrate off "${dep}" or opt in via allowModules/allowTags.`,
+              });
+            }
+          };
+          for (const p of mod.providers) checkExpDeps(`provider "${p.token}"`, p.deps, p.file, p.line);
+          for (const c of mod.controllers) checkExpDeps(`controller "${c.className}"`, c.deps, c.file);
+        }
+        if (patternRe) {
+          const candidateFiles = new Set<string>([
+            mod.file.replaceAll("\\", "/"),
+            ...mod.providers.map((p) => p.file.replaceAll("\\", "/")),
+            ...mod.controllers.map((c) => c.file.replaceAll("\\", "/")),
+          ]);
+          const importRe = /^\s*import\s+[^;]*?from\s+["']([^"']+)["']/gm;
+          for (const file of candidateFiles) {
+            const content = sourceByFile.get(file);
+            if (!content) continue;
+            importRe.lastIndex = 0;
+            let match: RegExpExecArray | null;
+            while ((match = importRe.exec(content)) !== null) {
+              const specifier = match[1];
+              if (!specifier || !patternRe.test(specifier)) continue;
+              const line = content.slice(0, match.index).split(/\r?\n/).length;
+              diagnostics.push({
+                severity,
+                code: "arch-experimental-api",
+                errorCode: "SC4242",
+                docsUrl: "https://supacloud.dev/errors/SC4242",
+                file,
+                line,
+                message:
+                  rule.message
+                  ?? `Architecture rule "${rule.id}": module "${mod.name}" imports experimental module "${specifier}".`,
+                suggestion: `Replace "${specifier}" with a stable API or opt in via allowModules/allowTags.`,
+              });
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "naming-convention") {
+      const patternRe = rule.pattern ? new RegExp(rule.pattern) : undefined;
+      const checkName = (label: string, name: string, file: string, line?: number): void => {
+        const failedPrefix = rule.prefix !== undefined && !name.startsWith(rule.prefix);
+        const failedSuffix = rule.suffix !== undefined && !name.endsWith(rule.suffix);
+        const failedPattern = patternRe !== undefined && !patternRe.test(name);
+        if (!failedPrefix && !failedSuffix && !failedPattern) return;
+        const expectations: string[] = [];
+        if (rule.prefix !== undefined) expectations.push(`prefix "${rule.prefix}"`);
+        if (rule.suffix !== undefined) expectations.push(`suffix "${rule.suffix}"`);
+        if (rule.pattern !== undefined) expectations.push(`pattern /${rule.pattern}/`);
+        diagnostics.push({
+          severity,
+          code: "arch-naming-convention",
+          errorCode: "SC4243",
+          docsUrl: "https://supacloud.dev/errors/SC4243",
+          file,
+          ...(line !== undefined ? { line } : {}),
+          message:
+            rule.message
+            ?? `Architecture rule "${rule.id}": ${label} "${name}" violates naming convention (${expectations.join(", ")}).`,
+          suggestion: `Rename ${label} "${name}" to match ${expectations.join(", ")}.`,
+        });
+      };
+
+      for (const mod of input.graph.modules) {
+        if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
+        if (rule.target === "module") checkName("module", mod.name, mod.file, mod.line);
+        if (rule.target === "controller") {
+          for (const ctrl of mod.controllers) checkName("controller", ctrl.className, ctrl.file);
+        }
+        if (rule.target === "command") {
+          for (const cmd of mod.commands) checkName("command", cmd.name, cmd.file ?? mod.file, mod.line);
+        }
+        if (rule.target === "job") {
+          for (const job of mod.jobs ?? []) checkName("job", job.name, job.file ?? mod.file, job.line ?? mod.line);
+        }
+        if (rule.target === "query") {
+          for (const query of mod.queries) checkName("query", query.name, mod.file, mod.line);
+        }
+        if (rule.target === "provider") {
+          for (const p of mod.providers) checkName("provider", p.token, p.file, p.line);
+        }
+        if (rule.target === "permission") {
+          for (const cmd of mod.commands) {
+            if (cmd.permission) checkName("command permission", cmd.permission, cmd.file ?? mod.file, mod.line);
+          }
+          for (const q of mod.queries) {
+            if (q.permission) checkName("query permission", q.permission, mod.file, mod.line);
+          }
+          for (const ctrl of mod.controllers) {
+            for (const route of ctrl.routes) {
+              if (route.permission) checkName("route permission", route.permission, ctrl.file);
+            }
           }
         }
       }

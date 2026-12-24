@@ -462,6 +462,103 @@ export async function applyDiagnosticFix(
       content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
       break;
     }
+    case "reorder_explicit_aspects":
+    case "remove_explicit_aspect": {
+      const tsSource = source!;
+      const cls = findClass(tsSource, fix.ownerClass);
+      const findAspectsProp = (): ts.PropertyAssignment => {
+        if (fix.ownerKind === "module" || fix.ownerKind === "command" || fix.ownerKind === "job") {
+          const decName = fix.ownerKind === "module" ? "Module" : fix.ownerKind === "command" ? "Command" : "Job";
+          const obj = decoratorObject(cls, decName);
+          const prop = property(obj, "aspects");
+          if (!prop) {
+            throw new Error(`@${decName} on '${fix.ownerClass}' has no explicit aspects property`);
+          }
+          return prop;
+        }
+        if (!fix.routeHandler?.trim()) {
+          throw new Error("Route aspect quickfix requires routeHandler");
+        }
+        const method = unique(
+          cls.members.filter((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && nameOf(m.name) === fix.routeHandler),
+          `route handler '${fix.routeHandler}'`,
+        );
+        const routeDecs = (ts.getDecorators(method) ?? []).filter(
+          (d) =>
+            ts.isCallExpression(d.expression)
+            && ["Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "Sse", "Ndjson"].includes(
+              d.expression.expression.getText(tsSource),
+            ),
+        );
+        const routeDec = unique(routeDecs, `route decorator on '${fix.ownerClass}.${fix.routeHandler}'`);
+        if (!ts.isCallExpression(routeDec.expression)) {
+          throw new Error("Route decorator must be a call expression");
+        }
+        const optsObj =
+          routeDec.expression.arguments[1] && ts.isObjectLiteralExpression(routeDec.expression.arguments[1])
+            ? routeDec.expression.arguments[1]
+            : routeDec.expression.arguments[0] && ts.isObjectLiteralExpression(routeDec.expression.arguments[0])
+              ? routeDec.expression.arguments[0]
+              : undefined;
+        if (!optsObj) {
+          throw new Error(`Route '${fix.ownerClass}.${fix.routeHandler}' options object not found`);
+        }
+        const prop = property(optsObj, "aspects");
+        if (!prop) {
+          throw new Error(`Route '${fix.ownerClass}.${fix.routeHandler}' has no explicit aspects property`);
+        }
+        return prop;
+      };
+
+      const aspectsProp = findAspectsProp();
+      if (!ts.isArrayLiteralExpression(aspectsProp.initializer)) {
+        throw new Error("Explicit aspects property must be a static array literal");
+      }
+      const elemName = (el: ts.Expression): string => {
+        if (ts.isIdentifier(el)) return el.text;
+        if (ts.isCallExpression(el) && ts.isIdentifier(el.expression)) return el.expression.text;
+        return el.getText(tsSource).trim();
+      };
+      const arr = aspectsProp.initializer;
+      if (fix.type === "reorder_explicit_aspects") {
+        const elems = [...arr.elements];
+        const byName = new Map<string, ts.Expression[]>();
+        for (const el of elems) {
+          const k = elemName(el);
+          byName.set(k, [...(byName.get(k) ?? []), el]);
+        }
+        const used = new Set<ts.Expression>();
+        const orderedText: string[] = [];
+        for (const desired of fix.expectedOrder) {
+          const list = byName.get(desired);
+          if (!list || list.length === 0) continue;
+          const nextEl = list.shift()!;
+          used.add(nextEl);
+          orderedText.push(nextEl.getText(tsSource));
+        }
+        for (const el of elems) {
+          if (!used.has(el)) orderedText.push(el.getText(tsSource));
+        }
+        const replacement = `[${orderedText.join(", ")}]`;
+        content = original.slice(0, arr.getStart(tsSource)) + replacement + original.slice(arr.end);
+      } else {
+        const kept: string[] = [];
+        let removedCount = 0;
+        for (const el of arr.elements) {
+          if (elemName(el) === fix.aspect) {
+            removedCount += 1;
+            continue;
+          }
+          kept.push(el.getText(tsSource));
+        }
+        if (removedCount === 0) {
+          throw new Error(`Aspect '${fix.aspect}' was not found in explicit aspects on '${fix.ownerClass}'`);
+        }
+        const edit = removeOrUpdateObjectArrayProperty(original, tsSource, aspectsProp, arr, kept);
+        content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
+      }
+      break;
+    }
     case "replace_client_service_role_env": {
       content = original.replace(/\bSUPABASE_SERVICE_ROLE_KEY\b/g, "SUPABASE_ANON_KEY");
       break;

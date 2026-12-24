@@ -25,6 +25,7 @@ import type { AgentSurfaceOptions } from "./agent-surface";
 import { buildContractManifest, type ContractManifest } from "./contract-manifest";
 import { renderTrustAxiomsManifest } from "./trust-axioms";
 import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
+import { renderContractsModule } from "./contract-codegen";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import type { PiiRedactorSpec } from "./types";
 import type { EnvSchemaConfig } from "./architecture-governance";
@@ -591,6 +592,7 @@ export interface RenderedArtifacts {
   permissionsManifestJson?: string;
   healthCode?: string;
   piiCode?: string;
+  contractsCode?: string;
   modelsSchemaCode?: string;
   txCode?: string;
   envCode?: string;
@@ -1402,6 +1404,9 @@ export function renderApplication(
     ...(permissionsManifestJson === undefined ? {} : { permissionsManifestJson }),
     ...(healthCode === undefined ? {} : { healthCode }),
     ...(piiCode === undefined ? {} : { piiCode }),
+    ...(options.contracts && options.contracts.length > 0
+      ? { contractsCode: renderContractsModule(options.contracts).code }
+      : {}),
     ...(modelsSchemaCode === undefined ? {} : { modelsSchemaCode }),
     ...(txCode === undefined ? {} : { txCode }),
     ...(envCode === undefined ? {} : { envCode }),
@@ -1492,6 +1497,9 @@ export async function writeRenderedApplication(
   }
   if (rendered.piiCode) {
     writeCandidates.push({ path: join(options.outDir, "pii.ts"), content: rendered.piiCode });
+  }
+  if (rendered.contractsCode) {
+    writeCandidates.push({ path: join(options.outDir, "contracts.ts"), content: rendered.contractsCode });
   }
   if (rendered.modelsSchemaCode) {
     writeCandidates.push({ path: join(options.outDir, "models.schema.ts"), content: rendered.modelsSchemaCode });

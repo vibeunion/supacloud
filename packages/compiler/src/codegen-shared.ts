@@ -8,6 +8,7 @@ import type {
   WebMcpOptions,
 } from "./types";
 import type { EnvSchemaConfig } from "./architecture-governance";
+import type { ContractValidatorSpec } from "./contract-codegen";
 import type { DataCatalogDocument } from "./data-catalog";
 import { relativeImportPath } from "./util";
 
@@ -52,6 +53,8 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generatePermissions?: boolean;
   generateHealth?: boolean;
   piiRedactors?: readonly PiiRedactorSpec[];
+  /** Zero-reflection precondition/postcondition contract validators emitted into contracts.ts. */
+  contracts?: readonly ContractValidatorSpec[];
   /** Compiled ZModel catalog used to emit models.schema.ts and tx.ts. */
   catalog?: DataCatalogDocument;
   /** Raw ZModel source text for FK/UI/policy AST enrichments. */

@@ -8,6 +8,7 @@ import { assertGraphqlOptions } from "./graphql-options";
 import { assertDatabaseGovernance } from "./database-governance";
 import { parseDeliveryOptions, type DeliveryOptions } from "./delivery-schema";
 import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaConfig } from "./architecture-governance";
+import type { ContractValidatorSpec } from "./contract-codegen";
 import { collectModuleConsumers } from "./di-resolution";
 import type {
   ApplicationGraph,
@@ -98,6 +99,7 @@ export interface SupaCloudConfig {
   aspectPolicies?: readonly AspectPolicyConfig[];
   aspectRules?: AspectRulesMap;
   fabrics?: readonly FabricConfig[];
+  contracts?: readonly ContractValidatorSpec[];
 }
 
 export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
@@ -112,7 +114,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
-  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "permissions" | "strictDeprecations"
+  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "contracts" | "permissions" | "strictDeprecations"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -237,6 +239,7 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
 
   for (const fabric of fabrics) {
     const fabricId = fabric.id.trim();
+    const matchMode = fabric.match?.matchMode;
     const modules = fabric.match?.modules ? [...fabric.match.modules] : undefined;
     const tags = fabric.match?.tags ? [...fabric.match.tags] : undefined;
 
@@ -284,16 +287,50 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
           severity,
         });
       }
+      for (const [idx, roa] of (fabric.verify.requireOperationAspects ?? []).entries()) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:require-operation-aspects:${idx}`,
+          kind: "require-operation-aspects",
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          ...(roa.targets ? { targets: [...roa.targets] } : {}),
+          ...(roa.methods ? { methods: [...roa.methods] } : {}),
+          ...(roa.requireAspects ? { requireAspects: [...roa.requireAspects] } : {}),
+          ...(roa.requireRoles ? { requireRoles: [...roa.requireRoles] } : {}),
+          severity,
+        });
+      }
+      for (const [idx, nc] of (fabric.verify.namingConventions ?? []).entries()) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:naming-convention:${idx}`,
+          kind: "naming-convention",
+          target: nc.target,
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          ...(nc.pattern !== undefined ? { pattern: nc.pattern } : {}),
+          ...(nc.prefix !== undefined ? { prefix: nc.prefix } : {}),
+          ...(nc.suffix !== undefined ? { suffix: nc.suffix } : {}),
+          severity,
+        });
+      }
     }
 
     for (const [wIdx, weave] of (fabric.weave ?? []).entries()) {
       const policyId = weave.id?.trim() || `${fabricId}#${wIdx}`;
+      const matchGlob = (pattern: string, value: string): boolean => {
+        if (!pattern.includes("*")) return pattern === value;
+        const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+        return new RegExp(`^${escaped}$`).test(value);
+      };
       const operations = weave.operations && fabric.match?.operations
-        ? fabric.match.operations.filter((op) => weave.operations!.includes(op))
+        ? (matchMode === "glob"
+          ? weave.operations.filter((op) => fabric.match!.operations!.some((pat) => matchGlob(pat, op)))
+          : fabric.match.operations.filter((op) => weave.operations!.includes(op)))
         : (weave.operations ? [...weave.operations] : (fabric.match?.operations ? [...fabric.match.operations] : undefined));
       const match: AspectPolicyMatchConfig | undefined =
-        modules !== undefined || tags !== undefined || operations !== undefined
+        matchMode !== undefined || modules !== undefined || tags !== undefined || operations !== undefined
           ? {
+              ...(matchMode !== undefined ? { matchMode } : {}),
               ...(modules !== undefined ? { modules } : {}),
               ...(tags !== undefined ? { tags } : {}),
               ...(operations !== undefined ? { operations } : {}),
@@ -397,6 +434,30 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
           id: `module-fabric:${mod.name}:forbid-unguarded-mutation-route`,
           kind: "forbid-unguarded-mutation-route",
           modules: targetModules,
+          severity,
+        });
+      }
+      for (const [idx, roa] of (fabric.verify.requireOperationAspects ?? []).entries()) {
+        architectureRules.push({
+          id: `module-fabric:${mod.name}:require-operation-aspects:${idx}`,
+          kind: "require-operation-aspects",
+          modules: targetModules,
+          ...(roa.targets ? { targets: [...roa.targets] } : {}),
+          ...(roa.methods ? { methods: [...roa.methods] } : {}),
+          ...(roa.requireAspects ? { requireAspects: [...roa.requireAspects] } : {}),
+          ...(roa.requireRoles ? { requireRoles: [...roa.requireRoles] } : {}),
+          severity,
+        });
+      }
+      for (const [idx, nc] of (fabric.verify.namingConventions ?? []).entries()) {
+        architectureRules.push({
+          id: `module-fabric:${mod.name}:naming-convention:${idx}`,
+          kind: "naming-convention",
+          target: nc.target,
+          modules: targetModules,
+          ...(nc.pattern !== undefined ? { pattern: nc.pattern } : {}),
+          ...(nc.prefix !== undefined ? { prefix: nc.prefix } : {}),
+          ...(nc.suffix !== undefined ? { suffix: nc.suffix } : {}),
           severity,
         });
       }
@@ -522,6 +583,7 @@ function validateGovernanceConfig(config: {
   aspectPolicies?: unknown;
   aspectRules?: unknown;
   fabrics?: unknown;
+  contracts?: unknown;
   zmodel?: unknown;
   generateFeatureManifest?: unknown;
   generateCommandContracts?: unknown;
@@ -697,10 +759,17 @@ function validateGovernanceConfig(config: {
         "forbid-cross-feature-table-write",
         "forbid-cross-feature-deep-import",
         "forbid-unguarded-mutation-route",
+        "can-only-be-used-from",
+        "require-operation-aspects",
+        "experimental-api",
+        "naming-convention",
       ].includes(rule["kind"])) {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
       }
     }
+  }
+  if (config.contracts !== undefined && !Array.isArray(config.contracts)) {
+    throw new Error("contracts must be an array of ContractValidatorSpec objects.");
   }
   if (config.hygiene !== undefined) {
     if (!isRecord(config.hygiene) || Object.keys(config.hygiene).some((key) =>
@@ -830,9 +899,12 @@ function validateGovernanceConfig(config: {
   const validateMatchObject = (match: unknown, label: string): void => {
     if (
       !isPlainRecord(match)
-      || Object.keys(match).some((key) => !["modules", "operations", "tags"].includes(key))
+      || Object.keys(match).some((key) => !["matchMode", "modules", "operations", "tags"].includes(key))
     ) {
-      throw new Error(`${label} match only supports static string arrays modules, operations, and tags.`);
+      throw new Error(`${label} match only supports matchMode ("exact" | "glob") and static string arrays modules, operations, and tags.`);
+    }
+    if (match["matchMode"] !== undefined && match["matchMode"] !== "exact" && match["matchMode"] !== "glob") {
+      throw new Error(`${label} match.matchMode must be "exact" or "glob".`);
     }
     for (const selectorKey of ["modules", "operations", "tags"] as const) {
       const selectorVal = match[selectorKey];
@@ -1037,6 +1109,16 @@ function validateGovernanceConfig(config: {
             throw new Error(`fabrics "${fabricId}" verify.requireCommandGovernance.requireAspects must be a non-empty string array.`);
           }
         }
+        if (verify["requireOperationAspects"] !== undefined) {
+          if (!Array.isArray(verify["requireOperationAspects"])) {
+            throw new Error(`fabrics "${fabricId}" verify.requireOperationAspects must be an array.`);
+          }
+        }
+        if (verify["namingConventions"] !== undefined) {
+          if (!Array.isArray(verify["namingConventions"])) {
+            throw new Error(`fabrics "${fabricId}" verify.namingConventions must be an array.`);
+          }
+        }
       }
       if (weave !== undefined) {
         if (!Array.isArray(weave) || weave.length === 0) {
@@ -1169,6 +1251,7 @@ export function resolveSupacloudConfig(
   aspectPolicies?: readonly AspectPolicyConfig[];
   aspectRules?: AspectRulesMap;
   fabrics?: readonly FabricConfig[];
+  contracts?: readonly ContractValidatorSpec[];
 } {
   const resolved = defineSupacloudConfig(config);
   return {
@@ -1238,6 +1321,7 @@ export function resolveSupacloudConfig(
     ...(resolved.aspectPolicies !== undefined ? { aspectPolicies: resolved.aspectPolicies } : {}),
     ...(resolved.aspectRules !== undefined ? { aspectRules: resolved.aspectRules } : {}),
     ...(resolved.fabrics !== undefined ? { fabrics: resolved.fabrics } : {}),
+    ...(resolved.contracts !== undefined ? { contracts: resolved.contracts } : {}),
     ...(resolved.graphql === undefined || resolved.graphql === false ? {} : { graphql: {
       ...resolved.graphql,
       schema: resolve(cwd, resolved.graphql.schema),

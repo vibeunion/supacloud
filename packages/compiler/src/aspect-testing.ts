@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { renderAspectDiffPreview, type AspectDiffReport } from "./aspect-diff";
 import { compileProject } from "./compile";
 import { compileOptionsFromConfig, defineSupacloudConfig, type SupaCloudConfig } from "./config";
 import { canonical } from "./delivery-files";
@@ -77,6 +78,8 @@ export interface AspectTestScenarioResult {
   readonly targets: readonly AspectTestTargetReport[];
   readonly moduleFabrics: readonly AspectTestModuleFabricSummary[];
   readonly applicationCode?: string;
+  readonly contractsCode?: string;
+  readonly aspectDiff: AspectDiffReport;
   readonly snapshot: string;
 }
 
@@ -433,6 +436,14 @@ export async function runAspectTestScenario(
     const applicationCode = existsSync(appPath)
       ? await readFile(appPath, "utf8")
       : undefined;
+    const contractsPath = join(compileOpts.outDir, "contracts.ts");
+    const contractsCode = existsSync(contractsPath)
+      ? await readFile(contractsPath, "utf8")
+      : undefined;
+    const aspectDiff = renderAspectDiffPreview(
+      compiled.graph,
+      input.targetFilter ? { target: input.targetFilter } : {},
+    );
 
     const targets = buildTargetReports(compiled.graph, input.targetFilter);
     const moduleFabrics: AspectTestModuleFabricSummary[] = compiled.graph.modules
@@ -453,6 +464,8 @@ export async function runAspectTestScenario(
       targets,
       moduleFabrics,
       ...(applicationCode !== undefined ? { applicationCode } : {}),
+      ...(contractsCode !== undefined ? { contractsCode } : {}),
+      aspectDiff,
       snapshot,
     };
   } finally {

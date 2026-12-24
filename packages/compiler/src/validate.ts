@@ -215,6 +215,30 @@ COMPILER_DIAGNOSTIC_CODES["fabric-importer-violation"] = {
   code: "SC4037",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4037`,
 };
+COMPILER_DIAGNOSTIC_CODES["arch-can-only-be-used-from"] = {
+  code: "SC4240",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4240`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-require-operation-aspects"] = {
+  code: "SC4241",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4241`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-experimental-api"] = {
+  code: "SC4242",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4242`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-naming-convention"] = {
+  code: "SC4243",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4243`,
+};
+COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = {
+  code: "SC6014",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6014`,
+};
+COMPILER_DIAGNOSTIC_CODES["contract-invalid-rule"] = {
+  code: "SC6015",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6015`,
+};
 COMPILER_DIAGNOSTIC_CODES["deprecated-route-response"] = {
   code: "SC9001",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9001`,
