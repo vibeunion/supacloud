@@ -833,6 +833,32 @@ class ItemController {
 });`,
   SC9005: `// CLI invocation:
 // supacloud-compiler bundle-edge src/index.ts --legacy-allow-eval`,
+  SC9006: `defineSupacloudConfig({
+  delivery: {
+    version: 1,
+    build: {
+      legacyAllowRuntimeEval: true,
+    },
+  },
+});`,
+  SC9007: `defineSupacloudConfig({
+  openApi: {
+    snapshots: true,
+  },
+});`,
+  SC9008: `defineSupacloudConfig({
+  databaseGovernance: {
+    mode: "check",
+    rpcBoundary: {
+      legacy: "legacy-rpc.json",
+    },
+  },
+});`,
+  SC9009: `defineSupacloudConfig({
+  permissions: {
+    syntax: "dot",
+  },
+});`,
 };
 
 const ROOT = resolve(import.meta.dir, "..");

@@ -177,19 +177,12 @@ async function loadEdgeProjectEgressPolicy(
     if (INTERNAL_TOKEN && MGMT_API) {
       try {
         const base = MGMT_API.replace(/\/+$/, "");
-        // Control BFF exposes plural `/egress-policies`; legacy Management API
-        // and old Edge Runtime use singular `/egress-policy`. Try plural first
-        // and fall back to singular so mixed-version rollouts keep working.
-        for (const path of ["egress-policies", "egress-policy"]) {
-          const res = await fetch(`${base}/v1/projects/${encodeURIComponent(projectRef)}/${path}`, {
-            headers: { authorization: `Bearer ${INTERNAL_TOKEN}` },
-            signal: AbortSignal.timeout(2_000),
-          });
-          if (res.ok) {
-            policy = parseEdgeProjectEgressPolicyPayload(await res.json(), policy);
-            break;
-          }
-          if (res.status !== 404 && res.status !== 405) break;
+        const res = await fetch(`${base}/v1/projects/${encodeURIComponent(projectRef)}/egress-policies`, {
+          headers: { authorization: `Bearer ${INTERNAL_TOKEN}` },
+          signal: AbortSignal.timeout(2_000),
+        });
+        if (res.ok) {
+          policy = parseEdgeProjectEgressPolicyPayload(await res.json(), policy);
         }
       } catch {
         // Safe default private-IP deny policy on management API fetch failure

@@ -615,7 +615,11 @@ export type RouteAuth = "public" | "authenticated" | "permission";
 export type PermissionSyntax = "colon" | "dot";
 
 export interface PermissionGovernanceOptions {
-  /** Explicit permission token syntax validated by the compiler. */
+  /**
+   * Explicit permission token syntax validated by the compiler.
+   *
+   * @deprecated `"dot"` permission syntax triggers SC9009 (auto-retires in 0.99.0); migrate to `"colon"` (`resource:action`).
+   */
   readonly syntax?: PermissionSyntax;
 }
 
@@ -1158,7 +1162,11 @@ export interface CompileOptions {
   requireRouteContracts?: boolean;
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
-  /** Explicit permission syntax governance; omitted preserves legacy mixed projects. */
+  /**
+   * Explicit permission syntax governance; omitted preserves legacy mixed projects.
+   *
+   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 0.99.0); migrate to `"colon"` (`resource:action`).
+   */
   permissions?: PermissionGovernanceOptions;
   /** Project root directory (containing tsconfig). */
   rootDir: string;
@@ -1364,7 +1372,11 @@ export interface WebMcpOptions {
 }
 
 export interface OpenApiOptions {
-  /** Emit eager document and JSON snapshots for compatibility. Set false for factory-only imports. Defaults to true. */
+  /**
+   * Emit eager document and JSON snapshots for compatibility. Set false for factory-only imports. Defaults to true.
+   *
+   * @deprecated Explicit `snapshots: true` triggers SC9007 (auto-retires in 0.99.0); prefer `snapshots: false` and `createOpenApiDocument()`.
+   */
   snapshots?: boolean;
   /** Attach sanitized compile-time AOT & streaming event trust summaries under `x-supacloud.aot` (default: false). */
   includeAotMetadata?: boolean;
@@ -1428,7 +1440,11 @@ export interface DatabaseGovernanceOptions {
     registry?: string;
     /** Generated or exported RPC catalog JSON. */
     catalog?: string;
-    /** JSON list/object containing explicitly historical RPC capability names. */
+    /**
+     * JSON list/object containing explicitly historical RPC capability names.
+     *
+     * @deprecated Triggers SC9008 (auto-retires in 0.99.0); migrate legacy RPC entries into governed `registry` / `catalog` contracts.
+     */
     legacy?: string;
   };
 }
@@ -1468,7 +1484,11 @@ export interface ValidateOptions {
   webMcp?: WebMcpOptions;
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
-  /** Explicit permission syntax governance; omitted preserves legacy mixed projects. */
+  /**
+   * Explicit permission syntax governance; omitted preserves legacy mixed projects.
+   *
+   * @deprecated Setting `syntax: "dot"` triggers SC9009 (auto-retires in 0.99.0); migrate to `"colon"` (`resource:action`).
+   */
   permissions?: PermissionGovernanceOptions;
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
   moduleBoundaries?: readonly ModuleBoundaryRule[];

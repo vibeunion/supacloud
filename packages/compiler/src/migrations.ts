@@ -460,13 +460,90 @@ export async function migrateDeprecatedCompilerConfig(source: string, fileName: 
         if (ts.isObjectLiteralExpression(obj)) {
           for (const prop of obj.properties) {
             if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
-            if (propertyName(prop.name) === "databaseUrlEnv") {
+            const propKey = propertyName(prop.name);
+            if (propKey === "databaseUrlEnv") {
               issues.push({
                 code: "deprecated-database-url-env-manual",
                 message: "Deprecated `databaseGovernance.databaseUrlEnv` (SC9003) requires manual migration to the platform Management API context or an explicit local `databaseUrl`.",
                 file: fileName,
                 line: lineOf(sourceFile, prop),
               });
+            } else if (propKey === "rpcBoundary" && ts.isPropertyAssignment(prop)) {
+              const rpcObj = unwrapExpression(prop.initializer);
+              if (ts.isObjectLiteralExpression(rpcObj)) {
+                for (const rpcProp of rpcObj.properties) {
+                  if (!ts.isPropertyAssignment(rpcProp) && !ts.isShorthandPropertyAssignment(rpcProp)) continue;
+                  if (propertyName(rpcProp.name) === "legacy") {
+                    issues.push({
+                      code: "deprecated-legacy-rpc-boundary-manual",
+                      message: "Deprecated `databaseGovernance.rpcBoundary.legacy` (SC9008) requires migrating legacy RPCs to `registry` / `catalog`.",
+                      file: fileName,
+                      line: lineOf(sourceFile, rpcProp),
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else if (name === "openApi") {
+        const obj = unwrapExpression(node.initializer);
+        if (ts.isObjectLiteralExpression(obj)) {
+          for (const prop of obj.properties) {
+            if (!ts.isPropertyAssignment(prop)) continue;
+            if (propertyName(prop.name) === "snapshots") {
+              const init = unwrapExpression(prop.initializer);
+              if (init.kind === ts.SyntaxKind.TrueKeyword) {
+                replacements.push({
+                  start: init.getStart(sourceFile),
+                  end: init.getEnd(),
+                  text: "false",
+                });
+              }
+            }
+          }
+        }
+      } else if (name === "permissions") {
+        const obj = unwrapExpression(node.initializer);
+        if (ts.isObjectLiteralExpression(obj)) {
+          for (const prop of obj.properties) {
+            if (!ts.isPropertyAssignment(prop)) continue;
+            if (propertyName(prop.name) === "syntax") {
+              const init = unwrapExpression(prop.initializer);
+              if (ts.isStringLiteral(init) && init.text === "dot") {
+                issues.push({
+                  code: "deprecated-dot-permission-syntax-manual",
+                  message: "Deprecated `permissions.syntax: \"dot\"` (SC9009) requires migrating permissions to `resource:action` (`\"colon\"`).",
+                  file: fileName,
+                  line: lineOf(sourceFile, prop),
+                });
+              }
+            }
+          }
+        }
+      } else if (name === "delivery") {
+        const obj = unwrapExpression(node.initializer);
+        if (ts.isObjectLiteralExpression(obj)) {
+          for (const prop of obj.properties) {
+            if (!ts.isPropertyAssignment(prop)) continue;
+            if (propertyName(prop.name) === "build") {
+              const buildObj = unwrapExpression(prop.initializer);
+              if (ts.isObjectLiteralExpression(buildObj)) {
+                for (const buildProp of buildObj.properties) {
+                  if (!ts.isPropertyAssignment(buildProp)) continue;
+                  if (propertyName(buildProp.name) === "legacyAllowRuntimeEval") {
+                    const init = unwrapExpression(buildProp.initializer);
+                    if (init.kind === ts.SyntaxKind.TrueKeyword) {
+                      issues.push({
+                        code: "deprecated-delivery-legacy-allow-runtime-eval-manual",
+                        message: "Deprecated `delivery.build.legacyAllowRuntimeEval` (SC9006) bypasses zero-eval verification and must be removed.",
+                        file: fileName,
+                        line: lineOf(sourceFile, buildProp),
+                      });
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -484,9 +561,39 @@ export async function migrateDeprecatedCompilerConfig(source: string, fileName: 
   };
 }
 
+const DEPRECATED_MODULE_SPECIFIER_REPLACEMENTS: Readonly<Record<string, string>> = {
+  "@supacloud/elysia/bun-native": "@supacloud/host",
+  "@supacloud/elysia/bun-native/router": "@supacloud/host/router",
+  "@supacloud/devtools-contract": "@vibeunion/devtools-protocol",
+};
+
 export async function migrateElysiaHostTarget(source: string, fileName: string): Promise<SourceMigrationResult> {
   const sourceFile = await ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2022, true);
   const replacements: TextReplacement[] = [];
+  const issues: SourceMigrationIssue[] = [];
+
+  const visitModuleSpecifier = (node: ts.Node, moduleSpecifier: ts.Expression | undefined): void => {
+    if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) return;
+    const replacement = DEPRECATED_MODULE_SPECIFIER_REPLACEMENTS[moduleSpecifier.text];
+    if (replacement !== undefined) {
+      const raw = moduleSpecifier.getText(sourceFile);
+      const quote = raw.startsWith("'") ? "'" : '"';
+      replacements.push({
+        start: moduleSpecifier.getStart(sourceFile),
+        end: moduleSpecifier.getEnd(),
+        text: `${quote}${replacement}${quote}`,
+      });
+      return;
+    }
+    if (moduleSpecifier.text === "@supacloud/approval/example") {
+      issues.push({
+        code: "deprecated-approval-example-import",
+        message: "Deprecated `@supacloud/approval/example` must be replaced with schema.zmodel `@@meta(\"supacloud:approval\", ...)` and `@supacloud/approval/compiler`.",
+        file: fileName,
+        line: lineOf(sourceFile, node),
+      });
+    }
+  };
 
   const visit = (node: ts.Node): void => {
     if (ts.isPropertyAssignment(node) && propertyName(node.name) === "hostTarget" && isConfigContext(node, fileName)) {
@@ -500,6 +607,10 @@ export async function migrateElysiaHostTarget(source: string, fileName: string):
           text: `${quote}bun-native${quote}`,
         });
       }
+    } else if (ts.isImportDeclaration(node)) {
+      visitModuleSpecifier(node, node.moduleSpecifier);
+    } else if (ts.isExportDeclaration(node)) {
+      visitModuleSpecifier(node, node.moduleSpecifier);
     }
     ts.forEachChild(node, visit);
   };
@@ -509,7 +620,7 @@ export async function migrateElysiaHostTarget(source: string, fileName: string):
     changed: replacements.length > 0,
     content: applyReplacements(source, replacements),
     replacements: replacements.length,
-    issues: [],
+    issues,
   };
 }
 

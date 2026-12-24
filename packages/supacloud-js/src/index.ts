@@ -270,7 +270,11 @@ export type SupaCloudQueueSendOptions = {
   sleepSeconds?: number;
   /** Official Supabase Queues visibility delay, in seconds. */
   sleep_seconds?: number;
-  /** Convenience alias converted to sleep_seconds for compatibility with older SupaCloud callers. */
+  /**
+   * Convenience alias converted to sleep_seconds for compatibility with older SupaCloud callers.
+   *
+   * @deprecated Use `sleepSeconds` (or `sleep_seconds`) in seconds to align with Supabase Queues / PGMQ.
+   */
   delayMs?: number;
   /** @deprecated PGMQ does not store per-message retry budgets. Keep retry policy at the consumer layer. */
   maxAttempts?: number;
@@ -293,19 +297,29 @@ export type SupaCloudQueueReceiveOptions = {
   sleep_seconds?: number;
   /** Number of messages to read when using read(). receive() always reads one. */
   n?: number;
-  /** Alias for n. */
+  /**
+   * Alias for n.
+   *
+   * @deprecated Use `n` to align with Supabase Queues / PGMQ.
+   */
   count?: number;
-  /** Convenience alias converted to sleep_seconds for older SupaCloud callers. */
+  /**
+   * Convenience alias converted to sleep_seconds for older SupaCloud callers.
+   *
+   * @deprecated Use `sleepSeconds` (or `sleep_seconds`) to align with Supabase Queues / PGMQ.
+   */
   visibilityTimeoutSec?: number;
 };
 
 export type SupaCloudQueueReleaseOptions = {
   sleepSeconds?: number;
   sleep_seconds?: number;
+  /** @deprecated Use `sleepSeconds` (or `sleep_seconds`) in seconds. */
   delayMs?: number;
   error?: string;
 };
 
+/** @deprecated PGMQ has no failed state; `fail()` is a legacy alias for `archive()`. Call `archive(messageId)` directly. */
 export type SupaCloudQueueFailOptions = {
   error?: string;
   deadLetter?: boolean;
@@ -406,6 +420,7 @@ export type SupaCloudClientOptions<TClient extends SupabaseClient = SupabaseClie
  * Compatibility-lane access remains owned by the caller's Supabase client.
  * This facade never creates a second session store or protocol client.
  */
+/** @deprecated Access `client.supabase` directly instead of `client.compat.supabase`. */
 export type SupaCloudCompatibilitySurface<TClient extends SupabaseClient = SupabaseClient> = {
   readonly supabase: TClient;
 };
@@ -2032,6 +2047,8 @@ class SupaCloudQueueClient<TClient extends SupabaseClient = SupabaseClient> exte
   /**
    * SupaCloud extension alias: PGMQ has archive/delete but no failed state.
    * This archives the message, matching the management API's compatibility behavior.
+   *
+   * @deprecated PGMQ has no failed state; `fail()` is a legacy alias for `archive()`. Call `archive(messageId)` directly.
    */
   async fail(
     messageId: string | number,
@@ -2099,6 +2116,7 @@ class SupaCloudQueuesClient<TClient extends SupabaseClient = SupabaseClient> ext
 
 type SupaCloudClientBase<TClient extends SupabaseClient> = {
   readonly supabase: TClient;
+  /** @deprecated Access `client.supabase` directly instead of `client.compat.supabase`. */
   readonly compat: SupaCloudCompatibilitySurface<TClient>;
   readonly projectRef: string;
   readonly managementApiUrl: string;
@@ -2159,6 +2177,7 @@ type SupaCloudClientWithApplication<
     readonly procedures: ProceduresOf<TApiClient>;
     readonly app: SupaCloudApplicationSurface<TApiClient>;
     queryAdapter(options: QueryAdapterOptions): QueryAdapter<TApiClient>;
+    /** @deprecated Use `withApp(apiClient)` instead of `withClient(apiClient)`. */
     withClient<T extends ProcedureSource>(
       apiClient: T,
     ): SupaCloudClientWithApplication<TClient, T>;
@@ -2172,6 +2191,7 @@ type SupaCloudClientUnbound<TClient extends SupabaseClient> =
     readonly procedures: undefined;
     readonly app: undefined;
     queryAdapter(options: QueryAdapterOptions): ReturnType<typeof createQueryAdapter>;
+    /** @deprecated Use `withApp(apiClient)` instead of `withClient(apiClient)`. */
     withClient<T extends ProcedureSource>(
       apiClient: T,
     ): SupaCloudClientWithApplication<TClient, T>;

@@ -202,3 +202,7 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC9003](SC9003.md) | `deprecated-database-url-env` | compiler |
 | [SC9004](SC9004.md) | `deprecated-elysia-host-target` | compiler |
 | [SC9005](SC9005.md) | `deprecated-legacy-allow-eval` | compiler |
+| [SC9006](SC9006.md) | `deprecated-delivery-legacy-allow-runtime-eval` | compiler |
+| [SC9007](SC9007.md) | `deprecated-openapi-eager-snapshots` | compiler |
+| [SC9008](SC9008.md) | `deprecated-legacy-rpc-boundary` | compiler |
+| [SC9009](SC9009.md) | `deprecated-dot-permission-syntax` | compiler |

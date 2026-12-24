@@ -86,4 +86,17 @@ describe("queue CLI tool", () => {
         ]);
         expect(settings.content[0].text).toContain("Queue Settings");
     });
+
+    test("emits deprecation notice for non-PGMQ actions get_message, fail, and retry", async () => {
+        const { callback } = captureQueueTool({
+            get: async () => ({ ok: true, status: 200, data: { id: "msg_1" } }),
+            post: async () => ({ ok: true, status: 200, data: { id: "msg_1" } }),
+        });
+
+        for (const action of ["get_message", "fail", "retry"] as const) {
+            const res = await callback({ action, ref: "proj", queue: "emails", message_id: "msg_1" });
+            expect(res.content[0].text).toContain("[DEPRECATED]");
+            expect(res.content[0].text).toContain(`'${action}'`);
+        }
+    });
 });

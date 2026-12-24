@@ -271,6 +271,22 @@ COMPILER_DIAGNOSTIC_CODES["deprecated-legacy-allow-eval"] = {
   code: "SC9005",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9005`,
 };
+COMPILER_DIAGNOSTIC_CODES["deprecated-delivery-legacy-allow-runtime-eval"] = {
+  code: "SC9006",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9006`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-openapi-eager-snapshots"] = {
+  code: "SC9007",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9007`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-legacy-rpc-boundary"] = {
+  code: "SC9008",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9008`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-dot-permission-syntax"] = {
+  code: "SC9009",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9009`,
+};
 
 interface ProviderRef {
   module: ModuleNode;
