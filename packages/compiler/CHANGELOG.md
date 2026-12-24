@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.94.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.94.0...compiler-v0.94.1) (2026-12-24)
+
+
+### Miscellaneous Chores
+
+* release main ([#3450](https://github.com/vibeunion/supacloud/issues/3450)) ([798da43](https://github.com/vibeunion/supacloud/commit/798da43a968410c0c252561ab543284fbbf10e04))
+
 ## [0.94.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.93.0...compiler-v0.94.0) (2026-12-24)
 
 
