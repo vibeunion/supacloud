@@ -3,6 +3,7 @@ mod tests_a;
 mod tests_b;
 mod tests_c;
 mod tests_d;
+mod transport_contracts;
 
 use super::*;
 use crate::capability::{mint_pgredis_capability, mint_platform_capability};

@@ -220,6 +220,10 @@ impl ControlPlaneAuthResolver {
         self.master_token.as_deref()
     }
 
+    pub fn projects(&self) -> &Arc<dyn ProjectCatalogStore> {
+        &self.projects
+    }
+
     pub async fn resolve_request(
         &self,
         method: &Method,
