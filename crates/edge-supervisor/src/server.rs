@@ -103,12 +103,14 @@ fn verify_and_hash_function_file(
     Ok((canon_entry, actual_sha256, mtime, len))
 }
 
+pub type ArtifactDigestCacheEntry = (Option<SystemTime>, u64, String);
+
 pub struct EdgeSupervisorState {
     pub functions_root: PathBuf,
     pub worker_upstream_url: Option<String>,
     pub internal_token: Option<String>,
     pub registry: Mutex<BTreeMap<(String, String), ActivatedEdgeFunctionSpec>>,
-    pub digest_cache: Mutex<BTreeMap<PathBuf, (Option<SystemTime>, u64, String)>>,
+    pub digest_cache: Mutex<BTreeMap<PathBuf, ArtifactDigestCacheEntry>>,
     pub admission: Mutex<MemoryAdmissionController>,
     pub pool: Mutex<WorkerPoolScheduler>,
     pub otlp: Mutex<OtlpHttpBatchBuffer>,

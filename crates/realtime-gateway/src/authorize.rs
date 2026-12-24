@@ -10,7 +10,7 @@
 //! rows never persist.
 
 use dashmap::DashMap;
-use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
+use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -117,6 +117,7 @@ fn get_or_build_authz_pool(tenant: &TenantConfig) -> Result<Pool, String> {
         .wait_timeout(Some(Duration::from_secs(5)))
         .create_timeout(Some(Duration::from_secs(5)))
         .recycle_timeout(Some(Duration::from_secs(5)))
+        .runtime(Runtime::Tokio1)
         .build()
         .map_err(|error| format!("private channel authorization pool init failed: {error}"))?;
     pools.insert(tenant.id.clone(), (fp, pool.clone()));

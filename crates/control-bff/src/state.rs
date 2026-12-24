@@ -156,9 +156,10 @@ pub struct InMemoryBffStore {
     pub egress_policies: BTreeMap<String, serde_json::Value>,
     pub capacity_policies: BTreeMap<String, serde_json::Value>,
     pub vertical_configs: BTreeMap<(String, String), BTreeMap<String, VerticalResource>>,
-    pub project_collaborators:
-        BTreeMap<(String, String), (CollaboratorRole, bool, Option<Vec<String>>)>,
+    pub project_collaborators: BTreeMap<(String, String), ProjectCollaboratorGrant>,
 }
+
+pub type ProjectCollaboratorGrant = (CollaboratorRole, bool, Option<Vec<String>>);
 
 pub struct ControlBffState {
     pub auth: ControlPlaneAuthResolver,

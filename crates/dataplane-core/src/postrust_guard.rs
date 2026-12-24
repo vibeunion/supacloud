@@ -35,22 +35,38 @@ pub fn is_blocked_postrust_path(rest_suffix: &str) -> bool {
     let pass1 = percent_decode_once(rest_suffix);
     let pass2 = percent_decode_once(&pass1);
     for candidate in [rest_suffix, pass1.as_str(), pass2.as_str()] {
-        let lower = candidate
+        let normalized = candidate
             .replace('\\', "/")
             .trim_start_matches('/')
             .to_ascii_lowercase();
+        let lower = normalized.strip_prefix("rest/v1/").unwrap_or(&normalized);
+        let trimmed = lower.trim_end_matches('/');
         if lower.contains("..")
             || lower.starts_with("rpc/pg_")
             || lower.starts_with("rpc/_supacloud_")
             || lower.starts_with("pg_catalog")
             || lower.starts_with("information_schema")
             || matches!(
-                lower.trim_end_matches('/'),
-                "admin" | "metrics" | "health" | "ready" | "live" | "internal" | "_"
+                trimmed,
+                "admin"
+                    | "metrics"
+                    | "health"
+                    | "ready"
+                    | "live"
+                    | "internal"
+                    | "_"
+                    | "api/graphql"
+                    | "v1/graphql"
+                    | "v1alpha1/graphql"
+                    | "rpc/graphql"
             )
             || lower.starts_with("admin/")
             || lower.starts_with("internal/")
             || lower.starts_with("_/")
+            || lower.starts_with("api/graphql/")
+            || lower.starts_with("v1/graphql/")
+            || lower.starts_with("v1alpha1/graphql/")
+            || lower.starts_with("rpc/graphql/")
         {
             return true;
         }
