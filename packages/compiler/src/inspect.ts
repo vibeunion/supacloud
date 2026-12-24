@@ -12,11 +12,13 @@ import type {
   ModuleNode,
   ProviderNode,
   SliceHygieneOptions,
+  StaticAspectJsonValue,
 } from "./types";
 import type { ArchitectureRule } from "./architecture-governance";
 import { checkProject } from "./compile";
 import { compileOptionsFromConfig, type SupaCloudConfig } from "./config";
 import type { DataCatalogDocument } from "./data-catalog";
+import { canonical } from "./delivery-files";
 import { inspectRouteContracts } from "./route-contracts";
 import {
   inspectAotCoverage,
@@ -35,13 +37,25 @@ export type AspectBindingBoundary = "module" | "route" | "command" | "job";
 export interface AspectBindingProvenance {
   readonly name: string;
   readonly binding: "default" | "policy" | "explicit";
-  readonly declaredBy: "defaultAspects" | "aspectPolicies" | "fabrics" | "module" | "route" | "command" | "job";
+  readonly declaredBy:
+    | "defaultAspects"
+    | "aspectPolicies"
+    | "fabrics"
+    | "moduleFabric"
+    | "module"
+    | "route"
+    | "command"
+    | "job";
   /** Boundary whose static list originally declared this binding. */
   readonly boundary: AspectBindingBoundary;
   /** Declarative policy identifier when woven via aspectPolicies or fabrics. */
   readonly policyId?: string;
-  /** Unified Metalama-style Fabric identifier when woven via fabrics. */
+  /** Unified Metalama-style Fabric identifier when woven via fabrics or colocated module fabric. */
   readonly fabricId?: string;
+  /** Parent composite aspect name when transitively woven via `requires`. */
+  readonly requiredBy?: string;
+  /** Compile-time static JSON arguments passed to a parameterized static aspect factory. */
+  readonly factoryArgs?: readonly StaticAspectJsonValue[];
 }
 
 export interface ExecutionPlan {
@@ -734,6 +748,8 @@ function collectAspectProvenance(
       boundary,
       ...(ref.policyId !== undefined ? { policyId: ref.policyId } : {}),
       ...(ref.fabricId !== undefined ? { fabricId: ref.fabricId } : {}),
+      ...(ref.requiredBy !== undefined ? { requiredBy: ref.requiredBy } : {}),
+      ...(ref.factoryArgs !== undefined ? { factoryArgs: ref.factoryArgs } : {}),
     };
   });
 }
@@ -860,12 +876,16 @@ export function inspectApplicationAspects(
 }
 
 function formatAspectProvenanceItem(item: AspectBindingProvenance): string {
-  const origin = item.fabricId
+  const argsPart = item.factoryArgs !== undefined
+    ? `(${item.factoryArgs.map((a) => canonical(a)).join(", ")})`
+    : "";
+  const baseOrigin = item.fabricId
     ? `${item.binding}/${item.declaredBy}:${item.fabricId}${item.policyId ? `(${item.policyId})` : ""}`
     : item.policyId
       ? `${item.binding}/${item.declaredBy}:${item.policyId}`
       : `${item.binding}/${item.declaredBy}`;
-  return `${item.name} [${origin}]`;
+  const origin = item.requiredBy ? `${baseOrigin} <- ${item.requiredBy}` : baseOrigin;
+  return `${item.name}${argsPart} [${origin}]`;
 }
 
 /** Formats `AspectInspectionReport` as human-readable onion layers and skip audit text. */

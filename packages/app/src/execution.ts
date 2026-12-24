@@ -9,9 +9,57 @@ import { requireFeatureRequestContext } from "./feature_context";
 
 export { executionRequestId, executionTrace, observeExecution } from "./execution_observer";
 export type { ExecutionEvent, ExecutionObserver } from "./execution_observer";
-export type { Aspect, AspectContext, AspectKind, AspectNext } from "./aspect";
-export { defineOperationAspect, AspectExecutionError, invokeAspect, freezeAspectData } from "./aspect";
-export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
+export type {
+  AnyAspect,
+  Aspect,
+  AspectContext,
+  AspectKind,
+  AspectNext,
+  BoundaryAdviceOptions,
+  InferAspectDepValue,
+  InferAspectDepsTuple,
+  InjectableAspect,
+  InjectableAspectOptions,
+  InjectableAspectRuntimeMeta,
+  ModuleFabricAspectRefSpec,
+  ModuleFabricImporterRule,
+  ModuleFabricSpec,
+  ModuleFabricVerifyCommandGovernanceRule,
+  ModuleFabricVerifyRule,
+  ModuleFabricWeaveRule,
+  OperationAspectContext,
+  OperationAspectContract,
+  ReadonlyAspectData,
+  StaticAspectEffectKind,
+  StaticAspectEligibilityMeta,
+  StaticAspectFactory,
+  StaticAspectHttpMethod,
+  StaticAspectJsonPrimitive,
+  StaticAspectJsonValue,
+  StaticAspectMeta,
+  StaticAspectOrderMeta,
+  StaticAspectPrerequisiteSpec,
+  StaticAspectSemanticRole,
+  StaticAspectTargetContractMeta,
+  StaticAspectTargetMeta,
+} from "./aspect";
+export {
+  AspectExecutionError,
+  defineBoundaryAdvice,
+  defineInjectableAspect,
+  defineModuleFabric,
+  defineOperationAspect,
+  defineStaticAspect,
+  defineStaticAspectFactory,
+  freezeAspectData,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
+  INJECTABLE_ASPECT_META,
+  invokeAspect,
+  isStaticAspectFactory,
+  STATIC_ASPECT_FACTORY_META,
+  STATIC_ASPECT_META,
+} from "./aspect";
 
 export type ExecutionNext<Result = unknown> = () => Result | Promise<Result>;
 export type ExecutionMiddleware<Context, Result = unknown> = (

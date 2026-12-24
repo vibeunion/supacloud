@@ -12,6 +12,7 @@ import type {
   ProviderNode,
   RouteNode,
   Scope,
+  StaticAspectJsonValue,
   ValidateOptions,
   WebMcpOptions,
 } from "./types";
@@ -58,7 +59,7 @@ import { computeContractStageSignature, createSemanticSnapshot } from "./semanti
 import { featureTransitionForRoute } from "./feature";
 import { resolveModuleBoundaries } from "./profiles";
 import { createExecutionPlans } from "./inspect";
-import { dependencyFlags, moduleDependencies, resolveDependency } from "./di-resolution";
+import { collectModuleWovenAspects, dependencyFlags, moduleDependencies, resolveDependency } from "./di-resolution";
 import {
   classifyNativeRoutePipelineReasons,
   collectCompiledRouteValidators,
@@ -318,6 +319,24 @@ export interface CompiledJob {
   aspectPipeline?: CompiledAspectPipeline;
 }
 
+export interface CompiledAspectTargetMeta {
+  readonly kind: "route" | "command" | "job";
+  readonly name: string;
+  readonly module: string;
+  readonly moduleTags: readonly string[];
+  readonly controller?: string;
+  readonly handler?: string;
+  readonly httpMethod?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
+  readonly routePath?: string;
+  readonly auth?: "public" | "authenticated" | "permission";
+  readonly permission?: string;
+  readonly idempotency: "required" | "none";
+  readonly transaction: "required" | "none";
+  readonly audit?: string;
+  readonly cacheTags: readonly string[];
+  readonly invalidateTags: readonly string[];
+}
+
 export interface CompiledAspectContext {
   kind: "route" | "command" | "job";
   name: string;
@@ -327,6 +346,7 @@ export interface CompiledAspectContext {
   scope?: Record<string, unknown>;
   services?: Record<string, unknown>;
   metadata?: unknown;
+  target?: CompiledAspectTargetMeta;
 }
 
 export type CompiledAspect = (
@@ -379,6 +399,11 @@ function readCompiledDependency(values: Record<string, unknown> | undefined, key
   throw Object.assign(new Error("Missing compiled dependency: " + token), { code: "COMPILED_DEPENDENCY_MISSING", token });
 }
 type CompiledAspectPipeline = (context: CompiledAspectContext, next: () => unknown | Promise<unknown>, observe?: CompiledAspectObserver) => unknown | Promise<unknown>;
+
+function resolveCompiledAspect(bag: Record<string, unknown> | undefined, slotKey: string, fallback: CompiledAspect): CompiledAspect {
+  const candidate = bag?.[slotKey];
+  return isFunction(candidate) ? (candidate as CompiledAspect) : fallback;
+}
 
 function compiledAspectError(code: string): Error & { code: string } {
   const message = code === "ASPECT_CONTINUATION_REUSED" ? "Aspect continuation called multiple times"
@@ -616,6 +641,9 @@ export function renderApplication(
         for (const d of p.skipSelfDeps ?? []) referencedTokens.add(d);
         for (const d of p.hostDeps ?? []) referencedTokens.add(d);
         if (p.useExisting) referencedTokens.add(p.useExisting);
+      }
+      for (const aspect of collectModuleWovenAspects(mod)) {
+        for (const d of aspect.deps ?? []) referencedTokens.add(d);
       }
     }
     modules = modules.map((mod) => ({
@@ -1177,6 +1205,7 @@ export function renderApplication(
         const needsRequestState = module.providers.some((provider) => provider.scope === "request")
           || module.controllers.some((controller) => controller.scope === "request"
             || controller.routes.some((route) => isRoutePipeline(controller, route)))
+          || collectModuleWovenAspects(module).some((aspect) => aspect.diScope === "request")
           || (module.aspects?.length ?? 0) > 0;
         const hooks = ["onError", "derive", ...(needsRequestState ? ["onAfterResponse"] : [])];
         const routes = module.controllers.flatMap((controller) => controller.routes.map((route) => {
@@ -1609,10 +1638,34 @@ function indent(text: string, spaces: number): string {
 }
 
 
+function renderStaticAspectJsonLiteral(value: StaticAspectJsonValue): string {
+  if (
+    value === null
+    || typeof value === "string"
+    || typeof value === "number"
+    || typeof value === "boolean"
+  ) {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => renderStaticAspectJsonLiteral(item)).join(", ")}]`;
+  }
+  const obj = value as Readonly<Record<string, StaticAspectJsonValue>>;
+  const entries = Object.keys(obj)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}: ${renderStaticAspectJsonLiteral(obj[key]!)}`);
+  return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
+}
+
 /** Factory functions and CompiledModule descriptor generation for a single module. */
 class ModuleGenerator {
   private readonly pascal: string;
   private multiInstance = 0;
+  private readonly injectableAspects: AspectRefNode[];
+  private readonly configuredAspectVarByKey = new Map<string, string>();
+  private readonly targetMetaVarByKey = new Map<string, string>();
+  private readonly targetConstantLines: string[] = [];
+  private moduleTargetsMapVarName?: string;
   /** Token -> local variable name within each factory. */
   private readonly locals: Record<FactoryKind, Map<string, string>> = {
     services: new Map(),
@@ -1636,10 +1689,185 @@ class ModuleGenerator {
     ) {
       throw new Error("SC2012: Compiled DI requires constructor injection; property inject() is not supported.");
     }
+    this.injectableAspects = collectModuleWovenAspects(module).filter(
+      (aspect) => aspect.deps !== undefined || aspect.diScope !== undefined,
+    );
+    this.initConfiguredAspectConstants();
+    this.initAspectTargetConstants();
+  }
+
+  private configuredAspectKey(aspect: AspectRefNode): string {
+    return `${aspect.importModule ?? aspect.importPath ?? ""}::${aspect.name}::${canonical(aspect.factoryArgs ?? [])}`;
+  }
+
+  /** Hoists module-top-level configured aspect instances once per unique (factory, canonicalArgs) tuple. */
+  private initConfiguredAspectConstants(): void {
+    const allRefs: AspectRefNode[] = [
+      ...(this.module.aspects ?? []),
+      ...this.module.controllers.flatMap((c) => c.routes.flatMap((r) => r.aspects ?? [])),
+      ...this.module.commands.flatMap((cmd) => cmd.aspects ?? []),
+      ...(this.module.jobs ?? []).flatMap((job) => job.aspects ?? []),
+    ];
+    for (const aspect of allRefs) {
+      if (aspect.factoryArgs === undefined) continue;
+      const key = this.configuredAspectKey(aspect);
+      if (this.configuredAspectVarByKey.has(key)) continue;
+      const hash8 = createHash("sha256").update(key).digest("hex").slice(0, 8);
+      const varName = `__configuredAspect_${this.pascal}_${camelName(aspect.name)}_${hash8}`;
+      const factoryIdent = this.imports.add(aspect.name, aspect.importPath, aspect.importModule);
+      const argsCode = aspect.factoryArgs.map((arg) => renderStaticAspectJsonLiteral(arg)).join(", ");
+      this.targetConstantLines.push(`const ${varName}: CompiledAspect = ${factoryIdent}(${argsCode});`);
+      this.configuredAspectVarByKey.set(key, varName);
+    }
+  }
+
+  private resolveStaticAspectIdent(aspect: AspectRefNode): string {
+    if (aspect.factoryArgs !== undefined) {
+      const hoisted = this.configuredAspectVarByKey.get(this.configuredAspectKey(aspect));
+      if (hoisted) return hoisted;
+    }
+    return this.imports.add(aspect.name, aspect.importPath, aspect.importModule);
+  }
+
+  private injectableAspectsForKind(kind: FactoryKind): AspectRefNode[] {
+    return this.injectableAspects.filter(
+      (aspect) => factoryOfScope(aspect.diScope ?? "application") === kind,
+    );
+  }
+
+  private aspectSlotKey(aspectName: string): string {
+    return `__aspect_${camelName(aspectName)}`;
+  }
+
+  /** Pre-freezes zero-allocation static target metadata constants (Metalama meta.Target equivalent). */
+  private initAspectTargetConstants(): void {
+    const hasModuleAspects = (this.module.aspects?.length ?? 0) > 0;
+    const hasAnyAspects = hasModuleAspects
+      || this.module.controllers.some((c) => c.routes.some((r) => (r.aspects?.length ?? 0) > 0))
+      || this.module.commands.some((cmd) => (cmd.aspects?.length ?? 0) > 0)
+      || (this.module.jobs ?? []).some((job) => (job.aspects?.length ?? 0) > 0);
+    if (!hasAnyAspects) return;
+
+    const tagsVar = `__aspectModuleTags_${this.pascal}`;
+    const emptyTagsVar = `__aspectEmptyTags_${this.pascal}`;
+    this.targetConstantLines.push(
+      `const ${tagsVar}: readonly string[] = Object.freeze(${JSON.stringify(this.module.tags ?? [])});`,
+      `const ${emptyTagsVar}: readonly string[] = Object.freeze([]);`,
+    );
+    let idx = 0;
+    const registerConst = (key: string, fields: string[]): void => {
+      const varName = `__aspectTarget_${this.pascal}_${++idx}`;
+      this.targetConstantLines.push(
+        `const ${varName}: CompiledAspectTargetMeta = Object.freeze({ ${fields.join(", ")} });`,
+      );
+      this.targetMetaVarByKey.set(key, varName);
+    };
+
+    for (const controller of this.module.controllers) {
+      for (const route of controller.routes) {
+        if (!hasModuleAspects && (route.aspects?.length ?? 0) === 0) continue;
+        const fullPath = joinRoutePaths(controller.path, route.path);
+        const opName = `${route.method} ${fullPath}`;
+        const command = route.command === undefined
+          ? undefined
+          : this.module.commands.find((c) => c.className === route.command || c.name === route.command);
+        const featureTransition = featureTransitionForRoute(this.module, controller, route);
+        const featureCommand = featureTransition?.command === undefined
+          ? undefined
+          : this.module.commands.find(
+              (c) => c.className === featureTransition.command || c.name === featureTransition.command,
+            );
+        const permission = route.permission ?? command?.permission ?? featureCommand?.permission ?? featureTransition?.permission;
+        const auth = route.auth ?? (permission === undefined ? "public" : "permission");
+        const idempotency = route.idempotency
+          ?? command?.idempotency
+          ?? featureCommand?.idempotency
+          ?? featureTransition?.idempotency
+          ?? "none";
+        const transaction = command?.transaction
+          ?? featureCommand?.transaction
+          ?? featureTransition?.transaction
+          ?? "none";
+        const audit = command?.audit ?? featureTransition?.audit;
+        const invalidateTags = route.invalidateTags ?? featureTransition?.invalidateTags;
+        const cacheTagsExpr = route.tags && route.tags.length > 0
+          ? `Object.freeze(${JSON.stringify(route.tags)})`
+          : emptyTagsVar;
+        const invalidateTagsExpr = invalidateTags && invalidateTags.length > 0
+          ? `Object.freeze(${JSON.stringify(invalidateTags)})`
+          : emptyTagsVar;
+        const fields: string[] = [
+          `kind: "route"`,
+          `name: ${JSON.stringify(opName)}`,
+          `module: ${JSON.stringify(this.module.name)}`,
+          `moduleTags: ${tagsVar}`,
+          `controller: ${JSON.stringify(controller.className)}`,
+          `handler: ${JSON.stringify(route.handler)}`,
+          `httpMethod: ${JSON.stringify(route.method)}`,
+          `routePath: ${JSON.stringify(fullPath)}`,
+          `auth: ${JSON.stringify(auth)}`,
+          ...(permission ? [`permission: ${JSON.stringify(permission)}`] : []),
+          `idempotency: ${JSON.stringify(idempotency)}`,
+          `transaction: ${JSON.stringify(transaction)}`,
+          ...(audit ? [`audit: ${JSON.stringify(audit)}`] : []),
+          `cacheTags: ${cacheTagsExpr}`,
+          `invalidateTags: ${invalidateTagsExpr}`,
+        ];
+        registerConst(`route:${opName}`, fields);
+      }
+    }
+
+    for (const command of this.module.commands) {
+      if (!hasModuleAspects && (command.aspects?.length ?? 0) === 0) continue;
+      const fields: string[] = [
+        `kind: "command"`,
+        `name: ${JSON.stringify(command.name)}`,
+        `module: ${JSON.stringify(this.module.name)}`,
+        `moduleTags: ${tagsVar}`,
+        `handler: ${JSON.stringify(command.className)}`,
+        ...(command.permission ? [`permission: ${JSON.stringify(command.permission)}`] : []),
+        `idempotency: ${JSON.stringify(command.idempotency)}`,
+        `transaction: ${JSON.stringify(command.transaction)}`,
+        ...(command.audit ? [`audit: ${JSON.stringify(command.audit)}`] : []),
+        `cacheTags: ${emptyTagsVar}`,
+        `invalidateTags: ${emptyTagsVar}`,
+      ];
+      registerConst(`command:${command.name}`, fields);
+    }
+
+    for (const job of this.module.jobs ?? []) {
+      if (!hasModuleAspects && (job.aspects?.length ?? 0) === 0) continue;
+      const fields: string[] = [
+        `kind: "job"`,
+        `name: ${JSON.stringify(job.name)}`,
+        `module: ${JSON.stringify(this.module.name)}`,
+        `moduleTags: ${tagsVar}`,
+        `handler: ${JSON.stringify(job.className)}`,
+        `idempotency: ${JSON.stringify(job.idempotency ?? "none")}`,
+        `transaction: "none"`,
+        `cacheTags: ${emptyTagsVar}`,
+        `invalidateTags: ${emptyTagsVar}`,
+      ];
+      registerConst(`job:${job.name}`, fields);
+    }
+
+    if (hasModuleAspects && this.targetMetaVarByKey.size > 0) {
+      const mapVar = `__aspectTargetsByKey_${this.pascal}`;
+      const mapEntries = [...this.targetMetaVarByKey.entries()].map(
+        ([k, v]) => `${JSON.stringify(k)}: ${v}`,
+      );
+      this.targetConstantLines.push(
+        `const ${mapVar}: Readonly<Record<string, CompiledAspectTargetMeta>> = Object.freeze({ ${mapEntries.join(", ")} });`,
+      );
+      this.moduleTargetsMapVarName = mapVar;
+    }
   }
 
   renderFactories(): string[] {
-    const sections: string[] = [this.renderServicesFactory()];
+    const sections: string[] = [
+      ...(this.targetConstantLines.length > 0 ? [this.targetConstantLines.join("\n")] : []),
+      this.renderServicesFactory(),
+    ];
     if (this.hasApplicationLifecycle("init")) {
       sections.push(this.renderApplicationLifecycle("init"));
     }
@@ -1695,7 +1923,7 @@ class ModuleGenerator {
     lines.push(`  jobs: ${this.renderJobs()},`);
     if (this.module.aspects && this.module.aspects.length > 0) {
       lines.push(`  aspects: ${this.renderAspects(this.module.aspects)},`);
-      lines.push(`  aspectPipeline: ${this.renderAspectPipeline(this.module.aspects)},`);
+      lines.push(`  aspectPipeline: ${this.renderAspectPipeline(this.module.aspects, { boundary: "module", allowUnroll: false })},`);
     }
     lines.push(`}`);
     return lines.join("\n");
@@ -1705,7 +1933,8 @@ class ModuleGenerator {
   private hasFactoryContent(kind: Exclude<FactoryKind, "services">): boolean {
     return (
       this.module.providers.some((p) => factoryOfScope(p.scope) === kind) ||
-      this.module.controllers.some((c) => factoryOfScope(c.scope) === kind)
+      this.module.controllers.some((c) => factoryOfScope(c.scope) === kind) ||
+      this.injectableAspectsForKind(kind).length > 0
     );
   }
 
@@ -1898,8 +2127,16 @@ class ModuleGenerator {
           fields.push(`data: ${JSON.stringify(route.data)}`);
         }
         if (route.aspects && route.aspects.length > 0) {
+          const routeOpKey = `route:${route.method} ${joinRoutePaths(controller.path, route.path)}`;
+          const routeTargetVar = this.targetMetaVarByKey.get(routeOpKey);
           fields.push(`aspects: ${this.renderAspects(route.aspects)}`);
-          fields.push(`aspectPipeline: ${this.renderAspectPipeline(route.aspects)}`);
+          fields.push(
+            `aspectPipeline: ${this.renderAspectPipeline(route.aspects, {
+              boundary: "route",
+              ...(routeTargetVar ? { targetVar: routeTargetVar } : {}),
+              allowUnroll: command === undefined,
+            })}`,
+          );
         }
         const invokerArgs = handlerParams.map((hp) => {
           if (hp.kind === "param") {
@@ -2067,7 +2304,14 @@ class ModuleGenerator {
           : []),
         ...(command.standalone ? ["standalone: true"] : []),
         ...(command.aspects && command.aspects.length > 0
-          ? [`aspects: ${this.renderAspects(command.aspects)}`, `aspectPipeline: ${this.renderAspectPipeline(command.aspects)}`]
+          ? [
+              `aspects: ${this.renderAspects(command.aspects)}`,
+              `aspectPipeline: ${this.renderAspectPipeline(command.aspects, {
+                boundary: "command",
+                ...(this.targetMetaVarByKey.get(`command:${command.name}`) ? { targetVar: this.targetMetaVarByKey.get(`command:${command.name}`)! } : {}),
+                allowUnroll: false,
+              })}`,
+            ]
           : []),
       ];
       return `{ ${fields.join(", ")} }`;
@@ -2110,26 +2354,93 @@ class ModuleGenerator {
       if (job.idempotency !== undefined) fields.push(`idempotency: ${JSON.stringify(job.idempotency)}`);
       if (job.tenantScope !== undefined) fields.push(`tenantScope: ${JSON.stringify(job.tenantScope)}`);
       if (job.aspects && job.aspects.length > 0) {
+        const jobTargetVar = this.targetMetaVarByKey.get(`job:${job.name}`);
         fields.push(`aspects: ${this.renderAspects(job.aspects)}`);
-        fields.push(`aspectPipeline: ${this.renderAspectPipeline(job.aspects)}`);
+        fields.push(
+          `aspectPipeline: ${this.renderAspectPipeline(job.aspects, {
+            boundary: "job",
+            ...(jobTargetVar ? { targetVar: jobTargetVar } : {}),
+            allowUnroll: true,
+          })}`,
+        );
       }
       return `{ ${fields.join(", ")}, }`;
     }).join(", ")}]`;
   }
 
   private renderAspects(aspects: Array<AspectRefNode>): string {
-    return `[${aspects.map((aspect) => this.imports.add(aspect.name, aspect.importPath, aspect.importModule)).join(", ")}]`;
+    return `[${aspects.map((aspect) => this.resolveStaticAspectIdent(aspect)).join(", ")}]`;
   }
 
-  private renderAspectPipeline(aspects: readonly AspectRefNode[]): string {
-    const lines = [`async (context, next, observe) => {`, `  context = Object.freeze({ ...context });`,
-      `  const step${aspects.length} = () => Promise.resolve().then(next);`];
+  private renderAspectPipeline(
+    aspects: readonly AspectRefNode[],
+    options: {
+      readonly boundary: "module" | "route" | "command" | "job";
+      readonly targetVar?: string;
+      readonly allowUnroll?: boolean;
+    } = { boundary: "module" },
+  ): string {
+    const lines: string[] = [`async (context, next, observe) => {`];
+    const callTargets: string[] = [];
+    for (let index = 0; index < aspects.length; index++) {
+      const aspect = aspects[index]!;
+      const importedIdent = this.resolveStaticAspectIdent(aspect);
+      if (aspect.deps !== undefined || aspect.diScope !== undefined) {
+        const bagExpr = aspect.diScope === "request" || aspect.diScope === "job"
+          ? "context.scope"
+          : "context.services";
+        const resolvedVar = `__diAspect${index}`;
+        lines.push(
+          `  const ${resolvedVar} = resolveCompiledAspect(${bagExpr}, ${JSON.stringify(this.aspectSlotKey(aspect.name))}, ${importedIdent});`,
+        );
+        callTargets.push(resolvedVar);
+      } else {
+        callTargets.push(importedIdent);
+      }
+    }
+
+    const canUnroll =
+      options.allowUnroll === true
+      && aspects.length > 0
+      && aspects.every((aspect) => aspect.effectKind === "observer" || aspect.effectKind === "guard");
+
+    if (canUnroll) {
+      let unrolledExpr = "next()";
+      for (let index = aspects.length - 1; index >= 0; index--) {
+        const fnIdent = callTargets[index]!;
+        unrolledExpr = `${fnIdent}(context, async () => ${unrolledExpr})`;
+      }
+      lines.push(`  if (observe === undefined && context.kind !== "command") {`);
+      if (options.targetVar) {
+        lines.push(
+          `    if (context.target === undefined) { if (!Object.isFrozen(context)) { context.target = ${options.targetVar}; } else { context = { ...context, target: ${options.targetVar} }; } }`,
+        );
+      }
+      lines.push(`    return await ${unrolledExpr};`, `  }`);
+    }
+
+    if (options.targetVar) {
+      lines.push(
+        `  context = Object.freeze(context.target === undefined ? { ...context, target: ${options.targetVar} } : { ...context });`,
+      );
+    } else if (options.boundary === "module" && this.moduleTargetsMapVarName) {
+      lines.push(
+        `  const __resolvedTarget = context.target ?? ${this.moduleTargetsMapVarName}[context.kind + ":" + context.name];`,
+        `  context = Object.freeze(context.target === undefined && __resolvedTarget !== undefined ? { ...context, target: __resolvedTarget } : { ...context });`,
+      );
+    } else {
+      lines.push(`  context = Object.freeze({ ...context });`);
+    }
+
+    lines.push(`  const step${aspects.length} = () => Promise.resolve().then(next);`);
     for (let index = aspects.length - 1; index >= 0; index--) {
       const aspect = aspects[index];
       if (!aspect) continue;
-      const name = this.imports.add(aspect.name, aspect.importPath, aspect.importModule);
+      const callTarget = callTargets[index]!;
       const stage = JSON.stringify(`aspect[${index}]:${aspect.name}`);
-      lines.push(`  const step${index} = () => compiledAspectStep(context, step${index + 1}, (step${index + 1}) => observeCompiledAspect(observe, ${stage}, () => ${name}(context, step${index + 1})));`);
+      lines.push(
+        `  const step${index} = () => compiledAspectStep(context, step${index + 1}, (step${index + 1}) => observeCompiledAspect(observe, ${stage}, () => ${callTarget}(context, step${index + 1})));`,
+      );
     }
     lines.push(`  return await step0();`, `}`);
     return lines.join("\n");
@@ -2227,6 +2538,28 @@ class ModuleGenerator {
       }
       returns.set(emitted.key, emitted.expr);
     }
+    const aspectSlotEntries: Array<[string, string]> = [];
+    for (const aspect of this.injectableAspectsForKind(kind)) {
+      const aspectIdent = this.imports.add(aspect.name, aspect.importPath, aspect.importModule);
+      const args = (aspect.deps ?? [])
+        .map((dep, index) =>
+          this.typedDepExpr(
+            dep,
+            kind,
+            dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, dep, index),
+            `Parameters<typeof ${aspectIdent}["instantiate"]>[${index}]`,
+          ),
+        )
+        .join(", ");
+      const local = this.localVar(`__aspect_${aspect.name}`, kind);
+      const slotKey = this.aspectSlotKey(aspect.name);
+      lines.push(`const ${local} = ${aspectIdent}.instantiate(${args});`);
+      if (scoped) {
+        lines.push(`Object.defineProperty(scope, ${JSON.stringify(slotKey)}, { value: ${local} });`);
+      } else {
+        aspectSlotEntries.push([slotKey, local]);
+      }
+    }
     if (scoped) {
       lines.push(`return scope;`);
       return lines.join("\n");
@@ -2244,9 +2577,26 @@ class ModuleGenerator {
         if (resolution.kind === "external" && !returns.has(key)) borrowed.add(key);
       }
     }
-    if (borrowed.size > 0) {
-      const descriptors = [...borrowed].map(key => `${JSON.stringify(key)}: { value: deps[${JSON.stringify(key)}] }`);
-      lines.push(`return retainPlatformDependencies(Object.defineProperties({ ${entries.join(", ")} }, { ${descriptors.join(", ")} }), deps);`);
+    for (const aspect of this.injectableAspects.filter((item) => (item.diScope ?? "application") !== "application")) {
+      const scope = aspect.diScope ?? "application";
+      for (const [index, token] of (aspect.deps ?? []).entries()) {
+        const resolution = resolveDependency(
+          this.graph,
+          this.module,
+          token,
+          scope,
+          dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, token, index),
+        );
+        const key = camelName(token);
+        if (resolution.kind === "external" && !returns.has(key)) borrowed.add(key);
+      }
+    }
+    const nonEnumerableDescriptors: string[] = [
+      ...[...borrowed].map(key => `${JSON.stringify(key)}: { value: deps[${JSON.stringify(key)}] }`),
+      ...aspectSlotEntries.map(([slotKey, localExpr]) => `${JSON.stringify(slotKey)}: { value: ${localExpr} }`),
+    ];
+    if (nonEnumerableDescriptors.length > 0) {
+      lines.push(`return retainPlatformDependencies(Object.defineProperties({ ${entries.join(", ")} }, { ${nonEnumerableDescriptors.join(", ")} }), deps);`);
     } else {
       lines.push(`return retainPlatformDependencies({ ${entries.join(", ")} }, deps);`);
     }

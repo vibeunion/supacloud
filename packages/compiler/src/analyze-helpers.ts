@@ -1,4 +1,4 @@
-import { relative, sep } from "node:path";
+import { dirname, relative, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import type {
   ApplicationGraph,
@@ -37,10 +37,20 @@ import type {
   RouteNode,
   RouteReturnProvenanceNode,
   Scope,
+  StaticAspectJsonValue,
   TokenKind,
 } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 import { apiOrigin } from "./api-source";
+import {
+  BUILTIN_ASPECT_FACTORY_NAMES,
+  BUILTIN_ASPECT_INTRINSIC_META,
+  extractStaticAspectJsonLiteral,
+  extractStaticAspectMetadataFromDeclarationOrExpression,
+  extractStaticAspectMetadataFromExpression,
+  isStaticAspectBuilderCall,
+  isStaticAspectFactoryBuilderCall,
+} from "./aspect-metadata-ast";
 import { extractStaticSchemaFromDeclaration, routeSchemaGraphKey } from "./route-schema-aot";
 
 export const DEFAULT_INCLUDE = ["**/*.module.ts", "**/*.ts"];
@@ -1031,6 +1041,519 @@ export async function operationAspectContract(expression: ts.Expression, checker
   return (kind === "route" || kind === "command" || kind === "job") && name?.trim() ? { kind, name } : undefined;
 }
 
+function unwrapSyntaxOnlyAspectExpr(expr: Expression): Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current)
+    || ts.isAsExpression(current)
+    || ts.isSatisfiesExpression(current)
+    || ts.isTypeAssertion(current)
+    || ts.isNonNullExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+async function resolveConstVariableInitializer(
+  id: Identifier,
+  ctx: AnalysisContext,
+): Promise<ts.Expression | undefined> {
+  for (const decl of await resolveDeclaration(id, ctx)) {
+    if (
+      ts.isVariableDeclaration(decl)
+      && ts.isVariableDeclarationList(decl.parent)
+      && (decl.parent.flags & ts.NodeFlags.Const) !== 0
+      && decl.initializer !== undefined
+    ) {
+      return decl.initializer;
+    }
+  }
+  return undefined;
+}
+
+function resolveBuiltinAppImportSpecifier(
+  candidate: ts.Declaration,
+): { readonly exportedName: string; readonly moduleSpecifier: string } | undefined {
+  if (!ts.isImportSpecifier(candidate)) return undefined;
+  const importDecl = candidate.parent?.parent?.parent;
+  if (!importDecl || !ts.isImportDeclaration(importDecl) || !ts.isStringLiteral(importDecl.moduleSpecifier)) {
+    return undefined;
+  }
+  const moduleSpecifier = importDecl.moduleSpecifier.text;
+  if (moduleSpecifier !== "@supacloud/app" && !moduleSpecifier.startsWith("@supacloud/app/")) {
+    return undefined;
+  }
+  const exportedName = (candidate.propertyName ?? candidate.name).text;
+  return { exportedName, moduleSpecifier };
+}
+
+async function isInvokedStaticAspectFactoryInitializer(
+  init: ts.Expression,
+  ctx: AnalysisContext,
+): Promise<{ ok: boolean; factoryDecl?: ts.Declaration; factoryArgs?: StaticAspectJsonValue[] }> {
+  const unwrapped = unwrapSyntaxOnlyAspectExpr(init);
+  if (!ts.isCallExpression(unwrapped)) return { ok: false };
+  const callee = unwrapSyntaxOnlyAspectExpr(unwrapped.expression);
+  if (!ts.isIdentifier(callee)) return { ok: false };
+  for (const cand of await resolveDeclaration(callee, ctx)) {
+    const builtinImp = resolveBuiltinAppImportSpecifier(cand);
+    const isFactoryVar =
+      ts.isVariableDeclaration(cand)
+      && ts.isVariableDeclarationList(cand.parent)
+      && (cand.parent.flags & ts.NodeFlags.Const) !== 0
+      && cand.initializer !== undefined
+      && (
+        isStaticAspectFactoryBuilderCall(cand.initializer)
+        || ts.isArrowFunction(cand.initializer)
+        || ts.isFunctionExpression(cand.initializer)
+      );
+    const isFactoryFn = ts.isFunctionDeclaration(cand);
+    const isLibraryFactory =
+      (builtinImp !== undefined && BUILTIN_ASPECT_FACTORY_NAMES.has(builtinImp.exportedName))
+      || (
+        cand.getSourceFile().isDeclarationFile
+        && (
+          (ts.isFunctionDeclaration(cand) && cand.name !== undefined && BUILTIN_ASPECT_FACTORY_NAMES.has(cand.name.text))
+          || (
+            ts.isVariableDeclaration(cand)
+            && (
+              BUILTIN_ASPECT_FACTORY_NAMES.has(variableName(cand))
+              || (cand.type !== undefined && /\bStaticAspectFactory\b/.test(nodeText(cand.type)))
+            )
+          )
+        )
+      );
+    if (isFactoryVar || isFactoryFn || isLibraryFactory) {
+      const parsedArgs: StaticAspectJsonValue[] = [];
+      let allStatic = true;
+      for (const arg of unwrapped.arguments) {
+        if (ts.isSpreadElement(arg)) {
+          allStatic = false;
+          break;
+        }
+        const p = await extractStaticAspectJsonLiteral(arg, (id) => resolveConstVariableInitializer(id, ctx));
+        if (!p.ok) {
+          allStatic = false;
+          break;
+        }
+        parsedArgs.push(p.value);
+      }
+      return {
+        ok: true,
+        factoryDecl: cand,
+        ...(allStatic ? { factoryArgs: parsedArgs } : {}),
+      };
+    }
+  }
+  return { ok: false };
+}
+
+export async function parseSingleAspectElement(
+  rawElement: Expression,
+  ctx: AnalysisContext,
+  owner: string,
+): Promise<AspectRefNode | undefined> {
+  const element = unwrapSyntaxOnlyAspectExpr(rawElement);
+  const projectRoot = dirname(ctx.rootDir);
+
+  if (ts.isIdentifier(element)) {
+    let declaration: ts.Declaration | undefined;
+    let builtinStaticImport: { readonly exportedName: string; readonly moduleSpecifier: string } | undefined;
+    let factoryBackedMetaDecl: ts.Declaration | undefined;
+    let factoryBackedMetaArgs: StaticAspectJsonValue[] | undefined;
+    let uncalledFactoryDetected = false;
+
+    for (const candidate of await resolveDeclaration(element, ctx)) {
+      const builtinImp = resolveBuiltinAppImportSpecifier(candidate);
+      if (builtinImp) {
+        if (BUILTIN_ASPECT_FACTORY_NAMES.has(builtinImp.exportedName)) {
+          uncalledFactoryDetected = true;
+          break;
+        }
+        if (BUILTIN_ASPECT_INTRINSIC_META[builtinImp.exportedName] !== undefined) {
+          builtinStaticImport = builtinImp;
+          break;
+        }
+      }
+      if (
+        ts.isVariableDeclaration(candidate)
+        && ts.isVariableDeclarationList(candidate.parent)
+        && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
+        && candidate.initializer !== undefined
+        && isStaticAspectFactoryBuilderCall(candidate.initializer)
+      ) {
+        uncalledFactoryDetected = true;
+        break;
+      }
+      const isExternalPkgFile =
+        candidate.getSourceFile().isDeclarationFile
+        || !isProjectSourcePath(candidate.getSourceFile().fileName, ctx.rootDir);
+      if (
+        isExternalPkgFile
+        && (
+          (ts.isFunctionDeclaration(candidate) && candidate.name !== undefined && BUILTIN_ASPECT_FACTORY_NAMES.has(candidate.name.text))
+          || (
+            ts.isVariableDeclaration(candidate)
+            && (
+              BUILTIN_ASPECT_FACTORY_NAMES.has(variableName(candidate))
+              || (candidate.type !== undefined && /\bStaticAspectFactory\b/.test(nodeText(candidate.type)))
+            )
+          )
+        )
+      ) {
+        uncalledFactoryDetected = true;
+        break;
+      }
+
+      let isFactoryInitializedConst = false;
+      if (
+        ts.isVariableDeclaration(candidate)
+        && ts.isVariableDeclarationList(candidate.parent)
+        && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
+        && candidate.initializer !== undefined
+      ) {
+        const invokedFactory = await isInvokedStaticAspectFactoryInitializer(candidate.initializer, ctx);
+        if (invokedFactory.ok) {
+          isFactoryInitializedConst = true;
+          factoryBackedMetaDecl = invokedFactory.factoryDecl;
+          factoryBackedMetaArgs = invokedFactory.factoryArgs;
+        }
+      }
+
+      const isSourceStaticVar =
+        ts.isVariableDeclaration(candidate)
+        && ts.isVariableDeclarationList(candidate.parent)
+        && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
+        && candidate.initializer !== undefined
+        && (
+          ts.isArrowFunction(candidate.initializer)
+          || ts.isFunctionExpression(candidate.initializer)
+          || isStaticAspectBuilderCall(candidate.initializer)
+          || isFactoryInitializedConst
+          || (await operationAspectContract(candidate.initializer, ctx.checker)) !== undefined
+        );
+      const isLibraryStaticAspectConst =
+        ts.isVariableDeclaration(candidate)
+        && isExternalPkgFile
+        && ts.isVariableDeclarationList(candidate.parent)
+        && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
+        && !BUILTIN_ASPECT_FACTORY_NAMES.has(variableName(candidate))
+        && (
+          BUILTIN_ASPECT_INTRINSIC_META[variableName(candidate)] !== undefined
+          || (
+            candidate.type !== undefined
+            && !/\bStaticAspectFactory\b/.test(nodeText(candidate.type))
+            && /\b(?:Injectable|Route|Command|Job)?Aspect\b/.test(nodeText(candidate.type))
+          )
+        );
+      const isPlainSourceFunction =
+        ts.isFunctionDeclaration(candidate)
+        && (!isExternalPkgFile || (candidate.name !== undefined && !BUILTIN_ASPECT_FACTORY_NAMES.has(candidate.name.text)));
+
+      if (isPlainSourceFunction || isSourceStaticVar || isLibraryStaticAspectConst) {
+        declaration = candidate;
+        break;
+      }
+    }
+
+    if (uncalledFactoryDetected) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-aspect-reference",
+        message: `${owner} 引用了参数化切面工厂 '${element.text}' 但未提供配置参数调用`,
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        suggestion: `请使用编译期静态 JSON 字面量调用该切面工厂，例如 aspects: [${element.text}({ ... })]。`,
+        errorCode: "SC4011",
+        docsUrl: "https://supacloud.dev/errors/SC4011",
+      });
+      return undefined;
+    }
+
+    if (builtinStaticImport) {
+      const builtinMeta = BUILTIN_ASPECT_INTRINSIC_META[builtinStaticImport.exportedName] ?? {};
+      return {
+        name: builtinStaticImport.exportedName,
+        expression: element.text,
+        importModule: builtinStaticImport.moduleSpecifier,
+        ...builtinMeta,
+      };
+    }
+
+    if (!declaration) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-aspect-reference",
+        message: `${owner} 引用了 '${element.text}'，但它不是可静态解析的 aspect 函数`,
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        suggestion: "aspect 必须直接引用函数声明、箭头函数、defineStaticAspect、defineBoundaryAdvice、defineInjectableAspect、静态字面量参数化切面工厂调用，或由 defineOperationAspect 初始化的常量。",
+        errorCode: "SC4011",
+        docsUrl: "https://supacloud.dev/errors/SC4011",
+      });
+      return undefined;
+    }
+
+    const name = ts.isFunctionDeclaration(declaration)
+      ? declaration.name?.text
+      : ts.isVariableDeclaration(declaration)
+        ? variableName(declaration)
+        : undefined;
+    if (!name) return undefined;
+    const declaredFile = declaration.getSourceFile().fileName;
+    const projectLocal = isProjectSourcePath(declaredFile, ctx.rootDir);
+    const importModule = projectLocal ? undefined : await importModuleOf(element, ctx);
+    const operation = ts.isVariableDeclaration(declaration) && declaration.initializer
+      ? await operationAspectContract(declaration.initializer, ctx.checker) : undefined;
+    let intrinsicMeta =
+      ts.isVariableDeclaration(declaration) && declaration.initializer
+        ? await extractStaticAspectMetadataFromExpression(declaration.initializer, {
+            projectRoot,
+            resolveTokenName: (tokExpr) => tokenText(tokExpr, ctx),
+          })
+        : (importModule?.startsWith("@supacloud/app") ? (BUILTIN_ASPECT_INTRINSIC_META[name] ?? {}) : {});
+    if (Object.keys(intrinsicMeta).length === 0 && factoryBackedMetaDecl) {
+      intrinsicMeta = await extractStaticAspectMetadataFromDeclarationOrExpression(factoryBackedMetaDecl, {
+        projectRoot,
+        resolveTokenName: (tokExpr) => tokenText(tokExpr, ctx),
+        ...(factoryBackedMetaArgs !== undefined ? { factoryArgs: factoryBackedMetaArgs } : {}),
+      });
+    }
+    return {
+      ...(operation ? { operation } : {}),
+      ...(projectLocal ? { file: sourcePath(ctx.rootDir, declaredFile) } : {}),
+      name,
+      expression: element.text,
+      ...(projectLocal ? { importPath: modulePath(ctx.rootDir, declaredFile) } : {}),
+      ...(importModule === undefined ? {} : { importModule }),
+      ...intrinsicMeta,
+    };
+  }
+
+  if (ts.isCallExpression(element)) {
+    const callee = unwrapSyntaxOnlyAspectExpr(element.expression);
+    if (!ts.isIdentifier(callee)) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "dynamic-aspect-reference",
+        message: `${owner} 的 aspects 包含无法静态编译的动态调用表达式 '${nodeText(element)}'`,
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        suggestion: "参数化切面只能直接调用具名导入或本文件的静态切面工厂标识符，例如 aspects: [timeoutFactory({ budgetMs: 250 })]。",
+        errorCode: "SC4010",
+        docsUrl: "https://supacloud.dev/errors/SC4010",
+      });
+      return undefined;
+    }
+
+    const factoryArgs: StaticAspectJsonValue[] = [];
+    for (const arg of element.arguments) {
+      if (ts.isSpreadElement(arg)) {
+        ctx.diagnostics.push({
+          severity: "error",
+          code: "dynamic-aspect-reference",
+          message: `${owner} 的参数化切面调用 '${nodeText(element)}' 不能使用展开参数 '...'`,
+          file: sourcePath(ctx.rootDir, arg.getSourceFile().fileName),
+          line: lineOf(arg),
+          suggestion: "将参数写为显式编译期静态 JSON 字面量（原始值、数组或纯对象）。",
+          errorCode: "SC4010",
+          docsUrl: "https://supacloud.dev/errors/SC4010",
+        });
+        return undefined;
+      }
+      const parsedArg = await extractStaticAspectJsonLiteral(
+        arg,
+        (id) => resolveConstVariableInitializer(id, ctx),
+      );
+      if (!parsedArg.ok) {
+        ctx.diagnostics.push({
+          severity: "error",
+          code: "dynamic-aspect-reference",
+          message: `${owner} 的参数化切面调用 '${nodeText(element)}' 包含非编译期静态 JSON 字面量参数 (${parsedArg.reason})`,
+          file: sourcePath(ctx.rootDir, arg.getSourceFile().fileName),
+          line: lineOf(arg),
+          suggestion: "参数化切面工厂参数只能使用编译期静态 JSON 字面量或顶层 const 字面量常量（禁止闭包、函数或运行时变量）。",
+          errorCode: "SC4010",
+          docsUrl: "https://supacloud.dev/errors/SC4010",
+        });
+        return undefined;
+      }
+      factoryArgs.push(parsedArg.value);
+    }
+
+    let factoryDeclaration: ts.Declaration | undefined;
+    let builtinFactoryImport: { readonly exportedName: string; readonly moduleSpecifier: string } | undefined;
+    let calledNonFactoryAspect = false;
+    for (const candidate of await resolveDeclaration(callee, ctx)) {
+      const builtinImp = resolveBuiltinAppImportSpecifier(candidate);
+      if (builtinImp) {
+        if (BUILTIN_ASPECT_FACTORY_NAMES.has(builtinImp.exportedName)) {
+          builtinFactoryImport = builtinImp;
+          break;
+        }
+        if (BUILTIN_ASPECT_INTRINSIC_META[builtinImp.exportedName] !== undefined) {
+          calledNonFactoryAspect = true;
+          break;
+        }
+      }
+      if (
+        ts.isVariableDeclaration(candidate)
+        && ts.isVariableDeclarationList(candidate.parent)
+        && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
+        && candidate.initializer !== undefined
+      ) {
+        if (
+          isStaticAspectBuilderCall(candidate.initializer)
+          || (await operationAspectContract(candidate.initializer, ctx.checker)) !== undefined
+        ) {
+          calledNonFactoryAspect = true;
+          break;
+        }
+        if (
+          isStaticAspectFactoryBuilderCall(candidate.initializer)
+          || ts.isArrowFunction(candidate.initializer)
+          || ts.isFunctionExpression(candidate.initializer)
+        ) {
+          factoryDeclaration = candidate;
+          break;
+        }
+      }
+      if (!candidate.getSourceFile().isDeclarationFile && ts.isFunctionDeclaration(candidate)) {
+        factoryDeclaration = candidate;
+        break;
+      }
+      if (candidate.getSourceFile().isDeclarationFile) {
+        const symName = ts.isFunctionDeclaration(candidate)
+          ? candidate.name?.text
+          : ts.isVariableDeclaration(candidate)
+            ? variableName(candidate)
+            : undefined;
+        if (
+          symName
+          && !BUILTIN_ASPECT_FACTORY_NAMES.has(symName)
+          && BUILTIN_ASPECT_INTRINSIC_META[symName] !== undefined
+        ) {
+          calledNonFactoryAspect = true;
+          break;
+        }
+        const typeStr = ts.isVariableDeclaration(candidate) && candidate.type ? nodeText(candidate.type) : "";
+        if (
+          (symName && BUILTIN_ASPECT_FACTORY_NAMES.has(symName))
+          || /\bStaticAspectFactory\b/.test(typeStr)
+          || (ts.isFunctionDeclaration(candidate) && candidate.type !== undefined && /\b(?:Route|Command|Job)?Aspect\b/.test(nodeText(candidate.type)))
+        ) {
+          factoryDeclaration = candidate;
+          break;
+        }
+      }
+    }
+
+    if (calledNonFactoryAspect) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-aspect-reference",
+        message: `${owner} 将普通静态切面 '${callee.text}' 当作切面工厂调用`,
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        suggestion: `直接引用切面标识符 aspects: [${callee.text}]，或改用 defineStaticAspectFactory 定义参数化切面工厂。`,
+        errorCode: "SC4011",
+        docsUrl: "https://supacloud.dev/errors/SC4011",
+      });
+      return undefined;
+    }
+
+    if (builtinFactoryImport) {
+      const name = builtinFactoryImport.exportedName;
+      const builtin = BUILTIN_ASPECT_INTRINSIC_META[name];
+      let intrinsicMeta = builtin ? { ...builtin } : {};
+      if (builtin && (name === "createRedactionAspect" || name === "createCompiledRedactorAspect")) {
+        const firstObj = factoryArgs[0];
+        if (
+          firstObj !== null
+          && firstObj !== undefined
+          && typeof firstObj === "object"
+          && !Array.isArray(firstObj)
+          && (firstObj as Readonly<Record<string, StaticAspectJsonValue>>)["redactResponse"] === false
+        ) {
+          intrinsicMeta = { ...builtin, effectKind: "observer" };
+        }
+      }
+      return {
+        name,
+        expression: nodeText(element),
+        importModule: builtinFactoryImport.moduleSpecifier,
+        factoryArgs,
+        ...intrinsicMeta,
+      };
+    }
+
+    if (!factoryDeclaration) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-aspect-reference",
+        message: `${owner} 调用了 '${callee.text}(...)'，但它不是可静态解析的参数化切面工厂`,
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        suggestion: "参数化切面必须调用由 defineStaticAspectFactory、导出函数或 @supacloud/app 内置切面工厂定义的静态符号。",
+        errorCode: "SC4011",
+        docsUrl: "https://supacloud.dev/errors/SC4011",
+      });
+      return undefined;
+    }
+
+    const name = ts.isFunctionDeclaration(factoryDeclaration)
+      ? factoryDeclaration.name?.text
+      : ts.isVariableDeclaration(factoryDeclaration)
+        ? variableName(factoryDeclaration)
+        : undefined;
+    if (!name) return undefined;
+    const declaredFile = factoryDeclaration.getSourceFile().fileName;
+    const projectLocal = isProjectSourcePath(declaredFile, ctx.rootDir);
+    const importModule = projectLocal ? undefined : await importModuleOf(callee, ctx);
+    let intrinsicMeta = await extractStaticAspectMetadataFromDeclarationOrExpression(factoryDeclaration, {
+      projectRoot,
+      resolveTokenName: (tokExpr) => tokenText(tokExpr, ctx),
+      factoryArgs,
+    });
+    if (Object.keys(intrinsicMeta).length === 0 && importModule?.startsWith("@supacloud/app")) {
+      const builtin = BUILTIN_ASPECT_INTRINSIC_META[name];
+      if (builtin) {
+        const firstObj = factoryArgs[0];
+        const redactFalse =
+          (name === "createRedactionAspect" || name === "createCompiledRedactorAspect")
+          && firstObj !== null
+          && firstObj !== undefined
+          && typeof firstObj === "object"
+          && !Array.isArray(firstObj)
+          && (firstObj as Readonly<Record<string, StaticAspectJsonValue>>)["redactResponse"] === false;
+        intrinsicMeta = redactFalse ? { ...builtin, effectKind: "observer" } : { ...builtin };
+      }
+    }
+    return {
+      ...(projectLocal ? { file: sourcePath(ctx.rootDir, declaredFile) } : {}),
+      name,
+      expression: nodeText(element),
+      ...(projectLocal ? { importPath: modulePath(ctx.rootDir, declaredFile) } : {}),
+      ...(importModule === undefined ? {} : { importModule }),
+      factoryArgs,
+      ...intrinsicMeta,
+    };
+  }
+
+  ctx.diagnostics.push({
+    severity: "error",
+    code: "dynamic-aspect-reference",
+    message: `${owner} 的 aspects 只能包含显式的静态切面标识符或静态字面量参数化切面调用，无法静态编译 '${nodeText(rawElement)}'`,
+    file: sourcePath(ctx.rootDir, rawElement.getSourceFile().fileName),
+    line: lineOf(rawElement),
+    suggestion: "将静态 aspect 标识符或编译期字面量切面工厂调用写入数组，例如 aspects: [auditAspect, timeoutFactory({ budgetMs: 250 })]。",
+    errorCode: "SC4010",
+    docsUrl: "https://supacloud.dev/errors/SC4010",
+  });
+  return undefined;
+}
+
 export async function parseAspectRefs(
   expression: Expression | undefined,
   ctx: AnalysisContext,
@@ -1044,7 +1567,7 @@ export async function parseAspectRefs(
       message: `${owner} 的 aspects 必须是显式数组字面量，并且每一项必须是可解析的函数引用`,
       file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
       line: lineOf(expression),
-      suggestion: "使用 aspects: [auditAspect, transactionAspect]，不要使用变量、调用表达式或字符串 pointcut。",
+      suggestion: "使用 aspects: [auditAspect, transactionAspect]，不要使用变量、动态调用表达式或字符串 pointcut。",
       errorCode: "SC4010",
       docsUrl: "https://supacloud.dev/errors/SC4010",
     });
@@ -1053,11 +1576,11 @@ export async function parseAspectRefs(
 
   const refs: AspectRefNode[] = [];
   for (const element of expression.elements) {
-    if (ts.isSpreadElement(element) || !ts.isIdentifier(element)) {
+    if (ts.isSpreadElement(element)) {
       ctx.diagnostics.push({
         severity: "error",
         code: "dynamic-aspect-reference",
-        message: `${owner} 的 aspects 只能包含显式的函数标识符引用，无法静态编译 '${nodeText(element)}'`,
+        message: `${owner} 的 aspects 只能包含显式的函数标识符引用或静态字面量参数化切面调用，无法静态编译 '${nodeText(element)}'`,
         file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
         line: lineOf(element),
         suggestion: "将 aspect 直接写入数组，例如 aspects: [auditAspect]。",
@@ -1066,52 +1589,8 @@ export async function parseAspectRefs(
       });
       continue;
     }
-
-    let declaration: ts.Declaration | undefined;
-    for (const candidate of await resolveDeclaration(element, ctx)) {
-      if (ts.isFunctionDeclaration(candidate)
-        || (ts.isVariableDeclaration(candidate)
-          && ts.isVariableDeclarationList(candidate.parent) && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
-          && candidate.initializer !== undefined
-          && (ts.isArrowFunction(candidate.initializer) || ts.isFunctionExpression(candidate.initializer)
-            || (await operationAspectContract(candidate.initializer, ctx.checker)) !== undefined))) {
-        declaration = candidate;
-        break;
-      }
-    }
-    if (!declaration) {
-      ctx.diagnostics.push({
-        severity: "error",
-        code: "invalid-aspect-reference",
-        message: `${owner} 引用了 '${element.text}'，但它不是可静态解析的 aspect 函数`,
-        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
-        line: lineOf(element),
-        suggestion: "aspect 必须直接引用函数声明、箭头函数、函数表达式，或由 defineOperationAspect 使用字面量 kind/name 初始化的变量。",
-        errorCode: "SC4011",
-        docsUrl: "https://supacloud.dev/errors/SC4011",
-      });
-      continue;
-    }
-
-    const name = ts.isFunctionDeclaration(declaration)
-      ? declaration.name?.text
-      : ts.isVariableDeclaration(declaration)
-        ? variableName(declaration)
-        : undefined;
-    if (!name) continue;
-    const declaredFile = declaration.getSourceFile().fileName;
-    const projectLocal = isProjectSourcePath(declaredFile, ctx.rootDir);
-    const importModule = projectLocal ? undefined : await importModuleOf(element, ctx);
-    const operation = ts.isVariableDeclaration(declaration) && declaration.initializer
-      ? await operationAspectContract(declaration.initializer, ctx.checker) : undefined;
-    refs.push({
-      ...(operation ? { operation } : {}),
-      ...(projectLocal ? { file: sourcePath(ctx.rootDir, declaredFile) } : {}),
-      name,
-      expression: element.text,
-      ...(projectLocal ? { importPath: modulePath(ctx.rootDir, declaredFile) } : {}),
-      ...(importModule === undefined ? {} : { importModule }),
-    });
+    const parsed = await parseSingleAspectElement(element, ctx, owner);
+    if (parsed) refs.push(parsed);
   }
   return refs;
 }

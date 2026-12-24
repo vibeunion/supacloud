@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { lintArchitectureRules, lintEnvContract, type SourceTextFile } from "./architecture-governance";
 import { lintClientDataQueries } from "./client-query-lint";
+import { lowerModuleFabricsFromGraph } from "./config";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { canonical } from "./delivery-files";
@@ -85,10 +86,16 @@ export async function runDeepGovernanceChecks(input: {
     ...lintEffectErrorExhaustiveness(graph),
   ];
 
-  if (options.architectureRules && options.architectureRules.length > 0) {
+  const loweredModuleFabrics = lowerModuleFabricsFromGraph(graph);
+  const existingArchRuleIds = new Set((options.architectureRules ?? []).map((r) => r.id));
+  const effectiveArchRules = [
+    ...(options.architectureRules ?? []),
+    ...loweredModuleFabrics.architectureRules.filter((r) => !existingArchRuleIds.has(r.id)),
+  ];
+  if (effectiveArchRules.length > 0) {
     diagnostics.push(...lintArchitectureRules({
       graph,
-      rules: options.architectureRules,
+      rules: effectiveArchRules,
       sourceFiles,
       ...(catalog ? { catalog } : {}),
     }));

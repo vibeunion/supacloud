@@ -2,6 +2,13 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
+import {
+  extractStaticAspectMetadataForSpec,
+  type ExtractedStaticAspectMetadata,
+} from "./aspect-metadata-ast";
+import { lowerModuleFabricsFromGraph } from "./config";
+import { canonical } from "./delivery-files";
+import { collectModuleWovenAspects } from "./di-resolution";
 import { featureTransitionForRoute } from "./feature";
 import type {
   ApplicationGraph,
@@ -12,10 +19,12 @@ import type {
   AspectRefNode,
   AspectRulesMap,
   AspectSkipNode,
+  AspectTargetContractConfig,
   DefaultAspectsConfig,
   Diagnostic,
   RouteAuth,
   RouteNode,
+  StaticAspectJsonValue,
   StaticAspectRefSpec,
 } from "./types";
 import { joinRoutePaths } from "./util";
@@ -34,9 +43,18 @@ function isInsideDir(parentDir: string, candidatePath: string): boolean {
   return rel !== ".." && !rel.startsWith("../") && rel !== "";
 }
 
-function resolveExistingLocalFile(projectRoot: string, rootDir: string, specifier: string): string | undefined {
-  const bases = [projectRoot, rootDir];
-  const suffixes = ["", ".ts", ".mts", ".js", ".mjs"];
+function resolveExistingLocalFile(
+  projectRoot: string,
+  rootDir: string,
+  specifier: string,
+  relativeBaseDir?: string,
+): string | undefined {
+  const bases = [
+    ...(relativeBaseDir ? [relativeBaseDir] : []),
+    projectRoot,
+    rootDir,
+  ];
+  const suffixes = ["", ".ts", ".mts", ".js", ".mjs", "/index.ts", "/index.mts", "/index.js"];
   for (const base of bases) {
     for (const suffix of suffixes) {
       const candidate = resolve(base, `${specifier}${suffix}`);
@@ -51,18 +69,18 @@ function resolveExistingLocalFile(projectRoot: string, rootDir: string, specifie
   return undefined;
 }
 
-async function fileExportsSymbol(absFile: string, symbolName: string): Promise<boolean> {
+async function fileExportsSymbol(absFile: string, symbolName: string, visited = new Set<string>()): Promise<boolean> {
+  if (visited.has(absFile)) return false;
+  visited.add(absFile);
   const content = await readFile(absFile, "utf8");
   const ast = await ts.createSourceFile(absFile, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  let found = false;
   for (const stmt of ast.statements) {
     if (
       ts.isFunctionDeclaration(stmt)
       && stmt.name?.text === symbolName
       && (stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false)
     ) {
-      found = true;
-      break;
+      return true;
     }
     if (
       ts.isVariableStatement(stmt)
@@ -70,23 +88,123 @@ async function fileExportsSymbol(absFile: string, symbolName: string): Promise<b
     ) {
       for (const decl of stmt.declarationList.declarations) {
         if (ts.isIdentifier(decl.name) && decl.name.text === symbolName) {
-          found = true;
-          break;
+          return true;
         }
       }
-      if (found) break;
     }
-    if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
-      for (const spec of stmt.exportClause.elements) {
-        if (spec.name.text === symbolName) {
-          found = true;
-          break;
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+        for (const spec of stmt.exportClause.elements) {
+          if (spec.name.text === symbolName) {
+            return true;
+          }
+        }
+      } else if (!stmt.exportClause && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        const subSpec = stmt.moduleSpecifier.text;
+        if (subSpec.startsWith(".")) {
+          const projectRoot = dirname(absFile);
+          const subResolved = resolveExistingLocalFile(dirname(projectRoot), projectRoot, subSpec, dirname(absFile));
+          if (subResolved && await fileExportsSymbol(subResolved, symbolName, visited)) {
+            return true;
+          }
         }
       }
-      if (found) break;
     }
   }
-  return found;
+  return false;
+}
+
+type AspectMetadataCache = Map<string, Promise<ExtractedStaticAspectMetadata>>;
+
+function getCachedIntrinsicMetadata(
+  projectRoot: string,
+  rootDir: string,
+  fromSpecifier: string,
+  symbolName: string,
+  cache: AspectMetadataCache,
+  relativeBaseDir?: string,
+  factoryArgs?: readonly StaticAspectJsonValue[],
+): Promise<ExtractedStaticAspectMetadata> {
+  const argsSuffix = factoryArgs !== undefined ? `::args=${canonical(factoryArgs)}` : "";
+  const key = `${relativeBaseDir ?? ""}::${fromSpecifier}::${symbolName}${argsSuffix}`;
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const resolvedLocal = isLocalAspectSpecifier(fromSpecifier)
+    ? resolveExistingLocalFile(projectRoot, rootDir, fromSpecifier, relativeBaseDir)
+    : undefined;
+  const pending = extractStaticAspectMetadataForSpec({
+    symbolName,
+    ...(isLocalAspectSpecifier(fromSpecifier)
+      ? (resolvedLocal ? { resolvedLocalFile: resolvedLocal } : {})
+      : { importModule: fromSpecifier }),
+    projectRoot,
+    ...(factoryArgs !== undefined ? { factoryArgs } : {}),
+  });
+  cache.set(key, pending);
+  return pending;
+}
+
+function mergeAspectIntrinsicMetadata(
+  ref: AspectRefNode,
+  meta: ExtractedStaticAspectMetadata,
+): AspectRefNode {
+  return {
+    ...ref,
+    ...(ref.effectKind === undefined && meta.effectKind !== undefined ? { effectKind: meta.effectKind } : {}),
+    ...(ref.role === undefined && meta.role !== undefined ? { role: meta.role } : {}),
+    ...(ref.intrinsicOrder === undefined && meta.intrinsicOrder !== undefined
+      ? { intrinsicOrder: meta.intrinsicOrder }
+      : {}),
+    ...(ref.intrinsicEligibility === undefined && meta.intrinsicEligibility !== undefined
+      ? { intrinsicEligibility: meta.intrinsicEligibility }
+      : {}),
+    ...(ref.intrinsicTargetContract === undefined && meta.intrinsicTargetContract !== undefined
+      ? { intrinsicTargetContract: meta.intrinsicTargetContract }
+      : {}),
+    ...(ref.intrinsicRequires === undefined && meta.intrinsicRequires !== undefined
+      ? { intrinsicRequires: meta.intrinsicRequires }
+      : {}),
+    ...(ref.deps === undefined && meta.deps !== undefined ? { deps: meta.deps } : {}),
+    ...(ref.dependencyOptions === undefined && meta.dependencyOptions !== undefined
+      ? { dependencyOptions: meta.dependencyOptions }
+      : {}),
+    ...(ref.diScope === undefined && meta.diScope !== undefined ? { diScope: meta.diScope } : {}),
+  };
+}
+
+async function hydrateExplicitAspectRef(
+  ref: AspectRefNode,
+  projectRoot: string,
+  rootDir: string,
+  metaCache: AspectMetadataCache,
+): Promise<AspectRefNode> {
+  if (ref.importModule) {
+    const meta = await getCachedIntrinsicMetadata(
+      projectRoot,
+      rootDir,
+      ref.importModule,
+      ref.name,
+      metaCache,
+      undefined,
+      ref.factoryArgs,
+    );
+    return mergeAspectIntrinsicMetadata(ref, meta);
+  }
+  const localRel = ref.file ?? ref.importPath;
+  if (localRel) {
+    const spec = localRel.startsWith(".") || localRel.startsWith("/") ? localRel : `./${localRel}`;
+    const meta = await getCachedIntrinsicMetadata(
+      projectRoot,
+      rootDir,
+      spec,
+      ref.name,
+      metaCache,
+      undefined,
+      ref.factoryArgs,
+    );
+    return mergeAspectIntrinsicMetadata(ref, meta);
+  }
+  return ref;
 }
 
 type AspectConfigOrigin =
@@ -95,6 +213,7 @@ type AspectConfigOrigin =
       readonly kind: "policy";
       readonly policyId: string;
       readonly fabricId?: string;
+      readonly sourceFile?: string;
       readonly target: AspectPolicyTarget;
     };
 
@@ -126,29 +245,41 @@ async function resolveSpecToAspectRef(
   spec: StaticAspectRefSpec,
   origin: AspectConfigOrigin,
   rootDir: string,
+  metaCache: AspectMetadataCache,
   diagnostics: Diagnostic[],
 ): Promise<AspectRefNode | undefined> {
   const invalidRefMeta = COMPILER_DIAGNOSTIC_CODES["invalid-aspect-reference"];
+  const isModuleFabric = origin.kind === "policy" && Boolean(origin.fabricId?.startsWith("module:"));
+  const originDiagFile = origin.kind === "policy" && origin.sourceFile ? origin.sourceFile : "supacloud.config.ts";
   const label = origin.kind === "default"
     ? `defaultAspects.${origin.boundary}`
-    : origin.fabricId
-      ? `fabrics "${origin.fabricId}" policy "${origin.policyId}" (${origin.target})`
-      : `aspectPolicies "${origin.policyId}" (${origin.target})`;
+    : isModuleFabric
+      ? `module "${origin.fabricId!.slice("module:".length)}" fabric policy "${origin.policyId}" (${origin.target})`
+      : origin.fabricId
+        ? `fabrics "${origin.fabricId}" policy "${origin.policyId}" (${origin.target})`
+        : `aspectPolicies "${origin.policyId}" (${origin.target})`;
   const provenance: Pick<AspectRefNode, "binding" | "declaredBy" | "policyId" | "fabricId"> =
     origin.kind === "default"
       ? { binding: "default", declaredBy: "defaultAspects" }
-      : origin.fabricId
+      : isModuleFabric
         ? {
             binding: "policy",
-            declaredBy: "fabrics",
+            declaredBy: "moduleFabric",
             policyId: origin.policyId,
-            fabricId: origin.fabricId,
+            fabricId: origin.fabricId!,
           }
-        : {
-            binding: "policy",
-            declaredBy: "aspectPolicies",
-            policyId: origin.policyId,
-          };
+        : origin.fabricId
+          ? {
+              binding: "policy",
+              declaredBy: "fabrics",
+              policyId: origin.policyId,
+              fabricId: origin.fabricId,
+            }
+          : {
+              binding: "policy",
+              declaredBy: "aspectPolicies",
+              policyId: origin.policyId,
+            };
 
   const name = spec.name.trim();
   const from = spec.from.trim();
@@ -158,23 +289,41 @@ async function resolveSpecToAspectRef(
       code: "invalid-aspect-reference",
       errorCode: invalidRefMeta?.code ?? "SC4011",
       ...(invalidRefMeta ? { docsUrl: invalidRefMeta.docsUrl } : {}),
-      file: "supacloud.config.ts",
+      file: originDiagFile,
       message: `${label} entry requires non-empty static name and from specifier.`,
       suggestion: "Specify { name: \"otelAspect\", from: \"./src/aspects/otel.ts\" }.",
     });
     return undefined;
   }
 
-  if (!isLocalAspectSpecifier(from)) {
-    return {
-      name,
-      expression: name,
-      importModule: from,
-      ...provenance,
-    };
-  }
+  const factoryArgsField = spec.args !== undefined ? { factoryArgs: [...spec.args] } : {};
+  const expression = spec.args !== undefined
+    ? `${name}(${spec.args.map((arg) => JSON.stringify(arg)).join(", ")})`
+    : name;
 
   const projectRoot = dirname(rootDir);
+  if (!isLocalAspectSpecifier(from)) {
+    const meta = await getCachedIntrinsicMetadata(
+      projectRoot,
+      rootDir,
+      from,
+      name,
+      metaCache,
+      undefined,
+      spec.args,
+    );
+    return mergeAspectIntrinsicMetadata(
+      {
+        name,
+        expression,
+        importModule: from,
+        ...factoryArgsField,
+        ...provenance,
+      },
+      meta,
+    );
+  }
+
   const resolved = resolveExistingLocalFile(projectRoot, rootDir, from);
   if (!resolved) {
     diagnostics.push({
@@ -182,11 +331,13 @@ async function resolveSpecToAspectRef(
       code: "invalid-aspect-reference",
       errorCode: invalidRefMeta?.code ?? "SC4011",
       ...(invalidRefMeta ? { docsUrl: invalidRefMeta.docsUrl } : {}),
-      file: "supacloud.config.ts",
+      file: originDiagFile,
       message: `${label} aspect "${name}" module "${from}" does not exist inside project root.`,
       suggestion: origin.kind === "default"
         ? "Check the file path in supacloud.config.ts defaultAspects."
-        : `Check the file path for ${label} in supacloud.config.ts.`,
+        : isModuleFabric
+          ? `Check the file path for ${label}.`
+          : `Check the file path for ${label} in supacloud.config.ts.`,
     });
     return undefined;
   }
@@ -199,22 +350,238 @@ async function resolveSpecToAspectRef(
       errorCode: invalidRefMeta?.code ?? "SC4011",
       ...(invalidRefMeta ? { docsUrl: invalidRefMeta.docsUrl } : {}),
       file: origin.kind === "policy"
-        ? "supacloud.config.ts"
+        ? originDiagFile
         : relative(rootDir, resolved).split(sep).join("/"),
       message: `${label} module "${from}" does not export static aspect "${name}".`,
-      suggestion: `Export \`${name}\` from "${from}" or update ${label} in supacloud.config.ts.`,
+      suggestion: `Export \`${name}\` from "${from}" or update ${label}.`,
     });
     return undefined;
   }
 
   const relToRoot = relative(rootDir, resolved).split(sep).join("/");
-  return {
+  const relToProject = `./${relative(projectRoot, resolved).split(sep).join("/")}`;
+  const meta = await getCachedIntrinsicMetadata(
+    projectRoot,
+    rootDir,
+    relToProject,
     name,
-    expression: name,
-    file: relToRoot,
-    importPath: relToRoot.replace(/\.(ts|tsx|js|mts|cts)$/, ""),
-    ...provenance,
+    metaCache,
+    undefined,
+    spec.args,
+  );
+  return mergeAspectIntrinsicMetadata(
+    {
+      name,
+      expression,
+      file: relToRoot,
+      importPath: relToRoot.replace(/\.(ts|tsx|js|mts|cts)$/, ""),
+      ...factoryArgsField,
+      ...provenance,
+    },
+    meta,
+  );
+}
+
+async function resolvePrerequisiteSpecToAspectRef(
+  spec: StaticAspectRefSpec,
+  parent: AspectRefNode,
+  projectRoot: string,
+  rootDir: string,
+  metaCache: AspectMetadataCache,
+  diagnostics: Diagnostic[],
+  ownerLabel: string,
+  fallbackFile: string,
+): Promise<AspectRefNode | undefined> {
+  const invalidRefMeta = COMPILER_DIAGNOSTIC_CODES["invalid-aspect-reference"];
+  const name = spec.name.trim();
+  const from = spec.from.trim();
+  const diagFile = parent.binding === "explicit" || parent.declaredBy === "moduleFabric"
+    ? (parent.file ?? fallbackFile)
+    : "supacloud.config.ts";
+  if (!name || !from) {
+    diagnostics.push({
+      severity: "error",
+      code: "invalid-aspect-reference",
+      errorCode: invalidRefMeta?.code ?? "SC4011",
+      ...(invalidRefMeta ? { docsUrl: invalidRefMeta.docsUrl } : {}),
+      file: diagFile,
+      message: `Prerequisite aspect required by "${parent.name}" on ${ownerLabel} must declare non-empty static name and from specifier.`,
+      suggestion: "Specify { name: \"traceAspect\", from: \"./trace.aspect\" }.",
+    });
+    return undefined;
+  }
+
+  const inheritedProvenance: Pick<AspectRefNode, "binding" | "declaredBy" | "policyId" | "fabricId" | "requiredBy"> = {
+    ...(parent.binding !== undefined ? { binding: parent.binding } : { binding: "explicit" }),
+    ...(parent.declaredBy !== undefined ? { declaredBy: parent.declaredBy } : {}),
+    ...(parent.policyId !== undefined ? { policyId: parent.policyId } : {}),
+    ...(parent.fabricId !== undefined ? { fabricId: parent.fabricId } : {}),
+    requiredBy: parent.name,
   };
+  const factoryArgsField = spec.args !== undefined ? { factoryArgs: [...spec.args] } : {};
+  const expression = spec.args !== undefined
+    ? `${name}(${spec.args.map((arg) => JSON.stringify(arg)).join(", ")})`
+    : name;
+
+  if (!isLocalAspectSpecifier(from)) {
+    const meta = await getCachedIntrinsicMetadata(
+      projectRoot,
+      rootDir,
+      from,
+      name,
+      metaCache,
+      undefined,
+      spec.args,
+    );
+    return mergeAspectIntrinsicMetadata(
+      {
+        name,
+        expression,
+        importModule: from,
+        ...factoryArgsField,
+        ...inheritedProvenance,
+      },
+      meta,
+    );
+  }
+
+  const parentDir = parent.file
+    ? dirname(resolve(rootDir, parent.file))
+    : parent.importPath
+      ? dirname(resolve(rootDir, `${parent.importPath}.ts`))
+      : undefined;
+  const resolved = resolveExistingLocalFile(projectRoot, rootDir, from, parentDir);
+  if (!resolved) {
+    diagnostics.push({
+      severity: "error",
+      code: "invalid-aspect-reference",
+      errorCode: invalidRefMeta?.code ?? "SC4011",
+      ...(invalidRefMeta ? { docsUrl: invalidRefMeta.docsUrl } : {}),
+      file: diagFile,
+      message: `Prerequisite aspect "${name}" required by "${parent.name}" on ${ownerLabel} could not resolve module "${from}".`,
+      suggestion: `Check the "requires" path "${from}" declared for aspect "${parent.name}".`,
+    });
+    return undefined;
+  }
+
+  const exported = await fileExportsSymbol(resolved, name);
+  if (!exported) {
+    diagnostics.push({
+      severity: "error",
+      code: "invalid-aspect-reference",
+      errorCode: invalidRefMeta?.code ?? "SC4011",
+      ...(invalidRefMeta ? { docsUrl: invalidRefMeta.docsUrl } : {}),
+      file: diagFile,
+      message: `Prerequisite module "${from}" required by "${parent.name}" on ${ownerLabel} does not export static aspect "${name}".`,
+      suggestion: `Export \`${name}\` from "${from}" or update the "requires" specification on "${parent.name}".`,
+    });
+    return undefined;
+  }
+
+  const relToRoot = relative(rootDir, resolved).split(sep).join("/");
+  const relToProject = `./${relative(projectRoot, resolved).split(sep).join("/")}`;
+  const meta = await getCachedIntrinsicMetadata(
+    projectRoot,
+    rootDir,
+    relToProject,
+    name,
+    metaCache,
+    undefined,
+    spec.args,
+  );
+  return mergeAspectIntrinsicMetadata(
+    {
+      name,
+      expression,
+      file: relToRoot,
+      importPath: relToRoot.replace(/\.(ts|tsx|js|mts|cts)$/, ""),
+      ...factoryArgsField,
+      ...inheritedProvenance,
+    },
+    meta,
+  );
+}
+
+/**
+ * Transitively expands `requires` prerequisite child aspects (Metalama `IAspect.AddAspect`
+ * equivalent), deduplicating by aspect name, honoring `skipSet`, and placing prerequisites
+ * ahead of their parent so Kahn's min-index topological sort runs prerequisites outermost-first.
+ */
+async function expandAspectPrerequisites(
+  seedAspects: readonly AspectRefNode[],
+  skipSet: ReadonlySet<string>,
+  policyByAspect: ReadonlyMap<string, AspectPolicyConfig>,
+  aspectRules: AspectRulesMap | undefined,
+  projectRoot: string,
+  rootDir: string,
+  metaCache: AspectMetadataCache,
+  diagnostics: Diagnostic[],
+  ownerLabel: string,
+  fallbackFile: string,
+): Promise<AspectRefNode[]> {
+  const hasAnyRequires = seedAspects.some((ref) =>
+    (ref.intrinsicRequires?.length ?? 0) > 0
+    || (aspectRules?.[ref.name]?.requires?.length ?? 0) > 0
+    || (policyByAspect.get(ref.name)?.requires?.length ?? 0) > 0,
+  );
+  if (!hasAnyRequires) return [...seedAspects];
+
+  const existingSeedByName = new Map<string, AspectRefNode>();
+  for (const seed of seedAspects) {
+    if (!existingSeedByName.has(seed.name)) {
+      existingSeedByName.set(seed.name, seed);
+    }
+  }
+
+  const emittedNames = new Set<string>();
+  const expandingNames = new Set<string>();
+  const result: AspectRefNode[] = [];
+
+  const emitWithPrereqs = async (node: AspectRefNode): Promise<void> => {
+    if (emittedNames.has(node.name) || skipSet.has(node.name) || expandingNames.has(node.name)) {
+      return;
+    }
+    expandingNames.add(node.name);
+    const reqSpecs: readonly StaticAspectRefSpec[] = [
+      ...(node.intrinsicRequires ?? []),
+      ...(aspectRules?.[node.name]?.requires ?? []),
+      ...(policyByAspect.get(node.name)?.requires ?? []),
+    ];
+    for (const reqSpec of reqSpecs) {
+      const reqName = reqSpec.name.trim();
+      if (!reqName || skipSet.has(reqName) || emittedNames.has(reqName) || expandingNames.has(reqName)) {
+        continue;
+      }
+      const existing = existingSeedByName.get(reqName);
+      if (existing) {
+        await emitWithPrereqs(existing);
+      } else {
+        const resolved = await resolvePrerequisiteSpecToAspectRef(
+          reqSpec,
+          node,
+          projectRoot,
+          rootDir,
+          metaCache,
+          diagnostics,
+          ownerLabel,
+          fallbackFile,
+        );
+        if (resolved) {
+          await emitWithPrereqs(resolved);
+        }
+      }
+    }
+    expandingNames.delete(node.name);
+    if (!emittedNames.has(node.name)) {
+      emittedNames.add(node.name);
+      result.push(node);
+    }
+  };
+
+  for (const seed of seedAspects) {
+    await emitWithPrereqs(seed);
+  }
+  return result;
 }
 
 interface ResolvedPolicyEntry {
@@ -240,6 +607,17 @@ type AspectTargetEligibilityContext =
       readonly idempotencyRequired: boolean;
       readonly insideTransaction: boolean;
     };
+
+interface AspectTargetContractContext {
+  readonly kind: "route" | "command" | "job";
+  readonly moduleName: string;
+  readonly moduleTags: readonly string[];
+  readonly hasErrorMappings: boolean;
+  readonly hasResponseSchema: boolean;
+  readonly hasAudit: boolean;
+  readonly isPublicAuth: boolean;
+  readonly hasCacheTags: boolean;
+}
 
 function checkSingleEligibilityRule(
   aspectName: string,
@@ -325,6 +703,87 @@ function checkSingleEligibilityRule(
   }
 }
 
+function checkSingleTargetContractRule(
+  aspectName: string,
+  contract: AspectTargetContractConfig,
+  contractCtx: AspectTargetContractContext,
+  ownerLabel: string,
+  file: string,
+  diagnostics: Diagnostic[],
+): void {
+  const contractMeta = COMPILER_DIAGNOSTIC_CODES["aspect-target-contract-violation"];
+  const suffix = contract.message ? ` (${contract.message})` : "";
+  const report = (reason: string, suggestion: string) => {
+    diagnostics.push({
+      severity: "error",
+      code: "aspect-target-contract-violation",
+      errorCode: contractMeta?.code ?? "SC4036",
+      ...(contractMeta ? { docsUrl: contractMeta.docsUrl } : {}),
+      file,
+      message: `Aspect "${aspectName}" target contract violation on ${ownerLabel}: ${reason}${suffix}`,
+      suggestion,
+    });
+  };
+
+  if (contract.requireErrorMappings === true && !contractCtx.hasErrorMappings) {
+    report(
+      `requireErrorMappings requires explicit Effect error mappings (effect.errors) on ${ownerLabel}.`,
+      contractCtx.kind === "route"
+        ? `Add non-empty effect: { errors: [...] } to ${ownerLabel}, or remove "${aspectName}".`
+        : `Apply "${aspectName}" only to HTTP route boundaries that declare effect.errors.`,
+    );
+    return;
+  }
+
+  if (contract.requireResponseSchema === true && !contractCtx.hasResponseSchema) {
+    report(
+      `requireResponseSchema requires a concrete non-opaque output/response schema on ${ownerLabel}.`,
+      contractCtx.kind === "route"
+        ? `Declare response / responses / sse / ndjson schema on ${ownerLabel} before weaving "${aspectName}".`
+        : contractCtx.kind === "job"
+          ? `Declare an output TypeBox schema on @Job(${ownerLabel}) before weaving "${aspectName}".`
+          : `Apply "${aspectName}" only to route or job boundaries with concrete output schemas.`,
+    );
+    return;
+  }
+
+  if (contract.requireAudit === true && !contractCtx.hasAudit) {
+    report(
+      `requireAudit requires a non-empty audit action declaration on ${ownerLabel}.`,
+      contractCtx.kind === "command"
+        ? `Add audit: "${contractCtx.moduleName}.<action>" to @Command on ${ownerLabel}.`
+        : `Bind ${ownerLabel} to an audited @Command / feature transition, or remove "${aspectName}".`,
+    );
+    return;
+  }
+
+  if (contract.requireModuleTags && contract.requireModuleTags.length > 0) {
+    const missingTags = contract.requireModuleTags.filter((tag) => !contractCtx.moduleTags.includes(tag));
+    if (missingTags.length > 0) {
+      report(
+        `enclosing module "${contractCtx.moduleName}" is missing required tag(s) [${missingTags.join(", ")}].`,
+        `Add tags: [${contract.requireModuleTags.map((t) => JSON.stringify(t)).join(", ")}] to @Module("${contractCtx.moduleName}") or remove "${aspectName}" from ${ownerLabel}.`,
+      );
+      return;
+    }
+  }
+
+  if (contract.forbidPublicAuth === true && contractCtx.isPublicAuth) {
+    report(
+      `forbidPublicAuth forbids weaving "${aspectName}" onto an auth: "public" route.`,
+      `Require authentication or a permission token on ${ownerLabel}, or exclude public routes from "${aspectName}".`,
+    );
+    return;
+  }
+
+  if (contract.requireCacheTags === true && !contractCtx.hasCacheTags) {
+    report(
+      `requireCacheTags requires cache tags (tags / invalidateTags) on ${ownerLabel}.`,
+      `Declare tags (for read routes) or invalidateTags (for mutations) on ${ownerLabel} before weaving "${aspectName}".`,
+    );
+  }
+}
+
 function extractCycleChain(
   remainingIndices: readonly number[],
   edges: ReadonlyMap<number, ReadonlySet<number>>,
@@ -363,29 +822,36 @@ function sortAspectsTopologically(
   policyOrderByAspect: ReadonlyMap<string, AspectOrderConfig>,
   aspectRules: AspectRulesMap | undefined,
   ownerLabel: string,
+  fallbackFile: string,
   diagnostics: Diagnostic[],
+  policyByAspect?: ReadonlyMap<string, AspectPolicyConfig>,
 ): AspectRefNode[] {
   if (combined.length <= 1) {
-    // Still check for self-referential ordering cycle on single aspect
     if (combined.length === 1) {
       const only = combined[0]!;
+      const intrinsicOrder = only.intrinsicOrder;
       const globalOrder = aspectRules?.[only.name];
       const polOrder = policyOrderByAspect.get(only.name);
       const selfLoop =
-        (globalOrder?.before?.includes(only.name) ?? false)
+        (intrinsicOrder?.before?.includes(only.name) ?? false)
+        || (intrinsicOrder?.after?.includes(only.name) ?? false)
+        || (globalOrder?.before?.includes(only.name) ?? false)
         || (globalOrder?.after?.includes(only.name) ?? false)
         || (polOrder?.before?.includes(only.name) ?? false)
         || (polOrder?.after?.includes(only.name) ?? false);
       if (selfLoop) {
         const cycleMeta = COMPILER_DIAGNOSTIC_CODES["aspect-order-cycle"];
+        const diagFile = (intrinsicOrder?.before?.includes(only.name) || intrinsicOrder?.after?.includes(only.name))
+          ? (only.file ?? fallbackFile)
+          : "supacloud.config.ts";
         diagnostics.push({
           severity: "error",
           code: "aspect-order-cycle",
           errorCode: cycleMeta?.code ?? "SC4034",
           ...(cycleMeta ? { docsUrl: cycleMeta.docsUrl } : {}),
-          file: "supacloud.config.ts",
+          file: diagFile,
           message: `Aspect topological ordering cycle detected on ${ownerLabel}: ${only.name} -> ${only.name}.`,
-          suggestion: `Remove self-referential before/after constraint on "${only.name}" in supacloud.config.ts.`,
+          suggestion: `Remove self-referential before/after constraint on "${only.name}".`,
         });
       }
     }
@@ -425,8 +891,10 @@ function sortAspectsTopologically(
   };
 
   for (let i = 0; i < combined.length; i += 1) {
-    const name = combined[i]!.name;
+    const ref = combined[i]!;
+    const name = ref.name;
     const sources: readonly (AspectOrderConfig | undefined)[] = [
+      ref.intrinsicOrder,
       aspectRules?.[name],
       policyOrderByAspect.get(name),
     ];
@@ -450,15 +918,53 @@ function sortAspectsTopologically(
       code: "aspect-order-cycle",
       errorCode: cycleMeta?.code ?? "SC4034",
       ...(cycleMeta ? { docsUrl: cycleMeta.docsUrl } : {}),
-      file: "supacloud.config.ts",
+      file: fallbackFile,
       message: `Aspect topological ordering cycle detected on ${ownerLabel}: ${selfCycleName} -> ${selfCycleName}.`,
-      suggestion: `Remove self-referential before/after constraint on "${selfCycleName}" in supacloud.config.ts.`,
+      suggestion: `Remove self-referential before/after constraint on "${selfCycleName}".`,
     });
     return [...combined];
   }
 
   if (!hasAnyEdge) {
     return [...combined];
+  }
+
+  // Preserve prerequisite-before-parent ordering across Kahn redistribution unless explicitly overridden
+  const canReach = (startIdx: number, goalIdx: number): boolean => {
+    const seen = new Set<number>([startIdx]);
+    const queue = [startIdx];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const nxt of edges.get(cur) ?? []) {
+        if (nxt === goalIdx) return true;
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < combined.length; i += 1) {
+    const ref = combined[i]!;
+    if (ref.requiredBy !== undefined) {
+      const parentIdx = indexByName.get(ref.requiredBy);
+      if (parentIdx !== undefined && parentIdx !== i && !canReach(parentIdx, i)) {
+        addDirectedEdge(i, parentIdx);
+      }
+    }
+    const reqSpecs: readonly StaticAspectRefSpec[] = [
+      ...(ref.intrinsicRequires ?? []),
+      ...(aspectRules?.[ref.name]?.requires ?? []),
+      ...(policyByAspect?.get(ref.name)?.requires ?? []),
+    ];
+    for (const req of reqSpecs) {
+      const reqIdx = indexByName.get(req.name.trim());
+      if (reqIdx !== undefined && reqIdx !== i && !canReach(i, reqIdx)) {
+        addDirectedEdge(reqIdx, i);
+      }
+    }
   }
 
   const ready: number[] = [];
@@ -487,14 +993,18 @@ function sortAspectsTopologically(
     const names = combined.map((a) => a.name);
     const cycleChain = extractCycleChain(remaining, edges, names);
     const cycleMeta = COMPILER_DIAGNOSTIC_CODES["aspect-order-cycle"];
+    const hasConfigOrder = remaining.some((idx) => {
+      const nm = combined[idx]!.name;
+      return aspectRules?.[nm] !== undefined || policyOrderByAspect.has(nm);
+    });
     diagnostics.push({
       severity: "error",
       code: "aspect-order-cycle",
       errorCode: cycleMeta?.code ?? "SC4034",
       ...(cycleMeta ? { docsUrl: cycleMeta.docsUrl } : {}),
-      file: "supacloud.config.ts",
+      file: hasConfigOrder ? "supacloud.config.ts" : fallbackFile,
       message: `Aspect topological ordering cycle detected on ${ownerLabel}: ${cycleChain}.`,
-      suggestion: "Break contradictory before/after ordering constraints in aspectRules, aspectPolicies, or fabrics.",
+      suggestion: "Break contradictory before/after ordering constraints in defineStaticAspect, aspectRules, aspectPolicies, or fabrics.",
     });
     return [...combined];
   }
@@ -510,7 +1020,6 @@ function validateGlobalAspectRuleCycles(
   const names = Object.keys(aspectRules).sort();
   if (names.length === 0) return;
 
-  // Include referenced aspect names so transitive cycles A -> B -> A are caught even when one side only uses `after`
   const allNamesSet = new Set<string>(names);
   for (const rule of Object.values(aspectRules)) {
     for (const b of rule.before ?? []) allNamesSet.add(b);
@@ -607,7 +1116,7 @@ function validateGlobalAspectRuleCycles(
   }
 }
 
-function weaveAspects(
+async function weaveAspects(
   defaults: readonly AspectRefNode[],
   matchedPolicies: readonly ResolvedPolicyEntry[],
   explicit: readonly AspectRefNode[] | undefined,
@@ -615,22 +1124,36 @@ function weaveAspects(
   configuredNames: ReadonlySet<string>,
   aspectRules: AspectRulesMap | undefined,
   targetCtx: AspectTargetEligibilityContext,
+  contractCtx: AspectTargetContractContext,
+  projectRoot: string,
+  rootDir: string,
+  metaCache: AspectMetadataCache,
   diagnostics: Diagnostic[],
   ownerLabel: string,
   fallbackFile: string,
   suppressTargetOrderCycles: boolean,
-): AspectRefNode[] | undefined {
+): Promise<AspectRefNode[] | undefined> {
+  // Collect prerequisite names reachable from explicit/default/policy aspects so audited skips of transitive requires do not trigger SC4032
+  const effectiveConfiguredNames = new Set<string>(configuredNames);
+  for (const cand of [...defaults, ...matchedPolicies.map((m) => m.ref), ...(explicit ?? [])]) {
+    for (const req of cand.intrinsicRequires ?? []) effectiveConfiguredNames.add(req.name.trim());
+    for (const req of aspectRules?.[cand.name]?.requires ?? []) effectiveConfiguredNames.add(req.name.trim());
+  }
+  for (const entry of matchedPolicies) {
+    for (const req of entry.policy.requires ?? []) effectiveConfiguredNames.add(req.name.trim());
+  }
+
   const skipSet = new Set<string>();
   for (const skip of skips ?? []) {
     skipSet.add(skip.name);
-    if (!configuredNames.has(skip.name)) {
+    if (!effectiveConfiguredNames.has(skip.name)) {
       diagnostics.push({
         severity: "warn",
         code: "unknown-skip-aspect",
         errorCode: "SC4032",
         file: skip.file ?? fallbackFile,
         ...(skip.line === undefined ? {} : { line: skip.line }),
-        message: `${ownerLabel} declares skipAspects for "${skip.name}", which is not configured in defaultAspects, aspectPolicies, or fabrics.`,
+        message: `${ownerLabel} declares skipAspects for "${skip.name}", which is not configured in defaultAspects, aspectPolicies, fabrics, or requires.`,
         suggestion: "Remove obsolete skipAspects entries or verify the aspect name in supacloud.config.ts.",
         fix: {
           type: "remove_obsolete_skip_aspect",
@@ -642,19 +1165,25 @@ function weaveAspects(
   }
 
   const conflictMeta = COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"];
-  const seenPolicyByAspect = new Map<string, string>();
+  const seenPolicyByAspect = new Map<string, { policyId: string; argsKey?: string }>();
   for (const entry of matchedPolicies) {
     if (skipSet.has(entry.ref.name)) continue;
-    const firstPolicyId = seenPolicyByAspect.get(entry.ref.name);
-    if (firstPolicyId !== undefined) {
+    const currArgsKey = entry.ref.factoryArgs !== undefined ? canonical(entry.ref.factoryArgs) : undefined;
+    const first = seenPolicyByAspect.get(entry.ref.name);
+    if (first !== undefined) {
+      const argDiffDetail =
+        first.argsKey !== undefined || currArgsKey !== undefined
+          ? ` (args: ${first.argsKey ?? "none"} vs ${currArgsKey ?? "none"})`
+          : "";
+      const conflictFile = entry.policy.fabricId?.startsWith("module:") ? fallbackFile : "supacloud.config.ts";
       diagnostics.push({
         severity: "error",
         code: "aspect-policy-conflict",
         errorCode: conflictMeta?.code ?? "SC4033",
         ...(conflictMeta ? { docsUrl: conflictMeta.docsUrl } : {}),
-        file: "supacloud.config.ts",
-        message: `${ownerLabel} matched conflicting aspectPolicies "${firstPolicyId}" and "${entry.policy.id}" that both weave aspect "${entry.ref.name}".`,
-        suggestion: `Narrow match selectors on "${firstPolicyId}" and "${entry.policy.id}" in supacloud.config.ts so at most one policy weaves "${entry.ref.name}" onto ${ownerLabel}, or consolidate them into a single policy.`,
+        file: conflictFile,
+        message: `${ownerLabel} matched conflicting aspectPolicies "${first.policyId}" and "${entry.policy.id}" that both weave aspect "${entry.ref.name}"${argDiffDetail}.`,
+        suggestion: `Narrow match selectors on "${first.policyId}" and "${entry.policy.id}" so at most one policy weaves "${entry.ref.name}" onto ${ownerLabel}, or consolidate them into a single policy.`,
         ...(entry.policy.fabricId
           ? {}
           : {
@@ -666,7 +1195,10 @@ function weaveAspects(
             }),
       });
     } else {
-      seenPolicyByAspect.set(entry.ref.name, entry.policy.id);
+      seenPolicyByAspect.set(entry.ref.name, {
+        policyId: entry.policy.id,
+        ...(currArgsKey !== undefined ? { argsKey: currArgsKey } : {}),
+      });
     }
   }
 
@@ -677,10 +1209,10 @@ function weaveAspects(
     (entry) => !skipSet.has(entry.ref.name) && !explicitNames.has(entry.ref.name) && !defaultWovenNames.has(entry.ref.name),
   );
   const prependedPolicies = activePolicyEntries.map((entry) => entry.ref);
-  const combined = [...prependedDefaults, ...prependedPolicies, ...(explicit ?? [])];
-  if (combined.length === 0) return undefined;
+  const activeExplicit = (explicit ?? []).filter((ref) => !skipSet.has(ref.name));
+  const seedCombined = [...prependedDefaults, ...prependedPolicies, ...activeExplicit];
+  if (seedCombined.length === 0) return undefined;
 
-  // 1. Verify Metalama-style compile-time target eligibility (`SC4035`)
   const policyByAspect = new Map<string, AspectPolicyConfig>();
   const policyOrderByAspect = new Map<string, AspectOrderConfig>();
   for (const entry of activePolicyEntries) {
@@ -695,27 +1227,63 @@ function weaveAspects(
     }
   }
 
+  // 1. Expand transitive prerequisite child aspects (`requires` — Metalama IAspect.AddAspect)
+  const combined = await expandAspectPrerequisites(
+    seedCombined,
+    skipSet,
+    policyByAspect,
+    aspectRules,
+    projectRoot,
+    rootDir,
+    metaCache,
+    diagnostics,
+    ownerLabel,
+    fallbackFile,
+  );
+  if (combined.length === 0) return undefined;
+
+  // 2. Verify Metalama-style compile-time target eligibility (`SC4035`) and target contracts (`SC4036`)
   for (const ref of combined) {
+    const intrinsicElig = ref.intrinsicEligibility;
     const globalElig = aspectRules?.[ref.name]?.eligibility;
     const pol = policyByAspect.get(ref.name);
     const polElig = pol?.eligibility;
-    const diagFile = ref.binding === "explicit" ? fallbackFile : "supacloud.config.ts";
+    const polDiagFile = pol?.fabricId?.startsWith("module:") ? fallbackFile : "supacloud.config.ts";
+    const diagFile = ref.binding === "explicit" || ref.declaredBy === "moduleFabric" ? fallbackFile : "supacloud.config.ts";
+    if (intrinsicElig) {
+      checkSingleEligibilityRule(ref.name, intrinsicElig, targetCtx, ownerLabel, diagFile, diagnostics);
+    }
     if (globalElig) {
       checkSingleEligibilityRule(ref.name, globalElig, targetCtx, ownerLabel, diagFile, diagnostics);
     }
     if (polElig) {
-      checkSingleEligibilityRule(ref.name, polElig, targetCtx, ownerLabel, "supacloud.config.ts", diagnostics);
+      checkSingleEligibilityRule(ref.name, polElig, targetCtx, ownerLabel, polDiagFile, diagnostics);
+    }
+
+    const intrinsicContract = ref.intrinsicTargetContract;
+    const globalContract = aspectRules?.[ref.name]?.requireTargetContract;
+    const polContract = pol?.requireTargetContract;
+    if (intrinsicContract) {
+      checkSingleTargetContractRule(ref.name, intrinsicContract, contractCtx, ownerLabel, diagFile, diagnostics);
+    }
+    if (globalContract) {
+      checkSingleTargetContractRule(ref.name, globalContract, contractCtx, ownerLabel, diagFile, diagnostics);
+    }
+    if (polContract) {
+      checkSingleTargetContractRule(ref.name, polContract, contractCtx, ownerLabel, polDiagFile, diagnostics);
     }
   }
 
-  // 2. Apply deterministic Kahn topological sort over `before` / `after` constraints (`SC4034` on cycle)
+  // 3. Apply deterministic Kahn topological sort over intrinsic + configured `before` / `after` constraints (`SC4034` on cycle)
   const localOrderDiags: Diagnostic[] = [];
   const ordered = sortAspectsTopologically(
     combined,
     policyOrderByAspect,
     aspectRules,
     ownerLabel,
+    fallbackFile,
     localOrderDiags,
+    policyByAspect,
   );
   if (!suppressTargetOrderCycles) {
     diagnostics.push(...localOrderDiags);
@@ -725,9 +1293,11 @@ function weaveAspects(
 
 /**
  * Statically weaves configured `defaultAspects`, declarative `aspectPolicies` / `fabrics`,
- * topological `before` / `after` ordering (`SC4034`), and compile-time target `eligibility`
- * guards (`SC4035`) into route, command, and job boundaries while honoring audited
- * `skipAspects: [{ name, reason }]` and detecting policy conflicts (`SC4033`).
+ * colocated `@Module({ fabric })` weave rules, transitive `requires` prerequisite aspects,
+ * intrinsic + configured topological `before` / `after` ordering (`SC4034`), compile-time target
+ * `eligibility` guards (`SC4035`), and target contract assertions (`SC4036`) into module, route,
+ * command, and job boundaries while honoring audited `skipAspects: [{ name, reason }]` and
+ * detecting policy conflicts (`SC4033`).
  * Zero runtime reflection or pointcut scanning; results emit directly into
  * `generated/application.ts` and `executionPlan`.
  */
@@ -742,7 +1312,15 @@ export async function resolveDefaultAspects(
   const routeSpecs = defaultAspects?.route ?? [];
   const commandSpecs = defaultAspects?.command ?? [];
   const jobSpecs = defaultAspects?.job ?? [];
-  const policies = aspectPolicies ?? [];
+  const loweredModuleFabrics = lowerModuleFabricsFromGraph(graph);
+  const existingPolicyIds = new Set((aspectPolicies ?? []).map((p) => p.id));
+  const policies: readonly AspectPolicyConfig[] = [
+    ...(aspectPolicies ?? []),
+    ...loweredModuleFabrics.aspectPolicies.filter((p) => !existingPolicyIds.has(p.id)),
+  ];
+  const moduleFileByFabricId = new Map<string, string>(
+    graph.modules.map((m) => [`module:${m.name}`, m.file]),
+  );
   const hasAspectRules = aspectRules !== undefined && Object.keys(aspectRules).length > 0;
 
   if (hasAspectRules) {
@@ -768,38 +1346,44 @@ export async function resolveDefaultAspects(
     && jobSpecs.length === 0
     && policies.length === 0
     && !hasAnySkip
-    && !(hasAspectRules && hasAnyExplicitAspect)
+    && !hasAnyExplicitAspect
   ) {
     return { graph, diagnostics };
   }
 
+  const projectRoot = dirname(rootDir);
+  const metaCache: AspectMetadataCache = new Map();
+
   const resolvedRouteDefaults: AspectRefNode[] = [];
   for (const spec of routeSpecs) {
-    const ref = await resolveSpecToAspectRef(spec, { kind: "default", boundary: "route" }, rootDir, diagnostics);
+    const ref = await resolveSpecToAspectRef(spec, { kind: "default", boundary: "route" }, rootDir, metaCache, diagnostics);
     if (ref) resolvedRouteDefaults.push(ref);
   }
   const resolvedCommandDefaults: AspectRefNode[] = [];
   for (const spec of commandSpecs) {
-    const ref = await resolveSpecToAspectRef(spec, { kind: "default", boundary: "command" }, rootDir, diagnostics);
+    const ref = await resolveSpecToAspectRef(spec, { kind: "default", boundary: "command" }, rootDir, metaCache, diagnostics);
     if (ref) resolvedCommandDefaults.push(ref);
   }
   const resolvedJobDefaults: AspectRefNode[] = [];
   for (const spec of jobSpecs) {
-    const ref = await resolveSpecToAspectRef(spec, { kind: "default", boundary: "job" }, rootDir, diagnostics);
+    const ref = await resolveSpecToAspectRef(spec, { kind: "default", boundary: "job" }, rootDir, metaCache, diagnostics);
     if (ref) resolvedJobDefaults.push(ref);
   }
 
   const resolvedPolicies: ResolvedPolicyEntry[] = [];
   for (const policy of policies) {
+    const sourceFile = policy.fabricId ? moduleFileByFabricId.get(policy.fabricId) : undefined;
     const ref = await resolveSpecToAspectRef(
       policy.aspect,
       {
         kind: "policy",
         policyId: policy.id.trim(),
         ...(policy.fabricId !== undefined ? { fabricId: policy.fabricId } : {}),
+        ...(sourceFile !== undefined ? { sourceFile } : {}),
         target: policy.target,
       },
       rootDir,
+      metaCache,
       diagnostics,
     );
     if (ref) {
@@ -810,149 +1394,312 @@ export async function resolveDefaultAspects(
   const configuredNamesForTarget = (
     target: AspectPolicyTarget,
     defaultSpecs: readonly StaticAspectRefSpec[],
+    resolvedDefaults: readonly AspectRefNode[],
   ): Set<string> => {
     const names = new Set(defaultSpecs.map((s) => s.name.trim()).filter(Boolean));
+    for (const d of resolvedDefaults) {
+      for (const req of d.intrinsicRequires ?? []) names.add(req.name.trim());
+    }
     for (const policy of policies) {
       if (policy.target === target) {
         const trimmed = policy.aspect.name.trim();
         if (trimmed) names.add(trimmed);
+        for (const req of policy.requires ?? []) names.add(req.name.trim());
+      }
+    }
+    for (const entry of resolvedPolicies) {
+      if (entry.policy.target === target) {
+        for (const req of entry.ref.intrinsicRequires ?? []) names.add(req.name.trim());
       }
     }
     return names;
   };
 
-  const routeConfiguredNames = configuredNamesForTarget("route", routeSpecs);
-  const commandConfiguredNames = configuredNamesForTarget("command", commandSpecs);
-  const jobConfiguredNames = configuredNamesForTarget("job", jobSpecs);
+  const routeConfiguredNames = configuredNamesForTarget("route", routeSpecs, resolvedRouteDefaults);
+  const commandConfiguredNames = configuredNamesForTarget("command", commandSpecs, resolvedCommandDefaults);
+  const jobConfiguredNames = configuredNamesForTarget("job", jobSpecs, resolvedJobDefaults);
 
-  const modules = graph.modules.map((mod) => {
+  const modules = await Promise.all(graph.modules.map(async (mod) => {
     const moduleTags = mod.tags ?? [];
-    return {
-      ...mod,
-      controllers: mod.controllers.map((ctrl) => ({
-        ...ctrl,
-        routes: ctrl.routes.map((route) => {
-          const operationName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
-          const featureTransition = featureTransitionForRoute(mod, ctrl, route);
-          const effectiveCommandRef = route.command ?? featureTransition?.command;
-          const boundCommand = effectiveCommandRef === undefined
-            ? undefined
-            : mod.commands.find((c) => c.className === effectiveCommandRef || c.name === effectiveCommandRef);
-          const targetCtx: AspectTargetEligibilityContext = {
-            kind: "route",
-            method: route.method,
-            ...(route.auth !== undefined ? { auth: route.auth } : {}),
-            idempotencyRequired:
-              route.idempotency === "required"
-              || featureTransition?.idempotency === "required"
-              || boundCommand?.idempotency === "required",
-            insideTransaction:
-              route.command !== undefined && boundCommand?.transaction === "required",
-          };
-          const matchedPolicies = resolvedPolicies.filter((entry) =>
-            matchesAspectPolicy(entry.policy, {
-              target: "route",
-              moduleName: mod.name,
-              moduleTags,
-              operationName,
-            }),
-          );
-          const woven = weaveAspects(
-            resolvedRouteDefaults,
-            matchedPolicies,
-            route.aspects,
-            route.skipAspects,
-            routeConfiguredNames,
-            aspectRules,
-            targetCtx,
-            diagnostics,
-            `route ${operationName}`,
-            ctrl.file,
-            hasGlobalRuleCycle,
-          );
-          return {
-            ...route,
-            ...(woven === undefined ? {} : { aspects: woven }),
-          };
-        }),
-      })),
-      commands: mod.commands.map((cmd) => {
+
+    // Hydrate cross-file explicit module-wide aspects, expand their prerequisites, and topologically sort them
+    let wovenModuleAspects: AspectRefNode[] | undefined;
+    if (mod.aspects && mod.aspects.length > 0) {
+      const hydratedModAspects = await Promise.all(
+        mod.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)),
+      );
+      const expandedModAspects = await expandAspectPrerequisites(
+        hydratedModAspects,
+        new Set(),
+        new Map(),
+        aspectRules,
+        projectRoot,
+        rootDir,
+        metaCache,
+        diagnostics,
+        `module ${mod.name}`,
+        mod.file,
+      );
+      const modOrderDiags: Diagnostic[] = [];
+      wovenModuleAspects = sortAspectsTopologically(
+        expandedModAspects,
+        new Map(),
+        aspectRules,
+        `module ${mod.name}`,
+        mod.file,
+        modOrderDiags,
+      );
+      if (!hasGlobalRuleCycle) {
+        diagnostics.push(...modOrderDiags);
+      }
+    }
+
+    const checkModuleAspectsOnTarget = (
+      targetCtx: AspectTargetEligibilityContext,
+      contractCtx: AspectTargetContractContext,
+      ownerLabel: string,
+      file: string,
+    ): void => {
+      for (const ref of wovenModuleAspects ?? []) {
+        const elig = ref.intrinsicEligibility ?? aspectRules?.[ref.name]?.eligibility;
+        if (elig) {
+          checkSingleEligibilityRule(ref.name, elig, targetCtx, ownerLabel, file, diagnostics);
+        }
+        const contract = ref.intrinsicTargetContract ?? aspectRules?.[ref.name]?.requireTargetContract;
+        if (contract) {
+          checkSingleTargetContractRule(ref.name, contract, contractCtx, ownerLabel, file, diagnostics);
+        }
+      }
+    };
+
+    const controllers = await Promise.all(mod.controllers.map(async (ctrl) => ({
+      ...ctrl,
+      routes: await Promise.all(ctrl.routes.map(async (route) => {
+        const operationName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
+        const featureTransition = featureTransitionForRoute(mod, ctrl, route);
+        const effectiveCommandRef = route.command ?? featureTransition?.command;
+        const boundCommand = effectiveCommandRef === undefined
+          ? undefined
+          : mod.commands.find((c) => c.className === effectiveCommandRef || c.name === effectiveCommandRef);
         const targetCtx: AspectTargetEligibilityContext = {
-          kind: "command",
-          idempotencyRequired: cmd.idempotency === "required",
+          kind: "route",
+          method: route.method,
+          ...(route.auth !== undefined ? { auth: route.auth } : {}),
+          idempotencyRequired:
+            route.idempotency === "required"
+            || featureTransition?.idempotency === "required"
+            || boundCommand?.idempotency === "required",
           insideTransaction:
-            cmd.transaction === "required"
-            || (cmd.branches?.some((b) => b.transaction === "required") ?? false),
+            route.command !== undefined && boundCommand?.transaction === "required",
         };
+        const isReadRoute = route.method === "GET" || route.method === "HEAD" || route.method === "OPTIONS";
+        const contractCtx: AspectTargetContractContext = {
+          kind: "route",
+          moduleName: mod.name,
+          moduleTags,
+          hasErrorMappings: (route.effect?.errors?.length ?? 0) > 0,
+          hasResponseSchema:
+            (route.response !== undefined && route.schemaKinds?.response !== "opaque")
+            || (route.responses !== undefined && Object.keys(route.responses).length > 0)
+            || (route.sse !== undefined && route.schemaKinds?.sse !== "opaque")
+            || (route.ndjson !== undefined && route.schemaKinds?.ndjson !== "opaque"),
+          hasAudit: Boolean(
+            boundCommand?.audit?.trim()
+            || featureTransition?.audit?.trim()
+            || (boundCommand?.branches && boundCommand.branches.length > 0 && boundCommand.branches.every((b) => Boolean(b.audit?.trim()))),
+          ),
+          isPublicAuth: route.auth === "public",
+          hasCacheTags: isReadRoute
+            ? (route.tags?.length ?? 0) > 0
+            : (route.invalidateTags?.length ?? 0) > 0
+              || (featureTransition?.invalidateTags?.length ?? 0) > 0
+              || (route.tags?.length ?? 0) > 0,
+        };
+
+        checkModuleAspectsOnTarget(targetCtx, contractCtx, `route ${operationName}`, ctrl.file);
+
+        const hydratedExplicit = route.aspects
+          ? await Promise.all(route.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)))
+          : undefined;
         const matchedPolicies = resolvedPolicies.filter((entry) =>
           matchesAspectPolicy(entry.policy, {
-            target: "command",
+            target: "route",
             moduleName: mod.name,
             moduleTags,
-            operationName: cmd.name,
+            operationName,
           }),
         );
-        const woven = weaveAspects(
-          resolvedCommandDefaults,
+        const woven = await weaveAspects(
+          resolvedRouteDefaults,
           matchedPolicies,
-          cmd.aspects,
-          cmd.skipAspects,
-          commandConfiguredNames,
+          hydratedExplicit,
+          route.skipAspects,
+          routeConfiguredNames,
           aspectRules,
           targetCtx,
+          contractCtx,
+          projectRoot,
+          rootDir,
+          metaCache,
           diagnostics,
-          `command ${cmd.name}`,
-          cmd.file ?? mod.file,
+          `route ${operationName}`,
+          ctrl.file,
           hasGlobalRuleCycle,
         );
         return {
-          ...cmd,
+          ...route,
           ...(woven === undefined ? {} : { aspects: woven }),
         };
-      }),
-      ...(mod.jobs === undefined
-        ? {}
-        : {
-            jobs: mod.jobs.map((job) => {
-              const targetCtx: AspectTargetEligibilityContext = {
-                kind: "job",
-                idempotencyRequired: job.idempotency === "required",
-                insideTransaction: false,
-              };
-              const matchedPolicies = resolvedPolicies.filter((entry) =>
-                matchesAspectPolicy(entry.policy, {
-                  target: "job",
-                  moduleName: mod.name,
-                  moduleTags,
-                  operationName: job.name,
-                }),
-              );
-              const woven = weaveAspects(
-                resolvedJobDefaults,
-                matchedPolicies,
-                job.aspects,
-                job.skipAspects,
-                jobConfiguredNames,
-                aspectRules,
-                targetCtx,
-                diagnostics,
-                `job ${job.name}`,
-                mod.file,
-                hasGlobalRuleCycle,
-              );
-              return {
-                ...job,
-                ...(woven === undefined ? {} : { aspects: woven }),
-              };
+      })),
+    })));
+
+    const commands = await Promise.all(mod.commands.map(async (cmd) => {
+      const targetCtx: AspectTargetEligibilityContext = {
+        kind: "command",
+        idempotencyRequired: cmd.idempotency === "required",
+        insideTransaction:
+          cmd.transaction === "required"
+          || (cmd.branches?.some((b) => b.transaction === "required") ?? false),
+      };
+      const contractCtx: AspectTargetContractContext = {
+        kind: "command",
+        moduleName: mod.name,
+        moduleTags,
+        hasErrorMappings: false,
+        hasResponseSchema: false,
+        hasAudit: Boolean(
+          cmd.audit?.trim()
+          || (cmd.branches && cmd.branches.length > 0 && cmd.branches.every((b) => Boolean(b.audit?.trim()))),
+        ),
+        isPublicAuth: false,
+        hasCacheTags: Boolean(
+          mod.featureSpec?.transitions.some(
+            (t) => (t.command === cmd.name || t.command === cmd.className) && (t.invalidateTags?.length ?? 0) > 0,
+          ),
+        ),
+      };
+
+      checkModuleAspectsOnTarget(targetCtx, contractCtx, `command ${cmd.name}`, cmd.file ?? mod.file);
+
+      const hydratedExplicit = cmd.aspects
+        ? await Promise.all(cmd.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)))
+        : undefined;
+      const matchedPolicies = resolvedPolicies.filter((entry) =>
+        matchesAspectPolicy(entry.policy, {
+          target: "command",
+          moduleName: mod.name,
+          moduleTags,
+          operationName: cmd.name,
+        }),
+      );
+      const woven = await weaveAspects(
+        resolvedCommandDefaults,
+        matchedPolicies,
+        hydratedExplicit,
+        cmd.skipAspects,
+        commandConfiguredNames,
+        aspectRules,
+        targetCtx,
+        contractCtx,
+        projectRoot,
+        rootDir,
+        metaCache,
+        diagnostics,
+        `command ${cmd.name}`,
+        cmd.file ?? mod.file,
+        hasGlobalRuleCycle,
+      );
+      return {
+        ...cmd,
+        ...(woven === undefined ? {} : { aspects: woven }),
+      };
+    }));
+
+    const jobs = mod.jobs === undefined
+      ? undefined
+      : await Promise.all(mod.jobs.map(async (job) => {
+          const targetCtx: AspectTargetEligibilityContext = {
+            kind: "job",
+            idempotencyRequired: job.idempotency === "required",
+            insideTransaction: false,
+          };
+          const contractCtx: AspectTargetContractContext = {
+            kind: "job",
+            moduleName: mod.name,
+            moduleTags,
+            hasErrorMappings: false,
+            hasResponseSchema: Boolean(job.output !== undefined && job.schemaKinds?.output !== "opaque"),
+            hasAudit: false,
+            isPublicAuth: false,
+            hasCacheTags: false,
+          };
+
+          checkModuleAspectsOnTarget(targetCtx, contractCtx, `job ${job.name}`, mod.file);
+
+          const hydratedExplicit = job.aspects
+            ? await Promise.all(job.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)))
+            : undefined;
+          const matchedPolicies = resolvedPolicies.filter((entry) =>
+            matchesAspectPolicy(entry.policy, {
+              target: "job",
+              moduleName: mod.name,
+              moduleTags,
+              operationName: job.name,
             }),
-          }),
+          );
+          const woven = await weaveAspects(
+            resolvedJobDefaults,
+            matchedPolicies,
+            hydratedExplicit,
+            job.skipAspects,
+            jobConfiguredNames,
+            aspectRules,
+            targetCtx,
+            contractCtx,
+            projectRoot,
+            rootDir,
+            metaCache,
+            diagnostics,
+            `job ${job.name}`,
+            mod.file,
+            hasGlobalRuleCycle,
+          );
+          return {
+            ...job,
+            ...(woven === undefined ? {} : { aspects: woven }),
+          };
+        }));
+
+    return {
+      ...mod,
+      ...(wovenModuleAspects !== undefined ? { aspects: wovenModuleAspects } : {}),
+      controllers,
+      commands,
+      ...(jobs !== undefined ? { jobs } : {}),
     };
-  });
+  }));
+
+  // Merge any external DI tokens referenced by newly woven aspects into graph.externalTokens
+  const providedTokens = new Set(modules.flatMap((m) => m.providers.map((p) => p.token)));
+  const externalSet = new Set(graph.externalTokens);
+  for (const mod of modules) {
+    for (const aspect of collectModuleWovenAspects(mod)) {
+      for (const dep of aspect.deps ?? []) {
+        if (!providedTokens.has(dep)) {
+          externalSet.add(dep);
+        }
+      }
+    }
+  }
+  const externalTokens = externalSet.size === graph.externalTokens.length
+    ? graph.externalTokens
+    : [...externalSet].sort();
 
   return {
     graph: {
       ...graph,
       modules,
+      externalTokens,
     },
     diagnostics,
   };

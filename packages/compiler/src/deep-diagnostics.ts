@@ -1,5 +1,6 @@
 import type { DataCatalogDocument } from "./data-catalog";
-import type { ApplicationGraph, AspectRefNode, Diagnostic } from "./types";
+import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
+import type { ApplicationGraph, AspectRefNode, AspectSemanticRole, Diagnostic } from "./types";
 
 const SQL_NOISE_WORDS = new Set([
   "select", "from", "where", "and", "or", "not", "null", "true", "false", "as",
@@ -157,16 +158,30 @@ export function lintSqlAgainstCatalog(input: {
   return diagnostics;
 }
 
+function effectiveAspectRole(aspect: AspectRefNode): AspectSemanticRole | undefined {
+  if (aspect.role !== undefined) return aspect.role;
+  const builtin = BUILTIN_ASPECT_INTRINSIC_META[aspect.name];
+  if (builtin?.role !== undefined) return builtin.role;
+  if (aspect.intrinsicEligibility?.readOnlyOnly === true) return "read-cache";
+  return undefined;
+}
+
 function isReadCacheAspect(aspect: AspectRefNode): boolean {
-  return /readcache|cacheaspect/i.test(`${aspect.name} ${aspect.expression}`);
+  const role = effectiveAspectRole(aspect);
+  if (role !== undefined) return role === "read-cache";
+  return /^(?:readCache|cache)Aspect$/i.test(aspect.name);
 }
 
 function isTelemetryAspect(aspect: AspectRefNode): boolean {
-  return /otel|traceaspect|telemetry/i.test(`${aspect.name} ${aspect.expression}`);
+  const role = effectiveAspectRole(aspect);
+  if (role !== undefined) return role === "telemetry";
+  return /^(?:otel|trace|telemetry)Aspect$/i.test(aspect.name);
 }
 
 function isBackpressureAspect(aspect: AspectRefNode): boolean {
-  return /ratelimit|bulkhead|circuitbreaker/i.test(`${aspect.name} ${aspect.expression}`);
+  const role = effectiveAspectRole(aspect);
+  if (role !== undefined) return role === "backpressure";
+  return /^(?:rateLimit|bulkhead|circuitBreaker)Aspect$/i.test(aspect.name);
 }
 
 /**

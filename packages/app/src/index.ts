@@ -2,8 +2,51 @@
 // frontend applications use their framework and @supacloud/js.
 export { SCOPES, DEFAULT_SCOPE, SCOPE_LIFETIME_RANK, isScopeViolation } from "./scope";
 export type { Scope } from "./scope";
-export { defineOperationAspect, AspectExecutionError } from "./aspect";
-export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
+export {
+  AspectExecutionError,
+  defineBoundaryAdvice,
+  defineInjectableAspect,
+  defineModuleFabric,
+  defineOperationAspect,
+  defineStaticAspect,
+  defineStaticAspectFactory,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
+  INJECTABLE_ASPECT_META,
+  isStaticAspectFactory,
+  STATIC_ASPECT_FACTORY_META,
+  STATIC_ASPECT_META,
+} from "./aspect";
+export type {
+  AnyAspect,
+  BoundaryAdviceOptions,
+  InferAspectDepValue,
+  InferAspectDepsTuple,
+  InjectableAspect,
+  InjectableAspectOptions,
+  InjectableAspectRuntimeMeta,
+  ModuleFabricAspectRefSpec,
+  ModuleFabricImporterRule,
+  ModuleFabricSpec,
+  ModuleFabricVerifyCommandGovernanceRule,
+  ModuleFabricVerifyRule,
+  ModuleFabricWeaveRule,
+  OperationAspectContext,
+  OperationAspectContract,
+  ReadonlyAspectData,
+  StaticAspectEffectKind,
+  StaticAspectEligibilityMeta,
+  StaticAspectFactory,
+  StaticAspectHttpMethod,
+  StaticAspectJsonPrimitive,
+  StaticAspectJsonValue,
+  StaticAspectMeta,
+  StaticAspectOrderMeta,
+  StaticAspectPrerequisiteSpec,
+  StaticAspectSemanticRole,
+  StaticAspectTargetContractMeta,
+  StaticAspectTargetMeta,
+} from "./aspect";
 export {
   RoutePermissionDeniedError,
   createRoutePermissionAspect,

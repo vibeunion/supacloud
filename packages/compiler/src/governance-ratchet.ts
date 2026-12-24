@@ -97,6 +97,12 @@ function hasDefaultAspectsSetting(source: string): { present: boolean; empty: bo
   return { present: true, empty: (match[1] ?? "").trim().length === 0 };
 }
 
+function hasNonEmptyObjectSetting(source: string, key: string): { present: boolean; empty: boolean } {
+  const match = new RegExp(`\\b${key}\\s*:\\s*\\{([^}]*)\\}`, "s").exec(source);
+  if (!match) return { present: false, empty: false };
+  return { present: true, empty: (match[1] ?? "").trim().length === 0 };
+}
+
 function stripJsonComments(raw: string): string {
   return raw
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -784,6 +790,45 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         suggestion: "Use explicit skipAspects: [{ name, reason }] on specific operations instead of removing project defaultAspects.",
       });
     }
+
+    const baseFabrics = hasNonEmptyArraySetting(base, "fabrics");
+    const currFabrics = hasNonEmptyArraySetting(curr, "fabrics");
+    if (baseFabrics.present && !baseFabrics.empty && (!currFabrics.present || currFabrics.empty)) {
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-governance-downgrade",
+        errorCode: "SC4230",
+        file: "supacloud.config.ts",
+        message: "Governance ratchet rejected removal or clearing of fabrics.",
+        suggestion: "Keep compile-time fabrics enabled and use audited skipAspects: [{ name, reason }] for narrow exemptions.",
+      });
+    }
+
+    const basePolicies = hasNonEmptyArraySetting(base, "aspectPolicies");
+    const currPolicies = hasNonEmptyArraySetting(curr, "aspectPolicies");
+    if (basePolicies.present && !basePolicies.empty && (!currPolicies.present || currPolicies.empty)) {
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-governance-downgrade",
+        errorCode: "SC4230",
+        file: "supacloud.config.ts",
+        message: "Governance ratchet rejected removal or clearing of aspectPolicies.",
+        suggestion: "Keep declarative aspectPolicies intact and use audited skipAspects: [{ name, reason }] for narrow exemptions.",
+      });
+    }
+
+    const baseAspectRules = hasNonEmptyObjectSetting(base, "aspectRules");
+    const currAspectRules = hasNonEmptyObjectSetting(curr, "aspectRules");
+    if (baseAspectRules.present && !baseAspectRules.empty && (!currAspectRules.present || currAspectRules.empty)) {
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-governance-downgrade",
+        errorCode: "SC4230",
+        file: "supacloud.config.ts",
+        message: "Governance ratchet rejected removal or clearing of aspectRules.",
+        suggestion: "Preserve topological ordering and target eligibility constraints in aspectRules.",
+      });
+    }
   }
 
   if (input.baseTsconfigSource !== undefined && input.currentTsconfigSource !== undefined) {
@@ -847,6 +892,29 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
 
   if (input.baseGraph && input.currentGraph) {
     diagnostics.push(...checkSchemaContractRatchet(input.baseGraph, input.currentGraph, waivedSet));
+
+    for (const baseMod of input.baseGraph.modules) {
+      if (!baseMod.fabric) continue;
+      const currMod = input.currentGraph.modules.find((m) => m.name === baseMod.name);
+      if (!currMod) continue;
+      const droppedSections: string[] = [];
+      if (baseMod.fabric.importers && !currMod.fabric?.importers) droppedSections.push("importers");
+      if (baseMod.fabric.verify && !currMod.fabric?.verify) droppedSections.push("verify");
+      if (baseMod.fabric.weave && baseMod.fabric.weave.length > 0 && (!currMod.fabric?.weave || currMod.fabric.weave.length === 0)) {
+        droppedSections.push("weave");
+      }
+      if (droppedSections.length > 0) {
+        diagnostics.push({
+          severity: "error",
+          code: "ratchet-governance-downgrade",
+          errorCode: "SC4230",
+          file: currMod.file,
+          line: currMod.line,
+          message: `Governance ratchet rejected removal of colocated module fabric (${droppedSections.join(", ")}) from module "${currMod.name}".`,
+          suggestion: "Preserve colocated @Module({ fabric }) architecture contracts and fix boundary or aspect violations at their source.",
+        });
+      }
+    }
   }
 
   const baseCov =

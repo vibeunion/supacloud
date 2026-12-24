@@ -44,8 +44,55 @@ export type {
   DiscriminatedSseOutput, RouteContractSchemas, RouteHandlerInput, RouteHandlerOutput, RouteResponseMap, SseEventPacket, SseSchemaMap,
 } from "./route_contract";
 export type { Scope } from "./scope";
-export type { Aspect, AspectContext, AspectNext } from "./aspect";
-export { defineOperationAspect, AspectExecutionError } from "./aspect";
+export type {
+  AnyAspect,
+  Aspect,
+  AspectContext,
+  AspectKind,
+  AspectNext,
+  BoundaryAdviceOptions,
+  InferAspectDepValue,
+  InferAspectDepsTuple,
+  InjectableAspect,
+  InjectableAspectOptions,
+  InjectableAspectRuntimeMeta,
+  ModuleFabricAspectRefSpec,
+  ModuleFabricImporterRule,
+  ModuleFabricSpec,
+  ModuleFabricVerifyCommandGovernanceRule,
+  ModuleFabricVerifyRule,
+  ModuleFabricWeaveRule,
+  OperationAspectContext,
+  OperationAspectContract,
+  ReadonlyAspectData,
+  StaticAspectEffectKind,
+  StaticAspectEligibilityMeta,
+  StaticAspectFactory,
+  StaticAspectHttpMethod,
+  StaticAspectJsonPrimitive,
+  StaticAspectJsonValue,
+  StaticAspectMeta,
+  StaticAspectOrderMeta,
+  StaticAspectPrerequisiteSpec,
+  StaticAspectSemanticRole,
+  StaticAspectTargetContractMeta,
+  StaticAspectTargetMeta,
+} from "./aspect";
+export {
+  AspectExecutionError,
+  defineBoundaryAdvice,
+  defineInjectableAspect,
+  defineModuleFabric,
+  defineOperationAspect,
+  defineStaticAspect,
+  defineStaticAspectFactory,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
+  INJECTABLE_ASPECT_META,
+  isStaticAspectFactory,
+  STATIC_ASPECT_FACTORY_META,
+  STATIC_ASPECT_META,
+} from "./aspect";
 export {
   RoutePermissionDeniedError,
   createRoutePermissionAspect,
@@ -59,7 +106,6 @@ export type {
   RoutePermissionMetadata,
   RoutePermissionResolution,
 } from "./route_permission";
-export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
 export {
   STANDARD_GOVERNANCE_ERRORS,
   withStandardErrors,

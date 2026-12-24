@@ -1,4 +1,4 @@
-import type { ApplicationGraph, ControllerNode, Diagnostic, ModuleNode, ProviderNode, Scope } from "./types";
+import type { ApplicationGraph, AspectRefNode, ControllerNode, DependencyOptions, Diagnostic, ModuleNode, ProviderNode, Scope } from "./types";
 import { isJobContextToken, isRequestContextToken } from "./util";
 
 export interface DependencyFlags { self?: boolean; skipSelf?: boolean }
@@ -10,8 +10,16 @@ export type DependencyResolution =
   | { kind: "missing" }
   | { kind: "ambiguous"; candidates: StaticProvider[] };
 
+export interface DependencyFlagOwner {
+  dependencyOptions?: DependencyOptions[] | undefined;
+  optionalDeps?: string[] | undefined;
+  selfDeps?: string[] | undefined;
+  skipSelfDeps?: string[] | undefined;
+  hostDeps?: string[] | undefined;
+}
+
 export function dependencyFlags(
-  owner: Pick<ProviderNode | ControllerNode, "dependencyOptions" | "optionalDeps" | "selfDeps" | "skipSelfDeps" | "hostDeps">,
+  owner: DependencyFlagOwner,
   token: string, index = 0,
 ): { optional: boolean; self: boolean; skipSelf: boolean; host: boolean } {
   const parameter = owner.dependencyOptions?.[index];
@@ -66,12 +74,41 @@ export function resolveDependency(
   return graph.externalTokens.includes(token) ? { kind: "external" } : { kind: "missing" };
 }
 
+/** Collects unique woven aspect references within a module (preserving DI metadata if present on any ref). */
+export function collectModuleWovenAspects(module: ModuleNode): AspectRefNode[] {
+  const seen = new Map<string, AspectRefNode>();
+  const record = (items?: readonly AspectRefNode[]) => {
+    for (const aspect of items ?? []) {
+      const key = aspect.name;
+      const existing = seen.get(key);
+      if (!existing || ((existing.deps === undefined && existing.diScope === undefined) && (aspect.deps !== undefined || aspect.diScope !== undefined))) {
+        seen.set(key, aspect);
+      }
+    }
+  };
+  record(module.aspects);
+  for (const ctrl of module.controllers) {
+    for (const route of ctrl.routes) record(route.aspects);
+  }
+  for (const command of module.commands) record(command.aspects);
+  for (const job of module.jobs ?? []) record(job.aspects);
+  return [...seen.values()];
+}
+
 /** Includes implicit root dependencies required before a module factory can run. */
 export function moduleDependencies(graph: ApplicationGraph, module: ModuleNode): string[] {
   const dependencies = new Set(module.imports);
   for (const owner of [...module.providers, ...module.controllers].filter(item => item.scope === "application")) {
     for (const [index, token] of owner.deps.entries()) {
       const resolution = resolveDependency(graph, module, token, owner.scope, dependencyFlags(owner, token, index));
+      if (resolution.kind === "provider" && resolution.target.module !== module) dependencies.add(resolution.target.module.name);
+    }
+  }
+  for (const aspect of collectModuleWovenAspects(module)) {
+    const scope = aspect.diScope ?? "application";
+    if (scope !== "application" || !aspect.deps || aspect.deps.length === 0) continue;
+    for (const [index, token] of aspect.deps.entries()) {
+      const resolution = resolveDependency(graph, module, token, scope, dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, token, index));
       if (resolution.kind === "provider" && resolution.target.module !== module) dependencies.add(resolution.target.module.name);
     }
   }
@@ -89,7 +126,7 @@ const blockingCodes = new Set([
   "ambiguous-dependency", "conflicting-injection-flags", "cross-module-scoped-dependency", "mixed-multi-provider-scopes",
   "effect-contract-required",
   "dynamic-aspect-reference", "invalid-aspect-reference", "aspect-operation-mismatch", "invalid-skip-aspect", "aspect-policy-conflict",
-  "aspect-order-cycle", "aspect-ineligible-target",
+  "aspect-order-cycle", "aspect-ineligible-target", "aspect-target-contract-violation", "fabric-importer-violation",
 ]);
 /** Invalid static wiring never becomes an executable artifact, including writeOnError. */
 export function blocksStaticCompilation(diagnostic: Diagnostic): boolean {
