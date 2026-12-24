@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOOTSTRAP_MODEL_SCHEMA, compileModel, modelProcess } from "./model";
@@ -46,8 +47,6 @@ export async function modelMain(argv: string[], toolchain = defaultToolchain()):
   if (candidate === output || candidate.startsWith(output + sep)
     || !candidate.endsWith(".zmodel")) throw new Error("Select a candidate file outside generated contracts with the correct extension");
   // Validate the datasource even for pull so an embedded URL cannot override explicit selection.
-  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
   const validation = await mkdtemp(resolve(tmpdir(), "supacloud-model-pull-"));
   try {
     // A project that has a database but no maintained model can still adopt it:

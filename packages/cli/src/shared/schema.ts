@@ -103,9 +103,10 @@ export function stringEnum<const Values extends readonly [string, ...string[]]>(
  * properties, so an object spread would silently discard them.
  */
 function mergeSchemaOptions<T extends TSchema>(schema: T, options: TSchemaOptions): T {
-    const result = { ...schema };
-    Object.setPrototypeOf(result, Object.getPrototypeOf(schema));
-    Object.defineProperties(result, Object.getOwnPropertyDescriptors(schema));
+    const result = Object.create(
+        Object.getPrototypeOf(schema),
+        Object.getOwnPropertyDescriptors(schema),
+    ) as T;
     for (const [key, value] of Object.entries(options)) {
         Object.defineProperty(result, key, { value, enumerable: true, writable: true, configurable: true });
     }

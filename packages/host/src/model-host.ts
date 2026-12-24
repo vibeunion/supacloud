@@ -16,7 +16,6 @@ import {
   type CompiledModule,
   type ExecutionObserver,
   type HttpTelemetryObserver,
-  type RequestContextFactory,
 } from "./runtime-core.js";
 import { createBunNativeApplication as createApplication } from "./bun-native.js";
 
@@ -26,7 +25,11 @@ export interface ModelHostApplicationBuildInput {
   readonly name: string;
   readonly modules: CompiledModule[];
   readonly deps: Record<string, unknown>;
-  readonly requestContext: RequestContextFactory;
+  readonly requestContext: (
+    request: Request,
+    context: unknown,
+    signal?: AbortSignal,
+  ) => unknown | Promise<unknown>;
   readonly commandGovernance?: CommandGovernance;
   readonly commandExecutor?: CommandExecutor;
   readonly onExecution?: ExecutionObserver;
