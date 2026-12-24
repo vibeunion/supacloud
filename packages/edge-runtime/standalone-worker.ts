@@ -127,6 +127,10 @@ function extractHandler(loaded: ModuleWithDefault): FetchHandler | null {
   return null;
 }
 
+// SECURITY & RUNTIME BOUNDARY (bytecode-only SCR1 standalone worker host):
+// `standalone-worker.ts` is the SCR1 single-binary local/standalone Function host process
+// that dynamically loads Function entrypoints from `SUPACLOUD_FUNCTIONS_DIR`. Generated
+// Function bundles remain 100% zero-eval with zero dynamic imports.
 async function loadFunctionHandler(filePath: string, mtimeMs: number): Promise<FetchHandler> {
   const cached = handlerCache.get(filePath);
   if (cached && cached.epoch === moduleEpoch && (!DEV_RELOAD || cached.mtimeMs === mtimeMs)) {
