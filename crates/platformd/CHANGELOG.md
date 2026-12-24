@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.6.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.5.0...management-api-v0.6.0) (2026-12-24)
+
+
+### Features
+
+* **ai-gateway:** production AI gateway data plane with control-plane sync, hexagonal ports, and streaming edge routes ([#3396](https://github.com/vibeunion/supacloud/issues/3396)) ([6668d08](https://github.com/vibeunion/supacloud/commit/6668d08409529d12b55a24863c0be3a68c369b80))
+* **platformd:** wire Api and InitDb personalities and single-binary offline bundle hardlink cutover ([8bedd67](https://github.com/vibeunion/supacloud/commit/8bedd67313f25d7c4dfdffb873296873d6ae1212))
+* **rust:** complete Waves 12-17 and retire packages/management-api ([3ce8e55](https://github.com/vibeunion/supacloud/commit/3ce8e5591341878ac066d471e676565a68e7b316))
+* **rust:** implement Waves 18-24 across host ops, admin-cli, edge-supervisor, db-governance, app-compiler, cli & lite-dataplane ([8e71bf7](https://github.com/vibeunion/supacloud/commit/8e71bf74d3286334080dcdd15bc33f83d5b3aa9e))
+* **rust:** implement Waves 25-32 across installer, admin-cli, edge-supervisor, db-governance, lite-server, app-compiler AOT, cli & repo-doctor ([e3a46af](https://github.com/vibeunion/supacloud/commit/e3a46af374d82f28ba1207393f23e9d655fa86d0))
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **ci:** free Linux delivery acceptance ports and retry transient binds ([#3343](https://github.com/vibeunion/supacloud/issues/3343)) ([b4b01c3](https://github.com/vibeunion/supacloud/commit/b4b01c3c3781929bacdd69e9c15aebd52f2fca61))
+* **ci:** repair Rust control-plane workflows after management-api removal ([056ac00](https://github.com/vibeunion/supacloud/commit/056ac001557595d719d587cebb26760bf527abbe))
+* **management-api:** guard ONNX release builder glibc baseline ([#3458](https://github.com/vibeunion/supacloud/issues/3458)) ([6549312](https://github.com/vibeunion/supacloud/commit/6549312dc582be7b3de32d544cac0c2667b8b53c))
+* **postrust:** default host installs to v3.5.0+supacloud.2 ([#3375](https://github.com/vibeunion/supacloud/issues/3375)) ([9799ece](https://github.com/vibeunion/supacloud/commit/9799ecee7bdbd2484999f0868f841c2e17d74c2a))
+* **rust:** close review blockers and freeze unverified default cutovers ([a1beef4](https://github.com/vibeunion/supacloud/commit/a1beef49717dfc5b149d9767b2f8e6e25df4c34d))
+* **rust:** close review blockers, freeze cutovers, and complete Waves 25-37 hardening ([#3328](https://github.com/vibeunion/supacloud/issues/3328)) ([6479858](https://github.com/vibeunion/supacloud/commit/6479858173a81124b749247590ebb45e21294fa9))
+* **rust:** close third codex review findings on validation and insert semantics ([358f1d9](https://github.com/vibeunion/supacloud/commit/358f1d9ce53ee4b989bed26de3ac31090f0722a3))
+
+
+### Elegance & Refactoring
+
+* **rust:** converge dataplane-core, ops-tooling, auth-broker, and &lt;2000L boundaries ([#3422](https://github.com/vibeunion/supacloud/issues/3422)) ([27d0e83](https://github.com/vibeunion/supacloud/commit/27d0e83bcf527b33760f80765524a506d78d7f31))
+
+
+### Miscellaneous Chores
+
+* **deps:** pin GoTrue v2.200.0 across runtime surfaces ([#3321](https://github.com/vibeunion/supacloud/issues/3321)) ([c549671](https://github.com/vibeunion/supacloud/commit/c54967161b9a5ad9a0f8cef00b845c63e62c3560))
+* release main ([#3324](https://github.com/vibeunion/supacloud/issues/3324)) ([419668d](https://github.com/vibeunion/supacloud/commit/419668d4f3dc1f543d87666bb20d1ed81033decb))
+* release main ([#3347](https://github.com/vibeunion/supacloud/issues/3347)) ([1c2621f](https://github.com/vibeunion/supacloud/commit/1c2621fbaffd370cb7b3b9f895c9461c263191ad))
+* release main ([#3377](https://github.com/vibeunion/supacloud/issues/3377)) ([55e3c8a](https://github.com/vibeunion/supacloud/commit/55e3c8a87365d28c3f8ef394a1ca0d8c13a023a4))
+* release main ([#3429](https://github.com/vibeunion/supacloud/issues/3429)) ([48db784](https://github.com/vibeunion/supacloud/commit/48db78493614b0e48a68e8f04df9d6b83c783c6c))
+* release main ([#3433](https://github.com/vibeunion/supacloud/issues/3433)) ([c838b09](https://github.com/vibeunion/supacloud/commit/c838b09f0b638a66244df34387379951f6d6af72))
+* release main ([#3450](https://github.com/vibeunion/supacloud/issues/3450)) ([798da43](https://github.com/vibeunion/supacloud/commit/798da43a968410c0c252561ab543284fbbf10e04))
+* **standalone:** remove legacy @supacloud/lite CLI wrappers, aliases, and stale docs ([#3412](https://github.com/vibeunion/supacloud/issues/3412)) ([3a2f8a1](https://github.com/vibeunion/supacloud/commit/3a2f8a1a363db5281f4896948083b22bc8564849))
+
 ## [0.5.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.4.0...management-api-v0.5.0) (2026-12-24)
 
 
