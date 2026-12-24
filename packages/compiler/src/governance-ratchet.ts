@@ -829,6 +829,19 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         suggestion: "Preserve topological ordering and target eligibility constraints in aspectRules.",
       });
     }
+
+    const baseContracts = hasNonEmptyArraySetting(base, "contracts");
+    const currContracts = hasNonEmptyArraySetting(curr, "contracts");
+    if (baseContracts.present && !baseContracts.empty && (!currContracts.present || currContracts.empty)) {
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-governance-downgrade",
+        errorCode: "SC4230",
+        file: "supacloud.config.ts",
+        message: "Governance ratchet rejected removal or clearing of compile-time contracts.",
+        suggestion: "Preserve declarative contract validator specifications in supacloud.config.ts contracts.",
+      });
+    }
   }
 
   if (input.baseTsconfigSource !== undefined && input.currentTsconfigSource !== undefined) {

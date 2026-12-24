@@ -4,6 +4,11 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
+import {
+  formatAspectDiffText,
+  materializeProjectAspects,
+  renderAspectDiffPreview,
+} from "./aspect-diff";
 import { resolveDefaultAspects } from "./default-aspects";
 import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 import { startStdioContentMapperServer } from "./content-mapper";
@@ -16,9 +21,11 @@ import {
   doctorProject,
   explainGraph,
   formatAotTrustReportText,
+  formatAspectInspectionText,
   formatDoctorCheck,
   formatGraph,
   inspectAotTrustReport,
+  inspectApplicationAspects,
 } from "./inspect";
 import { startStdioLanguageServer } from "./lsp";
 import { generateMultiLangClient } from "./multi-lang-client";
@@ -37,7 +44,7 @@ import { readEnvironmentBindingsFile } from "./environment-bindings-file";
 import { createDeliveryExecutionContextPack, DeliveryContextError } from "./delivery-context";
 import { watchProject } from "./watch";
 import type { Diagnostic, ModuleBoundaryPresetName } from "./types";
-import { compileOptionsFromConfig, loadSupacloudConfig, resolveSupacloudConfig } from "./config";
+import { compileOptionsFromConfig, loadSupacloudConfig, lowerFabricsConfig, resolveSupacloudConfig } from "./config";
 import { applyDiagnosticFix } from "./fixes";
 import { runPreviewFixCommand } from "./preview-fix-cli";
 import { runReleaseEvidenceCommand } from "./release-evidence-cli";
@@ -100,6 +107,7 @@ Usage:
   supacloud-compiler explain <name> [rootDir] [options]
   supacloud-compiler context <name> [rootDir] [options]
   supacloud-compiler aot [rootDir] [--target <name>] [--zmodel <path>] [--json] [options]
+  supacloud-compiler aspects [rootDir] [--target <name>] [--diff] [--materialize] [--strip-config] [--write] [--json] [options]
   supacloud-compiler lens [rootDir] [--target <name>] [--detail] [options]
   supacloud-compiler semantic-diff <base.json> <current.json> [--json]
   supacloud-compiler preview-fix --production <dir> --preview <dir> --preview-id <uuid> --project-ref <ref> --application-id <id> --environment-id <id> --property transaction|idempotency --value required|none [--json]
@@ -133,6 +141,7 @@ Commands:
   explain             Explain a module, provider, or external token
   context             Extract an AI-sized module context pack
   aot                 Inspect static AOT coverage and streaming/route catalog field-trust proofs
+  aspects             Inspect woven aspects, preview unified diffs, or materialize (divorce) them into source
   lens                Print a read-only semantic lens over the compiler graph
   semantic-diff       Compare two persisted semantic snapshots
   preview-fix         Edit, compile, invoke, and record a timeline inside one isolated preview. Does not deploy or write production.
@@ -429,7 +438,7 @@ async function run(): Promise<void> {
     }
     return;
   }
-  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "health-graph", "explain", "context", "aot", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
+  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "health-graph", "explain", "context", "aot", "aspects", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
     console.error(`Error: unknown command "${command}"`);
     printUsage();
     process.exit(1);
@@ -460,6 +469,9 @@ async function run(): Promise<void> {
   let json: boolean = false;
   let detail = false;
   let dryRun = true;
+  let aspectDiff = false;
+  let aspectMaterialize = false;
+  let stripConfig = false;
   let fromVersion: string | undefined;
   let toVersion: string | undefined;
   let noGraphql = false;
@@ -594,6 +606,15 @@ async function run(): Promise<void> {
     } else if (arg === "--detail") {
       if (command !== "lens") throw new Error("--detail is only supported by lens");
       detail = true;
+    } else if (arg === "--diff") {
+      if (command !== "aspects") throw new Error("--diff is only supported by aspects");
+      aspectDiff = true;
+    } else if (arg === "--materialize") {
+      if (command !== "aspects") throw new Error("--materialize is only supported by aspects");
+      aspectMaterialize = true;
+    } else if (arg === "--strip-config") {
+      if (command !== "aspects") throw new Error("--strip-config is only supported by aspects");
+      stripConfig = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
     } else if (arg === "--zmodel") {
@@ -640,7 +661,7 @@ async function run(): Promise<void> {
       if ((command === "explain" || command === "context" || command === "fix") && !query) query = arg;
       else rootDir = arg;
     } else if (arg === "--target") {
-      if (command !== "lens" && command !== "aot") throw new Error("--target is only supported by lens and aot");
+      if (command !== "lens" && command !== "aot" && command !== "aspects") throw new Error("--target is only supported by lens, aot, and aspects");
       query = args[++i];
       if (!query || query.startsWith("-")) throw new Error("--target requires a value");
     } else if (!arg.startsWith("-") && (command === "explain" || command === "context" || command === "fix") && !query) {
@@ -798,11 +819,19 @@ async function run(): Promise<void> {
       compileDefaults.effect,
       resolvedOut,
     );
+    const loweredPolicies = compileDefaults.fabrics
+      ? lowerFabricsConfig(compileDefaults.fabrics).aspectPolicies
+      : [];
+    const seenPolicyIds = new Set((compileDefaults.aspectPolicies ?? []).map((p) => p.id));
+    const effectivePolicies = [
+      ...(compileDefaults.aspectPolicies ?? []),
+      ...loweredPolicies.filter((p) => !seenPolicyIds.has(p.id)),
+    ];
     const woven = await resolveDefaultAspects(
       raw,
       compileDefaults.defaultAspects,
       resolvedRoot,
-      compileDefaults.aspectPolicies,
+      effectivePolicies,
       compileDefaults.aspectRules,
     );
     return {
@@ -1061,6 +1090,7 @@ async function run(): Promise<void> {
   } else if (command === "context") {
     if (!query) {
       console.error("Error: context requires a module or owned symbol name");
+      process.exitCode = 1;
       process.exit(1);
     }
     try {
@@ -1116,6 +1146,57 @@ async function run(): Promise<void> {
       });
       if (json) console.log(JSON.stringify(report, null, 2));
       else console.log(formatAotTrustReportText(report));
+    } catch (error) {
+      console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+  } else if (command === "aspects") {
+    try {
+      if (!aspectMaterialize && !dryRun) {
+        throw new Error("aspects --write requires --materialize");
+      }
+      const projectDir = dirname(resolvedOut) === resolvedRoot ? resolvedRoot : dirname(resolvedRoot);
+      if (aspectMaterialize) {
+        const result = await materializeProjectAspects({
+          rootDir: resolvedRoot,
+          projectDir,
+          ...(compileDefaults.defaultAspects ? { defaultAspects: compileDefaults.defaultAspects } : {}),
+          ...(compileDefaults.aspectPolicies ? { aspectPolicies: compileDefaults.aspectPolicies } : {}),
+          ...(compileDefaults.aspectRules ? { aspectRules: compileDefaults.aspectRules } : {}),
+          ...(compileDefaults.fabrics ? { fabrics: compileDefaults.fabrics } : {}),
+          dryRun,
+          stripConfigPolicies: stripConfig,
+        });
+        if (json) {
+          console.log(JSON.stringify(result, null, 2));
+        } else {
+          const changedFiles = result.files.filter((f) => f.changed);
+          console.log(
+            `${result.dryRun ? "[dry-run] " : ""}materialized ${result.operationsMaterialized} operation(s) across ${changedFiles.length} file(s)`,
+          );
+          for (const f of changedFiles) {
+            if (f.unifiedDiff) console.log(`\n${f.unifiedDiff}`);
+          }
+        }
+      } else {
+        const graph = await analyzeWovenCliGraph();
+        if (aspectDiff) {
+          const report = renderAspectDiffPreview(graph, query === undefined ? {} : { target: query });
+          if (json) console.log(JSON.stringify(report, null, 2));
+          else console.log(formatAspectDiffText(report));
+        } else {
+          const report = inspectApplicationAspects(
+            graph,
+            {
+              ...(compileDefaults.defaultAspects ? { defaultAspects: compileDefaults.defaultAspects } : {}),
+              ...(compileDefaults.aspectPolicies ? { aspectPolicies: compileDefaults.aspectPolicies } : {}),
+            },
+            query,
+          );
+          if (json) console.log(JSON.stringify(report, null, 2));
+          else console.log(formatAspectInspectionText(report));
+        }
+      }
     } catch (error) {
       console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);

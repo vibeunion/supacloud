@@ -280,4 +280,48 @@ describe("semantic identity", () => {
     expect(computeContractStageSignature(jobBase)).toBe(computeContractStageSignature(diEdited));
     expect(createSemanticSnapshot(jobBase).semanticHash).not.toBe(createSemanticSnapshot(diEdited).semanticHash);
   });
+
+  test("preserves woven aspect execution order in semantic hashes", () => {
+    const base = graph();
+    const mod = base.modules[0]!;
+    const ctrl = mod.controllers[0]!;
+    const route = ctrl.routes[0]!;
+    const orderedA: ApplicationGraph = {
+      ...base,
+      modules: [{
+        ...mod,
+        controllers: [{
+          ...ctrl,
+          routes: [{
+            ...route,
+            aspects: [
+              { name: "outerAspect", expression: "outerAspect" },
+              { name: "innerAspect", expression: "innerAspect" },
+            ],
+          }],
+        }],
+      }],
+    };
+    const orderedB: ApplicationGraph = {
+      ...base,
+      modules: [{
+        ...mod,
+        controllers: [{
+          ...ctrl,
+          routes: [{
+            ...route,
+            aspects: [
+              { name: "innerAspect", expression: "innerAspect" },
+              { name: "outerAspect", expression: "outerAspect" },
+            ],
+          }],
+        }],
+      }],
+    };
+    const snapA = createSemanticSnapshot(orderedA);
+    const snapB = createSemanticSnapshot(orderedB);
+    expect(snapA.semanticHash).not.toBe(snapB.semanticHash);
+    const diff = diffSemanticSnapshots(snapA, snapB);
+    expect(diff.changes.some((c) => c.category === "route" && c.reasons.includes("aspects"))).toBe(true);
+  });
 });

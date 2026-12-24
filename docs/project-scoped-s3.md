@@ -32,6 +32,13 @@ Origins must match normalized configuration origins exactly (no wildcard and no
 trailing slash). HTTPS is recommended. HTTP or a private-network MinIO endpoint
 requires an explicitly approved origin. This is operator-controlled network
 configuration, not permission for an ordinary tenant to probe arbitrary URLs.
+
+When `S3_STORAGE_TYPE=external` and `SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS` is not
+set, `install.sh` seeds the allowlist with the origin of `EXTERNAL_S3_ENDPOINT`
+and preserves an explicitly configured value across upgrades. Deployments that
+use custom project-scoped endpoints (for example a local S3 compatibility
+bridge) must set the full allowlist explicitly in the installer environment or
+`/etc/supabase/management-api.env`.
 Exact-origin checks do not establish DNS/IP safety; deploy appropriate egress
 rules, trusted DNS and least-privilege S3 credentials. The read-only probe rejects
 redirects and has a three-second timeout. No TLS verification is disabled.

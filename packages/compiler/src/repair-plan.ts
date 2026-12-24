@@ -62,6 +62,16 @@ function classifyFix(fix: DiagnosticFix): Pick<DiagnosticRepair, "readiness" | "
       break;
     case "remove_module_import":
       break;
+    case "reorder_explicit_aspects":
+      if (!fix.ownerClass?.trim() || !Array.isArray(fix.expectedOrder) || fix.expectedOrder.length === 0) {
+        return { readiness: "input-required", reason: "Supply the target owner class and explicit aspect order before previewing." };
+      }
+      break;
+    case "remove_explicit_aspect":
+      if (!fix.ownerClass?.trim() || !fix.aspect?.trim()) {
+        return { readiness: "input-required", reason: "Supply the target owner class and aspect identifier before previewing." };
+      }
+      break;
     case "replace_client_service_role_env":
       break;
     case "remove_escape_hatch_comment":

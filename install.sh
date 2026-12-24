@@ -99,7 +99,7 @@ SUPACLOUD_INSTALL_KEYS=(
     S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET S3_PREFIX S3_ACCESS_KEY S3_SECRET_KEY
     S3_FORCE_PATH_STYLE
     EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET EXTERNAL_S3_PREFIX
-    EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS EDGE_RUNTIME EDGE_RUNTIME_PORT EDGE_MAX_BODY_SIZE_MB
+    EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS EDGE_RUNTIME EDGE_RUNTIME_PORT EDGE_MAX_BODY_SIZE_MB
     STORAGE_MAX_SIZE_MB STORAGE_UPLOAD_MAX_BYTES TUS_MAX_SIZE TUS_MAX_CHUNK_SIZE MANAGEMENT_API_MAX_REQUEST_BODY_SIZE
     SUPACLOUD_LOGS_ENABLED VICTORIALOGS_VERSION VICTORIALOGS_DATA_DIR VICTORIALOGS_RETENTION
     SUPACLOUD_PIPELINES_ENABLED SUPACLOUD_ETL_COMMIT SUPACLOUD_ETL_IMAGE
@@ -541,6 +541,7 @@ recover_legacy_install_config() {
     fi
     apply_recovered_env_value EDGE_RUNTIME_PORT "$MANAGEMENT_ENV_FILE" EDGE_RUNTIME_PORT
     apply_recovered_env_value EDGE_MAX_BODY_SIZE_MB "$MANAGEMENT_ENV_FILE" EDGE_MAX_BODY_SIZE_MB
+    apply_recovered_env_value SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "$MANAGEMENT_ENV_FILE" SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS
     apply_recovered_env_value SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS "$MANAGEMENT_ENV_FILE" SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS
     apply_recovered_env_value SUPACLOUD_REALTIME_ENGINE "$MANAGEMENT_ENV_FILE" SUPACLOUD_REALTIME_ENGINE
     local recovered_base_domain
@@ -560,7 +561,7 @@ recover_legacy_install_config() {
             S3_STORAGE_TYPE JUICEFS_BACKEND S3_ENDPOINT S3_PROTOCOL S3_REGION S3_BUCKET S3_PREFIX \
             S3_ACCESS_KEY S3_SECRET_KEY S3_FORCE_PATH_STYLE \
             EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET EXTERNAL_S3_PREFIX \
-            EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY; do
+            EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS; do
             apply_recovered_env_value "$key" "$CREDENTIALS_FILE"
         done
     fi
@@ -2683,6 +2684,7 @@ save_all_credentials() {
         EXTERNAL_S3_PREFIX "${EXTERNAL_S3_PREFIX:-}" \
         EXTERNAL_S3_ACCESS_KEY "${EXTERNAL_S3_ACCESS_KEY:-}" \
         EXTERNAL_S3_SECRET_KEY "${EXTERNAL_S3_SECRET_KEY:-}" \
+        SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "${SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS:-}" \
         MANAGEMENT_API_URL "http://${INTERNAL_IP}:9090" \
         MANAGEMENT_API_TOKEN "${MASTER_TOKEN:-}"
     log_info "All credentials saved to: $CREDENTIALS_FILE"
@@ -3578,6 +3580,14 @@ install_management_api() {
         pgbackrest_config="$PGBACKREST_CONFIG_FILE"
     fi
 
+    local resolved_project_s3_allowed_origins="${SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS:-}"
+    if [[ -z "$resolved_project_s3_allowed_origins" && "${S3_STORAGE_TYPE:-}" == "external" && -n "${EXTERNAL_S3_ENDPOINT:-}" ]]; then
+        # Project-scoped S3 requires an explicit origin allowlist. A standard
+        # single-endpoint external deployment already declares its trusted
+        # upstream via EXTERNAL_S3_ENDPOINT, so seed the allowlist from that
+        # configured origin instead of leaving uploads broken after upgrade.
+        resolved_project_s3_allowed_origins="$(printf '%s' "$EXTERNAL_S3_ENDPOINT" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://[^/,]+).*#\1#; s#/$##')"
+    fi
     local encoded_postgres_password
     encoded_postgres_password=$(printf '%s' "$POSTGRES_PASSWORD" | supacloud_urlencode_stdin)
     if systemctl cat supacloud >/dev/null 2>&1; then
@@ -3680,6 +3690,7 @@ install_management_api() {
         EXTERNAL_S3_PREFIX "${EXTERNAL_S3_PREFIX:-}" \
         EXTERNAL_S3_ACCESS_KEY "${EXTERNAL_S3_ACCESS_KEY:-}" \
         EXTERNAL_S3_SECRET_KEY "${EXTERNAL_S3_SECRET_KEY:-}" \
+        SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "$resolved_project_s3_allowed_origins" \
         STORAGE_MAX_SIZE_MB "$storage_max_size_mb" \
         STORAGE_UPLOAD_MAX_BYTES "$resolved_storage_upload_max_bytes" \
         MANAGEMENT_API_MAX_REQUEST_BODY_SIZE "$resolved_management_max_body_bytes" \
@@ -5587,7 +5598,7 @@ deploy_rust_ops_services() {
 
     local db_url master_tok pgredis_tok secrets_key jwt_sec logs_enabled vlogs_url log_state_dir
     local storage_type s3_type storage_mount jfs_mode s3_ep s3_proto s3_ak s3_sk s3_bucket s3_prefix s3_region s3_path_style
-    local ext_s3_ep ext_s3_region ext_s3_bucket ext_s3_prefix ext_s3_ak ext_s3_sk tus_max_size img_url functions_dir tenants_dir
+    local ext_s3_ep ext_s3_region ext_s3_bucket ext_s3_prefix ext_s3_ak ext_s3_sk project_s3_allowed_origins tus_max_size img_url functions_dir tenants_dir
     db_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" DATABASE_URL)"
     master_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" MASTER_TOKEN)"
     pgredis_tok="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN)"
@@ -5621,6 +5632,10 @@ deploy_rust_ops_services() {
     ext_s3_prefix="${EXTERNAL_S3_PREFIX:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_PREFIX)}"
     ext_s3_ak="${EXTERNAL_S3_ACCESS_KEY:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_ACCESS_KEY)}"
     ext_s3_sk="${EXTERNAL_S3_SECRET_KEY:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" EXTERNAL_S3_SECRET_KEY)}"
+    project_s3_allowed_origins="${SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS)}"
+    if [[ -z "$project_s3_allowed_origins" && "${s3_type:-$effective_storage_type}" == "external" && -n "$ext_s3_ep" ]]; then
+        project_s3_allowed_origins="$(printf '%s' "$ext_s3_ep" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://[^/,]+).*#\1#; s#/$##')"
+    fi
     tus_max_size="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" TUS_MAX_SIZE)"
     img_url="$(supacloud_env_value "$MANAGEMENT_ENV_FILE" IMAGE_TRANSFORM_URL)"
     functions_dir="${EDGE_FUNCTIONS_DIR:-/opt/supacloud/functions}"
@@ -5684,7 +5699,8 @@ deploy_rust_ops_services() {
         EXTERNAL_S3_BUCKET "$ext_s3_bucket" \
         EXTERNAL_S3_PREFIX "$ext_s3_prefix" \
         EXTERNAL_S3_ACCESS_KEY "$ext_s3_ak" \
-        EXTERNAL_S3_SECRET_KEY "$ext_s3_sk" || return 1
+        EXTERNAL_S3_SECRET_KEY "$ext_s3_sk" \
+        SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "$project_s3_allowed_origins" || return 1
     supacloud_write_service_env_pairs /etc/supabase/worker-supervisor.env \
         DATABASE_URL "$db_url" \
         MASTER_TOKEN "$master_tok" \
