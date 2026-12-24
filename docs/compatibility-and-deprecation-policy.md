@@ -27,11 +27,11 @@ Compiler deprecations live in `packages/compiler/src/deprecations.ts`
 
 | Error Code | Diagnostic Code | Target Surface | `introducedIn` | `removeIn` | Migration Path |
 | --- | --- | --- | --- | --- | --- |
-| `SC9001` | `deprecated-route-response` | Single-schema route `response` field | `0.92.2` | `0.95.0` | Automated codemod `route-response-to-responses` (`0.11.0 -> 0.12.0`) |
-| `SC9002` | `deprecated-type-safety-noop-option` | `typeSafety.noAnyInGenerated` / `typeSafety.scanProductionSource` | `0.92.2` | `0.95.0` | Automated codemod `remove-deprecated-compiler-config` (`0.13.0 -> 0.14.0`) |
-| `SC9003` | `deprecated-database-url-env` | `databaseGovernance.databaseUrlEnv` | `0.92.2` | `0.95.0` | Flagged by `remove-deprecated-compiler-config`; migrate to Management API or explicit local `databaseUrl` |
-| `SC9004` | `deprecated-elysia-host-target` | `hostTarget: "elysia"` compatibility host | `0.92.2` | `0.96.0` | Automated codemod `migrate-elysia-host-target` (`0.14.0 -> 0.15.0`) |
-| `SC9005` | `deprecated-legacy-allow-eval` | `bundle-edge --legacy-allow-eval` escape hatch | `0.92.2` | `0.95.0` | Remove flag and patch eval-emitting dependencies so `--verify-zero-eval` passes |
+| `SC9001` | `deprecated-route-response` | Single-schema route `response` field | `0.92.2` | `0.96.0` | Automated codemod `route-response-to-responses` (`0.11.0 -> 0.12.0`) |
+| `SC9002` | `deprecated-type-safety-noop-option` | `typeSafety.noAnyInGenerated` / `typeSafety.scanProductionSource` | `0.92.2` | `0.96.0` | Automated codemod `remove-deprecated-compiler-config` (`0.13.0 -> 0.14.0`) |
+| `SC9003` | `deprecated-database-url-env` | `databaseGovernance.databaseUrlEnv` | `0.92.2` | `0.96.0` | Flagged by `remove-deprecated-compiler-config`; migrate to Management API or explicit local `databaseUrl` |
+| `SC9004` | `deprecated-elysia-host-target` | `hostTarget: "elysia"` compatibility host | `0.92.2` | `0.97.0` | Automated codemod `migrate-elysia-host-target` (`0.14.0 -> 0.15.0`) |
+| `SC9005` | `deprecated-legacy-allow-eval` | `bundle-edge --legacy-allow-eval` escape hatch | `0.92.2` | `0.96.0` | Remove flag and patch eval-emitting dependencies so `--verify-zero-eval` passes |
 
 ### Lifecycle Rules
 

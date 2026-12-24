@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.42.0...delivery-v0.43.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,app,delivery:** complete Metalama Phase 4 compile-time AOP & fabric convergence ([#3457](https://github.com/vibeunion/supacloud/issues/3457)) ([c98b9f8](https://github.com/vibeunion/supacloud/commit/c98b9f80feda050e872f5c761479bc04099cdcd0))
+
 ## [0.42.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.41.0...delivery-v0.42.0) (2026-12-24)
 
 

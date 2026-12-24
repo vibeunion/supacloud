@@ -7,7 +7,10 @@
 # builder still emits GLIBC_2.35 symbols (for example __memcmpeq), above the
 # glibc 2.34 management-api floor. Ubuntu 21.10 provides GCC 11 and glibc 2.34
 # with cross toolchains for arm64, so both ONNX assets stay at glibc <= 2.34
-# while the other binaries stay at 2.28.
+# while the other binaries stay at 2.28. Impish's GCC 11.2 cross libgcc.a
+# predates the __aarch64_cas8_sync outline-atomic helper referenced by the
+# prebuilt ONNX Runtime arm64 archive, so the script overlays only the GCC 11.4
+# libgcc.a archive from jammy-updates while keeping the glibc 2.34 host linker.
 #
 # Usage:
 #   OUT_DIR=dist bash scripts/build_supacloud_image_onnx_container.sh \
@@ -78,6 +81,22 @@ docker run --rm \
         if [[ "${ONNX_NEEDS_CROSS}" == "1" ]]; then
             apt-get install -y --no-install-recommends \
                 gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+            # GCC 11.2 (impish) lacks __aarch64_cas8_sync in its cross
+            # libgcc.a; GCC 11.4 (jammy-updates) provides it. Extract only the
+            # static archive instead of upgrading the host toolchain/glibc.
+            printf "%s\n" "deb http://archive.ubuntu.com/ubuntu jammy-updates main" \
+                > /etc/apt/sources.list.d/jammy-updates.list
+            apt-get -o Acquire::Check-Valid-Until=false update -qq
+            cross_libgcc_dir="$(mktemp -d)"
+            (
+                cd "${cross_libgcc_dir}"
+                apt-get download libgcc-11-dev-arm64-cross
+                dpkg-deb -x libgcc-11-dev-arm64-cross_*.deb .
+            )
+            install -m 0644 \
+                "${cross_libgcc_dir}/usr/lib/gcc-cross/aarch64-linux-gnu/11/libgcc.a" \
+                /usr/lib/gcc-cross/aarch64-linux-gnu/11/libgcc.a
+            rm -rf "${cross_libgcc_dir}"
         fi
 
         curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \

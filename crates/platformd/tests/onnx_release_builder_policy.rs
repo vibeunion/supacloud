@@ -13,6 +13,8 @@ fn onnx_release_builder_stays_on_glibc_2_34() {
     assert!(ONNX_BUILDER.contains("ubuntu:21.10"));
     assert!(ONNX_BUILDER.contains("old-releases.ubuntu.com/ubuntu impish"));
     assert!(ONNX_BUILDER.contains("Acquire::Check-Valid-Until=false"));
+    assert!(ONNX_BUILDER.contains("jammy-updates"));
+    assert!(ONNX_BUILDER.contains("libgcc-11-dev-arm64-cross"));
     assert!(!ONNX_BUILDER.contains("ubuntu:22.04"));
     assert!(!ONNX_BUILDER.contains("ubuntu:24.04"));
 }
