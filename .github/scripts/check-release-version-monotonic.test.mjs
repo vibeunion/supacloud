@@ -66,9 +66,27 @@ test('validateRevision reads git objects and tags', () => {
     if (args[1].includes('^:.release-please-manifest.json')) return JSON.stringify({ 'crates/platformd': '0.5.0' });
     if (args[1].endsWith(':.release-please-manifest.json')) return JSON.stringify({ 'crates/platformd': '0.171.0' });
     if (args[1].endsWith(':release-please-config.json')) return JSON.stringify(config);
+    if (args[0] === 'tag' && args[1] === '--points-at') return '';
     if (args[0] === 'tag') return 'management-api-v0.170.0\nmanagement-api-v0.171.0\n';
     throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
   };
   assert.throws(() => validateRevision({ run }), /must be greater than existing tag management-api-v0\.171\.0/);
   assert.ok(seen.includes('tag --list'));
+});
+
+test('validateRevision ignores tags already created on the release commit', () => {
+  const run = (command, args) => {
+    if (args[1]?.includes('^:.release-please-manifest.json')) return JSON.stringify({ 'crates/platformd': '0.5.0' });
+    if (args[1]?.endsWith(':.release-please-manifest.json')) return JSON.stringify({ 'crates/platformd': '0.171.0' });
+    if (args[1]?.endsWith(':release-please-config.json')) return JSON.stringify(config);
+    if (args[0] === 'tag' && args[1] === '--points-at') return 'management-api-v0.171.0\n';
+    if (args[0] === 'tag') return 'management-api-v0.170.0\nmanagement-api-v0.171.0\n';
+    throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+  };
+  assert.deepEqual(validateRevision({ run }), [{
+    path: 'crates/platformd',
+    component: 'management-api',
+    version: '0.171.0',
+    highest: '0.170.0',
+  }]);
 });

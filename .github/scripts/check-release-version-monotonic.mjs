@@ -89,7 +89,17 @@ export function validateRevision({ revision = 'HEAD', run = execute } = {}) {
   const previousManifest = JSON.parse(run('git', ['show', `${revision}^:.release-please-manifest.json`]));
   const config = JSON.parse(run('git', ['show', `${revision}:release-please-config.json`]));
   const tags = run('git', ['tag', '--list']).split('\n').filter(Boolean);
-  return assertMonotonicReleaseVersions({ currentManifest, previousManifest, config, tags });
+  // A retry on the release merge commit sees the tags this release already
+  // created pointing at HEAD. Exclude those so only historical tags can block.
+  const releasedAtRevision = new Set(
+    run('git', ['tag', '--points-at', revision]).split('\n').filter(Boolean),
+  );
+  return assertMonotonicReleaseVersions({
+    currentManifest,
+    previousManifest,
+    config,
+    tags: tags.filter(tag => !releasedAtRevision.has(tag)),
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
