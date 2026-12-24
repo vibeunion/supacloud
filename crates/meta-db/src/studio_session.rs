@@ -124,6 +124,23 @@ pub trait StudioSessionStore: Send + Sync {
     ) -> BoxFuture<'a, Option<CliSessionRecord>>;
 
     fn revoke_cli_session<'a>(&'a self, token_hash: &'a str, now_ms: u64) -> BoxFuture<'a, bool>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_cli_session<'a>(
+        &'a self,
+        username: &'a str,
+        scope: CliSessionScope,
+        project_ref: Option<&'a str>,
+        label: &'a str,
+        token_hash: &'a str,
+        expires_at_ms: u64,
+        ip_hash: &'a str,
+        user_agent: &'a str,
+    ) -> BoxFuture<'a, Result<CliSessionRecord, String>>;
+
+    fn list_active_cli_sessions<'a>(&'a self, now_ms: u64) -> BoxFuture<'a, Vec<CliSessionRecord>>;
+
+    fn revoke_cli_session_by_id<'a>(&'a self, id: &'a str, now_ms: u64) -> BoxFuture<'a, bool>;
 }
 
 #[derive(Clone, Default)]
@@ -277,6 +294,66 @@ impl StudioSessionStore for InMemoryStudioSessionStore {
             let mut guard = self.inner.lock();
             if let Some(entry) = guard.cli.get_mut(token_hash) {
                 if !entry.revoked {
+                    entry.revoked = true;
+                    return true;
+                }
+            }
+            false
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_cli_session<'a>(
+        &'a self,
+        username: &'a str,
+        scope: CliSessionScope,
+        project_ref: Option<&'a str>,
+        label: &'a str,
+        token_hash: &'a str,
+        expires_at_ms: u64,
+        _ip_hash: &'a str,
+        _user_agent: &'a str,
+    ) -> BoxFuture<'a, Result<CliSessionRecord, String>> {
+        Box::pin(async move {
+            let record = CliSessionRecord {
+                id: Uuid::new_v4().to_string(),
+                username: username.to_owned(),
+                scope,
+                project_ref: project_ref.map(ToOwned::to_owned),
+                label: label.to_owned(),
+                expires_at_ms,
+            };
+            let mut guard = self.inner.lock();
+            guard.cli.insert(
+                token_hash.to_owned(),
+                StoredCliSession {
+                    record: record.clone(),
+                    revoked: false,
+                },
+            );
+            Ok(record)
+        })
+    }
+
+    fn list_active_cli_sessions<'a>(&'a self, now_ms: u64) -> BoxFuture<'a, Vec<CliSessionRecord>> {
+        Box::pin(async move {
+            let guard = self.inner.lock();
+            let mut out: Vec<CliSessionRecord> = guard
+                .cli
+                .values()
+                .filter(|s| !s.revoked && s.record.expires_at_ms > now_ms)
+                .map(|s| s.record.clone())
+                .collect();
+            out.sort_by_key(|b| std::cmp::Reverse(b.expires_at_ms));
+            out
+        })
+    }
+
+    fn revoke_cli_session_by_id<'a>(&'a self, id: &'a str, _now_ms: u64) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let mut guard = self.inner.lock();
+            for entry in guard.cli.values_mut() {
+                if entry.record.id == id && !entry.revoked {
                     entry.revoked = true;
                     return true;
                 }
@@ -478,6 +555,119 @@ impl StudioSessionStore for PostgresStudioSessionStore {
                      SET revoked_at = $2
                      WHERE token_hash = $1 AND revoked_at IS NULL",
                     &[&token_hash, &now_ts],
+                )
+                .await
+                .map(|rows| rows > 0)
+                .unwrap_or(false)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_cli_session<'a>(
+        &'a self,
+        username: &'a str,
+        scope: CliSessionScope,
+        project_ref: Option<&'a str>,
+        label: &'a str,
+        token_hash: &'a str,
+        expires_at_ms: u64,
+        ip_hash: &'a str,
+        user_agent: &'a str,
+    ) -> BoxFuture<'a, Result<CliSessionRecord, String>> {
+        Box::pin(async move {
+            let client = self
+                .pool
+                .get()
+                .await
+                .map_err(|e| format!("meta-db pool checkout failed: {e}"))?;
+            let expires_at = ms_to_system_time(expires_at_ms);
+            let scope_str = scope.as_str();
+            let row = client
+                .query_one(
+                    "INSERT INTO cli_sessions (username, scope, project_ref, label, token_hash, expires_at, ip_hash, user_agent)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                     RETURNING id::text AS id, username, scope, project_ref, label, expires_at",
+                    &[
+                        &username,
+                        &scope_str,
+                        &project_ref,
+                        &label,
+                        &token_hash,
+                        &expires_at,
+                        &ip_hash,
+                        &user_agent,
+                    ],
+                )
+                .await
+                .map_err(|e| format!("cli_sessions insert failed: {e}"))?;
+            let exp: SystemTime = row.get("expires_at");
+            Ok(CliSessionRecord {
+                id: row.get("id"),
+                username: row.get("username"),
+                scope,
+                project_ref: row.get("project_ref"),
+                label: row.get("label"),
+                expires_at_ms: system_time_to_ms(exp),
+            })
+        })
+    }
+
+    fn list_active_cli_sessions<'a>(&'a self, now_ms: u64) -> BoxFuture<'a, Vec<CliSessionRecord>> {
+        Box::pin(async move {
+            let Ok(client) = self.pool.get().await else {
+                return Vec::new();
+            };
+            let now_ts = ms_to_system_time(now_ms);
+            let Ok(rows) = client
+                .query(
+                    "SELECT id::text AS id, username, scope, project_ref, label, expires_at
+                     FROM cli_sessions
+                     WHERE revoked_at IS NULL AND expires_at > $1
+                     ORDER BY created_at DESC
+                     LIMIT 200",
+                    &[&now_ts],
+                )
+                .await
+            else {
+                return Vec::new();
+            };
+            rows.into_iter()
+                .filter_map(|row| {
+                    let scope_str: String = row.get("scope");
+                    let scope = match scope_str.as_str() {
+                        "admin" => CliSessionScope::Admin,
+                        "project" => CliSessionScope::Project,
+                        _ => return None,
+                    };
+                    let exp: SystemTime = row.get("expires_at");
+                    Some(CliSessionRecord {
+                        id: row.get("id"),
+                        username: row.get("username"),
+                        scope,
+                        project_ref: row.get("project_ref"),
+                        label: row.get("label"),
+                        expires_at_ms: system_time_to_ms(exp),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn revoke_cli_session_by_id<'a>(&'a self, id: &'a str, now_ms: u64) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let Ok(parsed_id) = Uuid::parse_str(id) else {
+                return false;
+            };
+            let Ok(client) = self.pool.get().await else {
+                return false;
+            };
+            let now_ts = ms_to_system_time(now_ms);
+            client
+                .execute(
+                    "UPDATE cli_sessions
+                     SET revoked_at = $2
+                     WHERE id = $1 AND revoked_at IS NULL",
+                    &[&parsed_id, &now_ts],
                 )
                 .await
                 .map(|rows| rows > 0)
@@ -791,6 +981,67 @@ impl StudioSessionManager {
         }
         let hash = sha256_hex(raw_token);
         self.store.revoke_cli_session(&hash, now_ms).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn issue_cli_session_at(
+        &self,
+        username: &str,
+        scope: CliSessionScope,
+        project_ref: Option<&str>,
+        label: &str,
+        client_ip: &str,
+        user_agent: &str,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> Result<(String, CliSessionRecord), String> {
+        let normalized_project_ref = match scope {
+            CliSessionScope::Admin => None,
+            CliSessionScope::Project => {
+                let Some(r) = project_ref.map(str::trim).filter(|s| !s.is_empty()) else {
+                    return Err(
+                        "project_ref is required for project-scoped CLI sessions".to_owned()
+                    );
+                };
+                Some(r)
+            }
+        };
+        let suffix = generate_session_token()?;
+        let raw_token = format!("{CLI_TOKEN_PREFIX}{suffix}");
+        let token_hash = sha256_hex(&raw_token);
+        let ip_hash = sha256_hex(if client_ip.trim().is_empty() {
+            "unknown"
+        } else {
+            client_ip.trim()
+        });
+        let truncated_label: String = label.trim().chars().take(128).collect();
+        let truncated_ua: String = user_agent.chars().take(512).collect();
+        let expires_at_ms = now_ms.saturating_add(ttl_ms.max(60_000));
+        let record = self
+            .store
+            .create_cli_session(
+                username,
+                scope,
+                normalized_project_ref,
+                &truncated_label,
+                &token_hash,
+                expires_at_ms,
+                &ip_hash,
+                &truncated_ua,
+            )
+            .await?;
+        Ok((raw_token, record))
+    }
+
+    pub async fn list_cli_sessions_at(&self, now_ms: u64) -> Vec<CliSessionRecord> {
+        self.store.list_active_cli_sessions(now_ms).await
+    }
+
+    pub async fn revoke_cli_session_id_at(&self, id: &str, now_ms: u64) -> bool {
+        if id.trim().is_empty() {
+            return false;
+        }
+        self.store.revoke_cli_session_by_id(id.trim(), now_ms).await
     }
 }
 

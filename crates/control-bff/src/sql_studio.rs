@@ -138,6 +138,49 @@ pub async fn execute_sql_studio_query(
         );
     }
 
+    if let Ok(client) = crate::project_migrations::resolve_tenant_client(&state, &project_ref).await
+    {
+        match client.simple_query(&body.query).await {
+            Ok(messages) => {
+                let mut rows: Vec<serde_json::Value> = Vec::new();
+                let mut row_count: u64 = 0;
+                for msg in messages {
+                    match msg {
+                        tokio_postgres::SimpleQueryMessage::Row(row) => {
+                            let mut obj = serde_json::Map::new();
+                            for (i, col) in row.columns().iter().enumerate() {
+                                let val = match row.get(i) {
+                                    Some(s) => serde_json::Value::String(s.to_owned()),
+                                    None => serde_json::Value::Null,
+                                };
+                                obj.insert(col.name().to_owned(), val);
+                            }
+                            rows.push(serde_json::Value::Object(obj));
+                        }
+                        tokio_postgres::SimpleQueryMessage::CommandComplete(n) => {
+                            row_count = row_count.saturating_add(n);
+                        }
+                        _ => {}
+                    }
+                }
+                return Json(serde_json::json!({
+                    "project_ref": project_ref,
+                    "safety": safety,
+                    "rows": rows,
+                    "rowCount": row_count,
+                }))
+                .into_response();
+            }
+            Err(err) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "SQL_EXECUTION_ERROR",
+                    err.to_string(),
+                );
+            }
+        }
+    }
+
     Json(serde_json::json!({
         "project_ref": project_ref,
         "safety": safety,
@@ -156,6 +199,31 @@ pub async fn list_pg_meta_schemas(
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
+    }
+    if let Ok(client) = crate::project_migrations::resolve_tenant_client(&state, &project_ref).await
+    {
+        if let Ok(rows) = client
+            .query(
+                "SELECT n.oid::int8 AS id, n.nspname AS name, pg_get_userbyid(n.nspowner) AS owner
+                 FROM pg_namespace n
+                 WHERE n.nspname NOT LIKE 'pg_temp_%' AND n.nspname NOT LIKE 'pg_toast_temp_%'
+                 ORDER BY n.nspname",
+                &[],
+            )
+            .await
+        {
+            let items: Vec<serde_json::Value> = rows
+                .into_iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "id": r.get::<_, i64>("id"),
+                        "name": r.get::<_, String>("name"),
+                        "owner": r.get::<_, String>("owner"),
+                    })
+                })
+                .collect();
+            return Json(items).into_response();
+        }
     }
     Json(serde_json::json!([
         { "id": 2200, "name": "public", "owner": "postgres" },
@@ -176,6 +244,39 @@ pub async fn list_pg_meta_tables(
     {
         return resp;
     }
+    if let Ok(client) = crate::project_migrations::resolve_tenant_client(&state, &project_ref).await
+    {
+        if let Ok(rows) = client
+            .query(
+                "SELECT c.oid::int8 AS id,
+                        n.nspname AS schema,
+                        c.relname AS name,
+                        c.relrowsecurity AS rls_enabled,
+                        GREATEST(c.reltuples, 0)::int8 AS live_rows_estimate
+                 FROM pg_class c
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE c.relkind IN ('r', 'p')
+                   AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+                 ORDER BY n.nspname, c.relname",
+                &[],
+            )
+            .await
+        {
+            let items: Vec<serde_json::Value> = rows
+                .into_iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "id": r.get::<_, i64>("id"),
+                        "schema": r.get::<_, String>("schema"),
+                        "name": r.get::<_, String>("name"),
+                        "rls_enabled": r.get::<_, bool>("rls_enabled"),
+                        "live_rows_estimate": r.get::<_, i64>("live_rows_estimate"),
+                    })
+                })
+                .collect();
+            return Json(items).into_response();
+        }
+    }
     Json(serde_json::json!([])).into_response()
 }
 
@@ -189,6 +290,38 @@ pub async fn list_pg_meta_extensions(
     if let Err(resp) = authorize_project_route(&state, &method, &uri, &headers, &project_ref).await
     {
         return resp;
+    }
+    if let Ok(client) = crate::project_migrations::resolve_tenant_client(&state, &project_ref).await
+    {
+        if let Ok(rows) = client
+            .query(
+                "SELECT a.name,
+                        COALESCE(n.nspname, 'extensions') AS schema,
+                        e.extversion AS installed_version,
+                        a.default_version,
+                        a.comment
+                 FROM pg_available_extensions a
+                 LEFT JOIN pg_extension e ON e.extname = a.name
+                 LEFT JOIN pg_namespace n ON n.oid = e.extnamespace
+                 ORDER BY a.name",
+                &[],
+            )
+            .await
+        {
+            let items: Vec<serde_json::Value> = rows
+                .into_iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "name": r.get::<_, String>("name"),
+                        "schema": r.get::<_, String>("schema"),
+                        "installed_version": r.get::<_, Option<String>>("installed_version"),
+                        "default_version": r.get::<_, Option<String>>("default_version"),
+                        "comment": r.get::<_, Option<String>>("comment"),
+                    })
+                })
+                .collect();
+            return Json(items).into_response();
+        }
     }
     Json(serde_json::json!([
         { "name": "pgcrypto", "schema": "extensions", "installed_version": "1.3" },

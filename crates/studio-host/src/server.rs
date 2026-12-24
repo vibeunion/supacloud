@@ -1,3 +1,8 @@
+use crate::cli_auth_flows::{
+    delete_cli_session_by_id, get_cli_sessions, get_studio_auth_users_compat, get_v1_profile,
+    post_cli_authorize, post_cli_complete, post_cli_device_approve, post_cli_device_poll,
+    post_cli_device_start, CliLoginFlowState,
+};
 use crate::config::StudioHostConfig;
 use crate::grafana_proxy::proxy_grafana_handler;
 use crate::mcp_server::{post_mcp_developer_project, post_mcp_global, post_mcp_project};
@@ -40,6 +45,7 @@ pub struct StudioHostState {
     pub bff_state: Arc<ControlBffState>,
     pub metrics: Arc<StudioMetricsCollector>,
     pub ws_bus: Arc<TaskBroadcastBus>,
+    pub cli_flows: CliLoginFlowState,
     pub draining: Arc<AtomicBool>,
     pub http: reqwest::Client,
 }
@@ -138,6 +144,7 @@ impl StudioHostState {
             bff_state,
             metrics: Arc::new(StudioMetricsCollector::new()),
             ws_bus: Arc::new(TaskBroadcastBus::new()),
+            cli_flows: CliLoginFlowState::new(),
             draining: Arc::new(AtomicBool::new(false)),
             http,
         }))
@@ -173,7 +180,19 @@ pub fn build_studio_host_router(state: Arc<StudioHostState>) -> Router {
         .route("/auth/session", get(get_studio_session))
         .route("/auth/logout", post(post_studio_logout))
         .route("/auth/cli/session", get(get_cli_session))
+        .route("/auth/cli/sessions", get(get_cli_sessions))
+        .route(
+            "/auth/cli/sessions/{id}",
+            axum::routing::delete(delete_cli_session_by_id),
+        )
+        .route("/auth/cli/authorize", post(post_cli_authorize))
+        .route("/auth/cli/complete", post(post_cli_complete))
+        .route("/auth/cli/device", post(post_cli_device_start))
+        .route("/auth/cli/device/approve", post(post_cli_device_approve))
+        .route("/auth/cli/device/poll", post(post_cli_device_poll))
         .route("/auth/cli/logout", post(post_cli_logout))
+        .route("/auth/users", get(get_studio_auth_users_compat))
+        .route("/v1/profile", get(get_v1_profile))
         .route("/platform/projects", get(get_platform_projects))
         .route("/api/platform/projects", get(get_platform_projects))
         .route(

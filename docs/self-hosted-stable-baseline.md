@@ -398,6 +398,21 @@ The baseline should reuse these existing surfaces:
 - `scripts/linux-delivery-acceptance.ts`
 - `scripts/test-project-restore-drill.ts`
 - `scripts/postgres-major-upgrade-drill.sh`
+- `scripts/check_rust_route_parity.ts` (`bun run check:rust-route-parity`)
+
+## Rust Control/Data-Plane Parity & Transport Regression Gates
+
+Before cutting a release from `main`, run the following local pre-deploy gates
+to prevent post-cutover `404`/`405` route regressions, `> 2 MiB` body-limit
+drops, `Set-Cookie` folding, `verify_jwt` bypasses, and recursive proxy loops:
+
+- `bun test scripts/check_rust_route_parity.test.ts && bun run check:rust-route-parity`
+- `cargo test --manifest-path crates/Cargo.toml -p supacloud-meta-db -p supacloud-studio-host -p supacloud-control-bff -p supacloud-data-gateway -p supacloud-repo-doctor`
+  (includes `transport_contracts.rs` and `parity_contract_tests.rs`)
+
+Passing these static and in-process contract checks is pre-deploy gate evidence
+only, **not** multi-tenant host acceptance (`合码≠上线`). Gates 2–4 remain
+required on a real host before claiming production acceptance.
 
 These anchors are implementation surfaces, not automatic proof that the
 complete baseline has been accepted on a production host.

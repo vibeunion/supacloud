@@ -137,7 +137,7 @@ describe("static aspect binding provenance", () => {
 
   test("expanded preview shows provenance and resolves controller route paths with prefixes", () => {
     const controllerPreview = renderExpandedStaticPipeline(graph, "CaseController");
-    expect(controllerPreview).toContain("GET /:id -> [");
+    expect(controllerPreview).toContain("GET /:id [mode=strict-ledger] -> [");
     expect(controllerPreview).toContain("module:case.aspect[0]:moduleAudit");
     expect(controllerPreview).toContain("moduleAudit (explicit/module)");
     expect(controllerPreview).toContain("commandDefault (default/defaultAspects)");

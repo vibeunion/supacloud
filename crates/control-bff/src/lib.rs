@@ -1,21 +1,27 @@
 #![forbid(unsafe_code)]
 
+pub mod auth_and_dataplane_compat;
 pub mod auth_and_functions;
 pub mod auth_gateway_broker;
 pub mod auth_surfaces;
+pub mod compat_routes;
 pub mod database_sql;
 pub mod orgs_and_projects;
 pub mod platform_ops;
 pub mod project_ai_gateway;
 pub mod project_applications;
+pub mod project_database_compat;
 pub mod project_frontend;
 pub mod project_functions;
 pub mod project_gateway;
+pub mod project_lifecycle_compat;
 pub mod project_migrations;
 pub mod project_schedules;
+pub mod project_tasks_queues;
 pub mod runtime_material;
 pub mod sql_studio;
 pub mod state;
+pub mod system_and_platform;
 pub use supacloud_auth_broker::tencent_sms;
 pub mod vertical_domains;
 
@@ -451,7 +457,9 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}",
-            get(orgs_and_projects::get_project),
+            get(orgs_and_projects::get_project)
+                .patch(project_lifecycle_compat::patch_project)
+                .delete(project_lifecycle_compat::delete_project),
         )
         .route(
             "/v1/projects/{project_ref}/pause",
@@ -480,7 +488,8 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/secrets/{secret_name}",
-            delete(orgs_and_projects::delete_project_secret),
+            get(auth_and_dataplane_compat::get_project_secret_item)
+                .delete(orgs_and_projects::delete_project_secret),
         )
         .route(
             "/v1/projects/{project_ref}/functions/secrets",
@@ -572,7 +581,11 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/auth/providers/{provider}",
-            patch(auth_surfaces::patch_auth_provider),
+            get(auth_and_dataplane_compat::get_auth_provider_item)
+                .post(auth_surfaces::patch_auth_provider)
+                .put(auth_surfaces::patch_auth_provider)
+                .patch(auth_surfaces::patch_auth_provider)
+                .delete(auth_and_dataplane_compat::delete_auth_provider_item),
         )
         .route(
             "/v1/projects/{project_ref}/auth/templates",
@@ -672,7 +685,8 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/auth/custom-providers/{identifier}",
-            put(auth_surfaces::put_custom_provider_by_id)
+            get(auth_and_dataplane_compat::get_custom_provider_item)
+                .put(auth_surfaces::put_custom_provider_by_id)
                 .delete(auth_surfaces::delete_custom_provider_by_id),
         )
         .route(
@@ -857,7 +871,8 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         )
         .route(
             "/v1/projects/{project_ref}/webhooks",
-            get(vertical_domains::list_project_webhooks),
+            get(vertical_domains::list_project_webhooks)
+                .post(project_tasks_queues::create_project_webhook),
         )
         .route(
             "/v1/projects/{project_ref}/audit",
@@ -1069,5 +1084,6 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         );
 
     router = vertical_domains::mount_direct_vertical_domain_routes(router);
+    router = compat_routes::mount_compat_routes(router);
     router.with_state(state)
 }
