@@ -169,7 +169,7 @@ fn metadata_artifact_sha(
 fn window_version_matches(metadata: &Value, version: &str) -> bool {
     metadata
         .get("version")
-        .and_then(|v| version_text(v))
+        .and_then(version_text)
         .is_some_and(|v| v == version)
 }
 
@@ -401,7 +401,7 @@ fn prune_slug(
         .into_iter()
         .filter(|(num, name, _)| *num < active_num && proven.contains(name))
         .collect();
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|b| std::cmp::Reverse(b.0));
     let mut removed = Vec::new();
     for (_, name, path) in candidates.into_iter().skip(keep_older) {
         if let Err(err) = fs::remove_dir_all(&path) {
@@ -592,8 +592,8 @@ mod tests {
             .map(|r| r.version.clone())
             .collect();
         assert_eq!(removed, BTreeSet::from(["1".to_owned(), "2".to_owned()]));
-        assert!(root.join(proj).join(".versions/api/1").exists() == false);
-        assert!(root.join(proj).join(".versions/api/2").exists() == false);
+        assert!(!root.join(proj).join(".versions/api/1").exists());
+        assert!(!root.join(proj).join(".versions/api/2").exists());
         assert!(root.join(proj).join(".versions/api/3").exists());
         assert!(root.join(proj).join(".versions/api/4").exists());
         // 5 是暂存版本（大于活跃版本）且未被激活，必须保留。

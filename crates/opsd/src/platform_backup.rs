@@ -290,7 +290,7 @@ pub fn list_platform_snapshots(root: &Path) -> Vec<SnapshotRef> {
             snapshots.push(SnapshotRef { id, timestamp_ms });
         }
     }
-    snapshots.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
+    snapshots.sort_by_key(|b| std::cmp::Reverse(b.timestamp_ms));
     snapshots
 }
 
@@ -302,7 +302,7 @@ pub fn select_snapshots_to_delete(
     now_ms: i64,
 ) -> Vec<String> {
     let mut sorted = snapshots.to_vec();
-    sorted.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
+    sorted.sort_by_key(|b| std::cmp::Reverse(b.timestamp_ms));
     let mut keep = BTreeSet::new();
     let keep_recent = policy.keep_recent.max(1);
     for snapshot in sorted.iter().take(keep_recent) {
@@ -869,18 +869,17 @@ fn backup_functions(
         ensure_private_dir(&dst_project)?;
         summary.project_count += 1;
 
-        for metadata_name in [".project-release.json"] {
-            let src = src_project.join(metadata_name);
-            if fs::symlink_metadata(&src)
-                .map(|m| m.file_type().is_file())
-                .unwrap_or(false)
-            {
-                let mut stats = CopyStats::default();
-                copy_regular_file(&src, &dst_project.join(metadata_name), false, &mut stats)?;
-                summary.files += stats.files;
-                summary.bytes = summary.bytes.saturating_add(stats.bytes);
-                warnings.extend(stats.warnings);
-            }
+        let metadata_name = ".project-release.json";
+        let src = src_project.join(metadata_name);
+        if fs::symlink_metadata(&src)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false)
+        {
+            let mut stats = CopyStats::default();
+            copy_regular_file(&src, &dst_project.join(metadata_name), false, &mut stats)?;
+            summary.files += stats.files;
+            summary.bytes = summary.bytes.saturating_add(stats.bytes);
+            warnings.extend(stats.warnings);
         }
         if let Ok(entries) = fs::read_dir(&src_project) {
             for entry in entries.flatten() {
@@ -1216,7 +1215,7 @@ mod tests {
         ];
         let sorted = {
             let mut s = snapshots.clone();
-            s.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
+            s.sort_by_key(|b| std::cmp::Reverse(b.timestamp_ms));
             s
         };
         let to_delete = select_snapshots_to_delete(&sorted, &policy, now);
