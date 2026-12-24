@@ -949,6 +949,8 @@ export interface CompileOptions {
   outDir: string;
   /** Upgrade warn-level diagnostics to error. */
   strict?: boolean;
+  /** Escalate active SC9xxx deprecation warnings to errors immediately (before their removeIn auto-retirement version). */
+  strictDeprecations?: boolean;
   /** Built-in architecture boundary preset (for example, 'modular-monolith'). */
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
   /** Module boundary and architecture governance rules inspired by Nx enforce-module-boundaries. */
@@ -1049,7 +1051,7 @@ export interface CompileOptions {
   generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
-  /** Target HTTP runtime host ("elysia" default, or "bun-native" zero-Elysia AOT host). */
+  /** Target HTTP runtime host ("bun-native" default; "elysia" is deprecated and auto-retires in 0.95.0). */
   hostTarget?: CompilerHostTarget;
   /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */
   omitRuntimeSchemas?: boolean;

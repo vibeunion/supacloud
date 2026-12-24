@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
+import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 import { startStdioContentMapperServer } from "./content-mapper";
 import { compileDataCatalog, parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { runDatabaseContractsFile } from "./database-contracts";
@@ -151,6 +152,8 @@ Options:
   --out, -o <dir>     Artifact output directory (default: ./generated)
   --strict            Enable type-safety gates and treat all warnings as errors (default)
   --no-strict         Disable strict diagnostics (local migration escape hatch)
+  --strict-deprecations     Promote active SC9xxx deprecation warnings to compile errors
+  --no-strict-deprecations  Keep active SC9xxx deprecations as warnings until their removeIn version
   --client            Generate typed API client in client.ts (default)
   --no-client         Do not generate client.ts
   --openapi           Generate OpenAPI 3.1 module in openapi.ts (default)
@@ -283,6 +286,8 @@ async function run(): Promise<void> {
     let fileTypeMode: "stub" | "memory-only" = "stub";
     let minify = true;
     let verifyZeroEval = true;
+    let usedLegacyAllowEval = false;
+    let bundleStrictDeprecations = false;
     let jsonOut = false;
     for (let idx = 2; idx < args.length; idx += 1) {
       const flag = args[idx];
@@ -300,10 +305,31 @@ async function run(): Promise<void> {
         verifyZeroEval = true;
       } else if (flag === "--legacy-allow-eval") {
         verifyZeroEval = false;
+        usedLegacyAllowEval = true;
+      } else if (flag === "--strict-deprecations") {
+        bundleStrictDeprecations = true;
+      } else if (flag === "--no-strict-deprecations") {
+        bundleStrictDeprecations = false;
       } else if (flag === "--json") {
         jsonOut = true;
       } else {
         throw new Error(`Unsupported bundle-edge option: ${flag ?? ""}`);
+      }
+    }
+    if (usedLegacyAllowEval) {
+      const entry = getDeprecationEntry("legacy-allow-eval-flag");
+      if (entry) {
+        const evaluation = evaluateDeprecationLifecycle(entry, {
+          ...(bundleStrictDeprecations ? { strictDeprecations: true } : {}),
+        });
+        const lifecycleNote = evaluation.stage === "auto-retired"
+          ? `Retired automatically in @supacloud/compiler ${entry.removeIn} (running ${evaluation.compilerVersion}).`
+          : `Deprecated since ${entry.introducedIn}; auto-retires in ${entry.removeIn}.`;
+        const message = `[${evaluation.severity}] ${entry.diagnosticCode} (${entry.errorCode}): ${entry.summary} ${lifecycleNote} ${entry.remediation}`;
+        if (evaluation.severity === "error") {
+          throw new Error(message);
+        }
+        console.error(message);
       }
     }
     const built = await bundleEdgeFunctionArtifact({
@@ -412,6 +438,7 @@ async function run(): Promise<void> {
   let outDir: string | undefined;
   let zmodelOverride: string | undefined;
   let strict: boolean | undefined;
+  let strictDeprecations: boolean | undefined;
   let generateClient: boolean | undefined;
   let generateOpenApi: boolean | undefined;
   let generatePermissions: boolean | undefined;
@@ -451,7 +478,7 @@ async function run(): Promise<void> {
   const openApiDiffCommand = command === "openapi-diff";
   const openApiExportCommand = command === "openapi-export";
   const planFlags = new Set([
-    "--delivery", "--root", "-r", "--out", "-o", "--strict", "--no-strict",
+    "--delivery", "--root", "-r", "--out", "-o", "--strict", "--no-strict", "--strict-deprecations", "--no-strict-deprecations",
     "--client", "--no-client", "--permissions", "--no-permissions", "--no-graphql",
     "--openapi", "--no-openapi",
     "--validators", "--no-validators", "--route-validators", "--no-route-validators",
@@ -489,6 +516,10 @@ async function run(): Promise<void> {
       strict = true;
     } else if (arg === "--no-strict") {
       strict = false;
+    } else if (arg === "--strict-deprecations") {
+      strictDeprecations = true;
+    } else if (arg === "--no-strict-deprecations") {
+      strictDeprecations = false;
     } else if (arg === "--client") {
       generateClient = true;
     } else if (arg === "--no-client") {
@@ -742,6 +773,7 @@ async function run(): Promise<void> {
     root: resolvedRoot,
     outDir: resolvedOut,
     ...(strict === undefined ? {} : { strict }),
+    ...(strictDeprecations === undefined ? {} : { strictDeprecations }),
     ...(generateClient === undefined ? {} : { generateClient }),
     ...(generateOpenApi === undefined ? {} : { generateOpenApi }),
     ...(generatePermissions === undefined ? {} : { generatePermissions }),

@@ -207,6 +207,26 @@ COMPILER_DIAGNOSTIC_CODES["aspect-ineligible-target"] = {
   code: "SC4035",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4035`,
 };
+COMPILER_DIAGNOSTIC_CODES["deprecated-route-response"] = {
+  code: "SC9001",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9001`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-type-safety-noop-option"] = {
+  code: "SC9002",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9002`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-database-url-env"] = {
+  code: "SC9003",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9003`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-elysia-host-target"] = {
+  code: "SC9004",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9004`,
+};
+COMPILER_DIAGNOSTIC_CODES["deprecated-legacy-allow-eval"] = {
+  code: "SC9005",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC9005`,
+};
 
 interface ProviderRef {
   module: ModuleNode;

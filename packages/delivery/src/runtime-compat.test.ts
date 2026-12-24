@@ -6,8 +6,10 @@ import {
   DEFAULT_HOST_MIN_SUPPORTED_COMPAT_EPOCH,
   EDGE_RUNTIME_COMPAT_FLAGS,
   EDGE_RUNTIME_COMPAT_SCHEMA,
+  EDGE_RUNTIME_COMPAT_SLIDING_WINDOW_EPOCHS,
   EdgeRuntimeCompatError,
   buildEdgeRuntimeHostCompatDescriptor,
+  deriveEdgeRuntimeCompatSlidingWindow,
   edgeRuntimeCompatWindowFromEnv,
   evaluateEdgeRuntimeCompatAdmission,
   fromEdgeRuntimeCompatConfig,
@@ -140,6 +142,36 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       expect(admission.requestedEpoch).toBe(1);
       expect(admission.minSupportedEpoch).toBe(2);
       expect(admission.maxSupportedEpoch).toBe(2);
+    }
+  });
+
+  test("derives [N-1, N] 2-epoch sliding window so advancing currentEpoch auto-retires older epochs", () => {
+    expect(EDGE_RUNTIME_COMPAT_SLIDING_WINDOW_EPOCHS).toBe(2);
+    expect(deriveEdgeRuntimeCompatSlidingWindow(2)).toEqual({
+      minSupportedEpoch: 1,
+      maxSupportedEpoch: 2,
+      currentEpoch: 2,
+      deprecatedBelowEpoch: 2,
+    });
+
+    const epoch3Window = deriveEdgeRuntimeCompatSlidingWindow(3);
+    expect(epoch3Window).toEqual({
+      minSupportedEpoch: 2,
+      maxSupportedEpoch: 3,
+      currentEpoch: 3,
+      deprecatedBelowEpoch: 3,
+    });
+
+    const retiredEpoch1 = evaluateEdgeRuntimeCompatAdmission({ compat_epoch: 1 }, epoch3Window);
+    expect(retiredEpoch1.status).toBe("blocked-safely");
+    if (retiredEpoch1.status === "blocked-safely") {
+      expect(retiredEpoch1.code).toBe("COMPAT_EPOCH_RETIRED");
+    }
+
+    const deprecatedEpoch2 = evaluateEdgeRuntimeCompatAdmission({ compat_epoch: 2 }, epoch3Window);
+    expect(deprecatedEpoch2.status).toBe("compatible");
+    if (deprecatedEpoch2.status === "compatible") {
+      expect(deprecatedEpoch2.resolved.deprecationStatus).toBe("deprecated");
     }
   });
 
