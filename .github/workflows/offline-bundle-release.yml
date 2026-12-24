@@ -197,6 +197,9 @@ jobs:
             --arch "${{ matrix.arch }}" \
             --output "${{ github.workspace }}/dist/offline-unxz/unxz-${{ matrix.arch }}"
 
+      - name: Sync Cargo.lock with the release package version
+        run: cargo metadata --manifest-path crates/Cargo.toml --format-version 1 > /dev/null
+
       - name: Compile native Linux binaries & stage artifacts (glibc 2.28 + private runtime)
         env:
           ARCH: ${{ matrix.arch }}
