@@ -8,8 +8,32 @@ import {
   type StoredCommand,
 } from "@supacloud/contracts";
 import { createOtlpSpanExporter } from "@supacloud/commands";
-import { ApplicationError, createOtlpHttpTelemetryObserver, type CommandGovernance, type CompiledModule, type ExecutionObserver } from "./runtime-core.js";
+import {
+  ApplicationError,
+  createOtlpHttpTelemetryObserver,
+  type CommandExecutor,
+  type CommandGovernance,
+  type CompiledModule,
+  type ExecutionObserver,
+  type HttpTelemetryObserver,
+} from "./runtime-core.js";
 import { createBunNativeApplication as createApplication } from "./bun-native.js";
+
+declare const __SUPACLOUD_PURE_AOT__: boolean | undefined;
+
+export interface ModelHostApplicationBuildInput {
+  readonly name: string;
+  readonly modules: CompiledModule[];
+  readonly deps: Record<string, unknown>;
+  readonly requestContext: (
+    request: Request,
+    context: unknown,
+    signal?: AbortSignal,
+  ) => unknown | Promise<unknown>;
+  readonly commandGovernance?: CommandGovernance;
+  readonly commandExecutor?: CommandExecutor;
+  readonly onExecution?: ExecutionObserver;
+}
 
 export interface ModelHostActor {
   readonly id: string;
@@ -156,12 +180,16 @@ export async function verifyModelHostRole(
  * identity-scoped database access, optional PostgreSQL role verification, and
  * worker invocation support.
  */
-export async function createModelHost<
+export async function createModelHostWithFactory<
+  TApp,
   TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
   TPorts = Record<string, unknown>,
   TWorkerInput = unknown,
   TWorkerResult = unknown,
->(options: ModelHostOptions<TPrincipal, TPorts, TWorkerInput, TWorkerResult>) {
+>(
+  options: ModelHostOptions<TPrincipal, TPorts, TWorkerInput, TWorkerResult>,
+  buildApplication: (input: ModelHostApplicationBuildInput) => TApp,
+) {
   if (options.verifyRole !== false && options.pool && options.requiredRole) {
     try {
       await verifyModelHostRole(options.pool, options.requiredRole, options.ownedTables);
@@ -204,7 +232,7 @@ export async function createModelHost<
   const ports = options.createPorts(bind);
   const deps = options.deps ? options.deps(ports) : (isRecord(ports) ? ports : {});
 
-  const app = createApplication({
+  const app = buildApplication({
     name: options.name,
     modules: options.modules,
     deps,
@@ -225,7 +253,7 @@ export async function createModelHost<
     ports,
     bind,
     issueContext: issue,
-    worker: async (claim: unknown, signal?: AbortSignal): Promise<TWorkerResult> => {
+    worker: async (claim: unknown, _signal?: AbortSignal): Promise<TWorkerResult> => {
       if (!options.authority.verifyWorker || !options.handleWorker) {
         throw new ApplicationError("Worker execution is not configured on this host", {
           status: 501,
@@ -239,7 +267,28 @@ export async function createModelHost<
   };
 }
 
-export interface LiteDevHostOptions {
+export async function createModelHost<
+  TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+  TPorts = Record<string, unknown>,
+  TWorkerInput = unknown,
+  TWorkerResult = unknown,
+>(options: ModelHostOptions<TPrincipal, TPorts, TWorkerInput, TWorkerResult>) {
+  return createModelHostWithFactory(options, (input) => createApplication(input));
+}
+
+export interface ModelDelegateMapOptions {
+  /**
+   * Explicit model table names used to build a static, frozen `Object.create(null)`
+   * delegate map without `new Proxy` (required when `pureAot: true` or `__SUPACLOUD_PURE_AOT__` is defined).
+   */
+  readonly models?: readonly string[];
+  /** Enforce AOT/FTL-JIT static delegate tables and reject `new Proxy` dynamic fallback. */
+  readonly pureAot?: boolean;
+}
+
+export interface InMemoryModelDatabaseOptions extends ModelDelegateMapOptions {}
+
+export interface LiteDevHostOptions extends ModelDelegateMapOptions {
   readonly name: string;
   readonly modules: CompiledModule[];
   readonly liteUrl: string;
@@ -260,7 +309,7 @@ export interface LiteDevHostOptions {
   readonly fetchImpl?: typeof fetch;
 }
 
-export interface LiteModelBridgeOptions {
+export interface LiteModelBridgeOptions extends ModelDelegateMapOptions {
   readonly liteUrl: string;
   readonly bridgeToken: string;
   readonly fetchImpl?: typeof fetch;
@@ -269,6 +318,30 @@ export interface LiteModelBridgeOptions {
 const FORBIDDEN_MODEL_KEYS = new Set(["constructor", "__proto__", "prototype", "toJSON", "then", "valueOf", "toString"]);
 const SAFE_MODEL_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+export function createStaticModelDelegateMap(
+  models: readonly string[],
+  makeDelegate: (model: string) => Record<string, unknown>,
+): Record<string, Record<string, unknown>> {
+  const map = Object.create(null) as Record<string, Record<string, unknown>>;
+  for (const rawModel of models) {
+    const model = rawModel.trim();
+    if (!model) continue;
+    if (FORBIDDEN_MODEL_KEYS.has(model) || !SAFE_MODEL_KEY.test(model)) {
+      throw new Error(`Invalid model identifier in static delegate map: ${rawModel}`);
+    }
+    if (!Object.hasOwn(map, model)) {
+      map[model] = makeDelegate(model);
+    }
+  }
+  return Object.freeze(map);
+}
+
+/**
+ * Dev-only lazy model map fallback when no explicit `models` list is supplied
+ * outside `pureAot` / `__SUPACLOUD_PURE_AOT__` builds. Gated behind `__SUPACLOUD_PURE_AOT__`
+ * so `Bun.build({ define: { __SUPACLOUD_PURE_AOT__: "true" } })` dead-code-eliminates
+ * `new Proxy` completely from pure AOT bundles.
+ */
 function createModelMapProxy(
   makeDelegate: (model: string) => Record<string, unknown>,
 ): Record<string, Record<string, unknown>> {
@@ -300,6 +373,27 @@ function createModelMapProxy(
       return [];
     },
   });
+}
+
+function createModelDelegateMap(
+  makeDelegate: (model: string) => Record<string, unknown>,
+  options?: ModelDelegateMapOptions,
+): Record<string, Record<string, unknown>> {
+  const pureAotActive =
+    (typeof __SUPACLOUD_PURE_AOT__ !== "undefined" && Boolean(__SUPACLOUD_PURE_AOT__))
+    || options?.pureAot === true;
+  if (options?.models !== undefined) {
+    return createStaticModelDelegateMap(options.models, makeDelegate);
+  }
+  if (pureAotActive) {
+    throw new Error(
+      "Pure AOT model-host mode forbids dynamic Proxy model maps; pass an explicit `models` list.",
+    );
+  }
+  if (typeof __SUPACLOUD_PURE_AOT__ === "undefined" || !__SUPACLOUD_PURE_AOT__) {
+    return createModelMapProxy(makeDelegate);
+  }
+  throw new Error("Pure AOT model-host mode requires an explicit `models` list.");
 }
 
 function flattenMemoryWhere(where: unknown, out: Array<[string, unknown]> = []): Array<[string, unknown]> {
@@ -348,7 +442,9 @@ function applyMemoryUpdate(row: Record<string, unknown>, data: Record<string, un
   return next;
 }
 
-function createLazyInMemoryModelDatabase(): ModelHostDatabaseFacade<ModelHostPrincipal> {
+export function createInMemoryModelDatabase(
+  options?: InMemoryModelDatabaseOptions,
+): ModelHostDatabaseFacade<ModelHostPrincipal> {
   const tables = new Map<string, Record<string, unknown>[]>();
   const receipts = new Map<string, StoredCommand>();
   const refKey = (ref: OperationReference) =>
@@ -406,15 +502,20 @@ function createLazyInMemoryModelDatabase(): ModelHostDatabaseFacade<ModelHostPri
     },
   });
 
+  const staticReadModels =
+    options?.models !== undefined || options?.pureAot === true
+      ? createModelDelegateMap((model) => readDelegate(() => tables, model), options)
+      : undefined;
+
   return Object.freeze({
     forIdentity(): ModelHostScopedDatabase {
-      const models = createModelMapProxy((model) => readDelegate(() => tables, model));
+      const models = staticReadModels ?? createModelDelegateMap((model) => readDelegate(() => tables, model), options);
       const commandStore: CommandStore<unknown> = {
         async transaction(run) {
           const pendingTables = new Map<string, Record<string, unknown>[]>();
           for (const [k, v] of tables) pendingTables.set(k, structuredClone(v));
           const pendingReceipts = structuredClone(receipts);
-          const db = createModelMapProxy((model) => txDelegate(pendingTables, model));
+          const db = createModelDelegateMap((model) => txDelegate(pendingTables, model), options);
           const tx = {
             db,
             lock: async () => {},
@@ -511,6 +612,16 @@ export function createLiteModelBridge(
     return isRecord(parsed) ? parsed : {};
   };
 
+  const delegateMapOptions: ModelDelegateMapOptions = {
+    ...(options.models !== undefined ? { models: options.models } : {}),
+    ...(options.pureAot !== undefined ? { pureAot: options.pureAot } : {}),
+  };
+  if (options.pureAot === true && options.models === undefined) {
+    throw new Error(
+      "Pure AOT model-host mode forbids dynamic Proxy model maps; pass an explicit `models` list.",
+    );
+  }
+
   return Object.freeze({
     forIdentity(principal: ModelHostPrincipal): ModelHostScopedDatabase {
       const identity = {
@@ -518,7 +629,7 @@ export function createLiteModelBridge(
         tenantId: principal.tenantId,
         ...(principal.permissions ? { permissions: [...principal.permissions] } : {}),
       };
-      const models = createModelMapProxy((model) => ({
+      const models = createModelDelegateMap((model) => ({
         findMany: async (args?: Record<string, unknown>) => {
           const res = await postBridge({ action: "read", identity, model, op: "findMany", ...(args ? { args } : {}) });
           return Array.isArray(res["rows"]) ? res["rows"] : [];
@@ -527,7 +638,7 @@ export function createLiteModelBridge(
           const res = await postBridge({ action: "read", identity, model, op: "findFirst", ...(args ? { args } : {}) });
           return res["row"] ?? null;
         },
-      }));
+      }), delegateMapOptions);
 
       const commandStore: CommandStore<unknown> = {
         async transaction<T>(run: (session: CommandStoreSession<unknown>) => Promise<T>): Promise<T> {
@@ -540,14 +651,14 @@ export function createLiteModelBridge(
             return res["result"];
           };
 
-          const txModels = createModelMapProxy((model) => ({
+          const txModels = createModelDelegateMap((model) => ({
             findMany: (args?: Record<string, unknown>) => txOp({ kind: "model", model, op: "findMany", ...(args ? { args } : {}) }),
             findFirst: (args?: Record<string, unknown>) => txOp({ kind: "model", model, op: "findFirst", ...(args ? { args } : {}) }),
             findUniqueOrThrow: (args?: Record<string, unknown>) => txOp({ kind: "model", model, op: "findUniqueOrThrow", ...(args ? { args } : {}) }),
             createMany: (args: Record<string, unknown>) => txOp({ kind: "model", model, op: "createMany", args }),
             updateMany: (args: Record<string, unknown>) => txOp({ kind: "model", model, op: "updateMany", args }),
             deleteMany: (args?: Record<string, unknown>) => txOp({ kind: "model", model, op: "deleteMany", ...(args ? { args } : {}) }),
-          }));
+          }), delegateMapOptions);
 
           const session: CommandStoreSession<unknown> = {
             transaction: {
@@ -629,7 +740,13 @@ export function createLiteModelBridge(
  * Local development host binding compiled application modules to a running
  * SupaCloud Lite loopback instance. Strictly refuses production/staging.
  */
-export function createLiteDevHost(options: LiteDevHostOptions) {
+export function createLiteDevHostWithFactory<TApp>(
+  options: LiteDevHostOptions,
+  buildApplication: (
+    input: ModelHostApplicationBuildInput,
+    telemetry: HttpTelemetryObserver | undefined,
+  ) => TApp,
+): TApp {
   const appEnv = process.env["APP_ENV"] ?? "";
   const supacloudEnv = process.env["SUPACLOUD_ENV"] ?? "";
   if (appEnv === "production" || appEnv === "staging" || supacloudEnv === "production") {
@@ -651,10 +768,19 @@ export function createLiteDevHost(options: LiteDevHostOptions) {
     }
   })();
 
+  const delegateMapOptions: ModelDelegateMapOptions = {
+    ...(options.models !== undefined ? { models: options.models } : {}),
+    ...(options.pureAot !== undefined ? { pureAot: options.pureAot } : {}),
+  };
   const bindings = new WeakMap<object, { principal: ModelHostPrincipal; signal: AbortSignal | undefined }>();
   const databaseFacade = bridgeToken
-    ? createLiteModelBridge({ liteUrl: baseUrl.toString().replace(/\/+$/, ""), bridgeToken, fetchImpl: fetchFn })
-    : (options.createSliceDeps ? createLazyInMemoryModelDatabase() : undefined);
+    ? createLiteModelBridge({
+        liteUrl: baseUrl.toString().replace(/\/+$/, ""),
+        bridgeToken,
+        fetchImpl: fetchFn,
+        ...delegateMapOptions,
+      })
+    : (options.createSliceDeps ? createInMemoryModelDatabase(delegateMapOptions) : undefined);
 
   const sliceDeps = options.createSliceDeps && databaseFacade
     ? options.createSliceDeps(async (context) => {
@@ -736,53 +862,67 @@ export function createLiteDevHost(options: LiteDevHostOptions) {
       })
     : undefined;
 
-  const app = createApplication({
-    name: options.name,
-    modules: options.modules,
-    deps: {
-      ...sliceDeps,
-      ...(options.deps ?? {}),
-      liteConfig: Object.freeze({ url: baseUrl.toString().replace(/\/+$/, ""), anonKey: options.anonKey }),
-    },
-    requestContext: async (request, _context, signal) => {
-      const principal = await verifyViaLite(request);
-      if (!principal) {
-        if (request.method === "GET") {
-          const pathname = normalizePath(new URL(request.url, "http://127.0.0.1").pathname);
-          if (publicPathSet.has(pathname)) {
-            return Object.freeze({
-              requestId: crypto.randomUUID(),
-              authenticated: false,
-            });
-          }
-        }
-        throw new ApplicationError("Authentication required", { status: 401, code: "AUTHENTICATION_REQUIRED" });
-      }
-      const ctx = Object.freeze({
-        requestId: crypto.randomUUID(),
-        tenantId: principal.tenantId,
-        actorId: principal.id,
-        permissions: principal.permissions ?? [],
-      });
-      bindings.set(ctx, { principal: Object.freeze({ ...principal }), signal });
-      return ctx;
-    },
-    ...(options.commandGovernance
-      ? { commandGovernance: options.commandGovernance }
-      : options.createSliceDeps
-        ? {
-            commandExecutor: () => {
-              throw new ApplicationError("Use the identity-bound slice facade", {
-                status: 500,
-                code: "COMMAND_BOUNDARY_HANDLER_OWNED",
+  const telemetryObserver = otlpExporter
+    ? createOtlpHttpTelemetryObserver(otlpExporter, { spanPrefix: options.name })
+    : undefined;
+
+  return buildApplication(
+    {
+      name: options.name,
+      modules: options.modules,
+      deps: {
+        ...sliceDeps,
+        ...(options.deps ?? {}),
+        liteConfig: Object.freeze({ url: baseUrl.toString().replace(/\/+$/, ""), anonKey: options.anonKey }),
+      },
+      requestContext: async (request, _context, signal) => {
+        const principal = await verifyViaLite(request);
+        if (!principal) {
+          if (request.method === "GET") {
+            const pathname = normalizePath(new URL(request.url, "http://127.0.0.1").pathname);
+            if (publicPathSet.has(pathname)) {
+              return Object.freeze({
+                requestId: crypto.randomUUID(),
+                authenticated: false,
               });
-            },
+            }
           }
-        : {}),
-    ...(options.onExecution ? { onExecution: options.onExecution } : {}),
-    ...(otlpExporter ? { telemetry: createOtlpHttpTelemetryObserver(otlpExporter, { spanPrefix: options.name }) } : {}),
-  });
-  return app;
+          throw new ApplicationError("Authentication required", { status: 401, code: "AUTHENTICATION_REQUIRED" });
+        }
+        const ctx = Object.freeze({
+          requestId: crypto.randomUUID(),
+          tenantId: principal.tenantId,
+          actorId: principal.id,
+          permissions: principal.permissions ?? [],
+        });
+        bindings.set(ctx, { principal: Object.freeze({ ...principal }), signal });
+        return ctx;
+      },
+      ...(options.commandGovernance
+        ? { commandGovernance: options.commandGovernance }
+        : options.createSliceDeps
+          ? {
+              commandExecutor: () => {
+                throw new ApplicationError("Use the identity-bound slice facade", {
+                  status: 500,
+                  code: "COMMAND_BOUNDARY_HANDLER_OWNED",
+                });
+              },
+            }
+          : {}),
+      ...(options.onExecution ? { onExecution: options.onExecution } : {}),
+    },
+    telemetryObserver,
+  );
+}
+
+export function createLiteDevHost(options: LiteDevHostOptions) {
+  return createLiteDevHostWithFactory(options, (input, telemetry) =>
+    createApplication({
+      ...input,
+      ...(telemetry ? { telemetry } : {}),
+    }),
+  );
 }
 
 export interface ModelSliceReadDelegate<TRow = unknown> {

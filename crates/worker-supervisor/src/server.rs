@@ -1,7 +1,6 @@
 use crate::async_scheduler::{
     ActiveTaskAbortRegistry, AsyncSchedulerMetrics, AsyncSchedulerRuntime,
 };
-use crate::crypto::constant_time_token_eq;
 use crate::hotpath_admission::{
     normalize_accounting_batch, AccountingRequestWire, BoundedAdmissionController,
     BoundedAdmissionEvaluateRequest, BoundedAdmissionReleaseRequest,
@@ -185,7 +184,13 @@ async fn manifest() -> impl IntoResponse {
     Json(m)
 }
 
-async fn runtime_compat(State(state): State<Arc<SupervisorHttpState>>) -> impl IntoResponse {
+async fn runtime_compat(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
     let w = &state.pool.compat_window;
     (
         StatusCode::OK,
@@ -196,46 +201,39 @@ async fn runtime_compat(State(state): State<Arc<SupervisorHttpState>>) -> impl I
             "deprecated_below_epoch": w.deprecated_below_epoch,
         })),
     )
+        .into_response()
 }
 
-async fn pool_metrics(State(state): State<Arc<SupervisorHttpState>>) -> impl IntoResponse {
-    (StatusCode::OK, Json(state.pool.metrics()))
-}
-
-async fn scheduler_metrics(State(state): State<Arc<SupervisorHttpState>>) -> impl IntoResponse {
-    {
-        let mut val =
-            serde_json::to_value(state.scheduler_metrics.snapshot()).unwrap_or_else(|_| json!({}));
-        if let (Some(obj), Some(lp)) = (val.as_object_mut(), state.log_pipeline_metrics.as_ref()) {
-            obj.insert("log_pipeline".to_owned(), lp.snapshot());
-        }
-        (StatusCode::OK, Json(val))
+async fn pool_metrics(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
     }
+    (StatusCode::OK, Json(state.pool.metrics())).into_response()
+}
+
+async fn scheduler_metrics(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
+    let mut val =
+        serde_json::to_value(state.scheduler_metrics.snapshot()).unwrap_or_else(|_| json!({}));
+    if let (Some(obj), Some(lp)) = (val.as_object_mut(), state.log_pipeline_metrics.as_ref()) {
+        obj.insert("log_pipeline".to_owned(), lp.snapshot());
+    }
+    (StatusCode::OK, Json(val)).into_response()
 }
 
 fn verify_internal_request(state: &SupervisorHttpState, headers: &HeaderMap) -> bool {
-    let Some(expected) = state.internal_token.as_deref().filter(|s| !s.is_empty()) else {
-        return true;
-    };
-    if let Some(raw) = headers
-        .get("x-supacloud-internal-auth")
-        .and_then(|v| v.to_str().ok())
-    {
-        let cand = raw.strip_prefix("Bearer ").unwrap_or(raw).trim();
-        if constant_time_token_eq(cand, expected) {
-            return true;
-        }
-    }
-    if let Some(raw) = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-    {
-        if constant_time_token_eq(raw.trim(), expected) {
-            return true;
-        }
-    }
-    false
+    supacloud_runtime_core::security::verify_required_internal_request(
+        headers,
+        state.internal_token.as_deref(),
+    )
 }
 
 async fn cancel_active_task(
@@ -271,8 +269,12 @@ async fn cancel_active_task(
 
 async fn preheat_batch(
     State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
     Json(req): Json<PreheatBatchRequest>,
 ) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
     let mut attestations = Vec::with_capacity(req.members.len());
     for m in &req.members {
         let epoch = m.compat_epoch.unwrap_or(2);
@@ -309,8 +311,12 @@ async fn preheat_batch(
 
 async fn retire_worker(
     State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
     Json(req): Json<RetireWorkerRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
     let outcome = state.pool.retire_worker_and_replace(&req.worker_id).await;
     (
         StatusCode::OK,
@@ -545,7 +551,12 @@ async fn forward_to_bun_worker_tcp(
         let lower = name.as_str().to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "host" | "content-length" | "connection" | "x-project-ref" | "x-supacloud-project-ref"
+            "host"
+                | "content-length"
+                | "connection"
+                | "x-project-ref"
+                | "x-supacloud-project-ref"
+                | "x-supacloud-internal-auth"
         ) {
             continue;
         }
@@ -618,6 +629,9 @@ async fn forward_to_bun_worker(
     subpath: String,
     body: axum::body::Body,
 ) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_response();
+    }
     let epoch = headers
         .get("x-supacloud-compat-epoch")
         .and_then(|v| v.to_str().ok())
@@ -649,6 +663,7 @@ async fn forward_to_bun_worker(
                         | "connection"
                         | "x-project-ref"
                         | "x-supacloud-project-ref"
+                        | "x-supacloud-internal-auth"
                 ) {
                     continue;
                 }
@@ -668,7 +683,7 @@ async fn forward_to_bun_worker(
                         .into_response();
                 }
             };
-            return match supacloud_runtime_core::uds::uds_http1_exchange(
+            return match supacloud_runtime_core::uds::uds_http1_exchange_full(
                 socket_path,
                 method.as_str(),
                 &path,
@@ -677,11 +692,41 @@ async fn forward_to_bun_worker(
             )
             .await
             {
-                Ok((status, bytes)) => (
-                    StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-                    bytes,
-                )
-                    .into_response(),
+                Ok(uds_resp) => {
+                    let code =
+                        StatusCode::from_u16(uds_resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+                    let mut out = (code, uds_resp.body).into_response();
+                    for (name, value) in &uds_resp.headers {
+                        let lower = name.trim().to_ascii_lowercase();
+                        if matches!(
+                            lower.as_str(),
+                            "connection"
+                                | "keep-alive"
+                                | "proxy-authenticate"
+                                | "proxy-authorization"
+                                | "te"
+                                | "trailer"
+                                | "transfer-encoding"
+                                | "upgrade"
+                                | "content-length"
+                        ) {
+                            continue;
+                        }
+                        if let (Ok(n), Ok(v)) = (
+                            axum::http::HeaderName::from_bytes(name.trim().as_bytes()),
+                            axum::http::HeaderValue::from_str(value),
+                        ) {
+                            out.headers_mut().append(n, v);
+                        }
+                    }
+                    if let Some(w) = warning {
+                        if let Ok(hv) = axum::http::HeaderValue::from_str(&w) {
+                            out.headers_mut()
+                                .insert("x-supacloud-compat-deprecation", hv);
+                        }
+                    }
+                    out
+                }
                 Err(err) => {
                     if let Some(fallback_url) = state.bun_worker_tcp_fallback_url.as_deref() {
                         tracing::warn!(error = %err, fallback_url, "UDS edge runtime failed; using explicitly enabled TCP fallback");
@@ -733,6 +778,7 @@ async fn forward_to_bun_worker(
                 | "upgrade"
                 | "x-project-ref"
                 | "x-supacloud-project-ref"
+                | "x-supacloud-internal-auth"
         ) {
             continue;
         }

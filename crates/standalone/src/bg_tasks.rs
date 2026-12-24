@@ -132,22 +132,25 @@ pub fn load_project_function_policies(
 }
 
 fn merge_release_json(out: &mut BTreeMap<String, FunctionPolicySpec>, root: &Value) {
-    if let Some(members) = root.get("members").and_then(Value::as_array) {
-        for item in members {
-            let slug = item
-                .get("slug")
-                .or_else(|| item.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if !slug.is_empty() {
-                merge_single_function_json(out, slug, item);
-            }
+    for parsed in supacloud_contracts::parse_project_release_members(root) {
+        if parsed.absent {
+            out.remove(&parsed.slug);
+            continue;
         }
-    }
-    if let Some(fns) = root.get("functions").and_then(Value::as_object) {
-        for (slug, cfg) in fns {
-            merge_single_function_json(out, slug, cfg);
+        let entry = out
+            .entry(parsed.slug)
+            .or_insert_with(FunctionPolicySpec::default_secure);
+        if let Some(vj) = parsed.verify_jwt {
+            entry.verify_jwt = vj;
+        }
+        if let Some(ver) = parsed.version {
+            entry.version = ver;
+        }
+        if !parsed.background_routes.is_empty() {
+            entry.background_routes = parsed.background_routes;
+        }
+        if let Some(sched) = parsed.schedule {
+            entry.schedule = Some(sched);
         }
     }
 }
@@ -426,13 +429,30 @@ impl BackgroundTaskEngine {
     }
 
     pub async fn drain_ready_tasks(&self, worker: &WorkerHostState) -> usize {
-        let Ok(mut conn) = self.pool.get().await else {
-            return 0;
-        };
+        if let Ok(recovery_conn) = self.pool.get().await {
+            let _ = recovery_conn
+                .execute(
+                    "UPDATE public.project_tasks
+                     SET status = CASE WHEN attempt < max_attempts THEN 'pending' ELSE 'failed' END,
+                         lease_until = NULL,
+                         last_error = COALESCE(last_error, 'Recovered expired running lease'),
+                         next_run_at = now() + interval '5 seconds',
+                         updated_at = now()
+                     WHERE project_ref = $1
+                       AND status = 'running'
+                       AND COALESCE(lease_until, updated_at + make_interval(secs => GREATEST(timeout_sec, 30))) <= now()",
+                    &[&self.project_ref],
+                )
+                .await;
+        }
         let mut count = 0usize;
 
         while count < 16 {
+            // Claim task and immediately release DB pool connection before executing HTTP work!
             let claimed = {
+                let Ok(mut conn) = self.pool.get().await else {
+                    break;
+                };
                 let Ok(tx) = conn.transaction().await else {
                     break;
                 };
@@ -451,6 +471,7 @@ impl BackgroundTaskEngine {
                          UPDATE public.project_tasks t
                          SET status = 'running',
                              attempt = t.attempt + 1,
+                             lease_until = now() + make_interval(secs => GREATEST(t.timeout_sec, 30)),
                              started_at = COALESCE(t.started_at, now()),
                              updated_at = now()
                          FROM next_task
@@ -488,14 +509,19 @@ impl BackgroundTaskEngine {
             )
             .await;
 
+            let Ok(conn) = self.pool.get().await else {
+                break;
+            };
             match exec_res {
                 Ok(http_status) if (200..400).contains(&http_status) => {
                     let _ = conn
                         .execute(
                             "UPDATE public.project_tasks
                              SET status = 'completed',
+                                 lease_until = NULL,
                                  result_status = $2,
                                  last_error = NULL,
+                                 error = NULL,
                                  completed_at = now(),
                                  updated_at = now()
                              WHERE id = $1::text::uuid",

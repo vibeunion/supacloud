@@ -300,6 +300,118 @@ fn insert_contract<T: JsonSchema>(contracts: &mut Map<String, Value>, name: &str
     );
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectReleaseMemberMeta {
+    pub slug: String,
+    pub absent: bool,
+    pub verify_jwt: Option<bool>,
+    pub version: Option<String>,
+    pub background_routes: Vec<String>,
+    pub schedule: Option<String>,
+}
+
+fn parse_single_release_member(slug: &str, member: &Value) -> Option<ProjectReleaseMemberMeta> {
+    let trimmed_slug = slug.trim();
+    if trimmed_slug.is_empty() {
+        return None;
+    }
+    let target_state = member
+        .get("authority")
+        .and_then(|a| a.get("target_state").or_else(|| a.get("targetState")))
+        .and_then(Value::as_str);
+    let absent = matches!(target_state, Some("absent"));
+    let cfg = member.get("config").unwrap_or(member);
+
+    let verify_jwt = cfg
+        .get("verify_jwt")
+        .or_else(|| cfg.get("verifyJwt"))
+        .or_else(|| member.get("verify_jwt"))
+        .or_else(|| member.get("verifyJwt"))
+        .and_then(Value::as_bool);
+
+    let version = cfg
+        .get("version")
+        .or_else(|| member.get("version"))
+        .and_then(|v| {
+            v.as_str()
+                .map(ToOwned::to_owned)
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let extract_routes = |src: &Value| -> Vec<String> {
+        src.get("background_routes")
+            .or_else(|| src.get("backgroundRoutes"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut background_routes = extract_routes(cfg);
+    if background_routes.is_empty() {
+        background_routes = extract_routes(member);
+    }
+
+    let schedule = cfg
+        .get("schedule")
+        .or_else(|| cfg.get("cron"))
+        .or_else(|| member.get("schedule"))
+        .or_else(|| member.get("cron"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    Some(ProjectReleaseMemberMeta {
+        slug: trimmed_slug.to_owned(),
+        absent,
+        verify_jwt,
+        version,
+        background_routes,
+        schedule,
+    })
+}
+
+/// Parses `.project-release.json` function members uniformly across both object-map
+/// (`{"members": {"slug": {...}}}` / `{"functions": {"slug": {...}}}`) and array
+/// (`{"members": [{"slug": "...", ...}]}` / `{"functions": [{"slug": "...", ...}]}`)
+/// wire shapes so `data-gateway` and `standalone` never diverge on release manifests.
+pub fn parse_project_release_members(document: &Value) -> Vec<ProjectReleaseMemberMeta> {
+    let mut out = Vec::new();
+    for key in ["members", "functions"] {
+        let Some(section) = document.get(key) else {
+            continue;
+        };
+        if let Some(obj) = section.as_object() {
+            for (slug, item) in obj {
+                if let Some(parsed) = parse_single_release_member(slug, item) {
+                    out.push(parsed);
+                }
+            }
+        } else if let Some(arr) = section.as_array() {
+            for item in arr {
+                let slug = item
+                    .get("slug")
+                    .or_else(|| item.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if let Some(parsed) = parse_single_release_member(slug, item) {
+                    out.push(parsed);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

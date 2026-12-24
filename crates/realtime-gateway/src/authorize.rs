@@ -9,7 +9,10 @@
 //! The probe runs inside a transaction that always rolls back, so the sentinel
 //! rows never persist.
 
+use dashmap::DashMap;
+use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -53,11 +56,73 @@ INSERT INTO realtime.messages (topic, extension, event, payload, private)
 VALUES ($1, 'broadcast', 'authz-w', '{}'::jsonb, true)";
 
 const PARTITION_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const MAX_AUTHZ_TENANT_POOLS: usize = 256;
+const AUTHZ_POOL_MAX_SIZE: usize = 4;
 
 /// Tenants created before the partition bootstrap may still have a partitioned
 /// `realtime.messages` without any child tables. Ensure them on first private
 /// join instead of waiting for the CDC listener's six-hour refresh.
 static PARTITION_REFRESH: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+static AUTHZ_POOLS: OnceLock<DashMap<String, (u64, Pool)>> = OnceLock::new();
+
+fn authz_pools() -> &'static DashMap<String, (u64, Pool)> {
+    AUTHZ_POOLS.get_or_init(DashMap::new)
+}
+
+fn tenant_conn_fingerprint(tenant: &TenantConfig) -> u64 {
+    let mut hasher = Sha256::new();
+    hasher.update(tenant.db_host.as_bytes());
+    hasher.update(b":");
+    hasher.update(tenant.db_port.to_le_bytes());
+    hasher.update(b":");
+    hasher.update(tenant.db_name.as_bytes());
+    hasher.update(b":");
+    hasher.update(tenant.db_user.as_bytes());
+    hasher.update(b":");
+    hasher.update(tenant.db_password.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    u64::from_le_bytes(bytes)
+}
+
+pub fn evict_tenant_authz_pool(tenant_id: &str) {
+    authz_pools().remove(tenant_id);
+}
+
+fn get_or_build_authz_pool(tenant: &TenantConfig) -> Result<Pool, String> {
+    let pools = authz_pools();
+    let fp = tenant_conn_fingerprint(tenant);
+    if let Some(entry) = pools.get(&tenant.id) {
+        if entry.value().0 == fp {
+            return Ok(entry.value().1.clone());
+        }
+    }
+
+    if !pools.contains_key(&tenant.id) && pools.len() >= MAX_AUTHZ_TENANT_POOLS {
+        if let Some(victim_key) = pools.iter().next().map(|item| item.key().clone()) {
+            pools.remove(&victim_key);
+        }
+    }
+
+    let mgr = Manager::from_config(
+        connection_config(tenant),
+        NoTls,
+        ManagerConfig {
+            recycling_method: RecyclingMethod::Fast,
+        },
+    );
+    let pool = Pool::builder(mgr)
+        .max_size(AUTHZ_POOL_MAX_SIZE)
+        .wait_timeout(Some(Duration::from_secs(5)))
+        .create_timeout(Some(Duration::from_secs(5)))
+        .recycle_timeout(Some(Duration::from_secs(5)))
+        .runtime(Runtime::Tokio1)
+        .build()
+        .map_err(|error| format!("private channel authorization pool init failed: {error}"))?;
+    pools.insert(tenant.id.clone(), (fp, pool.clone()));
+    Ok(pool)
+}
 
 async fn ensure_message_partitions(client: &tokio_postgres::Client, tenant_id: &str) {
     let refresh = PARTITION_REFRESH.get_or_init(|| Mutex::new(HashMap::new()));
@@ -93,13 +158,11 @@ pub async fn authorize_private(
     role: &str,
     claims: &Value,
 ) -> Result<PrivateAuthorization, String> {
-    let (mut client, connection) = connection_config(tenant)
-        .connect(NoTls)
+    let pool = get_or_build_authz_pool(tenant)?;
+    let mut client = pool
+        .get()
         .await
         .map_err(|error| format!("private channel authorization connection failed: {error}"))?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
 
     ensure_message_partitions(&client, &tenant.id).await;
 

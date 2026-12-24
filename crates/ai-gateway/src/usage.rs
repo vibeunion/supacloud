@@ -151,7 +151,8 @@ impl UsageEventHub {
 
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::spawn(async move {
-                let mut batch: Vec<(AiUsageEvent, String, Option<String>)> = Vec::with_capacity(64);
+                let mut batch: Vec<(AiUsageEvent, String, Option<String>, bool)> =
+                    Vec::with_capacity(64);
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
@@ -161,8 +162,16 @@ impl UsageEventHub {
                                 flush_usage_batch(&http, &mut batch).await;
                                 break;
                             };
-                            if let Some(url) = url_override.or_else(|| env_webhook.clone()) {
-                                batch.push((ev, url, tok_override.or_else(|| env_token.clone())));
+                            let is_project_override = url_override
+                                .as_deref()
+                                .is_some_and(|u| !u.trim().is_empty());
+                            if let Some(url) = url_override.filter(|u| !u.trim().is_empty()).or_else(|| env_webhook.clone()) {
+                                let tok = if is_project_override {
+                                    tok_override
+                                } else {
+                                    tok_override.or_else(|| env_token.clone())
+                                };
+                                batch.push((ev, url, tok, is_project_override));
                                 if batch.len() >= 32 {
                                     flush_usage_batch(&http, &mut batch).await;
                                 }
@@ -256,24 +265,46 @@ impl UsageSink for UsageEventHub {
 
 async fn flush_usage_batch(
     http: &reqwest::Client,
-    batch: &mut Vec<(AiUsageEvent, String, Option<String>)>,
+    batch: &mut Vec<(AiUsageEvent, String, Option<String>, bool)>,
 ) {
     if batch.is_empty() {
         return;
     }
     let drained = std::mem::take(batch);
-    let mut by_url: std::collections::BTreeMap<(String, Option<String>), Vec<AiUsageEvent>> =
+    let mut by_url: std::collections::BTreeMap<(String, Option<String>, bool), Vec<AiUsageEvent>> =
         std::collections::BTreeMap::new();
-    for (ev, url, tok) in drained {
-        by_url.entry((url, tok)).or_default().push(ev);
+    for (ev, url, tok, is_project_override) in drained {
+        by_url
+            .entry((url, tok, is_project_override))
+            .or_default()
+            .push(ev);
     }
-    for ((url, tok), events) in by_url {
-        let mut req = http
+    let allow_private = std::env::var("AI_GATEWAY_ALLOW_PRIVATE_HOOKS")
+        .or_else(|_| std::env::var("AI_GATEWAY_ALLOW_PRIVATE_UPSTREAM"))
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    for ((url, tok, is_project_override), events) in by_url {
+        let timeout = std::time::Duration::from_secs(5);
+        let client = if is_project_override {
+            let Ok(c) =
+                crate::hooks::build_pinned_hook_client(http, &url, allow_private, timeout).await
+            else {
+                continue;
+            };
+            c
+        } else {
+            http.clone()
+        };
+        let mut req = client
             .post(&url)
-            .timeout(std::time::Duration::from_secs(5))
+            .timeout(timeout)
             .json(&json!({ "events": events }));
-        if let Some(ref t) = tok {
-            req = req.header("x-supacloud-internal-auth", t);
+        if let Some(ref t) = tok.filter(|s| !s.trim().is_empty()) {
+            if is_project_override {
+                req = req.header("x-supacloud-hook-token", t).bearer_auth(t);
+            } else {
+                req = req.header("x-supacloud-internal-auth", t);
+            }
         }
         let _ = req.send().await;
     }

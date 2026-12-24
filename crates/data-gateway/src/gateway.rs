@@ -262,13 +262,14 @@ pub fn authenticate_credential_with_verifier(
         let structural = to_structural_jwks(&tenant.jwks_public_keys);
         if let Some(claims) = verifier.verify_structural_jwks(trimmed, &structural) {
             validate_data_plane_jwt_exp(claims.exp, now_secs)?;
-            // A shared Auth authority's public keys can also verify its own
-            // service tokens. Do not grant those privileges to another tenant.
-            if claims.role.as_deref() == Some("service_role")
-                && claims.extra.get("ref").and_then(Value::as_str) != Some(&tenant.project_ref)
-            {
+            let require_ref = claims.role.as_deref() == Some("service_role");
+            if !supacloud_runtime_core::jwt::claims_match_project_ref(
+                &claims,
+                &tenant.project_ref,
+                require_ref,
+            ) {
                 return Err(DataGatewayError::Unauthorized(
-                    "service token project mismatch".into(),
+                    "JWT project_ref mismatch".into(),
                 ));
             }
             return map_role_claim(claims.role.as_deref());
@@ -279,6 +280,15 @@ pub fn authenticate_credential_with_verifier(
         if let Ok(secret_str) = std::str::from_utf8(secret_bytes) {
             if let Some(claims) = verifier.verify_hs256(trimmed, Some(secret_str)) {
                 validate_data_plane_jwt_exp(claims.exp, now_secs)?;
+                if !supacloud_runtime_core::jwt::claims_match_project_ref(
+                    &claims,
+                    &tenant.project_ref,
+                    false,
+                ) {
+                    return Err(DataGatewayError::Unauthorized(
+                        "JWT project_ref mismatch".into(),
+                    ));
+                }
                 return hs256_session_role(claims.role.as_deref());
             }
             return Err(DataGatewayError::Unauthorized("JWT invalid".to_owned()));
@@ -286,6 +296,8 @@ pub fn authenticate_credential_with_verifier(
         #[derive(Deserialize)]
         struct RoleClaims {
             role: Option<String>,
+            #[serde(rename = "ref")]
+            project_ref: Option<String>,
         }
         let decoding_key = jsonwebtoken::DecodingKey::from_secret(secret_bytes)
             .map_err(|e| DataGatewayError::Unauthorized(format!("JWT key invalid: {e}")))?;
@@ -293,6 +305,17 @@ pub fn authenticate_credential_with_verifier(
         validation.validate_exp = true;
         let decoded = jsonwebtoken::decode::<RoleClaims>(trimmed, &decoding_key, &validation)
             .map_err(|e| DataGatewayError::Unauthorized(format!("JWT invalid: {e}")))?;
+        if decoded
+            .claims
+            .project_ref
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .is_some_and(|r| r != tenant.project_ref)
+        {
+            return Err(DataGatewayError::Unauthorized(
+                "JWT project_ref mismatch".into(),
+            ));
+        }
         return hs256_session_role(decoded.claims.role.as_deref());
     }
 
@@ -736,6 +759,15 @@ pub fn validate_dev_session_origin(raw: &str) -> Result<String, DataGatewayError
     let parsed = supacloud_runtime_core::ssrf::parse_and_validate_outbound_url(raw, true, false)
         .map_err(DataGatewayError::DevSessionRejected)?;
     Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+pub async fn resolve_and_validate_dev_session_origin(
+    raw: &str,
+) -> Result<String, DataGatewayError> {
+    let target = supacloud_runtime_core::ssrf::resolve_and_pin_outbound_url(raw, true, false)
+        .await
+        .map_err(DataGatewayError::DevSessionRejected)?;
+    Ok(target.url.as_str().trim_end_matches('/').to_owned())
 }
 
 impl DevSessionRegistry {

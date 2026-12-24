@@ -89,6 +89,39 @@ pub struct AiShadowReport {
     pub error: Option<String>,
 }
 
+const HOOK_TOKEN_HEADER: &str = "x-supacloud-hook-token";
+
+fn allow_private_hook_targets() -> bool {
+    std::env::var("AI_GATEWAY_ALLOW_PRIVATE_HOOKS")
+        .or_else(|_| std::env::var("AI_GATEWAY_ALLOW_PRIVATE_UPSTREAM"))
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+pub(crate) async fn build_pinned_hook_client(
+    fallback_http: &reqwest::Client,
+    url: &str,
+    allow_private: bool,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    let pinned = supacloud_runtime_core::ssrf::resolve_and_pin_outbound_url(
+        url,
+        allow_private,
+        allow_private,
+    )
+    .await?;
+    if pinned.host.parse::<std::net::IpAddr>().is_ok() || pinned.resolved_addrs.is_empty() {
+        return Ok(fallback_http.clone());
+    }
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout);
+    builder = builder.resolve_to_addrs(&pinned.host, &pinned.resolved_addrs);
+    builder
+        .build()
+        .map_err(|e| format!("failed to build pinned hook client: {e}"))
+}
+
 pub async fn invoke_pre_request_hook(
     http: &reqwest::Client,
     cfg: &AiHookConfig,
@@ -102,12 +135,24 @@ pub async fn invoke_pre_request_hook(
     else {
         return Ok(AiPreRequestDecision::Allow);
     };
-    let mut req = http
-        .post(url)
-        .timeout(Duration::from_millis(cfg.timeout_ms.clamp(100, 30_000)))
-        .json(input);
+    let timeout = Duration::from_millis(cfg.timeout_ms.clamp(100, 30_000));
+    let allow_private = cfg.allow_private_hooks || allow_private_hook_targets();
+    let client = match build_pinned_hook_client(http, url, allow_private, timeout).await {
+        Ok(c) => c,
+        Err(ssrf_err) => {
+            metrics::counter!(
+                "supacloud_ai_gateway_pre_hook_errors_total",
+                "fail_open" => "false"
+            )
+            .increment(1);
+            return Err(format!(
+                "pre_request hook URL blocked by SSRF policy: {ssrf_err}"
+            ));
+        }
+    };
+    let mut req = client.post(url).timeout(timeout).json(input);
     if let Some(token) = resolved_token.filter(|s| !s.trim().is_empty()) {
-        req = req.header("x-supacloud-internal-auth", token);
+        req = req.header(HOOK_TOKEN_HEADER, token).bearer_auth(token);
     }
     let resp = match req.send().await {
         Ok(r) => r,
@@ -168,10 +213,14 @@ pub fn spawn_post_response_hook(
     };
     let timeout = Duration::from_millis(cfg.timeout_ms.clamp(100, 30_000));
     let token = resolved_token.filter(|s| !s.trim().is_empty());
+    let allow_private = cfg.allow_private_hooks || allow_private_hook_targets();
     executor.try_spawn(async move {
-        let mut req = http.post(&url).timeout(timeout).json(&input);
+        let Ok(client) = build_pinned_hook_client(&http, &url, allow_private, timeout).await else {
+            return;
+        };
+        let mut req = client.post(&url).timeout(timeout).json(&input);
         if let Some(ref t) = token {
-            req = req.header("x-supacloud-internal-auth", t);
+            req = req.header(HOOK_TOKEN_HEADER, t).bearer_auth(t);
         }
         let _ = req.send().await;
     })
@@ -182,18 +231,21 @@ pub fn spawn_shadow_report(
     http: reqwest::Client,
     report_url: Option<String>,
     resolved_token: Option<String>,
+    allow_private_hooks: bool,
     report: AiShadowReport,
 ) -> bool {
     let Some(url) = report_url.filter(|s| !s.trim().is_empty()) else {
         return false;
     };
+    let allow_private = allow_private_hooks || allow_private_hook_targets();
     executor.try_spawn(async move {
-        let mut req = http
-            .post(&url)
-            .timeout(Duration::from_secs(5))
-            .json(&report);
-        if let Some(ref t) = resolved_token {
-            req = req.header("x-supacloud-internal-auth", t);
+        let timeout = Duration::from_secs(5);
+        let Ok(client) = build_pinned_hook_client(&http, &url, allow_private, timeout).await else {
+            return;
+        };
+        let mut req = client.post(&url).timeout(timeout).json(&report);
+        if let Some(ref t) = resolved_token.filter(|s| !s.trim().is_empty()) {
+            req = req.header(HOOK_TOKEN_HEADER, t).bearer_auth(t);
         }
         let _ = req.send().await;
     })
@@ -296,5 +348,30 @@ mod contract_tests {
         for key in required_keys(&schema, "AiShadowReport") {
             assert!(shadow.get(&key).is_some(), "missing AiShadowReport.{key}");
         }
+    }
+
+    #[tokio::test]
+    async fn pre_request_hook_blocks_ssrf_metadata_url_even_when_fail_open() {
+        let http = reqwest::Client::new();
+        let cfg = AiHookConfig {
+            enabled: true,
+            pre_request_url: Some(format!("{}://169.254.169.254/latest/meta-data", "http")),
+            fail_open: true,
+            timeout_ms: 500,
+            ..AiHookConfig::default()
+        };
+        let input = AiPreRequestHookInput {
+            request_id: "req_ssrf".to_owned(),
+            project_ref: "proj_1".to_owned(),
+            virtual_key_id: None,
+            endpoint: "chat.completions".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            stream: false,
+            payload: serde_json::json!({ "model": "gpt-4o-mini" }),
+        };
+        let err = invoke_pre_request_hook(&http, &cfg, Some("tok_secret"), &input)
+            .await
+            .expect_err("SSRF hook target must fail closed");
+        assert!(err.contains("SSRF"));
     }
 }

@@ -6,26 +6,13 @@ pub(super) fn apply_download_disposition(
     object_key: &str,
     query: Option<&str>,
 ) {
-    let Some(q) = query else {
-        return;
-    };
-    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
-        if k == "download" {
-            let fallback_name = object_key.rsplit('/').next().unwrap_or("download");
-            let filename = if v.trim().is_empty() {
-                fallback_name
-            } else {
-                v.trim()
-            };
-            let safe_name: String = filename
-                .chars()
-                .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
-                .collect();
-            if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\""))
-            {
-                out_headers.insert(axum::http::header::CONTENT_DISPOSITION, hv);
-            }
-            break;
+    if let Some(disposition) =
+        supacloud_dataplane_core::storage_helpers::build_download_disposition_header(
+            object_key, query,
+        )
+    {
+        if let Ok(hv) = HeaderValue::from_str(&disposition) {
+            out_headers.insert(axum::http::header::CONTENT_DISPOSITION, hv);
         }
     }
 }
@@ -53,7 +40,10 @@ pub(super) fn build_thumbor_transform_path(query: Option<&str>, info_only: bool)
                 has_any = true;
             }
             "resize" => {
-                resize = v.to_ascii_lowercase();
+                let candidate = v.trim().to_ascii_lowercase();
+                if matches!(candidate.as_str(), "cover" | "contain" | "fill") {
+                    resize = candidate;
+                }
                 has_any = true;
             }
             "quality" => {
@@ -61,8 +51,8 @@ pub(super) fn build_thumbor_transform_path(query: Option<&str>, info_only: bool)
                 has_any = true;
             }
             "format" => {
-                let f = v.to_ascii_lowercase();
-                if f != "origin" && !f.is_empty() {
+                let f = v.trim().to_ascii_lowercase();
+                if matches!(f.as_str(), "webp" | "avif" | "jpeg" | "jpg" | "png" | "gif") {
                     format = Some(f);
                 }
                 has_any = true;
@@ -137,73 +127,83 @@ pub async fn serve_native_object_download(
     };
     let mut etag = None;
 
-    if let Some(pool) = resolve_tenant_pool(state, project_ref).await {
-        if let Ok(mut conn) = pool.get().await {
-            if let Ok(tx) = conn.transaction().await {
-                if !bypass_rls && !require_public_bucket {
-                    let claims = extract_caller_claims(role, headers);
-                    if let Err(resp) = apply_tx_rls(&tx, &claims).await {
-                        return resp;
-                    }
+    let maybe_pool = match checkout_tenant_pool(state, project_ref).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    if let Some(pool) = maybe_pool {
+        let mut conn = match checkout_tenant_conn(&pool).await {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
+        let tx = match conn.transaction().await {
+            Ok(t) => t,
+            Err(e) => {
+                return storage_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DatabaseUnavailable",
+                    e.to_string(),
+                )
+            }
+        };
+        if !bypass_rls && !require_public_bucket {
+            let claims = extract_verified_caller_claims(state, project_ref, role, headers);
+            if let Err(resp) = apply_tx_rls(&tx, &claims).await {
+                return resp;
+            }
+        }
+        let row_res = tx
+            .query_opt(
+                "SELECT b.public,
+                        o.id::text,
+                        COALESCE(o.metadata->>'mimetype', ''),
+                        COALESCE(o.metadata->>'cacheControl', ''),
+                        COALESCE((o.metadata->>'quarantined')::boolean, false)
+                 FROM storage.buckets b
+                 JOIN storage.objects o ON o.bucket_id = b.id AND o.name = $2
+                 WHERE b.id = $1
+                 LIMIT 1",
+                &[&bucket, &clean_key],
+            )
+            .await;
+        match row_res {
+            Ok(Some(r)) => {
+                let is_public: bool = r.try_get(0).unwrap_or(false);
+                if require_public_bucket && !is_public {
+                    return storage_err(
+                        StatusCode::BAD_REQUEST,
+                        "BucketNotPublic",
+                        "Bucket not found or not public",
+                    );
                 }
-                let row_res = tx
-                    .query_opt(
-                        "SELECT b.public,
-                                o.id::text,
-                                COALESCE(o.metadata->>'mimetype', ''),
-                                COALESCE(o.metadata->>'cacheControl', ''),
-                                COALESCE((o.metadata->>'quarantined')::boolean, false)
-                         FROM storage.buckets b
-                         JOIN storage.objects o ON o.bucket_id = b.id AND o.name = $2
-                         WHERE b.id = $1
-                         LIMIT 1",
-                        &[&bucket, &clean_key],
-                    )
-                    .await;
-                match row_res {
-                    Ok(Some(r)) => {
-                        let is_public: bool = r.try_get(0).unwrap_or(false);
-                        if require_public_bucket && !is_public {
-                            return storage_err(
-                                StatusCode::BAD_REQUEST,
-                                "BucketNotPublic",
-                                "Bucket not found or not public",
-                            );
-                        }
-                        if r.try_get::<_, bool>(4).unwrap_or(false) {
-                            return storage_err(
-                                StatusCode::LOCKED,
-                                "Locked",
-                                "Object is quarantined",
-                            );
-                        }
-                        if let Ok(id) = r.try_get::<_, String>(1) {
-                            etag = Some(format!("\"{id}\""));
-                        }
-                        let db_mime: String = r.try_get(2).unwrap_or_default();
-                        if !db_mime.is_empty() {
-                            mime = db_mime;
-                        }
-                        let db_cc: String = r.try_get(3).unwrap_or_default();
-                        if !db_cc.is_empty() {
-                            cache_control = if db_cc.bytes().all(|b| b.is_ascii_digit()) {
-                                if require_public_bucket {
-                                    format!("public, max-age={db_cc}")
-                                } else {
-                                    format!("private, max-age={db_cc}")
-                                }
-                            } else {
-                                db_cc
-                            };
-                        }
-                    }
-                    Ok(None) => {
-                        return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found");
-                    }
-                    Err(_) => {
-                        return storage_err(StatusCode::FORBIDDEN, "Unauthorized", "Access denied");
-                    }
+                if r.try_get::<_, bool>(4).unwrap_or(false) {
+                    return storage_err(StatusCode::LOCKED, "Locked", "Object is quarantined");
                 }
+                if let Ok(id) = r.try_get::<_, String>(1) {
+                    etag = Some(format!("\"{id}\""));
+                }
+                let db_mime: String = r.try_get(2).unwrap_or_default();
+                if !db_mime.is_empty() {
+                    mime = db_mime;
+                }
+                let db_cc: String = r.try_get(3).unwrap_or_default();
+                if !db_cc.is_empty() {
+                    cache_control = if db_cc.bytes().all(|b| b.is_ascii_digit()) {
+                        if require_public_bucket {
+                            format!("public, max-age={db_cc}")
+                        } else {
+                            format!("private, max-age={db_cc}")
+                        }
+                    } else {
+                        db_cc
+                    };
+                }
+            }
+            Ok(None) => {
+                return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found");
+            }
+            Err(_) => {
+                return storage_err(StatusCode::FORBIDDEN, "Unauthorized", "Access denied");
             }
         }
     }
@@ -470,6 +470,11 @@ pub(super) async fn invoke_image_gateway_transform(
                 out.headers_mut().insert(
                     axum::http::header::CACHE_CONTROL,
                     HeaderValue::from_static("public, max-age=3600, stale-while-revalidate=86400"),
+                );
+            } else {
+                out.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, no-store"),
                 );
             }
             out

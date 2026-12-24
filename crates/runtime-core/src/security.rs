@@ -39,19 +39,114 @@ pub fn verify_internal_auth_header(
         return false;
     }
     if let Some(raw) = internal_header {
-        let candidate = raw.strip_prefix("Bearer ").unwrap_or(raw).trim();
+        let candidate = raw
+            .strip_prefix("Bearer ")
+            .or_else(|| raw.strip_prefix("bearer "))
+            .unwrap_or(raw)
+            .trim();
         if constant_time_str_eq(candidate, expected_token) {
             return true;
         }
     }
     if let Some(auth) = authorization_header {
-        if let Some(candidate) = auth.strip_prefix("Bearer ") {
+        if let Some(candidate) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+        {
             if constant_time_str_eq(candidate.trim(), expected_token) {
                 return true;
             }
         }
     }
     false
+}
+
+/// Strictly fail-closed `Authorization: Bearer <token>` check using constant-time comparison.
+/// Returns `false` whenever `expected_token` is `None` or empty/whitespace.
+pub fn verify_required_bearer_token(
+    headers: &axum::http::HeaderMap,
+    expected_token: Option<&str>,
+) -> bool {
+    let Some(expected) = expected_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(auth) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let Some(candidate) = auth
+        .strip_prefix("Bearer ")
+        .or_else(|| auth.strip_prefix("bearer "))
+    else {
+        return false;
+    };
+    constant_time_str_eq(candidate.trim(), expected)
+}
+
+/// Strictly fail-closed internal daemon request check accepting either
+/// `x-supacloud-internal-auth` or `Authorization: Bearer <token>` in constant time.
+/// Returns `false` whenever `expected_token` is `None` or empty/whitespace.
+pub fn verify_required_internal_request(
+    headers: &axum::http::HeaderMap,
+    expected_token: Option<&str>,
+) -> bool {
+    let Some(expected) = expected_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let internal = headers
+        .get("x-supacloud-internal-auth")
+        .and_then(|v| v.to_str().ok());
+    let authz = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    verify_internal_auth_header(internal, authz, expected)
+}
+
+pub fn generate_ephemeral_secret_bytes(len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len.max(32)];
+    SystemRandom::new()
+        .fill(&mut out)
+        .expect("OS CSPRNG must be available");
+    out
+}
+
+pub fn is_strict_production_env() -> bool {
+    if std::env::var("SUPACLOUD_ALLOW_EPHEMERAL_SECRETS")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    {
+        return false;
+    }
+    for key in ["SUPACLOUD_ENV", "RUST_ENV", "NODE_ENV"] {
+        if std::env::var(key)
+            .ok()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("production"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Resolves a signing/control secret from `primary_env` or `fallback_envs`.
+/// Never falls back to a static hardcoded string: panics in strict production if unset,
+/// or generates a 32-byte random hex ephemeral secret per process in local/dev/test runs.
+pub fn resolve_required_or_ephemeral_secret(primary_env: &str, fallback_envs: &[&str]) -> Vec<u8> {
+    for key in std::iter::once(&primary_env).chain(fallback_envs.iter()) {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.as_bytes().to_vec();
+            }
+        }
+    }
+    assert!(
+        !is_strict_production_env(),
+        "Refusing to start in production without required secret environment variable {primary_env}"
+    );
+    hex::encode(generate_ephemeral_secret_bytes(32)).into_bytes()
 }
 
 pub fn decode_b64url_opt(input: &str) -> Option<Vec<u8>> {

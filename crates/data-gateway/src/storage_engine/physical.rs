@@ -1,29 +1,61 @@
 use super::*;
 
-pub(super) async fn resolve_tenant_pool(
+/// Fail-closed tenant database pool checkout.
+pub(super) async fn checkout_tenant_pool(
     state: &DataGatewayState,
     project_ref: &str,
-) -> Option<deadpool_postgres::Pool> {
+) -> Result<Option<deadpool_postgres::Pool>, Response> {
     if let Some(pool) = state.pgredis.checkout_raw_tenant_pool(project_ref).await {
-        return Some(pool);
+        return Ok(Some(pool));
     }
     let tenants_dir = state.auth_admin.tenants_dir();
     let cache_key = format!("{}:{project_ref}", tenants_dir.display());
     let map = FALLBACK_TENANT_POOLS.get_or_init(DashMap::new);
     if let Some(existing) = map.get(&cache_key) {
-        return Some(existing.clone());
+        return Ok(Some(existing.clone()));
     }
-    let env_map =
-        supacloud_fs_authority::tenant_env::read_tenant_env(tenants_dir, project_ref).ok()?;
-    let dsn = env_map
-        .get("DATABASE_URL")
-        .or_else(|| env_map.get("DB_URL"))
-        .or_else(|| env_map.get("POSTRUST_DB_URI"))
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())?;
-    let pool = supacloud_runtime_core::pg_pool::build_pg_pool(&dsn, 4).ok()?;
-    map.insert(cache_key, pool.clone());
-    Some(pool)
+    if let Ok(env_map) =
+        supacloud_fs_authority::tenant_env::read_tenant_env(tenants_dir, project_ref)
+    {
+        if let Some(dsn) = env_map
+            .get("DATABASE_URL")
+            .or_else(|| env_map.get("DB_URL"))
+            .or_else(|| env_map.get("POSTRUST_DB_URI"))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            let pool = supacloud_runtime_core::pg_pool::build_pg_pool(&dsn, 4).map_err(|e| {
+                storage_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DatabaseUnavailable",
+                    format!("Failed to build tenant database pool: {e}"),
+                )
+            })?;
+            map.insert(cache_key, pool.clone());
+            return Ok(Some(pool));
+        }
+    }
+    if state.storage_cfg.allow_dbless_test_mode {
+        Ok(None)
+    } else {
+        Err(storage_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DatabaseUnavailable",
+            "Tenant storage metadata database is unavailable",
+        ))
+    }
+}
+
+pub(super) async fn checkout_tenant_conn(
+    pool: &deadpool_postgres::Pool,
+) -> Result<deadpool_postgres::Client, Response> {
+    pool.get().await.map_err(|e| {
+        storage_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DatabaseUnavailable",
+            format!("Tenant database connection unavailable: {e}"),
+        )
+    })
 }
 
 pub(super) async fn apply_tx_rls(
@@ -47,25 +79,7 @@ pub(super) async fn apply_tx_rls(
 }
 
 pub(super) fn mime_allowed(declared: &str, allowed_list: &[String]) -> bool {
-    if allowed_list.is_empty() {
-        return true;
-    }
-    let base = declared
-        .split(';')
-        .next()
-        .unwrap_or(declared)
-        .trim()
-        .to_ascii_lowercase();
-    allowed_list.iter().any(|pat| {
-        let p = pat.trim().to_ascii_lowercase();
-        if p == "*/*" || p == "*" {
-            true
-        } else if let Some(prefix) = p.strip_suffix("/*") {
-            base.starts_with(&format!("{prefix}/"))
-        } else {
-            base == p
-        }
-    })
+    supacloud_dataplane_core::storage_helpers::mime_matches_allowlist(declared, allowed_list)
 }
 
 pub(super) fn build_s3_store(
@@ -169,9 +183,26 @@ pub(super) async fn write_physical_from_path(
             if let Some(parent) = rel.parent() {
                 root.create_dir_all(parent).map_err(|e| e.to_string())?;
             }
+            let tmp_name = format!(".tmp-{}", Uuid::new_v4());
+            let tmp_rel = match rel.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p.join(&tmp_name),
+                _ => PathBuf::from(&tmp_name),
+            };
             let mut src_file = std::fs::File::open(&src).map_err(|e| e.to_string())?;
-            let mut dst_file = root.create(&rel).map_err(|e| e.to_string())?;
-            std::io::copy(&mut src_file, &mut dst_file).map_err(|e| e.to_string())?;
+            let copy_res = (|| -> Result<(), String> {
+                let mut dst_file = root.create(&tmp_rel).map_err(|e| e.to_string())?;
+                std::io::copy(&mut src_file, &mut dst_file).map_err(|e| e.to_string())?;
+                dst_file.sync_data().map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            if let Err(err) = copy_res {
+                let _ = root.remove_file(&tmp_rel);
+                return Err(err);
+            }
+            if let Err(err) = root.rename(&tmp_rel, &root, &rel) {
+                let _ = root.remove_file(&tmp_rel);
+                return Err(err.to_string());
+            }
             Ok(())
         })
         .await
@@ -185,26 +216,81 @@ pub(super) async fn write_physical_from_path(
         .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "StorageWriteError", e))?;
         Ok(size)
     } else {
+        const S3_MULTIPART_THRESHOLD_BYTES: u64 = 8 * 1024 * 1024;
         let store = build_s3_store(state, project_ref)?;
         let obj_path = ObjectPath::parse(format!("{bucket}/{clean_key}"))
             .map_err(|e| storage_err(StatusCode::BAD_REQUEST, "InvalidKey", e.to_string()))?;
-        let data = tokio::fs::read(src_path).await.map_err(|e| {
-            storage_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "SpoolReadError",
-                e.to_string(),
-            )
-        })?;
-        store
-            .put(&obj_path, PutPayload::from_bytes(Bytes::from(data)))
-            .await
-            .map_err(|e| {
+        if size <= S3_MULTIPART_THRESHOLD_BYTES {
+            let data = tokio::fs::read(src_path).await.map_err(|e| {
+                storage_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SpoolReadError",
+                    e.to_string(),
+                )
+            })?;
+            store
+                .put(&obj_path, PutPayload::from_bytes(Bytes::from(data)))
+                .await
+                .map_err(|e| {
+                    storage_err(
+                        StatusCode::BAD_GATEWAY,
+                        "S3UploadError",
+                        format!("Object storage write failed: {e}"),
+                    )
+                })?;
+        } else {
+            let mut file = tokio::fs::File::open(src_path).await.map_err(|e| {
+                storage_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SpoolReadError",
+                    e.to_string(),
+                )
+            })?;
+            let mut upload = store.put_multipart(&obj_path).await.map_err(|e| {
                 storage_err(
                     StatusCode::BAD_GATEWAY,
                     "S3UploadError",
-                    format!("Object storage write failed: {e}"),
+                    format!("Failed to initiate S3 multipart upload: {e}"),
                 )
             })?;
+            let mut chunk = vec![0u8; S3_MULTIPART_THRESHOLD_BYTES as usize];
+            loop {
+                let mut filled = 0usize;
+                while filled < chunk.len() {
+                    match file.read(&mut chunk[filled..]).await {
+                        Ok(0) => break,
+                        Ok(n) => filled += n,
+                        Err(e) => {
+                            let _ = upload.abort().await;
+                            return Err(storage_err(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "SpoolReadError",
+                                e.to_string(),
+                            ));
+                        }
+                    }
+                }
+                if filled == 0 {
+                    break;
+                }
+                let part_bytes = Bytes::copy_from_slice(&chunk[..filled]);
+                if let Err(e) = upload.put_part(PutPayload::from_bytes(part_bytes)).await {
+                    let _ = upload.abort().await;
+                    return Err(storage_err(
+                        StatusCode::BAD_GATEWAY,
+                        "S3UploadError",
+                        format!("Failed to upload S3 multipart chunk: {e}"),
+                    ));
+                }
+            }
+            upload.complete().await.map_err(|e| {
+                storage_err(
+                    StatusCode::BAD_GATEWAY,
+                    "S3UploadError",
+                    format!("Failed to finalize S3 multipart upload: {e}"),
+                )
+            })?;
+        }
         Ok(size)
     }
 }

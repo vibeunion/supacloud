@@ -340,17 +340,22 @@ export type {
 
 export {
   computeJobBackoffMs,
+  createInMemoryModelDatabase,
   createJobSlicePort,
   createLiteDevHost,
+  createLiteDevHostWithFactory,
   createLiteModelBridge,
   createMembersSlicePort,
   createModelHost,
+  createModelHostWithFactory,
   createModelSlicePort,
+  createStaticModelDelegateMap,
   createTxCommandPort,
   startJobSliceWorkerLoop,
   verifyModelHostRole,
 } from "./model-host.js";
 export type {
+  InMemoryModelDatabaseOptions,
   JobSliceCommandConstructor,
   JobSlicePort,
   JobSlicePortOptions,
@@ -368,7 +373,9 @@ export type {
   MembersSliceRow,
   MembersSliceStatus,
   MembersSliceStoreTx,
+  ModelDelegateMapOptions,
   ModelHostActor,
+  ModelHostApplicationBuildInput,
   ModelHostContextBinding,
   ModelHostDatabaseFacade,
   ModelHostIdentityAuthority,

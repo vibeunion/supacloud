@@ -174,20 +174,34 @@ CREATE TABLE IF NOT EXISTS public.project_tasks (
   max_attempts INTEGER NOT NULL DEFAULT 3,
   timeout_sec INTEGER NOT NULL DEFAULT 300,
   idempotency_key TEXT,
+  trace_id TEXT,
   correlation_id TEXT,
   business_task_id TEXT,
   invoker_role TEXT NOT NULL DEFAULT 'anon',
   invoker_user_id TEXT,
   metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
   payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  result JSONB,
   result_status INTEGER,
   last_error TEXT,
+  error TEXT,
+  leased_by TEXT,
+  lease_until TIMESTAMPTZ,
+  cancel_requested_at TIMESTAMPTZ,
+  cancellation_reason TEXT,
   next_run_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   started_at TIMESTAMPTZ,
   completed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS trace_id TEXT;
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS result JSONB;
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS error TEXT;
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS leased_by TEXT;
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS cancel_requested_at TIMESTAMPTZ;
+ALTER TABLE public.project_tasks ADD COLUMN IF NOT EXISTS cancellation_reason TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_project_tasks_idem
   ON public.project_tasks (project_ref, task_type, idempotency_key)
   WHERE idempotency_key IS NOT NULL;

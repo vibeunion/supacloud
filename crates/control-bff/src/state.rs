@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use supacloud_meta_db::vertical_configs::VerticalResource;
 use supacloud_meta_db::{
-    resolve_project_route_capability, AuditSink, AuthPrincipal, ControlPlaneAuthResolver,
-    MetaDbPool, ProjectCatalogEntry,
+    collaborator_has_capability, resolve_project_route_capability, AuditSink, AuthPrincipal,
+    CollaboratorRole, ControlPlaneAuthResolver, MetaDbPool, ProjectCatalogEntry,
 };
 use supacloud_runtime_core::pg_pool::TenantPgPoolRegistry;
 use supacloud_runtime_core::security::{format_iso8601_utc_ms, system_time_to_ms};
@@ -156,7 +156,10 @@ pub struct InMemoryBffStore {
     pub egress_policies: BTreeMap<String, serde_json::Value>,
     pub capacity_policies: BTreeMap<String, serde_json::Value>,
     pub vertical_configs: BTreeMap<(String, String), BTreeMap<String, VerticalResource>>,
+    pub project_collaborators: BTreeMap<(String, String), ProjectCollaboratorGrant>,
 }
+
+pub type ProjectCollaboratorGrant = (CollaboratorRole, bool, Option<Vec<String>>);
 
 pub struct ControlBffState {
     pub auth: ControlPlaneAuthResolver,
@@ -385,7 +388,27 @@ pub async fn authorize_project_route(
         });
 
     match &principal {
-        AuthPrincipal::Master | AuthPrincipal::Admin { .. } => Ok((principal, capability)),
+        AuthPrincipal::Master => Ok((principal, capability)),
+        AuthPrincipal::Admin { principal_id, .. } => {
+            if check_admin_or_collaborator_project_access(
+                state,
+                principal_id,
+                project_ref,
+                capability,
+            )
+            .await?
+            {
+                Ok((principal, capability))
+            } else {
+                Err(json_error(
+                    StatusCode::FORBIDDEN,
+                    "403",
+                    format!(
+                        "Principal '{principal_id}' lacks required capability '{capability}' on project '{project_ref}'"
+                    ),
+                ))
+            }
+        }
         AuthPrincipal::Project {
             project_ref: tok_ref,
             ..
@@ -396,6 +419,114 @@ pub async fn authorize_project_route(
             "Project service role or admin privileges required",
         )),
     }
+}
+
+async fn check_admin_or_collaborator_project_access(
+    state: &ControlBffState,
+    principal_id: &str,
+    project_ref: &str,
+    capability: &str,
+) -> Result<bool, Response> {
+    let actor = principal_id
+        .strip_prefix("cli:")
+        .unwrap_or(principal_id)
+        .trim();
+    let root_admin = state.auth.sessions().expected_username().trim();
+    if !root_admin.is_empty() && actor.eq_ignore_ascii_case(root_admin) {
+        return Ok(true);
+    }
+
+    if let Some(pool) = state.meta_pool.as_ref() {
+        let client = pool.inner().get().await.map_err(|_| {
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "503",
+                "Control-plane collaborator authorization database unavailable",
+            )
+        })?;
+        let row = client
+            .query_opt(
+                "SELECT role, status, capability_allowlist
+                 FROM project_collaborators
+                 WHERE project_ref = $1
+                   AND (lower(principal_id) = lower($2) OR lower(COALESCE(email, '')) = lower($2))
+                 LIMIT 1",
+                &[&project_ref, &actor],
+            )
+            .await
+            .map_err(|_| {
+                json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    "Failed to query project collaborator permissions",
+                )
+            })?;
+        if let Some(row) = row {
+            let role_raw: String = row.get(0);
+            let status_raw: String = row.get(1);
+            let allowlist: Option<Vec<String>> = row.get(2);
+            if !status_raw.trim().eq_ignore_ascii_case("active") {
+                return Ok(false);
+            }
+            let Some(role) = CollaboratorRole::parse(&role_raw) else {
+                return Ok(false);
+            };
+            return Ok(collaborator_has_capability(
+                role,
+                allowlist.as_deref(),
+                capability,
+            ));
+        }
+
+        let team_row = client
+            .query_opt(
+                "SELECT g.role, g.capability_allowlist
+                 FROM organization_team_project_grants g
+                 JOIN organization_team_members tm ON tm.team_id = g.team_id
+                 JOIN organization_members om ON om.id = tm.member_id
+                 WHERE g.project_ref = $1
+                   AND (lower(om.email) = lower($2) OR lower(COALESCE(om.user_id, '')) = lower($2))
+                 LIMIT 1",
+                &[&project_ref, &actor],
+            )
+            .await
+            .map_err(|_| {
+                json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "503",
+                    "Failed to query team project grant permissions",
+                )
+            })?;
+        if let Some(team_row) = team_row {
+            let role_raw: String = team_row.get(0);
+            let allowlist: Option<Vec<String>> = team_row.get(1);
+            let Some(role) = CollaboratorRole::parse(&role_raw) else {
+                return Ok(false);
+            };
+            return Ok(collaborator_has_capability(
+                role,
+                allowlist.as_deref(),
+                capability,
+            ));
+        }
+
+        return Ok(false);
+    }
+
+    let key = (project_ref.to_owned(), actor.to_ascii_lowercase());
+    let mem_record = state.mem.lock().project_collaborators.get(&key).cloned();
+    if let Some((role, active, allowlist)) = mem_record {
+        if !active {
+            return Ok(false);
+        }
+        return Ok(collaborator_has_capability(
+            role,
+            allowlist.as_deref(),
+            capability,
+        ));
+    }
+
+    Ok(false)
 }
 
 impl supacloud_auth_broker::tencent_sms::AuthBrokerState for ControlBffState {
@@ -492,5 +623,118 @@ impl supacloud_auth_broker::tencent_sms::AuthBrokerState for ControlBffState {
     ) -> R {
         let mut mem = self.mem.lock();
         f(&mut mem.sms_hook_replays)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use supacloud_meta_db::{
+        CliSessionRecord, CliSessionScope, InMemoryProjectCatalogStore, InMemoryStudioSessionStore,
+        MemoryAuditSink, StudioSessionManager,
+    };
+
+    #[tokio::test]
+    async fn authorize_project_route_enforces_collaborator_rbac_and_preserves_root_admin() {
+        let sessions_store = Arc::new(InMemoryStudioSessionStore::new());
+        let root_tok = "sc_cli_root_admin_session_token_123456";
+        let viewer_tok = "sc_cli_viewer_collab_session_tok_123456";
+        let exp = system_time_to_ms(std::time::SystemTime::now()) + 600_000;
+        sessions_store.insert_cli_session_for_test(
+            root_tok,
+            CliSessionRecord {
+                id: "s1".into(),
+                username: "admin".into(),
+                scope: CliSessionScope::Admin,
+                project_ref: None,
+                label: "root".into(),
+                expires_at_ms: exp,
+            },
+        );
+        sessions_store.insert_cli_session_for_test(
+            viewer_tok,
+            CliSessionRecord {
+                id: "s2".into(),
+                username: "alice@example.com".into(),
+                scope: CliSessionScope::Admin,
+                project_ref: None,
+                label: "collab".into(),
+                expires_at_ms: exp,
+            },
+        );
+
+        let sessions = StudioSessionManager::new(sessions_store, "admin", "secret-pw");
+        let projects = Arc::new(InMemoryProjectCatalogStore::default());
+        let auth = ControlPlaneAuthResolver::new(Some("master-tok".into()), sessions, projects);
+        let state = ControlBffState::new(
+            auth,
+            None,
+            Arc::new(MemoryAuditSink::default()),
+            "0123456789abcdef0123456789abcdef",
+            "supacloud-edge-supervisor",
+            format!("{}://127.0.0.1:8080", "http"),
+            format!("{}://127.0.0.1:8081", "http"),
+        );
+        state.mem.lock().project_collaborators.insert(
+            ("proj_a".into(), "alice@example.com".into()),
+            (CollaboratorRole::Viewer, true, None),
+        );
+
+        let mut root_headers = HeaderMap::new();
+        root_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {root_tok}")).unwrap(),
+        );
+        let mut viewer_headers = HeaderMap::new();
+        viewer_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {viewer_tok}")).unwrap(),
+        );
+
+        let uri_proj_a_secrets: Uri = "/v1/projects/proj_a/secrets".parse().unwrap();
+        let uri_proj_b_secrets: Uri = "/v1/projects/proj_b/secrets".parse().unwrap();
+
+        assert!(authorize_project_route(
+            &state,
+            &Method::POST,
+            &uri_proj_a_secrets,
+            &root_headers,
+            "proj_a"
+        )
+        .await
+        .is_ok());
+
+        assert!(authorize_project_route(
+            &state,
+            &Method::GET,
+            &uri_proj_a_secrets,
+            &viewer_headers,
+            "proj_a"
+        )
+        .await
+        .is_ok());
+
+        let denied_manage = authorize_project_route(
+            &state,
+            &Method::POST,
+            &uri_proj_a_secrets,
+            &viewer_headers,
+            "proj_a",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied_manage.status(), StatusCode::FORBIDDEN);
+
+        let denied_other_proj = authorize_project_route(
+            &state,
+            &Method::GET,
+            &uri_proj_b_secrets,
+            &viewer_headers,
+            "proj_b",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied_other_proj.status(), StatusCode::FORBIDDEN);
     }
 }

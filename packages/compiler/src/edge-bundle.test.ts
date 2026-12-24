@@ -98,4 +98,46 @@ describe("@supacloud/compiler Edge Runtime bundler", () => {
       sanitizeAndVerifyEdgeBundle('export const load = (x) => import(x);', "dyn-import"),
     ).toThrow(/dynamic import/);
   });
+
+  test("enforces verifyZeroEval by default and stamps explicit legacyEvalOptOut metadata when opted out", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "compiler-edge-zero-eval-"));
+    try {
+      await writeFile(
+        join(dir, "clean.ts"),
+        'export default { fetch: () => new Response("clean") };\n',
+        "utf8",
+      );
+      const cleanArtifact = await bundleEdgeFunctionArtifact({
+        entrypoint: "clean.ts",
+        cwd: dir,
+        slug: "clean-fn",
+      });
+      expect(cleanArtifact.zeroEvalVerified).toBe(true);
+      expect(cleanArtifact.legacyEvalOptOut).toBeUndefined();
+
+      await writeFile(
+        join(dir, "eval-fn.ts"),
+        'const compile = new Function("x", "return x * 2");\nexport default { fetch: () => new Response(String(compile(21))) };\n',
+        "utf8",
+      );
+      await expect(
+        bundleEdgeFunctionArtifact({
+          entrypoint: "eval-fn.ts",
+          cwd: dir,
+          slug: "eval-fn",
+        }),
+      ).rejects.toThrow(/new Function/);
+
+      const legacyOptOut = await bundleEdgeFunctionArtifact({
+        entrypoint: "eval-fn.ts",
+        cwd: dir,
+        slug: "eval-fn",
+        verifyZeroEval: false,
+      });
+      expect(legacyOptOut.zeroEvalVerified).toBe(false);
+      expect(legacyOptOut.legacyEvalOptOut).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

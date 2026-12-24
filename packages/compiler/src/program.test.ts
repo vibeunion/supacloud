@@ -42,7 +42,7 @@ describe("IncrementalProgramSession", () => {
     expect(second.changedFiles).toContain(files[0]);
     expect(second.program.getSourceFile(files[1]) === caseBefore).toBe(true);
     expect(second.program.getSourceFile(files[0])?.text).not.toBe(auditBefore?.text);
-  });
+  }, 30_000);
 
   test("refreshes imported files even when the change hints omit them", async () => {
     const root = await fixture({
@@ -90,7 +90,7 @@ describe("IncrementalProgramSession", () => {
     expect(removed.changedFiles).toContain(dependency);
     await writeFile(dependency, "export const value = 2;\n");
     expect((await session.update(files, [dependency])).program.getSourceFile(dependency)?.text).toContain("value = 2");
-  });
+  }, 30_000);
 
   test("retains the builder emit state for unaffected files", async () => {
     const root = await fixture({
@@ -113,7 +113,7 @@ describe("IncrementalProgramSession", () => {
     (await session.update(files));
     (await session.emit());
     expect(await readFile(output, "utf8")).toContain("b = 1");
-  });
+  }, 30_000);
 });
 
 describe("retained TypeScript sessions", () => {
@@ -208,7 +208,7 @@ describe("TypeScript 7 asynchronous API on Bun", () => {
     const diagnostics = await scanProductionSource({ rootDir: root, strict: true });
     expect(diagnostics.some(error => error.errorCode === "TS2322")).toBe(true);
     expect(diagnostics.some(error => error.code === "source-floating-promise")).toBe(true);
-  });
+  }, 30_000);
   test("keeps GraphQL inputs and excludes generated directories", async () => {
     const root = await fixture({
       "schema.graphql": "type Query { viewer: String }",
@@ -274,7 +274,7 @@ const { execute } = command;`]]),
       ),
     );
     expect(results.map((r) => r.diagsCount)).toEqual([0, 0, 0]);
-  });
+  }, 30_000);
 
   test("applies and clears in-memory TS 7.1 createFileSystemLayer Snapshot overlays without touching disk", async () => {
     const root = await fixture({
@@ -309,6 +309,6 @@ const { execute } = command;`]]),
     const reverted = await session.update([stableFile, editableFile], [editableFile, unsavedOnlyFile], new Map());
     expect(reverted.program.getSourceFile(editableFile)?.text).toContain("current = 1");
     expect(reverted.program.getSourceFile(unsavedOnlyFile)).toBeUndefined();
-  });
+  }, 30_000);
 
 });

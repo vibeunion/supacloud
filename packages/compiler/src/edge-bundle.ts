@@ -57,6 +57,9 @@ export interface EdgeBundleOptions {
   /**
    * Fail closed if the bundled Edge Function retains `new Function(...)`, direct `eval(...)`,
    * or runtime `ElysiaAdapter` dependencies (enforces zero-eval AOT execution).
+   *
+   * Defaults to `true`. Setting `false` is an explicit legacy opt-out and stamps
+   * `zeroEvalVerified: false` and `legacyEvalOptOut: true` onto the returned artifact metadata.
    */
   readonly verifyZeroEval?: boolean;
   /** Optional output file path to persist the single-file bundle. */
@@ -68,6 +71,8 @@ export interface EdgeBundleArtifact {
   readonly code: string;
   readonly bytes: number;
   readonly sha256: string;
+  readonly zeroEvalVerified: boolean;
+  readonly legacyEvalOptOut?: true;
   readonly runtimeCompat: EdgeRuntimeCompatConfig;
   readonly resolvedCompatFlags: ResolvedEdgeRuntimeCompatFlags;
   readonly outfile?: string;
@@ -149,6 +154,26 @@ export function createEdgeRuntimePlugins(options: {
       build.onLoad({ filter: SOURCE_FILE_PATTERN }, async (args) => {
         if (args.namespace !== "file") return undefined;
         const normalizedPath = args.path.replaceAll("\\", "/");
+        if (/\/node_modules\/function-bind\/(?:index|implementation)\.js$/u.test(normalizedPath)) {
+          return {
+            contents: "module.exports = Function.prototype.bind;\n",
+            loader: "js",
+            resolveDir: dirname(args.path),
+          };
+        }
+        if (/\/node_modules\/zod\/(?:src\/)?v4\/core\/(?:util|doc|compile)\.(?:[cm]?js|ts)$/u.test(normalizedPath)) {
+          const zodSource = readFileSync(args.path, "utf8");
+          if (zodSource.includes("const F = Function;")) {
+            return {
+              contents: zodSource.replaceAll(
+                "const F = Function;",
+                'const F = function () { throw new Error("Zod JIT disabled under zero-eval policy"); };',
+              ),
+              loader: normalizedPath.endsWith(".ts") ? "ts" : "js",
+              resolveDir: dirname(args.path),
+            };
+          }
+        }
         if (
           /\/elysia\/dist\/type\/(?:typebox-(?:type|value|system-require)|validator\/exact-mirror)\.mjs$/u.test(
             normalizedPath,
@@ -352,7 +377,8 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
 
   const rawCode = await entryOutput.text();
   const code = sanitizeAndVerifyEdgeBundle(rawCode, slug);
-  if (options.verifyZeroEval === true) {
+  const verifyZeroEval = options.verifyZeroEval !== false;
+  if (verifyZeroEval) {
     verifyZeroEvalEdgeBundle(code, slug);
   }
   const bytes = Buffer.byteLength(code, "utf8");
@@ -370,6 +396,8 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
     code,
     bytes,
     sha256,
+    zeroEvalVerified: verifyZeroEval,
+    ...(verifyZeroEval ? {} : { legacyEvalOptOut: true as const }),
     runtimeCompat,
     resolvedCompatFlags,
     ...(resolvedOutfile === undefined ? {} : { outfile: resolvedOutfile }),

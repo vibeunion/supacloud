@@ -391,6 +391,8 @@ type RetirementBudgetExceeded = {
 
 type WorkerPoolConfig = {
   size: number;
+  /** Defer initial worker thread spawning until `start()` or first dispatch/preheat. */
+  lazyStart?: boolean;
   bodyBufferBudget?: BodyBufferBudget;
   responseBufferBudget?: BodyBufferBudget;
   responseReadAheadBytes?: number;
@@ -545,6 +547,7 @@ export class WorkerPool {
   private totalWorkerSurplusRetirements = 0;
   private tainted = new Set<Worker>();
   private draining = false;
+  private started = false;
   private admissionRecovering = false;
 
   private readonly retirementBudget: {
@@ -593,7 +596,15 @@ export class WorkerPool {
       || this.maxConcurrentExecutions < config.size) {
       throw new TypeError("maxConcurrentExecutions must be a safe integer of at least size");
     }
-    for (let i: number = 0; i < config.size; i++) {
+    if (!config.lazyStart) {
+      this.start();
+    }
+  }
+
+  start(): void {
+    if (this.started || this.draining) return;
+    this.started = true;
+    for (let i: number = 0; i < this.config.size; i++) {
       const w = this.createWorker();
       this.idle.push(w);
       this.activeWorkers.add(w);
@@ -665,6 +676,7 @@ export class WorkerPool {
   }
 
   async dispatch(opts: DispatchOptions): Promise<Response> {
+    this.start();
     if (this.draining) {
       return new Response(JSON.stringify({ error: "Server is shutting down" }), {
         status: 503,
@@ -1878,6 +1890,7 @@ export class WorkerPool {
     env: Record<string, string>,
     options: PreheatOptions,
   ): Promise<boolean> {
+    this.start();
     if (this.draining || this.admissionBlocked || this.admissionRecovering) {
       return Promise.resolve(false);
     }
@@ -1918,6 +1931,7 @@ export class WorkerPool {
       return Promise.reject(new Error("Release preheat requires 0-128 distinct functions from one project"));
     }
     return this.enqueueBulkPreheat(async () => {
+      this.start();
       const rotation = this.rotateGeneration();
       const workers = this.takeIdleWorkersForProject(first.projectRef, first.maxWorkers);
       try {
@@ -2019,6 +2033,7 @@ export class WorkerPool {
   }
 
   private async preheatIdleWorkersNow(request: BulkPreheatRequest): Promise<WorkerPoolPreheatResult> {
+    this.start();
     const start = performance.now();
     const workers = this.takeIdleWorkersForProject(
       request.options.projectRef,

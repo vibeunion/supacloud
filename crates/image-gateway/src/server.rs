@@ -18,11 +18,11 @@ use crate::error::{engine_headers, GatewayError, ENGINE_NAME, ENGINE_VERSION};
 use crate::imgproxy::handler::{handle_imgproxy_request, GatewayState};
 use crate::legacy_query::legacy_query_handler;
 use crate::media::{
-    detect_media_kind, fetch_internal_source_bytes, inspect_pdf, inspect_video, inspect_video_url,
-    parse_pdf_pages_spec, parse_video_seconds_spec, probe_media_environment,
+    detect_media_kind, fetch_internal_source_bytes_with_config, inspect_pdf, inspect_video,
+    inspect_video_url, parse_pdf_pages_spec, parse_video_seconds_spec, probe_media_environment,
     render_pdf_page_with_meta, render_pdf_page_with_options, render_pdf_pages,
     render_video_frame_from_url, render_video_frame_with_meta, render_video_frames,
-    render_video_frames_from_url, validate_internal_media_url, MediaKind, VideoMetadata,
+    render_video_frames_from_url, validate_media_source_url_with_config, MediaKind, VideoMetadata,
     MAX_BATCH_PDF_PAGES, MAX_BATCH_VIDEO_FRAMES, MAX_MEDIA_OUTPUT_BYTES,
 };
 use crate::parser::parse_path;
@@ -206,12 +206,8 @@ async fn resolve_pdf_source_bytes(
         return Ok(body.to_vec());
     }
     if let Some(source_url) = extract_source_url_header(req_headers) {
-        let (fetched, _) = fetch_internal_source_bytes(
-            source_url,
-            state.config.internal_source_max_bytes,
-            state.config.media_process_timeout_ms,
-        )
-        .await?;
+        let (fetched, _) =
+            fetch_internal_source_bytes_with_config(source_url, &state.config).await?;
         if fetched.is_empty() {
             return Err(GatewayError::bad_request("Empty PDF payload"));
         }
@@ -561,19 +557,15 @@ async fn handle_thumbor_post(
         let kind = detect_media_kind(&body, None, content_type.as_deref());
         (Some(body.to_vec()), kind, None)
     } else if let Some(source_url) = source_url_header {
-        let validated = validate_internal_media_url(&source_url)?;
+        let (validated, _) = validate_media_source_url_with_config(&source_url, &state.config)?;
         if content_type
             .as_deref()
             .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("video/"))
         {
             (None, Some(MediaKind::Video), Some(validated))
         } else {
-            let (fetched, upstream_ct) = fetch_internal_source_bytes(
-                &validated,
-                state.config.internal_source_max_bytes,
-                state.config.media_process_timeout_ms,
-            )
-            .await?;
+            let (fetched, upstream_ct) =
+                fetch_internal_source_bytes_with_config(&validated, &state.config).await?;
             if fetched.is_empty() {
                 return Err(GatewayError::bad_request("Empty image payload"));
             }

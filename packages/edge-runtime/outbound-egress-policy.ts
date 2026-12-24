@@ -20,8 +20,9 @@ for (const [address, prefix] of [
   BLOCKED_ADDRESSES.addSubnet(address, prefix, "ipv4");
 }
 for (const [address, prefix] of [
-  ["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8],
-  ["2001:db8::", 32],
+  ["::", 128], ["::1", 128], ["64:ff9b::", 96], ["64:ff9b:1::", 48],
+  ["100::", 64], ["2001::", 32], ["2001:db8::", 32], ["2002::", 16],
+  ["fc00::", 7], ["fe80::", 10], ["ff00::", 8],
 ] as Array<[string, number]>) {
   BLOCKED_ADDRESSES.addSubnet(address, prefix, "ipv6");
 }
@@ -32,25 +33,32 @@ function normalizeHost(hostname: string): string {
 }
 
 function mappedIpv4(address: string): string | null {
-  const lower = address.toLowerCase();
-  if (!lower.startsWith("::ffff:")) return null;
-  const suffix = lower.slice(7);
-  if (isIP(suffix) === 4) return suffix;
-  const parts = suffix.split(":");
-  if (parts.length !== 2 || parts.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null;
-  const bytes = parts.flatMap((part) => {
-    const seg = Number.parseInt(part, 16);
-    return [seg >> 8, seg & 255];
-  });
-  return bytes.join(".");
+  const lower = normalizeHost(address);
+  if (lower.startsWith("::ffff:")) {
+    const suffix = lower.slice(7);
+    if (isIP(suffix) === 4) return suffix;
+    const parts = suffix.split(":");
+    if (parts.length !== 2 || parts.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null;
+    const bytes = parts.flatMap((part) => {
+      const seg = Number.parseInt(part, 16);
+      return [seg >> 8, seg & 255];
+    });
+    return bytes.join(".");
+  }
+  if (lower.startsWith("::") && lower.length > 2) {
+    const compatSuffix = lower.slice(2);
+    if (isIP(compatSuffix) === 4) return compatSuffix;
+  }
+  return null;
 }
 
 export function isBlockedEdgeOutboundAddress(address: string): boolean {
-  const mapped = mappedIpv4(address);
+  const normalized = normalizeHost(address);
+  const mapped = mappedIpv4(normalized);
   if (mapped) return BLOCKED_ADDRESSES.check(mapped, "ipv4");
-  const family = isIP(address);
-  if (family === 4) return BLOCKED_ADDRESSES.check(address, "ipv4");
-  if (family === 6) return BLOCKED_ADDRESSES.check(address, "ipv6");
+  const family = isIP(normalized);
+  if (family === 4) return BLOCKED_ADDRESSES.check(normalized, "ipv4");
+  if (family === 6) return BLOCKED_ADDRESSES.check(normalized, "ipv6");
   return true;
 }
 
@@ -228,7 +236,12 @@ export async function validateEdgeOutboundUrl(
 
   const literalFamily = isIP(hostname);
   if (!options.allowPrivate && !isTrustedOrigin) {
-    if (BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost")) {
+    if (
+      BLOCKED_HOSTNAMES.has(hostname) ||
+      hostname.endsWith(".localhost") ||
+      hostname.endsWith(".internal") ||
+      hostname.endsWith(".local")
+    ) {
       throw new Error(`Outbound private or local host is blocked by egress policy: ${url.hostname}`);
     }
 
@@ -261,7 +274,15 @@ export async function validateEdgeOutboundUrl(
 
   if (!options.allowPrivate && !isTrustedOrigin && !literalFamily) {
     const dnsLookup = options.lookupImpl ?? (async (host: string) => lookup(host, { all: true, verbatim: true }));
-    const resolved = await dnsLookup(hostname).catch(() => [] as Array<{ address: string }>);
+    let resolved: Array<{ address: string }>;
+    try {
+      resolved = await dnsLookup(hostname);
+    } catch {
+      throw new Error(`Outbound host DNS resolution failed under egress policy: ${hostname}`);
+    }
+    if (!Array.isArray(resolved) || resolved.length === 0) {
+      throw new Error(`Outbound host resolved to no addresses under egress policy: ${hostname}`);
+    }
     if (resolved.some((entry) => isBlockedEdgeOutboundAddress(entry.address))) {
       throw new Error(`Outbound host resolved to a blocked private address: ${hostname}`);
     }

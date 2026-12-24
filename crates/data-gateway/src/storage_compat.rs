@@ -14,7 +14,6 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::Engine as _;
 use dashmap::DashMap;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -128,15 +127,16 @@ impl StorageCompatState {
     }
 
     pub fn from_env() -> Self {
-        let secret = std::env::var("SUPACLOUD_STORAGE_SIGNING_SECRET")
-            .or_else(|_| std::env::var("SUPACLOUD_INTERNAL_TOKEN"))
-            .unwrap_or_else(|_| "supacloud-dev-storage-signing-secret".to_owned());
+        let secret = supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
+            "SUPACLOUD_STORAGE_SIGNING_SECRET",
+            &["SUPACLOUD_INTERNAL_TOKEN"],
+        );
         let max_tus_bytes = std::env::var("TUS_PLATFORM_MAX_BYTES")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|v| *v > 0)
             .unwrap_or(6 * 1024 * 1024 * 1024);
-        let mut state = Self::new(secret.into_bytes(), max_tus_bytes);
+        let mut state = Self::new(secret, max_tus_bytes);
         state.tus_upload_ttl_secs =
             positive_env_u64("SUPACLOUD_TUS_UPLOAD_TTL_SECS", DEFAULT_TUS_UPLOAD_TTL_SECS);
         state.tus_cleanup_interval_secs = positive_env_u64(
@@ -159,7 +159,7 @@ impl StorageCompatState {
         let mut report = StorageCleanupReport::default();
         let mut expired_paths = Vec::new();
         self.tus_uploads.retain(|_, upload| {
-            if now.saturating_sub(upload.updated_at) >= ttl {
+            if upload.state == "complete" || now.saturating_sub(upload.updated_at) >= ttl {
                 report.expired_uploads += 1;
                 expired_paths.push(upload.spool_path.clone());
                 false
@@ -334,22 +334,42 @@ fn apply_upstream_storage_auth(
 }
 
 fn parse_tus_metadata(raw: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for pair in raw.split(',') {
-        let mut parts = pair.trim().splitn(2, ' ');
-        let key = parts.next().unwrap_or("").trim();
-        let val = parts.next().unwrap_or("").trim();
-        if key.is_empty() || val.is_empty() {
-            continue;
+    supacloud_dataplane_core::storage_helpers::parse_tus_upload_metadata(raw)
+        .into_iter()
+        .collect()
+}
+
+struct TusWriteLeaseGuard<'a> {
+    compat: &'a StorageCompatState,
+    upload_id: String,
+    defused: bool,
+}
+
+impl<'a> TusWriteLeaseGuard<'a> {
+    fn new(compat: &'a StorageCompatState, upload_id: String) -> Self {
+        Self {
+            compat,
+            upload_id,
+            defused: false,
         }
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(val)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_default();
-        out.insert(key.to_owned(), decoded);
     }
-    out
+
+    fn defuse(&mut self) {
+        self.defused = true;
+    }
+}
+
+impl Drop for TusWriteLeaseGuard<'_> {
+    fn drop(&mut self) {
+        if self.defused {
+            return;
+        }
+        if let Some(mut upload) = self.compat.tus_uploads.get_mut(&self.upload_id) {
+            if upload.state == "writing" || upload.state == "finalizing" {
+                upload.state = "pending".to_owned();
+            }
+        }
+    }
 }
 
 pub async fn tus_options(
@@ -595,6 +615,8 @@ pub async fn tus_patch(
         (upload.spool_path.clone(), upload.offset, upload.total_size)
     };
 
+    let mut lease_guard = TusWriteLeaseGuard::new(&state.storage_compat, upload_id.clone());
+
     // Spill chunk to disk instead of buffering in process RAM.
     let write_res: Result<(), std::io::Error> = async {
         let mut file = tokio::fs::OpenOptions::new()
@@ -609,9 +631,6 @@ pub async fn tus_patch(
     .await;
 
     if let Err(err) = write_res {
-        if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-            upload.state = "pending".to_owned();
-        }
         return storage_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("Failed to write TUS chunk: {err}"),
@@ -663,15 +682,14 @@ pub async fn tus_patch(
             .await
             {
                 Ok(_) => {
+                    lease_guard.defuse();
                     if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
                         upload.state = "complete".to_owned();
+                        upload.updated_at = now_epoch_secs();
                     }
                     let _ = tokio::fs::remove_file(&meta.spool_path).await;
                 }
                 Err(err_resp) => {
-                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                        upload.state = "pending".to_owned();
-                    }
                     return err_resp;
                 }
             }
@@ -685,9 +703,6 @@ pub async fn tus_patch(
             let file = match tokio::fs::File::open(&meta.spool_path).await {
                 Ok(f) => f,
                 Err(err) => {
-                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                        upload.state = "pending".to_owned();
-                    }
                     return storage_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         &format!("Failed to open spooled TUS object: {err}"),
@@ -709,8 +724,10 @@ pub async fn tus_patch(
             }
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
+                    lease_guard.defuse();
                     if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
                         upload.state = "complete".to_owned();
+                        upload.updated_at = now_epoch_secs();
                     }
                     let _ = tokio::fs::remove_file(&meta.spool_path).await;
                 }
@@ -721,15 +738,9 @@ pub async fn tus_patch(
                         .text()
                         .await
                         .unwrap_or_else(|_| "Upstream object persist failed".to_owned());
-                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                        upload.state = "pending".to_owned();
-                    }
                     return storage_error(code, &msg);
                 }
                 Err(_) => {
-                    if let Some(mut upload) = state.storage_compat.tus_uploads.get_mut(&upload_id) {
-                        upload.state = "pending".to_owned();
-                    }
                     return storage_error(
                         StatusCode::BAD_GATEWAY,
                         "Object storage upstream unavailable while finalizing TUS upload",
@@ -737,6 +748,8 @@ pub async fn tus_patch(
                 }
             }
         }
+    } else {
+        lease_guard.defuse();
     }
 
     let mut resp = Response::new(Body::empty());
@@ -798,27 +811,86 @@ pub struct BatchSignUrlBody {
     pub transform: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-fn format_transform_query(
+const TRANSFORM_QUERY_KEYS: [&str; 5] = ["width", "height", "resize", "quality", "format"];
+
+fn sanitize_transform_param(key: &str, raw: &str) -> Option<String> {
+    let val = raw.trim();
+    if val.is_empty() {
+        return None;
+    }
+    match key {
+        "width" | "height" => val
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=10_000).contains(n))
+            .map(|n| n.to_string()),
+        "quality" => val
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=100).contains(n))
+            .map(|n| n.to_string()),
+        "resize" => {
+            let lower = val.to_ascii_lowercase();
+            matches!(lower.as_str(), "cover" | "contain" | "fill").then_some(lower)
+        }
+        "format" => {
+            let lower = val.to_ascii_lowercase();
+            matches!(
+                lower.as_str(),
+                "origin" | "webp" | "avif" | "jpeg" | "jpg" | "png" | "gif"
+            )
+            .then_some(lower)
+        }
+        _ => None,
+    }
+}
+
+fn canonical_transform_pairs(
     transform: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> String {
     let Some(map) = transform.filter(|m| !m.is_empty()) else {
         return String::new();
     };
     let mut params = Vec::new();
-    for key in ["width", "height", "resize", "quality", "format"] {
+    for key in TRANSFORM_QUERY_KEYS {
         if let Some(val) = map.get(key) {
             let rendered = match val {
-                serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-                serde_json::Value::Number(n) => Some(n.to_string()),
-                serde_json::Value::Bool(b) => Some(b.to_string()),
+                serde_json::Value::String(s) => sanitize_transform_param(key, s),
+                serde_json::Value::Number(n) => sanitize_transform_param(key, &n.to_string()),
                 _ => None,
             };
             if let Some(s) = rendered {
-                params.push(format!("&{key}={s}"));
+                params.push(format!("{key}={s}"));
             }
         }
     }
-    params.join("")
+    params.join("&")
+}
+
+fn canonical_transform_from_raw_query(raw_query: Option<&str>) -> Result<Option<String>, ()> {
+    let Some(qs) = raw_query.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mut seen: HashMap<String, String> = HashMap::new();
+    for (k, v) in url::form_urlencoded::parse(qs.as_bytes()) {
+        let key = k.as_ref();
+        if TRANSFORM_QUERY_KEYS.contains(&key) {
+            let clean = sanitize_transform_param(key, v.as_ref()).ok_or(())?;
+            if seen.insert(key.to_owned(), clean).is_some() {
+                return Err(());
+            }
+        }
+    }
+    if seen.is_empty() {
+        return Ok(None);
+    }
+    let mut ordered = Vec::with_capacity(seen.len());
+    for key in TRANSFORM_QUERY_KEYS {
+        if let Some(val) = seen.get(key) {
+            ordered.push(format!("{key}={val}"));
+        }
+    }
+    Ok(Some(ordered.join("&")))
 }
 
 fn mint_relative_signed_download_url(
@@ -830,29 +902,28 @@ fn mint_relative_signed_download_url(
     scope: &str,
     transform: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> String {
+    let canonical_tqs = canonical_transform_pairs(transform);
+    let effective_scope = if !canonical_tqs.is_empty() {
+        format!("render_image:{canonical_tqs}")
+    } else {
+        scope.to_owned()
+    };
     let claims = StatelessSignedClaims {
         kind: "download".to_owned(),
         project_ref: project_ref.to_owned(),
         bucket: bucket.to_owned(),
         object_name: object_path.to_owned(),
         expires_at,
-        scope: scope.to_owned(),
+        scope: effective_scope,
         upsert: false,
     };
     let token = compat.mint_stateless_token(&claims);
-    compat.signed_urls.insert(
-        token.clone(),
-        SignedTokenRecord {
-            token: token.clone(),
-            project_ref: project_ref.to_owned(),
-            bucket: bucket.to_owned(),
-            object_name: object_path.to_owned(),
-            expires_at,
-            scope: scope.to_owned(),
-        },
-    );
-    let transform_qs = format_transform_query(transform);
-    let prefix = if !transform_qs.is_empty() {
+    let transform_qs = if canonical_tqs.is_empty() {
+        String::new()
+    } else {
+        format!("&{canonical_tqs}")
+    };
+    let prefix = if !canonical_tqs.is_empty() {
         "/render/image/sign"
     } else if scope == "pdf" {
         "/render/pdf/sign"
@@ -1014,9 +1085,9 @@ fn verify_signed_download_sync(
     let req_project_ref = resolve_project_ref_header(headers).ok();
     let scope_matches = |actual: &str| -> bool {
         match expected_scope {
-            None => true,
-            Some("object") => actual.is_empty() || actual == "object",
-            Some(exp) => actual == exp || actual == "object",
+            None | Some("object") => actual.is_empty() || actual == "object",
+            Some("image_info") => actual == "image_info" || actual.starts_with("render_image:"),
+            Some(exp) => actual == exp,
         }
     };
 
@@ -1106,7 +1177,7 @@ pub async fn verify_signed_download(
     object_path: &str,
     query: &SignedUrlQuery,
 ) -> Result<String, Response> {
-    verify_signed_download_sync(state, headers, bucket, object_path, query, None)
+    verify_signed_download_sync(state, headers, bucket, object_path, query, Some("object"))
 }
 
 pub fn verify_signed_render_query(
@@ -1128,6 +1199,20 @@ pub fn verify_signed_render_query(
             }
         }
     }
+    let bound_scope = if expected_scope == "render_image" {
+        let tqs = canonical_transform_from_raw_query(raw_query)
+            .ok()
+            .flatten()
+            .ok_or_else(|| {
+                storage_error(
+                    StatusCode::UNAUTHORIZED,
+                    "Invalid or tampered signed transform parameters",
+                )
+            })?;
+        format!("render_image:{tqs}")
+    } else {
+        expected_scope.to_owned()
+    };
     let parsed = SignedUrlQuery {
         token,
         expires_at,
@@ -1139,7 +1224,7 @@ pub fn verify_signed_render_query(
         bucket,
         object_path,
         &parsed,
-        Some(expected_scope),
+        Some(&bound_scope),
     )
 }
 
@@ -1154,6 +1239,15 @@ pub async fn download_signed_object(
     let object_path = path.trim_start_matches('/').to_owned();
     if object_path.is_empty() {
         return storage_error(StatusCode::BAD_REQUEST, "Missing file path");
+    }
+    match canonical_transform_from_raw_query(uri.query()) {
+        Ok(None) => {}
+        _ => {
+            return storage_error(
+                StatusCode::UNAUTHORIZED,
+                "Signed object URL does not permit unsigned transform parameters",
+            );
+        }
     }
     let project_ref = match verify_signed_download(
         &state.storage_compat,
@@ -1270,17 +1364,6 @@ pub async fn create_signed_upload(
         upsert,
     };
     let token = state.storage_compat.mint_stateless_token(&claims);
-    state.storage_compat.signed_uploads.insert(
-        token.clone(),
-        SignedUploadRecord {
-            token: token.clone(),
-            project_ref,
-            bucket: bucket.clone(),
-            object_name: object_path.clone(),
-            upsert,
-            expires_at,
-        },
-    );
     Json(json!({
         "url": build_signed_upload_path(&bucket, &object_path, &token),
         "token": token,
@@ -1396,6 +1479,251 @@ pub async fn put_signed_upload(
     }
 }
 
+fn s3_uri_encode(input: &str, encode_slash: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if unreserved || (!encode_slash && b == b'/') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn canonicalize_sigv4_query(raw_query: Option<&str>) -> String {
+    let Some(qs) = raw_query.filter(|q| !q.is_empty()) else {
+        return String::new();
+    };
+    let mut pairs: Vec<(String, String)> = url::form_urlencoded::parse(qs.as_bytes())
+        .map(|(k, v)| (s3_uri_encode(&k, true), s3_uri_encode(&v, true)))
+        .collect();
+    pairs.sort();
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn parse_amz_date_epoch_secs(amz_date: &str) -> Option<u64> {
+    if amz_date.len() != 16 || !amz_date.ends_with('Z') || amz_date.as_bytes()[8] != b'T' {
+        return None;
+    }
+    let year: i32 = amz_date[0..4].parse().ok()?;
+    let month: u32 = amz_date[4..6].parse().ok()?;
+    let day: u32 = amz_date[6..8].parse().ok()?;
+    let hour: u32 = amz_date[9..11].parse().ok()?;
+    let min: u32 = amz_date[11..13].parse().ok()?;
+    let sec: u32 = amz_date[13..15].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    // Howard Hinnant civil-from-days algorithm -> Unix epoch seconds
+    let y = year - i32::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u32;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era as i64 * 146_097 + doe as i64 - 719_468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + u64::from(hour) * 3_600 + u64::from(min) * 60 + u64::from(sec))
+}
+
+fn resolve_tenant_s3_secret_key(
+    state: &DataGatewayState,
+    project_ref: &str,
+    access_key_id: &str,
+) -> Option<String> {
+    if let Ok(env_map) = supacloud_fs_authority::tenant_env::read_tenant_env(
+        state.auth_admin.tenants_dir(),
+        project_ref,
+    ) {
+        let ak = env_map
+            .get("S3_ACCESS_KEY_ID")
+            .or_else(|| env_map.get("S3_ACCESS_KEY"))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let sk = env_map
+            .get("S3_SECRET_ACCESS_KEY")
+            .or_else(|| env_map.get("S3_SECRET_KEY"))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        if let (Some(expected_ak), Some(secret)) = (ak, sk) {
+            if supacloud_runtime_core::security::constant_time_str_eq(expected_ak, access_key_id) {
+                return Some(secret.to_owned());
+            }
+        }
+    }
+    let global_ak = std::env::var("SUPACLOUD_S3_ACCESS_KEY_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let global_sk = std::env::var("SUPACLOUD_S3_SECRET_ACCESS_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    if let (Some(expected_ak), Some(secret)) = (global_ak, global_sk) {
+        if supacloud_runtime_core::security::constant_time_str_eq(expected_ak.trim(), access_key_id)
+        {
+            return Some(secret.trim().to_owned());
+        }
+    }
+    None
+}
+
+struct S3SigV4VerifyInput<'a> {
+    project_ref: &'a str,
+    method: &'a Method,
+    uri_path: &'a str,
+    raw_query: Option<&'a str>,
+    headers: &'a HeaderMap,
+    auth_header: &'a str,
+    max_bytes: u64,
+}
+
+async fn verify_s3_sigv4_request(
+    state: &DataGatewayState,
+    input: S3SigV4VerifyInput<'_>,
+    body: Body,
+) -> Result<Body, Response> {
+    use sha2::{Digest, Sha256};
+
+    let parsed =
+        crate::storage_security::parse_sigv4_authorization(input.auth_header).map_err(|e| {
+            storage_error(
+                StatusCode::FORBIDDEN,
+                &format!("Invalid S3 SigV4 authorization: {}", e.message),
+            )
+        })?;
+    if parsed.service != "s3" {
+        return Err(storage_error(
+            StatusCode::FORBIDDEN,
+            "SigV4 credential scope service must be s3",
+        ));
+    }
+    if !parsed.signed_headers.iter().any(|h| h == "host")
+        || !parsed.signed_headers.iter().any(|h| h == "x-amz-date")
+    {
+        return Err(storage_error(
+            StatusCode::FORBIDDEN,
+            "SigV4 SignedHeaders must include host and x-amz-date",
+        ));
+    }
+    let amz_date = input
+        .headers
+        .get("x-amz-date")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| v.starts_with(&parsed.date))
+        .ok_or_else(|| storage_error(StatusCode::FORBIDDEN, "Missing or mismatched x-amz-date"))?;
+    let req_epoch = parse_amz_date_epoch_secs(amz_date)
+        .ok_or_else(|| storage_error(StatusCode::FORBIDDEN, "Invalid x-amz-date format"))?;
+    let now = now_epoch_secs();
+    if now.abs_diff(req_epoch) > 900 {
+        return Err(storage_error(
+            StatusCode::FORBIDDEN,
+            "S3 SigV4 request timestamp outside allowed 15-minute skew",
+        ));
+    }
+
+    let Some(secret_key) =
+        resolve_tenant_s3_secret_key(state, input.project_ref, &parsed.access_key_id)
+    else {
+        return Err(storage_error(
+            StatusCode::FORBIDDEN,
+            "Invalid S3 access key ID",
+        ));
+    };
+
+    let declared_sha = input
+        .headers
+        .get("x-amz-content-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    let (payload_hash, next_body) = if declared_sha == Some("UNSIGNED-PAYLOAD") {
+        if !parsed
+            .signed_headers
+            .iter()
+            .any(|h| h == "x-amz-content-sha256")
+        {
+            return Err(storage_error(
+                StatusCode::FORBIDDEN,
+                "UNSIGNED-PAYLOAD requires x-amz-content-sha256 in SignedHeaders",
+            ));
+        }
+        ("UNSIGNED-PAYLOAD".to_owned(), body)
+    } else {
+        let cap = (input.max_bytes.min(64 * 1024 * 1024)) as usize;
+        let bytes = axum::body::to_bytes(body, cap).await.map_err(|_| {
+            storage_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "S3 signed payload exceeds inline verification limit",
+            )
+        })?;
+        let computed = hex::encode(Sha256::digest(&bytes));
+        if let Some(expected_hex) = declared_sha {
+            if !expected_hex.eq_ignore_ascii_case(&computed) {
+                return Err(storage_error(
+                    StatusCode::FORBIDDEN,
+                    "x-amz-content-sha256 digest mismatch",
+                ));
+            }
+        }
+        (computed, Body::from(bytes))
+    };
+
+    let mut canonical_headers = String::new();
+    for hname in &parsed.signed_headers {
+        let val = input
+            .headers
+            .get(hname.as_str())
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| {
+                storage_error(
+                    StatusCode::FORBIDDEN,
+                    &format!("Missing signed header: {hname}"),
+                )
+            })?;
+        let collapsed = val.split_whitespace().collect::<Vec<_>>().join(" ");
+        canonical_headers.push_str(hname);
+        canonical_headers.push(':');
+        canonical_headers.push_str(&collapsed);
+        canonical_headers.push('\n');
+    }
+    let signed_headers_line = parsed.signed_headers.join(";");
+    let canonical_uri = s3_uri_encode(input.uri_path, false);
+    let canonical_query = canonicalize_sigv4_query(input.raw_query);
+    let canonical_request = format!(
+        "{}{}{}{}{}{}{}{}{}{}{}",
+        input.method.as_str(),
+        "\n",
+        canonical_uri,
+        "\n",
+        canonical_query,
+        "\n",
+        canonical_headers,
+        "\n",
+        signed_headers_line,
+        "\n",
+        payload_hash,
+    );
+    let cr_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{}/{}/{}/aws4_request\n{cr_hash}",
+        parsed.date, parsed.region, parsed.service
+    );
+    if !crate::storage_security::verify_sigv4_signature(&secret_key, &parsed, &string_to_sign) {
+        return Err(storage_error(
+            StatusCode::FORBIDDEN,
+            "S3 SigV4 signature verification failed",
+        ));
+    }
+    Ok(next_body)
+}
+
 pub async fn s3_dispatch(
     State(state): State<Arc<DataGatewayState>>,
     Path((project_ref, rest)): Path<(String, String)>,
@@ -1404,6 +1732,7 @@ pub async fn s3_dispatch(
     let (parts, body) = req.into_parts();
     let method = parts.method;
     let headers = parts.headers;
+    let uri_path = parts.uri.path().to_owned();
     let query = parts.uri.query().map(str::to_owned);
     if rest.trim() == "credentials" {
         return Json(json!({
@@ -1433,18 +1762,35 @@ pub async fn s3_dispatch(
     if !auth.is_empty() && !auth.starts_with("AWS4-HMAC-SHA256") && !auth.starts_with("Bearer ") {
         return storage_error(StatusCode::FORBIDDEN, "Unsupported S3 authorization scheme");
     }
+    let Ok(tenant) = state.snapshots.resolve_active_tenant(&project_ref) else {
+        return storage_error(StatusCode::NOT_FOUND, "Project not found");
+    };
+    let (role, verified_body) = if auth.starts_with("AWS4-HMAC-SHA256") {
+        match verify_s3_sigv4_request(
+            &state,
+            S3SigV4VerifyInput {
+                project_ref: &project_ref,
+                method: &method,
+                uri_path: &uri_path,
+                raw_query: query.as_deref(),
+                headers: &headers,
+                auth_header: &auth,
+                max_bytes: tenant.storage_max_object_bytes,
+            },
+            body,
+        )
+        .await
+        {
+            Ok(b) => (ApiPrincipalRole::ServiceRole, b),
+            Err(resp) => return resp,
+        }
+    } else {
+        match storage_principal(&state, &tenant, &headers) {
+            Ok(r) => (r, body),
+            Err(err) => return map_gateway_err(err),
+        }
+    };
     if state.storage_upstream_url.trim().is_empty() {
-        let Ok(tenant) = state.snapshots.resolve_active_tenant(&project_ref) else {
-            return storage_error(StatusCode::NOT_FOUND, "Project not found");
-        };
-        let role = if auth.starts_with("AWS4-HMAC-SHA256") {
-            ApiPrincipalRole::ServiceRole
-        } else {
-            match storage_principal(&state, &tenant, &headers) {
-                Ok(r) => r,
-                Err(err) => return map_gateway_err(err),
-            }
-        };
         let trimmed = rest.trim_start_matches('/');
         return crate::storage_engine::handle_native_storage_request(
             &state,
@@ -1455,7 +1801,7 @@ pub async fn s3_dispatch(
             tenant.storage_max_object_bytes,
             trimmed,
             query.as_deref(),
-            body,
+            verified_body,
         )
         .await;
     }
@@ -1463,20 +1809,35 @@ pub async fn s3_dispatch(
     let target = format!("{upstream}/storage/v1/{rest}");
     let method_obj =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-    let mut req = state
-        .http
-        .request(method_obj, &target)
-        .header("x-supacloud-dataplane-hop", "1");
+    let mut req = apply_upstream_storage_auth(
+        state.auth_admin.tenants_dir(),
+        state.http.request(method_obj, &target),
+        &project_ref,
+        role,
+        if auth.starts_with("Bearer ") {
+            Some(auth.as_str())
+        } else {
+            None
+        },
+        if !apikey.is_empty() {
+            Some(apikey.as_str())
+        } else {
+            None
+        },
+    );
     let mut forwarded_headers = HeaderMap::new();
     sanitize_proxy_request_headers(&headers, &mut forwarded_headers);
     for (k, v) in &forwarded_headers {
-        if k.as_str().eq_ignore_ascii_case("x-supacloud-dataplane-hop") {
+        if k.as_str().eq_ignore_ascii_case("x-supacloud-dataplane-hop")
+            || k.as_str().eq_ignore_ascii_case("authorization")
+            || k.as_str().eq_ignore_ascii_case("apikey")
+        {
             continue;
         }
         req = req.header(k, v);
     }
     if !matches!(method, Method::GET | Method::HEAD) {
-        req = req.body(reqwest::Body::wrap_stream(body.into_data_stream()));
+        req = req.body(reqwest::Body::wrap_stream(verified_body.into_data_stream()));
     }
     match req.send().await {
         Ok(resp) => {
@@ -1535,151 +1896,5 @@ pub fn storage_compat_routes(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn signed_url_tokens_are_bound_to_path_and_expiry() {
-        let state = StorageCompatState::new(b"test-secret".to_vec(), 1024);
-        let token = state.sign("download:p:bucket:path:123:object");
-        assert!(state.verify_signature("download:p:bucket:path:123:object", &token));
-        assert!(!state.verify_signature("download:p:bucket:other:123:object", &token));
-        assert!(!state.verify_signature("download:p:bucket:path:123:object", "tampered"));
-    }
-
-    #[test]
-    fn stateless_signed_tokens_survive_restart_without_dashmap() {
-        let state1 = StorageCompatState::new(b"restart-secret".to_vec(), 1024);
-        let claims = StatelessSignedClaims {
-            kind: "download".to_owned(),
-            project_ref: "proj1234567890abcdef".to_owned(),
-            bucket: "avatars".to_owned(),
-            object_name: "u1/pic.png".to_owned(),
-            expires_at: now_epoch_secs() + 600,
-            scope: "object".to_owned(),
-            upsert: false,
-        };
-        let token = state1.mint_stateless_token(&claims);
-        // Simulate process restart with fresh empty DashMap
-        let state2 = StorageCompatState::new(b"restart-secret".to_vec(), 1024);
-        let verified = state2
-            .verify_stateless_token(&token)
-            .expect("stateless token verifies across restart");
-        assert_eq!(verified.project_ref, "proj1234567890abcdef");
-        assert_eq!(verified.bucket, "avatars");
-        assert_eq!(verified.object_name, "u1/pic.png");
-    }
-
-    fn test_tus_upload(id: &str, spool_path: PathBuf, updated_at: u64) -> TusUpload {
-        TusUpload {
-            id: id.to_owned(),
-            project_ref: "proj1234567890abcdef".to_owned(),
-            role: ApiPrincipalRole::Anon,
-            bucket: "avatars".to_owned(),
-            object_name: "file.txt".to_owned(),
-            content_type: "text/plain".to_owned(),
-            cache_control: "3600".to_owned(),
-            upsert: false,
-            total_size: 10,
-            offset: 0,
-            spool_path,
-            authorization: None,
-            apikey: None,
-            state: "pending".to_owned(),
-            created_at: updated_at,
-            updated_at,
-        }
-    }
-
-    #[tokio::test]
-    async fn cleanup_reclaims_expired_tus_spools_and_signed_records() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let spool_dir = tmp.path().join("spool");
-        tokio::fs::create_dir_all(&spool_dir).await.unwrap();
-        let mut state = StorageCompatState::new(b"cleanup-secret".to_vec(), 1024);
-        state.tus_spool_dir = spool_dir.clone();
-        state.tus_upload_ttl_secs = 60;
-
-        let now = now_epoch_secs();
-        let stale_path = spool_dir.join("stale.part");
-        let fresh_path = spool_dir.join("fresh.part");
-        tokio::fs::write(&stale_path, b"old").await.unwrap();
-        tokio::fs::write(&fresh_path, b"new").await.unwrap();
-        state.tus_uploads.insert(
-            "stale".to_owned(),
-            test_tus_upload("stale", stale_path.clone(), now.saturating_sub(120)),
-        );
-        state.tus_uploads.insert(
-            "fresh".to_owned(),
-            test_tus_upload("fresh", fresh_path.clone(), now),
-        );
-        state.signed_urls.insert(
-            "old-url".to_owned(),
-            SignedTokenRecord {
-                token: "old-url".to_owned(),
-                project_ref: "proj1234567890abcdef".to_owned(),
-                bucket: "avatars".to_owned(),
-                object_name: "file.txt".to_owned(),
-                expires_at: now.saturating_sub(1),
-                scope: "object".to_owned(),
-            },
-        );
-        state.signed_uploads.insert(
-            "live-upload".to_owned(),
-            SignedUploadRecord {
-                token: "live-upload".to_owned(),
-                project_ref: "proj1234567890abcdef".to_owned(),
-                bucket: "avatars".to_owned(),
-                object_name: "file.txt".to_owned(),
-                upsert: false,
-                expires_at: now + 60,
-            },
-        );
-
-        let report = state.cleanup_expired_storage_state(now).await;
-        assert_eq!(report.expired_uploads, 1);
-        assert_eq!(report.expired_signed_records, 1);
-        assert_eq!(report.removed_spool_files, 1);
-        assert!(!state.tus_uploads.contains_key("stale"));
-        assert!(state.tus_uploads.contains_key("fresh"));
-        assert!(!state.signed_urls.contains_key("old-url"));
-        assert!(state.signed_uploads.contains_key("live-upload"));
-        assert!(!stale_path.exists());
-        assert!(fresh_path.exists());
-    }
-
-    #[tokio::test]
-    async fn cleanup_removes_orphan_spool_files_but_keeps_non_part_files() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let spool_dir = tmp.path().join("spool");
-        tokio::fs::create_dir_all(&spool_dir).await.unwrap();
-        let orphan = spool_dir.join("orphan.part");
-        let keep = spool_dir.join("keep.txt");
-        tokio::fs::write(&orphan, b"orphan").await.unwrap();
-        tokio::fs::write(&keep, b"keep").await.unwrap();
-        let mut state = StorageCompatState::new(b"cleanup-secret".to_vec(), 1024);
-        state.tus_spool_dir = spool_dir;
-        state.tus_upload_ttl_secs = 0;
-        let report = state.cleanup_expired_storage_state(now_epoch_secs()).await;
-        assert_eq!(report.expired_uploads, 0);
-        assert_eq!(report.removed_spool_files, 1);
-        assert!(!orphan.exists());
-        assert!(keep.exists());
-    }
-
-    #[test]
-    fn parses_tus_metadata_header() {
-        let meta = parse_tus_metadata(
-            "bucketName YXZhdGFycw==,objectName ZGlyL2ZpbGUudHh0,contentType dGV4dC9wbGFpbg==",
-        );
-        assert_eq!(meta.get("bucketName").map(String::as_str), Some("avatars"));
-        assert_eq!(
-            meta.get("objectName").map(String::as_str),
-            Some("dir/file.txt")
-        );
-        assert_eq!(
-            meta.get("contentType").map(String::as_str),
-            Some("text/plain")
-        );
-    }
-}
+#[path = "storage_compat_tests.rs"]
+mod tests;

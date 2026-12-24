@@ -52,8 +52,7 @@ import {
   isEdgeRuntimePreheatIdentity,
   type EdgeRuntimePreheatIdentity,
 } from "./preheat-attestation";
-
-const { parentPort } = require("node:worker_threads") as typeof import("node:worker_threads");
+import { parentPort, type MessagePort } from "node:worker_threads";
 import {
   assertTrustedFunctionArtifact,
   withTrustedFunctionArtifact,
@@ -252,6 +251,13 @@ function invalidateCachedModules(predicate: (entry: ModuleCacheEntry) => boolean
   return invalidated;
 }
 
+/**
+ * Bytecode-only host runtime isolation boundary:
+ * `worker-executor.ts` runs inside the isolated Edge Runtime Worker thread (`--compile --bytecode`)
+ * and dynamically loads SHA-256-attested tenant Function bundles (`file://` or cached bytecode
+ * entries) after installing OS/global capability guards. Generated Function and Application
+ * bundles themselves remain 100% zero-eval and zero-dynamic-import.
+ */
 async function importModuleHandler(importUrl: string): Promise<unknown> {
   const moduleNamespace = await import(importUrl) as Record<string, unknown>;
   return moduleNamespace.default
@@ -798,7 +804,7 @@ function isParentMessage(message: unknown): message is ParentMessage {
   return isExecuteMessage(candidate);
 }
 
-function postToParent(message: unknown, transferList: (ArrayBuffer | import("node:worker_threads").MessagePort)[] = []) {
+function postToParent(message: unknown, transferList: (ArrayBuffer | MessagePort)[] = []) {
   if (retiring) return;
   parentPort!.postMessage(message, transferList);
 }

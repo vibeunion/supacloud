@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { CommandError, type CommandIdentity, type DurableCommandReceipt } from "@supacloud/contracts";
-import { createLiteDevHost, createLiteModelBridge, createModelHost, createModelSlicePort, isApplicationHost, assertApplicationHost, type CompiledRouteRegistrar, type ModelHostPrincipal } from "./index";
+import { createInMemoryModelDatabase, createLiteDevHost, createLiteModelBridge, createModelHost, createModelSlicePort, createStaticModelDelegateMap, isApplicationHost, assertApplicationHost, type CompiledRouteRegistrar, type ModelHostPrincipal } from "./index";
 
 test("createModelHost verifies actor, re-resolves principal on bind, handles worker, and disposes", async () => {
   let disposed = false;
@@ -1032,4 +1032,51 @@ test("createJobSlicePort supports exponential backoff retries, DLQ replay, pgmq 
   expect(processedCount).toBe(1);
   expect(rows[0]!.status).toBe("completed");
   expect((rows[0]!.logs as string[]).some((l) => l.includes("replayed from dlq"))).toBe(true);
+});
+
+test("pureAot / static model delegate maps avoid Proxy and __SUPACLOUD_PURE_AOT__ dead-code-eliminates new Proxy from @supacloud/host", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { resolve } = await import("node:path");
+
+  const staticMap = createStaticModelDelegateMap(["orders", "audit_logs"], (model) => ({ name: model }));
+  expect(Object.getPrototypeOf(staticMap)).toBeNull();
+  expect(Object.isFrozen(staticMap)).toBe(true);
+  expect(Object.keys(staticMap)).toEqual(["orders", "audit_logs"]);
+  expect((staticMap["orders"] as { name: string }).name).toBe("orders");
+  expect(staticMap["undeclared"]).toBeUndefined();
+  expect(() => createStaticModelDelegateMap(["__proto__"], () => ({}))).toThrow(/Invalid model identifier/);
+
+  // pureAot without explicit models list fails closed rather than falling back to new Proxy
+  expect(() => createInMemoryModelDatabase({ pureAot: true })).toThrow(/Pure AOT model-host mode/);
+  expect(() =>
+    createLiteModelBridge({
+      liteUrl: "http://127.0.0.1:54321",
+      bridgeToken: "bridge-secret",
+      pureAot: true,
+    }),
+  ).toThrow(/Pure AOT model-host mode/);
+
+  const memDb = createInMemoryModelDatabase({ models: ["orders"], pureAot: true });
+  const scoped = memDb.forIdentity({ id: "u1", tenantId: "t1" });
+  const scopedModels = scoped.models as Record<string, unknown>;
+  expect(Object.keys(scopedModels)).toEqual(["orders"]);
+  expect(scopedModels["unlisted"]).toBeUndefined();
+
+  // Verify elysia/src/model-host.ts is deduplicated with zero Proxy occurrences
+  const elysiaModelHostSource = await readFile(resolve(import.meta.dir, "model-host.ts"), "utf8");
+  expect(/\bnew\s+Proxy\b/u.test(elysiaModelHostSource)).toBe(false);
+
+  // Verify Bun.build with __SUPACLOUD_PURE_AOT__=true dead-code-eliminates `new Proxy` completely from host/src/model-host.ts
+  const hostModelHostEntry = resolve(import.meta.dir, "../../host/src/model-host.ts");
+  const pureAotBuild = await Bun.build({
+    entrypoints: [hostModelHostEntry],
+    target: "bun",
+    format: "esm",
+    define: { __SUPACLOUD_PURE_AOT__: "true" },
+    minify: { syntax: true, whitespace: false, identifiers: false },
+    external: ["@supacloud/contracts", "@supacloud/commands", "@supacloud/app", "@supacloud/app/*", "effect", "jose", "typebox"],
+  });
+  expect(pureAotBuild.success).toBe(true);
+  const bundledHostCode = await pureAotBuild.outputs[0]!.text();
+  expect(/\bnew\s+Proxy\s*\(/u.test(bundledHostCode)).toBe(false);
 });

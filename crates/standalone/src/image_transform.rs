@@ -7,32 +7,67 @@
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView, ImageFormat};
+use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
 use supacloud_dataplane_core::storage_helpers::{ImageResizeMode, ImageTransformSpec};
+
+pub const MAX_DECODE_DIMENSION: u32 = 8_192;
+pub const MAX_OUTPUT_DIMENSION: u32 = 4_096;
+pub const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
 pub struct TransformedImage {
     pub bytes: Vec<u8>,
     pub content_type: &'static str,
 }
 
+fn decode_with_limits(raw_bytes: &[u8], fmt: Option<ImageFormat>) -> Result<DynamicImage, String> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+
+    let mut reader = ImageReader::new(Cursor::new(raw_bytes));
+    match fmt {
+        Some(f) => reader.set_format(f),
+        None => {
+            reader = reader
+                .with_guessed_format()
+                .map_err(|e| format!("Failed to inspect image header: {e}"))?;
+        }
+    }
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|e| format!("Failed to decode source image within resource limits: {e}"))
+}
+
 /// Applies `spec` (`width`, `height`, `resize`, `quality`, `format`) to `raw_bytes`
-/// in-memory using pure-Rust decoders and encoders.
+/// in-memory using pure-Rust decoders with strict dimension & allocation limits.
 pub fn transform_image_bytes(
     raw_bytes: &[u8],
     source_mime: &str,
     spec: &ImageTransformSpec,
 ) -> Result<TransformedImage, String> {
+    if spec
+        .width
+        .is_some_and(|w| w == 0 || w > MAX_OUTPUT_DIMENSION)
+        || spec
+            .height
+            .is_some_and(|h| h == 0 || h > MAX_OUTPUT_DIMENSION)
+    {
+        return Err(format!(
+            "Requested transform dimensions exceed {MAX_OUTPUT_DIMENSION}px limit"
+        ));
+    }
     let detected_fmt = image::guess_format(raw_bytes)
         .ok()
         .or_else(|| mime_to_image_format(source_mime));
 
     let img = match detected_fmt {
-        Some(fmt) => image::load_from_memory_with_format(raw_bytes, fmt)
-            .or_else(|_| image::load_from_memory(raw_bytes)),
-        None => image::load_from_memory(raw_bytes),
-    }
-    .map_err(|e| format!("Failed to decode source image: {e}"))?;
+        Some(fmt) => decode_with_limits(raw_bytes, Some(fmt))
+            .or_else(|_| decode_with_limits(raw_bytes, None)),
+        None => decode_with_limits(raw_bytes, None),
+    }?;
 
     let (src_w, src_h) = img.dimensions();
     let resized = apply_resize(img, src_w, src_h, spec);

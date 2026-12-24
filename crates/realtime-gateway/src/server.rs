@@ -65,24 +65,11 @@ async fn require_control_token(
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let presented = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    let Some(token) = presented else {
+    if !supacloud_runtime_core::security::verify_required_bearer_token(
+        request.headers(),
+        Some(state.control_token.as_str()),
+    ) {
         return Err(StatusCode::UNAUTHORIZED);
-    };
-    let raw_token_ok = !state.control_token.is_empty() && token == state.control_token;
-    if !raw_token_ok {
-        let jwt_ok = state
-            .registry
-            .verify_jwt(token, None)
-            .and_then(|claims| claims.role)
-            .is_some_and(|role| role == "supabase_admin" || role == "service_role");
-        if !jwt_ok {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
     }
     Ok(next.run(request).await)
 }
@@ -245,7 +232,13 @@ async fn register_tenant(State(state): State<AppState>, Json(payload): Json<Valu
 }
 
 async fn list_tenants(State(state): State<AppState>) -> impl IntoResponse {
-    Json(state.registry.list())
+    let redacted: Vec<TenantConfig> = state
+        .registry
+        .list()
+        .into_iter()
+        .map(|tenant| tenant.redacted())
+        .collect();
+    Json(redacted)
 }
 
 async fn get_tenant(
@@ -255,13 +248,14 @@ async fn get_tenant(
     state
         .registry
         .get(&id)
-        .map(Json)
+        .map(|tenant| Json(tenant.redacted()))
         .ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn delete_tenant(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
     info!(id = %id, "Removing tenant from Realtime Gateway");
     state.pg_manager.stop_listener(&id);
+    authorize::evict_tenant_authz_pool(&id);
     state.crdt_hub.evict_tenant(&id).await;
     state.shape_hub.evict_tenant(&id).await;
     let removed = state.registry.remove(&id);
@@ -302,6 +296,7 @@ async fn update_tenant(
             .into_response();
     }
     info!(id = %tenant.id, "Updating tenant in native Realtime Gateway");
+    authorize::evict_tenant_authz_pool(&tenant.id);
     state.pg_manager.start_listener(tenant.clone());
     state.registry.register(tenant);
     (
@@ -974,13 +969,14 @@ async fn handle_client_message(
                     .filter(|role| !role.is_empty())
                     .unwrap_or("anon")
                     .to_owned();
-                hub.update_connection_auth(conn_id, role, claims.clone());
+                hub.update_connection_auth(conn_id, role.clone(), claims.clone());
                 let subscription_ids = hub.subscription_db_ids(conn_id);
                 if let Err(error) =
                     subscriptions::update_claims(&tenant, &subscription_ids, &claims).await
                 {
                     warn!(conn_id = %conn_id, error = %error, "Failed to update realtime.subscription claims");
                 }
+                reauthorize_private_channels(state, tenant_id, conn_id, &role, &claims).await;
                 true
             }
             None => false,
@@ -1284,5 +1280,79 @@ mod tests {
         );
         let messages = deliver(&frame).await;
         assert!(messages.iter().all(|message| message.event != "phx_reply"));
+    }
+
+    #[tokio::test]
+    async fn access_token_refresh_reauthorizes_private_channels_fail_closed() {
+        let secret = "refresh-access-token-test-secret-at-least-32-chars";
+        let registry = TenantRegistry::new(None);
+        registry.register(
+            TenantConfig::from_registration(json!({
+                "id": "tenant",
+                "jwt_secret": secret,
+                "db_host": "127.0.0.1",
+                "db_port": 9,
+                "db_name": "unreachable_db"
+            }))
+            .unwrap(),
+        );
+        let hub = ChannelHub::new();
+        let (tx, mut rx) = mpsc::channel(crate::broadcast::CONN_OUTBOX_CAPACITY);
+        hub.add_connection("conn".into(), "tenant".into(), "authenticated".into(), tx);
+        hub.subscribe(
+            "conn",
+            "tenant",
+            "realtime:private-room",
+            TopicSubscriptionConfig {
+                join_ref: Some("1".into()),
+                broadcast_self: false,
+                broadcast_ack: false,
+                presence_key: None,
+                presence_enabled: false,
+                crdt_enabled: false,
+                crdt_lease: None,
+                private: true,
+                can_broadcast: true,
+                postgres_changes: Vec::new(),
+            },
+        );
+        assert!(hub.can_broadcast("conn", "realtime:private-room"));
+
+        let state = AppState {
+            registry,
+            hub: hub.clone(),
+            pg_manager: PostgresListenerManager::new(hub.clone()),
+            crdt_hub: CrdtRoomHub::new(),
+            shape_hub: ShapeStreamHub::new(),
+            control_token: "control".into(),
+        };
+
+        let token = hs256_token(secret, "authenticated", "u2");
+        let refresh_msg = PhoenixV2Message {
+            join_ref: Some("1".into()),
+            reference: Some("2".into()),
+            topic: "realtime:private-room".into(),
+            event: "access_token".into(),
+            payload: json!({ "access_token": token }),
+            raw_binary: None,
+        };
+        handle_client_message(&state, "tenant", "conn", refresh_msg).await;
+
+        assert!(
+            !hub.can_broadcast("conn", "realtime:private-room"),
+            "private channel must revoke broadcast permission when reauthorization fails closed"
+        );
+        let mut saw_revocation_err = false;
+        while let Ok(msg) = rx.try_recv() {
+            if msg.event == "phx_reply"
+                && msg.payload["status"] == "error"
+                && msg.payload["response"]["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("Unauthorized after access_token refresh"))
+            {
+                saw_revocation_err = true;
+            }
+        }
+        assert!(saw_revocation_err);
     }
 }

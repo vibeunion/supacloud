@@ -546,27 +546,94 @@ fn extract_raw_credential(headers: &HeaderMap) -> Option<&str> {
         })
 }
 
+fn authorize_project_privileged_route(
+    state: &DataGatewayState,
+    headers: &HeaderMap,
+    project_ref: &str,
+    required_scope: &str,
+) -> Result<(), Response> {
+    if supacloud_runtime_core::security::verify_required_internal_request(
+        headers,
+        state.internal_token.as_deref(),
+    ) {
+        return Ok(());
+    }
+    let now = current_epoch_ms();
+    if let Some(ref cap_secret) = state.platform_capability_secret {
+        let cap_candidate = headers
+            .get("x-supacloud-capability")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| {
+                        s.strip_prefix("Bearer ")
+                            .or_else(|| s.strip_prefix("bearer "))
+                    })
+                    .map(str::trim)
+            });
+        if let Some(tok) = cap_candidate {
+            if supacloud_runtime_core::security::verify_platform_capability(
+                tok,
+                cap_secret,
+                Some(project_ref),
+                required_scope,
+                now,
+            )
+            .is_ok()
+            {
+                return Ok(());
+            }
+        }
+    }
+    let Some(raw_cred) = extract_raw_credential(headers).filter(|s| !s.trim().is_empty()) else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error_code": "UNAUTHORIZED", "message": "Missing project credentials" })),
+        )
+            .into_response());
+    };
+    let tenant = state
+        .snapshots
+        .resolve_active_tenant(project_ref)
+        .map_err(map_gateway_err)?;
+    let role = crate::gateway::authenticate_credential_with_verifier(
+        &tenant,
+        raw_cred,
+        &state.jwt_verifier,
+        state.jwt_secret_fallback.as_deref(),
+        now,
+    )
+    .map_err(map_gateway_err)?;
+    if role != supacloud_contracts::ApiPrincipalRole::ServiceRole {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error_code": "FORBIDDEN",
+                "message": "Privileged project route requires service_role or platform capability"
+            })),
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
 async fn reload_snapshot(
     State(state): State<Arc<DataGatewayState>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(expected) = &state.internal_token {
-        let ok = verify_internal_auth_header(
-            headers
-                .get("x-supacloud-internal-auth")
-                .and_then(|v| v.to_str().ok()),
-            headers
-                .get(axum::http::header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok()),
-            expected,
-        );
-        if !ok {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error": "UNAUTHORIZED"})),
-            )
-                .into_response();
-        }
+    if !supacloud_runtime_core::security::verify_required_internal_request(
+        &headers,
+        state.internal_token.as_deref(),
+    ) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "UNAUTHORIZED"})),
+        )
+            .into_response();
     }
     match state.snapshots.reload_from_disk() {
         Ok(generation) => {
@@ -591,18 +658,31 @@ async fn reload_snapshot(
 async fn get_slo_window(
     State(state): State<Arc<DataGatewayState>>,
     Path(project_ref): Path<String>,
-) -> impl IntoResponse {
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) =
+        authorize_project_privileged_route(&state, &headers, &project_ref, "slo:read")
+    {
+        return resp;
+    }
     (
         StatusCode::OK,
         Json(state.telemetry.slo_snapshot(&project_ref)),
     )
+        .into_response()
 }
 
 async fn stream_tail(
     State(state): State<Arc<DataGatewayState>>,
     Path(project_ref): Path<String>,
+    headers: HeaderMap,
     Query(query): Query<TailQuery>,
 ) -> Response {
+    if let Err(resp) =
+        authorize_project_privileged_route(&state, &headers, &project_ref, "logs:tail")
+    {
+        return resp;
+    }
     let slug_filter = query.slug.clone();
     let min_status = query.min_status;
     let receiver = state.telemetry.subscribe();
@@ -657,8 +737,32 @@ async fn stream_tail(
 async fn create_dev_session(
     State(state): State<Arc<DataGatewayState>>,
     Path(project_ref): Path<String>,
-    Json(input): Json<RegisterDevSessionInput>,
+    headers: HeaderMap,
+    Json(mut input): Json<RegisterDevSessionInput>,
 ) -> Response {
+    if let Err(resp) =
+        authorize_project_privileged_route(&state, &headers, &project_ref, "dev_session:manage")
+    {
+        return resp;
+    }
+    if let Ok(env_map) = supacloud_fs_authority::tenant_env::read_tenant_env(
+        state.auth_admin.tenants_dir(),
+        &project_ref,
+    ) {
+        if let Some(bound_env) = env_map
+            .get("ENVIRONMENT_ID")
+            .or_else(|| env_map.get("SUPACLOUD_ENV"))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            input.environment_id = bound_env.to_owned();
+        }
+    }
+    match crate::gateway::resolve_and_validate_dev_session_origin(&input.upstream_origin).await {
+        Ok(clean_origin) => input.upstream_origin = clean_origin,
+        Err(err) => return map_gateway_err(err),
+    }
     match state
         .dev_sessions
         .register(&project_ref, input, current_epoch_ms())
@@ -671,7 +775,13 @@ async fn create_dev_session(
 async fn heartbeat_dev_session(
     State(state): State<Arc<DataGatewayState>>,
     Path((project_ref, session_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) =
+        authorize_project_privileged_route(&state, &headers, &project_ref, "dev_session:manage")
+    {
+        return resp;
+    }
     match state
         .dev_sessions
         .heartbeat(&project_ref, &session_id, 900, current_epoch_ms())
@@ -688,7 +798,13 @@ async fn heartbeat_dev_session(
 async fn revoke_dev_session(
     State(state): State<Arc<DataGatewayState>>,
     Path((project_ref, session_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) =
+        authorize_project_privileged_route(&state, &headers, &project_ref, "dev_session:manage")
+    {
+        return resp;
+    }
     let removed = state.dev_sessions.revoke(&project_ref, &session_id);
     (StatusCode::OK, Json(json!({ "revoked": removed }))).into_response()
 }

@@ -1,5 +1,4 @@
 import { Type } from "typebox";
-import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 
 const closed = { additionalProperties: false } as const;
 
@@ -237,9 +236,94 @@ export function normalizeEdgeRuntimeCompatFlags(
   return [...seen].sort();
 }
 
-const checkEdgeRuntimeCompatConfig = createPrecompiledTypeBoxCheck(EdgeRuntimeCompatConfigSchema);
-const checkDeliveryFunctionRuntimeCompat = createPrecompiledTypeBoxCheck(DeliveryFunctionRuntimeCompatSchema);
-const checkEdgeRuntimeHostCompatDescriptor = createPrecompiledTypeBoxCheck(EdgeRuntimeHostCompatDescriptorSchema);
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidCompatEpochValue(value: unknown): value is number {
+  return typeof value === "number"
+    && Number.isSafeInteger(value)
+    && value >= 1
+    && value <= MAX_EDGE_RUNTIME_COMPAT_EPOCH;
+}
+
+function isValidUniqueCompatFlagArray(
+  value: unknown,
+  minItems: number,
+  maxItems: number,
+): value is EdgeRuntimeCompatFlag[] {
+  if (!Array.isArray(value) || value.length < minItems || value.length > maxItems) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!isEdgeRuntimeCompatFlag(item) || seen.has(item)) {
+      return false;
+    }
+    seen.add(item);
+  }
+  return true;
+}
+
+function checkEdgeRuntimeCompatConfig(value: unknown): value is EdgeRuntimeCompatConfig {
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.keys(value)) {
+    if (key !== "compat_epoch" && key !== "compat_flags") return false;
+  }
+  if (!isValidCompatEpochValue(value["compat_epoch"])) return false;
+  if (
+    value["compat_flags"] !== undefined
+    && !isValidUniqueCompatFlagArray(value["compat_flags"], 0, 32)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function checkDeliveryFunctionRuntimeCompat(
+  value: unknown,
+): value is DeliveryFunctionRuntimeCompat {
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.keys(value)) {
+    if (key !== "compatEpoch" && key !== "compatFlags") return false;
+  }
+  if (!isValidCompatEpochValue(value["compatEpoch"])) return false;
+  if (
+    value["compatFlags"] !== undefined
+    && !isValidUniqueCompatFlagArray(value["compatFlags"], 0, 32)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function checkEdgeRuntimeHostCompatDescriptor(
+  value: unknown,
+): value is EdgeRuntimeHostCompatDescriptor {
+  if (!isPlainObject(value)) return false;
+  const allowedKeys = new Set([
+    "schema",
+    "min_supported_epoch",
+    "max_supported_epoch",
+    "current_epoch",
+    "deprecated_below_epoch",
+    "supported_flags",
+  ]);
+  for (const key of Object.keys(value)) {
+    if (!allowedKeys.has(key)) return false;
+  }
+  return value["schema"] === EDGE_RUNTIME_COMPAT_SCHEMA
+    && isValidCompatEpochValue(value["min_supported_epoch"])
+    && isValidCompatEpochValue(value["max_supported_epoch"])
+    && isValidCompatEpochValue(value["current_epoch"])
+    && (value["deprecated_below_epoch"] === null
+      || isValidCompatEpochValue(value["deprecated_below_epoch"]))
+    && isValidUniqueCompatFlagArray(
+      value["supported_flags"],
+      EDGE_RUNTIME_COMPAT_FLAGS.length,
+      EDGE_RUNTIME_COMPAT_FLAGS.length,
+    );
+}
 
 export function parseEdgeRuntimeCompatConfig(value: unknown): EdgeRuntimeCompatConfig {
   if (!checkEdgeRuntimeCompatConfig(value)) {

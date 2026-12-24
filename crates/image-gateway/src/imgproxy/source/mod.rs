@@ -121,6 +121,17 @@ pub fn build_http_client(config: &ImgproxyConfig) -> Result<Client, GatewayError
     )
 }
 
+pub fn build_media_http_client(
+    config: &ImgproxyConfig,
+    timeout_ms: u64,
+) -> Result<Client, GatewayError> {
+    build_http_client_with_timeout(config, Some(Duration::from_millis(timeout_ms.max(1_000))))
+}
+
+pub fn is_source_ip_blocked(ip: IpAddr, config: &ImgproxyConfig) -> bool {
+    is_blocked_ip(ip, &SsrfPolicy::from(config))
+}
+
 pub fn build_stream_http_client(config: &ImgproxyConfig) -> Result<Client, GatewayError> {
     build_http_client_with_timeout(config, None)
 }

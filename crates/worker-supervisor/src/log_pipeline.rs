@@ -129,9 +129,17 @@ fn redact_scheme_dsns(input: &str) -> String {
     ];
     let mut current = input.to_owned();
     for scheme in SCHEMES {
-        let lower = current.to_ascii_lowercase();
-        if let Some(pos) = lower.find(scheme) {
-            let prefix_name = scheme.trim_end_matches("://");
+        let prefix_name = scheme.trim_end_matches("://");
+        let mut guard = 0usize;
+        loop {
+            guard += 1;
+            if guard > 128 {
+                break;
+            }
+            let lower = current.to_ascii_lowercase();
+            let Some(pos) = lower.find(scheme) else {
+                break;
+            };
             let after = &current[pos..];
             let end = after
                 .find(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '"' || c == '\'')
@@ -730,7 +738,9 @@ impl LogPipelineRuntime {
                                                 st.journal_cursor = Some(new_cursor);
                                                 st.clone()
                                             };
-                                            let _ = save_collector_state_atomic(&self.cfg.state_file, &snapshot);
+                                            if let Err(err) = save_collector_state_atomic(&self.cfg.state_file, &snapshot) {
+                                                warn!(path = %self.cfg.state_file.display(), error = %err, "Failed to persist journal collector cursor state");
+                                            }
                                         }
                                     }
                                 }
@@ -747,7 +757,9 @@ impl LogPipelineRuntime {
                     st.journal_cursor = None;
                     st.clone()
                 };
-                let _ = save_collector_state_atomic(&self.cfg.state_file, &snapshot);
+                if let Err(err) = save_collector_state_atomic(&self.cfg.state_file, &snapshot) {
+                    warn!(path = %self.cfg.state_file.display(), error = %err, "Failed to persist reset journal cursor state");
+                }
             }
             tokio::select! {
                 _ = cancel.cancelled() => break,
@@ -769,7 +781,9 @@ impl LogPipelineRuntime {
                     if !events.is_empty() && self.ingest_victorialogs(&events).await.is_ok() {
                         self.metrics.function_events_ingested.fetch_add(events.len() as u64, Ordering::Relaxed);
                         *self.state.lock() = next_state.clone();
-                        let _ = save_collector_state_atomic(&self.cfg.state_file, &next_state);
+                        if let Err(err) = save_collector_state_atomic(&self.cfg.state_file, &next_state) {
+                            warn!(path = %self.cfg.state_file.display(), error = %err, "Failed to persist function log offsets state");
+                        }
                     }
                 }
             }
@@ -978,10 +992,11 @@ mod tests {
 
     #[test]
     fn redacts_tokens_dsns_and_inline_jwts_and_parses_systemd_units() {
-        let sample = "Authorization: Bearer super_secret_123 db=postgresql://postgres:pw@10.0.0.5:5432/app jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlX3BhcnRfdGVzdA";
+        let sample = "Authorization: Bearer super_secret_123 db1=postgresql://postgres:pw1@10.0.0.5:5432/app db2=postgresql://admin:pw2@10.0.0.6:5432/replica jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlX3BhcnRfdGVzdA";
         let clean = redact_log_message(sample);
         assert!(!clean.contains("super_secret_123"));
-        assert!(!clean.contains("postgres:pw"));
+        assert!(!clean.contains("postgres:pw1"));
+        assert!(!clean.contains("admin:pw2"));
         assert!(!clean.contains("eyJhbGciOiJIUzI1NiJ9"));
         assert!(clean.contains("[REDACTED]"));
 

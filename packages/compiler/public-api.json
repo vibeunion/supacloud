@@ -1126,7 +1126,7 @@
     {
       "name": "EdgeBundleArtifact",
       "kind": "type",
-      "signature": "export interface EdgeBundleArtifact {\n    readonly slug: string;\n    readonly code: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly runtimeCompat: EdgeRuntimeCompatConfig;\n    readonly resolvedCompatFlags: ResolvedEdgeRuntimeCompatFlags;\n    readonly outfile?: string;\n}"
+      "signature": "export interface EdgeBundleArtifact {\n    readonly slug: string;\n    readonly code: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly zeroEvalVerified: boolean;\n    readonly legacyEvalOptOut?: true;\n    readonly runtimeCompat: EdgeRuntimeCompatConfig;\n    readonly resolvedCompatFlags: ResolvedEdgeRuntimeCompatFlags;\n    readonly outfile?: string;\n}"
     },
     {
       "name": "EdgeBundleOptions",
@@ -2926,7 +2926,7 @@
     {
       "name": "SupacloudCompilerBinaryOptions",
       "kind": "type",
-      "signature": "export interface SupacloudCompilerBinaryOptions {\n    readonly outfile: string;\n    readonly cliEntrypoint?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly target?: string;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly bunExecutable?: string;\n}"
+      "signature": "export interface SupacloudCompilerBinaryOptions {\n    readonly outfile: string;\n    readonly cliEntrypoint?: string;\n    readonly mode?: \"bytecode\";\n    readonly target?: string;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly bunExecutable?: string;\n}"
     },
     {
       "name": "SupaCloudConfig",

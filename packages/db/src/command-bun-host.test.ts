@@ -104,5 +104,59 @@ test("createBunCommandDatabase and createBunReadDatabase emit sanitized SQL span
   expect(spans[1]).toMatchObject({ operation: "SELECT", ok: true, parameterCount: 1, inTransaction: true, traceparent });
   expect(JSON.stringify(spans)).not.toContain("private-secret");
   expect(extractSqlOperation("  /* note */ -- comment\n  with cte as (select 1) select * from cte")).toBe("WITH");
+
+  executed.length = 0;
+  const rlsReadDb = createBunReadDatabase(fakePool, 2500, {
+    localRole: "authenticated",
+    jwtClaims: { sub: "user-42", role: "authenticated" },
+    traceparent,
+  });
+  await rlsReadDb.query("SELECT id FROM orders WHERE id = $1", ["ord-42"]);
+  expect(executed[0]?.text).toBe(BUN_SESSION_SQL.setReadOnlyTransaction);
+  expect(executed[1]?.text).toBe('SET LOCAL ROLE "authenticated"');
+  expect(executed[2]?.text).toBe(BUN_SESSION_SQL.setSessionContext);
+  expect(executed[2]?.params).toEqual([
+    "2500",
+    '{"sub":"user-42","role":"authenticated"}',
+    traceparent,
+  ]);
 });
+
+test("createBunRealtimeDirtyHub aborts in-flight RLS read on close()", async () => {
+  const { createBunRealtimeDirtyHub } = await import("./command-bun");
+  const hub = createBunRealtimeDirtyHub({} as unknown as SQL, {
+    enablePgListen: false,
+    coalesceWindowMs: 0,
+  });
+
+  let observedSignal: AbortSignal | undefined;
+  let readStartedResolve!: () => void;
+  const readStarted = new Promise<void>((resolve) => {
+    readStartedResolve = resolve;
+  });
+
+  const subIter = hub.subscribe({
+    tenantId: "t1",
+    topic: "orders",
+    rlsScopeKey: "authenticated:u1",
+    emitInitialRead: true,
+    read: async (sig) => {
+      observedSignal = sig;
+      readStartedResolve();
+      return await new Promise<string>((_res, rej) => {
+        sig.addEventListener("abort", () => rej(new Error("aborted")), { once: true });
+      });
+    },
+  });
+
+  const nextPromise = subIter.next();
+  await readStarted;
+  expect(observedSignal?.aborted).toBe(false);
+  await hub.close();
+  expect(observedSignal?.aborted).toBe(true);
+  const doneRes = await nextPromise;
+  expect(doneRes.done).toBe(true);
+});
+
+
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SQL, type SQL as SQLType } from "bun";
 import type { CommandDatabase } from "./command-adapter";
 
@@ -266,27 +267,401 @@ export function createBunCommandDatabase(sql: SQL, options?: BunCommandDatabaseO
   };
 }
 
+type StaticSqlToken = {
+  readonly kind: "word" | "ident" | "literal" | "symbol";
+  readonly upper: string;
+  readonly depth: number;
+};
+
+const STATIC_READ_ROOT_KEYWORDS = new Set(["SELECT", "VALUES", "TABLE"]);
+
+const FORBIDDEN_READ_SQL_KEYWORDS = new Set([
+  "INSERT",
+  "UPDATE",
+  "DELETE",
+  "MERGE",
+  "UPSERT",
+  "INTO",
+  "CREATE",
+  "ALTER",
+  "DROP",
+  "TRUNCATE",
+  "GRANT",
+  "REVOKE",
+  "COPY",
+  "CALL",
+  "DO",
+  "EXECUTE",
+  "PREPARE",
+  "DEALLOCATE",
+  "SET",
+  "RESET",
+  "DISCARD",
+  "VACUUM",
+  "ANALYZE",
+  "CLUSTER",
+  "REINDEX",
+  "REFRESH",
+  "LOCK",
+  "LISTEN",
+  "NOTIFY",
+  "UNLISTEN",
+  "LOAD",
+  "COMMENT",
+  "REASSIGN",
+  "CHECKPOINT",
+  "BEGIN",
+  "COMMIT",
+  "ROLLBACK",
+  "SAVEPOINT",
+  "RELEASE",
+]);
+
+function lexStaticSql(sql: string): StaticSqlToken[] {
+  const tokens: StaticSqlToken[] = [];
+  const len = sql.length;
+  let i = 0;
+  let depth = 0;
+
+  while (i < len) {
+    const ch = sql.charCodeAt(i);
+    // Whitespace
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12) {
+      i += 1;
+      continue;
+    }
+    // Line comment `-- ...`
+    if (ch === 45 && sql.charCodeAt(i + 1) === 45) {
+      i += 2;
+      while (i < len && sql.charCodeAt(i) !== 10) i += 1;
+      continue;
+    }
+    // Nested block comment `/* ... */`
+    if (ch === 47 && sql.charCodeAt(i + 1) === 42) {
+      let commentDepth = 1;
+      i += 2;
+      while (i < len && commentDepth > 0) {
+        if (sql.charCodeAt(i) === 47 && sql.charCodeAt(i + 1) === 42) {
+          commentDepth += 1;
+          i += 2;
+        } else if (sql.charCodeAt(i) === 42 && sql.charCodeAt(i + 1) === 47) {
+          commentDepth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      if (commentDepth !== 0) throw new Error("Expected one read statement");
+      continue;
+    }
+    // Escape string literal `E'...'` or `e'...'`
+    if ((ch === 69 || ch === 101) && sql.charCodeAt(i + 1) === 39) {
+      i += 2;
+      let closed = false;
+      while (i < len) {
+        const c = sql.charCodeAt(i);
+        if (c === 92) {
+          i += 2;
+          continue;
+        }
+        if (c === 39) {
+          if (sql.charCodeAt(i + 1) === 39) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) throw new Error("Expected one read statement");
+      tokens.push({ kind: "literal", upper: "?", depth });
+      continue;
+    }
+    // Standard single-quoted string `'...'`
+    if (ch === 39) {
+      i += 1;
+      let closed = false;
+      while (i < len) {
+        if (sql.charCodeAt(i) === 39) {
+          if (sql.charCodeAt(i + 1) === 39) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) throw new Error("Expected one read statement");
+      tokens.push({ kind: "literal", upper: "?", depth });
+      continue;
+    }
+    // Double-quoted identifier `"..."`
+    if (ch === 34) {
+      const start = i;
+      i += 1;
+      let closed = false;
+      while (i < len) {
+        if (sql.charCodeAt(i) === 34) {
+          if (sql.charCodeAt(i + 1) === 34) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) throw new Error("Expected one read statement");
+      tokens.push({ kind: "ident", upper: sql.slice(start, i), depth });
+      continue;
+    }
+    // Dollar-quoted string `$tag$...$tag$` or positional parameter `$1`
+    if (ch === 36) {
+      const rest = sql.slice(i);
+      const paramMatch = /^\$[0-9]+/.exec(rest);
+      if (paramMatch) {
+        tokens.push({ kind: "literal", upper: paramMatch[0], depth });
+        i += paramMatch[0].length;
+        continue;
+      }
+      const tagMatch = /^\$(?:[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)?\$/.exec(rest);
+      if (tagMatch) {
+        const delimiter = tagMatch[0];
+        const closeIdx = sql.indexOf(delimiter, i + delimiter.length);
+        if (closeIdx === -1) throw new Error("Expected one read statement");
+        i = closeIdx + delimiter.length;
+        tokens.push({ kind: "literal", upper: "?", depth });
+        continue;
+      }
+    }
+    if (ch === 40) {
+      tokens.push({ kind: "symbol", upper: "(", depth });
+      depth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === 41) {
+      if (depth <= 0) throw new Error("Expected one read statement");
+      depth -= 1;
+      tokens.push({ kind: "symbol", upper: ")", depth });
+      i += 1;
+      continue;
+    }
+    if (ch === 59) {
+      tokens.push({ kind: "symbol", upper: ";", depth });
+      i += 1;
+      continue;
+    }
+    // Numeric literal
+    if (ch >= 48 && ch <= 57) {
+      i += 1;
+      while (i < len) {
+        const c = sql.charCodeAt(i);
+        if ((c >= 48 && c <= 57) || c === 46 || c === 95 || c === 101 || c === 69) {
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      tokens.push({ kind: "literal", upper: "?", depth });
+      continue;
+    }
+    // Bare word / keyword
+    if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95 || ch >= 128) {
+      const start = i;
+      i += 1;
+      while (i < len) {
+        const c = sql.charCodeAt(i);
+        if (
+          (c >= 65 && c <= 90)
+          || (c >= 97 && c <= 122)
+          || (c >= 48 && c <= 57)
+          || c === 95
+          || c === 36
+          || c >= 128
+        ) {
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      tokens.push({ kind: "word", upper: sql.slice(start, i).toUpperCase(), depth });
+      continue;
+    }
+    tokens.push({ kind: "symbol", upper: sql[i]!, depth });
+    i += 1;
+  }
+
+  if (depth !== 0) {
+    throw new Error("Expected one read statement");
+  }
+  return tokens;
+}
+
+function resolveWithMainStatementKeyword(tokens: readonly StaticSqlToken[], startIdx: number): string | undefined {
+  const rootDepth = tokens[startIdx]!.depth;
+  let idx = startIdx + 1;
+  if (tokens[idx]?.kind === "word" && tokens[idx]!.upper === "RECURSIVE" && tokens[idx]!.depth === rootDepth) {
+    idx += 1;
+  }
+  while (idx < tokens.length) {
+    // Expect CTE name (word or quoted identifier)
+    const nameTok = tokens[idx];
+    if (!nameTok || nameTok.depth !== rootDepth || (nameTok.kind !== "word" && nameTok.kind !== "ident")) {
+      return undefined;
+    }
+    idx += 1;
+    // Optional CTE column list `(col1, col2)`
+    if (tokens[idx]?.kind === "symbol" && tokens[idx]!.upper === "(" && tokens[idx]!.depth === rootDepth) {
+      idx += 1;
+      while (idx < tokens.length && !(tokens[idx]!.kind === "symbol" && tokens[idx]!.upper === ")" && tokens[idx]!.depth === rootDepth)) {
+        idx += 1;
+      }
+      idx += 1;
+    }
+    if (tokens[idx]?.kind !== "word" || tokens[idx]!.upper !== "AS" || tokens[idx]!.depth !== rootDepth) {
+      return undefined;
+    }
+    idx += 1;
+    if (tokens[idx]?.kind === "word" && tokens[idx]!.upper === "NOT" && tokens[idx]!.depth === rootDepth) {
+      idx += 1;
+    }
+    if (tokens[idx]?.kind === "word" && tokens[idx]!.upper === "MATERIALIZED" && tokens[idx]!.depth === rootDepth) {
+      idx += 1;
+    }
+    if (tokens[idx]?.kind !== "symbol" || tokens[idx]!.upper !== "(" || tokens[idx]!.depth !== rootDepth) {
+      return undefined;
+    }
+    idx += 1;
+    while (idx < tokens.length && !(tokens[idx]!.kind === "symbol" && tokens[idx]!.upper === ")" && tokens[idx]!.depth === rootDepth)) {
+      idx += 1;
+    }
+    if (idx >= tokens.length) return undefined;
+    idx += 1; // consume closing `)`
+    // Optional `SEARCH ...` / `CYCLE ...` PostgreSQL 14+ CTE clauses before `,` or main statement
+    while (
+      idx < tokens.length
+      && tokens[idx]!.depth === rootDepth
+      && tokens[idx]!.kind === "word"
+      && (tokens[idx]!.upper === "SEARCH" || tokens[idx]!.upper === "CYCLE")
+    ) {
+      idx += 1;
+      while (
+        idx < tokens.length
+        && !(
+          tokens[idx]!.depth === rootDepth
+          && ((tokens[idx]!.kind === "symbol" && tokens[idx]!.upper === ",")
+            || (tokens[idx]!.kind === "word" && STATIC_READ_ROOT_KEYWORDS.has(tokens[idx]!.upper)))
+        )
+      ) {
+        idx += 1;
+      }
+    }
+    if (tokens[idx]?.kind === "symbol" && tokens[idx]!.upper === "," && tokens[idx]!.depth === rootDepth) {
+      idx += 1;
+      continue;
+    }
+    while (tokens[idx]?.kind === "symbol" && tokens[idx]!.upper === "(") {
+      idx += 1;
+    }
+    return tokens[idx]?.kind === "word" ? tokens[idx]!.upper : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Pure static zero-eval / zero-dynamic-import read-only SQL admission validator.
+ * Rejects empty/multi-statement inputs, non-SELECT top-level queries, write CTEs,
+ * `SELECT ... INTO`, and row-locking clauses (`FOR UPDATE`, `FOR NO KEY UPDATE`,
+ * `FOR SHARE`, `FOR KEY SHARE`), returning a 16-hex SHA-256 structural fingerprint.
+ * PostgreSQL `SET TRANSACTION READ ONLY` and least-privilege grants remain mandatory.
+ */
+export function assertStaticReadOnlySql(sql: string): string {
+  const tokens = lexStaticSql(sql);
+  while (tokens.length > 0 && tokens[tokens.length - 1]!.kind === "symbol" && tokens[tokens.length - 1]!.upper === ";") {
+    tokens.pop();
+  }
+  if (tokens.length === 0 || tokens.some((tok) => tok.kind === "symbol" && tok.upper === ";")) {
+    throw new Error("Expected one read statement");
+  }
+
+  let rootIdx = 0;
+  while (tokens[rootIdx]?.kind === "symbol" && tokens[rootIdx]!.upper === "(") {
+    rootIdx += 1;
+  }
+  const lead = tokens[rootIdx];
+  if (!lead || lead.kind !== "word") {
+    throw new Error("Expected SELECT");
+  }
+  if (lead.upper === "WITH") {
+    const mainKeyword = resolveWithMainStatementKeyword(tokens, rootIdx);
+    if (!mainKeyword || !STATIC_READ_ROOT_KEYWORDS.has(mainKeyword)) {
+      throw new Error("Expected SELECT");
+    }
+  } else if (!STATIC_READ_ROOT_KEYWORDS.has(lead.upper)) {
+    throw new Error("Expected SELECT");
+  }
+
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const tok = tokens[idx]!;
+    if (tok.kind !== "word") continue;
+    if (FORBIDDEN_READ_SQL_KEYWORDS.has(tok.upper)) {
+      throw new Error("Mutating or locking SQL is not a read query");
+    }
+    if (tok.upper === "FOR") {
+      const w1 = tokens[idx + 1];
+      const w2 = tokens[idx + 2];
+      const w3 = tokens[idx + 3];
+      const isLocking =
+        (w1?.kind === "word" && (w1.upper === "UPDATE" || w1.upper === "SHARE"))
+        || (w1?.kind === "word" && w1.upper === "KEY" && w2?.kind === "word" && w2.upper === "SHARE")
+        || (w1?.kind === "word" && w1.upper === "NO" && w2?.kind === "word" && w2.upper === "KEY" && w3?.kind === "word" && w3.upper === "UPDATE");
+      if (isLocking) {
+        throw new Error("Mutating or locking SQL is not a read query");
+      }
+    }
+  }
+
+  const normalized = tokens.map((tok) => tok.upper).join(" ");
+  return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
+}
+
+export type ReadSqlValidator = (sql: string) => string | Promise<string>;
+
 /** The driver owns a read-only transaction and enforces its statement timeout. */
 export function createBunReadDatabase(
   pool: SQL,
   timeoutMs = 5_000,
-  options?: { traceparent?: string; onSqlSpan?: SqlSpanObserver; localRole?: string },
+  options?: {
+    traceparent?: string;
+    onSqlSpan?: SqlSpanObserver;
+    localRole?: string;
+    jwtClaims?: Record<string, unknown>;
+    /** Optional read-SQL admission validator override (defaults to zero-eval `assertStaticReadOnlySql`). */
+    validateReadSql?: ReadSqlValidator;
+  },
 ) {
   const timeoutValue = normalizeStatementTimeoutMs(timeoutMs);
   if (timeoutValue === undefined) {
     throw new TypeError("Invalid read statement timeout");
   }
   const localRoleSql = options?.localRole === undefined ? undefined : renderSetLocalRoleSql(options.localRole);
+  const serializedClaims = options?.jwtClaims === undefined ? undefined : serializeJwtClaims(options.jwtClaims);
+  const validateSql: ReadSqlValidator = options?.validateReadSql ?? assertStaticReadOnlySql;
   const admitted = new Map<string, Promise<string>>();
   const boundTraceparent = normalizeSqlTraceparent(options?.traceparent);
   const observer = options?.onSqlSpan;
   return Object.freeze({
     async query(text: string, parameters: readonly (string | number | boolean | null)[] = [], signal?: AbortSignal): Promise<unknown> {
       if (signal?.aborted) throw new Error("Read aborted");
-      const { assertReadSql } = await import("./sql-analysis");
       let admission = admitted.get(text);
       if (!admission) {
-        admission = assertReadSql(text);
+        admission = Promise.resolve().then(() => validateSql(text));
         if (admitted.size >= 256) {
           const oldest = admitted.keys().next().value;
           if (oldest !== undefined) admitted.delete(oldest);
@@ -299,7 +674,13 @@ export function createBunReadDatabase(
         if (localRoleSql !== undefined) {
           await connection.unsafe(localRoleSql);
         }
-        if (boundTraceparent !== undefined) {
+        if (serializedClaims !== undefined) {
+          await connection.unsafe(BUN_SESSION_SQL.setSessionContext, [
+            timeoutValue,
+            serializedClaims,
+            boundTraceparent ?? null,
+          ]);
+        } else if (boundTraceparent !== undefined) {
           await connection.unsafe(BUN_SESSION_SQL.setReadSessionContext, [timeoutValue, boundTraceparent]);
         } else {
           await connection.unsafe(BUN_SESSION_SQL.setStatementTimeout, [timeoutValue]);
@@ -350,6 +731,8 @@ export interface CompiledReadQueryOptions<
   /** Optional static AOT response serializer converting raw `Bun.sql` rows straight to JSON without ORM hydration. */
   readonly serializeRows?: (rows: readonly Record<string, unknown>[], normalize?: boolean) => string | undefined;
   readonly normalize?: boolean;
+  /** Optional read-SQL admission validator override (defaults to zero-eval `assertStaticReadOnlySql`). */
+  readonly validateReadSql?: ReadSqlValidator;
   readonly _phantomParams?: TParams;
 }
 
@@ -377,12 +760,12 @@ export function createCompiledReadQuery<
     throw new TypeError("CompiledReadQuery sql cannot be empty");
   }
   const shouldNormalize = options.normalize ?? true;
+  const validateSql: ReadSqlValidator = options.validateReadSql ?? assertStaticReadOnlySql;
   let warmupPromise: Promise<void> | undefined;
   const ensureAdmitted = () => {
-    warmupPromise ??= (async () => {
-      const { assertReadSql } = await import("./sql-analysis");
-      await assertReadSql(frozenSql);
-    })();
+    warmupPromise ??= Promise.resolve().then(async () => {
+      await validateSql(frozenSql);
+    });
     return warmupPromise;
   };
   return Object.freeze({
@@ -869,6 +1252,7 @@ interface ScopeBucket {
   readonly subscribers: Set<SubscriberEntry>;
   timer?: ReturnType<typeof setTimeout> | undefined;
   inFlight: boolean;
+  inFlightAbort?: AbortController | undefined;
   dirtyWhileInFlight: boolean;
   latestPayload?: BunDirtySignalPayload;
 }
@@ -955,9 +1339,11 @@ export function createBunRealtimeDirtyHub(
     bucket.inFlight = true;
     bucket.dirtyWhileInFlight = false;
     const readAbort = new AbortController();
+    bucket.inFlightAbort = readAbort;
     try {
       coalescedReadsExecuted += 1;
       const snapshot = await readerEntry.read(readAbort.signal);
+      if (closed || readAbort.signal.aborted) return;
       const seq = bucket.latestPayload?.seq;
       for (const entry of bucket.subscribers) {
         if (entry.read !== undefined) {
@@ -979,8 +1365,13 @@ export function createBunRealtimeDirtyHub(
         }
       }
     } catch (err) {
-      reportError(err);
+      if (!closed && !readAbort.signal.aborted) {
+        reportError(err);
+      }
     } finally {
+      if (bucket.inFlightAbort === readAbort) {
+        bucket.inFlightAbort = undefined;
+      }
       bucket.inFlight = false;
       if (!closed && bucket.dirtyWhileInFlight && bucket.subscribers.size > 0) {
         bucket.dirtyWhileInFlight = false;
@@ -1253,6 +1644,8 @@ export function createBunRealtimeDirtyHub(
             clearTimeout(bucket.timer);
             bucket.timer = undefined;
           }
+          bucket.inFlightAbort?.abort();
+          bucket.inFlightAbort = undefined;
           bucketsByKey.delete(bucketKey);
           const topicSet = bucketsByTopicKey.get(topicKey);
           if (topicSet) {
@@ -1283,6 +1676,8 @@ export function createBunRealtimeDirtyHub(
           clearTimeout(bucket.timer);
           bucket.timer = undefined;
         }
+        bucket.inFlightAbort?.abort();
+        bucket.inFlightAbort = undefined;
         for (const entry of bucket.subscribers) {
           entry.state.closed = true;
           const wake = entry.state.wake;

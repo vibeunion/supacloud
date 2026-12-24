@@ -1,28 +1,14 @@
 //! Canonical project egress-policy enforcement for worker-supervisor outbound traffic.
 //!
 //! Reads the active policy from control-plane `public.project_egress_policies.policy`
-//! (the same row managed by the Management API) and mirrors the channel-aware
-//! allowlist / denylist / port checks for webhook and log-drain destinations.
+//! and delegates URL, IP-literal, alternate-numeric-host, port, and domain allowlist/denylist
+//! validation directly to `supacloud_runtime_core::ssrf`.
 
 use serde_json::Value;
-use url::Url;
-
-fn normalized_host(raw: &str) -> String {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    trimmed.trim_end_matches('.').to_owned()
-}
-
-fn domain_matches_pattern(host: &str, pattern: &str) -> bool {
-    let host = normalized_host(host);
-    let pattern = normalized_host(pattern);
-    if host.is_empty() || pattern.is_empty() {
-        return false;
-    }
-    if let Some(suffix) = pattern.strip_prefix("*.") {
-        return host == suffix || host.ends_with(&format!(".{suffix}"));
-    }
-    host == pattern
-}
+use supacloud_runtime_core::ssrf::{
+    evaluate_outbound_with_project_policy, matches_domain_pattern, normalize_egress_host,
+    parse_and_validate_outbound_url,
+};
 
 fn parse_policy(raw: Value) -> Value {
     if let Value::String(text) = &raw {
@@ -43,40 +29,16 @@ fn parse_policy(raw: Value) -> Value {
     }
 }
 
-pub(crate) async fn evaluate_project_egress_policy(
-    client: &tokio_postgres::Client,
-    project_ref: &str,
+pub(crate) fn evaluate_loaded_project_egress_policy(
+    policy: &Value,
     raw_url: &str,
     channel: &str,
 ) -> Result<(), String> {
-    let parsed =
-        Url::parse(raw_url.trim()).map_err(|_| "Egress target URL is malformed".to_owned())?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("Egress target must use HTTP or HTTPS".to_owned());
-    }
-    let host = parsed
-        .host_str()
-        .map(normalized_host)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "Egress target host is missing".to_owned())?;
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
-
-    let row = client
-        .query_opt(
-            "SELECT policy FROM public.project_egress_policies WHERE project_ref = $1 LIMIT 1",
-            &[&project_ref],
-        )
-        .await
-        .map_err(|error| format!("Failed to load project egress policy: {error}"))?;
-    let Some(row) = row else {
-        return Ok(());
-    };
-    let raw_policy: Value = row
-        .try_get(0)
-        .map_err(|error| format!("Failed to read project egress policy: {error}"))?;
-    let policy = parse_policy(raw_policy);
+    let allow_private = policy
+        .get("allow_private_addresses")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let parsed = parse_and_validate_outbound_url(raw_url.trim(), true, allow_private)?;
     let enabled = policy
         .get("enabled")
         .and_then(Value::as_bool)
@@ -84,6 +46,15 @@ pub(crate) async fn evaluate_project_egress_policy(
     if !enabled {
         return Ok(());
     }
+
+    let host = parsed
+        .host_str()
+        .map(normalize_egress_host)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Egress target host is missing".to_owned())?;
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
 
     let allowed_ports: Vec<u16> = policy
         .get("allowed_ports")
@@ -110,7 +81,7 @@ pub(crate) async fn evaluate_project_egress_policy(
             items
                 .iter()
                 .filter_map(Value::as_str)
-                .any(|pattern| domain_matches_pattern(&host, pattern))
+                .any(|pattern| matches_domain_pattern(&host, pattern))
         })
         .unwrap_or(false);
     if denied {
@@ -127,21 +98,72 @@ pub(crate) async fn evaluate_project_egress_policy(
             .and_then(|overrides| overrides.get(channel))
             .and_then(|entry| entry.get("allowed_domains"))
             .and_then(Value::as_array);
-        let allowed =
-            override_allowed.or_else(|| policy.get("allowed_domains").and_then(Value::as_array));
-        let permitted = allowed
+        let allowed_hosts: Vec<String> = override_allowed
+            .or_else(|| policy.get("allowed_domains").and_then(Value::as_array))
             .map(|items| {
                 items
                     .iter()
                     .filter_map(Value::as_str)
-                    .any(|pattern| domain_matches_pattern(&host, pattern))
+                    .map(str::to_owned)
+                    .collect()
             })
-            .unwrap_or(false);
-        if !permitted {
+            .unwrap_or_default();
+        if allowed_hosts.is_empty() {
             return Err(format!(
                 "Egress policy does not allow {channel} host '{host}'"
             ));
         }
+        evaluate_outbound_with_project_policy(raw_url.trim(), true, allow_private, &allowed_hosts)
+            .map(|_| ())?;
     }
     Ok(())
+}
+
+pub(crate) async fn evaluate_project_egress_policy(
+    client: &tokio_postgres::Client,
+    project_ref: &str,
+    raw_url: &str,
+    channel: &str,
+) -> Result<(), String> {
+    let row = client
+        .query_opt(
+            "SELECT policy FROM public.project_egress_policies WHERE project_ref = $1 LIMIT 1",
+            &[&project_ref],
+        )
+        .await
+        .map_err(|error| format!("Failed to load project egress policy: {error}"))?;
+    let Some(row) = row else {
+        let _ = parse_and_validate_outbound_url(raw_url.trim(), true, false)?;
+        return Ok(());
+    };
+    let raw_policy: Value = row
+        .try_get(0)
+        .map_err(|error| format!("Failed to read project egress policy: {error}"))?;
+    let policy = parse_policy(raw_policy);
+    evaluate_loaded_project_egress_policy(&policy, raw_url, channel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn blocks_ip_literals_and_alternate_numeric_hosts_via_runtime_core_ssrf() {
+        let policy = json!({
+            "enabled": true,
+            "mode": "denylist_private_only",
+            "allowed_ports": [80, 443]
+        });
+        let blocked_meta = format!("{}://169.254.169.254/latest/meta-data", "http");
+        assert!(evaluate_loaded_project_egress_policy(&policy, &blocked_meta, "webhook").is_err());
+
+        let blocked_hex = format!("{}://0x7f000001/hook", "http");
+        assert!(evaluate_loaded_project_egress_policy(&policy, &blocked_hex, "webhook").is_err());
+
+        let blocked_nat64 = format!("{}://[64:ff9b::169.254.169.254]/hook", "http");
+        assert!(
+            evaluate_loaded_project_egress_policy(&policy, &blocked_nat64, "log_drain").is_err()
+        );
+    }
 }

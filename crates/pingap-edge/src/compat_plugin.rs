@@ -423,87 +423,66 @@ fn has_opaque_api_key(session: &Session) -> bool {
 }
 
 pub fn is_blocked_postrust_upstream_path(raw_path: &str) -> bool {
-    let rel = raw_path.strip_prefix("/rest/v1").unwrap_or(raw_path);
-    let normalized = if rel.starts_with('/') {
-        rel.to_owned()
-    } else {
-        format!("/{rel}")
-    };
-    let Ok(decoded) = percent_decode(&normalized) else {
-        return true;
-    };
-    let mut segments: Vec<&str> = Vec::new();
-    for seg in decoded.split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        if seg == ".." {
-            segments.pop();
-            continue;
-        }
-        segments.push(seg);
-    }
-    let first = segments.first().copied().unwrap_or("");
-    let second = segments.get(1).copied().unwrap_or("");
-    if first == "admin" || first == "_" {
-        return true;
-    }
-    if first.eq_ignore_ascii_case("rpc") && second.eq_ignore_ascii_case("graphql") {
-        return true;
-    }
-    matches!(first, "api" | "v1" | "v1alpha1") && second == "graphql"
+    supacloud_dataplane_core::postrust_guard::is_blocked_postrust_path(raw_path)
 }
 
 pub fn rewrite_postrust_columns_query(raw_query: &str) -> Option<String> {
+    use supacloud_dataplane_core::postrust_guard::percent_decode_once;
+
+    if !raw_query.contains("columns=") {
+        return None;
+    }
     let mut changed = false;
-    let mut out_pairs = Vec::new();
+    let mut out_parts = Vec::new();
     for pair in raw_query.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k == "columns"
-        {
-            let decoded = percent_decode_plus_preserved(v).unwrap_or_else(|_| v.to_owned());
-            let rewritten = unquote_columns_value(&decoded);
-            if rewritten != decoded {
-                changed = true;
-                out_pairs.push(format!(
-                    "columns={}",
-                    encode_columns_query_value(&rewritten)
-                ));
-                continue;
+        let Some(val) = pair.strip_prefix("columns=") else {
+            out_parts.push(pair.to_owned());
+            continue;
+        };
+        let decoded = percent_decode_once(val);
+        let mut fields = Vec::new();
+        let mut current = String::new();
+        let mut in_quotes = false;
+        let mut chars = decoded.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_quotes {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        current.push('"');
+                    } else {
+                        in_quotes = false;
+                    }
+                } else {
+                    current.push(ch);
+                }
+            } else if ch == ',' {
+                fields.push(current.clone());
+                current.clear();
+            } else if ch == '"' && current.is_empty() {
+                in_quotes = true;
+            } else {
+                current.push(ch);
             }
         }
-        out_pairs.push(pair.to_owned());
-    }
-    changed.then(|| out_pairs.join("&"))
-}
-
-fn unquote_columns_value(value: &str) -> String {
-    static QUOTE_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"\s*"((?:[^"]|"")*)"\s*"#).expect("columns quote regex"));
-    let stripped = QUOTE_RE.replace_all(value, "$1");
-    stripped.replace("\"\"", "\"")
-}
-
-fn encode_columns_query_value(val: &str) -> String {
-    let mut out = String::with_capacity(val.len());
-    for b in val.bytes() {
-        match b {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b','
-            | b':'
-            | b'*'
-            | b'('
-            | b')' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
+        fields.push(current);
+        let rewritten = fields
+            .iter()
+            .map(|f| f.trim().replace('"', "%22"))
+            .collect::<Vec<_>>()
+            .join(",");
+        if rewritten != val {
+            changed = true;
+            out_parts.push(format!("columns={rewritten}"));
+        } else {
+            out_parts.push(pair.to_owned());
         }
     }
-    out
+    if changed {
+        Some(out_parts.join("&"))
+    } else {
+        None
+    }
 }
 
 fn percent_decode(input: &str) -> Result<String, ()> {

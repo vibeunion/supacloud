@@ -467,3 +467,147 @@ async fn round2_dynamic_release_background_routes_idempotency_gotrue_port_and_re
         .unwrap();
     assert_eq!(sticky_read.headers()["x-supacloud-db-route"], "primary");
 }
+
+#[tokio::test]
+async fn security_regression_s3_sigv4_fail_closed_db_dev_sessions_tail_and_signed_transform() {
+    let tmp = TempDir::new().unwrap();
+    let mut state = test_gateway_state(&tmp, String::new());
+    {
+        let st = Arc::get_mut(&mut state).unwrap();
+        st.storage_upstream_url.clear();
+        st.storage_cfg.storage_type = "file".to_owned();
+        st.storage_cfg.mount_point = tmp.path().join("native-storage");
+    }
+    let gw = serve_test_router(build_data_gateway_router(state.clone())).await;
+    let client = reqwest::Client::new();
+
+    // 1. C1: Forged AWS4-HMAC-SHA256 prefix without valid signature is rejected with 403
+    let forged_s3 = client
+        .put(format!(
+            "{gw}/v1/storage/{PROJECT}/s3/object/avatars/pwn.txt"
+        ))
+        .header(
+            "authorization",
+            "AWS4-HMAC-SHA256 Credential=FAKE/20261223/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        .body("forged")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged_s3.status(), StatusCode::FORBIDDEN);
+
+    // 2. C4: Unauthenticated /tail and /dev-sessions and /internal/snapshot/reload are rejected with 401
+    let unauth_tail = client
+        .get(format!("{gw}/v1/projects/{PROJECT}/tail"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_tail.status(), StatusCode::UNAUTHORIZED);
+
+    let unauth_dev = client
+        .post(format!("{gw}/v1/projects/{PROJECT}/dev-sessions"))
+        .json(&json!({
+            "environment_id": "dev",
+            "upstream_origin": format!("{}://127.0.0.1:54321", "http"),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_dev.status(), StatusCode::UNAUTHORIZED);
+
+    // Authenticated with service_role key, loopback SSRF upstream_origin is rejected with 400
+    let ssrf_dev = client
+        .post(format!("{gw}/v1/projects/{PROJECT}/dev-sessions"))
+        .header("apikey", "sb_secret_demo_admin")
+        .json(&json!({
+            "environment_id": "dev",
+            "upstream_origin": format!("{}://127.0.0.1:54321", "http"),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ssrf_dev.status(), StatusCode::BAD_REQUEST);
+
+    // 3. H7: Signed transform URL rejects parameter tampering and raw /object/sign replay
+    let upload_ok = client
+        .post(format!("{gw}/storage/v1/object/avatars/pic.png"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_secret_demo_admin")
+        .header("content-type", "image/png")
+        .body("png-placeholder")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload_ok.status(), StatusCode::OK);
+
+    let signed_tr: Value = client
+        .post(format!("{gw}/storage/v1/object/sign/avatars/pic.png"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_secret_demo_admin")
+        .json(&json!({
+            "expiresIn": 120,
+            "transform": { "width": 100, "quality": 80 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tr_rel = signed_tr["signedURL"].as_str().unwrap();
+    let tampered_rel = tr_rel.replace("width=100", "width=9999");
+    let tampered_resp = client
+        .get(format!("{gw}/storage/v1{tampered_rel}"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tampered_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let qs_only = tr_rel.split_once('?').unwrap().1;
+    let tok_only: String = url::form_urlencoded::parse(qs_only.as_bytes())
+        .find(|(k, _)| k == "token")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
+    let raw_replay = client
+        .get(format!(
+            "{gw}/storage/v1/object/sign/avatars/pic.png?token={tok_only}"
+        ))
+        .header("x-supacloud-project-ref", PROJECT)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(raw_replay.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. H8: GeoIP MMDB path traversal is rejected with 400
+    let geoip_traversal = client
+        .post(format!("{gw}/internal/v1/geoip/mmdb-lookup"))
+        .header("x-supacloud-internal-auth", TEST_PGREDIS_SECRET)
+        .json(&json!({
+            "mmdb_path": "../../etc/passwd",
+            "ip": "8.8.8.8"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(geoip_traversal.status(), StatusCode::BAD_REQUEST);
+
+    // 5. C3: Production non-DBless mode OR broken tenant DATABASE_URL fails closed with 503
+    let tmp_prod = TempDir::new().unwrap();
+    let mut prod_state = test_gateway_state(&tmp_prod, String::new());
+    {
+        let mut_state = Arc::get_mut(&mut prod_state).unwrap();
+        mut_state.storage_upstream_url.clear();
+        mut_state.storage_cfg.allow_dbless_test_mode = false;
+    }
+    let prod_gw = serve_test_router(build_data_gateway_router(prod_state)).await;
+    let fail_closed = client
+        .post(format!("{prod_gw}/storage/v1/object/avatars/blocked.txt"))
+        .header("x-supacloud-project-ref", PROJECT)
+        .header("apikey", "sb_secret_demo_admin")
+        .body("must-not-write")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fail_closed.status(), StatusCode::SERVICE_UNAVAILABLE);
+}

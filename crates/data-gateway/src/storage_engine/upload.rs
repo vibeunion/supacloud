@@ -2,7 +2,8 @@ use super::physical::*;
 use super::*;
 
 /// Validates bucket constraints (`file_size_limit`, `allowed_mime_types`) and RLS visibility
-/// before TUS upload creation or signed URL minting when the tenant DB is reachable.
+/// before TUS upload creation or signed URL minting. Strictly fails closed (`503`) if the
+/// tenant metadata database is unavailable.
 #[allow(clippy::too_many_arguments)]
 pub async fn authorize_object_operation(
     state: &DataGatewayState,
@@ -16,16 +17,18 @@ pub async fn authorize_object_operation(
     declared_mime: Option<&str>,
 ) -> Result<(), Response> {
     let clean_key = validate_bucket_and_key(bucket, Some(object_key))?.unwrap_or_default();
-    let Some(pool) = resolve_tenant_pool(state, project_ref).await else {
+    let Some(pool) = checkout_tenant_pool(state, project_ref).await? else {
         return Ok(());
     };
-    let Ok(mut conn) = pool.get().await else {
-        return Ok(());
-    };
-    let Ok(tx) = conn.transaction().await else {
-        return Ok(());
-    };
-    let claims = extract_caller_claims(role, headers);
+    let mut conn = checkout_tenant_conn(&pool).await?;
+    let tx = conn.transaction().await.map_err(|e| {
+        storage_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DatabaseUnavailable",
+            e.to_string(),
+        )
+    })?;
+    let claims = extract_verified_caller_claims(state, project_ref, role, headers);
 
     // Bucket-level size & MIME policy check
     let bucket_row = tx
@@ -94,7 +97,7 @@ pub async fn authorize_object_operation(
 }
 
 /// Persists a staged disk file into physical storage and upserts/inserts `storage.objects`
-/// under PostgreSQL RLS.
+/// under PostgreSQL RLS. Fails closed (`503`) if the tenant database is unreachable.
 #[allow(clippy::too_many_arguments)]
 pub async fn store_uploaded_file_from_disk(
     state: &DataGatewayState,
@@ -128,22 +131,16 @@ pub async fn store_uploaded_file_from_disk(
     .await?;
 
     let mut obj_id = Uuid::new_v4().to_string();
-    if let Some(pool) = resolve_tenant_pool(state, project_ref).await {
-        let mut conn = pool.get().await.map_err(|e| {
+    if let Some(pool) = checkout_tenant_pool(state, project_ref).await? {
+        let mut conn = checkout_tenant_conn(&pool).await?;
+        let tx = conn.transaction().await.map_err(|e| {
             storage_err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "DatabaseUnavailable",
                 e.to_string(),
             )
         })?;
-        let tx = conn.transaction().await.map_err(|e| {
-            storage_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DatabaseError",
-                e.to_string(),
-            )
-        })?;
-        let claims = extract_caller_claims(role, headers);
+        let claims = extract_verified_caller_claims(state, project_ref, role, headers);
         apply_tx_rls(&tx, &claims).await?;
         let owner_uuid = claims.sub.as_deref().and_then(|s| Uuid::parse_str(s).ok());
         let meta = json!({
@@ -187,13 +184,16 @@ pub async fn store_uploaded_file_from_disk(
             })?;
         obj_id = row.get(0);
         write_physical_from_path(state, project_ref, bucket, &clean_key, spool_path).await?;
-        tx.commit().await.map_err(|e| {
-            storage_err(
+        if let Err(e) = tx.commit().await {
+            if !upsert {
+                delete_physical_object(state, project_ref, bucket, &clean_key).await;
+            }
+            return Err(storage_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "DatabaseError",
                 e.to_string(),
-            )
-        })?;
+            ));
+        }
     } else {
         write_physical_from_path(state, project_ref, bucket, &clean_key, spool_path).await?;
     }
@@ -204,8 +204,9 @@ pub async fn store_uploaded_file_from_disk(
     }))
 }
 
-/// Streams an incoming HTTP upload body to a temporary spool file (constant O(1) RAM),
-/// strips `multipart/form-data` envelope when sent by `supabase-js` `FormData`, and stores it.
+/// Streams an incoming HTTP upload body to a temporary spool file (constant O(1) RAM) guarded
+/// by `TempSpoolFile` so client disconnects automatically unlink partial uploads, strips
+/// `multipart/form-data` envelope when sent by `supabase-js` `FormData`, and stores it.
 #[allow(clippy::too_many_arguments)]
 pub async fn store_uploaded_stream(
     state: &DataGatewayState,
@@ -218,6 +219,7 @@ pub async fn store_uploaded_stream(
     max_bytes: u64,
     upsert: bool,
 ) -> Result<Value, Response> {
+    let _ = validate_bucket_and_key(bucket, Some(object_key))?;
     let raw_ct = headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -233,8 +235,9 @@ pub async fn store_uploaded_stream(
     let spool_dir = std::env::temp_dir().join("supacloud-upload-spool");
     let _ = tokio::fs::create_dir_all(&spool_dir).await;
     let spool_path = spool_dir.join(format!("{}.upload", Uuid::new_v4()));
+    let spool_guard = TempSpoolFile(spool_path.clone());
 
-    let mut file = tokio::fs::File::create(&spool_path).await.map_err(|e| {
+    let mut file = tokio::fs::File::create(&spool_guard.0).await.map_err(|e| {
         storage_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "SpoolError",
@@ -244,167 +247,73 @@ pub async fn store_uploaded_stream(
     let mut total = 0u64;
     let mut stream = body.into_data_stream();
     while let Some(chunk_res) = stream.next().await {
-        let chunk = match chunk_res {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&spool_path).await;
-                return Err(storage_err(
-                    StatusCode::BAD_REQUEST,
-                    "StreamReadError",
-                    e.to_string(),
-                ));
-            }
-        };
+        let chunk = chunk_res
+            .map_err(|e| storage_err(StatusCode::BAD_REQUEST, "StreamReadError", e.to_string()))?;
         total = total.saturating_add(chunk.len() as u64);
         if total > max_bytes {
-            let _ = tokio::fs::remove_file(&spool_path).await;
             return Err(storage_err(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "EntityTooLarge",
                 "The object exceeded the maximum allowed size",
             ));
         }
-        if let Err(e) = file.write_all(&chunk).await {
-            let _ = tokio::fs::remove_file(&spool_path).await;
-            return Err(storage_err(
+        file.write_all(&chunk).await.map_err(|e| {
+            storage_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "SpoolWriteError",
                 e.to_string(),
-            ));
-        }
+            )
+        })?;
     }
-    let _ = file.flush().await;
+    file.flush().await.map_err(|e| {
+        storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SpoolWriteError",
+            e.to_string(),
+        )
+    })?;
     drop(file);
 
     let mut effective_ct = raw_ct.clone();
-    // Unpack small/medium multipart/form-data uploads sent by supabase-js when uploading File/FormData
     if raw_ct
         .to_ascii_lowercase()
         .starts_with("multipart/form-data")
         && total <= 64 * 1024 * 1024
     {
-        if let Some(boundary) = extract_multipart_boundary(&raw_ct) {
-            if let Ok(raw_bytes) = tokio::fs::read(&spool_path).await {
-                if let Some((extracted_bytes, part_ct, part_cc)) =
-                    extract_first_file_from_multipart(&raw_bytes, &boundary)
-                {
-                    if let Some(ct) = part_ct {
-                        effective_ct = ct;
-                    }
-                    if let Some(cc) = part_cc {
-                        cache_control = cc;
-                    }
-                    let _ = tokio::fs::write(&spool_path, &extracted_bytes).await;
+        if let Ok(raw_bytes) = tokio::fs::read(&spool_guard.0).await {
+            if let Some((extracted_bytes, part_ct, part_cc)) =
+                supacloud_dataplane_core::storage_helpers::unpack_multipart_upload(
+                    &raw_ct, &raw_bytes,
+                )
+            {
+                effective_ct = part_ct;
+                if let Some(cc) = part_cc {
+                    cache_control = cc;
                 }
+                tokio::fs::write(&spool_guard.0, &extracted_bytes)
+                    .await
+                    .map_err(|e| {
+                        storage_err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "SpoolWriteError",
+                            e.to_string(),
+                        )
+                    })?;
             }
         }
     }
 
-    let res = store_uploaded_file_from_disk(
+    store_uploaded_file_from_disk(
         state,
         project_ref,
         role,
         headers,
         bucket,
         object_key,
-        &spool_path,
+        &spool_guard.0,
         &effective_ct,
         &cache_control,
         upsert,
     )
-    .await;
-    let _ = tokio::fs::remove_file(&spool_path).await;
-    res
-}
-
-pub(super) fn extract_multipart_boundary(content_type: &str) -> Option<String> {
-    for seg in content_type.split(';').skip(1) {
-        let seg = seg.trim();
-        if let Some(val) = seg.strip_prefix("boundary=") {
-            let b = val.trim_matches('"').trim();
-            if !b.is_empty() {
-                return Some(b.to_owned());
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn extract_first_file_from_multipart(
-    raw: &[u8],
-    boundary: &str,
-) -> Option<(Vec<u8>, Option<String>, Option<String>)> {
-    let delim = format!("--{boundary}");
-    let delim_bytes = delim.as_bytes();
-    let mut cache_control = None;
-    let mut file_payload: Option<(Vec<u8>, Option<String>)> = None;
-
-    let mut pos = 0usize;
-    while let Some(rel_idx) = find_subslice(&raw[pos..], delim_bytes) {
-        let part_start = pos + rel_idx + delim_bytes.len();
-        if raw.get(part_start..part_start + 2) == Some(b"--") {
-            break;
-        }
-        let after_crlf = if raw.get(part_start..part_start + 2) == Some(b"\r\n") {
-            part_start + 2
-        } else if raw.get(part_start..part_start + 1) == Some(b"\n") {
-            part_start + 1
-        } else {
-            part_start
-        };
-        let Some(hdr_end_rel) = find_subslice(&raw[after_crlf..], b"\r\n\r\n") else {
-            break;
-        };
-        let hdr_str = String::from_utf8_lossy(&raw[after_crlf..after_crlf + hdr_end_rel]);
-        let body_start = after_crlf + hdr_end_rel + 4;
-        let next_delim_rel = find_subslice(&raw[body_start..], delim_bytes)?;
-        let mut body_end = body_start + next_delim_rel;
-        if body_end >= 2 && &raw[body_end - 2..body_end] == b"\r\n" {
-            body_end -= 2;
-        } else if body_end >= 1 && raw[body_end - 1] == b'\n' {
-            body_end -= 1;
-        }
-
-        let mut is_cache_ctrl = false;
-        let mut is_file = false;
-        let mut part_ct = None;
-        for line in hdr_str.lines() {
-            let lower = line.to_ascii_lowercase();
-            if lower.starts_with("content-disposition:") {
-                if lower.contains("name=\"cachecontrol\"") {
-                    is_cache_ctrl = true;
-                } else if lower.contains("filename=")
-                    || lower.contains("name=\"\"")
-                    || lower.contains("name=\"file\"")
-                {
-                    is_file = true;
-                }
-            } else if let Some((_, ct_val)) = line.split_once(':') {
-                if lower.starts_with("content-type:") {
-                    part_ct = Some(ct_val.trim().to_owned());
-                }
-            }
-        }
-        if is_cache_ctrl {
-            let v = String::from_utf8_lossy(&raw[body_start..body_end])
-                .trim()
-                .to_owned();
-            if !v.is_empty() {
-                cache_control = Some(v);
-            }
-        } else if is_file && file_payload.is_none() {
-            file_payload = Some((raw[body_start..body_end].to_vec(), part_ct));
-        }
-        pos = body_start + next_delim_rel;
-    }
-
-    let (bytes, ct) = file_payload?;
-    Some((bytes, ct, cache_control))
-}
-
-pub(super) fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    .await
 }

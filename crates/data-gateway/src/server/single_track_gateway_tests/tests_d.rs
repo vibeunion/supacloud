@@ -245,7 +245,7 @@ async fn tenant_compat_function_uri_survives_gateway_and_supervisor() {
         log_pipeline_metrics: None,
         poller_coordinator: Arc::new(AdaptivePollerCoordinator::new()),
         bounded_admission: Default::default(),
-        internal_token: None,
+        internal_token: Some(TEST_PGREDIS_SECRET.to_owned()),
     }));
     let tmp = TempDir::new().unwrap();
     let mut state = test_gateway_state(&tmp, String::new());

@@ -10,6 +10,7 @@ import {
   assertCompatibleRuntimeAbi,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
+  compileSupacloudCompilerBinary,
   detectHostRuntimeAbi,
   probeBunToolchainAbi,
 } from "./standalone-binary";
@@ -101,6 +102,7 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
 
     const cases: Array<{ code: string; expectedCode: ZeroEvalBundleVerificationError["code"] }> = [
       { code: 'export const fn = new Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
+      { code: 'export const fn = Function("a", "return a");', expectedCode: "DYNAMIC_FUNCTION_CONSTRUCTOR" },
       { code: 'export const v = eval("1 + 1");', expectedCode: "DIRECT_EVAL_CALL" },
       { code: 'import vm from "node:vm";\nexport { vm };', expectedCode: "VM_CODEGEN_IMPORT" },
       { code: 'export const lazy = () => import("./chunk.js");', expectedCode: "DYNAMIC_IMPORT" },
@@ -122,6 +124,29 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       }
       expect(err).toBeInstanceOf(ZeroEvalBundleVerificationError);
       expect((err as ZeroEvalBundleVerificationError).code).toBe(testCase.expectedCode);
+    }
+  });
+
+  test("aot mode enforces zero-eval pre-verification by default", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-aot-zero-eval-default-"));
+    try {
+      const entry = join(dir, "bad-entry.ts");
+      await writeFile(
+        entry,
+        'export const fn = new Function("a", "return a");\n',
+        "utf8",
+      );
+      await expect(
+        compileStandaloneBunBinary({
+          entrypoint: entry,
+          outfile: join(dir, "bad-aot-bin"),
+          cwd: dir,
+          mode: "aot",
+        }),
+      ).rejects.toThrow(/new Function/);
+      expect(existsSync(join(dir, "bad-aot-bin"))).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
@@ -266,4 +291,34 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       await rm(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("compileSupacloudCompilerBinary restricts supacloudc to bytecode mode only", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloudc-mode-guard-"));
+    try {
+      await expect(
+        compileSupacloudCompilerBinary({
+          outfile: join(dir, "supacloudc"),
+          ...({ mode: "aot" } as unknown as { mode?: "bytecode" }),
+        }),
+      ).rejects.toThrow(/supports only mode="bytecode"/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("zero-eval lexical stripper masks regex literals with quotes so /[\"']/ cannot hide eval() or desynchronize string quotes", () => {
+    expect(() =>
+      verifySelfContainedZeroEvalBundle(
+        'const a = /["\']/;\neval("1 + 1");\nconst b = /[\'"]/;',
+        { label: "regex-quote-eval-bypass", disallowEval: true },
+      ),
+    ).toThrow(ZeroEvalBundleVerificationError);
+
+    // A regex with character-class quotes followed by an error string mentioning ElysiaAdapter must not false-positive
+    const summary = verifySelfContainedZeroEvalBundle(
+      'const re = /\\bfrom\\s*["\']bun:ffi["\']/u;\nif (re.test("x")) { throw new Error("ElysiaAdapter is not allowed"); }\n',
+      { label: "regex-quote-clean", disallowEval: true, disallowElysiaAdapter: true },
+    );
+    expect(summary.runtimeImports).toEqual([]);
+  });
 });

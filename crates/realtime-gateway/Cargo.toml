@@ -18,6 +18,7 @@ supacloud-realtime-core.workspace = true
 axum = { workspace = true, features = ["ws"] }
 tokio.workspace = true
 tokio-postgres.workspace = true
+deadpool-postgres.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
 arc-swap.workspace = true
 dashmap.workspace = true

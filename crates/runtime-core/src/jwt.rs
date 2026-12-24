@@ -15,8 +15,31 @@ pub struct VerifiedJwtClaims {
     pub role: Option<String>,
     pub sub: Option<String>,
     pub exp: Option<u64>,
+    #[serde(default)]
+    pub nbf: Option<u64>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+/// Verifies that a decoded JWT's `ref` / `project_ref` claim (when present, or unconditionally
+/// when `require_ref_claim` is `true`) matches `expected_project_ref`, preventing cross-tenant
+/// JWT replay across shared-auth or multi-tenant deployments.
+pub fn claims_match_project_ref(
+    claims: &VerifiedJwtClaims,
+    expected_project_ref: &str,
+    require_ref_claim: bool,
+) -> bool {
+    let claim_ref = claims
+        .extra
+        .get("ref")
+        .or_else(|| claims.extra.get("project_ref"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match claim_ref {
+        Some(actual) => actual == expected_project_ref,
+        None => !require_ref_claim,
+    }
 }
 
 /// Metadata checks only. Callers must bind the entire token to a trusted
@@ -161,10 +184,16 @@ impl UnifiedJwtVerifier {
         let mut validation = Validation::new(alg);
         validation.required_spec_claims.clear();
         validation.validate_aud = false;
-        validation.validate_exp = false; // Checked explicitly with 0 leeway to match legacy semantics
+        validation.validate_exp = false; // Checked explicitly with 0 leeway
+        validation.validate_nbf = false;
         let decoded = decode::<VerifiedJwtClaims>(token, key, &validation).ok()?;
-        if let Some(exp) = decoded.claims.exp {
-            if exp < jsonwebtoken::get_current_timestamp() {
+        let now = jsonwebtoken::get_current_timestamp();
+        let exp = decoded.claims.exp?;
+        if exp < now {
+            return None;
+        }
+        if let Some(nbf) = decoded.claims.nbf {
+            if nbf > now {
                 return None;
             }
         }
@@ -180,18 +209,14 @@ impl UnifiedJwtVerifier {
         if header.alg != Algorithm::HS256 {
             return None;
         }
-        if let Some(sec) = tenant_secret.filter(|s| !s.is_empty()) {
+        if let Some(sec) = tenant_secret.map(str::trim).filter(|s| !s.is_empty()) {
             let dk = self.hs256_key(sec)?;
-            if let Some(claims) = Self::verify_with_key(token, Algorithm::HS256, &dk) {
-                return Some(claims);
-            }
+            return Self::verify_with_key(token, Algorithm::HS256, &dk);
         }
         let global = self.global_hs256_secret.load();
         if let Some(ref g) = **global {
             let dk = self.hs256_key(g)?;
-            if let Some(claims) = Self::verify_with_key(token, Algorithm::HS256, &dk) {
-                return Some(claims);
-            }
+            return Self::verify_with_key(token, Algorithm::HS256, &dk);
         }
         None
     }
@@ -251,5 +276,61 @@ impl UnifiedJwtVerifier {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jsonwebtoken::{encode, EncodingKey, Header};
+    use serde_json::json;
+
+    #[test]
+    fn verify_hs256_never_falls_back_to_global_secret_when_tenant_secret_is_configured() {
+        let verifier =
+            UnifiedJwtVerifier::new(Some("global-shared-secret-value-123456".to_owned()));
+        let now = jsonwebtoken::get_current_timestamp();
+        let global_tok = encode(
+            &Header::new(Algorithm::HS256),
+            &json!({ "role": "service_role", "exp": now + 300 }),
+            &EncodingKey::from_secret(b"global-shared-secret-value-123456").unwrap(),
+        )
+        .unwrap();
+        assert!(verifier
+            .verify_hs256(&global_tok, Some("tenant-dedicated-secret-value-999"))
+            .is_none());
+        assert!(verifier.verify_hs256(&global_tok, None).is_some());
+    }
+
+    #[test]
+    fn verify_hs256_rejects_missing_exp_and_future_nbf_and_mismatched_ref() {
+        let verifier = UnifiedJwtVerifier::new(None);
+        let secret = "tenant-dedicated-secret-value-999";
+        let now = jsonwebtoken::get_current_timestamp();
+        let no_exp = encode(
+            &Header::new(Algorithm::HS256),
+            &json!({ "role": "authenticated", "sub": "u1" }),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert!(verifier.verify_hs256(&no_exp, Some(secret)).is_none());
+
+        let future_nbf = encode(
+            &Header::new(Algorithm::HS256),
+            &json!({ "role": "authenticated", "exp": now + 600, "nbf": now + 120 }),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert!(verifier.verify_hs256(&future_nbf, Some(secret)).is_none());
+
+        let ok_tok = encode(
+            &Header::new(Algorithm::HS256),
+            &json!({ "role": "service_role", "ref": "proj_a", "exp": now + 600 }),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        let claims = verifier.verify_hs256(&ok_tok, Some(secret)).unwrap();
+        assert!(claims_match_project_ref(&claims, "proj_a", true));
+        assert!(!claims_match_project_ref(&claims, "proj_b", false));
     }
 }

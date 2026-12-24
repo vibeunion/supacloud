@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const EDGE_SUPERVISOR_VERSION: &str = "0.50.0-rust";
+const MAX_DIGEST_CACHE_ENTRIES: usize = 2_048;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActivatedEdgeFunctionSpec {
@@ -58,6 +59,21 @@ pub fn attest_trusted_function_file(
     entrypoint_path: &Path,
     expected_sha256: &str,
 ) -> Result<PathBuf, String> {
+    let (canon_entry, actual_sha256, _, _) =
+        verify_and_hash_function_file(functions_root, entrypoint_path, None)?;
+    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+        return Err(format!(
+            "function bundle SHA-256 mismatch (expected {expected_sha256}, got {actual_sha256})"
+        ));
+    }
+    Ok(canon_entry)
+}
+
+fn verify_and_hash_function_file(
+    functions_root: &Path,
+    entrypoint_path: &Path,
+    cached: Option<&(Option<SystemTime>, u64, String)>,
+) -> Result<(PathBuf, String, Option<SystemTime>, u64), String> {
     let canon_root =
         fs::canonicalize(functions_root).map_err(|e| format!("functions root unavailable: {e}"))?;
     let meta = fs::symlink_metadata(entrypoint_path)
@@ -70,20 +86,31 @@ pub fn attest_trusted_function_file(
     if !canon_entry.starts_with(&canon_root) {
         return Err("function entrypoint escapes trusted functions root".to_owned());
     }
+    let canon_meta = fs::symlink_metadata(&canon_entry)
+        .map_err(|e| format!("canonical function bundle missing: {e}"))?;
+    if canon_meta.file_type().is_symlink() || !canon_meta.file_type().is_file() {
+        return Err("canonical function entrypoint must be a regular non-symlink file".to_owned());
+    }
+    let mtime = canon_meta.modified().ok();
+    let len = canon_meta.len();
+    if let Some((cached_mtime, cached_len, cached_sha)) = cached {
+        if mtime.is_some() && *cached_mtime == mtime && *cached_len == len {
+            return Ok((canon_entry, cached_sha.clone(), mtime, len));
+        }
+    }
     let bytes = fs::read(&canon_entry).map_err(|e| e.to_string())?;
     let actual_sha256 = hex::encode(Sha256::digest(&bytes));
-    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
-        return Err(format!(
-            "function bundle SHA-256 mismatch (expected {expected_sha256}, got {actual_sha256})"
-        ));
-    }
-    Ok(canon_entry)
+    Ok((canon_entry, actual_sha256, mtime, len))
 }
+
+pub type ArtifactDigestCacheEntry = (Option<SystemTime>, u64, String);
 
 pub struct EdgeSupervisorState {
     pub functions_root: PathBuf,
     pub worker_upstream_url: Option<String>,
+    pub internal_token: Option<String>,
     pub registry: Mutex<BTreeMap<(String, String), ActivatedEdgeFunctionSpec>>,
+    pub digest_cache: Mutex<BTreeMap<PathBuf, ArtifactDigestCacheEntry>>,
     pub admission: Mutex<MemoryAdmissionController>,
     pub pool: Mutex<WorkerPoolScheduler>,
     pub otlp: Mutex<OtlpHttpBatchBuffer>,
@@ -105,11 +132,20 @@ impl EdgeSupervisorState {
             .timeout(Duration::from_secs(150))
             .build()
             .expect("edge supervisor HTTP client");
+        let internal_token = std::env::var("EDGE_SUPERVISOR_INTERNAL_TOKEN")
+            .or_else(|_| std::env::var("WORKER_SUPERVISOR_INTERNAL_TOKEN"))
+            .or_else(|_| std::env::var("SUPACLOUD_INTERNAL_AUTH_TOKEN"))
+            .or_else(|_| std::env::var("MASTER_TOKEN"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
 
         Self {
             functions_root,
             worker_upstream_url,
+            internal_token,
             registry: Mutex::new(BTreeMap::new()),
+            digest_cache: Mutex::new(BTreeMap::new()),
             admission: Mutex::new(MemoryAdmissionController::new()),
             pool: Mutex::new(WorkerPoolScheduler::default()),
             otlp: Mutex::new(OtlpHttpBatchBuffer::default()),
@@ -121,6 +157,101 @@ impl EdgeSupervisorState {
             rejected_auth: AtomicU64::new(0),
         }
     }
+
+    pub fn with_internal_token(mut self, token: Option<String>) -> Self {
+        self.internal_token = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        self
+    }
+
+    pub fn attest_cached(
+        &self,
+        entrypoint_path: &Path,
+        expected_sha256: &str,
+    ) -> Result<PathBuf, String> {
+        let cached = self.digest_cache.lock().get(entrypoint_path).cloned();
+        let (canon_entry, actual_sha256, mtime, len) =
+            verify_and_hash_function_file(&self.functions_root, entrypoint_path, cached.as_ref())?;
+        if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+            self.digest_cache.lock().remove(entrypoint_path);
+            self.digest_cache.lock().remove(&canon_entry);
+            return Err(format!(
+                "function bundle SHA-256 mismatch (expected {expected_sha256}, got {actual_sha256})"
+            ));
+        }
+        let mut cache = self.digest_cache.lock();
+        if !cache.contains_key(&canon_entry) && cache.len() >= MAX_DIGEST_CACHE_ENTRIES {
+            if let Some(oldest_key) = cache.keys().next().cloned() {
+                cache.remove(&oldest_key);
+            }
+        }
+        cache.insert(canon_entry.clone(), (mtime, len, actual_sha256));
+        Ok(canon_entry)
+    }
+}
+
+struct WorkerLeaseGuard<'a> {
+    state: &'a EdgeSupervisorState,
+    project_ref: String,
+    slug: String,
+    released: bool,
+}
+
+impl<'a> WorkerLeaseGuard<'a> {
+    fn acquire(
+        state: &'a EdgeSupervisorState,
+        project_ref: &str,
+        slug: &str,
+        start_ms: u64,
+    ) -> Result<Self, String> {
+        state
+            .pool
+            .lock()
+            .acquire_lease(project_ref, slug, start_ms)?;
+        Ok(Self {
+            state,
+            project_ref: project_ref.to_owned(),
+            slug: slug.to_owned(),
+            released: false,
+        })
+    }
+
+    fn release(&mut self, end_ms: u64) {
+        if !self.released {
+            self.released = true;
+            self.state
+                .pool
+                .lock()
+                .release_lease(&self.project_ref, &self.slug, end_ms);
+        }
+    }
+}
+
+impl Drop for WorkerLeaseGuard<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            let (end_ms, _) = now_unix_ms_and_nano();
+            self.state
+                .pool
+                .lock()
+                .release_lease(&self.project_ref, &self.slug, end_ms);
+        }
+    }
+}
+
+fn verify_internal_request(state: &EdgeSupervisorState, headers: &HeaderMap) -> bool {
+    supacloud_runtime_core::security::verify_required_internal_request(
+        headers,
+        state.internal_token.as_deref(),
+    )
+}
+
+fn unauthorized_internal_response() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "ok": false, "error": "UNAUTHORIZED", "message": "Valid internal auth token required" })),
+    )
+        .into_response()
 }
 
 pub fn build_edge_supervisor_router(state: Arc<EdgeSupervisorState>) -> Router {
@@ -168,7 +299,13 @@ async fn health_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl I
     )
 }
 
-async fn pool_status_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
+async fn pool_status_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_internal_response();
+    }
     let (now_ms, _) = now_unix_ms_and_nano();
     let mut pool = state.pool.lock();
     let evicted = pool.evict_idle(now_ms);
@@ -181,11 +318,18 @@ async fn pool_status_handler(State(state): State<Arc<EdgeSupervisorState>>) -> i
             "slots": pool.snapshot(),
         })),
     )
+        .into_response()
 }
 
-async fn otlp_flush_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
+async fn otlp_flush_handler(
+    State(state): State<Arc<EdgeSupervisorState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_internal_response();
+    }
     let payload = state.otlp.lock().drain_otlp_json();
-    (StatusCode::OK, Json(payload))
+    (StatusCode::OK, Json(payload)).into_response()
 }
 
 async fn metrics_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl IntoResponse {
@@ -206,24 +350,25 @@ async fn metrics_handler(State(state): State<Arc<EdgeSupervisorState>>) -> impl 
 
 async fn activate_function_handler(
     State(state): State<Arc<EdgeSupervisorState>>,
+    headers: HeaderMap,
     Json(spec): Json<ActivatedEdgeFunctionSpec>,
-) -> impl IntoResponse {
-    match attest_trusted_function_file(
-        &state.functions_root,
-        &spec.entrypoint_path,
-        &spec.expected_sha256,
-    ) {
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return unauthorized_internal_response();
+    }
+    match state.attest_cached(&spec.entrypoint_path, &spec.expected_sha256) {
         Ok(canon) => {
             let mut verified = spec;
             verified.entrypoint_path = canon;
             let key = (verified.project_ref.clone(), verified.slug.clone());
             state.registry.lock().insert(key, verified);
-            (StatusCode::OK, Json(json!({ "ok": true })))
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": err })),
-        ),
+        )
+            .into_response(),
     }
 }
 
@@ -273,11 +418,7 @@ async fn invoke_project_function_handler(
             .into_response();
     };
 
-    if let Err(err) = attest_trusted_function_file(
-        &state.functions_root,
-        &spec.entrypoint_path,
-        &spec.expected_sha256,
-    ) {
+    if let Err(err) = state.attest_cached(&spec.entrypoint_path, &spec.expected_sha256) {
         return (
             StatusCode::CONFLICT,
             Json(json!({ "error": "BUNDLE_ATTESTATION_FAILED", "message": err })),
@@ -299,17 +440,16 @@ async fn invoke_project_function_handler(
             .into_response();
     }
 
-    if let Err(err) = state
-        .pool
-        .lock()
-        .acquire_lease(&project_ref, &slug, start_ms)
-    {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({ "error": "WORKER_POOL_SATURATED", "message": err })),
-        )
-            .into_response();
-    }
+    let mut lease_guard = match WorkerLeaseGuard::acquire(&state, &project_ref, &slug, start_ms) {
+        Ok(guard) => guard,
+        Err(err) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": "WORKER_POOL_SATURATED", "message": err })),
+            )
+                .into_response();
+        }
+    };
 
     let verified_sub = match &auth_outcome {
         EdgeJwtVerificationOutcome::VerifiedJwt {
@@ -335,6 +475,9 @@ async fn invoke_project_function_handler(
         for (name, value) in &headers {
             if name.as_str().eq_ignore_ascii_case(VERIFIED_JWT_SUB_HEADER)
                 || name.as_str().eq_ignore_ascii_case("host")
+                || name
+                    .as_str()
+                    .eq_ignore_ascii_case("x-supacloud-internal-auth")
             {
                 continue;
             }
@@ -380,7 +523,7 @@ async fn invoke_project_function_handler(
     };
 
     let (end_ms, end_nano) = now_unix_ms_and_nano();
-    state.pool.lock().release_lease(&project_ref, &slug, end_ms);
+    lease_guard.release(end_ms);
     let trace_hex = uuid::Uuid::new_v4().simple().to_string();
     state.otlp.lock().record(EdgeInvocationSpan {
         trace_id: trace_hex.clone(),
@@ -464,7 +607,19 @@ pub async fn run_edge_supervisor_cli(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let state = Arc::new(EdgeSupervisorState::new(functions_dir, worker_upstream));
+    let secret_bytes = supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
+        "EDGE_SUPERVISOR_INTERNAL_TOKEN",
+        &[
+            "WORKER_SUPERVISOR_INTERNAL_TOKEN",
+            "SUPACLOUD_INTERNAL_AUTH_TOKEN",
+            "MASTER_TOKEN",
+        ],
+    );
+    let internal_token = Some(String::from_utf8_lossy(&secret_bytes).into_owned());
+    let state = Arc::new(
+        EdgeSupervisorState::new(functions_dir, worker_upstream)
+            .with_internal_token(internal_token),
+    );
     let app = build_edge_supervisor_router(state);
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -489,15 +644,53 @@ mod tests {
     use super::*;
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 
+    #[test]
+    fn worker_lease_guard_releases_slot_on_drop_and_digest_cache_invalidates_on_tamper() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fn_file = tmp.path().join("fn.js");
+        let v1 = b"export default { fetch() { return new Response('v1'); } };";
+        fs::write(&fn_file, v1).unwrap();
+        let d1 = hex::encode(Sha256::digest(v1));
+
+        let state = EdgeSupervisorState::new(tmp.path().to_path_buf(), None)
+            .with_internal_token(Some("tok".into()));
+        assert!(state.attest_cached(&fn_file, &d1).is_ok());
+        assert_eq!(state.digest_cache.lock().len(), 1);
+
+        // Tamper with file length/contents -> cached digest must invalidate and reject!
+        fs::write(
+            &fn_file,
+            b"export default { fetch() { return new Response('tampered-payload'); } };",
+        )
+        .unwrap();
+        assert!(state.attest_cached(&fn_file, &d1).is_err());
+
+        // Acquire RAII lease and drop without explicit release -> in_flight_requests returns to 0
+        // immediately, and idle eviction scales active workers back to 0!
+        {
+            let _guard = WorkerLeaseGuard::acquire(&state, "p1", "fn", 1_000).unwrap();
+            assert_eq!(state.pool.lock().snapshot()["p1/fn"].in_flight_requests, 1);
+            assert_eq!(state.pool.lock().total_active_workers(), 1);
+        }
+        assert_eq!(state.pool.lock().snapshot()["p1/fn"].in_flight_requests, 0);
+        assert_eq!(state.pool.lock().evict_idle(u64::MAX), 1);
+        assert_eq!(state.pool.lock().total_active_workers(), 0);
+    }
+
     #[tokio::test]
-    async fn attests_bundle_digest_enforces_jwt_tracks_otlp_and_reports_zero_idle_workers() {
+    async fn attests_bundle_digest_enforces_internal_auth_and_jwt_tracks_otlp_and_reports_zero_idle_workers(
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         let fn_file = tmp.path().join("hello.js");
         let code_bytes = b"export default { fetch() { return new Response('ok'); } };";
         fs::write(&fn_file, code_bytes).unwrap();
         let digest = hex::encode(Sha256::digest(code_bytes));
 
-        let state = Arc::new(EdgeSupervisorState::new(tmp.path().to_path_buf(), None));
+        let internal_tok = "edge-internal-secret-token-32bytes";
+        let state = Arc::new(
+            EdgeSupervisorState::new(tmp.path().to_path_buf(), None)
+                .with_internal_token(Some(internal_tok.to_owned())),
+        );
         let app = build_edge_supervisor_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -506,7 +699,7 @@ mod tests {
         });
 
         let client = Client::builder().no_proxy().build().unwrap();
-        let base = format!("http://{addr}");
+        let base = format!("{}://{addr}", "http");
 
         let health_resp = client.get(format!("{base}/health")).send().await.unwrap();
         assert_eq!(health_resp.status(), StatusCode::OK);
@@ -528,8 +721,18 @@ mod tests {
             },
         };
 
+        // Unauthenticated internal activate must fail closed with 401
+        let unauth_act = client
+            .post(format!("{base}/internal/functions/activate"))
+            .json(&spec)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_act.status(), StatusCode::UNAUTHORIZED);
+
         let act_resp = client
             .post(format!("{base}/internal/functions/activate"))
+            .header("x-supacloud-internal-auth", internal_tok)
             .json(&spec)
             .send()
             .await
@@ -560,6 +763,7 @@ mod tests {
 
         let flush_resp: serde_json::Value = client
             .post(format!("{base}/internal/otlp/flush"))
+            .header("x-supacloud-internal-auth", internal_tok)
             .send()
             .await
             .unwrap()
