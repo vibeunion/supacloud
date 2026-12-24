@@ -216,6 +216,9 @@ export {
 } from "./profiles";
 export type {
   ApplicationGraph,
+  AspectPolicyConfig,
+  AspectPolicyMatchConfig,
+  AspectPolicyTarget,
   AspectRefNode,
   AspectSkipNode,
   CachedModuleEntry,
@@ -445,7 +448,7 @@ export type {
   SkippedAspectAxiom,
   TrustAxiomsManifest,
 } from "./trust-axioms";
-export { resolveDefaultAspects } from "./default-aspects";
+export { matchesAspectPolicy, resolveDefaultAspects } from "./default-aspects";
 export { runDeepGovernanceChecks } from "./deep-governance";
 export {
   SQL_PREPARE_DIAGNOSTIC_CODES,

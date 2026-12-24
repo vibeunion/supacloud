@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import type {
   ApplicationGraph,
+  AspectPolicyConfig,
   AspectRefNode,
   DefaultAspectsConfig,
   Diagnostic,
@@ -33,10 +34,12 @@ export type AspectBindingBoundary = "module" | "route" | "command" | "job";
 
 export interface AspectBindingProvenance {
   readonly name: string;
-  readonly binding: "default" | "explicit";
-  readonly declaredBy: "defaultAspects" | "module" | "route" | "command" | "job";
+  readonly binding: "default" | "policy" | "explicit";
+  readonly declaredBy: "defaultAspects" | "aspectPolicies" | "module" | "route" | "command" | "job";
   /** Boundary whose static list originally declared this binding. */
   readonly boundary: AspectBindingBoundary;
+  /** Declarative policy identifier when woven via aspectPolicies. */
+  readonly policyId?: string;
 }
 
 export interface ExecutionPlan {
@@ -81,6 +84,7 @@ export interface ContextPackGovernanceOptions {
   profile?: GovernanceProfileName;
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
   defaultAspects?: DefaultAspectsConfig;
+  aspectPolicies?: readonly AspectPolicyConfig[];
   architectureRules?: readonly ArchitectureRule[];
   hygiene?: SliceHygieneOptions;
 }
@@ -681,6 +685,7 @@ export interface AspectOperationInspection {
   readonly kind: "route" | "command" | "job";
   readonly operation: string;
   readonly defaultAspects: readonly string[];
+  readonly policyAspects?: readonly string[];
   readonly explicitAspects: readonly string[];
   readonly effectiveStages: readonly string[];
   readonly skippedAspects: ReadonlyArray<{ readonly name: string; readonly reason: string }>;
@@ -695,6 +700,11 @@ export interface AspectInspectionReport {
     readonly command: ReadonlyArray<{ readonly name: string; readonly from: string }>;
     readonly job: ReadonlyArray<{ readonly name: string; readonly from: string }>;
   };
+  readonly aspectPolicies?: ReadonlyArray<{
+    readonly id: string;
+    readonly target: "route" | "command" | "job";
+    readonly aspect: { readonly name: string; readonly from: string };
+  }>;
   readonly operations: readonly AspectOperationInspection[];
   readonly totalSkippedCount: number;
 }
@@ -708,11 +718,19 @@ function collectAspectProvenance(
     // Compatibility for hand-built graphs/tests created before provenance was recorded.
     const inferredDefault = defaultNames?.has(ref.name) ?? false;
     const binding = ref.binding ?? (inferredDefault ? "default" : "explicit");
+    const declaredBy = ref.declaredBy ?? (
+      binding === "default"
+        ? "defaultAspects"
+        : binding === "policy"
+          ? "aspectPolicies"
+          : boundary
+    );
     return {
       name: ref.name,
       binding,
-      declaredBy: ref.declaredBy ?? (binding === "default" ? "defaultAspects" : boundary),
+      declaredBy,
       boundary,
+      ...(ref.policyId !== undefined ? { policyId: ref.policyId } : {}),
     };
   });
 }
@@ -771,7 +789,8 @@ export function inspectApplicationAspects(
           kind: "route",
           operation: opName,
           defaultAspects: provenance.filter((item) => item.binding === "default").map((item) => item.name),
-          explicitAspects: provenance.filter((item) => item.binding !== "default").map((item) => item.name),
+          policyAspects: provenance.filter((item) => item.binding === "policy").map((item) => item.name),
+          explicitAspects: provenance.filter((item) => item.binding === "explicit").map((item) => item.name),
           effectiveStages: plan?.stages ?? ["handler"],
           skippedAspects: (route.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
           ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
@@ -790,7 +809,8 @@ export function inspectApplicationAspects(
         kind: "command",
         operation: cmd.name,
         defaultAspects: provenance.filter((item) => item.binding === "default").map((item) => item.name),
-        explicitAspects: provenance.filter((item) => item.binding !== "default").map((item) => item.name),
+        policyAspects: provenance.filter((item) => item.binding === "policy").map((item) => item.name),
+        explicitAspects: provenance.filter((item) => item.binding === "explicit").map((item) => item.name),
         effectiveStages: plan?.stages ?? ["handler"],
         skippedAspects: (cmd.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
         ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
@@ -808,13 +828,20 @@ export function inspectApplicationAspects(
         kind: "job",
         operation: job.name,
         defaultAspects: provenance.filter((item) => item.binding === "default").map((item) => item.name),
-        explicitAspects: provenance.filter((item) => item.binding !== "default").map((item) => item.name),
+        policyAspects: provenance.filter((item) => item.binding === "policy").map((item) => item.name),
+        explicitAspects: provenance.filter((item) => item.binding === "explicit").map((item) => item.name),
         effectiveStages: plan?.stages ?? ["handler"],
         skippedAspects: (job.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
         ...(provenance.length > 0 ? { aspectProvenance: provenance } : {}),
       });
     }
   }
+
+  const policySummaries = governanceOptions?.aspectPolicies?.map((p) => ({
+    id: p.id,
+    target: p.target,
+    aspect: { name: p.aspect.name, from: p.aspect.from },
+  }));
 
   return {
     ...(governanceOptions?.profile ? { profile: governanceOptions.profile } : {}),
@@ -823,9 +850,17 @@ export function inspectApplicationAspects(
       command: commandDefaults,
       job: jobDefaults,
     },
+    ...(policySummaries === undefined ? {} : { aspectPolicies: policySummaries }),
     operations,
     totalSkippedCount: operations.reduce((sum, op) => sum + op.skippedAspects.length, 0),
   };
+}
+
+function formatAspectProvenanceItem(item: AspectBindingProvenance): string {
+  const origin = item.policyId
+    ? `${item.binding}/${item.declaredBy}:${item.policyId}`
+    : `${item.binding}/${item.declaredBy}`;
+  return `${item.name} [${origin}]`;
 }
 
 /** Formats `AspectInspectionReport` as human-readable onion layers and skip audit text. */
@@ -835,13 +870,16 @@ export function formatAspectInspectionText(report: AspectInspectionReport): stri
     `  defaultAspects.route: ${report.defaultAspects.route.map((a) => `${a.name} (${a.from})`).join(", ") || "(none)"}`,
     `  defaultAspects.command: ${report.defaultAspects.command.map((a) => `${a.name} (${a.from})`).join(", ") || "(none)"}`,
     `  defaultAspects.job: ${report.defaultAspects.job.map((a) => `${a.name} (${a.from})`).join(", ") || "(none)"}`,
+    ...(report.aspectPolicies === undefined
+      ? []
+      : [`  aspectPolicies: ${report.aspectPolicies.map((p) => `${p.id} [${p.target}] -> ${p.aspect.name} (${p.aspect.from})`).join(", ") || "(none)"}`]),
     `  operations (${report.operations.length}):`,
   ];
   for (const op of report.operations) {
     lines.push(`  - [${op.module}] ${op.kind} ${op.operation}`);
     lines.push(`      onion: ${op.effectiveStages.join(" -> ")}`);
     if (op.aspectProvenance && op.aspectProvenance.length > 0) {
-      lines.push(`      bindings: ${op.aspectProvenance.map((item) => `${item.name} [${item.binding}/${item.declaredBy}]`).join(" -> ")}`);
+      lines.push(`      bindings: ${op.aspectProvenance.map(formatAspectProvenanceItem).join(" -> ")}`);
     }
     if (op.skippedAspects.length > 0) {
       lines.push(`      skipped: ${op.skippedAspects.map((s) => `${s.name} (reason: ${s.reason})`).join("; ")}`);

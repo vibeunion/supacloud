@@ -195,6 +195,10 @@ COMPILER_DIAGNOSTIC_CODES["aot-schema-fallback"] = {
   code: "SC4102",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4102`,
 };
+COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"] = {
+  code: "SC4033",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4033`,
+};
 
 interface ProviderRef {
   module: ModuleNode;
