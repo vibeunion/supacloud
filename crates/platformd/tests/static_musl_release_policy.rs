@@ -8,6 +8,7 @@ const RUST_OPS_WORKFLOW: &str = include_str!("../../../.github/workflows/rust-op
 const RUST_ZIG_BUILD: &str = include_str!("../../../scripts/lib/rust_zig_build.sh");
 const EDGE_GATEWAY_BUILD: &str = include_str!("../../../scripts/build_supacloud_edge_gateway.sh");
 const GLIBC_BASELINE: &str = include_str!("../../../scripts/check_glibc_baseline.sh");
+const RELEASE_MANIFEST: &str = include_str!("../../ops-tooling/src/release_manifest.rs");
 
 #[test]
 fn management_release_binaries_are_static_musl() {
@@ -48,4 +49,23 @@ fn build_helpers_support_musl_and_enforce_static_outputs() {
     assert!(EDGE_GATEWAY_BUILD.contains("linux-arm64-musl"));
     assert!(GLIBC_BASELINE.contains("--require-static"));
     assert!(GLIBC_BASELINE.contains("--require-static requires a static musl binary"));
+}
+
+#[test]
+fn management_release_allowlist_is_sorted() {
+    let block = RELEASE_MANIFEST
+        .split("const MANAGEMENT_API_ASSETS: &[&str] = &[")
+        .nth(1)
+        .expect("MANAGEMENT_API_ASSETS block")
+        .split("];")
+        .next()
+        .expect("allowlist end");
+    let entries: Vec<&str> = block
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+        .collect();
+    assert!(!entries.is_empty());
+    let mut sorted = entries.clone();
+    sorted.sort_unstable();
+    assert_eq!(entries, sorted);
 }
