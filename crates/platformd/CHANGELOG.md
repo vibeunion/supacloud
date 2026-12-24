@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.172.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.172.0...management-api-v0.172.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **release:** sort candle image assets in management manifest allowlist ([#3483](https://github.com/vibeunion/supacloud/issues/3483)) ([e4fca51](https://github.com/vibeunion/supacloud/commit/e4fca51b8e7f28709ca736ae2aa8e2c794148bd3))
+
 ## [0.172.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.171.1...management-api-v0.172.0) (2026-12-24)
 
 
