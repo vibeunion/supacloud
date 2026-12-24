@@ -8,14 +8,19 @@
 
 ## 决策
 
-SupaCloud 的主参考固定为：**AOP 编译架构参考 Micronaut，业务组织参考 NestJS，
-DI 语义参考 Angular**。三者分别指导编译、模块归属与依赖解析，不引入新的服务端
-框架运行时，也不承诺完整 API 兼容。AdonisJS 仅作 HTTP 开发体验的补充参考；
-现有 Elysia 继续承担 HTTP 宿主。
+SupaCloud 的主参考固定为：**AOP 编译架构参考 Micronaut，编译期策略织入与架构门禁参考 Metalama，
+业务组织参考 NestJS，DI 语义参考 Angular**。四者分别指导编译、治理织入、模块归属与依赖解析，
+不引入新的服务端框架运行时，也不承诺完整 API 兼容。AdonisJS 仅作 HTTP 开发体验的补充参考；
+现有 Elysia 与 `bun-native` 继续承担 HTTP 宿主。
+
+**AOT 与 JSC FTL JIT 下的双层静态代码生成准则**：Bun Native AOT（`--compile --aot`）与 JSC FTL JIT（`--compile --bytecode`）不是用来替你省掉静态代码生成的，而是**吃单态（Monomorphic）、零反射的静态代码才能在 `verifyZeroEval` 零 `eval` 约束下跑满性能**。因此：
+1. **数据热路径必须编译为静态 TypeScript**：Schema 校验器、HTTP 参数解码器、单遍 JSON 响应序列化器、静态 DI 工厂与位置直调器（`directInvokerPositional`）、PII Trie 脱敏器以及强类型 RPC/SQL 契约都在构建期展开为静态单态 TS，禁止退回多态 Schema 树解释器或反射容器。
+2. **控制流切面（AOP）坚持编译期 Fabric + 固定 `aspectPipeline`，不改写业务方法体**：不生成 `*.woven.ts` 派生类改写业务方法体；切面的选择、架构校验、偏序拓扑排序（`before`/`after`，环路报 `SC4034`）与挂载资格校验（`eligibility`，违规报 `SC4035`）全部在编译期通过统一 `fabrics` / `aspectPolicies` 完成，运行时仅执行编译期形状固定的 `aspectPipeline` 调用链。
 
 | 主参考 | 实施内容 | 明确边界 |
 | --- | --- | --- |
 | Micronaut | 语义分析、依赖图校验、生成直接工厂和固定切面调用链；错误在产物生成前报告 | 不照搬 JVM 代理类或透明方法拦截 |
+| Metalama | 统一 `fabrics`（`match -> verify + weave`）、`before/after` 切面拓扑排序（`SC4034`）、目标挂载资格门禁（`SC4035`）与架构治理规则 | 只做编译期选择器治理与静态管道编排，不做任意业务方法体 AST 改写 |
 | NestJS | 按业务功能组织 Module/Provider/Controller；模块默认私有，显式 exports/re-exports | TypeBox、HTTP policy、Effect 错误契约和 Command 沿用现有职责，不增加 RxJS 执行层 |
 | Angular | 构造参数 Token、Optional/Self/SkipSelf、root 默认值、alias/multi、作用域与销毁 | 使用静态服务端作用域；不引入 DOM injector、运行时 inject() 或隐式 scope 冒泡 |
 

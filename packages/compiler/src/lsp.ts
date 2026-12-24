@@ -17,6 +17,46 @@ import { validateGraph } from "./validate";
 
 const ZMODEL_META_COMPLETIONS: ReadonlyArray<{ readonly label: string; readonly detail: string; readonly insertText: string }> = [
   {
+    label: "@@fsm(field: ..., transitions: [...])",
+    detail: "First-class typed 3-tier Finite State Machine (PG trigger + fsm.ts + UI Catalog)",
+    insertText: '@@fsm(field: "status", transitions: ["draft->submitted", "submitted->approved|rejected"])',
+  },
+  {
+    label: "@@hybridSearch(fields: [...], dim: ...)",
+    detail: "First-class typed pgvector + FTS Reciprocal Rank Fusion RPC & indexes",
+    insertText: '@@hybridSearch(fields: ["title", "content"], dim: 1536, ftsConfig: "simple")',
+  },
+  {
+    label: "@@outbox(queue: ..., events: [...])",
+    detail: "First-class typed Transactional CloudEvents 1.0 outbox trigger + pgmq queue",
+    insertText: '@@outbox(queue: "domain_events", events: ["insert", "update"])',
+  },
+  {
+    label: "@@softDelete(field: ...)",
+    detail: "First-class typed RESTRICTIVE SELECT active-row filter + soft_delete / restore RPCs",
+    insertText: '@@softDelete(field: "deletedAt")',
+  },
+  {
+    label: "@@optimisticLock(mode: ...)",
+    detail: "First-class typed monotonic version concurrency guard BEFORE UPDATE trigger",
+    insertText: '@@optimisticLock(mode: "strict")',
+  },
+  {
+    label: "@@audit()",
+    detail: "First-class typed append-only supacloud_audit_logs trigger with automatic @pii masking",
+    insertText: "@@audit()",
+  },
+  {
+    label: "@@realtime(mode: ..., channel: ...)",
+    detail: "First-class typed supabase_realtime publication + topic RLS",
+    insertText: '@@realtime(mode: "full", channel: "tenant:{auth.tenantId}:items")',
+  },
+  {
+    label: "@@rlsSql()",
+    detail: "First-class typed composite db/policies/<table>.sql RLS escape hatch",
+    insertText: "@@rlsSql()",
+  },
+  {
     label: '@@meta("supacloud:transitions", ...)',
     detail: "Declarative 3-tier Finite State Machine (PG trigger + fsm.ts + UI Catalog)",
     insertText: '@@meta("supacloud:transitions", "status: draft->submitted, submitted->approved|rejected")',
@@ -218,10 +258,13 @@ function formatLspAspectProvenance(item: {
   readonly binding: string;
   readonly declaredBy: string;
   readonly policyId?: string;
+  readonly fabricId?: string;
 }): string {
-  const origin = item.policyId
-    ? `${item.binding}/${item.declaredBy}:${item.policyId}`
-    : `${item.binding}/${item.declaredBy}`;
+  const origin = item.fabricId
+    ? `${item.binding}/${item.declaredBy}:${item.fabricId}${item.policyId ? `(${item.policyId})` : ""}`
+    : item.policyId
+      ? `${item.binding}/${item.declaredBy}:${item.policyId}`
+      : `${item.binding}/${item.declaredBy}`;
   return `${item.name} (${origin})`;
 }
 
@@ -252,6 +295,7 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
           declaredBy: aspect.declaredBy ?? "module" as const,
           boundary: "module" as const,
           ...(aspect.policyId === undefined ? {} : { policyId: aspect.policyId }),
+          ...(aspect.fabricId === undefined ? {} : { fabricId: aspect.fabricId }),
         })),
         ...(cmd.aspects ?? []).map((aspect) => ({
           name: aspect.name,
@@ -259,6 +303,7 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
           declaredBy: aspect.declaredBy ?? "command" as const,
           boundary: "command" as const,
           ...(aspect.policyId === undefined ? {} : { policyId: aspect.policyId }),
+          ...(aspect.fabricId === undefined ? {} : { fabricId: aspect.fabricId }),
         })),
       ];
       if (aspectProvenance.length > 0) {

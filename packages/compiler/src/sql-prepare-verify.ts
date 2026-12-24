@@ -11,6 +11,7 @@ export interface SqlPrepareQuerySpec {
 export interface SqlPrepareColumnMeta {
   readonly name: string;
   readonly typeOid?: number;
+  readonly nullable?: boolean;
 }
 
 export interface SqlPrepareCacheEntry {
@@ -432,4 +433,304 @@ export async function verifySqlQueriesAgainstPostgres(options: {
     },
     verifiedCount,
   };
+}
+
+const PG_OID_SCALAR_TS_MAP: Readonly<Record<number, string>> = Object.freeze({
+  16: "boolean", // bool
+  17: "Uint8Array", // bytea
+  18: "string", // char
+  19: "string", // name
+  20: "string", // int8 (64-bit integer preserved without IEEE-754 precision loss)
+  21: "number", // int2
+  23: "number", // int4
+  25: "string", // text
+  26: "number", // oid
+  114: "unknown", // json
+  142: "string", // xml
+  650: "string", // cidr
+  700: "number", // float4
+  701: "number", // float8
+  790: "string", // money
+  829: "string", // macaddr
+  869: "string", // inet
+  1042: "string", // bpchar
+  1043: "string", // varchar
+  1082: "string", // date
+  1083: "string", // time
+  1114: "string", // timestamp
+  1184: "string", // timestamptz
+  1186: "string", // interval
+  1266: "string", // timetz
+  1560: "string", // bit
+  1562: "string", // varbit
+  1700: "string", // numeric
+  2950: "string", // uuid
+  3802: "unknown", // jsonb
+});
+
+const PG_OID_ARRAY_ELEMENT_TS_MAP: Readonly<Record<number, string>> = Object.freeze({
+  199: "unknown", // _json
+  651: "string", // _cidr
+  1000: "boolean", // _bool
+  1001: "Uint8Array", // _bytea
+  1002: "string", // _char
+  1003: "string", // _name
+  1005: "number", // _int2
+  1007: "number", // _int4
+  1009: "string", // _text
+  1014: "string", // _bpchar
+  1015: "string", // _varchar
+  1016: "string", // _int8
+  1021: "number", // _float4
+  1022: "number", // _float8
+  1028: "number", // _oid
+  1040: "string", // _macaddr
+  1041: "string", // _inet
+  1115: "string", // _timestamp
+  1182: "string", // _date
+  1183: "string", // _time
+  1185: "string", // _timestamptz
+  1187: "string", // _interval
+  1231: "string", // _numeric
+  1270: "string", // _timetz
+  2951: "string", // _uuid
+  3807: "unknown", // _jsonb
+});
+
+/**
+ * Maps a PostgreSQL `pg_type` OID from `sql-prepare-cache.json` to an exact,
+ * `any`-free static TypeScript column type (`sqlx`-style offline query typing).
+ */
+export function pgTypeOidToTsType(oid: number | undefined, nullable = true): string {
+  if (oid === undefined) return "unknown";
+  const scalar = PG_OID_SCALAR_TS_MAP[oid];
+  if (scalar !== undefined) {
+    if (scalar === "unknown") return "unknown";
+    return nullable ? `${scalar} | null` : scalar;
+  }
+  const arrayElem = PG_OID_ARRAY_ELEMENT_TS_MAP[oid];
+  if (arrayElem !== undefined) {
+    const arrType = arrayElem === "unknown" ? "Array<unknown>" : `Array<${arrayElem} | null>`;
+    return nullable ? `${arrType} | null` : arrType;
+  }
+  return "unknown";
+}
+
+/**
+ * Maps a PostgreSQL parameter SQL type name from `PREPARE` introspection
+ * (e.g. `"uuid"`, `"int4"`, `"timestamptz"`, `"text[]"`) to a strict TypeScript parameter type.
+ */
+export function pgParamTypeToTsType(sqlType: string): string {
+  const normalized = sqlType.trim().toLowerCase().replace(/^pg_catalog\./, "");
+  if (normalized.endsWith("[]")) {
+    const elem = pgParamTypeToTsType(normalized.slice(0, -2));
+    return `ReadonlyArray<${elem}> | null`;
+  }
+  const base = normalized.replace(/\([^)]*\)/g, "").trim();
+  switch (base) {
+    case "bool":
+    case "boolean":
+      return "boolean | null";
+    case "int2":
+    case "smallint":
+    case "int":
+    case "int4":
+    case "integer":
+    case "oid":
+    case "float4":
+    case "real":
+    case "float8":
+    case "double precision":
+      return "number | null";
+    case "int8":
+    case "bigint":
+      return "string | number | bigint | null";
+    case "numeric":
+    case "decimal":
+      return "string | number | null";
+    case "uuid":
+    case "text":
+    case "varchar":
+    case "character varying":
+    case "char":
+    case "bpchar":
+    case "character":
+    case "name":
+    case "citext":
+    case "inet":
+    case "cidr":
+    case "macaddr":
+    case "interval":
+    case "time":
+    case "timetz":
+      return "string | null";
+    case "date":
+    case "timestamp":
+    case "timestamptz":
+    case "timestamp without time zone":
+    case "timestamp with time zone":
+      return "string | Date | null";
+    case "bytea":
+      return "Uint8Array | null";
+    case "json":
+    case "jsonb":
+    default:
+      return "unknown";
+  }
+}
+
+function renderOidRuntimeGuardExpr(valueExpr: string, oid: number | undefined, nullable: boolean): string {
+  if (oid === undefined) return "true";
+  const scalar = PG_OID_SCALAR_TS_MAP[oid];
+  if (scalar !== undefined) {
+    if (scalar === "unknown") return "true";
+    const baseCheck =
+      scalar === "boolean"
+        ? `typeof ${valueExpr} === "boolean"`
+        : scalar === "number"
+          ? `(typeof ${valueExpr} === "number" && Number.isFinite(${valueExpr}))`
+          : scalar === "Uint8Array"
+            ? `${valueExpr} instanceof Uint8Array`
+            : `typeof ${valueExpr} === "string"`;
+    return nullable ? `(${valueExpr} === null || ${baseCheck})` : baseCheck;
+  }
+  const arrayElem = PG_OID_ARRAY_ELEMENT_TS_MAP[oid];
+  if (arrayElem !== undefined) {
+    if (arrayElem === "unknown") {
+      return nullable
+        ? `(${valueExpr} === null || Array.isArray(${valueExpr}))`
+        : `Array.isArray(${valueExpr})`;
+    }
+    const elemCheck =
+      arrayElem === "boolean"
+        ? `(item === null || typeof item === "boolean")`
+        : arrayElem === "number"
+          ? `(item === null || (typeof item === "number" && Number.isFinite(item)))`
+          : arrayElem === "Uint8Array"
+            ? `(item === null || item instanceof Uint8Array)`
+            : `(item === null || typeof item === "string")`;
+    const arrCheck = `(Array.isArray(${valueExpr}) && ${valueExpr}.every((item) => ${elemCheck}))`;
+    return nullable ? `(${valueExpr} === null || ${arrCheck})` : arrCheck;
+  }
+  return "true";
+}
+
+export interface RenderTypedSqlQueriesOptions {
+  readonly cache: SqlPrepareCacheDocument;
+  /**
+   * Optional extracted source specs (`extractStaticSqlQueriesFromSource`) so
+   * generated contracts are addressable by human-readable query ID (`file#index`)
+   * in addition to content SHA-256 hash.
+   */
+  readonly queries?: readonly SqlPrepareQuerySpec[];
+}
+
+/**
+ * Emits a zero-eval, monomorphic static TypeScript module (`sqlx`-style) from
+ * `.supacloud/sql-prepare-cache.json`, providing exact parameter tuples, row
+ * shapes, and AOT/FTL-JIT-friendly monomorphic row shape guards.
+ */
+export function renderTypedSqlQueriesModule(options: RenderTypedSqlQueriesOptions): string {
+  const entriesByKey = new Map<string, SqlPrepareCacheEntry>();
+
+  if (options.queries && options.queries.length > 0) {
+    for (const spec of options.queries) {
+      const hash = hashSqlQuery(spec.sql);
+      const cached = options.cache.queries[hash];
+      if (cached) {
+        entriesByKey.set(spec.id, cached);
+      }
+    }
+  }
+  for (const [hash, entry] of Object.entries(options.cache.queries).sort(([a], [b]) => a.localeCompare(b))) {
+    if (![...entriesByKey.values()].some((existing) => existing.hash === hash)) {
+      entriesByKey.set(hash, entry);
+    }
+  }
+
+  const sortedEntries = [...entriesByKey.entries()].sort(([a], [b]) => a.localeCompare(b));
+
+  const lines: string[] = [
+    "// Generated by @supacloud/compiler — zero-eval static SQL query contracts (AOT / FTL JIT monomorphic).",
+    "",
+    "export interface SqlPrepareQueryRegistry {",
+  ];
+
+  const guardFns: string[] = [];
+  const contractEntries: string[] = [];
+
+  sortedEntries.forEach(([queryKey, entry], idx) => {
+    const paramTuple = entry.paramTypes.length === 0
+      ? "readonly []"
+      : `readonly [${entry.paramTypes.map((pt, pIdx) => `p${pIdx + 1}: ${pgParamTypeToTsType(pt)}`).join(", ")}]`;
+
+    const rowType = entry.columns.length === 0
+      ? "Record<string, never>"
+      : `{ ${entry.columns
+          .map((col) => `readonly ${JSON.stringify(col.name)}: ${pgTypeOidToTsType(col.typeOid, col.nullable !== false)}`)
+          .join("; ")} }`;
+
+    lines.push(`  readonly ${JSON.stringify(queryKey)}: {`);
+    lines.push(`    readonly hash: ${JSON.stringify(entry.hash)};`);
+    lines.push(`    readonly sql: ${JSON.stringify(entry.sql)};`);
+    lines.push(`    readonly params: ${paramTuple};`);
+    lines.push(`    readonly row: ${rowType};`);
+    lines.push("  };");
+
+    const fnName = `isTypedSqlRow_${idx}`;
+    const colChecks = entry.columns.map((col) => {
+      const propAccess = `rec[${JSON.stringify(col.name)}]`;
+      return renderOidRuntimeGuardExpr(propAccess, col.typeOid, col.nullable !== false);
+    });
+    const bodyExpr = colChecks.length === 0
+      ? "return true;"
+      : `return ${colChecks.join(" && ")};`;
+
+    guardFns.push(
+      [
+        `function ${fnName}(value: unknown): value is SqlPrepareQueryRegistry[${JSON.stringify(queryKey)}]["row"] {`,
+        `  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;`,
+        ...(colChecks.length > 0 ? [`  const rec = value as Record<string, unknown>;`] : []),
+        `  ${bodyExpr}`,
+        "}",
+      ].join("\n"),
+    );
+
+    contractEntries.push(
+      [
+        `  ${JSON.stringify(queryKey)}: {`,
+        `    hash: ${JSON.stringify(entry.hash)},`,
+        `    sql: ${JSON.stringify(entry.sql)},`,
+        `    paramCount: ${entry.paramTypes.length},`,
+        `    isRow: ${fnName},`,
+        "  },",
+      ].join("\n"),
+    );
+  });
+
+  lines.push("}");
+  lines.push("");
+  lines.push("export type TypedSqlQueryId = keyof SqlPrepareQueryRegistry;");
+  lines.push('export type TypedSqlParams<Id extends TypedSqlQueryId> = SqlPrepareQueryRegistry[Id]["params"];');
+  lines.push('export type TypedSqlRow<Id extends TypedSqlQueryId> = SqlPrepareQueryRegistry[Id]["row"];');
+  lines.push("");
+  if (guardFns.length > 0) {
+    lines.push(guardFns.join("\n\n"));
+    lines.push("");
+  }
+  lines.push("export const SQL_PREPARE_QUERY_CONTRACTS: {");
+  lines.push("  readonly [K in TypedSqlQueryId]: {");
+  lines.push('    readonly hash: SqlPrepareQueryRegistry[K]["hash"];');
+  lines.push('    readonly sql: SqlPrepareQueryRegistry[K]["sql"];');
+  lines.push("    readonly paramCount: number;");
+  lines.push('    readonly isRow: (value: unknown) => value is SqlPrepareQueryRegistry[K]["row"];');
+  lines.push("  };");
+  lines.push("} = Object.freeze({");
+  if (contractEntries.length > 0) {
+    lines.push(contractEntries.join("\n"));
+  }
+  lines.push("});");
+  lines.push("");
+
+  return lines.join("\n");
 }

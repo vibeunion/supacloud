@@ -50,7 +50,13 @@ export {
   type ReconcileReport,
 } from './reconcile.js';
 
-export { lintModule, lintSql, type LintIssue } from './lint.js';
+export {
+  lintModule,
+  lintSql,
+  lintSqlAst,
+  maskSqlCommentsAndLiterals,
+  type LintIssue,
+} from './lint.js';
 
 export { planModule, type ModulePlan, type PlanStep } from './plan.js';
 
@@ -251,3 +257,48 @@ export {
   type RebacSpecDiagnostic,
   type RebacSpecDiagnosticCode,
 } from "./rebac-codegen";
+
+export {
+  ZModelIrParseError,
+  normalizeZModelFirstClassRlsAttributes,
+  parseZModelIr,
+  type ZModelDocumentIR,
+  type ZModelFieldIR,
+  type ZModelForeignKeyIR,
+  type ZModelFsmDirective,
+  type ZModelHybridSearchDirective,
+  type ZModelIndexIR,
+  type ZModelModelIR,
+  type ZModelOptimisticLockDirective,
+  type ZModelOutboxDirective,
+  type ZModelOutboxEvent,
+  type ZModelPolicyRuleIR,
+  type ZModelRealtimeDirective,
+  type ZModelScalarKind,
+  type ZModelSupacloudDirectives,
+} from "./zmodel-ir";
+
+export {
+  buildDatabaseGovernanceLock,
+  inferDatabaseModule,
+  renderDatabaseGovernanceLock,
+  verifyDatabaseGovernanceLock,
+  type DatabaseGovernanceLockDocument,
+  type DatabaseGovernanceLockModuleEntry,
+  type InferDatabaseModuleOptions,
+  type TableOwnershipOverrideValue,
+} from "./module-inference";
+
+export {
+  migrationFunctionIdentities,
+  parseRpcGovernanceHeader,
+  renderRpcSourceTypes,
+  renderRpcValidatorsModule,
+  rpcContractToFunctionDecl,
+  rpcSourceContract,
+  rpcSqlTypeToTs,
+  type RpcColumnContract,
+  type RpcGovernanceMeta,
+  type RpcParameter,
+  type RpcSourceContract,
+} from "./rpc-source-contracts";

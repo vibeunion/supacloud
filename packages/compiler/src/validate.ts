@@ -199,6 +199,14 @@ COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"] = {
   code: "SC4033",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4033`,
 };
+COMPILER_DIAGNOSTIC_CODES["aspect-order-cycle"] = {
+  code: "SC4034",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4034`,
+};
+COMPILER_DIAGNOSTIC_CODES["aspect-ineligible-target"] = {
+  code: "SC4035",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4035`,
+};
 
 interface ProviderRef {
   module: ModuleNode;

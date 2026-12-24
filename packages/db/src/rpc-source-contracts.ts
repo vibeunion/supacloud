@@ -1,11 +1,37 @@
 import { parse, type Node, type TypeName } from "libpg-query";
+import type { FunctionDecl } from "./module";
 
-export interface RpcParameter { name: string; sqlType: string; optional: boolean }
+export interface RpcParameter {
+  name: string;
+  sqlType: string;
+  optional: boolean;
+}
+
+export interface RpcColumnContract {
+  readonly name: string;
+  readonly sqlType: string;
+}
+
+export interface RpcGovernanceMeta {
+  readonly security?: "invoker" | "definer";
+  readonly permission?: string;
+  readonly transaction?: "required" | "none";
+  readonly audit?: string;
+  readonly idempotency?: string;
+  readonly tests?: readonly string[];
+}
+
 export interface RpcSourceContract {
   name: string;
   identity: string;
   parameters: RpcParameter[];
   returnType: string;
+  /** Populated when a function declares `RETURNS TABLE(...)`, `OUT`, or `INOUT` columns. */
+  returnColumns?: RpcColumnContract[];
+  /** True when the function returns a set of rows (`RETURNS TABLE` or `RETURNS SETOF`). */
+  returnsSet?: boolean;
+  /** Optional single-source governance metadata parsed from `-- @supacloud ...` headers or SQL security attributes. */
+  governance?: RpcGovernanceMeta;
   callable: boolean;
 }
 
@@ -37,6 +63,107 @@ function qualified(nodes: Node[] | undefined): string {
     throw new Error("Use an explicit lowercase schema-qualified function name");
   }
   return parts.join(".");
+}
+
+/**
+ * Parses single-source SQL governance header comments of the form:
+ * `-- @supacloud security=invoker permission=case.create audit=case.created idempotency=required transaction=required test=db/tests/case_create.sql`
+ */
+export function parseRpcGovernanceHeader(sql: string): RpcGovernanceMeta | undefined {
+  let security: "invoker" | "definer" | undefined;
+  let permission: string | undefined;
+  let transaction: "required" | "none" | undefined;
+  let audit: string | undefined;
+  let idempotency: string | undefined;
+  const tests: string[] = [];
+  let sawDirective = false;
+
+  for (const rawLine of sql.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("--")) {
+      if (trimmed.length > 0) break;
+      continue;
+    }
+    const match = /^--\s*@supacloud\b([\s\S]*)$/.exec(trimmed);
+    if (!match) continue;
+    sawDirective = true;
+    const body = match[1]!.trim();
+    for (const token of body.split(/\s+/)) {
+      if (!token) continue;
+      const eq = token.indexOf("=");
+      if (eq <= 0) continue;
+      const key = token.slice(0, eq).trim().toLowerCase();
+      const val = token.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+      if (!val) continue;
+      if (key === "security") {
+        if (val !== "invoker" && val !== "definer") {
+          throw new Error(`Invalid @supacloud security "${val}" (expected invoker or definer)`);
+        }
+        security = val;
+      } else if (key === "permission") {
+        permission = val;
+      } else if (key === "transaction") {
+        if (val !== "required" && val !== "none") {
+          throw new Error(`Invalid @supacloud transaction "${val}" (expected required or none)`);
+        }
+        transaction = val;
+      } else if (key === "audit") {
+        audit = val;
+      } else if (key === "idempotency") {
+        idempotency = val;
+      } else if (key === "test" || key === "tests") {
+        for (const item of val.split(",").map(s => s.trim()).filter(Boolean)) {
+          if (!tests.includes(item)) tests.push(item);
+        }
+      }
+    }
+  }
+
+  if (!sawDirective) return undefined;
+  return {
+    ...(security !== undefined ? { security } : {}),
+    ...(permission !== undefined ? { permission } : {}),
+    ...(transaction !== undefined ? { transaction } : {}),
+    ...(audit !== undefined ? { audit } : {}),
+    ...(idempotency !== undefined ? { idempotency } : {}),
+    ...(tests.length > 0 ? { tests } : {}),
+  };
+}
+
+function detectAstSecurityMode(options: Node[] | undefined): "invoker" | "definer" {
+  for (const opt of options ?? []) {
+    if (!("DefElem" in opt)) continue;
+    if ((opt.DefElem.defname ?? "").toLowerCase() === "security") {
+      const arg = opt.DefElem.arg;
+      const isDefiner =
+        (arg && "Boolean" in arg && arg.Boolean.boolval === true)
+        || (arg && "Integer" in arg && arg.Integer.ival === 1);
+      return isDefiner ? "definer" : "invoker";
+    }
+  }
+  return "invoker";
+}
+
+/**
+ * Converts a parsed `RpcSourceContract` directly into a `DatabaseModule` `FunctionDecl`,
+ * eliminating duplicate manual function registration in `db/modules.ts`.
+ */
+export function rpcContractToFunctionDecl(
+  contract: RpcSourceContract,
+  sourcePath: string,
+): FunctionDecl {
+  const gov = contract.governance;
+  return {
+    name: contract.name,
+    signature: contract.identity,
+    source: sourcePath,
+    security: gov?.security ?? "invoker",
+    ...(gov?.permission !== undefined ? { permission: gov.permission } : {}),
+    ...(gov?.transaction !== undefined ? { transaction: gov.transaction } : {}),
+    ...(gov?.audit !== undefined ? { audit: gov.audit } : {}),
+    ...(gov?.idempotency !== undefined ? { idempotency: gov.idempotency } : {}),
+    ...(gov?.tests && gov.tests.length > 0 ? { tests: [...gov.tests] } : {}),
+  };
 }
 
 /** Tracks explicit top-level DDL only; dynamic SQL and deployed parity need catalog verification. */
@@ -79,24 +206,44 @@ export async function migrationFunctionIdentities(sources: readonly string[]): P
 
 /** Source declarations, never an assertion about role inheritance or a deployed database. */
 export async function rpcSourceContract(sql: string, role: string): Promise<RpcSourceContract> {
+  const headerGovernance = parseRpcGovernanceHeader(sql);
   const statements = (await parse(sql)).stmts ?? [];
   const functions = statements.flatMap(({ stmt }) => stmt && "CreateFunctionStmt" in stmt ? [stmt.CreateFunctionStmt] : []);
   const fn = functions[0];
   if (functions.length !== 1 || !fn || fn.is_procedure) throw new Error("Each source must declare exactly one function");
   const name = qualified(fn.funcname);
+  const astSecurity = detectAstSecurityMode(fn.options);
+  if (headerGovernance?.security !== undefined && headerGovernance.security !== astSecurity) {
+    throw new Error(
+      `RPC governance header security=${headerGovernance.security} contradicts SQL SECURITY ${astSecurity.toUpperCase()} on ${name}`,
+    );
+  }
   const parameters: RpcParameter[] = [];
-  let tableResult = false, unnamed = false;
+  const returnColumns: RpcColumnContract[] = [];
+  let tableResult = false;
+  let hasTableParam = false;
+  let unnamed = false;
+  let unnamedReturnCol = false;
   for (const node of fn.parameters ?? []) {
     if (!("FunctionParameter" in node)) throw new Error("Invalid function parameter");
     const parameter = node.FunctionParameter;
-    if (["FUNC_PARAM_OUT", "FUNC_PARAM_TABLE"].includes(parameter.mode ?? "")) {
+    const mode = parameter.mode ?? "";
+    const paramSqlType = typeName(parameter.argType);
+    if (mode === "FUNC_PARAM_OUT" || mode === "FUNC_PARAM_TABLE") {
       tableResult = true;
+      if (mode === "FUNC_PARAM_TABLE") hasTableParam = true;
+      if (!parameter.name) unnamedReturnCol = true;
+      else returnColumns.push({ name: parameter.name, sqlType: paramSqlType });
       continue;
     }
-    if (parameter.mode === "FUNC_PARAM_VARIADIC") throw new Error("Variadic RPC contracts require a reviewed adapter");
-    if (parameter.mode === "FUNC_PARAM_INOUT") tableResult = true;
+    if (mode === "FUNC_PARAM_VARIADIC") throw new Error("Variadic RPC contracts require a reviewed adapter");
+    if (mode === "FUNC_PARAM_INOUT") {
+      tableResult = true;
+      if (!parameter.name) unnamedReturnCol = true;
+      else returnColumns.push({ name: parameter.name, sqlType: paramSqlType });
+    }
     unnamed ||= !parameter.name;
-    parameters.push({ name: parameter.name ?? "", sqlType: typeName(parameter.argType), optional: parameter.defexpr !== undefined });
+    parameters.push({ name: parameter.name ?? "", sqlType: paramSqlType, optional: parameter.defexpr !== undefined });
   }
   const identity = `${name}(${parameters.map(parameter => parameter.sqlType).join(", ")})`;
   let publicGrant: boolean | undefined;
@@ -127,14 +274,27 @@ export async function rpcSourceContract(sql: string, role: string): Promise<RpcS
     }
   }
   const returns = tableResult ? "record" : typeName(fn.returnType);
+  const returnsSet = Boolean(fn.returnType?.setof) || hasTableParam;
   const internal = unnamed || ["trigger", "event_trigger"].includes(returns);
   if (!internal && publicGrant === undefined) throw new Error(`Explicit PUBLIC EXECUTE grant/revocation required: ${identity}`);
-  return { name, identity, parameters, returnType: returns, callable: !internal && (publicGrant === true || directGrant) };
+  const effectiveGovernance: RpcGovernanceMeta | undefined = headerGovernance
+    ? { ...headerGovernance, security: headerGovernance.security ?? astSecurity }
+    : (astSecurity === "definer" ? { security: "definer" } : undefined);
+  return {
+    name,
+    identity,
+    parameters,
+    returnType: returns,
+    ...(tableResult && !unnamedReturnCol && returnColumns.length > 0 ? { returnColumns } : {}),
+    ...(returnsSet ? { returnsSet: true } : {}),
+    ...(effectiveGovernance !== undefined ? { governance: effectiveGovernance } : {}),
+    callable: !internal && (publicGrant === true || directGrant),
+  };
 }
 
-function tsType(sqlType: string): string {
-  if (sqlType.startsWith("SETOF ")) return `Array<${tsType(sqlType.slice(6))} | null>`;
-  if (sqlType.endsWith("[]")) return `Array<${tsType(sqlType.slice(0, -2))} | null>`;
+export function rpcSqlTypeToTs(sqlType: string): string {
+  if (sqlType.startsWith("SETOF ")) return `Array<${rpcSqlTypeToTs(sqlType.slice(6))} | null>`;
+  if (sqlType.endsWith("[]")) return `Array<${rpcSqlTypeToTs(sqlType.slice(0, -2))} | null>`;
   if (["bigint", "numeric", "decimal"].includes(sqlType)) return "number | string";
   if (["smallint", "integer", "real", "double precision"].includes(sqlType)) return "number";
   if (sqlType === "boolean") return "boolean";
@@ -142,6 +302,20 @@ function tsType(sqlType: string): string {
   if (["text", "uuid", "character varying", "character", "date", "interval",
     "timestamp with time zone", "timestamp without time zone", "time with time zone", "time without time zone"].includes(sqlType)) return "string";
   return "unknown";
+}
+
+function renderOverloadResultTs(overload: RpcSourceContract): string {
+  if (overload.returnColumns && overload.returnColumns.length > 0) {
+    if (overload.returnColumns.length === 1 && !overload.returnsSet) {
+      const single = overload.returnColumns[0]!;
+      return `{ ${JSON.stringify(single.name)}: ${rpcSqlTypeToTs(single.sqlType)} | null } | null`;
+    }
+    const rowShape = `{ ${overload.returnColumns.map(col => `${JSON.stringify(col.name)}: ${rpcSqlTypeToTs(col.sqlType)} | null`).join("; ")} }`;
+    return overload.returnsSet ? `Array<${rowShape}>` : `${rowShape} | null`;
+  }
+  const base = rpcSqlTypeToTs(overload.returnType);
+  if (base === "void") return "void | null";
+  return `${base} | null`;
 }
 
 export function renderRpcSourceTypes(contracts: readonly RpcSourceContract[]): string {
@@ -156,14 +330,130 @@ export function renderRpcSourceTypes(contracts: readonly RpcSourceContract[]): s
   for (const [name, overloads] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
     const shapes = overloads.map(overload => {
       const args = overload.parameters.length
-        ? `{ ${overload.parameters.map(parameter => `${JSON.stringify(parameter.name)}${parameter.optional ? "?" : ""}: ${tsType(parameter.sqlType)} | null`).join("; ")} }`
+        ? `{ ${overload.parameters.map(parameter => `${JSON.stringify(parameter.name)}${parameter.optional ? "?" : ""}: ${rpcSqlTypeToTs(parameter.sqlType)} | null`).join("; ")} }`
         : "Record<string, never>";
-      return `{ args: ${args}; result: ${tsType(overload.returnType)} | null }`;
+      return `{ args: ${args}; result: ${renderOverloadResultTs(overload)} }`;
     });
     lines.push(`  ${JSON.stringify(name)}: ${shapes.join(" | ")};`);
   }
   lines.push("}", "export type RpcName = keyof RpcDefinitions;",
     'export type RpcArgs<Name extends RpcName> = RpcDefinitions[Name]["args"];',
     'export type RpcResult<Name extends RpcName> = RpcDefinitions[Name]["result"];', "");
+  return lines.join("\n");
+}
+
+function renderScalarCheckExpr(sqlType: string, valueExpr: string): string {
+  if (sqlType.startsWith("SETOF ")) {
+    const inner = sqlType.slice(6);
+    return `(Array.isArray(${valueExpr}) && ${valueExpr}.every((__el) => __el === null || ${renderScalarCheckExpr(inner, "__el")}))`;
+  }
+  if (sqlType.endsWith("[]")) {
+    const inner = sqlType.slice(0, -2);
+    return `(Array.isArray(${valueExpr}) && ${valueExpr}.every((__el) => __el === null || ${renderScalarCheckExpr(inner, "__el")}))`;
+  }
+  if (["bigint", "numeric", "decimal"].includes(sqlType)) {
+    return `((typeof ${valueExpr} === "number" && Number.isFinite(${valueExpr})) || (typeof ${valueExpr} === "string" && /^-?\\d+(?:\\.\\d+)?$/.test(${valueExpr})))`;
+  }
+  if (["smallint", "integer"].includes(sqlType)) {
+    return `(typeof ${valueExpr} === "number" && Number.isInteger(${valueExpr}))`;
+  }
+  if (["real", "double precision"].includes(sqlType)) {
+    return `(typeof ${valueExpr} === "number" && Number.isFinite(${valueExpr}))`;
+  }
+  if (sqlType === "boolean") {
+    return `(typeof ${valueExpr} === "boolean")`;
+  }
+  if (sqlType === "void") {
+    return `(${valueExpr} === undefined || ${valueExpr} === null || ${valueExpr} === "")`;
+  }
+  if (sqlType === "uuid") {
+    return `(typeof ${valueExpr} === "string" && /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(${valueExpr}))`;
+  }
+  if (["text", "character varying", "character", "date", "interval",
+    "timestamp with time zone", "timestamp without time zone", "time with time zone", "time without time zone"].includes(sqlType)) {
+    return `(typeof ${valueExpr} === "string")`;
+  }
+  return "true";
+}
+
+function sanitizeIdent(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+/**
+ * Generates a 100% zero-eval, monomorphic static TypeScript validator module
+ * for governed RPC inputs and `RETURNS TABLE` / scalar results (AOT & FTL JIT friendly).
+ */
+export function renderRpcValidatorsModule(contracts: readonly RpcSourceContract[]): string {
+  const groups = new Map<string, RpcSourceContract[]>();
+  for (const contract of contracts.filter(item => item.callable)) {
+    groups.set(contract.name, [...(groups.get(contract.name) ?? []), contract]);
+  }
+  const lines: string[] = [
+    "// Generated by supacloud-db — zero-eval monomorphic RPC validators for AOT and JSC FTL JIT.",
+    "",
+    "function __isPlainObject(v: unknown): v is Record<string, unknown> {",
+    '  return typeof v === "object" && v !== null && !Array.isArray(v);',
+    "}",
+    "",
+  ];
+
+  const registryEntries: string[] = [];
+
+  for (const [name, overloads] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+    const slug = sanitizeIdent(name);
+    const argFnName = `isRpcArgs_${slug}`;
+    const resFnName = `isRpcResult_${slug}`;
+
+    const argBranches = overloads.map(overload => {
+      if (overload.parameters.length === 0) {
+        return "(__isPlainObject(v) && Object.keys(v).length === 0)";
+      }
+      const allowedKeys = new Set(overload.parameters.map(p => p.name));
+      const keyFilter = `Object.keys(v).every((k) => ${JSON.stringify([...allowedKeys])}.includes(k))`;
+      const checks = overload.parameters.map(param => {
+        const prop = `v[${JSON.stringify(param.name)}]`;
+        const typeGuard = renderScalarCheckExpr(param.sqlType, prop);
+        return param.optional
+          ? `(${prop} === undefined || ${prop} === null || ${typeGuard})`
+          : `(Object.prototype.hasOwnProperty.call(v, ${JSON.stringify(param.name)}) && (${prop} === null || ${typeGuard}))`;
+      });
+      return `(__isPlainObject(v) && ${keyFilter} && ${checks.join(" && ")})`;
+    });
+
+    const resBranches = overloads.map(overload => {
+      if (overload.returnColumns && overload.returnColumns.length > 0) {
+        const rowChecks = overload.returnColumns.map(col => {
+          const prop = `__row[${JSON.stringify(col.name)}]`;
+          return `(Object.prototype.hasOwnProperty.call(__row, ${JSON.stringify(col.name)}) && (${prop} === null || ${renderScalarCheckExpr(col.sqlType, prop)}))`;
+        });
+        const rowPred = `(__isPlainObject(__row) && ${rowChecks.join(" && ")})`;
+        if (overload.returnsSet) {
+          return `(Array.isArray(v) && v.every((__row) => ${rowPred}))`;
+        }
+        return `(v === null || ((__row): boolean => ${rowPred})(v))`;
+      }
+      return `(v === null || ${renderScalarCheckExpr(overload.returnType, "v")})`;
+    });
+
+    lines.push(
+      `export function ${argFnName}(v: unknown): boolean {`,
+      `  return ${argBranches.join(" || ")};`,
+      `}`,
+      "",
+      `export function ${resFnName}(v: unknown): boolean {`,
+      `  return ${resBranches.join(" || ")};`,
+      `}`,
+      "",
+    );
+    registryEntries.push(`  ${JSON.stringify(name)}: { validateArgs: ${argFnName}, validateResult: ${resFnName} },`);
+  }
+
+  lines.push(
+    "export const RPC_STATIC_VALIDATORS: Readonly<Record<string, { readonly validateArgs: (v: unknown) => boolean; readonly validateResult: (v: unknown) => boolean }>> = Object.freeze({",
+    ...registryEntries,
+    "});",
+    "",
+  );
   return lines.join("\n");
 }

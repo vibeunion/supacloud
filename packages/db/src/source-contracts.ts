@@ -5,7 +5,32 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import * as ts from "typescript/ast";
 import { API } from "typescript/async";
 import { forEachChild, withSourceFile } from "./typescript-source";
-import { migrationFunctionIdentities, rpcSourceContract, renderRpcSourceTypes, type RpcSourceContract } from "./rpc-source-contracts";
+import {
+  migrationFunctionIdentities,
+  parseRpcGovernanceHeader,
+  renderRpcSourceTypes,
+  renderRpcValidatorsModule,
+  rpcContractToFunctionDecl,
+  rpcSourceContract,
+  rpcSqlTypeToTs,
+  type RpcColumnContract,
+  type RpcGovernanceMeta,
+  type RpcParameter,
+  type RpcSourceContract,
+} from "./rpc-source-contracts";
+export {
+  migrationFunctionIdentities,
+  parseRpcGovernanceHeader,
+  renderRpcSourceTypes,
+  renderRpcValidatorsModule,
+  rpcContractToFunctionDecl,
+  rpcSourceContract,
+  rpcSqlTypeToTs,
+  type RpcColumnContract,
+  type RpcGovernanceMeta,
+  type RpcParameter,
+  type RpcSourceContract,
+} from "./rpc-source-contracts";
 import {
   combinePolicyRls,
   diffPolicyRlsMigrationsAst,

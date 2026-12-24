@@ -3,6 +3,7 @@ import { access, readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { analyzeProject } from "./analyze";
 import { validateClientSchemaBoundaries } from "./client-schema-boundaries";
+import { mergeLoweredFabricsIntoOptions } from "./config";
 import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
 import { assertDatabaseGovernance, checkDatabaseGovernance } from "./database-governance";
 import { runDeepGovernanceChecks } from "./deep-governance";
@@ -140,7 +141,7 @@ function collectAotFallbackDiagnostics(
 }
 
 function withDefaultGovernance(options: CompileOptions): CompileOptions {
-  return {
+  return mergeLoweredFabricsIntoOptions({
     ...options,
     requireRouteContracts: options.requireRouteContracts ?? true,
     disallowControllerDirectDb: options.disallowControllerDirectDb ?? true,
@@ -152,7 +153,7 @@ function withDefaultGovernance(options: CompileOptions): CompileOptions {
       idempotency: true,
       transaction: true,
     } } : {}),
-  };
+  });
 }
 
 async function renderOptionalGraphql(options: CompileOptions): Promise<GraphqlArtifacts> {
@@ -362,7 +363,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies);
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules);
   const graph = woven.graph;
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
@@ -533,7 +534,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies);
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules);
   const graph = woven.graph;
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));

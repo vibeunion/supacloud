@@ -84,6 +84,22 @@ class Service { repository = inject(Repository); }`,
   ],
 });
 // Module "orders" has tag "tier:pci": both policies weave "auditAspect" onto the same route.`,
+  SC4034: `defineSupacloudConfig({
+  aspectRules: {
+    rateLimitAspect: { before: ["redactAspect"] },
+    redactAspect: { before: ["rateLimitAspect"] },
+  },
+});
+// Contradictory before/after topological constraints form a cycle.`,
+  SC4035: `defineSupacloudConfig({
+  aspectRules: {
+    externalRetryAspect: { eligibility: { forbidInsideTransaction: true } },
+  },
+  fabrics: [
+    { id: "payments", match: { modules: ["payments"] }, weave: [{ target: "command", aspect: { name: "externalRetryAspect", from: "./aspects/retry.ts" } }] },
+  ],
+});
+// @Command({ name: "payments.charge", transaction: "required" }) violates forbidInsideTransaction.`,
   SC4031: `@Controller("/orders")
 export class OrdersController {
   @Get("/")
@@ -780,6 +796,8 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4031") return "Declare permission on every protected route decorator or bind a governed @Command with permission. Keep public routes explicit when enabling requireRoutePermissions.";
   if (entry.code === "SC4032") return "Use the configured permission syntax consistently, or set permissions.syntax explicitly to colon (resource:action) or dot (resource.action) for the project.";
   if (entry.code === "SC4033") return "Narrow the match selectors so at most one aspectPolicies entry weaves an aspect onto each operation, or consolidate the policies. Preview the remove_aspect_policy quickfix before applying it.";
+  if (entry.code === "SC4034") return "Break contradictory before/after ordering constraints in aspectRules, aspectPolicies, or fabrics so static aspect ordering forms a directed acyclic graph.";
+  if (entry.code === "SC4035") return "Narrow the policy/fabric selector, skip the aspect with an audited skipAspects reason, or update target governance (HTTP method, auth, idempotency, or transaction boundary) to satisfy the aspect eligibility contract.";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";
   if (entry.code === "SC6007") return "Keep raw SQL results unknown and validate them with an explicit result decoder.";
   if (entry.code === "SC6008") return "Use parameterized SQL templates for values; raw SQL must be a static literal.";

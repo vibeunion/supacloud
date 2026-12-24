@@ -200,6 +200,8 @@ export {
   compileOptionsFromConfig,
   defineSupacloudConfig,
   loadSupacloudConfig,
+  lowerFabricsConfig,
+  mergeLoweredFabricsIntoOptions,
   resolveGovernanceProfile,
   resolveSupacloudConfig,
 } from "./config";
@@ -216,11 +218,18 @@ export {
 } from "./profiles";
 export type {
   ApplicationGraph,
+  AspectEligibilityConfig,
+  AspectOrderConfig,
   AspectPolicyConfig,
   AspectPolicyMatchConfig,
   AspectPolicyTarget,
   AspectRefNode,
+  AspectRuleConfig,
+  AspectRulesMap,
   AspectSkipNode,
+  FabricConfig,
+  FabricVerifyConfig,
+  FabricWeaveConfig,
   CachedModuleEntry,
   CheckProjectResult,
   CommandExecutionCapabilities,
@@ -455,9 +464,13 @@ export {
   extractStaticSqlQueriesFromSource,
   hashSqlQuery,
   normalizeSqlForPrepareHash,
+  pgParamTypeToTsType,
+  pgTypeOidToTsType,
+  renderTypedSqlQueriesModule,
   verifySqlQueriesAgainstPostgres,
 } from "./sql-prepare-verify";
 export type {
+  RenderTypedSqlQueriesOptions,
   SqlPrepareCacheDocument,
   SqlPrepareCacheEntry,
   SqlPrepareColumnMeta,

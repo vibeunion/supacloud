@@ -1,3 +1,4 @@
+import { parseZModelIr } from "@supacloud/db";
 import type { Diagnostic } from "./types";
 
 export type RlsPolicySqlCommand =
@@ -123,7 +124,7 @@ function parseColumnList(raw: string): string[] {
     .filter((col) => col.length > 0);
 }
 
-/** Parses `model ... { ... }` blocks from ZModel source for tables, columns, indexes, and `@relation(fields: [...])` FKs. */
+/** Parses `model ... { ... }` blocks from ZModel source via canonical `parseZModelIr` for tables, columns, indexes, and `@relation(fields: [...])` FKs. */
 function parseZModelTablesAndIndexes(zmodelText: string): {
   tablesByModel: Map<string, string>;
   columnsByTable: Map<string, Set<string>>;
@@ -135,76 +136,28 @@ function parseZModelTablesAndIndexes(zmodelText: string): {
   const indexes: RlsIndexLintIndexInput[] = [];
   const foreignKeys: RlsIndexLintForeignKeyInput[] = [];
 
-  const modelRegex = /\bmodel\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([\s\S]*?)\n\}/g;
-  let match: RegExpExecArray | null;
-  while ((match = modelRegex.exec(zmodelText)) !== null) {
-    const modelName = match[1]!;
-    const body = match[2]!;
-    const schemaMatch = body.match(/@@schema\(\s*"([^"]+)"\s*\)/);
-    const mapMatch = body.match(/@@map\(\s*"([^"]+)"\s*\)/);
-    const schema = schemaMatch?.[1] ?? "public";
-    const table = mapMatch?.[1] ?? modelName;
-    const key = tableKey(schema, table);
-    tablesByModel.set(modelName, key);
-
-    const cols = new Set<string>();
-    const fieldNameToCol = new Map<string, string>();
-    const pendingRelations: Array<{ targetModel: string; fieldNames: string[]; relFieldName: string }> = [];
-
-    for (const rawLine of body.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith("//") || line.startsWith("@@")) continue;
-      const fieldMatch = line.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)\??(\[\])?/);
-      if (!fieldMatch) continue;
-      const fieldName = fieldMatch[1]!;
-      const fieldType = fieldMatch[2]!;
-      const relFieldsMatch = line.match(/@relation\([^)]*\bfields\s*:\s*\[([^\]]+)\]/);
-      if (relFieldsMatch) {
-        const fkFieldNames = relFieldsMatch[1]!
-          .split(",")
-          .map((f) => f.trim().replace(/^["']|["']$/g, ""))
-          .filter(Boolean);
-        if (fkFieldNames.length > 0) {
-          pendingRelations.push({
-            targetModel: fieldType,
-            fieldNames: fkFieldNames,
-            relFieldName: fieldName,
-          });
-        }
-        continue;
-      }
-      const colMap = line.match(/@map\(\s*"([^"]+)"\s*\)/);
-      const colName = colMap?.[1] ?? fieldName;
-      cols.add(colName);
-      fieldNameToCol.set(fieldName, colName);
-      if (/@id\b/.test(line) || /@unique\b/.test(line)) {
-        indexes.push({ schema, table, columns: [colName], method: "btree" });
-      }
-    }
-    columnsByTable.set(key, cols);
-
-    for (const rel of pendingRelations) {
-      const fkCols = rel.fieldNames.map((fn) => fieldNameToCol.get(fn) ?? fn);
-      foreignKeys.push({
-        schema,
-        table,
-        columns: fkCols,
-        targetTable: rel.targetModel,
-        constraintName: `${table}_${rel.relFieldName}_fkey`,
+  const ir = parseZModelIr(zmodelText);
+  for (const model of ir.models) {
+    if (model.ignored) continue;
+    const key = tableKey(model.schema, model.table);
+    tablesByModel.set(model.modelName, key);
+    columnsByTable.set(key, new Set(model.fieldToColumn.values()));
+    for (const idx of model.indexes) {
+      indexes.push({
+        schema: idx.schema,
+        table: idx.table,
+        columns: [...idx.columns],
+        method: idx.method,
       });
     }
-
-    const attrRegex = /@@(id|unique|index)\(\s*\[([^\]]+)\]/g;
-    let attrMatch: RegExpExecArray | null;
-    while ((attrMatch = attrRegex.exec(body)) !== null) {
-      const colsList = attrMatch[2]!
-        .split(",")
-        .map((c) => c.trim().replace(/^["']|["']$/g, "").split("(")[0]!.trim())
-        .filter(Boolean)
-        .map((field) => fieldNameToCol.get(field) ?? field);
-      if (colsList.length > 0) {
-        indexes.push({ schema, table, columns: colsList, method: "btree" });
-      }
+    for (const fk of model.foreignKeys) {
+      foreignKeys.push({
+        schema: fk.schema,
+        table: fk.table,
+        columns: [...fk.columns],
+        targetTable: fk.targetModel,
+        constraintName: fk.constraintName,
+      });
     }
   }
 

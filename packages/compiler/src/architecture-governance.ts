@@ -8,6 +8,7 @@ export type ArchitectureRule =
       readonly id: string;
       readonly kind: "forbid-import";
       readonly fromModules?: readonly string[];
+      readonly matchTags?: readonly string[];
       readonly forbidPattern: string;
       readonly severity?: "error" | "warn";
       readonly message?: string;
@@ -16,6 +17,7 @@ export type ArchitectureRule =
       readonly id: string;
       readonly kind: "require-command-governance";
       readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
       readonly requirePermission?: boolean;
       readonly requireAudit?: boolean;
       readonly requireIdempotency?: boolean;
@@ -26,6 +28,7 @@ export type ArchitectureRule =
       readonly id: string;
       readonly kind: "forbid-controller-write-sql";
       readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
       readonly severity?: "error" | "warn";
       readonly message?: string;
     }
@@ -70,6 +73,8 @@ export type ArchitectureRule =
   | {
       readonly id: string;
       readonly kind: "forbid-unguarded-mutation-route";
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
       readonly allowModules?: readonly string[];
       readonly allowPaths?: readonly string[];
       readonly severity?: "error" | "warn";
@@ -117,6 +122,9 @@ export function lintArchitectureRules(input: {
         if (rule.fromModules && rule.fromModules.length > 0 && !rule.fromModules.includes(mod.name)) {
           continue;
         }
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) {
+          continue;
+        }
         const candidateFiles = new Set<string>([
           mod.file.replaceAll("\\", "/"),
           ...mod.providers.map((p) => p.file.replaceAll("\\", "/")),
@@ -162,6 +170,7 @@ export function lintArchitectureRules(input: {
     if (rule.kind === "require-command-governance") {
       for (const mod of input.graph.modules) {
         if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
         for (const cmd of mod.commands) {
           if (rule.requirePermission && !cmd.permission) {
             diagnostics.push({
@@ -220,6 +229,7 @@ export function lintArchitectureRules(input: {
       const writeSqlRegex = /\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE\s+TABLE)\b/i;
       for (const mod of input.graph.modules) {
         if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
         for (const ctrl of mod.controllers) {
           const content = sourceByFile.get(ctrl.file.replaceAll("\\", "/"));
           if (!content) continue;
@@ -654,6 +664,8 @@ export function lintArchitectureRules(input: {
         "/graphql",
       ];
       for (const mod of input.graph.modules) {
+        if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
+        if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
         if (rule.allowModules?.includes(mod.name)) continue;
         for (const ctrl of mod.controllers) {
           const content = sourceByFile.get(ctrl.file.replaceAll("\\", "/"))

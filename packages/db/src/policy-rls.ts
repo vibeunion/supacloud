@@ -16,6 +16,7 @@
 
 import type { Node } from "libpg-query";
 import { normalizePgPolicyExpr } from "./reconcile";
+import { normalizeZModelFirstClassRlsAttributes } from "./zmodel-ir";
 
 export class PolicyRlsError extends Error {
   readonly code = "policy-rls-unsupported" as const;
@@ -1571,6 +1572,7 @@ function ingestCustomTablePoliciesSql(
 
 /** Emit RLS for one ZModel. The role defaults to the Postrust `authenticated` role. */
 export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): EmittedPolicyRls {
+  source = normalizeZModelFirstClassRlsAttributes(source);
   const { primaryRole, roles } = resolveTargetRoles(options);
   const forceRls = options?.forceRls === true;
   const emitGrants = options?.grants === true;

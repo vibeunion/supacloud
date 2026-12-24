@@ -89,6 +89,7 @@ const blockingCodes = new Set([
   "ambiguous-dependency", "conflicting-injection-flags", "cross-module-scoped-dependency", "mixed-multi-provider-scopes",
   "effect-contract-required",
   "dynamic-aspect-reference", "invalid-aspect-reference", "aspect-operation-mismatch", "invalid-skip-aspect", "aspect-policy-conflict",
+  "aspect-order-cycle", "aspect-ineligible-target",
 ]);
 /** Invalid static wiring never becomes an executable artifact, including writeOnError. */
 export function blocksStaticCompilation(diagnostic: Diagnostic): boolean {
