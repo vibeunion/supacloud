@@ -898,7 +898,20 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       const currMod = input.currentGraph.modules.find((m) => m.name === baseMod.name);
       if (!currMod) continue;
       const droppedSections: string[] = [];
-      if (baseMod.fabric.importers && !currMod.fabric?.importers) droppedSections.push("importers");
+      if (baseMod.fabric.importers && !currMod.fabric?.importers) {
+        droppedSections.push("importers");
+      } else if (baseMod.fabric.importers && currMod.fabric?.importers) {
+        const baseImp = baseMod.fabric.importers;
+        const currImp = currMod.fabric.importers;
+        for (const listKey of ["onlyModules", "forbidModules", "onlyModulesWithTags", "forbidModulesWithTags"] as const) {
+          if ((baseImp[listKey]?.length ?? 0) > 0 && (currImp[listKey]?.length ?? 0) === 0) {
+            droppedSections.push(`importers.${listKey}`);
+          }
+        }
+        if (baseImp.includeTransitive === true && currImp.includeTransitive !== true) {
+          droppedSections.push("importers.includeTransitive");
+        }
+      }
       if (baseMod.fabric.verify && !currMod.fabric?.verify) droppedSections.push("verify");
       if (baseMod.fabric.weave && baseMod.fabric.weave.length > 0 && (!currMod.fabric?.weave || currMod.fabric.weave.length === 0)) {
         droppedSections.push("weave");

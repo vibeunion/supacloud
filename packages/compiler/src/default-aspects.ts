@@ -1184,15 +1184,21 @@ async function weaveAspects(
         file: conflictFile,
         message: `${ownerLabel} matched conflicting aspectPolicies "${first.policyId}" and "${entry.policy.id}" that both weave aspect "${entry.ref.name}"${argDiffDetail}.`,
         suggestion: `Narrow match selectors on "${first.policyId}" and "${entry.policy.id}" so at most one policy weaves "${entry.ref.name}" onto ${ownerLabel}, or consolidate them into a single policy.`,
-        ...(entry.policy.fabricId
-          ? {}
+        fix: entry.policy.fabricId
+          ? {
+              type: "remove_fabric_weave_rule",
+              targetFile: conflictFile,
+              policyId: entry.policy.id,
+              fabricId: entry.policy.fabricId,
+              ...(entry.policy.fabricId.startsWith("module:")
+                ? { targetModule: entry.policy.fabricId.slice("module:".length) }
+                : {}),
+            }
           : {
-              fix: {
-                type: "remove_aspect_policy",
-                targetFile: "supacloud.config.ts",
-                policyId: entry.policy.id,
-              },
-            }),
+              type: "remove_aspect_policy",
+              targetFile: "supacloud.config.ts",
+              policyId: entry.policy.id,
+            },
       });
     } else {
       seenPolicyByAspect.set(entry.ref.name, {

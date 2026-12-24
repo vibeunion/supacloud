@@ -329,11 +329,17 @@ export function formatAspectTestSnapshot(input: {
         if (mf.fabric.importers.onlyModules) {
           impParts.push(`onlyModules=[${mf.fabric.importers.onlyModules.join(", ")}]`);
         }
+        if (mf.fabric.importers.forbidModules) {
+          impParts.push(`forbidModules=[${mf.fabric.importers.forbidModules.join(", ")}]`);
+        }
         if (mf.fabric.importers.onlyModulesWithTags) {
           impParts.push(`onlyTags=[${mf.fabric.importers.onlyModulesWithTags.join(", ")}]`);
         }
         if (mf.fabric.importers.forbidModulesWithTags) {
           impParts.push(`forbidTags=[${mf.fabric.importers.forbidModulesWithTags.join(", ")}]`);
+        }
+        if (mf.fabric.importers.includeTransitive) {
+          impParts.push("includeTransitive=true");
         }
         parts.push(`importers(${impParts.join("; ")})`);
       }
