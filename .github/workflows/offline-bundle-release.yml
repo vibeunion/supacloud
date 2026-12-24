@@ -240,9 +240,12 @@ jobs:
 
           IMAGE_OUT="$(mktemp -d)"
           OUT_DIR="$IMAGE_OUT" SUPACLOUD_IMAGE_TARGET="$RUST_TARGET" SUPACLOUD_IMAGE_OUTFILE=supacloud-image \
-            bash scripts/build_supacloud_image.sh --all
+            bash scripts/build_supacloud_image.sh
           install -m 0755 "$IMAGE_OUT/supacloud-image" "$STAGE_DIR/core/bin/supacloud-image"
-          install -m 0755 "$IMAGE_OUT/supacloud-image-onnx" "$STAGE_DIR/core/bin/supacloud-image-onnx"
+          ONNX_OUT="$(mktemp -d)"
+          OUT_DIR="$ONNX_OUT" bash scripts/build_supacloud_image_onnx_container.sh \
+            "$RUST_TARGET" supacloud-image-onnx
+          install -m 0755 "$ONNX_OUT/supacloud-image-onnx" "$STAGE_DIR/core/bin/supacloud-image-onnx"
 
           RUST_OPS_OUT="$(mktemp -d)"
           OUT_DIR="$RUST_OPS_OUT" \
@@ -298,6 +301,8 @@ jobs:
             --skip-pattern '*onnx*' \
             --skip-pattern 'supacloud-edge-runtime' \
             "$STAGE_DIR/core/bin"
+          bash scripts/check_glibc_baseline.sh --max-glibc 2.34 \
+            "$STAGE_DIR/core/bin/supacloud-image-onnx"
 
           for required in \
             core/bin/supacloud core/bin/postrust core/bin/gotrue core/bin/supacloud-realtime-gateway \
