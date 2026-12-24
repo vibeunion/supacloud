@@ -4,7 +4,7 @@
 //! 支持全部 Vector Bucket / Index / Vectors 操作。
 
 use super::compat::{authorize_legacy_project, json_code_error};
-use super::physical::{checkout_tenant_conn, checkout_tenant_pool};
+use super::physical::checkout_tenant_pool;
 use super::*;
 use axum::body::to_bytes;
 use axum::extract::{Path, State};
@@ -1284,7 +1284,10 @@ struct PutVectorInput {
     metadata: Option<Value>,
 }
 
-async fn put_vectors(conn: &deadpool_postgres::Object, body: &Value) -> Result<Response, Response> {
+async fn put_vectors(
+    conn: &mut deadpool_postgres::Object,
+    body: &Value,
+) -> Result<Response, Response> {
     let items = body
         .get("vectors")
         .and_then(Value::as_array)
@@ -1699,7 +1702,7 @@ pub async fn legacy_vector_operation(
         "DeleteIndex" => delete_vector_index(&mut conn, &payload).await,
         "GetIndex" => get_vector_index(&conn, &payload).await,
         "ListIndexes" => list_vector_indexes(&conn, &payload).await,
-        "PutVectors" => put_vectors(&conn, &payload).await,
+        "PutVectors" => put_vectors(&mut conn, &payload).await,
         "DeleteVectors" => delete_vectors(&conn, &payload).await,
         "GetVectors" => get_vectors(&conn, &payload).await,
         "ListVectors" => list_vectors(&conn, &payload).await,
