@@ -76,6 +76,8 @@ const ContextSchema = Type.Object({
         Type.Literal("remove_aspect_policy"),
         Type.Literal("remove_fabric_weave_rule"),
         Type.Literal("remove_module_import"),
+        Type.Literal("reorder_explicit_aspects"),
+        Type.Literal("remove_explicit_aspect"),
       ]),
       readiness: Type.Union([Type.Literal("preview"), Type.Literal("input-required"), Type.Literal("manual")]),
     }, closed)),

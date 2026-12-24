@@ -4,6 +4,7 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, emitPolicyRls, emitSoftDeleteProjection, PolicyRlsError } from "@supacloud/db";
 import { analyzeProject } from "./analyze";
+import { formatAspectDiffText, renderAspectDiffPreview } from "./aspect-diff";
 import { lintArchitectureRules, type SourceTextFile } from "./architecture-governance";
 import { classifyAspectPipelineExecutionMode } from "./aspect-testing";
 import { compileOptionsFromConfig, loadSupacloudConfig, lowerModuleFabricsFromGraph } from "./config";
@@ -251,23 +252,58 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function findDeclarationLines(text: string): Array<{ line: number; endChar: number; decorator: string; symbol: string }> {
-  const results: Array<{ line: number; endChar: number; decorator: string; symbol: string }> = [];
+function findDeclarationLines(text: string): Array<{
+  line: number;
+  endChar: number;
+  decorator: string;
+  symbol: string;
+  ownerClass?: string;
+  routePath?: string;
+}> {
+  const results: Array<{
+    line: number;
+    endChar: number;
+    decorator: string;
+    symbol: string;
+    ownerClass?: string;
+    routePath?: string;
+  }> = [];
   const lines = text.split(/\r?\n/);
+  let currentControllerClass: string | undefined;
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i]!.trim();
     const decMatch = trimmed.match(/^@(Module|Controller|Command|Job|Injectable)\b/);
-    if (!decMatch) continue;
-    for (let look = i; look < Math.min(lines.length, i + 12); look += 1) {
-      const clsMatch = lines[look]!.match(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/);
-      if (clsMatch) {
-        results.push({
-          line: i,
-          endChar: lines[i]!.length,
-          decorator: decMatch[1]!,
-          symbol: clsMatch[1]!,
-        });
-        break;
+    if (decMatch) {
+      for (let look = i; look < Math.min(lines.length, i + 12); look += 1) {
+        const clsMatch = lines[look]!.match(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/);
+        if (clsMatch) {
+          if (decMatch[1] === "Controller") currentControllerClass = clsMatch[1]!;
+          results.push({
+            line: i,
+            endChar: lines[i]!.length,
+            decorator: decMatch[1]!,
+            symbol: clsMatch[1]!,
+          });
+          break;
+        }
+      }
+      continue;
+    }
+    const routeMatch = trimmed.match(/^@(Get|Post|Put|Patch|Delete|Head|Options|Sse|Ndjson)\(\s*(?:["']([^"']*)["'])?/);
+    if (routeMatch && currentControllerClass) {
+      for (let look = i + 1; look < Math.min(lines.length, i + 8); look += 1) {
+        const methodMatch = lines[look]!.trim().match(/^(?:(?:public|private|protected|async|override)\s+)*([A-Za-z_][A-Za-z0-9_]*)\s*\(/);
+        if (methodMatch && !["if", "for", "while", "switch", "return", "constructor"].includes(methodMatch[1]!)) {
+          results.push({
+            line: i,
+            endChar: lines[i]!.length,
+            decorator: routeMatch[1]!,
+            symbol: methodMatch[1]!,
+            ownerClass: currentControllerClass,
+            routePath: routeMatch[2] ?? "",
+          });
+          break;
+        }
       }
     }
   }
@@ -286,6 +322,9 @@ const BUILTIN_ASPECT_COMPLETIONS = [
   { label: "createBulkheadAspect", detail: "@supacloud/app/aspects · Concurrency bulkhead" },
   { label: "createCircuitBreakerAspect", detail: "@supacloud/app/aspects · Circuit breaker" },
   { label: "createReadCacheAspect", detail: "@supacloud/app/aspects · GET/HEAD read-through cache" },
+  { label: "createCacheInvalidationAspect", detail: "@supacloud/app/aspects · Post-execution cache invalidation" },
+  { label: "createContractAspect", detail: "@supacloud/app/aspects · Precondition/postcondition contract guard" },
+  { label: "createMetricsAspect", detail: "@supacloud/app/aspects · Operation counter, latency & in-flight metrics observer" },
   { label: "createRedactionAspect", detail: "@supacloud/app/aspects · Static PII field redaction" },
   { label: "createTimeoutAspect", detail: "@supacloud/app/aspects · Execution timeout budget" },
 ] as const;
@@ -745,6 +784,7 @@ export class SupaCloudLanguageServer {
                 "supacloud.applyDiagnosticFix",
                 "supacloud.explainNode",
                 "supacloud.previewExpandedPipeline",
+                "supacloud.previewAspectDiff",
               ],
             },
           },
@@ -856,7 +896,7 @@ export class SupaCloudLanguageServer {
             title = `Controller: ${routePlans.length} compiled routes`;
           }
 
-          if (decl.decorator !== "Injectable") {
+          if (decl.decorator !== "Injectable" && !decl.ownerClass) {
             lenses.push({
               range: {
                 start: { line: decl.line, character: 0 },
@@ -879,6 +919,19 @@ export class SupaCloudLanguageServer {
                 arguments: [{ subject: decl.symbol, uri: td.uri }],
               },
             });
+            if (decl.decorator === "Command" || decl.decorator === "Job" || decl.decorator === "Controller") {
+              lenses.push({
+                range: {
+                  start: { line: decl.line, character: 0 },
+                  end: { line: decl.line, character: decl.symbol.length + 1 },
+                },
+                command: {
+                  title: "Diff Woven AOP",
+                  command: "supacloud.previewAspectDiff",
+                  arguments: [{ subject: decl.symbol, uri: td.uri }],
+                },
+              });
+            }
           }
         }
         return lenses;
@@ -1054,6 +1107,20 @@ export class SupaCloudLanguageServer {
             if (mod) {
               label = `[module:${mod.name} · exports:${mod.exports.length}]`;
             }
+          } else if (decl.ownerClass) {
+            for (const mod of analysis.graph.modules) {
+              const ctrl = mod.controllers.find((c) => c.className === decl.ownerClass);
+              const route = ctrl?.routes.find((r) => r.handler === decl.symbol);
+              if (ctrl && route) {
+                const fullPath = joinRoutePaths(ctrl.path, route.path);
+                const opName = `${route.method} ${fullPath}`;
+                const routePlan = plans.find((pl) => pl.kind === "route" && pl.module === mod.name && pl.name === opName);
+                if (routePlan && ((mod.aspects?.length ?? 0) > 0 || (route.aspects?.length ?? 0) > 0)) {
+                  label = `⟐ ${routePlan.stages.join(" → ")}`;
+                }
+                break;
+              }
+            }
           }
           if (label) {
             hints.push({
@@ -1178,6 +1245,8 @@ export class SupaCloudLanguageServer {
           if (provider) return makeLoc(provider.file, provider.line);
           const ctrl = mod.controllers.find((ct) => ct.className === word);
           if (ctrl) return makeLoc(ctrl.file, 1);
+          const job = (mod.jobs ?? []).find((jb) => jb.className === word || jb.name === word);
+          if (job) return makeLoc(job.file ?? mod.file, job.line ?? mod.line);
           const aspect = (mod.aspects ?? []).find((asp) => asp.name === word);
           if (aspect?.file) return makeLoc(aspect.file, 1);
         }
@@ -1234,6 +1303,18 @@ export class SupaCloudLanguageServer {
           return {
             subject,
             code: renderExpandedStaticPipeline(analysis.graph, subject),
+          };
+        }
+        if (cmd === "supacloud.previewAspectDiff") {
+          const arg = (args[0] ?? {}) as { subject?: string; uri?: string };
+          const targetPath = arg.uri ? uriToPath(arg.uri) : undefined;
+          const analysis = this.cachedAnalysis ?? (await this.runAnalysis(targetPath));
+          const subject = arg.subject ?? "";
+          const report = renderAspectDiffPreview(analysis.graph, subject ? { target: subject } : {});
+          return {
+            subject,
+            diff: formatAspectDiffText(report),
+            entries: report.entries,
           };
         }
         throw new Error(`Unsupported SupaCloud LSP command: ${cmd}`);

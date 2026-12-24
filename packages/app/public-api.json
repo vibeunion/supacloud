@@ -1351,7 +1351,7 @@
     {
       "name": "ModuleFabricVerifyRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly namingConventions?: readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "ModuleFabricWeaveRule",
