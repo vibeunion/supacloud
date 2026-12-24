@@ -64,7 +64,7 @@ const ContextSchema = Type.Object({
     code: text, severity: Type.Union([Type.Literal("error"), Type.Literal("warn")]), file: Type.Optional(text),
     line: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
     repair: Type.Optional(Type.Object({
-      type: Type.Union([Type.Literal("set_command_mode"), Type.Literal("add_module_import"), Type.Literal("add_provider"), Type.Literal("mark_optional_dependency"), Type.Literal("change_provider_scope"), Type.Literal("add_command_permission"), Type.Literal("add_route_parameter_binding"), Type.Literal("remove_route_body_binding")]),
+      type: Type.Union([Type.Literal("set_command_mode"), Type.Literal("add_module_import"), Type.Literal("add_provider"), Type.Literal("mark_optional_dependency"), Type.Literal("change_provider_scope"), Type.Literal("add_command_permission"), Type.Literal("add_route_parameter_binding"), Type.Literal("remove_route_body_binding"), Type.Literal("remove_aspect_policy")]),
       readiness: Type.Union([Type.Literal("preview"), Type.Literal("input-required"), Type.Literal("manual")]),
     }, closed)),
   }, closed), { maxItems: APPLICATION_DEVELOPMENT_LIMITS.diagnostics }),

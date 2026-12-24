@@ -182,25 +182,7 @@ export async function applyDiagnosticFix(
             kept.push(elem.getText(tsSource));
           }
           if (matchedAny) {
-            if (kept.length === 0) {
-              let start = node.getStart(tsSource);
-              let end = node.end;
-              if (original[end] === ",") end += 1;
-              while (end < original.length && (original[end] === " " || original[end] === "\t")) end += 1;
-              if (original[end] === "\r") end += 1;
-              if (original[end] === "\n") end += 1;
-              const prevNewline = original.lastIndexOf("\n", start - 1);
-              if (prevNewline !== -1 && /^[ \t]*$/.test(original.slice(prevNewline + 1, start))) {
-                start = prevNewline + 1;
-              }
-              edits.push({ start, end, replacement: "" });
-            } else {
-              edits.push({
-                start: node.initializer.getStart(tsSource),
-                end: node.initializer.end,
-                replacement: `[${kept.join(", ")}]`,
-              });
-            }
+            edits.push(removeOrUpdateObjectArrayProperty(original, tsSource, node, node.initializer, kept));
           }
         }
         ts.forEachChild(node, visitSkipProps);
@@ -211,6 +193,55 @@ export async function applyDiagnosticFix(
         nextText = nextText.slice(0, edit.start) + edit.replacement + nextText.slice(edit.end);
       }
       content = nextText;
+      break;
+    }
+    case "remove_aspect_policy": {
+      if (typeof fix.policyId !== "string" || !fix.policyId.trim()) {
+        throw new Error("Aspect policy fix requires a non-empty policyId");
+      }
+      const tsSource = source!;
+      const aspectPoliciesProps: ts.PropertyAssignment[] = [];
+      const visitAspectPolicies = (node: ts.Node): void => {
+        if (ts.isObjectLiteralExpression(node)) {
+          for (const member of node.properties) {
+            if (ts.isSpreadAssignment(member) || nameOf(member.name) !== "aspectPolicies") continue;
+            if (!ts.isPropertyAssignment(member)) {
+              throw new Error("aspectPolicies must be a static property assignment");
+            }
+            aspectPoliciesProps.push(member);
+          }
+        }
+        ts.forEachChild(node, visitAspectPolicies);
+      };
+      visitAspectPolicies(tsSource);
+      const prop = unique(aspectPoliciesProps, "aspectPolicies property");
+      if (!ts.isArrayLiteralExpression(prop.initializer)) {
+        throw new Error("aspectPolicies must be a static array");
+      }
+      const kept: string[] = [];
+      let matchCount = 0;
+      for (const elem of prop.initializer.elements) {
+        if (!ts.isObjectLiteralExpression(elem)) {
+          throw new Error("aspectPolicies entries must be static object literals");
+        }
+        const policyId = stringProperty(elem, "id");
+        if (policyId === undefined) {
+          throw new Error("Each aspectPolicies entry requires a static string 'id'");
+        }
+        if (policyId === fix.policyId) {
+          matchCount += 1;
+          continue;
+        }
+        kept.push(elem.getText(tsSource));
+      }
+      if (matchCount === 0) {
+        throw new Error(`Aspect policy '${fix.policyId}' was not found in aspectPolicies`);
+      }
+      if (matchCount > 1) {
+        throw new Error(`Duplicate aspect policy '${fix.policyId}' in aspectPolicies`);
+      }
+      const edit = removeOrUpdateObjectArrayProperty(original, tsSource, prop, prop.initializer, kept);
+      content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
       break;
     }
     case "replace_client_service_role_env": {
@@ -304,6 +335,33 @@ function property(object: ts.ObjectLiteralExpression, key: string): ts.PropertyA
 function stringProperty(object: ts.ObjectLiteralExpression, key: string): string | undefined {
   const value = property(object, key)?.initializer;
   return value && ts.isStringLiteral(value) ? value.text : undefined;
+}
+
+function removeOrUpdateObjectArrayProperty(
+  original: string,
+  tsSource: ts.SourceFile,
+  prop: ts.PropertyAssignment,
+  array: ts.ArrayLiteralExpression,
+  kept: readonly string[],
+): { readonly start: number; readonly end: number; readonly replacement: string } {
+  if (kept.length === 0) {
+    let start = prop.getStart(tsSource);
+    let end = prop.end;
+    if (original[end] === ",") end += 1;
+    while (end < original.length && (original[end] === " " || original[end] === "\t")) end += 1;
+    if (original[end] === "\r") end += 1;
+    if (original[end] === "\n") end += 1;
+    const prevNewline = original.lastIndexOf("\n", start - 1);
+    if (prevNewline !== -1 && /^[ \t]*$/.test(original.slice(prevNewline + 1, start))) {
+      start = prevNewline + 1;
+    }
+    return { start, end, replacement: "" };
+  }
+  return {
+    start: array.getStart(tsSource),
+    end: array.end,
+    replacement: `[${kept.join(", ")}]`,
+  };
 }
 
 async function replaceProperty(

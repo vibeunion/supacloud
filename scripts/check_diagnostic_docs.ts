@@ -77,6 +77,13 @@ class Service { repository = inject(Repository); }`,
   permissions: { syntax: "colon" },
 });
 // @Command({ name: "orders.create", permission: "orders.create" }) uses dot syntax under colon validation.`,
+  SC4033: `defineSupacloudConfig({
+  aspectPolicies: [
+    { id: "orders-module", target: "route", aspect: { name: "auditAspect", from: "./aspects/audit.ts" }, match: { modules: ["orders"] } },
+    { id: "pci-wide", target: "route", aspect: { name: "auditAspect", from: "./aspects/audit.ts" }, match: { tags: ["tier:pci"] } },
+  ],
+});
+// Module "orders" has tag "tier:pci": both policies weave "auditAspect" onto the same route.`,
   SC4031: `@Controller("/orders")
 export class OrdersController {
   @Get("/")
@@ -772,6 +779,7 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4030") return "Bind the typed aspect to its exact kind and operation name. Route names are METHOD /full/path. Use a generic function for module-wide aspects.";
   if (entry.code === "SC4031") return "Declare permission on every protected route decorator or bind a governed @Command with permission. Keep public routes explicit when enabling requireRoutePermissions.";
   if (entry.code === "SC4032") return "Use the configured permission syntax consistently, or set permissions.syntax explicitly to colon (resource:action) or dot (resource.action) for the project.";
+  if (entry.code === "SC4033") return "Narrow the match selectors so at most one aspectPolicies entry weaves an aspect onto each operation, or consolidate the policies. Preview the remove_aspect_policy quickfix before applying it.";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";
   if (entry.code === "SC6007") return "Keep raw SQL results unknown and validate them with an explicit result decoder.";
   if (entry.code === "SC6008") return "Use parameterized SQL templates for values; raw SQL must be a static literal.";

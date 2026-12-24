@@ -260,7 +260,17 @@ export function createApplicationDevelopmentContext(
   jobs.sort((left, right) =>
     left.module.localeCompare(right.module, "en") || left.name.localeCompare(right.name, "en"));
 
-  const plans = [...createExecutionPlans(graph)].sort((left, right) =>
+  const plans = [...createExecutionPlans(graph)].map((plan): ExecutionPlan => {
+    const { module, kind, name, command, stages, stagePaths } = plan;
+    return {
+      module,
+      kind,
+      name,
+      ...(command === undefined ? {} : { command }),
+      stages,
+      ...(stagePaths === undefined ? {} : { stagePaths }),
+    };
+  }).sort((left, right) =>
     left.module.localeCompare(right.module, "en")
     || left.kind.localeCompare(right.kind, "en")
     || left.name.localeCompare(right.name, "en"));

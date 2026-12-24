@@ -32,6 +32,21 @@ export interface DefaultAspectsConfig {
   readonly job?: readonly StaticAspectRefSpec[];
 }
 
+export type AspectPolicyTarget = "route" | "command" | "job";
+
+export interface AspectPolicyMatchConfig {
+  readonly modules?: readonly string[];
+  readonly operations?: readonly string[];
+  readonly tags?: readonly string[];
+}
+
+export interface AspectPolicyConfig {
+  readonly id: string;
+  readonly target: AspectPolicyTarget;
+  readonly aspect: StaticAspectRefSpec;
+  readonly match?: AspectPolicyMatchConfig;
+}
+
 export interface PiiRedactorSpec {
   readonly name: string;
   readonly fields: readonly PiiFieldRule[];
@@ -122,6 +137,12 @@ export interface AspectRefNode {
   importPath?: string;
   /** Package module specifier for a library aspect. */
   importModule?: string;
+  /** Static binding provenance: project default, declarative policy, or explicit declaration. */
+  binding?: "default" | "policy" | "explicit";
+  /** Where the static binding originated; defaults and policies are woven from supacloud.config.ts. */
+  declaredBy?: "defaultAspects" | "aspectPolicies" | "module" | "route" | "command" | "job";
+  /** Declarative policy identifier when woven via aspectPolicies. */
+  policyId?: string;
 }
 
 export interface Diagnostic {
@@ -232,6 +253,11 @@ export type DiagnosticFix =
       type: "remove_obsolete_skip_aspect";
       targetFile: string;
       aspect: string;
+    }
+  | {
+      type: "remove_aspect_policy";
+      targetFile: string;
+      policyId: string;
     }
   | {
       type: "replace_client_service_role_env";
@@ -911,6 +937,8 @@ export interface CompileOptions {
   hygiene?: SliceHygieneOptions;
   /** Compile-time default static aspects woven outermost per operation boundary. */
   defaultAspects?: DefaultAspectsConfig;
+  /** Compile-time declarative static aspect policies woven between defaultAspects and explicit aspects. */
+  aspectPolicies?: readonly AspectPolicyConfig[];
   /** Emit authoritative @Command client contracts and 4-state scope runner in commands.ts. */
   generateCommandContracts?: boolean;
   /** Emit FK-topologically-ordered fixture builders and SQL graph seeders in factories.ts. */
