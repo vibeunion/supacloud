@@ -118,6 +118,9 @@ jobs:
           sudo apt-get install -y binutils zstd protobuf-compiler
           bash scripts/ci/install_zigbuild.sh
 
+      - name: Sync Cargo.lock with the release package version
+        run: cargo metadata --manifest-path crates/Cargo.toml --format-version 1 > /dev/null
+
       - name: Build dual-arch Linux multicall release binaries (amd64 + arm64, glibc 2.28)
         env:
           SUPACLOUD_USE_ZIGBUILD: "true"
