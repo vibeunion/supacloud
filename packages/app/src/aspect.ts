@@ -217,10 +217,14 @@ export interface ModuleFabricAspectRefSpec {
 export interface ModuleFabricImporterRule {
   /** Restrict importers of this module to these exact module names (`SC4037`). */
   readonly onlyModules?: readonly string[];
+  /** Forbid these exact module names from importing or consuming this module (`SC4037`). */
+  readonly forbidModules?: readonly string[];
   /** Restrict importers of this module to modules declaring at least one of these tags (`SC4037`). */
   readonly onlyModulesWithTags?: readonly string[];
   /** Forbid modules carrying any of these tags from importing this module (`SC4037`). */
   readonly forbidModulesWithTags?: readonly string[];
+  /** Enforce importer boundaries transitively across multi-hop module import chains (`SC4037`). */
+  readonly includeTransitive?: boolean;
   /** Optional architectural rationale surfaced in `SC4037` diagnostics. */
   readonly message?: string;
 }
@@ -416,6 +420,21 @@ export function defineBoundaryAdvice<TResult = unknown>(
  */
 export function defineStaticAspectFactory<
   TConfig = StaticAspectJsonValue,
+  const TDeps extends readonly ProviderDep[] = readonly ProviderDep[],
+  TResult = unknown,
+>(
+  meta: StaticAspectMeta,
+  create: (config: TConfig) => InjectableAspect<TDeps, TResult>,
+): (config: TConfig) => InjectableAspect<TDeps, TResult>;
+export function defineStaticAspectFactory<
+  TConfig = StaticAspectJsonValue,
+  TResult = unknown,
+>(
+  meta: StaticAspectMeta,
+  create: (config: TConfig) => Aspect<TResult>,
+): StaticAspectFactory<TConfig, TResult>;
+export function defineStaticAspectFactory<
+  TConfig = StaticAspectJsonValue,
   TResult = unknown,
 >(
   meta: StaticAspectMeta,
@@ -434,6 +453,25 @@ export function defineStaticAspectFactory<
     const mergedMeta: StaticAspectMeta = instanceMeta
       ? { ...frozenFactoryMeta, ...instanceMeta }
       : frozenFactoryMeta;
+    const injectableMeta = getInjectableAspectMeta(instance);
+    const maybeInjectable = instance as Partial<InjectableAspect<readonly ProviderDep[], TResult>>;
+    if (injectableMeta !== undefined && typeof maybeInjectable.instantiate === "function") {
+      const frozenMerged = freezeStaticAspectMeta(mergedMeta);
+      const origInstantiate = maybeInjectable.instantiate.bind(instance);
+      const wrappedCallable: Aspect<TResult> = (context, next) => instance(context, next);
+      const wrappedInstantiate = (...resolvedDeps: readonly unknown[]): Aspect<TResult> => {
+        const resolvedInstance = origInstantiate(...resolvedDeps);
+        return defineStaticAspect(frozenMerged, resolvedInstance);
+      };
+      Object.defineProperties(wrappedCallable, {
+        deps: { value: injectableMeta.deps, enumerable: true, configurable: false, writable: false },
+        scope: { value: injectableMeta.scope, enumerable: true, configurable: false, writable: false },
+        instantiate: { value: wrappedInstantiate, enumerable: true, configurable: false, writable: false },
+        [STATIC_ASPECT_META]: { value: frozenMerged, enumerable: false, configurable: false, writable: false },
+        [INJECTABLE_ASPECT_META]: { value: injectableMeta, enumerable: false, configurable: false, writable: false },
+      });
+      return wrappedCallable;
+    }
     return defineStaticAspect(mergedMeta, instance);
   }) as StaticAspectFactory<TConfig, TResult>;
 
@@ -471,9 +509,10 @@ export function defineModuleFabric(
 }
 
 export type InferAspectDepValue<TDep> =
-  TDep extends InjectionToken<infer V> ? V
+  TDep extends abstract new (...args: never[]) => infer V ? V
   : TDep extends Type<infer V> ? V
-  : TDep extends ForwardRefFn<InjectionToken<infer V> | Type<infer V>> ? V
+  : TDep extends InjectionToken<infer V> ? V
+  : TDep extends ForwardRefFn<infer Inner> ? InferAspectDepValue<Inner>
   : TDep extends { readonly token: infer Inner; readonly optional: true } ? InferAspectDepValue<Inner> | null
   : TDep extends { readonly token: infer Inner } ? InferAspectDepValue<Inner>
   : unknown;
@@ -574,6 +613,58 @@ export function defineInjectableAspect<
     },
   });
   return callable;
+}
+
+export interface InjectableAspectFactory<
+  TConfig = StaticAspectJsonValue,
+  TDeps extends readonly ProviderDep[] = readonly ProviderDep[],
+  TResult = unknown,
+> {
+  (config: TConfig): InjectableAspect<TDeps, TResult>;
+  readonly deps: TDeps;
+  readonly scope: Scope;
+}
+
+/**
+ * Declares a compile-time parameterized static DI-backed aspect factory
+ * (Metalama parameterized `[Aspect(arg)]` + `[IntroduceDependency]` combination).
+ *
+ * `@supacloud/compiler` validates `deps` and `scope` through the module's static DI graph,
+ * hoists a deduplicated top-level configured factory instance per unique `(factory, canonicalArgs)`
+ * tuple, and binds collision-free positional `.instantiate(...deps)` slots in scope factories.
+ */
+export function defineInjectableAspectFactory<
+  TConfig = StaticAspectJsonValue,
+  const TDeps extends readonly ProviderDep[] = readonly ProviderDep[],
+  TResult = unknown,
+>(
+  options: InjectableAspectOptions<TDeps>,
+  create: (config: TConfig, ...deps: InferAspectDepsTuple<TDeps>) => Aspect<TResult>,
+): InjectableAspectFactory<TConfig, TDeps, TResult> {
+  if (!Array.isArray(options.deps)) {
+    throw new TypeError("defineInjectableAspectFactory requires a static deps array");
+  }
+  if (typeof create !== "function") {
+    throw new TypeError("defineInjectableAspectFactory requires a factory callback returning an Aspect");
+  }
+  const scope: Scope = options.scope ?? "application";
+  const frozenDeps = Object.freeze([...options.deps]) as unknown as TDeps;
+  const frozenStaticMeta = freezeStaticAspectMeta(options);
+  const frozenInjectableMeta = Object.freeze({ deps: frozenDeps, scope });
+
+  const factory = ((config: TConfig): InjectableAspect<TDeps, TResult> =>
+    defineInjectableAspect<TDeps, TResult>(options, (...resolvedDeps) =>
+      create(config, ...resolvedDeps),
+    )) as InjectableAspectFactory<TConfig, TDeps, TResult>;
+
+  Object.defineProperties(factory, {
+    deps: { value: frozenDeps, enumerable: true, configurable: false, writable: false },
+    scope: { value: scope, enumerable: true, configurable: false, writable: false },
+    [STATIC_ASPECT_META]: { value: frozenStaticMeta, enumerable: false, configurable: false, writable: false },
+    [STATIC_ASPECT_FACTORY_META]: { value: true, enumerable: false, configurable: false, writable: false },
+    [INJECTABLE_ASPECT_META]: { value: frozenInjectableMeta, enumerable: false, configurable: false, writable: false },
+  });
+  return factory;
 }
 
 /** Command results are data; mutable native objects belong at the transport boundary. */

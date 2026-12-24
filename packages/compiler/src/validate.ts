@@ -14,7 +14,7 @@ import type {
 import { dirname, relative, sep } from "node:path";
 import { resolveModuleBoundaries } from "./profiles";
 import { findClosestMatch } from "./util";
-import { collectModuleWovenAspects, dependencyFlags, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn } from "./di-resolution";
+import { collectModuleConsumers, collectModuleWovenAspects, dependencyFlags, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute, validateFeatureSpec } from "./feature";
 import { validateWebMcpInputCollisions } from "./webmcp-codegen";
 
@@ -1289,22 +1289,64 @@ export function validateGraph(
     }
   }
 
-  // Colocated Module Fabric importer contracts (`SC4037` — Metalama CanOnlyBeUsedFrom / CannotBeUsedFrom equivalent)
-  for (const module of graph.modules) {
-    const sourceTags = module.tags ?? [];
-    for (const importName of module.imports) {
-      const targetModule = graph.modules.find((m) => m.name === importName);
-      const importerRule = targetModule?.fabric?.importers;
-      if (!targetModule || !importerRule) continue;
-      const rationale = importerRule.message ? ` (${importerRule.message})` : "";
+  // Colocated Module Fabric importer contracts (`SC4037` — Metalama CanOnlyBeUsedFrom / CannotBeUsedFrom equivalent,
+  // covering direct imports, module/token re-exports, providedIn: "root" cross-module resolution, and includeTransitive)
+  const describeFabricAccessVerb = (edge: ModuleFabricAccessEdge): string => {
+    switch (edge.kind) {
+      case "direct-import":
+        return `cannot import module "${edge.target.name}"`;
+      case "re-exported-module":
+        return `cannot consume module "${edge.target.name}" via re-export chain (${edge.chain.join(" -> ")})`;
+      case "re-exported-provider":
+        return `cannot consume module "${edge.target.name}" via re-exported provider "${edge.token}"`;
+      case "root-provider":
+        return `cannot consume module "${edge.target.name}" via providedIn: "root" provider "${edge.token}"`;
+      case "transitive-import":
+        return `cannot transitively depend on module "${edge.target.name}" via import chain (${edge.chain.join(" -> ")})`;
+    }
+  };
 
-      if (importerRule.onlyModules && importerRule.onlyModules.length > 0 && !importerRule.onlyModules.includes(module.name)) {
+  for (const targetModule of graph.modules) {
+    const importerRule = targetModule.fabric?.importers;
+    if (!importerRule) continue;
+    const rationale = importerRule.message ? ` (${importerRule.message})` : "";
+    const accessEdges = collectModuleConsumers(graph, targetModule, {
+      includeTransitive: importerRule.includeTransitive === true,
+    });
+
+    for (const edge of accessEdges) {
+      const consumer = edge.consumer;
+      const sourceTags = consumer.tags ?? [];
+      const accessVerb = describeFabricAccessVerb(edge);
+      const directRemoveFix: DiagnosticFix | undefined = edge.kind === "direct-import"
+        ? {
+            type: "remove_module_import",
+            targetFile: consumer.file,
+            targetModule: consumer.name,
+            importedModule: targetModule.name,
+            ...(targetModule.className ? { importedSymbol: targetModule.className } : {}),
+          }
+        : undefined;
+
+      if (importerRule.onlyModules && importerRule.onlyModules.length > 0 && !importerRule.onlyModules.includes(consumer.name)) {
         error(
           "fabric-importer-violation",
-          `Module "${module.name}" cannot import module "${targetModule.name}": colocated fabric.importers.onlyModules restricts access to [${importerRule.onlyModules.join(", ")}]${rationale}.`,
-          module.file,
-          module.line,
-          `Remove "${targetModule.name}" from @Module("${module.name}").imports, or add "${module.name}" to "${targetModule.name}" fabric.importers.onlyModules.`,
+          `Module "${consumer.name}" ${accessVerb}: colocated fabric.importers.onlyModules restricts access to [${importerRule.onlyModules.join(", ")}]${rationale}.`,
+          consumer.file,
+          consumer.line,
+          `Remove the dependency on "${targetModule.name}" from @Module("${consumer.name}"), encapsulate it behind an authorized facade module, or add "${consumer.name}" to "${targetModule.name}" fabric.importers.onlyModules.`,
+          directRemoveFix,
+        );
+      }
+
+      if (importerRule.forbidModules && importerRule.forbidModules.length > 0 && importerRule.forbidModules.includes(consumer.name)) {
+        error(
+          "fabric-importer-violation",
+          `Module "${consumer.name}" ${accessVerb}: colocated fabric.importers.forbidModules explicitly forbids "${consumer.name}"${rationale}.`,
+          consumer.file,
+          consumer.line,
+          `Decouple @Module("${consumer.name}") from "${targetModule.name}" or remove "${consumer.name}" from "${targetModule.name}" fabric.importers.forbidModules.`,
+          directRemoveFix,
         );
       }
 
@@ -1313,10 +1355,11 @@ export function validateGraph(
         if (!hasAllowedTag) {
           error(
             "fabric-importer-violation",
-            `Module "${module.name}" (tags: [${sourceTags.join(", ") || "none"}]) cannot import module "${targetModule.name}": colocated fabric.importers.onlyModulesWithTags requires one of [${importerRule.onlyModulesWithTags.join(", ")}]${rationale}.`,
-            module.file,
-            module.line,
-            `Add an authorized tag from [${importerRule.onlyModulesWithTags.join(", ")}] to @Module("${module.name}"), or remove the dependency on "${targetModule.name}".`,
+            `Module "${consumer.name}" (tags: [${sourceTags.join(", ") || "none"}]) ${accessVerb}: colocated fabric.importers.onlyModulesWithTags requires one of [${importerRule.onlyModulesWithTags.join(", ")}]${rationale}.`,
+            consumer.file,
+            consumer.line,
+            `Add an authorized tag from [${importerRule.onlyModulesWithTags.join(", ")}] to @Module("${consumer.name}"), or remove the dependency on "${targetModule.name}".`,
+            directRemoveFix,
           );
         }
       }
@@ -1326,10 +1369,11 @@ export function validateGraph(
           if (sourceTags.includes(forbiddenTag)) {
             error(
               "fabric-importer-violation",
-              `Module "${module.name}" (tags: [${sourceTags.join(", ")}]) cannot import module "${targetModule.name}": colocated fabric.importers.forbidModulesWithTags forbids tag "${forbiddenTag}"${rationale}.`,
-              module.file,
-              module.line,
-              `Decouple @Module("${module.name}") from "${targetModule.name}" via a public domain port or remove forbidden tag "${forbiddenTag}".`,
+              `Module "${consumer.name}" (tags: [${sourceTags.join(", ")}]) ${accessVerb}: colocated fabric.importers.forbidModulesWithTags forbids tag "${forbiddenTag}"${rationale}.`,
+              consumer.file,
+              consumer.line,
+              `Decouple @Module("${consumer.name}") from "${targetModule.name}" via a public domain port or remove forbidden tag "${forbiddenTag}".`,
+              directRemoveFix,
             );
           }
         }

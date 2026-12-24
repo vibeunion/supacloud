@@ -794,3 +794,106 @@ test("defineBoundaryAdvice, defineStaticAspectFactory, and defineModuleFabric pr
   });
   expect(getModuleMeta(functionalMod)?.fabric).toBe(fabric);
 });
+
+test("defineInjectableAspectFactory and defineStaticAspectFactory compose parameterized config with static DI without stripping instantiate", async () => {
+  const { InjectionToken } = await import("./token");
+  const {
+    defineInjectableAspect,
+    defineInjectableAspectFactory,
+    defineModuleFabric,
+    defineStaticAspectFactory,
+    getInjectableAspectMeta,
+    getStaticAspectMeta,
+    isStaticAspectFactory,
+  } = await import("./aspects");
+
+  interface QuotaService {
+    check(tier: string, maxRps: number, op: string): void;
+  }
+  const QUOTA_SERVICE = new InjectionToken<QuotaService>("supacloud.test.quota-service");
+  const events: string[] = [];
+  const service: QuotaService = {
+    check(tier, maxRps, op) {
+      events.push(`${tier}:${maxRps}:${op}`);
+    },
+  };
+
+  const quotaDiFactory = defineInjectableAspectFactory<{ readonly tier: string; readonly maxRps: number }, readonly [typeof QUOTA_SERVICE]>(
+    {
+      deps: [QUOTA_SERVICE] as const,
+      scope: "request",
+      effectKind: "guard",
+      role: "backpressure",
+    },
+    (cfg, quotaSvc) => async (ctx, next) => {
+      quotaSvc.check(cfg.tier, cfg.maxRps, ctx.name);
+      return await next();
+    },
+  );
+
+  expect(isStaticAspectFactory(quotaDiFactory)).toBe(true);
+  expect(getInjectableAspectMeta(quotaDiFactory)).toEqual({
+    deps: [QUOTA_SERVICE],
+    scope: "request",
+  });
+  expect(getStaticAspectMeta(quotaDiFactory)?.effectKind).toBe("guard");
+
+  const freeConfigured = quotaDiFactory({ tier: "free", maxRps: 10 });
+  const proConfigured = quotaDiFactory({ tier: "pro", maxRps: 500 });
+  expect(isStaticAspectFactory(freeConfigured)).toBe(false);
+  expect(getInjectableAspectMeta(freeConfigured)).toEqual({
+    deps: [QUOTA_SERVICE],
+    scope: "request",
+  });
+  expect(() => freeConfigured({ kind: "route", name: "GET /items", input: {} }, () => "x")).toThrow(
+    "ASPECT_DI_NOT_INSTANTIATED",
+  );
+
+  const boundFree = freeConfigured.instantiate(service);
+  const boundPro = proConfigured.instantiate(service);
+  const frozenCmdOut = Object.freeze({ id: "ord-401" });
+  expect(
+    await invokeAspect({ kind: "command", name: "orders.createFree", input: {} }, boundFree, async () => frozenCmdOut),
+  ).toBe(frozenCmdOut);
+  expect(
+    await invokeAspect({ kind: "command", name: "orders.createPro", input: {} }, boundPro, async () => frozenCmdOut),
+  ).toBe(frozenCmdOut);
+  expect(events).toEqual(["free:10:orders.createFree", "pro:500:orders.createPro"]);
+
+  // Verify defineStaticAspectFactory returning defineInjectableAspect preserves .instantiate & DI metadata
+  const nestedFactory = defineStaticAspectFactory<{ readonly prefix: string }>(
+    { order: { before: ["defaultTimingAspect"] } },
+    (cfg) =>
+      defineInjectableAspect(
+        { deps: [QUOTA_SERVICE] as const, scope: "application", effectKind: "observer", role: "telemetry" },
+        (quotaSvc) => async (ctx, next) => {
+          quotaSvc.check(cfg.prefix, 1, ctx.name);
+          return await next();
+        },
+      ),
+  );
+  const configuredNested = nestedFactory({ prefix: "nested" });
+  expect(getInjectableAspectMeta(configuredNested)).toEqual({
+    deps: [QUOTA_SERVICE],
+    scope: "application",
+  });
+  expect(getStaticAspectMeta(configuredNested)).toEqual({
+    effectKind: "observer",
+    role: "telemetry",
+    order: { before: ["defaultTimingAspect"] },
+  });
+  const boundNested = (configuredNested as typeof freeConfigured).instantiate(service);
+  expect(
+    await invokeAspect({ kind: "command", name: "orders.audit", input: {} }, boundNested, async () => frozenCmdOut),
+  ).toBe(frozenCmdOut);
+  expect(events.at(-1)).toBe("nested:1:orders.audit");
+
+  const transitiveFabric = defineModuleFabric({
+    importers: {
+      forbidModules: ["legacy-edge"],
+      includeTransitive: true,
+    },
+  });
+  expect(transitiveFabric.importers?.forbidModules).toEqual(["legacy-edge"]);
+  expect(transitiveFabric.importers?.includeTransitive).toBe(true);
+});
