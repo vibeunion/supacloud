@@ -15,6 +15,7 @@ import { validateEffectPolicies, validateJobPolicies } from "./effect-governance
 import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
 import type { GraphqlArtifacts } from "./graphql";
 import { ensureCompilerEnvCache } from "./incremental";
+import { renderContractsModule } from "./contract-codegen";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
 import { validateRouteContracts } from "./route-contracts";
@@ -445,6 +446,9 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
   }
+  if (options.contracts && options.contracts.length > 0) {
+    diagnostics.push(...renderContractsModule(options.contracts).diagnostics);
+  }
   if (typeSafety.scanProductionSource) {
     diagnostics.push(...(await scanProductionSource({
       ...options,
@@ -464,6 +468,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "permissions.manifest.json": rendered.permissionsManifestJson,
       "health.ts": rendered.healthCode,
       "pii.ts": rendered.piiCode,
+      "contracts.ts": rendered.contractsCode,
       "models.schema.ts": rendered.modelsSchemaCode,
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
@@ -620,6 +625,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
   }
+  if (options.contracts && options.contracts.length > 0) {
+    diagnostics.push(...renderContractsModule(options.contracts).diagnostics);
+  }
   if (typeSafety.scanProductionSource) {
     diagnostics.push(...(await scanProductionSource({
       ...options,
@@ -639,6 +647,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "permissions.manifest.json": rendered.permissionsManifestJson,
       "health.ts": rendered.healthCode,
       "pii.ts": rendered.piiCode,
+      "contracts.ts": rendered.contractsCode,
       "models.schema.ts": rendered.modelsSchemaCode,
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
@@ -694,6 +703,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.piiCode) {
     expectedFiles["pii.ts"] = rendered.piiCode;
+  }
+  if (rendered.contractsCode) {
+    expectedFiles["contracts.ts"] = rendered.contractsCode;
   }
   if (rendered.modelsSchemaCode) {
     expectedFiles["models.schema.ts"] = rendered.modelsSchemaCode;

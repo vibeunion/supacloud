@@ -33,7 +33,9 @@ import {
   type ModuleFabricAspectRefSpec,
   type ModuleFabricImporterRule,
   type ModuleFabricSpec,
+  type ModuleFabricNamingConventionRule,
   type ModuleFabricVerifyCommandGovernanceRule,
+  type ModuleFabricVerifyOperationAspectsRule,
   type ModuleFabricVerifyRule,
   type ModuleFabricWeaveRule,
   type StaticAspectEffectKind,
@@ -74,7 +76,9 @@ export {
   type ModuleFabricAspectRefSpec,
   type ModuleFabricImporterRule,
   type ModuleFabricSpec,
+  type ModuleFabricNamingConventionRule,
   type ModuleFabricVerifyCommandGovernanceRule,
+  type ModuleFabricVerifyOperationAspectsRule,
   type ModuleFabricVerifyRule,
   type ModuleFabricWeaveRule,
   type StaticAspectEffectKind,
@@ -384,11 +388,56 @@ export function createCircuitBreakerAspect(options: CircuitBreakerAspectOptions)
 export interface ReadCacheStore {
   get(key: string): Promise<unknown | undefined>;
   set(key: string, value: unknown, ttlSeconds: number): Promise<void>;
+  delete?(key: string): Promise<void>;
+  deleteByPrefix?(prefix: string): Promise<number>;
+  registerTags?(key: string, tags: readonly string[]): Promise<void>;
+  invalidateTag?(tag: string): Promise<number>;
 }
 
 export interface PgRedisClientLike {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, options?: { ex?: number }): Promise<unknown>;
+  del?(...keys: string[]): Promise<unknown>;
+  sadd?(key: string, ...members: string[]): Promise<unknown>;
+  smembers?(key: string): Promise<readonly string[]>;
+}
+
+const CACHE_KEY_MAX_DEPTH = 12;
+
+function serializeCanonicalKeyPart(value: unknown, depth: number, ancestors: Set<object>): string {
+  if (depth > CACHE_KEY_MAX_DEPTH) return '"[depth]"';
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  const t = typeof value;
+  if (t === "string" || t === "boolean") return JSON.stringify(value);
+  if (t === "number") return Number.isFinite(value) ? String(value) : JSON.stringify(String(value));
+  if (t === "bigint") return `${String(value)}n`;
+  if (t === "function" || t === "symbol") return JSON.stringify(t);
+  const obj = value as object;
+  if (ancestors.has(obj)) return '"[circular]"';
+  ancestors.add(obj);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => serializeCanonicalKeyPart(item, depth + 1, ancestors)).join(",")}]`;
+    }
+    if (value instanceof Date) {
+      return JSON.stringify(`date:${Number.isNaN(value.getTime()) ? "invalid" : value.toISOString()}`);
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    const parts = keys.map((k) => `${JSON.stringify(k)}:${serializeCanonicalKeyPart(record[k], depth + 1, ancestors)}`);
+    return `{${parts.join(",")}}`;
+  } finally {
+    ancestors.delete(obj);
+  }
+}
+
+/**
+ * Zero-reflection, cycle-safe, bounded-depth canonical cache key builder
+ * (Metalama.Patterns.Caching `ICacheKeyBuilder` equivalent).
+ */
+export function createDeterministicCacheKey(namespace: string, value: unknown): string {
+  return `${namespace}:${serializeCanonicalKeyPart(value, 0, new Set<object>())}`;
 }
 
 /** Adapts a `data-gateway` (or Redis-compatible JSON) client into `ReadCacheStore`. */
@@ -402,23 +451,113 @@ export function createPgRedisCacheStore(client: PgRedisClientLike): ReadCacheSto
     async set(key, value, ttlSeconds) {
       await client.set(key, JSON.stringify(value), { ex: ttlSeconds });
     },
+    async delete(key) {
+      if (typeof client.del === "function") {
+        await client.del(key);
+      }
+    },
+    async registerTags(key, tags) {
+      if (typeof client.sadd !== "function") return;
+      for (const tag of tags) {
+        if (!tag) continue;
+        await client.sadd(`tag:${tag}`, key);
+      }
+    },
+    async invalidateTag(tag) {
+      if (!tag || typeof client.smembers !== "function" || typeof client.del !== "function") {
+        return 0;
+      }
+      const tagKey = `tag:${tag}`;
+      const members = await client.smembers(tagKey);
+      if (members.length === 0) return 0;
+      await client.del(...members, tagKey);
+      return members.length;
+    },
   };
 }
 
 export function createInMemoryReadCacheStore(now: () => number = () => Date.now()): ReadCacheStore {
   const entries = new Map<string, { value: unknown; expiresAtMs: number }>();
+  const tagIndex = new Map<string, Set<string>>();
+  const keyTags = new Map<string, Set<string>>();
+
+  const removeKeyFromTags = (key: string): void => {
+    const tags = keyTags.get(key);
+    if (!tags) return;
+    for (const tag of tags) {
+      const set = tagIndex.get(tag);
+      if (set) {
+        set.delete(key);
+        if (set.size === 0) tagIndex.delete(tag);
+      }
+    }
+    keyTags.delete(key);
+  };
+
   return {
     async get(key) {
       const entry = entries.get(key);
       if (!entry) return undefined;
       if (now() >= entry.expiresAtMs) {
         entries.delete(key);
+        removeKeyFromTags(key);
         return undefined;
       }
       return entry.value;
     },
     async set(key, value, ttlSeconds) {
       entries.set(key, { value, expiresAtMs: now() + ttlSeconds * 1000 });
+    },
+    async delete(key) {
+      entries.delete(key);
+      removeKeyFromTags(key);
+    },
+    async deleteByPrefix(prefix) {
+      let deleted = 0;
+      for (const k of [...entries.keys()]) {
+        if (k.startsWith(prefix)) {
+          entries.delete(k);
+          removeKeyFromTags(k);
+          deleted += 1;
+        }
+      }
+      return deleted;
+    },
+    async registerTags(key, tags) {
+      let owned = keyTags.get(key);
+      if (!owned) {
+        owned = new Set<string>();
+        keyTags.set(key, owned);
+      }
+      for (const tag of tags) {
+        if (!tag) continue;
+        owned.add(tag);
+        let taggedKeys = tagIndex.get(tag);
+        if (!taggedKeys) {
+          taggedKeys = new Set<string>();
+          tagIndex.set(tag, taggedKeys);
+        }
+        taggedKeys.add(key);
+      }
+    },
+    async invalidateTag(tag) {
+      const taggedKeys = tagIndex.get(tag);
+      if (!taggedKeys) return 0;
+      let evicted = 0;
+      const snapshot = [...taggedKeys];
+      tagIndex.delete(tag);
+      for (const key of snapshot) {
+        if (entries.delete(key)) {
+          evicted += 1;
+        }
+        const owned = keyTags.get(key);
+        if (owned) {
+          owned.delete(tag);
+          if (owned.size === 0) keyTags.delete(key);
+        }
+        removeKeyFromTags(key);
+      }
+      return evicted;
     },
   };
 }
@@ -428,6 +567,8 @@ export interface ReadCacheAspectOptions {
   readonly ttlSeconds: number;
   readonly keyFn: (context: AspectContext) => string;
   readonly shouldCache?: (result: unknown) => boolean;
+  /** Optional explicit cache tags; defaults to pre-frozen `context.target.cacheTags`. */
+  readonly tags?: readonly string[] | ((context: AspectContext) => readonly string[]);
   /**
    * Coalesces concurrent cold misses or revalidations for the same `cacheKey`
    * into a single in-flight execution (default: `true`).
@@ -496,7 +637,7 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
   const now = options.now ?? (() => Date.now());
   const inFlight = new Map<string, Promise<unknown>>();
 
-  const writeSnapshot = async (cacheKey: string, fresh: unknown): Promise<void> => {
+  const writeSnapshot = async (cacheKey: string, fresh: unknown, context: AspectContext): Promise<void> => {
     if (!shouldCache(fresh)) return;
     if (swrSeconds > 0) {
       const envelope: ReadCacheSwrEnvelope = {
@@ -505,12 +646,21 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
         payload: fresh,
       };
       await options.store.set(cacheKey, envelope, options.ttlSeconds + swrSeconds);
-      return;
+    } else {
+      await options.store.set(cacheKey, fresh, options.ttlSeconds);
     }
-    await options.store.set(cacheKey, fresh, options.ttlSeconds);
+    if (typeof options.store.registerTags === "function") {
+      const resolvedTags = typeof options.tags === "function"
+        ? options.tags(context)
+        : (options.tags ?? context.target?.cacheTags ?? []);
+      const filteredTags = resolvedTags.filter((tag) => tag.trim().length > 0);
+      if (filteredTags.length > 0) {
+        await options.store.registerTags(cacheKey, filteredTags);
+      }
+    }
   };
 
-  const runFetch = (cacheKey: string, loader: () => Promise<unknown>): Promise<unknown> => {
+  const runFetch = (cacheKey: string, context: AspectContext, loader: () => Promise<unknown>): Promise<unknown> => {
     if (useSingleflight) {
       const pending = inFlight.get(cacheKey);
       if (pending !== undefined) {
@@ -519,7 +669,7 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
     }
     const task = (async () => {
       const fresh = await loader();
-      await writeSnapshot(cacheKey, fresh);
+      await writeSnapshot(cacheKey, fresh, context);
       return fresh;
     })();
     if (!useSingleflight) {
@@ -562,7 +712,7 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
           }
           if (options.revalidate) {
             const revalidateLoader = options.revalidate;
-            const bgTask = runFetch(cacheKey, () => revalidateLoader(context)).catch((error: unknown) => {
+            const bgTask = runFetch(cacheKey, context, () => revalidateLoader(context)).catch((error: unknown) => {
               options.onRevalidateError?.(error, context, cacheKey);
             });
             options.waitUntil?.(bgTask);
@@ -572,7 +722,7 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
             return cached.payload;
           }
           try {
-            return await runFetch(cacheKey, async () => await next());
+            return await runFetch(cacheKey, context, async () => await next());
           } catch (error) {
             options.onRevalidateError?.(error, context, cacheKey);
             if (serveStaleOnError) {
@@ -584,7 +734,556 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
         return cached;
       }
 
-      return await runFetch(cacheKey, async () => await next());
+      return await runFetch(cacheKey, context, async () => await next());
+    },
+  );
+}
+
+export interface CacheInvalidationAspectOptions {
+  readonly store: ReadCacheStore;
+  readonly keys?: (context: AspectContext, result: unknown) => readonly string[];
+  readonly prefixes?: (context: AspectContext, result: unknown) => readonly string[];
+  /** Explicit tags to invalidate after `next()` resolves. */
+  readonly tags?: readonly string[] | ((context: AspectContext, result: unknown) => readonly string[]);
+  /** Automatically invalidate tags declared in pre-frozen `context.target.invalidateTags` (default: `true`). */
+  readonly useTargetInvalidateTags?: boolean;
+  readonly onInvalidateError?: (error: unknown, context: AspectContext) => void | Promise<void>;
+}
+
+/**
+ * Post-execution cache invalidation aspect (Metalama.Patterns.Caching `[InvalidateCache]`).
+ * Runs strictly after `next()` resolves and always preserves the exact result reference.
+ */
+export function createCacheInvalidationAspect(options: CacheInvalidationAspectOptions): Aspect {
+  const useTargetTags = options.useTargetInvalidateTags !== false;
+  return defineStaticAspect(
+    {
+      effectKind: "observer",
+      role: "custom",
+      eligibility: {
+        allowedTargets: ["command", "route", "job"],
+        httpMethods: ["POST", "PUT", "PATCH", "DELETE"],
+      },
+    },
+    async (context, next) => {
+      const result = await next();
+      try {
+        const keys = options.keys ? options.keys(context, result) : [];
+        if (typeof options.store.delete === "function") {
+          for (const key of keys) {
+            await options.store.delete(key);
+          }
+        }
+        const prefixes = options.prefixes ? options.prefixes(context, result) : [];
+        if (typeof options.store.deleteByPrefix === "function") {
+          for (const prefix of prefixes) {
+            await options.store.deleteByPrefix(prefix);
+          }
+        }
+        if (typeof options.store.invalidateTag === "function") {
+          const tagSet = new Set<string>();
+          if (useTargetTags) {
+            for (const tag of context.target?.invalidateTags ?? []) {
+              if (tag.trim().length > 0) tagSet.add(tag);
+            }
+          }
+          const explicitTags = typeof options.tags === "function"
+            ? options.tags(context, result)
+            : (options.tags ?? []);
+          for (const tag of explicitTags) {
+            if (tag.trim().length > 0) tagSet.add(tag);
+          }
+          for (const tag of tagSet) {
+            await options.store.invalidateTag(tag);
+          }
+        }
+      } catch (error) {
+        if (options.onInvalidateError) {
+          await options.onInvalidateError(error, context);
+        } else {
+          throw error;
+        }
+      }
+      return result;
+    },
+  );
+}
+
+const CONTRACT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const CONTRACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CONTRACT_PHONE_RE = /^\+?[1-9]\d{6,14}$/;
+const CONTRACT_URL_RE = /^https?:\/\/[^\s/$.?#].[^\s]*$/i;
+
+export interface ContractFieldRule {
+  readonly required?: boolean;
+  readonly notEmpty?: boolean;
+  readonly trimmed?: boolean;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly min?: number;
+  readonly max?: number;
+  readonly exclusiveMin?: number;
+  readonly exclusiveMax?: number;
+  readonly integer?: boolean;
+  readonly positive?: boolean;
+  readonly nonNegative?: boolean;
+  readonly email?: boolean;
+  readonly uuid?: boolean;
+  readonly url?: boolean;
+  readonly phone?: boolean;
+  readonly uniqueItems?: boolean;
+  readonly pattern?: RegExp;
+  readonly oneOf?: readonly (string | number | boolean)[];
+  readonly message?: string;
+}
+
+export interface ContractFieldCheck {
+  readonly path: string;
+  readonly rule: ContractFieldRule;
+}
+
+export interface ContractPredicate {
+  readonly id: string;
+  readonly message?: string;
+  readonly check: (value: unknown, context: AspectContext) => boolean;
+}
+
+export interface ContractViolation {
+  readonly phase: "precondition" | "postcondition";
+  readonly checkId: string;
+  readonly path?: string;
+  readonly message: string;
+}
+
+export class ContractViolationError extends AspectExecutionError {
+  readonly violation: ContractViolation;
+  constructor(
+    code: "ASPECT_PRECONDITION_FAILED" | "ASPECT_POSTCONDITION_FAILED",
+    violation: ContractViolation,
+  ) {
+    super(code);
+    this.name = "ContractViolationError";
+    this.violation = Object.freeze({ ...violation });
+  }
+}
+
+export interface ContractAspectOptions {
+  readonly requiresFields?: readonly ContractFieldCheck[];
+  readonly ensuresFields?: readonly ContractFieldCheck[];
+  readonly requires?: readonly ContractPredicate[];
+  readonly ensures?: readonly ContractPredicate[];
+  readonly onViolation?: (violation: ContractViolation, context: AspectContext) => void | Promise<void>;
+}
+
+const CONTRACT_MAX_DEPTH = 16;
+
+function collectPathValues(
+  root: unknown,
+  segments: readonly string[],
+  segIndex: number,
+  currentPath: string,
+  out: Array<{ path: string; value: unknown }>,
+): void {
+  if (segIndex > CONTRACT_MAX_DEPTH) return;
+  if (segIndex >= segments.length) {
+    out.push({ path: currentPath, value: root });
+    return;
+  }
+  const rawSeg = segments[segIndex]!;
+  const isArray = rawSeg.endsWith("[]");
+  const key = isArray ? rawSeg.slice(0, -2) : rawSeg;
+  const nextPath = currentPath ? `${currentPath}.${key}` : key;
+  if (root === null || typeof root !== "object" || Array.isArray(root)) {
+    out.push({ path: nextPath, value: undefined });
+    return;
+  }
+  const record = root as Record<string, unknown>;
+  const propValue = Object.hasOwn(record, key) ? record[key] : undefined;
+  if (!isArray) {
+    collectPathValues(propValue, segments, segIndex + 1, nextPath, out);
+    return;
+  }
+  if (!Array.isArray(propValue)) {
+    out.push({ path: nextPath, value: propValue });
+    return;
+  }
+  for (let i = 0; i < propValue.length; i += 1) {
+    collectPathValues(propValue[i], segments, segIndex + 1, `${nextPath}[${i}]`, out);
+  }
+}
+
+function checkSingleContractValue(
+  phase: "precondition" | "postcondition",
+  path: string,
+  value: unknown,
+  rule: ContractFieldRule,
+): ContractViolation | undefined {
+  const fail = (reason: string): ContractViolation => ({
+    phase,
+    checkId: `field:${path}`,
+    path,
+    message: rule.message ?? `Contract ${phase} failed at "${path}": ${reason}`,
+  });
+
+  if (rule.required && (value === undefined || value === null)) {
+    return fail("value is required");
+  }
+  if (value === undefined || value === null) {
+    if (rule.notEmpty) return fail("value must not be empty");
+    return undefined;
+  }
+  if (rule.notEmpty) {
+    if (typeof value === "string" && value.trim().length === 0) return fail("string must not be empty");
+    if (Array.isArray(value) && value.length === 0) return fail("array must not be empty");
+  }
+  if (rule.trimmed && typeof value === "string" && value !== value.trim()) {
+    return fail("string must be trimmed");
+  }
+  if (rule.minLength !== undefined) {
+    if (typeof value === "string" && value.length < rule.minLength) return fail(`length must be >= ${rule.minLength}`);
+    if (Array.isArray(value) && value.length < rule.minLength) return fail(`length must be >= ${rule.minLength}`);
+  }
+  if (rule.maxLength !== undefined) {
+    if (typeof value === "string" && value.length > rule.maxLength) return fail(`length must be <= ${rule.maxLength}`);
+    if (Array.isArray(value) && value.length > rule.maxLength) return fail(`length must be <= ${rule.maxLength}`);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return fail("number must be finite");
+    if (rule.integer && !Number.isInteger(value)) return fail("must be an integer");
+    if (rule.min !== undefined && value < rule.min) return fail(`must be >= ${rule.min}`);
+    if (rule.max !== undefined && value > rule.max) return fail(`must be <= ${rule.max}`);
+    if (rule.exclusiveMin !== undefined && value <= rule.exclusiveMin) return fail(`must be > ${rule.exclusiveMin}`);
+    if (rule.exclusiveMax !== undefined && value >= rule.exclusiveMax) return fail(`must be < ${rule.exclusiveMax}`);
+    if (rule.positive && value <= 0) return fail("must be > 0");
+    if (rule.nonNegative && value < 0) return fail("must be >= 0");
+  } else if (
+    rule.min !== undefined
+    || rule.max !== undefined
+    || rule.exclusiveMin !== undefined
+    || rule.exclusiveMax !== undefined
+    || rule.integer
+    || rule.positive
+    || rule.nonNegative
+  ) {
+    return fail("must be a finite number");
+  }
+  if (rule.email && (typeof value !== "string" || !CONTRACT_EMAIL_RE.test(value))) {
+    return fail("must be a valid email address");
+  }
+  if (rule.uuid && (typeof value !== "string" || !CONTRACT_UUID_RE.test(value))) {
+    return fail("must be a valid UUID");
+  }
+  if (rule.url && (typeof value !== "string" || !CONTRACT_URL_RE.test(value))) {
+    return fail("must be a valid http(s) URL");
+  }
+  if (rule.phone && (typeof value !== "string" || !CONTRACT_PHONE_RE.test(value))) {
+    return fail("must be a valid E.164 phone number");
+  }
+  if (rule.uniqueItems && Array.isArray(value)) {
+    const seen = new Set<string>();
+    for (const item of value) {
+      const key = serializeCanonicalKeyPart(item, 0, new Set<object>());
+      if (seen.has(key)) return fail("array items must be unique");
+      seen.add(key);
+    }
+  }
+  if (rule.pattern !== undefined) {
+    if (typeof value !== "string" || !rule.pattern.test(value)) {
+      return fail(`must match ${rule.pattern.toString()}`);
+    }
+  }
+  if (rule.oneOf !== undefined) {
+    if (!rule.oneOf.some((candidate) => candidate === value)) {
+      return fail(`must be one of ${rule.oneOf.map((v) => JSON.stringify(v)).join(", ")}`);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Evaluates declarative field-path precondition/postcondition checks with zero
+ * reflection, zero eval, and bounded traversal depth.
+ */
+export function evaluateContractFieldChecks(
+  phase: "precondition" | "postcondition",
+  value: unknown,
+  checks: readonly ContractFieldCheck[],
+): ContractViolation | undefined {
+  for (const entry of checks) {
+    const segments = entry.path.split(".").filter(Boolean);
+    const matches: Array<{ path: string; value: unknown }> = [];
+    collectPathValues(value, segments, 0, "", matches);
+    for (const item of matches) {
+      const violation = checkSingleContractValue(phase, item.path, item.value, entry.rule);
+      if (violation) return violation;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Metalama.Patterns.Contracts-style precondition and postcondition aspect.
+ * Preconditions fail before calling `next()`; postconditions verify the result
+ * without transforming or replacing its object identity.
+ */
+export function createContractAspect(options: ContractAspectOptions): Aspect {
+  const requiresFields = options.requiresFields ?? [];
+  const ensuresFields = options.ensuresFields ?? [];
+  const requires = options.requires ?? [];
+  const ensures = options.ensures ?? [];
+
+  return defineStaticAspect(
+    { effectKind: "guard", role: "custom" },
+    async (context, next) => {
+      const preFieldViolation = evaluateContractFieldChecks("precondition", context.input, requiresFields);
+      if (preFieldViolation) {
+        await options.onViolation?.(preFieldViolation, context);
+        throw new ContractViolationError("ASPECT_PRECONDITION_FAILED", preFieldViolation);
+      }
+      for (const predicate of requires) {
+        if (!predicate.check(context.input, context)) {
+          const violation: ContractViolation = {
+            phase: "precondition",
+            checkId: predicate.id,
+            message: predicate.message ?? `Contract precondition "${predicate.id}" failed`,
+          };
+          await options.onViolation?.(violation, context);
+          throw new ContractViolationError("ASPECT_PRECONDITION_FAILED", violation);
+        }
+      }
+
+      const result = await next();
+
+      const postFieldViolation = evaluateContractFieldChecks("postcondition", result, ensuresFields);
+      if (postFieldViolation) {
+        await options.onViolation?.(postFieldViolation, context);
+        throw new ContractViolationError("ASPECT_POSTCONDITION_FAILED", postFieldViolation);
+      }
+      for (const predicate of ensures) {
+        if (!predicate.check(result, context)) {
+          const violation: ContractViolation = {
+            phase: "postcondition",
+            checkId: predicate.id,
+            message: predicate.message ?? `Contract postcondition "${predicate.id}" failed`,
+          };
+          await options.onViolation?.(violation, context);
+          throw new ContractViolationError("ASPECT_POSTCONDITION_FAILED", violation);
+        }
+      }
+
+      return result;
+    },
+  );
+}
+
+export interface MetricsOperationSample {
+  readonly kind: AspectKind;
+  readonly operation: string;
+  readonly module?: string;
+  readonly status: "ok" | "error";
+  readonly durationMs: number;
+  readonly inFlightAtStart: number;
+  readonly dimensions: Readonly<Record<string, string>>;
+}
+
+export interface MetricsOperationAggregate {
+  readonly key: string;
+  readonly kind: AspectKind;
+  readonly operation: string;
+  readonly module?: string;
+  readonly dimensions: Readonly<Record<string, string>>;
+  readonly total: number;
+  readonly ok: number;
+  readonly error: number;
+  readonly inFlight: number;
+  readonly maxInFlight: number;
+  readonly minMs: number;
+  readonly maxMs: number;
+  readonly totalMs: number;
+  readonly lastMs: number;
+}
+
+export interface MetricsCollector {
+  recordStart(meta: {
+    readonly kind: AspectKind;
+    readonly operation: string;
+    readonly module?: string;
+    readonly dimensions: Readonly<Record<string, string>>;
+  }): {
+    readonly inFlightAtStart: number;
+    finish(status: "ok" | "error", durationMs: number): void | Promise<void>;
+  };
+  snapshot(): readonly MetricsOperationAggregate[];
+  reset(): void;
+}
+
+/**
+ * Zero-dependency in-memory metrics collector (`Metalama.Extensions.Metrics` equivalent)
+ * tracking invocation counts, status split, in-flight concurrency, and latency bounds.
+ */
+export function createInMemoryMetricsCollector(): MetricsCollector {
+  interface MutableBucket {
+    readonly key: string;
+    readonly kind: AspectKind;
+    readonly operation: string;
+    readonly module?: string;
+    readonly dimensions: Readonly<Record<string, string>>;
+    total: number;
+    ok: number;
+    error: number;
+    inFlight: number;
+    maxInFlight: number;
+    minMs: number;
+    maxMs: number;
+    totalMs: number;
+    lastMs: number;
+  }
+  const buckets = new Map<string, MutableBucket>();
+  const makeKey = (
+    kind: AspectKind,
+    operation: string,
+    moduleName: string | undefined,
+    dimensions: Readonly<Record<string, string>>,
+  ): string => {
+    const dimPart = Object.keys(dimensions)
+      .sort()
+      .map((k) => `${k}=${dimensions[k]}`)
+      .join(",");
+    return `${kind}:${moduleName ?? ""}:${operation}:${dimPart}`;
+  };
+
+  return {
+    recordStart(meta) {
+      const key = makeKey(meta.kind, meta.operation, meta.module, meta.dimensions);
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = {
+          key,
+          kind: meta.kind,
+          operation: meta.operation,
+          ...(meta.module !== undefined ? { module: meta.module } : {}),
+          dimensions: Object.freeze({ ...meta.dimensions }),
+          total: 0,
+          ok: 0,
+          error: 0,
+          inFlight: 0,
+          maxInFlight: 0,
+          minMs: Number.POSITIVE_INFINITY,
+          maxMs: 0,
+          totalMs: 0,
+          lastMs: 0,
+        };
+        buckets.set(key, bucket);
+      }
+      bucket.inFlight += 1;
+      const inFlightAtStart = bucket.inFlight;
+      if (bucket.inFlight > bucket.maxInFlight) {
+        bucket.maxInFlight = bucket.inFlight;
+      }
+      let finished = false;
+      return {
+        inFlightAtStart,
+        finish(status, durationMs) {
+          if (finished) return;
+          finished = true;
+          const clamped = Math.max(0, Number.isFinite(durationMs) ? durationMs : 0);
+          bucket!.inFlight = Math.max(0, bucket!.inFlight - 1);
+          bucket!.total += 1;
+          if (status === "ok") bucket!.ok += 1;
+          else bucket!.error += 1;
+          if (clamped < bucket!.minMs) bucket!.minMs = clamped;
+          if (clamped > bucket!.maxMs) bucket!.maxMs = clamped;
+          bucket!.totalMs += clamped;
+          bucket!.lastMs = clamped;
+        },
+      };
+    },
+    snapshot() {
+      return [...buckets.values()].map((b) =>
+        Object.freeze({
+          key: b.key,
+          kind: b.kind,
+          operation: b.operation,
+          ...(b.module !== undefined ? { module: b.module } : {}),
+          dimensions: b.dimensions,
+          total: b.total,
+          ok: b.ok,
+          error: b.error,
+          inFlight: b.inFlight,
+          maxInFlight: b.maxInFlight,
+          minMs: b.total === 0 ? 0 : b.minMs,
+          maxMs: b.maxMs,
+          totalMs: b.totalMs,
+          lastMs: b.lastMs,
+        }),
+      );
+    },
+    reset() {
+      buckets.clear();
+    },
+  };
+}
+
+export interface MetricsAspectOptions {
+  readonly collector: MetricsCollector;
+  readonly extractDimensions?: (context: AspectContext) => Record<string, string>;
+  readonly onSample?: (sample: MetricsOperationSample) => void | Promise<void>;
+  readonly now?: () => number;
+}
+
+/**
+ * Observer aspect recording request/command/job latency, counts, status, and
+ * in-flight concurrency (`Metalama.Extensions.Metrics` alignment).
+ * Always preserves exact `result` identity and rethrows failures unchanged.
+ */
+export function createMetricsAspect(options: MetricsAspectOptions): Aspect {
+  const now = options.now ?? monotonicNowMs;
+  return defineStaticAspect(
+    { effectKind: "observer", role: "telemetry" },
+    async (context, next) => {
+      const moduleName = context.target?.module;
+      const dimensions = Object.freeze({
+        ...(options.extractDimensions ? options.extractDimensions(context) : {}),
+      });
+      const started = now();
+      const handle = options.collector.recordStart({
+        kind: context.kind,
+        operation: context.name,
+        ...(moduleName !== undefined ? { module: moduleName } : {}),
+        dimensions,
+      });
+      try {
+        const result = await next();
+        const durationMs = Math.max(0, Number((now() - started).toFixed(3)));
+        await handle.finish("ok", durationMs);
+        await options.onSample?.(
+          Object.freeze({
+            kind: context.kind,
+            operation: context.name,
+            ...(moduleName !== undefined ? { module: moduleName } : {}),
+            status: "ok",
+            durationMs,
+            inFlightAtStart: handle.inFlightAtStart,
+            dimensions,
+          }),
+        );
+        return result;
+      } catch (error) {
+        const durationMs = Math.max(0, Number((now() - started).toFixed(3)));
+        await handle.finish("error", durationMs);
+        await options.onSample?.(
+          Object.freeze({
+            kind: context.kind,
+            operation: context.name,
+            ...(moduleName !== undefined ? { module: moduleName } : {}),
+            status: "error",
+            durationMs,
+            inFlightAtStart: handle.inFlightAtStart,
+            dimensions,
+          }),
+        );
+        throw error;
+      }
     },
   );
 }

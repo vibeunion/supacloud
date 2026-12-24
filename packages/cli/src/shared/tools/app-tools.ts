@@ -31,8 +31,10 @@ import {
     formatAspectInspectionText,
     formatGovernancePrSummaryMarkdown,
     formatMigrationAssessment,
+    formatAspectDiffText,
     generateMultiLangClient,
     inspectApplicationAspects,
+    renderAspectDiffPreview,
     loadSupacloudConfig,
     migrateProject,
     parseDataCatalogDocument,
@@ -249,6 +251,7 @@ export interface AppToolArguments {
     with_relations?: boolean;
     compact?: boolean;
     aspects?: boolean;
+    diff?: boolean;
     markdown?: boolean;
     models?: string;
     promote_candidates?: boolean;
@@ -2609,6 +2612,16 @@ function explainController(manifest: AppManifest, module: ModuleNode, index: num
 }
 
 async function runExplain(args: AppToolArguments): Promise<ToolResult> {
+    if (args.aspects === true && args.diff === true) {
+        const { result } = await projectCompileConfig(args);
+        const target = args.target?.trim();
+        const report = renderAspectDiffPreview(result.graph, target ? { target } : {});
+        return textResult(
+            args.format === "json"
+                ? JSON.stringify(report, null, 2)
+                : formatAspectDiffText(report),
+        );
+    }
     if (args.aspects === true) {
         const { loadedConfig, result } = await projectCompileConfig(args);
         const report = inspectApplicationAspects(
@@ -3414,6 +3427,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             with_relations: optional(Type.Boolean(), "[generate slice] Include outgoing FK dropdowns and incoming related child rows UI"),
             compact: optional(Type.Boolean(), "[generate slice] Combine commands/controller/module into one <slug>.feature.ts file for starter ergonomics"),
             aspects: optional(Type.Boolean(), "[explain] Inspect compile-time aspect onion weaving and skipAspects exemptions"),
+            diff: optional(Type.Boolean(), "[explain --aspects] Render Metalama-style before/after woven aspect unified diffs"),
             markdown: optional(Type.Boolean(), "[verify] Render a PR-ready Markdown governance scorecard"),
             promote_candidates: optional(Type.Boolean(), "[graduate] Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order"),
             zmodel: optional(Type.String(), "[generate slice/schema-diff/adopt-sql] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
@@ -3498,6 +3512,7 @@ export function registerAppAliases(server: ToolServer): void {
         with_relations: optional(Type.Boolean(), "[generate slice] Include outgoing FK dropdowns and incoming related child rows UI"),
         compact: optional(Type.Boolean(), "[generate slice] Combine commands/controller/module into one <slug>.feature.ts file"),
         aspects: optional(Type.Boolean(), "[explain] Inspect compile-time aspect onion weaving and skipAspects exemptions"),
+        diff: optional(Type.Boolean(), "[explain --aspects] Render Metalama-style before/after woven aspect unified diffs"),
         markdown: optional(Type.Boolean(), "[verify] Render a PR-ready Markdown governance scorecard"),
         promote_candidates: optional(Type.Boolean(), "[graduate] Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order"),
         "promote-candidates": optional(Type.Boolean(), "[graduate] CLI alias of promote_candidates"),
