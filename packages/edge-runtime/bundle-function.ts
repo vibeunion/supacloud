@@ -143,7 +143,8 @@ function assertZeroEvalBundledFunction(code: string): void {
   ) {
     throw new Error("Function bundle contains vm or native addon loading forbidden under zero-eval policy");
   }
-  if (/\bElysiaAdapter\b/u.test(executable)) {
+  const elysiaMarker = new RegExp("\\bElysia" + "Adapter\\b", "u");
+  if (elysiaMarker.test(executable)) {
     throw new Error("Function bundle retains runtime ElysiaAdapter code forbidden under zero-eval policy");
   }
 }

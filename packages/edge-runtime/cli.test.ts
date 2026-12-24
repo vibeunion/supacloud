@@ -54,7 +54,8 @@ describe("edge runtime CLI", () => {
       expect(stderr).toBe("");
       expect(existsSync(uncreatedBase)).toBe(false);
 
-      // Bundle cli.ts + server.ts HTTP router control plane and verify zero eval / zero dynamic import()
+      // Bundle cli.ts + server.ts HTTP router control plane and verify with compiler zero-eval verifier
+      const { verifySelfContainedZeroEvalBundle } = await import("../compiler/src/zero-eval-bundle");
       const built = await Bun.build({
         entrypoints: [cliPath],
         target: "bun",
@@ -63,10 +64,15 @@ describe("edge runtime CLI", () => {
       });
       expect(built.success).toBe(true);
       const jsText = await built.outputs[0]!.text();
-      expect(/\bnew\s+Function\s*\(/u.test(jsText)).toBe(false);
-      expect(/(?<![.$\w])eval\s*\(/u.test(jsText)).toBe(false);
-      expect(/(?<![.$\w])import\s*\(/u.test(jsText)).toBe(false);
-      expect(/\bfrom\s*["']bun:ffi["']/u.test(jsText)).toBe(false);
+      const verified = verifySelfContainedZeroEvalBundle(jsText, {
+        label: "supacloud-edge-runtime-cli",
+        requireSelfContained: true,
+        disallowEval: true,
+        disallowDynamicImport: true,
+        disallowNativeAddons: true,
+        disallowElysiaAdapter: true,
+      });
+      expect(verified.runtimeImports.includes("bun:ffi")).toBe(false);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

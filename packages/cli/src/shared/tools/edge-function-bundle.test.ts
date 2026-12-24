@@ -55,7 +55,7 @@ test("enforces zero-eval by default and records legacyAllowEval opt-out metadata
     const f = await fixture('const fn = new Function("return 7");\nexport default { fetch: () => new Response(String(fn())) };\n');
     try {
         await expect(bundleEdgeFunction(f.entrypoint, "eval-fn", f.directory))
-            .rejects.toThrow(/new Function/);
+            .rejects.toThrow(/dynamic Function\(\.\.\.\)/);
         const legacy = await bundleEdgeFunctionWithMetadata(f.entrypoint, "eval-fn", f.directory, {
             legacyAllowEval: true,
         });
