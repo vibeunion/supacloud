@@ -961,6 +961,10 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             get(auth_and_functions::proxy_storage_management_compat),
         )
         .route(
+            "/v1/storage/{project_ref}/buckets/{bucket}/files/preview",
+            post(auth_and_functions::proxy_storage_management_compat),
+        )
+        .route(
             "/v1/storage/{project_ref}/buckets/{bucket}/files/{filename}",
             axum::routing::delete(auth_and_functions::proxy_storage_management_compat),
         )
@@ -976,6 +980,19 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
         .route(
             "/v1/storage/{project_ref}/transform/{operation}/{bucket}/{*key}",
             get(auth_and_functions::proxy_storage_management_compat),
+        )
+        .route(
+            "/v1/storage/migrate",
+            post(auth_and_functions::proxy_storage_management_compat),
+        )
+        .route(
+            "/v1/storage/migrate/{job_id}",
+            get(auth_and_functions::proxy_storage_management_compat),
+        )
+        .route(
+            "/v1/storage/{project_ref}/vector/{operation}",
+            post(auth_and_functions::proxy_storage_management_compat)
+                .layer(DefaultBodyLimit::disable()),
         )
         .route(
             "/storage/v1",

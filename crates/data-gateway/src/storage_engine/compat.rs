@@ -8,18 +8,27 @@ use super::*;
 use crate::server::{map_gateway_err, storage_principal, DataGatewayState};
 use axum::body::to_bytes;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use supacloud_contracts::ApiPrincipalRole;
 use supacloud_runtime_core::security::verify_internal_auth_header;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::process::Command;
 
 const LEGACY_MULTIPART_MAX_BYTES: usize = 64 * 1024 * 1024 + 1024 * 1024;
 const MAX_JSON_BODY_BYTES: usize = 256 * 1024;
 
-fn json_code_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+pub(super) fn json_code_error(
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+) -> Response {
     (
         status,
         Json(json!({ "message": message.into(), "code": code })),
@@ -31,7 +40,7 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
-fn internal_auth_ok(state: &DataGatewayState, headers: &HeaderMap) -> bool {
+pub(super) fn internal_auth_ok(state: &DataGatewayState, headers: &HeaderMap) -> bool {
     let Some(expected) = state.internal_token.as_deref() else {
         return false;
     };
@@ -42,7 +51,7 @@ fn internal_auth_ok(state: &DataGatewayState, headers: &HeaderMap) -> bool {
     )
 }
 
-async fn authorize_legacy_project(
+pub(super) async fn authorize_legacy_project(
     state: &DataGatewayState,
     project_ref: &str,
     headers: &HeaderMap,
@@ -180,7 +189,11 @@ pub async fn legacy_create_bucket(
     let bytes = match to_bytes(body, MAX_JSON_BODY_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => {
-            return json_code_error(StatusCode::PAYLOAD_TOO_LARGE, "413", "Request body too large")
+            return json_code_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "413",
+                "Request body too large",
+            )
         }
     };
     let payload: Value = match serde_json::from_slice(&bytes) {
@@ -425,7 +438,10 @@ pub async fn legacy_public_url(
         Err(resp) => return resp,
     };
     let row = conn
-        .query_opt("SELECT public FROM storage.buckets WHERE id = $1", &[&bucket])
+        .query_opt(
+            "SELECT public FROM storage.buckets WHERE id = $1",
+            &[&bucket],
+        )
         .await
         .ok()
         .flatten();
@@ -483,9 +499,8 @@ fn percent_encode_segment(segment: &str) -> String {
 }
 
 fn extract_multipart_target(raw_content_type: &str, raw: &[u8]) -> Option<String> {
-    let boundary = supacloud_dataplane_core::storage_helpers::extract_multipart_boundary(
-        raw_content_type,
-    )?;
+    let boundary =
+        supacloud_dataplane_core::storage_helpers::extract_multipart_boundary(raw_content_type)?;
     let delimiter = format!("--{boundary}");
     let delimiter_bytes = delimiter.as_bytes();
     let mut positions = Vec::new();
@@ -505,7 +520,10 @@ fn extract_multipart_target(raw_content_type: &str, raw: &[u8]) -> Option<String
         if part.starts_with(b"--") {
             break;
         }
-        part = part.strip_prefix(b"\r\n").or_else(|| part.strip_prefix(b"\n")).unwrap_or(part);
+        part = part
+            .strip_prefix(b"\r\n")
+            .or_else(|| part.strip_prefix(b"\n"))
+            .unwrap_or(part);
         part = part
             .strip_suffix(b"\r\n")
             .or_else(|| part.strip_suffix(b"\n"))
@@ -602,7 +620,9 @@ pub async fn legacy_upload_file(
         extract_multipart_target(content_type, &bytes)
     } else {
         query_param(query.as_deref(), "path").or_else(|| {
-            header_str(&headers, "x-object-path").map(str::trim).map(str::to_owned)
+            header_str(&headers, "x-object-path")
+                .map(str::trim)
+                .map(str::to_owned)
         })
     };
     let Some(target) = target
@@ -732,11 +752,598 @@ pub async fn legacy_transform_object(
             )
             .await
         }
+        "blur" => {
+            let raw = query.as_deref();
+            let has_blur = ["sigma", "blur"]
+                .iter()
+                .any(|key| query_param(raw, key).is_some());
+            let mut defaults = vec![("quality", "60")];
+            if !has_blur {
+                defaults.push(("sigma", "10"));
+            }
+            let effective = query_with_defaults(raw, &defaults);
+            let render_rest = format!("image/authenticated/{bucket}/{key}");
+            super::routes::handle_render_routes(
+                &state,
+                &Method::GET,
+                &headers,
+                &project_ref,
+                ApiPrincipalRole::ServiceRole,
+                &render_rest,
+                Some(effective.as_str()),
+            )
+            .await
+        }
+        "watermark" => {
+            let raw = query.as_deref();
+            let has = |keys: &[&str]| keys.iter().any(|key| query_param(raw, key).is_some());
+            let mut defaults: Vec<(&str, &str)> = Vec::new();
+            if !has(&["text", "watermark", "wm", "wm_text"]) {
+                defaults.push(("text", "SupaCloud"));
+            }
+            if !has(&["font"]) {
+                defaults.push(("font", "sans bold 14"));
+            }
+            if !has(&["opacity", "wm_opacity"]) {
+                defaults.push(("opacity", "0.3"));
+            }
+            if !has(&["quality"]) {
+                defaults.push(("quality", "85"));
+            }
+            let effective = query_with_defaults(raw, &defaults);
+            let render_rest = format!("image/authenticated/{bucket}/{key}");
+            super::routes::handle_render_routes(
+                &state,
+                &Method::GET,
+                &headers,
+                &project_ref,
+                ApiPrincipalRole::ServiceRole,
+                &render_rest,
+                Some(effective.as_str()),
+            )
+            .await
+        }
         _ => json_code_error(
             StatusCode::NOT_IMPLEMENTED,
             "501",
             format!("Transform operation '{operation}' is not supported by the Rust compatibility route"),
         ),
+    }
+}
+
+const MAX_PREVIEW_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PREVIEW_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+const DOCUMENT_PREVIEW_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn document_preview_binary() -> Result<Option<String>, Response> {
+    let Ok(raw) = std::env::var("SUPACLOUD_DOCUMENT_PREVIEW_BIN") else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if !std::path::Path::new(trimmed).is_absolute() {
+        return Err(json_code_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DOCUMENT_PREVIEW_CONFIG_INVALID",
+            "Document preview binary must be an absolute path",
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn document_preview_font_dirs() -> Result<Vec<String>, Response> {
+    let Ok(raw) = std::env::var("SUPACLOUD_DOCUMENT_PREVIEW_FONT_DIRS") else {
+        return Ok(Vec::new());
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let separator = if raw.contains(';') { ';' } else { ':' };
+    let mut dirs = Vec::new();
+    for entry in raw.split(separator) {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !std::path::Path::new(trimmed).is_absolute() {
+            return Err(json_code_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DOCUMENT_PREVIEW_CONFIG_INVALID",
+                "Document preview font directories must be absolute paths",
+            ));
+        }
+        dirs.push(trimmed.to_owned());
+    }
+    Ok(dirs)
+}
+
+async fn convert_docx_to_pdf(
+    binary: &str,
+    font_dirs: &[String],
+    bytes: &[u8],
+) -> Result<Vec<u8>, Response> {
+    let workdir = std::env::temp_dir().join(format!(
+        "supacloud-docx-preview-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    tokio::fs::create_dir_all(&workdir).await.map_err(|err| {
+        json_code_error(StatusCode::INTERNAL_SERVER_ERROR, "500", err.to_string())
+    })?;
+    let input_path = workdir.join("input.docx");
+    let output_path = workdir.join("output.pdf");
+    let result: Result<Vec<u8>, Response> = async {
+        tokio::fs::write(&input_path, bytes).await.map_err(|err| {
+            json_code_error(StatusCode::INTERNAL_SERVER_ERROR, "500", err.to_string())
+        })?;
+        let mut command = Command::new(binary);
+        for dir in font_dirs {
+            command.arg("--fonts").arg(dir);
+        }
+        command
+            .arg("--fast-compression")
+            .arg(&input_path)
+            .arg(&output_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let child = command.spawn().map_err(|err| {
+            json_code_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "DOCUMENT_PREVIEW_FAILED",
+                format!("Document preview conversion failed: {err}"),
+            )
+        })?;
+        let output =
+            match tokio::time::timeout(DOCUMENT_PREVIEW_TIMEOUT, child.wait_with_output()).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(err)) => {
+                    return Err(json_code_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "DOCUMENT_PREVIEW_FAILED",
+                        format!("Document preview conversion failed: {err}"),
+                    ))
+                }
+                Err(_) => {
+                    return Err(json_code_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "DOCUMENT_PREVIEW_FAILED",
+                        "Document preview conversion timed out",
+                    ))
+                }
+            };
+        if !output.status.success() {
+            return Err(json_code_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "DOCUMENT_PREVIEW_FAILED",
+                "Document preview conversion failed",
+            ));
+        }
+        let metadata = tokio::fs::metadata(&output_path).await.map_err(|_| {
+            json_code_error(
+                StatusCode::BAD_GATEWAY,
+                "DOCUMENT_PREVIEW_OUTPUT_INVALID",
+                "Document preview produced no output",
+            )
+        })?;
+        if metadata.len() > MAX_PREVIEW_OUTPUT_BYTES {
+            return Err(json_code_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "DOCUMENT_PREVIEW_OUTPUT_TOO_LARGE",
+                "Document preview output exceeded the size limit",
+            ));
+        }
+        let pdf = tokio::fs::read(&output_path).await.map_err(|_| {
+            json_code_error(
+                StatusCode::BAD_GATEWAY,
+                "DOCUMENT_PREVIEW_OUTPUT_INVALID",
+                "Document preview produced no output",
+            )
+        })?;
+        if pdf.len() < 5 || &pdf[..5] != b"%PDF-" {
+            return Err(json_code_error(
+                StatusCode::BAD_GATEWAY,
+                "DOCUMENT_PREVIEW_OUTPUT_INVALID",
+                "Document preview produced an invalid PDF",
+            ));
+        }
+        Ok(pdf)
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&workdir).await;
+    result
+}
+
+pub async fn legacy_preview_file(
+    State(state): State<Arc<DataGatewayState>>,
+    Path((project_ref, bucket)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let role = match authorize_legacy_project(&state, &project_ref, &headers).await {
+        Ok(role) => role,
+        Err(resp) => return resp,
+    };
+    let Some(raw_path) = query_param(query.as_deref(), "path") else {
+        return json_code_error(StatusCode::BAD_REQUEST, "400", "Invalid object path");
+    };
+    let clean_key = match validate_bucket_and_key(&bucket, Some(&raw_path)) {
+        Ok(Some(key)) => key,
+        Ok(None) => return json_code_error(StatusCode::BAD_REQUEST, "400", "Invalid object path"),
+        Err(resp) => return resp,
+    };
+    if !clean_key.to_ascii_lowercase().ends_with(".docx") {
+        return json_code_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "415",
+            "High-fidelity preview supports DOCX files only",
+        );
+    }
+    let binary = match document_preview_binary() {
+        Ok(Some(binary)) => binary,
+        Ok(None) => {
+            return json_code_error(
+                StatusCode::NOT_IMPLEMENTED,
+                "DOCUMENT_PREVIEW_UNAVAILABLE",
+                "Document preview engine is not configured",
+            )
+        }
+        Err(resp) => return resp,
+    };
+    let font_dirs = match document_preview_font_dirs() {
+        Ok(dirs) => dirs,
+        Err(resp) => return resp,
+    };
+    let fetch_headers = HeaderMap::new();
+    let download = super::serve_native_object_download(
+        &state,
+        &Method::GET,
+        &fetch_headers,
+        &project_ref,
+        role,
+        &bucket,
+        &clean_key,
+        None,
+        false,
+        false,
+    )
+    .await;
+    if !download.status().is_success() {
+        return download;
+    }
+    if let Some(declared) = download
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+    {
+        if declared > MAX_PREVIEW_SOURCE_BYTES as u64 {
+            return json_code_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "DOCUMENT_PREVIEW_INPUT_TOO_LARGE",
+                "Document exceeds the preview size limit",
+            );
+        }
+    }
+    let bytes = match to_bytes(download.into_body(), MAX_PREVIEW_SOURCE_BYTES + 1).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return json_code_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "DOCUMENT_PREVIEW_INPUT_TOO_LARGE",
+                "Document exceeds the preview size limit",
+            )
+        }
+    };
+    if bytes.is_empty() {
+        return json_code_error(
+            StatusCode::BAD_REQUEST,
+            "DOCUMENT_PREVIEW_INPUT_INVALID",
+            "Document is empty",
+        );
+    }
+    if bytes.len() > MAX_PREVIEW_SOURCE_BYTES {
+        return json_code_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "DOCUMENT_PREVIEW_INPUT_TOO_LARGE",
+            "Document exceeds the preview size limit",
+        );
+    }
+    let pdf = match convert_docx_to_pdf(&binary, &font_dirs, &bytes).await {
+        Ok(pdf) => pdf,
+        Err(resp) => return resp,
+    };
+    let base = clean_key.rsplit('/').next().unwrap_or("document");
+    let stem = if base.to_ascii_lowercase().ends_with(".docx") {
+        &base[..base.len() - 5]
+    } else {
+        base
+    };
+    let stem = if stem.is_empty() { "document" } else { stem };
+    let download_name = format!("{stem}.pdf");
+    let encoded_name = percent_encode_segment(&download_name);
+    let mut response = Response::new(Body::from(pdf));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/pdf"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&format!("inline; filename*=UTF-8''{encoded_name}")) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response.headers_mut().insert(
+        "x-document-preview-engine",
+        HeaderValue::from_static("docxide-pdf"),
+    );
+    response
+}
+
+fn migration_jobs() -> &'static parking_lot::Mutex<HashMap<String, Value>> {
+    static JOBS: OnceLock<parking_lot::Mutex<HashMap<String, Value>>> = OnceLock::new();
+    JOBS.get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
+}
+
+fn now_iso() -> String {
+    jiff::Timestamp::now().to_string()
+}
+
+fn push_migration_log(job: &mut Value, line: String) {
+    if let Some(logs) = job.get_mut("logs").and_then(Value::as_array_mut) {
+        logs.push(json!(line));
+        if logs.len() > 50 {
+            let drain = logs.len() - 50;
+            logs.drain(0..drain);
+        }
+    }
+}
+
+fn update_migration_job(job_id: &str, mutate: impl FnOnce(&mut Value)) {
+    let mut jobs = migration_jobs().lock();
+    let Some(job) = jobs.get_mut(job_id) else {
+        return;
+    };
+    mutate(job);
+    if let Some(object) = job.as_object_mut() {
+        object.insert("updatedAt".to_owned(), json!(now_iso()));
+    }
+}
+
+fn extract_progress_percent(line: &str) -> Option<f64> {
+    let bytes = line.as_bytes();
+    for idx in 0..bytes.len() {
+        if bytes[idx] != b'%' {
+            continue;
+        }
+        let mut start = idx;
+        while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
+            start -= 1;
+        }
+        if start < idx {
+            if let Ok(value) = line[start..idx].parse::<f64>() {
+                if value.is_finite() {
+                    return Some(value.clamp(0.0, 100.0));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_storage_manager_script() -> String {
+    if let Ok(raw) = std::env::var("SUPACLOUD_STORAGE_MANAGER_SCRIPT") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    if let Ok(raw) = std::env::var("SCRIPTS_PATH") {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return format!("{trimmed}/storage_manager.sh");
+        }
+    }
+    for candidate in [
+        "/opt/supacloud/scripts/lib/storage_manager.sh",
+        "./scripts/lib/storage_manager.sh",
+    ] {
+        if std::path::Path::new(candidate).is_file() {
+            return candidate.to_owned();
+        }
+    }
+    "/opt/supacloud/scripts/lib/storage_manager.sh".to_owned()
+}
+
+async fn read_migration_stream<R: tokio::io::AsyncRead + Unpin + Send>(
+    stream: Option<R>,
+    job_id: String,
+) {
+    let Some(stream) = stream else {
+        return;
+    };
+    let mut lines = tokio::io::BufReader::new(stream).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let progress = extract_progress_percent(&line);
+        update_migration_job(&job_id, |job| {
+            push_migration_log(job, line.clone());
+            if let Some(percent) = progress {
+                if let Some(object) = job.as_object_mut() {
+                    object.insert("progress".to_owned(), json!(percent));
+                }
+            }
+        });
+    }
+}
+
+async fn run_migration_job(job_id: String, script: String, s3_url: String, options: String) {
+    update_migration_job(&job_id, |job| {
+        push_migration_log(
+            job,
+            format!("[{}] Starting juicefs sync to {}...", now_iso(), s3_url),
+        );
+    });
+    let mut command = Command::new(&script);
+    command
+        .arg("migrate_to_s3")
+        .arg(&s3_url)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            update_migration_job(&job_id, |job| {
+                if let Some(object) = job.as_object_mut() {
+                    object.insert("status".to_owned(), json!("failed"));
+                }
+                push_migration_log(job, format!("[SYSTEM_ERROR] {err}"));
+            });
+            return;
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(options.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
+    let stdout_task = tokio::spawn(read_migration_stream(child.stdout.take(), job_id.clone()));
+    let stderr_task = tokio::spawn(read_migration_stream(child.stderr.take(), job_id.clone()));
+    let wait_result = child.wait().await;
+    let _ = stdout_task.await;
+    let _ = stderr_task.await;
+    let succeeded = matches!(&wait_result, Ok(status) if status.success());
+    update_migration_job(&job_id, |job| {
+        if let Some(object) = job.as_object_mut() {
+            if succeeded {
+                object.insert("status".to_owned(), json!("completed"));
+                object.insert("progress".to_owned(), json!(100.0));
+            } else {
+                object.insert("status".to_owned(), json!("failed"));
+            }
+        }
+        if succeeded {
+            push_migration_log(job, format!("[{}] Sync successfully completed.", now_iso()));
+        } else {
+            let detail = match &wait_result {
+                Ok(status) => format!(
+                    "Exited with failing bounds (code: {}).",
+                    status.code().unwrap_or(-1)
+                ),
+                Err(err) => err.to_string(),
+            };
+            push_migration_log(job, format!("[SYSTEM_ERROR] {detail}"));
+        }
+    });
+}
+
+pub async fn legacy_start_migration(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !internal_auth_ok(&state, &headers) {
+        return json_code_error(
+            StatusCode::UNAUTHORIZED,
+            "401",
+            "Admin authentication required",
+        );
+    }
+    let bytes = match to_bytes(body, MAX_JSON_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return json_code_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "413",
+                "Request body too large",
+            )
+        }
+    };
+    let payload: Value = match serde_json::from_slice(&bytes) {
+        Ok(payload) => payload,
+        Err(_) => return json_code_error(StatusCode::BAD_REQUEST, "400", "Invalid JSON body"),
+    };
+    let s3_url = payload
+        .get("s3Url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let credentials = payload
+        .get("credentials")
+        .filter(|value| value.is_object())
+        .cloned();
+    let (Some(s3_url), Some(credentials)) = (s3_url, credentials) else {
+        return json_code_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "Missing migration parameters",
+        );
+    };
+    let access_key = credentials
+        .get("access_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if access_key.is_empty() {
+        return json_code_error(
+            StatusCode::BAD_REQUEST,
+            "400",
+            "Missing migration parameters",
+        );
+    }
+    let options = match serde_json::to_string(&credentials) {
+        Ok(options) => options,
+        Err(_) => {
+            return json_code_error(
+                StatusCode::BAD_REQUEST,
+                "400",
+                "Missing migration parameters",
+            )
+        }
+    };
+    let job_id = uuid::Uuid::new_v4().to_string();
+    let now = now_iso();
+    migration_jobs().lock().insert(
+        job_id.clone(),
+        json!({
+            "id": job_id.clone(),
+            "status": "running",
+            "progress": 0,
+            "logs": [],
+            "createdAt": now,
+            "updatedAt": now,
+        }),
+    );
+    let script = resolve_storage_manager_script();
+    tokio::spawn(run_migration_job(job_id.clone(), script, s3_url, options));
+    Json(json!({ "jobId": job_id })).into_response()
+}
+
+pub async fn legacy_get_migration(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(job_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !internal_auth_ok(&state, &headers) {
+        return json_code_error(
+            StatusCode::UNAUTHORIZED,
+            "401",
+            "Admin authentication required",
+        );
+    }
+    let job = migration_jobs().lock().get(&job_id).cloned();
+    match job {
+        Some(job) => Json(job).into_response(),
+        None => json_code_error(StatusCode::NOT_FOUND, "404", "Migration job not found"),
     }
 }
 
@@ -761,6 +1368,13 @@ mod tests {
             extract_multipart_target("multipart/form-data; boundary=bnd", body).as_deref(),
             Some("folder/renamed.png")
         );
+    }
+
+    #[test]
+    fn extracts_migration_progress_percent_from_script_output() {
+        assert_eq!(extract_progress_percent("syncing 42.50% done"), Some(42.5));
+        assert_eq!(extract_progress_percent("no numeric progress"), None);
+        assert_eq!(extract_progress_percent("120%"), Some(100.0));
     }
 
     #[test]
