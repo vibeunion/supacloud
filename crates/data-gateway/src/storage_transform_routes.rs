@@ -240,7 +240,7 @@ async fn transform_pdf_page(
         return resp;
     }
     let page: u32 = match page.parse() {
-        Ok(page) if page >= 1 && page <= 10_000 => page,
+        Ok(page) if (1..=10_000).contains(&page) => page,
         _ => {
             return api_error(
                 StatusCode::BAD_REQUEST,

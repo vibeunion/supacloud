@@ -4,7 +4,7 @@
 //! 支持全部 Vector Bucket / Index / Vectors 操作。
 
 use super::compat::{authorize_legacy_project, json_code_error};
-use super::physical::{checkout_tenant_conn, checkout_tenant_pool};
+use super::physical::checkout_tenant_pool;
 use super::*;
 use axum::body::to_bytes;
 use axum::extract::{Path, State};
@@ -832,20 +832,17 @@ async fn list_vector_buckets(
     Ok(Json(Value::Object(object)).into_response())
 }
 
-fn validate_index_input(
-    body: &Value,
-) -> Result<
-    (
-        String,
-        String,
-        i32,
-        String,
-        String,
-        Option<i32>,
-        Option<Value>,
-    ),
-    Response,
-> {
+type ValidatedIndexInput = (
+    String,
+    String,
+    i32,
+    String,
+    String,
+    Option<i32>,
+    Option<Value>,
+);
+
+fn validate_index_input(body: &Value) -> Result<ValidatedIndexInput, Response> {
     let bucket = validate_resource_name(body.get("vectorBucketName"), "vectorBucketName")?;
     let index_name = validate_resource_name(body.get("indexName"), "indexName")?;
     if body.get("dataType").and_then(Value::as_str) != Some("float32") {
@@ -908,7 +905,7 @@ fn validate_index_input(
                 };
                 let unique: std::collections::BTreeSet<_> =
                     items.iter().filter_map(Value::as_str).collect();
-                let valid = items.len() >= 1
+                let valid = !items.is_empty()
                     && items.len() <= 10
                     && unique.len() == items.len()
                     && items.iter().all(|item| {
@@ -1284,7 +1281,10 @@ struct PutVectorInput {
     metadata: Option<Value>,
 }
 
-async fn put_vectors(conn: &deadpool_postgres::Object, body: &Value) -> Result<Response, Response> {
+async fn put_vectors(
+    conn: &mut deadpool_postgres::Object,
+    body: &Value,
+) -> Result<Response, Response> {
     let items = body
         .get("vectors")
         .and_then(Value::as_array)
@@ -1513,7 +1513,7 @@ async fn list_vectors(
         .filter(|record| {
             after
                 .as_deref()
-                .map_or(true, |after_key| record.key.as_str() > after_key)
+                .is_none_or(|after_key| record.key.as_str() > after_key)
         })
         .collect::<Vec<_>>();
     vectors.sort_by(|left, right| left.key.cmp(&right.key));
@@ -1699,7 +1699,7 @@ pub async fn legacy_vector_operation(
         "DeleteIndex" => delete_vector_index(&mut conn, &payload).await,
         "GetIndex" => get_vector_index(&conn, &payload).await,
         "ListIndexes" => list_vector_indexes(&conn, &payload).await,
-        "PutVectors" => put_vectors(&conn, &payload).await,
+        "PutVectors" => put_vectors(&mut conn, &payload).await,
         "DeleteVectors" => delete_vectors(&conn, &payload).await,
         "GetVectors" => get_vectors(&conn, &payload).await,
         "ListVectors" => list_vectors(&conn, &payload).await,

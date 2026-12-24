@@ -81,8 +81,7 @@ fn environment() -> Result<&'static ort::environment::Environment, OnnxError> {
         })
         .as_ref()
         .map_err(|error| OnnxError::Runtime(error.clone()))?;
-    ort::environment::get_environment()
-        .map_err(|error| OnnxError::Runtime(error.to_string()))
+    ort::environment::get_environment().map_err(|error| OnnxError::Runtime(error.to_string()))
 }
 
 const DEFAULT_MAX_CACHED_SESSIONS: usize = 4;
