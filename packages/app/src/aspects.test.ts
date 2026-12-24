@@ -519,3 +519,138 @@ test("zero-config preset aspects record timing/logs, preserve command return ide
     resetDefaultTimingSnapshot();
   }
 });
+
+test("defineStaticAspect, defineInjectableAspect, and built-in aspects expose intrinsic Metalama metadata and target attributes", async () => {
+  const { InjectionToken } = await import("./token");
+  const {
+    defineInjectableAspect,
+    defineStaticAspect,
+    getInjectableAspectMeta,
+    getStaticAspectMeta,
+  } = await import("./aspects");
+
+  const spans: OtelAspectSpanRecord[] = [];
+  const otel = createOtelAspect({
+    onSpan: (s) => {
+      spans.push(s);
+    },
+  });
+  expect(getStaticAspectMeta(otel)).toEqual({
+    effectKind: "observer",
+    role: "telemetry",
+  });
+  expect(getStaticAspectMeta(defaultTimingAspect)).toEqual({
+    effectKind: "observer",
+    role: "telemetry",
+  });
+  expect(getStaticAspectMeta(defaultStructuredLogAspect)).toEqual({
+    effectKind: "observer",
+    role: "telemetry",
+  });
+  expect(getStaticAspectMeta(defaultRateLimitAspect)).toEqual({
+    effectKind: "guard",
+    role: "backpressure",
+  });
+  expect(getStaticAspectMeta(defaultTimeoutAspect)).toEqual({
+    effectKind: "interceptor",
+    role: "timeout",
+  });
+
+  const readCache = createReadCacheAspect({
+    store: createInMemoryReadCacheStore(),
+    ttlSeconds: 30,
+    keyFn: (ctx) => ctx.name,
+  });
+  expect(getStaticAspectMeta(readCache)).toEqual({
+    effectKind: "interceptor",
+    role: "read-cache",
+    eligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+    },
+  });
+
+  // Verify pre-frozen StaticAspectTargetMeta enriches OTel span attributes without reflection
+  const staticTarget = Object.freeze({
+    kind: "route" as const,
+    name: "POST /orders",
+    module: "orders",
+    moduleTags: Object.freeze(["commerce"]),
+    controller: "OrdersController",
+    handler: "create",
+    httpMethod: "POST" as const,
+    routePath: "/orders",
+    auth: "permission" as const,
+    permission: "orders:write",
+    idempotency: "required" as const,
+    transaction: "required" as const,
+    cacheTags: Object.freeze([]),
+    invalidateTags: Object.freeze(["orders:list"]),
+  });
+  await invokeAspect(
+    { kind: "route", name: "POST /orders", input: {}, target: staticTarget },
+    otel,
+    async () => ({ id: "ord-99" }),
+  );
+  expect(spans[0]?.attributes).toMatchObject({
+    "supacloud.aspect.kind": "route",
+    "supacloud.aspect.name": "POST /orders",
+    "supacloud.module": "orders",
+    "http.request.method": "POST",
+    "http.route": "/orders",
+    "supacloud.permission": "orders:write",
+  });
+
+  // Verify custom defineStaticAspect and defineInjectableAspect
+  const baseAudit = defineStaticAspect(
+    {
+      effectKind: "observer",
+      order: { after: ["otelAspect"] },
+      requireTargetContract: { requireAudit: true },
+    },
+    async (_ctx, next) => await next(),
+  );
+  expect(getStaticAspectMeta(baseAudit)).toEqual({
+    effectKind: "observer",
+    order: { after: ["otelAspect"] },
+    requireTargetContract: { requireAudit: true },
+  });
+
+  const QUOTA_LIMIT = new InjectionToken<number>("supacloud.test.quota-limit");
+  const auditTrail: string[] = [];
+  const quotaAspect = defineInjectableAspect(
+    {
+      deps: [QUOTA_LIMIT] as const,
+      scope: "request",
+      effectKind: "guard",
+      role: "backpressure",
+      requires: [baseAudit],
+    },
+    (limit) => async (ctx, next) => {
+      auditTrail.push(`${ctx.target?.module ?? "none"}:${limit}`);
+      return await next();
+    },
+  );
+
+  expect(getInjectableAspectMeta(quotaAspect)).toEqual({
+    deps: [QUOTA_LIMIT],
+    scope: "request",
+  });
+  expect(getStaticAspectMeta(quotaAspect)?.effectKind).toBe("guard");
+  expect(getStaticAspectMeta(quotaAspect)?.requires).toEqual([baseAudit]);
+
+  // Direct call without compile-time DI instantiation fails closed
+  expect(() => quotaAspect({ kind: "route", name: "POST /orders", input: {} }, () => "x")).toThrow(
+    "ASPECT_DI_NOT_INSTANTIATED",
+  );
+
+  const boundInstance = quotaAspect.instantiate(250);
+  const out = await invokeAspect(
+    { kind: "route", name: "POST /orders", input: {}, target: staticTarget },
+    boundInstance,
+    async () => "approved",
+  );
+  expect(out).toBe("approved");
+  expect(auditTrail).toEqual(["orders:250"]);
+});

@@ -271,6 +271,9 @@ export type {
   QueryNode,
   RouteNode,
   Scope,
+  AspectEffectKind,
+  AspectSemanticRole,
+  AspectTargetContractConfig,
   SliceHygieneOptions,
   StaticAspectRefSpec,
   TokenKind,
@@ -457,6 +460,12 @@ export type {
   SkippedAspectAxiom,
   TrustAxiomsManifest,
 } from "./trust-axioms";
+export {
+  BUILTIN_ASPECT_INTRINSIC_META,
+  extractStaticAspectMetadataForSpec,
+  extractStaticAspectMetadataFromExpression,
+} from "./aspect-metadata-ast";
+export type { ExtractedStaticAspectMetadata } from "./aspect-metadata-ast";
 export { matchesAspectPolicy, resolveDefaultAspects } from "./default-aspects";
 export { runDeepGovernanceChecks } from "./deep-governance";
 export {

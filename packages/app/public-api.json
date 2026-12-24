@@ -46,7 +46,7 @@
     {
       "name": "AspectContext",
       "kind": "type",
-      "signature": "export interface AspectContext<Input = unknown, Services extends object = Record<string, unknown>> {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly input: Input;\n    readonly request?: Request;\n    readonly requestContext?: unknown;\n    readonly scope?: Record<string, unknown>;\n    readonly services?: Services;\n    readonly metadata?: unknown;\n}"
+      "signature": "export interface AspectContext<Input = unknown, Services extends object = Record<string, unknown>> {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly input: Input;\n    readonly request?: Request;\n    readonly requestContext?: unknown;\n    readonly scope?: Record<string, unknown>;\n    readonly services?: Services;\n    readonly metadata?: unknown;\n    readonly target?: StaticAspectTargetMeta;\n}"
     },
     {
       "name": "AspectExecutionError",
@@ -514,6 +514,11 @@
       "signature": "export declare function defineFeatureSpec<const T extends FeatureSpecOptions>(options: T & {\n    transitions: Readonly<Record<string, FeatureTransitionOptions<NoInfer<T[\"states\"][number]>>>>;\n}): T;"
     },
     {
+      "name": "defineInjectableAspect",
+      "kind": "value",
+      "signature": "export declare function defineInjectableAspect<const TDeps extends readonly ProviderDep[], TResult = unknown>(options: InjectableAspectOptions<TDeps>, factory: (...deps: InferAspectDepsTuple<TDeps>) => Aspect<TResult>): InjectableAspect<TDeps, TResult>;"
+    },
+    {
       "name": "defineModule",
       "kind": "value",
       "signature": "export declare function defineModule(options: ModuleOptions): Type<unknown>;"
@@ -532,6 +537,11 @@
       "name": "defineRouteHandler",
       "kind": "value",
       "signature": "export declare function defineRouteHandler<const Schemas extends RouteContractSchemas>(contract: Schemas, handler: RouteHandler<NoInfer<Schemas>>): RouteHandler<Schemas>;"
+    },
+    {
+      "name": "defineStaticAspect",
+      "kind": "value",
+      "signature": "export declare function defineStaticAspect<TResult = unknown>(meta: StaticAspectMeta, run: Aspect<TResult>): Aspect<TResult>;"
     },
     {
       "name": "defineTypedRoute",
@@ -819,6 +829,11 @@
       "signature": "export declare function getInfraResourceMeta(target: object): InfraResourceMeta | undefined;"
     },
     {
+      "name": "getInjectableAspectMeta",
+      "kind": "value",
+      "signature": "export declare function getInjectableAspectMeta(aspect: unknown): Readonly<InjectableAspectRuntimeMeta> | undefined;"
+    },
+    {
       "name": "getInjectableMeta",
       "kind": "value",
       "signature": "export declare function getInjectableMeta(target: object): InjectableMeta | undefined;"
@@ -882,6 +897,11 @@
       "name": "getSkipSelfParams",
       "kind": "value",
       "signature": "export declare function getSkipSelfParams(target: object): number[];"
+    },
+    {
+      "name": "getStaticAspectMeta",
+      "kind": "value",
+      "signature": "export declare function getStaticAspectMeta(aspect: unknown): Readonly<StaticAspectMeta> | undefined;"
     },
     {
       "name": "GovernanceErrorMapping",
@@ -979,6 +999,16 @@
       "signature": "export interface HttpRequestPayload {\n    method: string;\n    url: string;\n    headers: Record<string, string>;\n    body?: unknown;\n    context?: HttpContext;\n    replay?: HttpReplayPolicy;\n    signal?: AbortSignal;\n}"
     },
     {
+      "name": "InferAspectDepsTuple",
+      "kind": "type",
+      "signature": "export type InferAspectDepsTuple<TDeps extends readonly ProviderDep[]> = {\n    readonly [K in keyof TDeps]: InferAspectDepValue<TDeps[K]>;\n};"
+    },
+    {
+      "name": "InferAspectDepValue",
+      "kind": "type",
+      "signature": "export type InferAspectDepValue<TDep> = TDep extends InjectionToken<infer V> ? V : TDep extends Type<infer V> ? V : TDep extends ForwardRefFn<InjectionToken<infer V> | Type<infer V>> ? V : TDep extends {\n    readonly token: infer Inner;\n    readonly optional: true;\n} ? InferAspectDepValue<Inner> | null : TDep extends {\n    readonly token: infer Inner;\n} ? InferAspectDepValue<Inner> : unknown;"
+    },
+    {
       "name": "INFRA_RESOURCE_METADATA",
       "kind": "value",
       "signature": "export declare const INFRA_RESOURCE_METADATA = \"supacloud:infra-resource\";"
@@ -1029,9 +1059,29 @@
       "signature": "export declare function Injectable(options?: InjectableOptions): ClassDecorator;"
     },
     {
+      "name": "INJECTABLE_ASPECT_META",
+      "kind": "value",
+      "signature": "export declare const INJECTABLE_ASPECT_META: unique symbol;"
+    },
+    {
       "name": "INJECTABLE_METADATA",
       "kind": "value",
       "signature": "export declare const INJECTABLE_METADATA = \"supacloud:injectable\";"
+    },
+    {
+      "name": "InjectableAspect",
+      "kind": "type",
+      "signature": "export interface InjectableAspect<TDeps extends readonly ProviderDep[] = readonly ProviderDep[], TResult = unknown> extends Aspect<TResult> {\n    readonly deps: TDeps;\n    readonly scope: Scope;\n    instantiate(...deps: InferAspectDepsTuple<TDeps>): Aspect<TResult>;\n}"
+    },
+    {
+      "name": "InjectableAspectOptions",
+      "kind": "type",
+      "signature": "export interface InjectableAspectOptions<TDeps extends readonly ProviderDep[] = readonly ProviderDep[]> extends StaticAspectMeta {\n    readonly deps: TDeps;\n    readonly scope?: Scope;\n}"
+    },
+    {
+      "name": "InjectableAspectRuntimeMeta",
+      "kind": "type",
+      "signature": "export interface InjectableAspectRuntimeMeta<TDeps extends readonly ProviderDep[] = readonly ProviderDep[]> {\n    readonly deps: TDeps;\n    readonly scope: Scope;\n}"
     },
     {
       "name": "InjectableMeta",
@@ -1301,7 +1351,7 @@
     {
       "name": "OperationAspectContext",
       "kind": "type",
-      "signature": "export interface OperationAspectContext<Input, Capabilities extends object> {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly input: ReadonlyAspectData<Input>;\n    readonly capabilities: Readonly<Capabilities>;\n}"
+      "signature": "export interface OperationAspectContext<Input, Capabilities extends object> {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly input: ReadonlyAspectData<Input>;\n    readonly capabilities: Readonly<Capabilities>;\n    readonly target?: StaticAspectTargetMeta;\n}"
     },
     {
       "name": "OperationAspectContract",
@@ -1857,6 +1907,56 @@
       "name": "StateKey",
       "kind": "type",
       "signature": "export type StateKey<T> = string & {\n    readonly __type_brand?: T;\n};"
+    },
+    {
+      "name": "STATIC_ASPECT_META",
+      "kind": "value",
+      "signature": "export declare const STATIC_ASPECT_META: unique symbol;"
+    },
+    {
+      "name": "StaticAspectEffectKind",
+      "kind": "type",
+      "signature": "export type StaticAspectEffectKind = \"observer\" | \"guard\" | \"interceptor\";"
+    },
+    {
+      "name": "StaticAspectEligibilityMeta",
+      "kind": "type",
+      "signature": "export interface StaticAspectEligibilityMeta {\n    readonly allowedTargets?: readonly AspectKind[];\n    readonly httpMethods?: readonly StaticAspectHttpMethod[];\n    readonly readOnlyOnly?: boolean;\n    readonly forbidInsideTransaction?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAuth?: boolean;\n}"
+    },
+    {
+      "name": "StaticAspectHttpMethod",
+      "kind": "type",
+      "signature": "export type StaticAspectHttpMethod = \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";"
+    },
+    {
+      "name": "StaticAspectMeta",
+      "kind": "type",
+      "signature": "export interface StaticAspectMeta {\n    readonly effectKind?: StaticAspectEffectKind;\n    readonly role?: StaticAspectSemanticRole;\n    readonly order?: StaticAspectOrderMeta;\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n}"
+    },
+    {
+      "name": "StaticAspectOrderMeta",
+      "kind": "type",
+      "signature": "export interface StaticAspectOrderMeta {\n    readonly before?: readonly string[];\n    readonly after?: readonly string[];\n}"
+    },
+    {
+      "name": "StaticAspectPrerequisiteSpec",
+      "kind": "type",
+      "signature": "export type StaticAspectPrerequisiteSpec = Aspect | {\n    readonly name: string;\n    readonly from?: string;\n};"
+    },
+    {
+      "name": "StaticAspectSemanticRole",
+      "kind": "type",
+      "signature": "export type StaticAspectSemanticRole = \"telemetry\" | \"backpressure\" | \"read-cache\" | \"redaction\" | \"timeout\" | \"authz\" | \"custom\";"
+    },
+    {
+      "name": "StaticAspectTargetContractMeta",
+      "kind": "type",
+      "signature": "export interface StaticAspectTargetContractMeta {\n    readonly requireErrorMappings?: boolean;\n    readonly requireResponseSchema?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireModuleTags?: readonly string[];\n    readonly forbidPublicAuth?: boolean;\n    readonly requireCacheTags?: boolean;\n    readonly message?: string;\n}"
+    },
+    {
+      "name": "StaticAspectTargetMeta",
+      "kind": "type",
+      "signature": "export interface StaticAspectTargetMeta {\n    readonly kind: AspectKind;\n    readonly name: string;\n    readonly module: string;\n    readonly moduleTags: readonly string[];\n    readonly controller?: string;\n    readonly handler?: string;\n    readonly httpMethod?: StaticAspectHttpMethod;\n    readonly routePath?: string;\n    readonly auth?: \"public\" | \"authenticated\" | \"permission\";\n    readonly permission?: string;\n    readonly idempotency: \"required\" | \"none\";\n    readonly transaction: \"required\" | \"none\";\n    readonly audit?: string;\n    readonly cacheTags: readonly string[];\n    readonly invalidateTags: readonly string[];\n}"
     },
     {
       "name": "stripTrailingSlash",

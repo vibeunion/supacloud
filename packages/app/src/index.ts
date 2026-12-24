@@ -2,8 +2,35 @@
 // frontend applications use their framework and @supacloud/js.
 export { SCOPES, DEFAULT_SCOPE, SCOPE_LIFETIME_RANK, isScopeViolation } from "./scope";
 export type { Scope } from "./scope";
-export { defineOperationAspect, AspectExecutionError } from "./aspect";
-export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
+export {
+  AspectExecutionError,
+  defineInjectableAspect,
+  defineOperationAspect,
+  defineStaticAspect,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
+  INJECTABLE_ASPECT_META,
+  STATIC_ASPECT_META,
+} from "./aspect";
+export type {
+  InferAspectDepValue,
+  InferAspectDepsTuple,
+  InjectableAspect,
+  InjectableAspectOptions,
+  InjectableAspectRuntimeMeta,
+  OperationAspectContext,
+  OperationAspectContract,
+  ReadonlyAspectData,
+  StaticAspectEffectKind,
+  StaticAspectEligibilityMeta,
+  StaticAspectHttpMethod,
+  StaticAspectMeta,
+  StaticAspectOrderMeta,
+  StaticAspectPrerequisiteSpec,
+  StaticAspectSemanticRole,
+  StaticAspectTargetContractMeta,
+  StaticAspectTargetMeta,
+} from "./aspect";
 export {
   RoutePermissionDeniedError,
   createRoutePermissionAspect,

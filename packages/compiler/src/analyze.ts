@@ -775,7 +775,19 @@ async function analyzeProjectNow(
   const referenced = new Set<string>();
   for (const m of modules) {
     for (const p of m.providers) p.deps.forEach((d) => referenced.add(d));
-    for (const c of m.controllers) c.deps.forEach((d) => referenced.add(d));
+    for (const c of m.controllers) {
+      c.deps.forEach((d) => referenced.add(d));
+      for (const r of c.routes) {
+        for (const asp of r.aspects ?? []) (asp.deps ?? []).forEach((d) => referenced.add(d));
+      }
+    }
+    for (const asp of m.aspects ?? []) (asp.deps ?? []).forEach((d) => referenced.add(d));
+    for (const cmd of m.commands) {
+      for (const asp of cmd.aspects ?? []) (asp.deps ?? []).forEach((d) => referenced.add(d));
+    }
+    for (const job of m.jobs ?? []) {
+      for (const asp of job.aspects ?? []) (asp.deps ?? []).forEach((d) => referenced.add(d));
+    }
   }
   const externalTokens = [...referenced]
     .filter((token) => !providedTokens.has(token))

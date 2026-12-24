@@ -6,6 +6,7 @@ import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, em
 import { analyzeProject } from "./analyze";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
+import { resolveDefaultAspects } from "./default-aspects";
 import { createEditorCodeActions, toEditorDiagnostics } from "./diagnostics";
 import { applyDiagnosticFix } from "./fixes";
 import { createDependencyGraphCache } from "./incremental";
@@ -259,12 +260,14 @@ function formatLspAspectProvenance(item: {
   readonly declaredBy: string;
   readonly policyId?: string;
   readonly fabricId?: string;
+  readonly requiredBy?: string;
 }): string {
-  const origin = item.fabricId
+  const baseOrigin = item.fabricId
     ? `${item.binding}/${item.declaredBy}:${item.fabricId}${item.policyId ? `(${item.policyId})` : ""}`
     : item.policyId
       ? `${item.binding}/${item.declaredBy}:${item.policyId}`
       : `${item.binding}/${item.declaredBy}`;
+  const origin = item.requiredBy ? `${baseOrigin} <- ${item.requiredBy}` : baseOrigin;
   return `${item.name} (${origin})`;
 }
 
@@ -296,6 +299,7 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
           boundary: "module" as const,
           ...(aspect.policyId === undefined ? {} : { policyId: aspect.policyId }),
           ...(aspect.fabricId === undefined ? {} : { fabricId: aspect.fabricId }),
+          ...(aspect.requiredBy === undefined ? {} : { requiredBy: aspect.requiredBy }),
         })),
         ...(cmd.aspects ?? []).map((aspect) => ({
           name: aspect.name,
@@ -304,6 +308,7 @@ export function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: s
           boundary: "command" as const,
           ...(aspect.policyId === undefined ? {} : { policyId: aspect.policyId }),
           ...(aspect.fabricId === undefined ? {} : { fabricId: aspect.fabricId }),
+          ...(aspect.requiredBy === undefined ? {} : { requiredBy: aspect.requiredBy }),
         })),
       ];
       if (aspectProvenance.length > 0) {
@@ -456,7 +461,7 @@ export class SupaCloudLanguageServer {
     });
     for (const file of changedPaths) this.pendingChangedPaths.delete(file);
 
-    const graph = await analyzeProject(
+    const rawGraph = await analyzeProject(
       analyzeRoot,
       undefined,
       cache,
@@ -465,9 +470,11 @@ export class SupaCloudLanguageServer {
       undefined,
       overlaidMap,
     );
+    const woven = await resolveDefaultAspects(rawGraph, undefined, analyzeRoot);
+    const graph = woven.graph;
     const validationDiagnostics = validateGraph(graph, { strict: true });
     const deepDiagnostics = await this.runDeepDiagnostics(graph, analyzeRoot, buffers);
-    const combined = [...(graph.diagnostics ?? []), ...validationDiagnostics, ...deepDiagnostics];
+    const combined = [...(graph.diagnostics ?? []), ...woven.diagnostics, ...validationDiagnostics, ...deepDiagnostics];
     this.cachedAnalysis = { rootDir: analyzeRoot, graph, diagnostics: combined };
     return this.cachedAnalysis;
   }

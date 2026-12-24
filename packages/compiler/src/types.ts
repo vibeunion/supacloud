@@ -34,6 +34,34 @@ export interface DefaultAspectsConfig {
 
 export type AspectPolicyTarget = "route" | "command" | "job";
 
+export type AspectEffectKind = "observer" | "guard" | "interceptor";
+
+export type AspectSemanticRole =
+  | "telemetry"
+  | "backpressure"
+  | "read-cache"
+  | "redaction"
+  | "timeout"
+  | "authz"
+  | "custom";
+
+export interface AspectTargetContractConfig {
+  /** Require target route to declare non-empty Effect error mappings (`effect.errors`). */
+  readonly requireErrorMappings?: boolean;
+  /** Require target route or job to declare an explicit output/response schema. */
+  readonly requireResponseSchema?: boolean;
+  /** Require target command (or route's bound command) to declare a non-empty `audit` action. */
+  readonly requireAudit?: boolean;
+  /** Require enclosing `@Module` to carry all listed module tags. */
+  readonly requireModuleTags?: readonly string[];
+  /** Forbid weaving onto unauthenticated `auth: "public"` routes. */
+  readonly forbidPublicAuth?: boolean;
+  /** Require route to declare `tags` (for reads) or `invalidateTags` (for mutations). */
+  readonly requireCacheTags?: boolean;
+  /** Optional custom diagnostic message emitted alongside `SC4036`. */
+  readonly message?: string;
+}
+
 export interface AspectPolicyMatchConfig {
   readonly modules?: readonly string[];
   readonly operations?: readonly string[];
@@ -65,6 +93,10 @@ export interface AspectOrderConfig {
 export interface AspectRuleConfig extends AspectOrderConfig {
   /** Compile-time target eligibility guard (Metalama BuildEligibility equivalent). */
   readonly eligibility?: AspectEligibilityConfig;
+  /** Prerequisite child aspects transitively woven with this aspect (Metalama IAspect.AddAspect equivalent). */
+  readonly requires?: readonly StaticAspectRefSpec[];
+  /** Compile-time structural contract assertions enforced on any target weaving this aspect (`SC4036`). */
+  readonly requireTargetContract?: AspectTargetContractConfig;
 }
 
 export type AspectRulesMap = Readonly<Record<string, AspectRuleConfig>>;
@@ -75,6 +107,8 @@ export interface AspectPolicyConfig extends AspectOrderConfig {
   readonly aspect: StaticAspectRefSpec;
   readonly match?: AspectPolicyMatchConfig;
   readonly eligibility?: AspectEligibilityConfig;
+  readonly requires?: readonly StaticAspectRefSpec[];
+  readonly requireTargetContract?: AspectTargetContractConfig;
   /** Set when lowered from a unified Metalama-style Fabric declaration. */
   readonly fabricId?: string;
 }
@@ -102,6 +136,8 @@ export interface FabricWeaveConfig extends AspectOrderConfig {
   readonly aspect: StaticAspectRefSpec;
   readonly operations?: readonly string[];
   readonly eligibility?: AspectEligibilityConfig;
+  readonly requires?: readonly StaticAspectRefSpec[];
+  readonly requireTargetContract?: AspectTargetContractConfig;
 }
 
 export interface FabricConfig {
@@ -209,6 +245,26 @@ export interface AspectRefNode {
   policyId?: string;
   /** Unified Metalama-style Fabric identifier when woven via fabrics. */
   fabricId?: string;
+  /** Parent composite aspect name when transitively woven via `requires`. */
+  requiredBy?: string;
+  /** Intrinsic compile-time effect classification for AOT/FTL JIT pipeline unrolling. */
+  effectKind?: AspectEffectKind;
+  /** Intrinsic semantic role for deterministic compile-time governance without regex guessing. */
+  role?: AspectSemanticRole;
+  /** DI lifetime scope when declared via `defineInjectableAspect`. */
+  diScope?: Scope;
+  /** Positional DI token names when declared via `defineInjectableAspect`. */
+  deps?: string[];
+  /** Parameter-indexed DI modifiers (@Optional, @Self, @SkipSelf, @Host) for `defineInjectableAspect`. */
+  dependencyOptions?: DependencyOptions[];
+  /** Intrinsic topological ordering metadata extracted from the aspect declaration. */
+  intrinsicOrder?: AspectOrderConfig;
+  /** Intrinsic target eligibility metadata extracted from the aspect declaration. */
+  intrinsicEligibility?: AspectEligibilityConfig;
+  /** Intrinsic target contract assertions extracted from the aspect declaration. */
+  intrinsicTargetContract?: AspectTargetContractConfig;
+  /** Intrinsic prerequisite child aspects (`requires`) extracted from the aspect declaration. */
+  intrinsicRequires?: StaticAspectRefSpec[];
 }
 
 export interface Diagnostic {

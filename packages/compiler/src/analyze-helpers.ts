@@ -1,4 +1,4 @@
-import { relative, sep } from "node:path";
+import { dirname, relative, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import type {
   ApplicationGraph,
@@ -41,6 +41,11 @@ import type {
 } from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 import { apiOrigin } from "./api-source";
+import {
+  BUILTIN_ASPECT_INTRINSIC_META,
+  extractStaticAspectMetadataFromExpression,
+  isStaticAspectBuilderCall,
+} from "./aspect-metadata-ast";
 import { extractStaticSchemaFromDeclaration, routeSchemaGraphKey } from "./route-schema-aot";
 
 export const DEFAULT_INCLUDE = ["**/*.module.ts", "**/*.ts"];
@@ -1069,12 +1074,27 @@ export async function parseAspectRefs(
 
     let declaration: ts.Declaration | undefined;
     for (const candidate of await resolveDeclaration(element, ctx)) {
-      if (ts.isFunctionDeclaration(candidate)
-        || (ts.isVariableDeclaration(candidate)
-          && ts.isVariableDeclarationList(candidate.parent) && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
-          && candidate.initializer !== undefined
-          && (ts.isArrowFunction(candidate.initializer) || ts.isFunctionExpression(candidate.initializer)
-            || (await operationAspectContract(candidate.initializer, ctx.checker)) !== undefined))) {
+      const isSourceStaticVar =
+        ts.isVariableDeclaration(candidate)
+        && ts.isVariableDeclarationList(candidate.parent)
+        && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
+        && candidate.initializer !== undefined
+        && (
+          ts.isArrowFunction(candidate.initializer)
+          || ts.isFunctionExpression(candidate.initializer)
+          || isStaticAspectBuilderCall(candidate.initializer)
+          || (await operationAspectContract(candidate.initializer, ctx.checker)) !== undefined
+        );
+      const isLibraryStaticAspectConst =
+        ts.isVariableDeclaration(candidate)
+        && candidate.getSourceFile().isDeclarationFile
+        && ts.isVariableDeclarationList(candidate.parent)
+        && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
+        && (
+          BUILTIN_ASPECT_INTRINSIC_META[variableName(candidate)] !== undefined
+          || (candidate.type !== undefined && /\b(?:Injectable|Route|Command|Job)?Aspect\b/.test(nodeText(candidate.type)))
+        );
+      if (ts.isFunctionDeclaration(candidate) || isSourceStaticVar || isLibraryStaticAspectConst) {
         declaration = candidate;
         break;
       }
@@ -1086,7 +1106,7 @@ export async function parseAspectRefs(
         message: `${owner} 引用了 '${element.text}'，但它不是可静态解析的 aspect 函数`,
         file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
         line: lineOf(element),
-        suggestion: "aspect 必须直接引用函数声明、箭头函数、函数表达式，或由 defineOperationAspect 使用字面量 kind/name 初始化的变量。",
+        suggestion: "aspect 必须直接引用函数声明、箭头函数、defineStaticAspect、defineInjectableAspect、内置切面工厂，或由 defineOperationAspect 初始化的常量。",
         errorCode: "SC4011",
         docsUrl: "https://supacloud.dev/errors/SC4011",
       });
@@ -1104,6 +1124,14 @@ export async function parseAspectRefs(
     const importModule = projectLocal ? undefined : await importModuleOf(element, ctx);
     const operation = ts.isVariableDeclaration(declaration) && declaration.initializer
       ? await operationAspectContract(declaration.initializer, ctx.checker) : undefined;
+    const projectRoot = dirname(ctx.rootDir);
+    const intrinsicMeta =
+      ts.isVariableDeclaration(declaration) && declaration.initializer
+        ? await extractStaticAspectMetadataFromExpression(declaration.initializer, {
+            projectRoot,
+            resolveTokenName: (tokExpr) => tokenText(tokExpr, ctx),
+          })
+        : (importModule?.startsWith("@supacloud/app") ? (BUILTIN_ASPECT_INTRINSIC_META[name] ?? {}) : {});
     refs.push({
       ...(operation ? { operation } : {}),
       ...(projectLocal ? { file: sourcePath(ctx.rootDir, declaredFile) } : {}),
@@ -1111,6 +1139,7 @@ export async function parseAspectRefs(
       expression: element.text,
       ...(projectLocal ? { importPath: modulePath(ctx.rootDir, declaredFile) } : {}),
       ...(importModule === undefined ? {} : { importModule }),
+      ...intrinsicMeta,
     });
   }
   return refs;

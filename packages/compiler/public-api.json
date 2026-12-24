@@ -191,7 +191,12 @@
     {
       "name": "AspectBindingProvenance",
       "kind": "type",
-      "signature": "export interface AspectBindingProvenance {\n    readonly name: string;\n    readonly binding: \"default\" | \"policy\" | \"explicit\";\n    readonly declaredBy: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"module\" | \"route\" | \"command\" | \"job\";\n    readonly boundary: AspectBindingBoundary;\n    readonly policyId?: string;\n    readonly fabricId?: string;\n}"
+      "signature": "export interface AspectBindingProvenance {\n    readonly name: string;\n    readonly binding: \"default\" | \"policy\" | \"explicit\";\n    readonly declaredBy: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"module\" | \"route\" | \"command\" | \"job\";\n    readonly boundary: AspectBindingBoundary;\n    readonly policyId?: string;\n    readonly fabricId?: string;\n    readonly requiredBy?: string;\n}"
+    },
+    {
+      "name": "AspectEffectKind",
+      "kind": "type",
+      "signature": "export type AspectEffectKind = \"observer\" | \"guard\" | \"interceptor\";"
     },
     {
       "name": "AspectEligibilityConfig",
@@ -216,7 +221,7 @@
     {
       "name": "AspectPolicyConfig",
       "kind": "type",
-      "signature": "export interface AspectPolicyConfig extends AspectOrderConfig {\n    readonly id: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly match?: AspectPolicyMatchConfig;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly fabricId?: string;\n}"
+      "signature": "export interface AspectPolicyConfig extends AspectOrderConfig {\n    readonly id: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly match?: AspectPolicyMatchConfig;\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n    readonly fabricId?: string;\n}"
     },
     {
       "name": "AspectPolicyMatchConfig",
@@ -231,12 +236,12 @@
     {
       "name": "AspectRefNode",
       "kind": "type",
-      "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n    binding?: \"default\" | \"policy\" | \"explicit\";\n    declaredBy?: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"module\" | \"route\" | \"command\" | \"job\";\n    policyId?: string;\n    fabricId?: string;\n}"
+      "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n    binding?: \"default\" | \"policy\" | \"explicit\";\n    declaredBy?: \"defaultAspects\" | \"aspectPolicies\" | \"fabrics\" | \"module\" | \"route\" | \"command\" | \"job\";\n    policyId?: string;\n    fabricId?: string;\n    requiredBy?: string;\n    effectKind?: AspectEffectKind;\n    role?: AspectSemanticRole;\n    diScope?: Scope;\n    deps?: string[];\n    dependencyOptions?: DependencyOptions[];\n    intrinsicOrder?: AspectOrderConfig;\n    intrinsicEligibility?: AspectEligibilityConfig;\n    intrinsicTargetContract?: AspectTargetContractConfig;\n    intrinsicRequires?: StaticAspectRefSpec[];\n}"
     },
     {
       "name": "AspectRuleConfig",
       "kind": "type",
-      "signature": "export interface AspectRuleConfig extends AspectOrderConfig {\n    readonly eligibility?: AspectEligibilityConfig;\n}"
+      "signature": "export interface AspectRuleConfig extends AspectOrderConfig {\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n}"
     },
     {
       "name": "AspectRulesMap",
@@ -244,9 +249,19 @@
       "signature": "export type AspectRulesMap = Readonly<Record<string, AspectRuleConfig>>;"
     },
     {
+      "name": "AspectSemanticRole",
+      "kind": "type",
+      "signature": "export type AspectSemanticRole = \"telemetry\" | \"backpressure\" | \"read-cache\" | \"redaction\" | \"timeout\" | \"authz\" | \"custom\";"
+    },
+    {
       "name": "AspectSkipNode",
       "kind": "type",
       "signature": "export interface AspectSkipNode {\n    name: string;\n    reason: string;\n    file?: string;\n    line?: number;\n}"
+    },
+    {
+      "name": "AspectTargetContractConfig",
+      "kind": "type",
+      "signature": "export interface AspectTargetContractConfig {\n    readonly requireErrorMappings?: boolean;\n    readonly requireResponseSchema?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireModuleTags?: readonly string[];\n    readonly forbidPublicAuth?: boolean;\n    readonly requireCacheTags?: boolean;\n    readonly message?: string;\n}"
     },
     {
       "name": "assertCompatibleRuntimeAbi",
@@ -352,6 +367,11 @@
       "name": "BuildTrustAxiomsOptions",
       "kind": "type",
       "signature": "export interface BuildTrustAxiomsOptions {\n    readonly catalog?: DataCatalogDocument;\n}"
+    },
+    {
+      "name": "BUILTIN_ASPECT_INTRINSIC_META",
+      "kind": "value",
+      "signature": "export declare const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAspectIntrinsicMeta>>;"
     },
     {
       "name": "bundleEdgeFunctionArtifact",
@@ -1384,6 +1404,11 @@
       "signature": "export declare function extractCatalogRouteSchemas(catalog: DataCatalogDocument): ReadonlyMap<string, TSchema>;"
     },
     {
+      "name": "ExtractedStaticAspectMetadata",
+      "kind": "type",
+      "signature": "export type ExtractedStaticAspectMetadata = ExtractedAspectIntrinsicMeta;"
+    },
+    {
       "name": "ExtractedStaticRouteSchema",
       "kind": "type",
       "signature": "export type ExtractedStaticRouteSchema = {\n    readonly kind: \"resolved\";\n    readonly schema: TSchema;\n} | {\n    readonly kind: \"skipped\";\n    readonly reason: StaticRouteSchemaSkipReason;\n};"
@@ -1397,6 +1422,16 @@
       "name": "extractPredicateColumnsFromRlsExpr",
       "kind": "value",
       "signature": "export declare function extractPredicateColumnsFromRlsExpr(expr: string, tableName: string, knownColumns?: ReadonlySet<string>): string[];"
+    },
+    {
+      "name": "extractStaticAspectMetadataForSpec",
+      "kind": "value",
+      "signature": "export declare function extractStaticAspectMetadataForSpec(input: {\n    readonly symbolName: string;\n    readonly importModule?: string;\n    readonly resolvedLocalFile?: string;\n    readonly projectRoot: string;\n}): Promise<ExtractedAspectIntrinsicMeta>;"
+    },
+    {
+      "name": "extractStaticAspectMetadataFromExpression",
+      "kind": "value",
+      "signature": "export declare function extractStaticAspectMetadataFromExpression(rawExpr: ts.Expression, options: {\n    readonly projectRoot: string;\n    readonly resolveTokenName?: (expr: ts.Expression) => Promise<string>;\n}): Promise<ExtractedAspectIntrinsicMeta>;"
     },
     {
       "name": "extractStaticSchemaFromDeclaration",
@@ -1421,7 +1456,7 @@
     {
       "name": "FabricWeaveConfig",
       "kind": "type",
-      "signature": "export interface FabricWeaveConfig extends AspectOrderConfig {\n    readonly id?: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly eligibility?: AspectEligibilityConfig;\n}"
+      "signature": "export interface FabricWeaveConfig extends AspectOrderConfig {\n    readonly id?: string;\n    readonly target: AspectPolicyTarget;\n    readonly aspect: StaticAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly eligibility?: AspectEligibilityConfig;\n    readonly requires?: readonly StaticAspectRefSpec[];\n    readonly requireTargetContract?: AspectTargetContractConfig;\n}"
     },
     {
       "name": "FeatureDatabaseSourceNode",

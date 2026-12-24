@@ -5,7 +5,55 @@
  * frozen `Aspect` contract in `./aspect`. Zero runtime reflection, zero proxies,
  * zero `@angular/core` / `rxjs` / `node:async_hooks` imports.
  */
-import { AspectExecutionError, type Aspect, type AspectContext, type AspectKind } from "./aspect";
+import {
+  AspectExecutionError,
+  defineInjectableAspect,
+  defineStaticAspect,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
+  INJECTABLE_ASPECT_META,
+  STATIC_ASPECT_META,
+  type Aspect,
+  type AspectContext,
+  type AspectKind,
+  type InferAspectDepValue,
+  type InferAspectDepsTuple,
+  type InjectableAspect,
+  type InjectableAspectOptions,
+  type InjectableAspectRuntimeMeta,
+  type StaticAspectEffectKind,
+  type StaticAspectEligibilityMeta,
+  type StaticAspectHttpMethod,
+  type StaticAspectMeta,
+  type StaticAspectOrderMeta,
+  type StaticAspectPrerequisiteSpec,
+  type StaticAspectSemanticRole,
+  type StaticAspectTargetContractMeta,
+  type StaticAspectTargetMeta,
+} from "./aspect";
+
+export {
+  defineInjectableAspect,
+  defineStaticAspect,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
+  INJECTABLE_ASPECT_META,
+  STATIC_ASPECT_META,
+  type InferAspectDepValue,
+  type InferAspectDepsTuple,
+  type InjectableAspect,
+  type InjectableAspectOptions,
+  type InjectableAspectRuntimeMeta,
+  type StaticAspectEffectKind,
+  type StaticAspectEligibilityMeta,
+  type StaticAspectHttpMethod,
+  type StaticAspectMeta,
+  type StaticAspectOrderMeta,
+  type StaticAspectPrerequisiteSpec,
+  type StaticAspectSemanticRole,
+  type StaticAspectTargetContractMeta,
+  type StaticAspectTargetMeta,
+};
 
 export interface OtelAspectSpanRecord {
   readonly name: string;
@@ -32,42 +80,50 @@ export interface OtelAspectOptions {
  */
 export function createOtelAspect(options: OtelAspectOptions): Aspect {
   const now = options.now ?? (() => Date.now());
-  return async (context, next) => {
-    const startedAtMs = now();
-    const baseAttrs: Record<string, string | number | boolean> = {
-      "supacloud.aspect.kind": context.kind,
-      "supacloud.aspect.name": context.name,
-      ...(options.extractAttributes ? options.extractAttributes(context) : {}),
-    };
-    try {
-      const result = await next();
-      const durationMs = Math.max(0, now() - startedAtMs);
-      await options.onSpan({
-        name: options.spanName ?? `${context.kind}.${context.name}`,
-        kind: context.kind,
-        operation: context.name,
-        startedAtMs,
-        durationMs,
-        status: "ok",
-        attributes: Object.freeze(baseAttrs),
-      });
-      return result;
-    } catch (error) {
-      const durationMs = Math.max(0, now() - startedAtMs);
-      await options.onSpan({
-        name: options.spanName ?? `${context.kind}.${context.name}`,
-        kind: context.kind,
-        operation: context.name,
-        startedAtMs,
-        durationMs,
-        status: "error",
-        errorName: error instanceof Error ? error.name : "Error",
-        errorMessage: error instanceof Error ? error.message : String(error),
-        attributes: Object.freeze(baseAttrs),
-      });
-      throw error;
-    }
-  };
+  return defineStaticAspect(
+    { effectKind: "observer", role: "telemetry" },
+    async (context, next) => {
+      const startedAtMs = now();
+      const target = context.target;
+      const baseAttrs: Record<string, string | number | boolean> = {
+        "supacloud.aspect.kind": context.kind,
+        "supacloud.aspect.name": context.name,
+        ...(target ? { "supacloud.module": target.module } : {}),
+        ...(target?.httpMethod ? { "http.request.method": target.httpMethod } : {}),
+        ...(target?.routePath ? { "http.route": target.routePath } : {}),
+        ...(target?.permission ? { "supacloud.permission": target.permission } : {}),
+        ...(options.extractAttributes ? options.extractAttributes(context) : {}),
+      };
+      try {
+        const result = await next();
+        const durationMs = Math.max(0, now() - startedAtMs);
+        await options.onSpan({
+          name: options.spanName ?? `${context.kind}.${context.name}`,
+          kind: context.kind,
+          operation: context.name,
+          startedAtMs,
+          durationMs,
+          status: "ok",
+          attributes: Object.freeze(baseAttrs),
+        });
+        return result;
+      } catch (error) {
+        const durationMs = Math.max(0, now() - startedAtMs);
+        await options.onSpan({
+          name: options.spanName ?? `${context.kind}.${context.name}`,
+          kind: context.kind,
+          operation: context.name,
+          startedAtMs,
+          durationMs,
+          status: "error",
+          errorName: error instanceof Error ? error.name : "Error",
+          errorMessage: error instanceof Error ? error.message : String(error),
+          attributes: Object.freeze(baseAttrs),
+        });
+        throw error;
+      }
+    },
+  );
 }
 
 export interface RateLimitConsumeResult {
@@ -129,13 +185,16 @@ export function createRateLimitAspect(options: RateLimitAspectOptions): Aspect {
   const now = options.now ?? (() => Date.now());
   const keyFn = options.keyFn ?? ((context) => `${context.kind}:${context.name}`);
 
-  return async (context, next) => {
-    const decision = await store.consume(keyFn(context), options.limit, options.windowMs, now());
-    if (!decision.allowed) {
-      throw new AspectExecutionError("ASPECT_RATE_LIMITED");
-    }
-    return await next();
-  };
+  return defineStaticAspect(
+    { effectKind: "guard", role: "backpressure" },
+    async (context, next) => {
+      const decision = await store.consume(keyFn(context), options.limit, options.windowMs, now());
+      if (!decision.allowed) {
+        throw new AspectExecutionError("ASPECT_RATE_LIMITED");
+      }
+      return await next();
+    },
+  );
 }
 
 export interface BulkheadAspectOptions {
@@ -195,14 +254,17 @@ export function createBulkheadAspect(options: BulkheadAspectOptions): Aspect {
     });
   }
 
-  return async (_context, next) => {
-    await acquire();
-    try {
-      return await next();
-    } finally {
-      release();
-    }
-  };
+  return defineStaticAspect(
+    { effectKind: "guard", role: "backpressure" },
+    async (_context, next) => {
+      await acquire();
+      try {
+        return await next();
+      } finally {
+        release();
+      }
+    },
+  );
 }
 
 export type CircuitBreakerState = "closed" | "open" | "half-open";
@@ -243,41 +305,44 @@ export function createCircuitBreakerAspect(options: CircuitBreakerAspectOptions)
     }
   }
 
-  return async (_context, next) => {
-    const currentMs = now();
-    if (state === "open") {
-      if (currentMs - openedAtMs < options.resetTimeoutMs) {
-        throw new AspectExecutionError("ASPECT_CIRCUIT_OPEN");
-      }
-      transition("half-open");
-      halfOpenProbes = 0;
-    }
-
-    if (state === "half-open") {
-      if (halfOpenProbes >= halfOpenMax) {
-        throw new AspectExecutionError("ASPECT_CIRCUIT_OPEN");
-      }
-      halfOpenProbes += 1;
-    }
-
-    try {
-      const result = await next();
-      consecutiveFailures = 0;
-      halfOpenProbes = 0;
-      transition("closed");
-      return result;
-    } catch (error) {
-      if (isFailure(error)) {
-        consecutiveFailures += 1;
-        if (state === "half-open" || consecutiveFailures >= options.failureThreshold) {
-          openedAtMs = now();
-          halfOpenProbes = 0;
-          transition("open");
+  return defineStaticAspect(
+    { effectKind: "guard", role: "backpressure" },
+    async (_context, next) => {
+      const currentMs = now();
+      if (state === "open") {
+        if (currentMs - openedAtMs < options.resetTimeoutMs) {
+          throw new AspectExecutionError("ASPECT_CIRCUIT_OPEN");
         }
+        transition("half-open");
+        halfOpenProbes = 0;
       }
-      throw error;
-    }
-  };
+
+      if (state === "half-open") {
+        if (halfOpenProbes >= halfOpenMax) {
+          throw new AspectExecutionError("ASPECT_CIRCUIT_OPEN");
+        }
+        halfOpenProbes += 1;
+      }
+
+      try {
+        const result = await next();
+        consecutiveFailures = 0;
+        halfOpenProbes = 0;
+        transition("closed");
+        return result;
+      } catch (error) {
+        if (isFailure(error)) {
+          consecutiveFailures += 1;
+          if (state === "half-open" || consecutiveFailures >= options.failureThreshold) {
+            openedAtMs = now();
+            halfOpenProbes = 0;
+            transition("open");
+          }
+        }
+        throw error;
+      }
+    },
+  );
 }
 
 export interface ReadCacheStore {
@@ -334,14 +399,6 @@ export interface ReadCacheAspectOptions {
   readonly singleflight?: boolean | undefined;
   /**
    * Optional stale-while-revalidate grace window (in seconds) beyond `ttlSeconds`.
-   * Within `[ttlSeconds, ttlSeconds + staleWhileRevalidateSeconds)`:
-   * - If `revalidate` is provided, every caller receives the cached snapshot in `0ms`
-   *   while a deduplicated background `revalidate(context)` refreshes the store.
-   * - Otherwise (using request-scoped `next()` under `invokeAspect` structured concurrency),
-   *   one singleflight leader refreshes via `next()` (falling back to the stale snapshot on
-   *   error when `staleIfError !== false`) while all concurrent readers return the stale
-   *   snapshot immediately in `0ms` without waiting on `next()`.
-   * When omitted or `0`, raw payloads are stored directly without envelope wrapping.
    */
   readonly staleWhileRevalidateSeconds?: number | undefined;
   /**
@@ -351,7 +408,6 @@ export interface ReadCacheAspectOptions {
   readonly staleIfError?: boolean | undefined;
   /**
    * Optional out-of-band refresh loader decoupled from request-scoped `next()`.
-   * Enables `0ms` non-blocking background SWR even for the first reader under `invokeAspect`.
    */
   readonly revalidate?: ((context: AspectContext) => Promise<unknown>) | undefined;
   /** Optional Edge Runtime lifetime hook (e.g. `ctx.waitUntil`) for background `revalidate` tasks. */
@@ -387,9 +443,8 @@ function isReadCacheSwrEnvelope(value: unknown): value is ReadCacheSwrEnvelope {
 
 /**
  * Read-through cache aspect strictly scoped to read-only operations.
- * Refuses `kind === "command"` (`ASPECT_CACHE_FORBIDDEN_ON_COMMAND`) and non-GET/HEAD
- * HTTP requests (`ASPECT_CACHE_READ_ONLY_METHOD`) so writes never skip handlers or ledger checks.
- * Supports singleflight request coalescing (default `true`) and `staleWhileRevalidateSeconds`.
+ * Carries intrinsic compile-time eligibility (`allowedTargets: ["route"]`,
+ * `httpMethods: ["GET", "HEAD"]`, `readOnlyOnly: true`) and runtime fail-closed checks.
  */
 export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
   if (!Number.isFinite(options.ttlSeconds) || options.ttlSeconds <= 0) {
@@ -443,48 +498,59 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
     return tracked;
   };
 
-  return async (context, next) => {
-    if (context.kind === "command") {
-      throw new AspectExecutionError("ASPECT_CACHE_FORBIDDEN_ON_COMMAND");
-    }
-    const method = context.request?.method?.toUpperCase();
-    if (method && method !== "GET" && method !== "HEAD") {
-      throw new AspectExecutionError("ASPECT_CACHE_READ_ONLY_METHOD");
-    }
+  return defineStaticAspect(
+    {
+      effectKind: "interceptor",
+      role: "read-cache",
+      eligibility: {
+        allowedTargets: ["route"],
+        httpMethods: ["GET", "HEAD"],
+        readOnlyOnly: true,
+      },
+    },
+    async (context, next) => {
+      if (context.kind === "command") {
+        throw new AspectExecutionError("ASPECT_CACHE_FORBIDDEN_ON_COMMAND");
+      }
+      const method = (context.request?.method ?? context.target?.httpMethod)?.toUpperCase();
+      if (method && method !== "GET" && method !== "HEAD") {
+        throw new AspectExecutionError("ASPECT_CACHE_READ_ONLY_METHOD");
+      }
 
-    const cacheKey = options.keyFn(context);
-    const cached = await options.store.get(cacheKey);
-    if (cached !== undefined) {
-      if (isReadCacheSwrEnvelope(cached)) {
-        if (now() < cached.freshUntilMs) {
-          return cached.payload;
-        }
-        if (options.revalidate) {
-          const revalidateLoader = options.revalidate;
-          const bgTask = runFetch(cacheKey, () => revalidateLoader(context)).catch((error: unknown) => {
-            options.onRevalidateError?.(error, context, cacheKey);
-          });
-          options.waitUntil?.(bgTask);
-          return cached.payload;
-        }
-        if (useSingleflight && inFlight.has(cacheKey)) {
-          return cached.payload;
-        }
-        try {
-          return await runFetch(cacheKey, async () => await next());
-        } catch (error) {
-          options.onRevalidateError?.(error, context, cacheKey);
-          if (serveStaleOnError) {
+      const cacheKey = options.keyFn(context);
+      const cached = await options.store.get(cacheKey);
+      if (cached !== undefined) {
+        if (isReadCacheSwrEnvelope(cached)) {
+          if (now() < cached.freshUntilMs) {
             return cached.payload;
           }
-          throw error;
+          if (options.revalidate) {
+            const revalidateLoader = options.revalidate;
+            const bgTask = runFetch(cacheKey, () => revalidateLoader(context)).catch((error: unknown) => {
+              options.onRevalidateError?.(error, context, cacheKey);
+            });
+            options.waitUntil?.(bgTask);
+            return cached.payload;
+          }
+          if (useSingleflight && inFlight.has(cacheKey)) {
+            return cached.payload;
+          }
+          try {
+            return await runFetch(cacheKey, async () => await next());
+          } catch (error) {
+            options.onRevalidateError?.(error, context, cacheKey);
+            if (serveStaleOnError) {
+              return cached.payload;
+            }
+            throw error;
+          }
         }
+        return cached;
       }
-      return cached;
-    }
 
-    return await runFetch(cacheKey, async () => await next());
-  };
+      return await runFetch(cacheKey, async () => await next());
+    },
+  );
 }
 
 export interface PgRedisRateLimitClientLike {
@@ -604,27 +670,30 @@ export interface RedactionAspectOptions extends RedactionOptions {
  */
 export function createRedactionAspect(options: RedactionAspectOptions): Aspect {
   const redactResponse = options.redactResponse !== false;
-  return async (context, next) => {
-    const inputRedacted = redactSensitiveData(context.input, options);
-    const result = await next();
-    const resultRedacted = redactSensitiveData(result, options);
-    const combinedFields = [
-      ...inputRedacted.redactedFields.map((f) => `input.${f}`),
-      ...resultRedacted.redactedFields.map((f) => `result.${f}`),
-    ];
-    if (options.onRedactedRecord) {
-      await options.onRedactedRecord({
-        context,
-        redactedInput: inputRedacted.value,
-        redactedResult: resultRedacted.value,
-        redactedFields: combinedFields,
-      });
-    }
-    if (context.kind === "command" || !redactResponse) {
-      return result;
-    }
-    return resultRedacted.value;
-  };
+  return defineStaticAspect(
+    { effectKind: redactResponse ? "interceptor" : "observer", role: "redaction" },
+    async (context, next) => {
+      const inputRedacted = redactSensitiveData(context.input, options);
+      const result = await next();
+      const resultRedacted = redactSensitiveData(result, options);
+      const combinedFields = [
+        ...inputRedacted.redactedFields.map((f) => `input.${f}`),
+        ...resultRedacted.redactedFields.map((f) => `result.${f}`),
+      ];
+      if (options.onRedactedRecord) {
+        await options.onRedactedRecord({
+          context,
+          redactedInput: inputRedacted.value,
+          redactedResult: resultRedacted.value,
+          redactedFields: combinedFields,
+        });
+      }
+      if (context.kind === "command" || !redactResponse) {
+        return result;
+      }
+      return resultRedacted.value;
+    },
+  );
 }
 
 export type CompiledRedactorFn = (value: unknown) => {
@@ -650,31 +719,34 @@ export interface CompiledRedactorAspectOptions {
  */
 export function createCompiledRedactorAspect(options: CompiledRedactorAspectOptions): Aspect {
   const redactResponse = options.redactResponse !== false;
-  return async (context, next) => {
-    const inputRedacted = options.redactInput
-      ? options.redactInput(context.input)
-      : { value: context.input, redactedFields: [] as readonly string[] };
-    const result = await next();
-    const resultRedacted = options.redactResult
-      ? options.redactResult(result)
-      : { value: result, redactedFields: [] as readonly string[] };
-    if (options.onRedactedRecord) {
-      const combinedFields = [
-        ...inputRedacted.redactedFields.map((f) => `input.${f}`),
-        ...resultRedacted.redactedFields.map((f) => `result.${f}`),
-      ];
-      await options.onRedactedRecord({
-        context,
-        redactedInput: inputRedacted.value,
-        redactedResult: resultRedacted.value,
-        redactedFields: combinedFields,
-      });
-    }
-    if (context.kind === "command" || !redactResponse) {
-      return result;
-    }
-    return resultRedacted.value;
-  };
+  return defineStaticAspect(
+    { effectKind: redactResponse ? "interceptor" : "observer", role: "redaction" },
+    async (context, next) => {
+      const inputRedacted = options.redactInput
+        ? options.redactInput(context.input)
+        : { value: context.input, redactedFields: [] as readonly string[] };
+      const result = await next();
+      const resultRedacted = options.redactResult
+        ? options.redactResult(result)
+        : { value: result, redactedFields: [] as readonly string[] };
+      if (options.onRedactedRecord) {
+        const combinedFields = [
+          ...inputRedacted.redactedFields.map((f) => `input.${f}`),
+          ...resultRedacted.redactedFields.map((f) => `result.${f}`),
+        ];
+        await options.onRedactedRecord({
+          context,
+          redactedInput: inputRedacted.value,
+          redactedResult: resultRedacted.value,
+          redactedFields: combinedFields,
+        });
+      }
+      if (context.kind === "command" || !redactResponse) {
+        return result;
+      }
+      return resultRedacted.value;
+    },
+  );
 }
 
 export interface TimeoutAspectOptions {
@@ -690,33 +762,36 @@ export function createTimeoutAspect(options: TimeoutAspectOptions): Aspect {
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
     throw new RangeError("createTimeoutAspect: timeoutMs must be > 0");
   }
-  return async (context, next) => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let settled = false;
-    const execPromise = Promise.resolve().then(() => next()).then(
-      (res) => {
-        settled = true;
-        return res;
-      },
-      (err) => {
-        settled = true;
-        throw err;
-      },
-    );
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        if (!settled) {
-          void options.onTimeout?.(context);
-          reject(new AspectExecutionError("ASPECT_TIMEOUT"));
-        }
-      }, options.timeoutMs);
-    });
-    try {
-      return await Promise.race([execPromise, timeoutPromise]);
-    } finally {
-      if (timer !== null) clearTimeout(timer);
-    }
-  };
+  return defineStaticAspect(
+    { effectKind: "interceptor", role: "timeout" },
+    async (context, next) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let settled = false;
+      const execPromise = Promise.resolve().then(() => next()).then(
+        (res) => {
+          settled = true;
+          return res;
+        },
+        (err) => {
+          settled = true;
+          throw err;
+        },
+      );
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          if (!settled) {
+            void options.onTimeout?.(context);
+            reject(new AspectExecutionError("ASPECT_TIMEOUT"));
+          }
+        }, options.timeoutMs);
+      });
+      try {
+        return await Promise.race([execPromise, timeoutPromise]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    },
+  );
 }
 
 export interface DefaultTimingRecord {
@@ -757,29 +832,32 @@ export function resetDefaultTimingSnapshot(): void {
  * Zero-config static timing aspect suitable for `defaultAspects` in `supacloud.config.ts`.
  * Records duration into a bounded ring buffer while preserving exact return identity and errors.
  */
-export const defaultTimingAspect: Aspect = async (context, next) => {
-  const started = monotonicNowMs();
-  try {
-    const result = await next();
-    recordTimingEntry({
-      kind: context.kind,
-      name: context.name,
-      durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
-      status: "ok",
-      recordedAtMs: Date.now(),
-    });
-    return result;
-  } catch (error) {
-    recordTimingEntry({
-      kind: context.kind,
-      name: context.name,
-      durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
-      status: "error",
-      recordedAtMs: Date.now(),
-    });
-    throw error;
-  }
-};
+export const defaultTimingAspect: Aspect = defineStaticAspect(
+  { effectKind: "observer", role: "telemetry" },
+  async (context, next) => {
+    const started = monotonicNowMs();
+    try {
+      const result = await next();
+      recordTimingEntry({
+        kind: context.kind,
+        name: context.name,
+        durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
+        status: "ok",
+        recordedAtMs: Date.now(),
+      });
+      return result;
+    } catch (error) {
+      recordTimingEntry({
+        kind: context.kind,
+        name: context.name,
+        durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
+        status: "error",
+        recordedAtMs: Date.now(),
+      });
+      throw error;
+    }
+  },
+);
 
 export interface DefaultAspectLogRecord {
   readonly kind: AspectKind;
@@ -817,30 +895,33 @@ function emitDefaultAspectLog(record: DefaultAspectLogRecord): void {
  * Zero-config structured operation logging aspect suitable for `defaultAspects`.
  * Emits `{ kind, name, durationMs, status }` without mutating inputs, return identity, or thrown errors.
  */
-export const defaultStructuredLogAspect: Aspect = async (context, next) => {
-  const started = monotonicNowMs();
-  try {
-    const result = await next();
-    emitDefaultAspectLog({
-      kind: context.kind,
-      name: context.name,
-      durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
-      status: "ok",
-      recordedAtMs: Date.now(),
-    });
-    return result;
-  } catch (error) {
-    emitDefaultAspectLog({
-      kind: context.kind,
-      name: context.name,
-      durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
-      status: "error",
-      errorName: error instanceof Error ? error.name : "Error",
-      recordedAtMs: Date.now(),
-    });
-    throw error;
-  }
-};
+export const defaultStructuredLogAspect: Aspect = defineStaticAspect(
+  { effectKind: "observer", role: "telemetry" },
+  async (context, next) => {
+    const started = monotonicNowMs();
+    try {
+      const result = await next();
+      emitDefaultAspectLog({
+        kind: context.kind,
+        name: context.name,
+        durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
+        status: "ok",
+        recordedAtMs: Date.now(),
+      });
+      return result;
+    } catch (error) {
+      emitDefaultAspectLog({
+        kind: context.kind,
+        name: context.name,
+        durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
+        status: "error",
+        errorName: error instanceof Error ? error.name : "Error",
+        recordedAtMs: Date.now(),
+      });
+      throw error;
+    }
+  },
+);
 
 /** Zero-config fixed-window rate limiter preset (120 calls / 60s per operation). */
 export const defaultRateLimitAspect: Aspect = createRateLimitAspect({ limit: 120, windowMs: 60_000 });

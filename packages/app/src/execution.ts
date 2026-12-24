@@ -9,9 +9,41 @@ import { requireFeatureRequestContext } from "./feature_context";
 
 export { executionRequestId, executionTrace, observeExecution } from "./execution_observer";
 export type { ExecutionEvent, ExecutionObserver } from "./execution_observer";
-export type { Aspect, AspectContext, AspectKind, AspectNext } from "./aspect";
-export { defineOperationAspect, AspectExecutionError, invokeAspect, freezeAspectData } from "./aspect";
-export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
+export type {
+  Aspect,
+  AspectContext,
+  AspectKind,
+  AspectNext,
+  InferAspectDepValue,
+  InferAspectDepsTuple,
+  InjectableAspect,
+  InjectableAspectOptions,
+  InjectableAspectRuntimeMeta,
+  OperationAspectContext,
+  OperationAspectContract,
+  ReadonlyAspectData,
+  StaticAspectEffectKind,
+  StaticAspectEligibilityMeta,
+  StaticAspectHttpMethod,
+  StaticAspectMeta,
+  StaticAspectOrderMeta,
+  StaticAspectPrerequisiteSpec,
+  StaticAspectSemanticRole,
+  StaticAspectTargetContractMeta,
+  StaticAspectTargetMeta,
+} from "./aspect";
+export {
+  AspectExecutionError,
+  defineInjectableAspect,
+  defineOperationAspect,
+  defineStaticAspect,
+  freezeAspectData,
+  getInjectableAspectMeta,
+  getStaticAspectMeta,
+  INJECTABLE_ASPECT_META,
+  invokeAspect,
+  STATIC_ASPECT_META,
+} from "./aspect";
 
 export type ExecutionNext<Result = unknown> = () => Result | Promise<Result>;
 export type ExecutionMiddleware<Context, Result = unknown> = (

@@ -15,12 +15,12 @@ SupaCloud 的主参考固定为：**AOP 编译架构参考 Micronaut，编译期
 
 **AOT 与 JSC FTL JIT 下的双层静态代码生成准则**：Bun Native AOT（`--compile --aot`）与 JSC FTL JIT（`--compile --bytecode`）不是用来替你省掉静态代码生成的，而是**吃单态（Monomorphic）、零反射的静态代码才能在 `verifyZeroEval` 零 `eval` 约束下跑满性能**。因此：
 1. **数据热路径必须编译为静态 TypeScript**：Schema 校验器、HTTP 参数解码器、单遍 JSON 响应序列化器、静态 DI 工厂与位置直调器（`directInvokerPositional`）、PII Trie 脱敏器以及强类型 RPC/SQL 契约都在构建期展开为静态单态 TS，禁止退回多态 Schema 树解释器或反射容器。
-2. **控制流切面（AOP）坚持编译期 Fabric + 固定 `aspectPipeline`，不改写业务方法体**：不生成 `*.woven.ts` 派生类改写业务方法体；切面的选择、架构校验、偏序拓扑排序（`before`/`after`，环路报 `SC4034`）与挂载资格校验（`eligibility`，违规报 `SC4035`）全部在编译期通过统一 `fabrics` / `aspectPolicies` 完成，运行时仅执行编译期形状固定的 `aspectPipeline` 调用链。
+2. **控制流切面（AOP）坚持编译期 Fabric + 固定 `aspectPipeline`，不改写业务方法体**：不生成 `*.woven.ts` 派生类改写业务方法体；切面的内在编译期元数据（`defineStaticAspect`）、静态 DI 切面依赖注入（`defineInjectableAspect`）、层级前置切面组合（`requires`）、偏序拓扑排序（`before`/`after`，环路报 `SC4034`）、挂载资格校验（`eligibility`，违规报 `SC4035`）与目标结构契约断言（`requireTargetContract`，违规报 `SC4036`）全部在编译期完成；代码生成期发射零分配预冻结 `CompiledAspectTargetMeta`（`ctx.target`），并对非 Command 的只观测/守卫（`observer` / `guard`）路由与任务边界自动展开为单态直调链（`observe === undefined` 快速路径），同时在 `@Command` 边界完整保留递归冻结与单次执行账本不变量。
 
 | 主参考 | 实施内容 | 明确边界 |
 | --- | --- | --- |
 | Micronaut | 语义分析、依赖图校验、生成直接工厂和固定切面调用链；错误在产物生成前报告 | 不照搬 JVM 代理类或透明方法拦截 |
-| Metalama | 统一 `fabrics`（`match -> verify + weave`）、`before/after` 切面拓扑排序（`SC4034`）、目标挂载资格门禁（`SC4035`）与架构治理规则 | 只做编译期选择器治理与静态管道编排，不做任意业务方法体 AST 改写 |
+| Metalama | 统一 `fabrics`（`match -> verify + weave`）、切面内在元数据 `defineStaticAspect`、切面静态 DI `defineInjectableAspect`、预冻结目标元数据 `ctx.target`、前置切面闭包 `requires`、`before/after` 拓扑排序（`SC4034`）、挂载资格门禁（`SC4035`）与目标契约断言（`SC4036`） | 只做编译期选择器治理与静态管道编排，不做任意业务方法体 AST 改写 |
 | NestJS | 按业务功能组织 Module/Provider/Controller；模块默认私有，显式 exports/re-exports | TypeBox、HTTP policy、Effect 错误契约和 Command 沿用现有职责，不增加 RxJS 执行层 |
 | Angular | 构造参数 Token、Optional/Self/SkipSelf、root 默认值、alias/multi、作用域与销毁 | 使用静态服务端作用域；不引入 DOM injector、运行时 inject() 或隐式 scope 冒泡 |
 
@@ -120,6 +120,9 @@ Nest interceptor 再把 RxJS 加到服务端命令管线。数据库模型和策
 | 执行计划、路由注册及适配器能力校验 | `executionPlan`、`registerRoutes`、`validateExecutionManifest`；元数据不证明运行时持久化 |
 | 原始模型客户端不进入业务层 | 源导入门禁及只读/事务 facade；可信 host 仍须正确验证身份 |
 | 操作专属输入、结果与 capability | `defineOperationAspect` 通过输入/结果校验器和显式 capability 选择器推导类型；回调没有开放 services、原始 Request 或任意身份切换入口 |
+| 切面内在元数据、层级组合与目标契约 | `defineStaticAspect` 声明 `effectKind`、`role`、`order`、`eligibility`、`requires`、`requireTargetContract`（`SC4036`），消除子串正则猜测（`metalama-phase2.test.ts`） |
+| 切面静态 DI 注入与零分配 `ctx.target` | `defineInjectableAspect` 走编译期依赖图校验（`SC1002`/`SC1003`/`SC2004`/`SC5001`）并在静态作用域工厂通过 `.instantiate(...)` 绑定非枚举槽位；模块顶层预冻结 `CompiledAspectTargetMeta` 零请求期分配 |
+| 非 Command 边界单态直调展开 | 当非 Command 路由或 Job 的切面均为 `observer`/`guard` 且未传入 `observe` 时，编译为单态直调链供 Bun AOT / JSC FTL JIT 内联 |
 | Command 切面保留业务执行结果 | portable、Elysia 和编译管线都要求成功返回来自一次 next；拒绝替换结果、吞掉下游失败及捕获后继续的重复 next |
 | HTTP/Worker 模型命令模板 | `app init --template model-command`；同一 durable facade、编译切面、身份解析与原子 receipt/audit |
 

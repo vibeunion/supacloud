@@ -14,7 +14,7 @@ import type {
 import { dirname, relative, sep } from "node:path";
 import { resolveModuleBoundaries } from "./profiles";
 import { findClosestMatch } from "./util";
-import { dependencyFlags, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn } from "./di-resolution";
+import { collectModuleWovenAspects, dependencyFlags, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn } from "./di-resolution";
 import { featureTransitionForRoute, validateFeatureSpec } from "./feature";
 import { validateWebMcpInputCollisions } from "./webmcp-codegen";
 
@@ -207,6 +207,10 @@ COMPILER_DIAGNOSTIC_CODES["aspect-ineligible-target"] = {
   code: "SC4035",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4035`,
 };
+COMPILER_DIAGNOSTIC_CODES["aspect-target-contract-violation"] = {
+  code: "SC4036",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4036`,
+};
 
 interface ProviderRef {
   module: ModuleNode;
@@ -387,21 +391,142 @@ export function validateGraph(
   const routesByKey = new Map<string, { module: ModuleNode; controller: ControllerNode }>();
   const declaredRoutes: Array<{ method: string; path: string; fullPath: string; rawFullPath: string; controller: ControllerNode; module: ModuleNode; handler: string; redirectTo?: string }> = [];
 
-  function validateAspects(aspects: AspectRefNode[] | undefined, file: string, kind?: "route" | "command" | "job", name?: string): void {
+  function validateAspectDependencies(module: ModuleNode, aspect: AspectRefNode): void {
+    if (!aspect.deps || aspect.deps.length === 0) return;
+    const ownerScope: Scope = aspect.diScope ?? "application";
+    const ownerName = `Aspect ${aspect.name}`;
+    const fail = (code: string, message: string, suggestion?: string, fix?: DiagnosticFix) =>
+      error(code, message, module.file, module.line, suggestion, fix);
+    for (const [index, token] of aspect.deps.entries()) {
+      const flags = dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, token, index);
+      if (flags.self && flags.skipSelf) {
+        fail("conflicting-injection-flags", `${ownerName}: ${token} cannot use both @Self() and @SkipSelf().`);
+        continue;
+      }
+      const resolution = resolveDependency(graph, module, token, ownerScope, flags);
+      if (resolution.kind === "ambiguous") {
+        fail("ambiguous-dependency", `${ownerName}: ${token} has multiple visible providers in ${resolution.candidates.map(item => item.module.name).join(", ")}. Declare an explicit local binding.`);
+      } else if (resolution.kind === "context") {
+        if (ownerScope !== resolution.scope) {
+          fail("scope-violation", `${ownerName} (${ownerScope}) cannot inject ${resolution.scope} context ${token}.`);
+        }
+      } else if (resolution.kind === "provider") {
+        const target = resolution.target;
+        if (!scopeCanDependOn(ownerScope, target.provider.scope)) {
+          fail(
+            "scope-violation",
+            `${ownerName} (${ownerScope}) cannot depend on ${token} (${target.provider.scope}).`,
+            "Match defineInjectableAspect({ scope }) to the injected dependency scope, or inject an application-scoped port.",
+          );
+        } else if (target.module !== module && target.provider.scope !== "application") {
+          fail(
+            "cross-module-scoped-dependency",
+            `${ownerName}: ${token} belongs to the ${target.provider.scope} scope of module ${target.module.name}. Keep scoped providers in their owning feature and share an application port.`,
+          );
+        }
+      } else if (resolution.kind === "missing" && !flags.optional) {
+        const privateOwner = globalProviders.get(token);
+        if (flags.self || flags.skipSelf) {
+          fail(
+            flags.self ? "self-dependency-violation" : "skip-self-dependency-violation",
+            `${ownerName}: ${token} is not visible in ${module.name} with ${flags.self ? "@Self()" : "@SkipSelf()"}.`,
+            "Provide a binding at the selected scope or correct the dependency modifier.",
+          );
+        } else if (privateOwner) {
+          const path = relative(dirname(module.file), privateOwner.module.file).replace(/\.(tsx?|mts|cts)$/, "").split(sep).join("/");
+          fail(
+            "module-boundary",
+            `${ownerName}: ${token} from ${privateOwner.module.name} is not visible in ${module.name}.`,
+            `Import and explicitly export ${token} from ${privateOwner.module.name}.`,
+            {
+              type: "add_module_import",
+              targetFile: module.file,
+              module: privateOwner.module.name,
+              provider: token,
+              symbol: privateOwner.module.className,
+              targetModule: module.name,
+              importPath: path.startsWith(".") ? path : `./${path}`,
+            },
+          );
+        } else if (token.includes("TOKEN") || token.endsWith("Token") || (token.length > 2 && token === token.toUpperCase())) {
+          fail(
+            "missing-token-factory",
+            `InjectionToken '${token}' referenced by '${ownerName}' has no visible provider or default factory.`,
+            `Provide '${token}' in @Module({ providers: [...] }) or declare it with new InjectionToken('${token}', { factory: () => ... }).`,
+          );
+        } else {
+          fail(
+            "unresolved-token",
+            `${ownerName}: ${token} is not visible in ${module.name}.`,
+            `Provide ${token} or declare it optional in defineInjectableAspect({ deps: [{ token: ${token}, optional: true }] }).`,
+            { type: "add_provider", targetFile: module.file, token, module: module.name },
+          );
+        }
+      }
+    }
+  }
+
+  function validateAspects(
+    module: ModuleNode,
+    aspects: AspectRefNode[] | undefined,
+    file: string,
+    kind?: "route" | "command" | "job",
+    name?: string,
+  ): void {
     for (const aspect of aspects ?? []) {
       if (aspect.operation && (aspect.operation.kind !== kind || aspect.operation.name !== name)) {
         error("aspect-operation-mismatch", `Aspect ${aspect.name} targets ${aspect.operation.kind} ${aspect.operation.name}, but is bound to ${kind ?? "module"} ${name ?? "boundary"}.`, file,
           undefined, "Bind typed aspects to their exact operation; use generic functions for module-wide aspects.");
       }
+      if (aspect.diScope === "request") {
+        if (kind === "job") {
+          error(
+            "scope-violation",
+            `Aspect ${aspect.name} (request) cannot be woven onto job ${name ?? "boundary"} because background jobs execute in a job scope without an HTTP request scope.`,
+            file,
+            undefined,
+            "Use scope: 'application' or scope: 'job' in defineInjectableAspect for job-bound aspects.",
+          );
+        } else if (kind === undefined && (module.jobs?.length ?? 0) > 0) {
+          error(
+            "scope-violation",
+            `Module-wide aspect ${aspect.name} (request) cannot be applied to module ${module.name} because it declares background jobs without an HTTP request scope.`,
+            file,
+            module.line,
+            "Use scope: 'application' for module-wide aspects on modules with jobs, or bind the request-scoped aspect to routes/commands only.",
+          );
+        }
+      } else if (aspect.diScope === "job") {
+        if (kind === "route" || kind === "command") {
+          error(
+            "scope-violation",
+            `Aspect ${aspect.name} (job) cannot be woven onto ${kind} ${name ?? "boundary"} because HTTP routes and commands do not create a job scope.`,
+            file,
+            undefined,
+            "Use scope: 'application' or scope: 'request' in defineInjectableAspect for route or command aspects.",
+          );
+        } else if (kind === undefined && (module.controllers.some((c) => c.routes.length > 0) || module.commands.length > 0)) {
+          error(
+            "scope-violation",
+            `Module-wide aspect ${aspect.name} (job) cannot be applied to module ${module.name} because its routes/commands do not create a job scope.`,
+            file,
+            module.line,
+            "Use scope: 'application' for module-wide aspects, or bind the job-scoped aspect to @Job boundaries only.",
+          );
+        }
+      }
     }
   }
 
   for (const module of graph.modules) {
-    validateAspects(module.aspects, module.file);
-    for (const command of module.commands) validateAspects(command.aspects, module.file, "command", command.name);
-    for (const job of module.jobs ?? []) validateAspects(job.aspects, module.file, "job", job.name);
+    validateAspects(module, module.aspects, module.file);
+    for (const command of module.commands) validateAspects(module, command.aspects, module.file, "command", command.name);
+    for (const job of module.jobs ?? []) validateAspects(module, job.aspects, module.file, "job", job.name);
     for (const controller of module.controllers) for (const route of controller.routes) {
-      validateAspects(route.aspects, controller.file, "route", `${route.method} ${joinRoutePaths(controller.path, route.path)}`);
+      validateAspects(module, route.aspects, controller.file, "route", `${route.method} ${joinRoutePaths(controller.path, route.path)}`);
+    }
+    for (const aspect of collectModuleWovenAspects(module)) {
+      validateAspectDependencies(module, aspect);
     }
     if (module.featureSpec) {
       for (const diagnostic of validateFeatureSpec(module.featureSpec, module)) {
@@ -1158,6 +1283,9 @@ export function validateGraph(
       for (const d of p.skipSelfDeps ?? []) referencedTokens.add(d);
       for (const d of p.hostDeps ?? []) referencedTokens.add(d);
       if (p.useExisting) referencedTokens.add(p.useExisting);
+    }
+    for (const aspect of collectModuleWovenAspects(mod)) {
+      for (const d of aspect.deps ?? []) referencedTokens.add(d);
     }
   }
 
