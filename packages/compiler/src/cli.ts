@@ -44,7 +44,7 @@ import { readEnvironmentBindingsFile } from "./environment-bindings-file";
 import { createDeliveryExecutionContextPack, DeliveryContextError } from "./delivery-context";
 import { watchProject } from "./watch";
 import type { Diagnostic, ModuleBoundaryPresetName } from "./types";
-import { compileOptionsFromConfig, loadSupacloudConfig, resolveSupacloudConfig } from "./config";
+import { compileOptionsFromConfig, loadSupacloudConfig, lowerFabricsConfig, resolveSupacloudConfig } from "./config";
 import { applyDiagnosticFix } from "./fixes";
 import { runPreviewFixCommand } from "./preview-fix-cli";
 import { runReleaseEvidenceCommand } from "./release-evidence-cli";
@@ -819,11 +819,19 @@ async function run(): Promise<void> {
       compileDefaults.effect,
       resolvedOut,
     );
+    const loweredPolicies = compileDefaults.fabrics
+      ? lowerFabricsConfig(compileDefaults.fabrics).aspectPolicies
+      : [];
+    const seenPolicyIds = new Set((compileDefaults.aspectPolicies ?? []).map((p) => p.id));
+    const effectivePolicies = [
+      ...(compileDefaults.aspectPolicies ?? []),
+      ...loweredPolicies.filter((p) => !seenPolicyIds.has(p.id)),
+    ];
     const woven = await resolveDefaultAspects(
       raw,
       compileDefaults.defaultAspects,
       resolvedRoot,
-      compileDefaults.aspectPolicies,
+      effectivePolicies,
       compileDefaults.aspectRules,
     );
     return {
@@ -1082,6 +1090,7 @@ async function run(): Promise<void> {
   } else if (command === "context") {
     if (!query) {
       console.error("Error: context requires a module or owned symbol name");
+      process.exitCode = 1;
       process.exit(1);
     }
     try {
@@ -1154,6 +1163,7 @@ async function run(): Promise<void> {
           ...(compileDefaults.defaultAspects ? { defaultAspects: compileDefaults.defaultAspects } : {}),
           ...(compileDefaults.aspectPolicies ? { aspectPolicies: compileDefaults.aspectPolicies } : {}),
           ...(compileDefaults.aspectRules ? { aspectRules: compileDefaults.aspectRules } : {}),
+          ...(compileDefaults.fabrics ? { fabrics: compileDefaults.fabrics } : {}),
           dryRun,
           stripConfigPolicies: stripConfig,
         });

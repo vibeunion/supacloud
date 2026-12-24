@@ -412,6 +412,46 @@ export class OrdersModule {}
     expect(nextConfig).not.toContain("defaultAspects");
     expect(nextConfig).not.toContain("fabrics");
 
+    // CLI aspects --materialize forwards fabrics weave policies from supacloud.config.ts
+    await Bun.write(
+      join(src, "orders.module.ts"),
+      `import { Module, Controller, Get } from "./runtime";
+
+@Controller("/orders")
+export class OrdersController {
+  @Get("/", { auth: "public" })
+  list() { return []; }
+}
+
+@Module({ name: "orders", controllers: [OrdersController] })
+export class OrdersModule {}
+`,
+    );
+    await Bun.write(
+      join(dir, "supacloud.config.ts"),
+      `export default {
+  root: "src",
+  outDir: "generated",
+  fabrics: [
+    {
+      id: "orders-fabric",
+      match: { modules: ["orders"] },
+      weave: [{ target: "route", aspect: { name: "auditTraceAspect", from: "./src/aspects" } }],
+    },
+  ],
+};
+`,
+    );
+    const cliMatProc = Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "cli.ts"), "aspects", src, "--materialize", "--strip-config", "--write", "--json"],
+      { cwd: dir, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(cliMatProc.exitCode).toBe(0);
+    const cliMatJson = JSON.parse(new TextDecoder().decode(cliMatProc.stdout)) as { operationsMaterialized: number };
+    expect(cliMatJson.operationsMaterialized).toBe(1);
+    expect(await readFile(join(src, "orders.module.ts"), "utf8")).toContain("aspects: [auditTraceAspect]");
+    expect(await readFile(join(dir, "supacloud.config.ts"), "utf8")).not.toContain("fabrics");
+
     // Re-check project with zero implicit policies
     const compiled = await compileProject({
       rootDir: src,
