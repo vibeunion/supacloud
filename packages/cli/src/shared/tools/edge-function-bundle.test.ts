@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bundleEdgeFunction } from "./edge-function-bundle";
+import { bundleEdgeFunction, bundleEdgeFunctionWithMetadata } from "./edge-function-bundle";
 
 async function fixture(source: string): Promise<{ directory: string; entrypoint: string }> {
     const directory = await mkdtemp(join(tmpdir(), "supacloud-edge-bundle-"));
@@ -43,6 +43,25 @@ test("rejects computed dynamic imports before staging", async () => {
 
 test("keeps Bun builtins available", async () => {
     const f = await fixture('import { sql } from "bun";\nexport default { fetch: () => new Response(String(typeof sql)) };\n');
-    const code = await bundleEdgeFunction(f.entrypoint, "bun-builtin", f.directory);
-    expect(code).toContain("bun");
+    try {
+        const code = await bundleEdgeFunction(f.entrypoint, "bun-builtin", f.directory);
+        expect(code).toContain("bun");
+    } finally {
+        await rm(f.directory, { recursive: true, force: true });
+    }
+});
+
+test("enforces zero-eval by default and records legacyAllowEval opt-out metadata", async () => {
+    const f = await fixture('const fn = new Function("return 7");\nexport default { fetch: () => new Response(String(fn())) };\n');
+    try {
+        await expect(bundleEdgeFunction(f.entrypoint, "eval-fn", f.directory))
+            .rejects.toThrow(/new Function/);
+        const legacy = await bundleEdgeFunctionWithMetadata(f.entrypoint, "eval-fn", f.directory, {
+            legacyAllowEval: true,
+        });
+        expect(legacy.zeroEvalVerified).toBe(false);
+        expect(legacy.legacyEvalOptOut).toBe(true);
+    } finally {
+        await rm(f.directory, { recursive: true, force: true });
+    }
 });

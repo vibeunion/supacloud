@@ -22,4 +22,53 @@ describe("edge runtime CLI", () => {
     });
     expect(parseEdgeRuntimeCli(["--version", "--unknown"]).kind).toBe("error");
   });
+
+  test("static CLI entrypoint runs --version without server startup side effects and passes zero-eval / zero-dynamic-import bundle verification", async () => {
+    const { existsSync } = await import("node:fs");
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "edge-cli-zero-eval-"));
+    try {
+      const uncreatedBase = join(dir, "never-created-functions-base");
+      const cliPath = join(import.meta.dir, "cli.ts");
+      const child = Bun.spawn([process.execPath, "--no-env-file", cliPath, "--version"], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? dir,
+          TMPDIR: dir,
+          EDGE_FUNCTIONS_BASE_DIR: uncreatedBase,
+          EDGE_FUNCTIONS_DIR: join(uncreatedBase, "tenants"),
+          EDGE_INTERNAL_TOKEN: "test-internal-token-with-sufficient-entropy-12345",
+        },
+      });
+      const [exitCode, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect(exitCode).toBe(0);
+      expect(stdout.trim()).toBe(`supacloud-edge-runtime ${packageMetadata.version}`);
+      expect(stderr).toBe("");
+      expect(existsSync(uncreatedBase)).toBe(false);
+
+      // Bundle cli.ts + server.ts HTTP router control plane and verify zero eval / zero dynamic import()
+      const built = await Bun.build({
+        entrypoints: [cliPath],
+        target: "bun",
+        format: "esm",
+        minify: false,
+      });
+      expect(built.success).toBe(true);
+      const jsText = await built.outputs[0]!.text();
+      expect(/\bnew\s+Function\s*\(/u.test(jsText)).toBe(false);
+      expect(/(?<![.$\w])eval\s*\(/u.test(jsText)).toBe(false);
+      expect(/(?<![.$\w])import\s*\(/u.test(jsText)).toBe(false);
+      expect(/\bfrom\s*["']bun:ffi["']/u.test(jsText)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

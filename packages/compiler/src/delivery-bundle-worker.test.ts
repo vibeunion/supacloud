@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bundleDeliveryTargetInProcess } from "./delivery-bundle";
 
 const worker = join(import.meta.dir, "delivery-bundle-worker.ts");
 
@@ -76,3 +77,31 @@ test("isolated bundle children are reaped on cancellation and caller termination
     }
   } finally { await rm(project, { recursive: true, force: true }); }
 }, 30_000);
+
+test("delivery bundle enforces disallowEval by default even on legacy @supacloud/elysia comments and stamps explicit opt-out metadata", async () => {
+  const project = await mkdtemp(join(tmpdir(), "delivery-zero-eval-"));
+  try {
+    const cleanCode = `export default { fetch() { return new Response("ok"); } };\n`;
+    const cleanBundle = await bundleDeliveryTargetInProcess("http", cleanCode, project, project, {});
+    expect(cleanBundle.files.has("bundle/index.js")).toBe(true);
+    expect(cleanBundle.files.has("bundle/legacy-eval-opt-out.json")).toBe(false);
+
+    // Even if code mentions @supacloud/elysia, runtime eval / new Function must fail closed by default.
+    const evalCode = `// @supacloud/elysia legacy marker\nconst dyn = new Function("a", "return a + 1");\nexport default { fetch() { return new Response(String(dyn(1))); } };\n`;
+    await expect(
+      bundleDeliveryTargetInProcess("http", evalCode, project, project, {}),
+    ).rejects.toThrow(/new Function/);
+
+    // Explicit legacyAllowRuntimeEval opt-out is required and recorded into bundle metadata.
+    const optedOut = await bundleDeliveryTargetInProcess("http", evalCode, project, project, {
+      build: { legacyAllowRuntimeEval: true },
+    });
+    expect(optedOut.files.has("bundle/legacy-eval-opt-out.json")).toBe(true);
+    const metadata = JSON.parse(
+      new TextDecoder().decode(optedOut.files.get("bundle/legacy-eval-opt-out.json")!),
+    ) as { zeroEvalVerified: boolean; legacyAllowRuntimeEval: boolean };
+    expect(metadata).toEqual({ zeroEvalVerified: false, legacyAllowRuntimeEval: true });
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});

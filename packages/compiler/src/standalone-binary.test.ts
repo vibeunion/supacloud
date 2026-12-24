@@ -10,6 +10,7 @@ import {
   assertCompatibleRuntimeAbi,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
+  compileSupacloudCompilerBinary,
   detectHostRuntimeAbi,
   probeBunToolchainAbi,
 } from "./standalone-binary";
@@ -290,4 +291,18 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       await rm(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("compileSupacloudCompilerBinary restricts supacloudc to bytecode mode only", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloudc-mode-guard-"));
+    try {
+      await expect(
+        compileSupacloudCompilerBinary({
+          outfile: join(dir, "supacloudc"),
+          ...({ mode: "aot" } as unknown as { mode?: "bytecode" }),
+        }),
+      ).rejects.toThrow(/supports only mode="bytecode"/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
