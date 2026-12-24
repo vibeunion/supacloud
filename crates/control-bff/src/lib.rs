@@ -903,6 +903,14 @@ pub fn build_control_bff_router(state: Arc<ControlBffState>) -> Router {
             get(vertical_domains::get_project_health),
         )
         .route(
+            "/v1/storage/image-transform/health",
+            get(auth_and_functions::proxy_storage_legacy_compat),
+        )
+        .route(
+            "/v1/storage/{project_ref}/transform/{*rest}",
+            any(auth_and_functions::proxy_storage_legacy_compat).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
             "/storage/v1",
             any(auth_and_functions::proxy_dataplane_compat).layer(DefaultBodyLimit::disable()),
         )
