@@ -201,9 +201,16 @@ test('workflow routes original outputs through the fail-closed resolver', () => 
   assert.match(workflow, /id: release\n\s+env:/);
   assert.match(workflow, /RELEASE_ACTION_OUTCOME: \$\{\{ steps\.release-action\.outcome \}\}/);
   assert.match(workflow, /resolve-release-outputs\.mjs --plan/);
-  assert.match(workflow, /skip-github-release: \$\{\{ steps\.release_plan\.outputs\.create != 'true' \}\}/);
+  assert.match(workflow, /skip-github-release: \$\{\{ needs\.plan\.outputs\.create != 'true' \}\}/);
   assert.match(workflow, /git fetch origin --tags/);
   assert.match(workflow, /node .github\/scripts\/resolve-release-outputs.mjs/);
+});
+
+test('release merges and manual recoveries cannot be cancelled by queued ordinary pushes', () => {
+  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(workflow, /^concurrency:/m);
+  assert.match(workflow, /  plan:\n[\s\S]*?protected: \$\{\{ steps\.release_plan\.outputs\.create == 'true' \|\| github\.event_name == 'workflow_dispatch' \}\}/);
+  assert.match(workflow, /  release-please:\n    needs: plan\n[\s\S]*?concurrency:\n      group: release-please-\$\{\{ needs\.plan\.outputs\.protected == 'true' && 'protected' \|\| 'updates' \}\}-\$\{\{ github\.ref \}\}\n      cancel-in-progress: \$\{\{ needs\.plan\.outputs\.protected != 'true' \}\}/);
 });
 
 test('npm publication cannot bypass a failed identity guard, including explicit retries', () => {
