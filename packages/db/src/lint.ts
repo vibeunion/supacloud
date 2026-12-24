@@ -213,6 +213,7 @@ export async function lintSqlAst(sql: string, file: string): Promise<{
       const options = stmt.CreateFunctionStmt.options ?? [];
       let isSecDef = false;
       let hasSearchPath = false;
+      let securityLocation: number | undefined;
       for (const opt of options) {
         if (!('DefElem' in opt)) continue;
         const defname = (opt.DefElem.defname ?? '').toLowerCase();
@@ -221,7 +222,10 @@ export async function lintSqlAst(sql: string, file: string): Promise<{
           const boolVal =
             (arg && 'Boolean' in arg && arg.Boolean.boolval === true)
             || (arg && 'Integer' in arg && arg.Integer.ival === 1);
-          if (boolVal) isSecDef = true;
+          if (boolVal) {
+            isSecDef = true;
+            securityLocation = opt.DefElem.location;
+          }
         } else if (defname === 'set' && opt.DefElem.arg && 'VariableSetStmt' in opt.DefElem.arg) {
           if ((opt.DefElem.arg.VariableSetStmt.name ?? '').toLowerCase() === 'search_path') {
             hasSearchPath = true;
@@ -234,7 +238,7 @@ export async function lintSqlAst(sql: string, file: string): Promise<{
           code: 'definer-no-search-path',
           message: 'security definer 函数必须显式 set search_path，避免 search_path 劫持',
           file,
-          line: stmtLine,
+          line: byteOffsetToLine(buf, securityLocation ?? rawStmt.stmt_location),
         });
       }
       continue;
