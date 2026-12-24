@@ -36,10 +36,6 @@ on:
         default: ""
         type: string
 
-concurrency:
-  group: release-please-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
   contents: write
   pull-requests: write
@@ -48,8 +44,34 @@ permissions:
   actions: write
 
 jobs:
-  release-please:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      create: ${{ steps.release_plan.outputs.create }}
+      # Release merges and manual recoveries must never be cancelled by a
+      # queued ordinary push. Ordinary pushes only update the release PR and
+      # can safely supersede each other, but GitHub drops a pending run when a
+      # newer pending run enters the same concurrency group.
+      protected: ${{ steps.release_plan.outputs.create == 'true' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Checkout recovery control scripts
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check whether this is the exact release merge
+        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
+        id: release_plan
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+        run: node .github/scripts/resolve-release-outputs.mjs --plan
+
+  release-please:
+    needs: plan
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-please-${{ needs.plan.outputs.protected == 'true' && 'protected' || 'updates' }}-${{ github.ref }}
+      cancel-in-progress: ${{ needs.plan.outputs.protected != 'true' }}
     outputs:
       releases_created: ${{ steps.release.outputs.releases_created }}
       management_api_released: ${{ steps.recovery.outputs.tag != '' && 'true' || steps.release.outputs['crates/platformd--release_created'] }}
@@ -101,13 +123,6 @@ jobs:
           RELEASE_TAG: ${{ inputs.recover_edge_runtime_tag }}
         run: node .github/scripts/recover-edge-runtime-release.mjs
 
-      - name: Check whether this is the exact release merge
-        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
-        id: release_plan
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
-        run: node .github/scripts/resolve-release-outputs.mjs --plan
-
       - uses: googleapis/release-please-action@v5
         if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
         id: release-action
@@ -118,7 +133,7 @@ jobs:
           manifest-file: .release-please-manifest.json
           # Ordinary pushes may update the release PR, but must not tag an
           # earlier merge that this run cannot attest as its source.
-          skip-github-release: ${{ steps.release_plan.outputs.create != 'true' }}
+          skip-github-release: ${{ needs.plan.outputs.create != 'true' }}
 
       - name: Resolve release outputs after partial creation
         if: ${{ !cancelled() && steps.release-action.outcome != 'skipped' }}
