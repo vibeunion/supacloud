@@ -195,15 +195,13 @@ jobs:
           OUT_DIR=dist/image-amd64 \
             SUPACLOUD_IMAGE_TARGET=x86_64-unknown-linux-gnu \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-amd64 \
-            bash scripts/build_supacloud_image.sh --all
+            bash scripts/build_supacloud_image.sh
           OUT_DIR=dist/image-arm64 \
             SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-gnu \
             SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-arm64 \
-            bash scripts/build_supacloud_image.sh --all
+            bash scripts/build_supacloud_image.sh
           cp dist/image-amd64/supacloud-image-linux-amd64 dist/
-          cp dist/image-amd64/supacloud-image-onnx-linux-amd64 dist/
           cp dist/image-arm64/supacloud-image-linux-arm64 dist/
-          cp dist/image-arm64/supacloud-image-onnx-linux-arm64 dist/
           rm -rf dist/image-amd64 dist/image-arm64
           OUT_DIR=dist/realtime-amd64 \
             SUPACLOUD_REALTIME_GATEWAY_TARGET=x86_64-unknown-linux-gnu \
@@ -239,6 +237,13 @@ jobs:
           ln -f dist/supacloud-platformd-linux-arm64 dist/supacloud-linux-arm64
           chmod 0755 dist/supacloud-*
 
+      - name: Build ONNX image binaries in a glibc-compatible container
+        run: |
+          set -euo pipefail
+          OUT_DIR="$PWD/dist" bash scripts/build_supacloud_image_onnx_container.sh \
+            x86_64-unknown-linux-gnu supacloud-image-onnx-linux-amd64 \
+            aarch64-unknown-linux-gnu supacloud-image-onnx-linux-arm64
+
       - name: Build Pingap Edge Gateway binaries (glibc 2.28 baseline)
         env:
           SUPACLOUD_USE_ZIGBUILD: "true"
@@ -247,6 +252,9 @@ jobs:
 
       - name: Verify GLIBC <= 2.28 baseline on release binaries
         run: bash scripts/check_glibc_baseline.sh --max-glibc 2.28 --skip-pattern '*onnx*' dist
+
+      - name: Verify ONNX image binaries <= GLIBC 2.34 baseline
+        run: bash scripts/check_glibc_baseline.sh --max-glibc 2.34 dist/supacloud-image-onnx-linux-amd64 dist/supacloud-image-onnx-linux-arm64
 
       - name: Remove auxiliary checksum files before release staging
         run: rm -f dist/SHA256SUMS.rust-ops dist/SHA256SUMS.edge-gateway

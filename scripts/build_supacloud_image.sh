@@ -74,7 +74,7 @@ build_variant() {
     echo "=> Building ${outfile} (release, variant=${variant})..."
     supacloud_cargo_build "$TARGET" --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" ${extra_args[@]+"${extra_args[@]}"}
     local target_bin
-    target_bin="$(supacloud_target_bin_path "${SCRIPT_DIR}/crates/target" "${CRATE_DIR}/target" "$TARGET" "release" "supacloud-image")"
+    target_bin="$(supacloud_target_bin_path "${CARGO_TARGET_DIR:-${SCRIPT_DIR}/crates/target}" "${CRATE_DIR}/target" "$TARGET" "release" "supacloud-image")"
 
     if [[ ! -f "$target_bin" ]]; then
         echo "Build output not found at ${target_bin}" >&2
