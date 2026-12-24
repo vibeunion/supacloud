@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.76.3](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.2...web-console-v0.76.3) (2026-12-24)
+
+
+### Miscellaneous Chores
+
+* **standalone:** remove legacy @supacloud/lite CLI wrappers, aliases, and stale docs ([#3412](https://github.com/vibeunion/supacloud/issues/3412)) ([3a2f8a1](https://github.com/vibeunion/supacloud/commit/3a2f8a1a363db5281f4896948083b22bc8564849))
+
 ## [0.76.2](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.1...web-console-v0.76.2) (2026-12-22)
 
 

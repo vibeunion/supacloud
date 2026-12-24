@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.15.0](https://github.com/vibeunion/supacloud/compare/testing-v0.14.0...testing-v0.15.0) (2026-12-24)
+
+
+### Features
+
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **testing:** use static fs import so source boundary baseline passes ([#3411](https://github.com/vibeunion/supacloud/issues/3411)) ([a7055ca](https://github.com/vibeunion/supacloud/commit/a7055cae5ea4c6e235ed69a739cf93f098675f29))
+
 ## [0.14.0](https://github.com/vibeunion/supacloud/compare/testing-v0.13.1...testing-v0.14.0) (2026-12-21)
 
 

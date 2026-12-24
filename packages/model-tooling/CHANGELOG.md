@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.1](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.4.0...model-tooling-v0.4.1) (2026-12-24)
+
+
+### Miscellaneous Chores
+
+* **compiler:** migrate migration-policy, consumer verification, and model-tooling to @supacloud/host ([#3382](https://github.com/vibeunion/supacloud/issues/3382)) ([5db2008](https://github.com/vibeunion/supacloud/commit/5db200871766fc6b355e426759487c95b0a226c2))
+* **deps:** align transitive hono lockfiles and benchmark version metadata ([#3418](https://github.com/vibeunion/supacloud/issues/3418)) ([f11b3af](https://github.com/vibeunion/supacloud/commit/f11b3af5b507a5c7e001bd5ba61e5f778c91b84b))
+
 ## [0.4.0](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.3.0...model-tooling-v0.4.0) (2026-12-21)
 
 

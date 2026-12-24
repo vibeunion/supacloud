@@ -14,6 +14,27 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.156.0](https://github.com/vibeunion/supacloud/compare/cli-v0.155.4...cli-v0.156.0) (2026-12-24)
+
+
+### Features
+
+* **ai-gateway:** add declarative provider, MCP guard, async batch usage sink, CLI schema, and PG ledger contracts ([#3397](https://github.com/vibeunion/supacloud/issues/3397)) ([673f309](https://github.com/vibeunion/supacloud/commit/673f309ae8b8ca2a84f0baaabf8de3f60eab4c36))
+* **control-bff,opsd,pingap-edge:** support native application runtime deployment and cutover ([#3414](https://github.com/vibeunion/supacloud/issues/3414)) ([0c01df7](https://github.com/vibeunion/supacloud/commit/0c01df742c55125e29641739e2cce4a1e8614b76))
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#3384](https://github.com/vibeunion/supacloud/issues/3384)) ([eccdd15](https://github.com/vibeunion/supacloud/commit/eccdd155db4f4e6e16c9f1cd7a2eb98246552efd))
+* **cli:** verify post-activation runtime readiness and self-heal APPLICATION_DEPLOY_PLAN_UNVERIFIED ([#3413](https://github.com/vibeunion/supacloud/issues/3413)) ([e50caff](https://github.com/vibeunion/supacloud/commit/e50caff965397beb4c9195ce0967d4b030929bc6))
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
+
+### Miscellaneous Chores
+
+* **standalone:** remove legacy @supacloud/lite CLI wrappers, aliases, and stale docs ([#3412](https://github.com/vibeunion/supacloud/issues/3412)) ([3a2f8a1](https://github.com/vibeunion/supacloud/commit/3a2f8a1a363db5281f4896948083b22bc8564849))
+
 ## [0.155.4](https://github.com/vibeunion/supacloud/compare/cli-v0.155.3...cli-v0.155.4) (2026-12-22)
 
 
