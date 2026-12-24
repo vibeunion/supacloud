@@ -213,6 +213,11 @@ test('release merges and manual recoveries cannot be cancelled by queued ordinar
   assert.match(workflow, /  release-please:\n    needs: plan\n[\s\S]*?concurrency:\n      group: release-please-\$\{\{ needs\.plan\.outputs\.protected == 'true' && 'protected' \|\| 'updates' \}\}-\$\{\{ github\.ref \}\}\n      cancel-in-progress: \$\{\{ needs\.plan\.outputs\.protected != 'true' \}\}/);
 });
 
+test('explicit npm recovery skips release-please-action', () => {
+  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /if: \$\{\{ inputs\.recover_npm != true && inputs\.recover_management_tag == ''/);
+});
+
 test('npm publication cannot bypass a failed identity guard, including explicit retries', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
   const npm = workflow.slice(workflow.indexOf('  publish-npm:'), workflow.indexOf('  sync-supacloud-dependencies:'));
