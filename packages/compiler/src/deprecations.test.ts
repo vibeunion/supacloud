@@ -44,7 +44,7 @@ describe("compiler deprecation registry and version-gated auto-retirement", () =
     expect(strictActive.stage).toBe("active-warning");
     expect(strictActive.severity).toBe("error");
 
-    const retired = evaluateDeprecationLifecycle(entry, { compilerVersion: "0.97.0" });
+    const retired = evaluateDeprecationLifecycle(entry, { compilerVersion: entry.removeIn });
     expect(retired.stage).toBe("auto-retired");
     expect(retired.severity).toBe("error");
   });
@@ -62,13 +62,14 @@ describe("compiler deprecation registry and version-gated auto-retirement", () =
     expect(findOverdueDeprecations("0.94.0")).toEqual([]);
     expect(findOverdueDeprecations("0.95.0")).toEqual([]);
     expect(findOverdueDeprecations("0.96.0")).toEqual([]);
-    expect(findOverdueDeprecations("0.97.0").map((item) => item.errorCode)).toEqual([
+    expect(findOverdueDeprecations("0.97.0")).toEqual([]);
+    expect(findOverdueDeprecations("0.98.0").map((item) => item.errorCode)).toEqual([
       "SC9001",
       "SC9002",
       "SC9003",
       "SC9005",
     ]);
-    expect(findOverdueDeprecations("0.98.0").map((item) => item.errorCode)).toEqual([
+    expect(findOverdueDeprecations("0.99.0").map((item) => item.errorCode)).toEqual([
       "SC9001",
       "SC9002",
       "SC9003",
