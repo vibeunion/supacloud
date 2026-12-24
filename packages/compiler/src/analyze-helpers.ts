@@ -1096,10 +1096,25 @@ async function isInvokedStaticAspectFactoryInitializer(
   if (!ts.isCallExpression(unwrapped)) return { ok: false };
   const callee = unwrapSyntaxOnlyAspectExpr(unwrapped.expression);
   if (!ts.isIdentifier(callee)) return { ok: false };
+  const origin = await apiOrigin(unwrapped.expression, ctx.checker);
+  if (
+    origin !== undefined
+    && (origin.module === "@supacloud/app" || origin.module.startsWith("@supacloud/app/"))
+    && !BUILTIN_ASPECT_FACTORY_NAMES.has(origin.name)
+  ) {
+    return { ok: false };
+  }
   for (const cand of await resolveDeclaration(callee, ctx)) {
     const builtinImp = resolveBuiltinAppImportSpecifier(cand);
+    if (builtinImp !== undefined && !BUILTIN_ASPECT_FACTORY_NAMES.has(builtinImp.exportedName)) {
+      continue;
+    }
+    const isExternalPkgFile =
+      cand.getSourceFile().isDeclarationFile
+      || !isProjectSourcePath(cand.getSourceFile().fileName, ctx.rootDir);
     const isFactoryVar =
-      ts.isVariableDeclaration(cand)
+      !isExternalPkgFile
+      && ts.isVariableDeclaration(cand)
       && ts.isVariableDeclarationList(cand.parent)
       && (cand.parent.flags & ts.NodeFlags.Const) !== 0
       && cand.initializer !== undefined
@@ -1108,12 +1123,11 @@ async function isInvokedStaticAspectFactoryInitializer(
         || ts.isArrowFunction(cand.initializer)
         || ts.isFunctionExpression(cand.initializer)
       );
-    const isFactoryFn = ts.isFunctionDeclaration(cand)
-      && cand.name?.text !== "defineOperationAspect";
+    const isFactoryFn = !isExternalPkgFile && ts.isFunctionDeclaration(cand);
     const isLibraryFactory =
       (builtinImp !== undefined && BUILTIN_ASPECT_FACTORY_NAMES.has(builtinImp.exportedName))
       || (
-        cand.getSourceFile().isDeclarationFile
+        isExternalPkgFile
         && (
           (ts.isFunctionDeclaration(cand) && cand.name !== undefined && BUILTIN_ASPECT_FACTORY_NAMES.has(cand.name.text))
           || (
@@ -1386,66 +1400,80 @@ export async function parseSingleAspectElement(
     let factoryDeclaration: ts.Declaration | undefined;
     let builtinFactoryImport: { readonly exportedName: string; readonly moduleSpecifier: string } | undefined;
     let calledNonFactoryAspect = false;
-    for (const candidate of await resolveDeclaration(callee, ctx)) {
-      const builtinImp = resolveBuiltinAppImportSpecifier(candidate);
-      if (builtinImp) {
-        if (BUILTIN_ASPECT_FACTORY_NAMES.has(builtinImp.exportedName)) {
-          builtinFactoryImport = builtinImp;
-          break;
+    const origin = await apiOrigin(element.expression, ctx.checker);
+    if (
+      origin !== undefined
+      && (origin.module === "@supacloud/app" || origin.module.startsWith("@supacloud/app/"))
+      && !BUILTIN_ASPECT_FACTORY_NAMES.has(origin.name)
+      && BUILTIN_ASPECT_INTRINSIC_META[origin.name] !== undefined
+    ) {
+      calledNonFactoryAspect = true;
+    }
+    if (!calledNonFactoryAspect) {
+      for (const candidate of await resolveDeclaration(callee, ctx)) {
+        const builtinImp = resolveBuiltinAppImportSpecifier(candidate);
+        if (builtinImp) {
+          if (BUILTIN_ASPECT_FACTORY_NAMES.has(builtinImp.exportedName)) {
+            builtinFactoryImport = builtinImp;
+            break;
+          }
+          if (BUILTIN_ASPECT_INTRINSIC_META[builtinImp.exportedName] !== undefined) {
+            calledNonFactoryAspect = true;
+            break;
+          }
         }
-        if (BUILTIN_ASPECT_INTRINSIC_META[builtinImp.exportedName] !== undefined) {
-          calledNonFactoryAspect = true;
-          break;
-        }
-      }
-      if (
-        ts.isVariableDeclaration(candidate)
-        && ts.isVariableDeclarationList(candidate.parent)
-        && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
-        && candidate.initializer !== undefined
-      ) {
+        const isExternalPkgFile =
+          candidate.getSourceFile().isDeclarationFile
+          || !isProjectSourcePath(candidate.getSourceFile().fileName, ctx.rootDir);
         if (
-          isStaticAspectBuilderCall(candidate.initializer)
-          || (await operationAspectContract(candidate.initializer, ctx.checker)) !== undefined
+          ts.isVariableDeclaration(candidate)
+          && ts.isVariableDeclarationList(candidate.parent)
+          && (candidate.parent.flags & ts.NodeFlags.Const) !== 0
+          && candidate.initializer !== undefined
         ) {
-          calledNonFactoryAspect = true;
-          break;
+          if (
+            isStaticAspectBuilderCall(candidate.initializer)
+            || (await operationAspectContract(candidate.initializer, ctx.checker)) !== undefined
+          ) {
+            calledNonFactoryAspect = true;
+            break;
+          }
+          if (
+            isStaticAspectFactoryBuilderCall(candidate.initializer)
+            || ts.isArrowFunction(candidate.initializer)
+            || ts.isFunctionExpression(candidate.initializer)
+          ) {
+            factoryDeclaration = candidate;
+            break;
+          }
         }
-        if (
-          isStaticAspectFactoryBuilderCall(candidate.initializer)
-          || ts.isArrowFunction(candidate.initializer)
-          || ts.isFunctionExpression(candidate.initializer)
-        ) {
+        if (!isExternalPkgFile && ts.isFunctionDeclaration(candidate)) {
           factoryDeclaration = candidate;
           break;
         }
-      }
-      if (!candidate.getSourceFile().isDeclarationFile && ts.isFunctionDeclaration(candidate)) {
-        factoryDeclaration = candidate;
-        break;
-      }
-      if (candidate.getSourceFile().isDeclarationFile) {
-        const symName = ts.isFunctionDeclaration(candidate)
-          ? candidate.name?.text
-          : ts.isVariableDeclaration(candidate)
-            ? variableName(candidate)
-            : undefined;
-        if (
-          symName
-          && !BUILTIN_ASPECT_FACTORY_NAMES.has(symName)
-          && BUILTIN_ASPECT_INTRINSIC_META[symName] !== undefined
-        ) {
-          calledNonFactoryAspect = true;
-          break;
-        }
-        const typeStr = ts.isVariableDeclaration(candidate) && candidate.type ? nodeText(candidate.type) : "";
-        if (
-          (symName && BUILTIN_ASPECT_FACTORY_NAMES.has(symName))
-          || /\bStaticAspectFactory\b/.test(typeStr)
-          || (ts.isFunctionDeclaration(candidate) && candidate.type !== undefined && /\b(?:Route|Command|Job)?Aspect\b/.test(nodeText(candidate.type)))
-        ) {
-          factoryDeclaration = candidate;
-          break;
+        if (isExternalPkgFile) {
+          const symName = ts.isFunctionDeclaration(candidate)
+            ? candidate.name?.text
+            : ts.isVariableDeclaration(candidate)
+              ? variableName(candidate)
+              : undefined;
+          if (
+            symName
+            && !BUILTIN_ASPECT_FACTORY_NAMES.has(symName)
+            && BUILTIN_ASPECT_INTRINSIC_META[symName] !== undefined
+          ) {
+            calledNonFactoryAspect = true;
+            break;
+          }
+          const typeStr = ts.isVariableDeclaration(candidate) && candidate.type ? nodeText(candidate.type) : "";
+          if (
+            (symName && BUILTIN_ASPECT_FACTORY_NAMES.has(symName))
+            || /\bStaticAspectFactory\b/.test(typeStr)
+            || (ts.isFunctionDeclaration(candidate) && candidate.type !== undefined && /\b(?:Route|Command|Job)?Aspect\b/.test(nodeText(candidate.type)))
+          ) {
+            factoryDeclaration = candidate;
+            break;
+          }
         }
       }
     }
