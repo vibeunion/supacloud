@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+/** @param {string} path */
+export function isSupportedReleasePath(path) {
+  return /^(?:packages|crates)\/[a-z0-9-]+$/.test(path);
+}
+
 /**
  * @param {string} path
  * @param {unknown} version
@@ -10,7 +15,7 @@ import { pathToFileURL } from 'node:url';
  */
 export function validateReleaseIdentity(path, version, config, packageVersion, tag) {
   const component = config.packages?.[path]?.component;
-  if (!/^packages\/[a-z0-9-]+$/.test(path) || typeof component !== 'string'
+  if (!isSupportedReleasePath(path) || typeof component !== 'string'
     || !/^[a-z0-9-]+$/.test(component) || typeof version !== 'string'
     || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
     throw new Error(`Unsupported release identity: ${path}`);

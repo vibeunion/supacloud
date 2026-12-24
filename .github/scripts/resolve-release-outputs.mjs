@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { validateReleaseIdentity } from './validate-release-identity.mjs';
+import { isSupportedReleasePath, validateReleaseIdentity } from './validate-release-identity.mjs';
 
 /** @param {string} command @param {string[]} args */
 const execute = (command, args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
@@ -125,7 +125,7 @@ export function resolveReleaseOutputs(input, run = execute) {
   for (const [path, version] of Object.entries(current)) {
     if (previous[path] === version) continue;
     const component = config.packages?.[path]?.component;
-    if (!/^packages\/[a-z0-9-]+$/.test(path) || typeof component !== 'string'
+    if (!isSupportedReleasePath(path) || typeof component !== 'string'
       || !/^[a-z0-9-]+$/.test(component) || typeof version !== 'string'
       || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
       throw new Error('Unsupported release identity');
