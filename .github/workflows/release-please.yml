@@ -151,7 +151,7 @@ jobs:
         run: echo "create=$PLAN_CREATE" >> "$GITHUB_OUTPUT"
 
       - uses: googleapis/release-please-action@v5
-        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
+        if: ${{ inputs.recover_npm != true && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
         id: release-action
         continue-on-error: true
         with:
