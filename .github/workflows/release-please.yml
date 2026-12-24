@@ -1045,6 +1045,11 @@ jobs:
           trap 'rm -rf "$build_root"' EXIT
           git archive "$BUILD_COMMIT" | tar -x -C "$build_root"
           cp "$build_root/packages/web-console/package.json" ./web-console-release-package.json
+          # packages/web-console links @supacloud/delivery via file:../delivery;
+          # install the delivery dependency tree so Vite can resolve typebox
+          # from delivery source files inside the isolated build root.
+          cd "$build_root/packages/delivery"
+          bun install --frozen-lockfile
           cd "$build_root/packages/web-console"
           bun install --frozen-lockfile
           bun run build
