@@ -230,4 +230,189 @@ describe("applyDiagnosticFix", () => {
     ).rejects.toThrow("aspectPolicies must be a static array");
     expect(await readFile(configFile, "utf8")).toBe(dynamicArraySource);
   });
+
+  test("remove_fabric_weave_rule previews and removes conflicting weave rules in supacloud.config.ts (including from src rootDir) and colocated defineModuleFabric", async () => {
+    const root = await makeTempRoot();
+    const { mkdir } = await import("node:fs/promises");
+    const srcDir = join(root, "src");
+    await mkdir(srcDir, { recursive: true });
+
+    const configFile = join(root, "supacloud.config.ts");
+    const originalConfig = [
+      'import { defineSupacloudConfig } from "@supacloud/compiler";',
+      "",
+      "export default defineSupacloudConfig({",
+      '  root: "src",',
+      "  fabrics: [",
+      "    {",
+      '      id: "pci-fabric",',
+      '      match: { modules: ["orders"] },',
+      '      verify: { forbidImports: ["raw-pg"] },',
+      "      weave: [",
+      '        { id: "pci-quota-low", target: "route", aspect: { name: "quotaAspect", from: "./src/aspects.ts", args: [{ limit: 5 }] } },',
+      '        { id: "pci-quota-high", target: "route", aspect: { name: "quotaAspect", from: "./src/aspects.ts", args: [{ limit: 50 }] } },',
+      "      ],",
+      "    },",
+      "    {",
+      '      id: "weave-only-fabric",',
+      "      weave: [",
+      '        { target: "command", aspect: { name: "cmdAudit", from: "./src/aspects.ts" } },',
+      "      ],",
+      "    },",
+      "  ],",
+      "});",
+      "",
+    ].join("\n");
+    await writeFile(configFile, originalConfig, "utf8");
+
+    // Resolve supacloud.config.ts cleanly even when rootDir points to <project>/src
+    const preview = await applyDiagnosticFix(
+      {
+        type: "remove_fabric_weave_rule",
+        targetFile: "supacloud.config.ts",
+        fabricId: "pci-fabric",
+        policyId: "pci-quota-high",
+      },
+      { rootDir: srcDir, dryRun: true },
+    );
+    expect(preview.changed).toBe(true);
+    expect(preview.content).toContain('"pci-quota-low"');
+    expect(preview.content).not.toContain('"pci-quota-high"');
+    expect(await readFile(configFile, "utf8")).toBe(originalConfig);
+
+    await expect(
+      applyDiagnosticFix(
+        {
+          type: "remove_fabric_weave_rule",
+          targetFile: "supacloud.config.ts",
+          fabricId: "pci-fabric",
+          policyId: "pci-quota-high",
+        },
+        { rootDir: srcDir, dryRun: false, expectedSourceHash: "stale-hash" },
+      ),
+    ).rejects.toThrow("Fix source changed since preview");
+
+    await applyDiagnosticFix(
+      {
+        type: "remove_fabric_weave_rule",
+        targetFile: "supacloud.config.ts",
+        fabricId: "pci-fabric",
+        policyId: "pci-quota-high",
+      },
+      { rootDir: srcDir, dryRun: false, expectedSourceHash: preview.sourceHash },
+    );
+    // Remove remaining weave rule on pci-fabric (which still has verify -> removes weave property only)
+    await applyDiagnosticFix(
+      {
+        type: "remove_fabric_weave_rule",
+        targetFile: "supacloud.config.ts",
+        fabricId: "pci-fabric",
+        policyId: "pci-quota-low",
+      },
+      { rootDir: srcDir, dryRun: false },
+    );
+    // Remove sole auto-indexed weave rule on weave-only-fabric (no verify -> removes fabric entry)
+    await applyDiagnosticFix(
+      {
+        type: "remove_fabric_weave_rule",
+        targetFile: "supacloud.config.ts",
+        fabricId: "weave-only-fabric",
+        policyId: "weave-only-fabric#0",
+      },
+      { rootDir: srcDir, dryRun: false },
+    );
+    const updatedConfig = await readFile(configFile, "utf8");
+    expect(updatedConfig).toContain('"pci-fabric"');
+    expect(updatedConfig).toContain("forbidImports");
+    expect(updatedConfig).not.toContain("weave-only-fabric");
+    expect(updatedConfig).not.toContain("weave:");
+
+    // Colocated @Module({ fabric: defineModuleFabric(...) })
+    const modFile = join(srcDir, "orders.module.ts");
+    await writeFile(
+      modFile,
+      [
+        'import { Module, defineModuleFabric } from "@supacloud/app";',
+        "",
+        "@Module({",
+        '  name: "orders",',
+        "  fabric: defineModuleFabric({",
+        "    weave: [",
+        '      { target: "route", aspect: { name: "a1", from: "./aspects" } },',
+        "    ],",
+        "  }),",
+        "})",
+        "export class OrdersModule {}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await applyDiagnosticFix(
+      {
+        type: "remove_fabric_weave_rule",
+        targetFile: "orders.module.ts",
+        fabricId: "module:orders",
+        policyId: "module:orders#0",
+        targetModule: "orders",
+      },
+      { rootDir: srcDir, dryRun: false },
+    );
+    const updatedMod = await readFile(modFile, "utf8");
+    expect(updatedMod).not.toContain("fabric:");
+    expect(updatedMod).toContain('name: "orders"');
+  });
+
+  test("remove_module_import previews and removes direct or forwardRef module imports for SC4037 repairs", async () => {
+    const root = await makeTempRoot();
+    const modFile = join(root, "marketing.module.ts");
+    const original = [
+      'import { Module, forwardRef } from "@supacloud/app";',
+      'import { SharedModule } from "./shared.module";',
+      'import { VaultModule } from "./vault.module";',
+      "",
+      "@Module({",
+      '  name: "marketing",',
+      "  imports: [SharedModule, forwardRef(() => VaultModule)],",
+      "})",
+      "export class MarketingModule {}",
+      "",
+    ].join("\n");
+    await writeFile(modFile, original, "utf8");
+
+    const fix = {
+      type: "remove_module_import",
+      targetFile: "marketing.module.ts",
+      targetModule: "marketing",
+      importedModule: "vault",
+      importedSymbol: "VaultModule",
+    } as const;
+
+    const preview = await applyDiagnosticFix(fix, { rootDir: root, dryRun: true });
+    expect(preview.changed).toBe(true);
+    expect(preview.content).toContain("imports: [SharedModule]");
+    expect(preview.content).not.toContain("forwardRef(() => VaultModule)");
+    expect(await readFile(modFile, "utf8")).toBe(original);
+
+    await applyDiagnosticFix(fix, {
+      rootDir: root,
+      dryRun: false,
+      expectedSourceHash: preview.sourceHash,
+    });
+    expect(await readFile(modFile, "utf8")).toContain("imports: [SharedModule]");
+
+    // Removing the last remaining import drops the empty imports property cleanly
+    await applyDiagnosticFix(
+      {
+        type: "remove_module_import",
+        targetFile: "marketing.module.ts",
+        targetModule: "marketing",
+        importedModule: "shared",
+        importedSymbol: "SharedModule",
+      },
+      { rootDir: root, dryRun: false },
+    );
+    const emptied = await readFile(modFile, "utf8");
+    expect(emptied).not.toContain("imports:");
+    expect(emptied).toContain('name: "marketing"');
+  });
 });

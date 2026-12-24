@@ -6,7 +6,7 @@ import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, em
 import { analyzeProject } from "./analyze";
 import { lintArchitectureRules, type SourceTextFile } from "./architecture-governance";
 import { classifyAspectPipelineExecutionMode } from "./aspect-testing";
-import { lowerModuleFabricsFromGraph } from "./config";
+import { compileOptionsFromConfig, loadSupacloudConfig, lowerModuleFabricsFromGraph } from "./config";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { resolveDefaultAspects } from "./default-aspects";
@@ -16,7 +16,7 @@ import { applyDiagnosticFix } from "./fixes";
 import { createDependencyGraphCache } from "./incremental";
 import { createExecutionPlans, explainGraph } from "./inspect";
 import { lintRlsIndexes } from "./rls-index-lint";
-import type { ApplicationGraph, DependencyGraphCache, Diagnostic, StaticAspectJsonValue } from "./types";
+import type { ApplicationGraph, CompileOptions, DependencyGraphCache, Diagnostic, StaticAspectJsonValue } from "./types";
 import { joinRoutePaths } from "./util";
 import { validateGraph } from "./validate";
 
@@ -191,11 +191,37 @@ function pathToUri(filePath: string): string {
   return pathToFileURL(resolve(filePath)).toString();
 }
 
+const EXPLICIT_PROJECT_CONFIG_NAMES = [
+  "supacloud.config.ts",
+  "supacloud.config.mts",
+  "supacloud.config.js",
+  "supacloud.config.mjs",
+] as const;
+
+function findExplicitConfigDir(analyzeRoot: string): string | undefined {
+  for (const dir of [analyzeRoot, dirname(analyzeRoot)]) {
+    if (EXPLICIT_PROJECT_CONFIG_NAMES.some((name) => existsSync(resolve(dir, name)))) {
+      return dir;
+    }
+  }
+  return undefined;
+}
+
+function resolveLspDiagnosticPath(baseRoot: string, diagFile: string): string {
+  if ((EXPLICIT_PROJECT_CONFIG_NAMES as readonly string[]).includes(diagFile)) {
+    const inBase = resolve(baseRoot, diagFile);
+    if (existsSync(inBase)) return inBase;
+    const inParent = resolve(dirname(baseRoot), diagFile);
+    if (existsSync(inParent)) return inParent;
+  }
+  return resolve(baseRoot, diagFile);
+}
+
 function inferProjectRoot(filePath: string, fallbackRoot: string): string {
   let cursor = dirname(resolve(filePath));
   while (cursor.length > 1) {
     if (
-      existsSync(resolve(cursor, "supacloud.config.ts"))
+      EXPLICIT_PROJECT_CONFIG_NAMES.some((name) => existsSync(resolve(cursor, name)))
       || existsSync(resolve(cursor, "supacloud.config.json"))
       || existsSync(resolve(cursor, "package.json"))
     ) {
@@ -253,6 +279,7 @@ const BUILTIN_ASPECT_COMPLETIONS = [
   { label: "defineBoundaryAdvice", detail: "@supacloud/app · Result-preserving before/after/finally advice" },
   { label: "defineStaticAspectFactory", detail: "@supacloud/app · Compile-time parameterized static aspect factory" },
   { label: "defineInjectableAspect", detail: "@supacloud/app · Static DI-backed aspect" },
+  { label: "defineInjectableAspectFactory", detail: "@supacloud/app · Compile-time parameterized static DI aspect factory" },
   { label: "defineModuleFabric", detail: "@supacloud/app · Colocated module importers/verify/weave fabric" },
   { label: "createOtelAspect", detail: "@supacloud/app/aspects · OTel span observer" },
   { label: "createRateLimitAspect", detail: "@supacloud/app/aspects · Fixed-window rate limiter" },
@@ -465,10 +492,23 @@ export class SupaCloudLanguageServer {
     return null;
   }
 
+  private async loadOptionalProjectCompileOptions(analyzeRoot: string): Promise<CompileOptions | null> {
+    const configDir = findExplicitConfigDir(analyzeRoot);
+    if (!configDir) return null;
+    try {
+      const cfg = await loadSupacloudConfig(configDir);
+      return compileOptionsFromConfig(cfg, configDir);
+    } catch {
+      // Ignore transient syntax/validation errors in supacloud.config.* during live editing.
+      return null;
+    }
+  }
+
   private async runDeepDiagnostics(
     graph: ApplicationGraph,
     analyzeRoot: string,
     buffers: ReadonlyMap<string, string>,
+    projectOptions?: CompileOptions | null,
   ): Promise<Diagnostic[]> {
     const diags: Diagnostic[] = [
       ...lintAspectUsage(graph),
@@ -476,7 +516,12 @@ export class SupaCloudLanguageServer {
     ];
     const catalog = await this.loadOptionalCatalog(analyzeRoot);
     const loweredModFabrics = lowerModuleFabricsFromGraph(graph);
-    if (loweredModFabrics.architectureRules.length > 0) {
+    const existingRuleIds = new Set((projectOptions?.architectureRules ?? []).map((r) => r.id));
+    const combinedArchRules = [
+      ...(projectOptions?.architectureRules ?? []),
+      ...loweredModFabrics.architectureRules.filter((r) => !existingRuleIds.has(r.id)),
+    ];
+    if (combinedArchRules.length > 0) {
       const sourceFiles: SourceTextFile[] = [];
       const seenRel = new Set<string>();
       for (const [absFile, content] of buffers.entries()) {
@@ -487,7 +532,12 @@ export class SupaCloudLanguageServer {
         }
       }
       for (const mod of graph.modules) {
-        for (const rel of [mod.file, ...mod.providers.map((p) => p.file), ...mod.controllers.map((c) => c.file)]) {
+        for (const rel of [
+          mod.file,
+          ...mod.providers.map((p) => p.file),
+          ...mod.controllers.map((c) => c.file),
+          ...mod.commands.flatMap((cmd) => (cmd.file ? [cmd.file] : [])),
+        ]) {
           if (seenRel.has(rel)) continue;
           const abs = resolve(analyzeRoot, rel);
           if (existsSync(abs)) {
@@ -499,7 +549,7 @@ export class SupaCloudLanguageServer {
       diags.push(
         ...lintArchitectureRules({
           graph,
-          rules: loweredModFabrics.architectureRules,
+          rules: combinedArchRules,
           sourceFiles,
           ...(catalog ? { catalog } : {}),
         }),
@@ -519,9 +569,10 @@ export class SupaCloudLanguageServer {
     for (const [uri, text] of this.openDocuments.entries()) {
       buffers.set(uriToPath(uri), text);
     }
+    const projectOptions = await this.loadOptionalProjectCompileOptions(analyzeRoot);
     if (this.options.analyze) {
       const custom = await this.options.analyze(analyzeRoot, buffers);
-      const deepDiagnostics = await this.runDeepDiagnostics(custom.graph, analyzeRoot, buffers);
+      const deepDiagnostics = await this.runDeepDiagnostics(custom.graph, analyzeRoot, buffers, projectOptions);
       this.cachedAnalysis = {
         rootDir: custom.rootDir ?? analyzeRoot,
         graph: custom.graph,
@@ -551,17 +602,42 @@ export class SupaCloudLanguageServer {
 
     const rawGraph = await analyzeProject(
       analyzeRoot,
-      undefined,
+      projectOptions?.include,
       cache,
       changedPaths.length > 0 ? changedPaths : undefined,
-      {},
-      undefined,
+      projectOptions?.effect ?? {},
+      projectOptions?.outDir,
       overlaidMap,
     );
-    const woven = await resolveDefaultAspects(rawGraph, undefined, analyzeRoot);
+    const woven = await resolveDefaultAspects(
+      rawGraph,
+      projectOptions?.defaultAspects,
+      analyzeRoot,
+      projectOptions?.aspectPolicies,
+      projectOptions?.aspectRules,
+    );
     const graph = woven.graph;
-    const validationDiagnostics = validateGraph(graph, { strict: true });
-    const deepDiagnostics = await this.runDeepDiagnostics(graph, analyzeRoot, buffers);
+    const validationDiagnostics = validateGraph(
+      graph,
+      projectOptions
+        ? {
+            strict: projectOptions.strict ?? true,
+            ...(projectOptions.moduleBoundaryPreset ? { moduleBoundaryPreset: projectOptions.moduleBoundaryPreset } : {}),
+            ...(projectOptions.moduleBoundaries ? { moduleBoundaries: projectOptions.moduleBoundaries } : {}),
+            ...(projectOptions.disallowControllerDirectDb !== undefined
+              ? { disallowControllerDirectDb: projectOptions.disallowControllerDirectDb }
+              : {}),
+            ...(projectOptions.detectOrphanModules !== undefined
+              ? { detectOrphanModules: projectOptions.detectOrphanModules }
+              : {}),
+            ...(projectOptions.requireRoutePermissions !== undefined
+              ? { requireRoutePermissions: projectOptions.requireRoutePermissions }
+              : {}),
+            ...(projectOptions.permissions !== undefined ? { permissions: projectOptions.permissions } : {}),
+          }
+        : { strict: true },
+    );
+    const deepDiagnostics = await this.runDeepDiagnostics(graph, analyzeRoot, buffers, projectOptions);
     const combined = [...(graph.diagnostics ?? []), ...woven.diagnostics, ...validationDiagnostics, ...deepDiagnostics];
     this.cachedAnalysis = { rootDir: analyzeRoot, graph, diagnostics: combined };
     return this.cachedAnalysis;
@@ -607,7 +683,9 @@ export class SupaCloudLanguageServer {
     }
     const analysis = await this.runAnalysis(filePath);
     const baseRoot = analysis.rootDir ?? inferProjectRoot(filePath, this.rootDir);
-    const matching = analysis.diagnostics.filter((diag) => !diag.file || resolve(baseRoot, diag.file) === resolve(filePath));
+    const matching = analysis.diagnostics.filter(
+      (diag) => !diag.file || resolveLspDiagnosticPath(baseRoot, diag.file) === resolve(filePath),
+    );
     this.emit("textDocument/publishDiagnostics", {
       uri,
       diagnostics: toEditorDiagnostics(matching),
@@ -1114,7 +1192,9 @@ export class SupaCloudLanguageServer {
         const filePath = uriToPath(td.uri);
         const analysis = this.cachedAnalysis ?? (await this.runAnalysis(filePath));
         const baseRoot = analysis.rootDir ?? inferProjectRoot(filePath, this.rootDir);
-        const matching = analysis.diagnostics.filter((diag) => !diag.file || resolve(baseRoot, diag.file) === resolve(filePath));
+        const matching = analysis.diagnostics.filter(
+          (diag) => !diag.file || resolveLspDiagnosticPath(baseRoot, diag.file) === resolve(filePath),
+        );
         return await createEditorCodeActions(matching, { rootDir: baseRoot });
       }
 

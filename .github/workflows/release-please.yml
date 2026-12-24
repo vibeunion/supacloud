@@ -335,7 +335,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-please.yml" \
               --source-ref refs/heads/main \
-              --source-digest "$(git rev-parse HEAD)" \
+              --source-digest "${{ github.sha }}" \
               --deny-self-hosted-runners
           done
 

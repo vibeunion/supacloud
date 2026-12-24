@@ -1134,7 +1134,7 @@ async function isInvokedStaticAspectFactoryInitializer(
             ts.isVariableDeclaration(cand)
             && (
               BUILTIN_ASPECT_FACTORY_NAMES.has(variableName(cand))
-              || (cand.type !== undefined && /\bStaticAspectFactory\b/.test(nodeText(cand.type)))
+              || (cand.type !== undefined && /\b(?:Injectable|Static)AspectFactory\b/.test(nodeText(cand.type)))
             )
           )
         )
@@ -1212,7 +1212,7 @@ export async function parseSingleAspectElement(
             ts.isVariableDeclaration(candidate)
             && (
               BUILTIN_ASPECT_FACTORY_NAMES.has(variableName(candidate))
-              || (candidate.type !== undefined && /\bStaticAspectFactory\b/.test(nodeText(candidate.type)))
+              || (candidate.type !== undefined && /\b(?:Injectable|Static)AspectFactory\b/.test(nodeText(candidate.type)))
             )
           )
         )
@@ -1258,7 +1258,7 @@ export async function parseSingleAspectElement(
           BUILTIN_ASPECT_INTRINSIC_META[variableName(candidate)] !== undefined
           || (
             candidate.type !== undefined
-            && !/\bStaticAspectFactory\b/.test(nodeText(candidate.type))
+            && !/\b(?:Injectable|Static)AspectFactory\b/.test(nodeText(candidate.type))
             && /\b(?:Injectable|Route|Command|Job)?Aspect\b/.test(nodeText(candidate.type))
           )
         );
@@ -1468,7 +1468,7 @@ export async function parseSingleAspectElement(
           const typeStr = ts.isVariableDeclaration(candidate) && candidate.type ? nodeText(candidate.type) : "";
           if (
             (symName && BUILTIN_ASPECT_FACTORY_NAMES.has(symName))
-            || /\bStaticAspectFactory\b/.test(typeStr)
+            || /\b(?:Injectable|Static)AspectFactory\b/.test(typeStr)
             || (ts.isFunctionDeclaration(candidate) && candidate.type !== undefined && /\b(?:Route|Command|Job)?Aspect\b/.test(nodeText(candidate.type)))
           ) {
             factoryDeclaration = candidate;

@@ -534,6 +534,11 @@
       "signature": "export declare function defineInjectableAspect<const TDeps extends readonly ProviderDep[], TResult = unknown>(options: InjectableAspectOptions<TDeps>, factory: (...deps: InferAspectDepsTuple<TDeps>) => Aspect<TResult>): InjectableAspect<TDeps, TResult>;"
     },
     {
+      "name": "defineInjectableAspectFactory",
+      "kind": "value",
+      "signature": "export declare function defineInjectableAspectFactory<TConfig = StaticAspectJsonValue, const TDeps extends readonly ProviderDep[] = readonly ProviderDep[], TResult = unknown>(options: InjectableAspectOptions<TDeps>, create: (config: TConfig, ...deps: InferAspectDepsTuple<TDeps>) => Aspect<TResult>): InjectableAspectFactory<TConfig, TDeps, TResult>;"
+    },
+    {
       "name": "defineModule",
       "kind": "value",
       "signature": "export declare function defineModule(options: ModuleOptions): Type<unknown>;"
@@ -566,7 +571,7 @@
     {
       "name": "defineStaticAspectFactory",
       "kind": "value",
-      "signature": "export declare function defineStaticAspectFactory<TConfig = StaticAspectJsonValue, TResult = unknown>(meta: StaticAspectMeta, create: (config: TConfig) => Aspect<TResult>): StaticAspectFactory<TConfig, TResult>;"
+      "signature": "export declare function defineStaticAspectFactory<TConfig = StaticAspectJsonValue, TResult = unknown>(meta: StaticAspectMeta, create: (config: TConfig) => Aspect<TResult>): StaticAspectFactory<TConfig, TResult>;\nexport declare function defineStaticAspectFactory<TConfig = StaticAspectJsonValue, const TDeps extends readonly ProviderDep[] = readonly ProviderDep[], TResult = unknown>(meta: StaticAspectMeta, create: (config: TConfig) => InjectableAspect<TDeps, TResult>): (config: TConfig) => InjectableAspect<TDeps, TResult>;"
     },
     {
       "name": "defineTypedRoute",
@@ -1031,7 +1036,7 @@
     {
       "name": "InferAspectDepValue",
       "kind": "type",
-      "signature": "export type InferAspectDepValue<TDep> = TDep extends InjectionToken<infer V> ? V : TDep extends Type<infer V> ? V : TDep extends ForwardRefFn<InjectionToken<infer V> | Type<infer V>> ? V : TDep extends {\n    readonly token: infer Inner;\n    readonly optional: true;\n} ? InferAspectDepValue<Inner> | null : TDep extends {\n    readonly token: infer Inner;\n} ? InferAspectDepValue<Inner> : unknown;"
+      "signature": "export type InferAspectDepValue<TDep> = TDep extends abstract new (...args: never[]) => infer V ? V : TDep extends Type<infer V> ? V : TDep extends InjectionToken<infer V> ? V : TDep extends ForwardRefFn<infer Inner> ? InferAspectDepValue<Inner> : TDep extends {\n    readonly token: infer Inner;\n    readonly optional: true;\n} ? InferAspectDepValue<Inner> | null : TDep extends {\n    readonly token: infer Inner;\n} ? InferAspectDepValue<Inner> : unknown;"
     },
     {
       "name": "INFRA_RESOURCE_METADATA",
@@ -1097,6 +1102,11 @@
       "name": "InjectableAspect",
       "kind": "type",
       "signature": "export interface InjectableAspect<TDeps extends readonly ProviderDep[] = readonly ProviderDep[], TResult = unknown> extends Aspect<TResult> {\n    readonly deps: TDeps;\n    readonly scope: Scope;\n    instantiate(...deps: InferAspectDepsTuple<TDeps>): Aspect<TResult>;\n}"
+    },
+    {
+      "name": "InjectableAspectFactory",
+      "kind": "type",
+      "signature": "export interface InjectableAspectFactory<TConfig = StaticAspectJsonValue, TDeps extends readonly ProviderDep[] = readonly ProviderDep[], TResult = unknown> {\n    (config: TConfig): InjectableAspect<TDeps, TResult>;\n    readonly deps: TDeps;\n    readonly scope: Scope;\n}"
     },
     {
       "name": "InjectableAspectOptions",
@@ -1326,7 +1336,7 @@
     {
       "name": "ModuleFabricImporterRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricImporterRule {\n    readonly onlyModules?: readonly string[];\n    readonly onlyModulesWithTags?: readonly string[];\n    readonly forbidModulesWithTags?: readonly string[];\n    readonly message?: string;\n}"
+      "signature": "export interface ModuleFabricImporterRule {\n    readonly onlyModules?: readonly string[];\n    readonly forbidModules?: readonly string[];\n    readonly onlyModulesWithTags?: readonly string[];\n    readonly forbidModulesWithTags?: readonly string[];\n    readonly includeTransitive?: boolean;\n    readonly message?: string;\n}"
     },
     {
       "name": "ModuleFabricSpec",

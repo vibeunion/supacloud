@@ -1,3 +1,4 @@
+import { canonical } from "./delivery-files";
 import type { ApplicationGraph, AspectRefNode, ControllerNode, DependencyOptions, Diagnostic, ModuleNode, ProviderNode, Scope } from "./types";
 import { isJobContextToken, isRequestContextToken } from "./util";
 
@@ -74,12 +75,18 @@ export function resolveDependency(
   return graph.externalTokens.includes(token) ? { kind: "external" } : { kind: "missing" };
 }
 
-/** Collects unique woven aspect references within a module (preserving DI metadata if present on any ref). */
+/** Unique identity for a woven aspect instance, distinguishing parameterized factory calls by canonical args. */
+export function wovenAspectInstanceKey(aspect: AspectRefNode): string {
+  if (aspect.factoryArgs === undefined) return aspect.name;
+  return `${aspect.importModule ?? aspect.importPath ?? ""}::${aspect.name}::${canonical(aspect.factoryArgs)}`;
+}
+
+/** Collects unique woven aspect references within a module (preserving DI metadata and distinct factoryArgs tuples). */
 export function collectModuleWovenAspects(module: ModuleNode): AspectRefNode[] {
   const seen = new Map<string, AspectRefNode>();
   const record = (items?: readonly AspectRefNode[]) => {
     for (const aspect of items ?? []) {
-      const key = aspect.name;
+      const key = wovenAspectInstanceKey(aspect);
       const existing = seen.get(key);
       if (!existing || ((existing.deps === undefined && existing.diScope === undefined) && (aspect.deps !== undefined || aspect.diScope !== undefined))) {
         seen.set(key, aspect);
@@ -93,6 +100,147 @@ export function collectModuleWovenAspects(module: ModuleNode): AspectRefNode[] {
   for (const command of module.commands) record(command.aspects);
   for (const job of module.jobs ?? []) record(job.aspects);
   return [...seen.values()];
+}
+
+export type ModuleFabricAccessEdge =
+  | { readonly consumer: ModuleNode; readonly target: ModuleNode; readonly kind: "direct-import" }
+  | { readonly consumer: ModuleNode; readonly target: ModuleNode; readonly kind: "re-exported-module"; readonly chain: readonly string[] }
+  | { readonly consumer: ModuleNode; readonly target: ModuleNode; readonly kind: "re-exported-provider"; readonly token: string }
+  | { readonly consumer: ModuleNode; readonly target: ModuleNode; readonly kind: "root-provider"; readonly token: string }
+  | { readonly consumer: ModuleNode; readonly target: ModuleNode; readonly kind: "transitive-import"; readonly chain: readonly string[] };
+
+/**
+ * Computes effective cross-module consumption edges toward `targetModule`:
+ * - Direct `module.imports`
+ * - Whole-module re-export chains (`A --imports--> B` where `B` exports `targetModule`)
+ * - Re-exported provider consumption (`A` resolves an imported provider owned by `targetModule`)
+ * - `providedIn: "root"` cross-module DI resolution (`A` resolves a root provider owned by `targetModule`)
+ * - Multi-hop transitive `module.imports` chains when `includeTransitive === true`
+ */
+export function collectModuleConsumers(
+  graph: ApplicationGraph,
+  targetModule: ModuleNode,
+  options?: { readonly includeTransitive?: boolean },
+): ModuleFabricAccessEdge[] {
+  const byName = new Map<string, ModuleNode>(graph.modules.map((m) => [m.name, m]));
+  const edges = new Map<string, ModuleFabricAccessEdge>();
+
+  const findShortestImportChain = (
+    start: ModuleNode,
+    requirePublicModuleReExport: boolean,
+  ): readonly string[] | undefined => {
+    const queue: Array<{ readonly mod: ModuleNode; readonly path: readonly string[] }> = [];
+    const seen = new Set<string>([start.name]);
+    for (const imp of start.imports) {
+      const nextMod = byName.get(imp);
+      if (!nextMod || seen.has(nextMod.name)) continue;
+      seen.add(nextMod.name);
+      queue.push({ mod: nextMod, path: [start.name, nextMod.name] });
+    }
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (current.mod.name === targetModule.name) {
+        return current.path;
+      }
+      for (const imp of current.mod.imports) {
+        const nextMod = byName.get(imp);
+        if (!nextMod || seen.has(nextMod.name)) continue;
+        if (
+          requirePublicModuleReExport
+          && !current.mod.exports.includes(nextMod.name)
+          && !current.mod.exports.includes(nextMod.className)
+        ) {
+          continue;
+        }
+        seen.add(nextMod.name);
+        queue.push({ mod: nextMod, path: [...current.path, nextMod.name] });
+      }
+    }
+    return undefined;
+  };
+
+  for (const consumer of graph.modules) {
+    if (consumer.name === targetModule.name) continue;
+
+    // 1. Direct module import
+    if (consumer.imports.includes(targetModule.name)) {
+      edges.set(consumer.name, { consumer, target: targetModule, kind: "direct-import" });
+      continue;
+    }
+
+    // 2. Explicit whole-module re-export chain (e.g. A imports B, B imports & exports C)
+    const reExportChain = findShortestImportChain(consumer, true);
+    if (reExportChain && reExportChain.length > 2) {
+      edges.set(consumer.name, {
+        consumer,
+        target: targetModule,
+        kind: "re-exported-module",
+        chain: reExportChain,
+      });
+      continue;
+    }
+
+    // 3. Re-exported provider token or cross-module `providedIn: "root"` provider resolved via DI
+    let matchedDiEdge: ModuleFabricAccessEdge | undefined;
+    const inspectDep = (
+      token: string,
+      scope: Scope,
+      flags: DependencyFlags,
+    ): void => {
+      if (matchedDiEdge) return;
+      const res = resolveDependency(graph, consumer, token, scope, flags);
+      if (res.kind !== "provider" || res.target.module.name !== targetModule.name) return;
+      if (res.relation === "imported") {
+        matchedDiEdge = {
+          consumer,
+          target: targetModule,
+          kind: "re-exported-provider",
+          token,
+        };
+      } else if (res.relation === "root") {
+        matchedDiEdge = {
+          consumer,
+          target: targetModule,
+          kind: "root-provider",
+          token,
+        };
+      }
+    };
+
+    for (const owner of [...consumer.providers, ...consumer.controllers]) {
+      for (const [idx, dep] of owner.deps.entries()) {
+        inspectDep(dep, owner.scope, dependencyFlags(owner, dep, idx));
+      }
+      if (owner && "useExisting" in owner && owner.useExisting) {
+        inspectDep(owner.useExisting, owner.scope, {});
+      }
+    }
+    for (const aspect of collectModuleWovenAspects(consumer)) {
+      const scope = aspect.diScope ?? "application";
+      for (const [idx, dep] of (aspect.deps ?? []).entries()) {
+        inspectDep(dep, scope, dependencyFlags({ dependencyOptions: aspect.dependencyOptions }, dep, idx));
+      }
+    }
+    if (matchedDiEdge) {
+      edges.set(consumer.name, matchedDiEdge);
+      continue;
+    }
+
+    // 4. Multi-hop transitive module import chain when `includeTransitive` is requested
+    if (options?.includeTransitive === true) {
+      const transitiveChain = findShortestImportChain(consumer, false);
+      if (transitiveChain && transitiveChain.length > 2) {
+        edges.set(consumer.name, {
+          consumer,
+          target: targetModule,
+          kind: "transitive-import",
+          chain: transitiveChain,
+        });
+      }
+    }
+  }
+
+  return [...edges.values()];
 }
 
 /** Includes implicit root dependencies required before a module factory can run. */

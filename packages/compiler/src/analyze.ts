@@ -1463,24 +1463,32 @@ async function parseModuleFabric(
         (prop) =>
           !ts.isPropertyAssignment(prop)
           || ts.isComputedPropertyName(prop.name)
-          || !["onlyModules", "onlyModulesWithTags", "forbidModulesWithTags", "message"].includes(propertyName(prop.name)),
+          || ![
+            "onlyModules",
+            "forbidModules",
+            "onlyModulesWithTags",
+            "forbidModulesWithTags",
+            "includeTransitive",
+            "message",
+          ].includes(propertyName(prop.name)),
       )
     ) {
       return reportInvalid(
         importersExpr,
-        `module ${moduleName} 的 fabric.importers 仅支持静态属性 onlyModules、onlyModulesWithTags、forbidModulesWithTags、message`,
+        `module ${moduleName} 的 fabric.importers 仅支持静态属性 onlyModules、forbidModules、onlyModulesWithTags、forbidModulesWithTags、includeTransitive、message`,
       );
     }
-    let onlyModules: string[] | undefined;
-    const onlyModsExpr = getProp(importersExpr, "onlyModules");
-    if (onlyModsExpr) {
-      if (!ts.isArrayLiteralExpression(onlyModsExpr) || onlyModsExpr.elements.length === 0) {
-        return reportInvalid(onlyModsExpr, `module ${moduleName} 的 fabric.importers.onlyModules 必须是非空静态数组`);
+    const readModuleRefArray = async (key: "onlyModules" | "forbidModules"): Promise<string[] | undefined | null> => {
+      const modsExpr = getProp(importersExpr, key);
+      if (!modsExpr) return undefined;
+      if (!ts.isArrayLiteralExpression(modsExpr) || modsExpr.elements.length === 0) {
+        reportInvalid(modsExpr, `module ${moduleName} 的 fabric.importers.${key} 必须是非空静态数组`);
+        return null;
       }
-      onlyModules = [];
-      for (const el of onlyModsExpr.elements) {
+      const list: string[] = [];
+      for (const el of modsExpr.elements) {
         if (ts.isStringLiteral(el) && el.text.trim()) {
-          onlyModules.push(el.text.trim());
+          list.push(el.text.trim());
           continue;
         }
         const unwrapped = unwrapForwardRef(el);
@@ -1488,26 +1496,39 @@ async function parseModuleFabric(
           const decl = (await resolveDeclaration(unwrapped, ctx))[0];
           const known = decl ? nameByNode.get(decl) : undefined;
           if (known) {
-            onlyModules.push(known);
+            list.push(known);
             continue;
           }
           if (decl && ts.isClassDeclaration(decl)) {
             const dec = findDecorator(decl, "Module");
             const decOpts = dec && decoratorObjectArg(dec);
             const decName = decOpts && stringLiteralProp(decOpts, "name");
-            onlyModules.push(decName ?? decl.name?.text ?? unwrapped.text);
+            list.push(decName ?? decl.name?.text ?? unwrapped.text);
             continue;
           }
           if (decl && ts.isVariableDeclaration(decl)) {
-            onlyModules.push(variableName(decl));
+            list.push(variableName(decl));
             continue;
           }
         }
-        return reportInvalid(el, `module ${moduleName} 的 fabric.importers.onlyModules 项必须是模块名字符串字面量或模块标识符`);
+        reportInvalid(el, `module ${moduleName} 的 fabric.importers.${key} 项必须是模块名字符串字面量或模块标识符`);
+        return null;
       }
-    }
+      return list;
+    };
+
+    const onlyModules = await readModuleRefArray("onlyModules");
+    if (onlyModules === null) return undefined;
+    const forbidModules = await readModuleRefArray("forbidModules");
+    if (forbidModules === null) return undefined;
+
     const onlyModulesWithTags = readNonEmptyStringArray(importersExpr, "onlyModulesWithTags", `module ${moduleName} fabric.importers`);
     const forbidModulesWithTags = readNonEmptyStringArray(importersExpr, "forbidModulesWithTags", `module ${moduleName} fabric.importers`);
+    const transitiveExpr = getProp(importersExpr, "includeTransitive");
+    const includeTransitive = booleanProp(importersExpr, "includeTransitive");
+    if (transitiveExpr !== undefined && includeTransitive === undefined) {
+      return reportInvalid(transitiveExpr, `module ${moduleName} 的 fabric.importers.includeTransitive 必须是布尔字面量`);
+    }
     const msgExpr = getProp(importersExpr, "message");
     if (msgExpr && (!ts.isStringLiteral(msgExpr) || !msgExpr.text.trim())) {
       return reportInvalid(msgExpr, `module ${moduleName} 的 fabric.importers.message 必须是非空字符串字面量`);
@@ -1515,8 +1536,10 @@ async function parseModuleFabric(
     const message = stringLiteralProp(importersExpr, "message")?.trim();
     importers = {
       ...(onlyModules ? { onlyModules } : {}),
+      ...(forbidModules ? { forbidModules } : {}),
       ...(onlyModulesWithTags ? { onlyModulesWithTags } : {}),
       ...(forbidModulesWithTags ? { forbidModulesWithTags } : {}),
+      ...(includeTransitive !== undefined ? { includeTransitive } : {}),
       ...(message ? { message } : {}),
     };
   }
