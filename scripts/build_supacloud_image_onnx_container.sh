@@ -3,10 +3,11 @@
 #
 # The prebuilt ONNX Runtime static archive is a C++ library that cannot link
 # against cargo-zigbuild's glibc 2.28 sysroot, while the Ubuntu 24.04 release
-# runner would emit binaries requiring GLIBC_2.39. The pinned `ort` release
-# (2.0.0-rc.10, ONNX Runtime 1.22) ships an archive built with the Ubuntu 22.04
-# toolchain; building in an Ubuntu 22.04 container keeps the ONNX assets at the
-# glibc 2.34 management-api floor while the other binaries stay at 2.28.
+# runner would emit binaries requiring GLIBC_2.39. The glibc 2.35 Ubuntu 22.04
+# builder still emits GLIBC_2.35 symbols (for example __memcmpeq), above the
+# glibc 2.34 management-api floor. Ubuntu 21.10 provides GCC 11 and glibc 2.34
+# with cross toolchains for arm64, so both ONNX assets stay at glibc <= 2.34
+# while the other binaries stay at 2.28.
 #
 # Usage:
 #   OUT_DIR=dist bash scripts/build_supacloud_image_onnx_container.sh \
@@ -64,9 +65,14 @@ docker run --rm \
     -e ONNX_SPECS="${SPECS[*]}" \
     -e ONNX_NEEDS_CROSS="$NEEDS_CROSS" \
     -e RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
-    ubuntu:22.04 bash -euo pipefail -c '
+    ubuntu:21.10 bash -euo pipefail -c '
         export DEBIAN_FRONTEND=noninteractive
-        apt-get update -qq
+        printf "%s\n" \
+            "deb http://old-releases.ubuntu.com/ubuntu impish main restricted universe multiverse" \
+            "deb http://old-releases.ubuntu.com/ubuntu impish-updates main restricted universe multiverse" \
+            "deb http://old-releases.ubuntu.com/ubuntu impish-security main restricted universe multiverse" \
+            > /etc/apt/sources.list
+        apt-get -o Acquire::Check-Valid-Until=false update -qq
         apt-get install -y --no-install-recommends \
             build-essential ca-certificates curl pkg-config cmake protobuf-compiler libssl-dev
         if [[ "${ONNX_NEEDS_CROSS}" == "1" ]]; then
@@ -81,6 +87,9 @@ docker run --rm \
 
         export CARGO_TARGET_DIR=/tmp/supacloud-onnx-target
         export SUPACLOUD_USE_ZIGBUILD=false
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=gcc
+        export CC_x86_64_unknown_linux_gnu=gcc
+        export CXX_x86_64_unknown_linux_gnu=g++
         if [[ "${ONNX_NEEDS_CROSS}" == "1" ]]; then
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
             export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
