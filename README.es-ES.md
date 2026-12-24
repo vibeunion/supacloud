@@ -184,19 +184,19 @@ cambio sin tráfico.
 ![Benchmark en CI cloud comparando 9 frameworks en POST /echo con contratos de validación equivalentes durante 5 rondas rotadas de 10.000 solicitudes.](docs/assets/readme/framework-benchmark.es-ES.svg)
 
 <!-- benchmark-table:start -->
-Baseline medido en CI cloud (2026-12-22, commit `18803fd9f`, 4 vCPU AMD EPYC 9V45 96-Core Processor en `linux/x64`, 5 rondas rotadas × 10,000 solicitudes/escenario, Go keep-alive loadgen concurrencia 64, warmup 1,000, 0 errores):
+Baseline medido en CI cloud (2026-12-24, commit `14928737c`, 4 vCPU Intel(R) Xeon(R) 6975P-C en `linux/x64`, 5 rondas rotadas × 10,000 solicitudes/escenario, Go keep-alive loadgen concurrencia 64, warmup 1,000, 0 errores):
 
 | Ruta | Runtime / artefacto | `POST /echo` req/s (P95) | `GET /params/:id` req/s | `GET /json` req/s |
 | --- | --- | ---: | ---: | ---: |
-| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 86.48 MiB)` | 73,246 (2.00 ms) | 75,100 | 85,777 |
-| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 70,953 (2.16 ms) | 80,191 | 81,428 |
-| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 69,034 (2.16 ms) | 78,447 | 87,295 |
-| Hono 4 | `Bun 1.5.0 (hono 4.13.18)` | 65,503 (2.04 ms) | 71,587 | 80,164 |
-| Gin | `Go version binary (gin 1.11.0, 28.70 MiB)` | 59,355 (3.11 ms) | 66,805 | 68,787 |
-| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 39,400 (2.56 ms) | 56,804 | 43,624 |
-| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 26,858 (3.53 ms) | 35,209 | 58,011 |
-| Express 5 | `Node 24.22.3 (express 5.3.0)` | 19,103 (4.82 ms) | 23,506 | 25,859 |
-| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 13,253 (6.99 ms) | 25,046 | 27,453 |
+| Hono 4 | `Bun 1.5.0 (hono 4.13.26)` | 88,130 (1.84 ms) | 95,134 | 99,965 |
+| **SupaCloud Native Host (Bun.serve)** | `Bun 1.5.0 (@supacloud/host)` | 87,767 (1.96 ms) | 95,007 | 100,654 |
+| **SupaCloud Native AOT Binary** | `Bun 1.5.0 (--compile --bytecode --trim, 86.91 MiB)` | 87,707 (1.95 ms) | 98,676 | 94,155 |
+| Elysia 2 Native | `Bun 1.5.0 (elysia 2.0.0-rc.9)` | 83,020 (2.13 ms) | 98,451 | 102,818 |
+| Gin | `Go version binary (gin 1.11.0, 28.70 MiB)` | 64,727 (2.62 ms) | 71,660 | 74,586 |
+| Fastify 5 | `Node 24.22.3 (fastify 5.12.8)` | 38,075 (3.18 ms) | 65,199 | 63,592 |
+| NestJS 12 (Platform Node) | `Node 24.22.3 (@nestjs/platform-node 12.3.2)` | 31,747 (3.20 ms) | 47,535 | 49,188 |
+| NestJS 12 (Express) | `Node 24.22.3 (@nestjs/platform-express 12.3.2)` | 17,593 (4.72 ms) | 22,465 | 36,003 |
+| Express 5 | `Node 24.22.3 (express 5.3.0)` | 17,470 (5.72 ms) | 31,556 | 35,456 |
 <!-- benchmark-table:end -->
 
 Cada ruta valida el mismo contrato de solicitud y sondas de borde antes de medir; se excluye el transporte sin validación. Las cifras provienen de [framework-comparison-latest.json](docs/benchmarks/framework-comparison-latest.json) y se actualizan automáticamente mediante un PR de sincronización en CI tras publicar paquetes principales. Consulta la [guía del benchmark](benchmarks/framework-comparison/README.md) para los comandos de reproducción y la metodología con doble generador de carga (`go-loadgen` frente a `node-fetch`). Estos valores miden únicamente la sobrecarga relativa en loopback, sin base de datos, TLS, autenticación ni I/O de producción.
