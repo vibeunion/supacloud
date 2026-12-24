@@ -944,7 +944,7 @@ impl TenantRuntimeHostEngine {
         if let Some(ref own) = owner {
             self.chown_path(&dir, own).await?;
         }
-        let role_user = format!("tenant_{project_ref}");
+        let role_user = format!("role_{project_ref}");
         let db_url = build_postgres_uri(
             "postgresql",
             &role_user,

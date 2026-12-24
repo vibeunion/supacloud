@@ -10,7 +10,8 @@
     "preview": "bun --bun vite preview",
     "prepare": "svelte-kit sync || echo ''",
     "check": "svelte-kit sync && svelte-check --tsgo --tsconfig ./tsconfig.json",
-    "check:watch": "svelte-kit sync && svelte-check --tsgo --tsconfig ./tsconfig.json --watch"
+    "check:watch": "svelte-kit sync && svelte-check --tsgo --tsconfig ./tsconfig.json --watch",
+    "release:manifest": "bun run ../delivery/scripts/generate-release-manifest.ts --component web-console --package-json package.json"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^4.0.1",

@@ -5,9 +5,14 @@ const closed = { additionalProperties: false } as const;
 export const EDGE_RUNTIME_COMPAT_SCHEMA = "supacloud.edge-runtime-compat.v1" as const;
 export const LEGACY_EDGE_RUNTIME_COMPAT_EPOCH = 1 as const;
 export const CURRENT_EDGE_RUNTIME_COMPAT_EPOCH = 2 as const;
-export const DEFAULT_HOST_MIN_SUPPORTED_COMPAT_EPOCH = 1 as const;
-export const DEFAULT_HOST_MAX_SUPPORTED_COMPAT_EPOCH = 2 as const;
-export const DEFAULT_HOST_DEPRECATED_BELOW_COMPAT_EPOCH = 2 as const;
+/** Default 2-epoch sliding window [N-1, N]: bumping CURRENT_EDGE_RUNTIME_COMPAT_EPOCH auto-retires epochs < N-1. */
+export const EDGE_RUNTIME_COMPAT_SLIDING_WINDOW_EPOCHS = 2 as const;
+export const DEFAULT_HOST_MIN_SUPPORTED_COMPAT_EPOCH: number = Math.max(
+  LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+  CURRENT_EDGE_RUNTIME_COMPAT_EPOCH - (EDGE_RUNTIME_COMPAT_SLIDING_WINDOW_EPOCHS - 1),
+);
+export const DEFAULT_HOST_MAX_SUPPORTED_COMPAT_EPOCH: number = CURRENT_EDGE_RUNTIME_COMPAT_EPOCH;
+export const DEFAULT_HOST_DEPRECATED_BELOW_COMPAT_EPOCH: number = CURRENT_EDGE_RUNTIME_COMPAT_EPOCH;
 export const MAX_EDGE_RUNTIME_COMPAT_EPOCH = 1_000_000 as const;
 
 export const EDGE_RUNTIME_COMPAT_FLAGS = [
@@ -371,6 +376,26 @@ export function fromEdgeRuntimeCompatConfig(
   return parsed.compat_flags && parsed.compat_flags.length > 0
     ? { compatEpoch: parsed.compat_epoch, compatFlags: [...parsed.compat_flags] }
     : { compatEpoch: parsed.compat_epoch };
+}
+
+/**
+ * Derives the default [N - (windowEpochs - 1), N] sliding compatibility window for a given
+ * current epoch N. Any epoch below minSupportedEpoch is retired automatically unless an
+ * operator explicitly widens EDGE_RUNTIME_MIN_COMPAT_EPOCH.
+ */
+export function deriveEdgeRuntimeCompatSlidingWindow(
+  currentEpoch: number = CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+  windowEpochs: number = EDGE_RUNTIME_COMPAT_SLIDING_WINDOW_EPOCHS,
+): EdgeRuntimeCompatWindow {
+  const validCurrent = assertValidCompatEpochInteger(currentEpoch, "currentEpoch");
+  const validSpan = assertValidCompatEpochInteger(windowEpochs, "windowEpochs");
+  const minSupportedEpoch = Math.max(LEGACY_EDGE_RUNTIME_COMPAT_EPOCH, validCurrent - (validSpan - 1));
+  return {
+    minSupportedEpoch,
+    maxSupportedEpoch: validCurrent,
+    currentEpoch: validCurrent,
+    deprecatedBelowEpoch: validCurrent,
+  };
 }
 
 export function resolveEdgeRuntimeCompatWindow(

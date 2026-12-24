@@ -387,7 +387,7 @@ export interface PgRedisClientLike {
   set(key: string, value: string, options?: { ex?: number }): Promise<unknown>;
 }
 
-/** Adapts a `pgredis-runtime` (or Redis-like JSON) client into `ReadCacheStore`. */
+/** Adapts a `data-gateway` (or Redis-compatible JSON) client into `ReadCacheStore`. */
 export function createPgRedisCacheStore(client: PgRedisClientLike): ReadCacheStore {
   return {
     async get(key) {
@@ -592,7 +592,7 @@ export interface PgRedisRateLimitClientLike {
 }
 
 /**
- * Adapts a `pgredis-runtime` (or Redis-compatible) client into a distributed
+ * Adapts a `data-gateway` (or Redis-compatible) client into a distributed
  * `RateLimitStore` so fixed-window limits apply across all stateless workers.
  */
 export function createPgRedisRateLimitStore(

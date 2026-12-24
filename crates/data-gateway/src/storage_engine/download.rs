@@ -300,17 +300,32 @@ pub async fn serve_native_object_download(
         );
         res
     } else {
-        let store = match build_s3_store(state, project_ref) {
-            Ok(s) => s,
+        let target = match resolve_s3_target(state, project_ref) {
+            Ok(t) => t,
             Err(resp) => return resp,
         };
-        let obj_path = match ObjectPath::parse(format!("{bucket}/{clean_key}")) {
+        let obj_path = match build_s3_object_path(&target, project_ref, bucket, &clean_key) {
             Ok(p) => p,
-            Err(e) => return storage_err(StatusCode::BAD_REQUEST, "InvalidKey", e.to_string()),
+            Err(resp) => return resp,
         };
-        let head_meta = match store.head(&obj_path).await {
-            Ok(m) => m,
-            Err(_) => return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found"),
+        let (active_store, head_meta) = match target.primary_store.head(&obj_path).await {
+            Ok(m) => (&target.primary_store, m),
+            Err(_) => {
+                if let Some(ref legacy) = target.legacy_store {
+                    match legacy.head(&obj_path).await {
+                        Ok(m) => (legacy, m),
+                        Err(_) => {
+                            return storage_err(
+                                StatusCode::NOT_FOUND,
+                                "NotFound",
+                                "Object not found",
+                            )
+                        }
+                    }
+                } else {
+                    return storage_err(StatusCode::NOT_FOUND, "NotFound", "Object not found");
+                }
+            }
         };
         let total_len = head_meta.size;
         let etag_val = etag
@@ -326,7 +341,7 @@ pub async fn serve_native_object_download(
                 let body = if *method == Method::HEAD {
                     Body::empty()
                 } else {
-                    match store.get_range(&obj_path, start..(end + 1)).await {
+                    match active_store.get_range(&obj_path, start..(end + 1)).await {
                         Ok(bytes) => Body::from(bytes),
                         Err(e) => {
                             return storage_err(
@@ -356,7 +371,7 @@ pub async fn serve_native_object_download(
         let body = if *method == Method::HEAD {
             Body::empty()
         } else {
-            match store.get(&obj_path).await {
+            match active_store.get(&obj_path).await {
                 Ok(get_res) => Body::from_stream(
                     get_res
                         .into_stream()

@@ -30,7 +30,7 @@ beforeAll(async () => {
 
 describe("compileProject：总体结果", () => {
   test("无诊断，写出 application.ts 与 contract manifests", () => {
-    expect(result.diagnostics).toEqual([]);
+    expect(result.diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
     expect(result.written).toEqual([
       join(outDir, "application.ts"),
       join(outDir, "app.manifest.json"),
@@ -815,7 +815,7 @@ describe("generate：application.ts 可被 bun 直接执行", () => {
     const badOut = join(badRoot, "generated");
     await writeFixtureProject(badRoot, GOOD_PROJECT_FILES);
     const first = await compileProject({ rootDir: badRoot, outDir: badOut });
-    expect(first.diagnostics).toEqual([]);
+    expect(first.diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
     const original = await readFile(join(badOut, "application.ts"), "utf8");
 
     await writeFixtureProject(badRoot, BAD_PROJECT_FILES);
@@ -838,7 +838,7 @@ describe("generate：client.ts 与 permissions.ts 端到端代码生成", () => 
       generateClient: true,
       generatePermissions: true,
     });
-    expect(fullResult.diagnostics).toEqual([]);
+    expect(fullResult.diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
     expect(fullResult.written).toContain(join(fullOut, "client.ts"));
     expect(fullResult.written).toContain(join(fullOut, "permissions.ts"));
     expect(fullResult.written).toContain(join(fullOut, "permissions.manifest.json"));

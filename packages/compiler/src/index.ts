@@ -91,7 +91,13 @@ export { createInferencePlan, formatInferencePlan } from "./inference";
 export type { InferenceItem, InferenceOptions, InferencePlan, InferenceReadiness } from "./inference";
 export { checkProject, compileProject } from "./compile";
 export { watchProject } from "./watch";
-export { migrateProject, SUPACLOUD_MIGRATIONS, migrateRouteResponse } from "./migrations";
+export {
+  migrateProject,
+  SUPACLOUD_MIGRATIONS,
+  migrateRouteResponse,
+  migrateDeprecatedCompilerConfig,
+  migrateElysiaHostTarget,
+} from "./migrations";
 export { assessMigration, formatMigrationAssessment } from "./migration-assess";
 export type {
   MigrationAssessmentFinding,
@@ -189,6 +195,22 @@ export type {
   SupaCloudMigration,
 } from "./migrations";
 export { validateGraph, COMPILER_DIAGNOSTIC_CODES } from "./validate";
+export {
+  DEPRECATION_REGISTRY,
+  collectDeprecationDiagnostics,
+  compareSemver,
+  currentCompilerVersion,
+  evaluateDeprecationLifecycle,
+  findOverdueDeprecations,
+  getDeprecationEntry,
+} from "./deprecations";
+export type {
+  CollectDeprecationOptions,
+  DeprecationEntry,
+  DeprecationEvaluation,
+  DeprecationEvaluationOptions,
+  DeprecationLifecycleStage,
+} from "./deprecations";
 export { renderPermissionsManifest } from "./generate";
 export { normalizePermissionSyntax } from "./permission-syntax";
 export { scanGeneratedArtifacts, scanProductionSource, TYPE_SAFETY_DIAGNOSTIC_CODES } from "./type-safety";

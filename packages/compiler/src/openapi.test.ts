@@ -344,7 +344,7 @@ export const OrderResponse = {
       await writeFixtureProject(root, GOOD_PROJECT_FILES);
       const outDir = join(root, "generated");
       const compiled = await compileProject({ rootDir: root, outDir, generateOpenApi: true });
-      expect(compiled.diagnostics).toEqual([]);
+      expect(compiled.diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
       expect(compiled.written).toContain(join(outDir, "openapi.ts"));
 
       const matching = await checkProject({ rootDir: root, outDir, generateOpenApi: true });
@@ -363,7 +363,7 @@ export const OrderResponse = {
       } finally {
         await writeFile(openApiPath, original, "utf8");
       }
-      expect((await compileProject(factoryOptions)).diagnostics).toEqual([]);
+      expect((await compileProject(factoryOptions)).diagnostics.filter((d) => d.errorCode !== "SC9001")).toEqual([]);
       expect((await checkProject(factoryOptions)).upToDate).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });

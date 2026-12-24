@@ -43,8 +43,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 MGMT_ENV_FILE="${MGMT_ENV_FILE:-/etc/supabase/management-api.env}"
+OPSD_ENV_FILE="${OPSD_ENV_FILE:-/etc/supabase/opsd.env}"
 WSUP_ENV_FILE="${WSUP_ENV_FILE:-/etc/supabase/worker-supervisor.env}"
 DGW_ENV_FILE="${DGW_ENV_FILE:-/etc/supabase/data-gateway.env}"
+CREDENTIALS_FILE="${CREDENTIALS_FILE:-/etc/supabase/supacloud-credentials.env}"
+PGREDIS_ENV_FILE="${PGREDIS_ENV_FILE:-/etc/supabase/pgredis-runtime.env}"
+MASTER_TOKEN_FILE="${MASTER_TOKEN_FILE:-/etc/supabase/master-token.env}"
+TENANT_CONFIG_DIR="${TENANT_CONFIG_DIR:-/etc/supabase/tenants}"
+PGREDIS_TENANT_CONFIG_DIR="${PGREDIS_TENANT_CONFIG_DIR:-/etc/supabase/pgredis-tenants}"
 FUNCTIONS_ROOT="${FUNCTIONS_ROOT:-/opt/supacloud/functions}"
 SNAPSHOT_DIR="${SNAPSHOT_DIR:-/var/lib/supacloud/runtime}"
 SCHEME="http"
@@ -295,23 +301,85 @@ probe_uds_health() {
     return 1
 }
 
-set_env_flag() {
-    local key="$1"
-    local val="$2"
+EDGE_ENV_FILE="${EDGE_ENV_FILE:-/etc/supabase/edge-runtime.env}"
+
+set_env_file_pairs() {
+    local file="$1"
+    shift
+    if (( $# % 2 != 0 )); then
+        echo "set_env_file_pairs requires key/value pairs" >&2
+        return 1
+    fi
     if [[ "$MODE" == "dry-run" ]]; then
-        echo "[DRY-RUN] set ${key}=${val} in ${MGMT_ENV_FILE}"
+        local k
+        while [[ $# -gt 0 ]]; do
+            k="$1"
+            shift 2
+            echo "[DRY-RUN] sync ${k} in ${file}"
+        done
         return 0
     fi
-    mkdir -p "$(dirname "$MGMT_ENV_FILE")"
-    touch "$MGMT_ENV_FILE"
-    if grep -q "^${key}=" "$MGMT_ENV_FILE"; then
-        sed -i.bak "s|^${key}=.*|${key}=${val}|" "$MGMT_ENV_FILE"
-    else
-        echo "${key}=${val}" >> "$MGMT_ENV_FILE"
-    fi
-}
+    python3 - "$file" "$@" <<'PY'
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
 
-EDGE_ENV_FILE="${EDGE_ENV_FILE:-/etc/supabase/edge-runtime.env}"
+target = Path(sys.argv[1])
+pairs = sys.argv[2:]
+key_pattern = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+
+def quote_systemd(val: str) -> str:
+    if "\n" in val or "\r" in val:
+        raise SystemExit("Environment value must be single-line")
+    esc = (
+        val.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+    )
+    return f'"{esc}"'
+
+desired_lines = {}
+desired_order = []
+for idx in range(0, len(pairs), 2):
+    k, v = pairs[idx], pairs[idx + 1]
+    if k not in desired_lines:
+        desired_order.append(k)
+    desired_lines[k] = f"{k}={quote_systemd(v)}"
+
+existing = target.read_text().splitlines() if target.exists() else []
+merged = []
+emitted = set()
+for line in existing:
+    m = key_pattern.match(line)
+    k = m.group(1) if m else None
+    if k in desired_lines:
+        if k not in emitted:
+            merged.append(desired_lines[k])
+            emitted.add(k)
+        continue
+    merged.append(line)
+for k in desired_order:
+    if k not in emitted:
+        merged.append(desired_lines[k])
+
+target.parent.mkdir(parents=True, exist_ok=True)
+payload = "\n".join(merged) + ("\n" if merged else "")
+fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp_name, target)
+finally:
+    if os.path.exists(tmp_name):
+        os.unlink(tmp_name)
+PY
+}
 
 set_env_file_flag() {
     local file="$1"
@@ -321,14 +389,11 @@ set_env_file_flag() {
         echo "[DRY-RUN] set ${key}=${val} in ${file}"
         return 0
     fi
-    mkdir -p "$(dirname "$file")"
-    touch "$file"
-    chmod 600 "$file" 2>/dev/null || true
-    if grep -q "^${key}=" "$file"; then
-        sed -i.bak "s|^${key}=.*|${key}=${val}|" "$file"
-    else
-        echo "${key}=${val}" >> "$file"
-    fi
+    set_env_file_pairs "$file" "$key" "$val"
+}
+
+set_env_flag() {
+    set_env_file_flag "$MGMT_ENV_FILE" "$1" "$2"
 }
 
 # Match opsd parse_env_content/systemd EnvironmentFile semantics: double-quoted
@@ -397,6 +462,147 @@ read_first_env_value() {
     return 0
 }
 
+read_env_across_files() {
+    local key="$1"
+    shift
+    local file val
+    for file in "$@"; do
+        val="$(read_env_file_value "$file" "$key")"
+        if [[ -n "$val" ]]; then
+            printf '%s' "$val"
+            return 0
+        fi
+    done
+    return 0
+}
+
+sync_rust_ops_env_files() {
+    local db_url master_tok pgredis_tok internal_tok secrets_key jwt_sec
+    local logs_enabled vlogs_url log_state_dir img_url storage_port tus_max
+    local storage_type s3_type storage_mount jfs_mode
+    local s3_ep s3_proto s3_ak s3_sk s3_bucket s3_prefix s3_region s3_path_style
+    local ext_s3_ep ext_s3_region ext_s3_bucket ext_s3_prefix ext_s3_ak ext_s3_sk
+    local tenants_dir pgredis_tenants_dir
+
+    db_url="$(read_env_across_files DATABASE_URL "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$OPSD_ENV_FILE")"
+    master_tok="$(read_env_across_files MASTER_TOKEN "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$MASTER_TOKEN_FILE" "$OPSD_ENV_FILE")"
+    if [[ -z "$master_tok" ]]; then
+        master_tok="$(read_env_file_value "$CREDENTIALS_FILE" MANAGEMENT_API_TOKEN)"
+    fi
+    pgredis_tok="$(read_env_across_files PGREDIS_RUNTIME_INTERNAL_TOKEN "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$PGREDIS_ENV_FILE")"
+    internal_tok="$(read_env_across_files DATA_GATEWAY_INTERNAL_TOKEN "$DGW_ENV_FILE" "$MGMT_ENV_FILE")"
+    [[ -n "$internal_tok" ]] || internal_tok="${pgredis_tok:-$master_tok}"
+    secrets_key="$(read_env_across_files SECRETS_ENCRYPTION_KEY "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$WSUP_ENV_FILE")"
+    jwt_sec="$(read_env_across_files JWT_SECRET "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    logs_enabled="$(read_env_across_files SUPACLOUD_LOGS_ENABLED "$WSUP_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    vlogs_url="$(read_env_across_files VICTORIALOGS_URL "$WSUP_ENV_FILE" "$MGMT_ENV_FILE")"
+    log_state_dir="$(read_env_across_files SUPACLOUD_LOG_COLLECTOR_STATE_DIR "$WSUP_ENV_FILE" "$MGMT_ENV_FILE")"
+    img_url="$(read_env_across_files IMAGE_TRANSFORM_URL "$DGW_ENV_FILE" "$MGMT_ENV_FILE")"
+    storage_port="$(read_env_across_files STORAGE_DATA_PLANE_PORT "$DGW_ENV_FILE" "$MGMT_ENV_FILE")"
+    tus_max="$(read_env_across_files TUS_PLATFORM_MAX_BYTES "$DGW_ENV_FILE" "$MGMT_ENV_FILE")"
+    [[ -n "$tus_max" ]] || tus_max="$(read_env_file_value "$MGMT_ENV_FILE" TUS_MAX_SIZE)"
+
+    tenants_dir="$(read_env_across_files TENANT_CONFIG_DIR "$DGW_ENV_FILE" "$MGMT_ENV_FILE")"
+    [[ -n "$tenants_dir" ]] || tenants_dir="$TENANT_CONFIG_DIR"
+    pgredis_tenants_dir="$(read_env_across_files PGREDIS_RUNTIME_TENANTS_DIR "$DGW_ENV_FILE" "$PGREDIS_ENV_FILE")"
+    [[ -n "$pgredis_tenants_dir" ]] || pgredis_tenants_dir="$(read_env_file_value "$MGMT_ENV_FILE" PGREDIS_TENANT_CONFIG_DIR)"
+    [[ -n "$pgredis_tenants_dir" ]] || pgredis_tenants_dir="$PGREDIS_TENANT_CONFIG_DIR"
+
+    storage_type="$(read_env_across_files STORAGE_TYPE "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    s3_type="$(read_env_across_files S3_STORAGE_TYPE "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    if [[ -z "$storage_type" && -z "$s3_type" ]]; then
+        if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet juicefs-s3 2>/dev/null; then
+            s3_type="juicefs"
+        else
+            storage_type="local"
+        fi
+    fi
+    local effective_storage_type="${storage_type:-$s3_type}"
+    storage_mount="$(read_env_across_files STORAGE_MOUNT_POINT "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    if [[ -z "$storage_mount" ]]; then
+        if [[ -d /data/storage && ! -d /var/supacloud/storage ]]; then
+            storage_mount="/data/storage"
+        else
+            storage_mount="/var/supacloud/storage"
+        fi
+    fi
+    jfs_mode="$(read_env_across_files JUICEFS_BACKEND_MODE "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    s3_ep="$(read_env_across_files S3_ENDPOINT "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    s3_proto="$(read_env_across_files S3_PROTOCOL "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    s3_ak="$(read_env_across_files S3_ACCESS_KEY "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    s3_sk="$(read_env_across_files S3_SECRET_KEY "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    s3_bucket="$(read_env_across_files S3_BUCKET "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    s3_prefix="$(read_env_across_files S3_PREFIX "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    s3_region="$(read_env_across_files S3_REGION "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    s3_path_style="$(read_env_across_files S3_FORCE_PATH_STYLE "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    ext_s3_ep="$(read_env_across_files EXTERNAL_S3_ENDPOINT "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    ext_s3_region="$(read_env_across_files EXTERNAL_S3_REGION "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    ext_s3_bucket="$(read_env_across_files EXTERNAL_S3_BUCKET "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    ext_s3_prefix="$(read_env_across_files EXTERNAL_S3_PREFIX "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    ext_s3_ak="$(read_env_across_files EXTERNAL_S3_ACCESS_KEY "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    ext_s3_sk="$(read_env_across_files EXTERNAL_S3_SECRET_KEY "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+
+    set_env_file_pairs "$OPSD_ENV_FILE" \
+        DATABASE_URL "$db_url" \
+        MASTER_TOKEN "$master_tok" \
+        TENANT_CONFIG_DIR "$tenants_dir" \
+        SUPACLOUD_FUNCTIONS_DIR "$FUNCTIONS_ROOT" \
+        SUPACLOUD_SNAPSHOT_DIR "$SNAPSHOT_DIR"
+
+    set_env_file_pairs "$WSUP_ENV_FILE" \
+        DATABASE_URL "$db_url" \
+        MASTER_TOKEN "$master_tok" \
+        SECRETS_ENCRYPTION_KEY "$secrets_key" \
+        SUPACLOUD_LOGS_ENABLED "${logs_enabled:-true}" \
+        VICTORIALOGS_URL "${vlogs_url:-http://127.0.0.1:9428}" \
+        SUPACLOUD_LOG_COLLECTOR_STATE_DIR "${log_state_dir:-/var/lib/supacloud/log-collector}" \
+        EDGE_FUNCTIONS_DIR "$FUNCTIONS_ROOT"
+
+    local tus_spool_dir
+    tus_spool_dir="$(read_env_across_files SUPACLOUD_TUS_SPOOL_DIR "$DGW_ENV_FILE" "$MGMT_ENV_FILE")"
+    [[ -n "$tus_spool_dir" ]] || tus_spool_dir="/var/lib/supacloud/tus-spool"
+    if [[ "$MODE" != "dry-run" ]]; then
+        mkdir -p "$tus_spool_dir"
+        chmod 700 "$tus_spool_dir"
+    fi
+
+    set_env_file_pairs "$DGW_ENV_FILE" \
+        DATABASE_URL "$db_url" \
+        MASTER_TOKEN "$master_tok" \
+        DATA_GATEWAY_INTERNAL_TOKEN "$internal_tok" \
+        SECRETS_ENCRYPTION_KEY "$secrets_key" \
+        JWT_SECRET "$jwt_sec" \
+        TENANT_CONFIG_DIR "$tenants_dir" \
+        PGREDIS_RUNTIME_INTERNAL_TOKEN "${pgredis_tok:-$internal_tok}" \
+        PGREDIS_RUNTIME_TENANTS_DIR "$pgredis_tenants_dir" \
+        SUPACLOUD_PLATFORM_CAPABILITY_SECRET "$master_tok" \
+        SUPACLOUD_FUNCTIONS_DIR "$FUNCTIONS_ROOT" \
+        SUPACLOUD_SNAPSHOT_DIR "$SNAPSHOT_DIR" \
+        SUPACLOUD_TUS_SPOOL_DIR "$tus_spool_dir" \
+        DATA_GATEWAY_BIND_STORAGE_PORT "true" \
+        STORAGE_DATA_PLANE_PORT "${storage_port:-9108}" \
+        TUS_PLATFORM_MAX_BYTES "$tus_max" \
+        IMAGE_TRANSFORM_URL "${img_url:-http://127.0.0.1:9010}" \
+        STORAGE_TYPE "$effective_storage_type" \
+        S3_STORAGE_TYPE "${s3_type:-$effective_storage_type}" \
+        STORAGE_MOUNT_POINT "$storage_mount" \
+        JUICEFS_BACKEND_MODE "$jfs_mode" \
+        S3_ENDPOINT "$s3_ep" \
+        S3_PROTOCOL "$s3_proto" \
+        S3_ACCESS_KEY "$s3_ak" \
+        S3_SECRET_KEY "$s3_sk" \
+        S3_BUCKET "$s3_bucket" \
+        S3_PREFIX "$s3_prefix" \
+        S3_REGION "${s3_region:-us-east-1}" \
+        S3_FORCE_PATH_STYLE "$s3_path_style" \
+        EXTERNAL_S3_ENDPOINT "$ext_s3_ep" \
+        EXTERNAL_S3_REGION "$ext_s3_region" \
+        EXTERNAL_S3_BUCKET "$ext_s3_bucket" \
+        EXTERNAL_S3_PREFIX "$ext_s3_prefix" \
+        EXTERNAL_S3_ACCESS_KEY "$ext_s3_ak" \
+        EXTERNAL_S3_SECRET_KEY "$ext_s3_sk"
+}
+
 if [[ "$MODE" == "rollback" ]]; then
     echo "=== [Rollback] Restoring emergency legacy-bun storage/wake fallback state (pgredis stays on Rust data-gateway) ==="
     set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"
@@ -445,6 +651,7 @@ else
 fi
 
 echo "=== Step 4/6: Start independent Rust cgroup units (worker-supervisor -> opsd -> data-gateway) ==="
+sync_rust_ops_env_files
 if is_uds_enabled "$WSUP_UDS_PATH"; then
     set_env_file_flag "$WSUP_ENV_FILE" "WORKER_SUPERVISOR_UDS_PATH" "${WSUP_UDS_PATH}"
     set_env_file_flag "$DGW_ENV_FILE" "WORKER_SUPERVISOR_UDS_PATH" "${WSUP_UDS_PATH}"

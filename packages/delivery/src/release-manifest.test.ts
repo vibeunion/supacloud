@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY,
   RELEASE_BUNDLE_SIZE_LIMITS,
@@ -15,6 +19,7 @@ import {
   type ReleaseComponent,
   type ReleaseManifest,
 } from "./release-manifest";
+import { writeReleaseManifestFile } from "../scripts/generate-release-manifest";
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -44,23 +49,75 @@ function syntheticManifest(component: ReleaseComponent, version = "1.2.3"): Rele
 }
 
 describe("@supacloud/delivery/release-manifest", () => {
-  test("parses valid management-api and edge-runtime manifests and checksums", () => {
-    for (const component of ["management-api", "edge-runtime"] as const) {
+  test("parses valid management-api, edge-runtime, and web-console manifests and checksums", () => {
+    for (const component of ["management-api", "edge-runtime", "web-console"] as const) {
       const fixture = syntheticManifest(component);
       const parsed = parseReleaseManifest(JSON.stringify(fixture), {
         component,
         version: "1.2.3",
       });
       expect(parsed).toEqual(fixture);
-      const checksumText = fixture.artifacts
-        .filter((item) => item.name !== RELEASE_CHECKSUMS_NAME)
-        .map((item) => `${item.sha256}  ${item.name}`)
-        .join("\n") + "\n";
+      const checksumText =
+        fixture.artifacts
+          .filter((item) => item.name !== RELEASE_CHECKSUMS_NAME)
+          .map((item) => `${item.sha256}  ${item.name}`)
+          .join("\n") + "\n";
       const checksums = parseReleaseChecksums(checksumText, parsed);
       expect(checksums.size).toBe(fixture.artifacts.length - 1);
-      const firstNonChecksum = fixture.artifacts.find((item) => item.name !== RELEASE_CHECKSUMS_NAME);
+      const firstNonChecksum = fixture.artifacts.find(
+        (item) => item.name !== RELEASE_CHECKSUMS_NAME,
+      );
       if (!firstNonChecksum) throw new Error("missing artifact");
       expect(manifestArtifact(parsed, firstNonChecksum.name).sha256).toBe(firstNonChecksum.sha256);
+    }
+  });
+
+  test("generates strict web-console release manifest file and rejects mismatched checksums", () => {
+    const root = mkdtempSync(join(tmpdir(), "supacloud-wc-manifest-"));
+    try {
+      const repoDir = join(root, "repo");
+      const assetsDir = join(root, "assets");
+      mkdirSync(repoDir, { recursive: true });
+      mkdirSync(assetsDir, { recursive: true });
+      execFileSync("git", ["init"], { cwd: repoDir });
+      writeFileSync(join(repoDir, "package.json"), '{"name":"web-console","version":"0.76.2"}\n');
+      execFileSync("git", ["add", "package.json"], { cwd: repoDir });
+      execFileSync(
+        "git",
+        ["-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-m", "init"],
+        { cwd: repoDir },
+      );
+      const head = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim();
+
+      const payload = "web-console-static-bundle";
+      writeFileSync(join(assetsDir, "web-console-build.tar.gz"), payload);
+      writeFileSync(
+        join(assetsDir, "SHA256SUMS"),
+        `${sha256(payload)}  web-console-build.tar.gz\n`,
+      );
+
+      const outPath = writeReleaseManifestFile({
+        component: "web-console",
+        packageJsonPath: join(repoDir, "package.json"),
+        assetsDir,
+        tag: "web-console-v0.76.2",
+        sourceCommit: head,
+        gitWorkdir: repoDir,
+      });
+      const parsed = parseReleaseManifest(readFileSync(outPath, "utf8"), {
+        component: "web-console",
+        version: "0.76.2",
+      });
+      expect(parsed.release.tag).toBe("web-console-v0.76.2");
+      expect(parsed.artifacts.map((a) => a.name)).toEqual([
+        "SHA256SUMS",
+        "web-console-build.tar.gz",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

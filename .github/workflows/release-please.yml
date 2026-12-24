@@ -35,6 +35,11 @@ on:
         required: false
         default: ""
         type: string
+      recover_web_console_tag:
+        description: Build and attest an existing empty Web Console release from its exact tag
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -60,7 +65,7 @@ jobs:
           fetch-depth: 0
 
       - name: Check whether this is the exact release merge
-        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
+        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
         id: release_plan
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
@@ -81,6 +86,10 @@ jobs:
       edge_runtime_tag_name: ${{ steps.edge_recovery.outputs.tag || steps.release.outputs['packages/edge-runtime--tag_name'] }}
       edge_runtime_source_commit: ${{ steps.edge_recovery.outputs.source_commit }}
       edge_runtime_tag_commit: ${{ steps.edge_recovery.outputs.tag_commit }}
+      web_console_released: ${{ steps.web_console_recovery.outputs.tag != '' && 'true' || steps.release.outputs['packages/web-console--release_created'] }}
+      web_console_tag_name: ${{ steps.web_console_recovery.outputs.tag || steps.release.outputs['packages/web-console--tag_name'] }}
+      web_console_source_commit: ${{ steps.web_console_recovery.outputs.source_commit }}
+      web_console_tag_commit: ${{ steps.web_console_recovery.outputs.tag_commit }}
       supacloud_js_released: ${{ steps.release.outputs['packages/supacloud-js--release_created'] }}
       query_released: ${{ steps.release.outputs['packages/query--release_created'] }}
       cli_released: ${{ steps.release.outputs['packages/cli--release_created'] }}
@@ -123,8 +132,22 @@ jobs:
           RELEASE_TAG: ${{ inputs.recover_edge_runtime_tag }}
         run: node .github/scripts/recover-edge-runtime-release.mjs
 
+      - name: Validate empty Web Console release recovery
+        if: ${{ inputs.recover_web_console_tag != '' }}
+        id: web_console_recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.recover_web_console_tag }}
+        run: node .github/scripts/recover-web-console-release.mjs
+
+      - name: Carry release plan result
+        id: release_plan
+        env:
+          PLAN_CREATE: ${{ needs.plan.outputs.create }}
+        run: echo "create=$PLAN_CREATE" >> "$GITHUB_OUTPUT"
+
       - uses: googleapis/release-please-action@v5
-        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
+        if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
         id: release-action
         continue-on-error: true
         with:
@@ -146,7 +169,7 @@ jobs:
           if [[ "$RELEASE_ACTION_OUTCOME" == "failure" ]]; then
             git fetch origin --tags
           fi
-          node --test .github/scripts/resolve-release-outputs.test.mjs .github/scripts/validate-release-identity.test.mjs .github/scripts/wait-for-npm-tarball.test.mjs .github/scripts/verify-npm-release-graph.test.mjs
+          node --test .github/scripts/resolve-release-outputs.test.mjs .github/scripts/validate-release-identity.test.mjs .github/scripts/wait-for-npm-tarball.test.mjs .github/scripts/verify-npm-release-graph.test.mjs .github/scripts/recover-web-console-release.test.mjs
           node .github/scripts/resolve-release-outputs.mjs
 
   publish-management-api-binaries:
@@ -442,7 +465,7 @@ jobs:
   # range blocks the release instead of shipping packages.
   verify-npm-peers:
     needs: release-please
-    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    if: ${{ always() && needs.release-please.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -462,7 +485,7 @@ jobs:
     needs: [release-please, verify-npm-peers]
     # A previous release can leave a Git tag behind after npm publication
     # fails. Allow an explicit recovery run without creating another release.
-    if: ${{ always() && needs.release-please.result == 'success' && needs.verify-npm-peers.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
+    if: ${{ always() && needs.release-please.result == 'success' && needs.verify-npm-peers.result == 'success' && inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true || (inputs.recover_elysia == true && github.ref == 'refs/heads/main') || (inputs.recover_query == true && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
@@ -982,4 +1005,108 @@ jobs:
           else
             gh pr edit "$existing_pr" --title "$commit_msg"
             echo "Updated dependency synchronization PR #$existing_pr."
+          fi
+
+  publish-web-console-artifacts:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.web_console_released == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.web_console_source_commit || needs.release-please.outputs.web_console_tag_name }}
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Build Web Console static artifact from exact tagged source
+        env:
+          RELEASE_TAG: ${{ needs.release-please.outputs.web_console_tag_name }}
+          RECOVERY_TAG: ${{ inputs.recover_web_console_tag }}
+          RECOVERY_TAG_COMMIT: ${{ needs.release-please.outputs.web_console_tag_commit }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RECOVERY_TAG" ]]; then
+            git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+            test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RECOVERY_TAG_COMMIT"
+            BUILD_COMMIT="$RECOVERY_TAG_COMMIT"
+          else
+            BUILD_COMMIT="$(git rev-parse HEAD)"
+          fi
+          build_root="$(mktemp -d)"
+          trap 'rm -rf "$build_root"' EXIT
+          git archive "$BUILD_COMMIT" | tar -x -C "$build_root"
+          cp "$build_root/packages/web-console/package.json" ./web-console-release-package.json
+          cd "$build_root/packages/web-console"
+          bun install --frozen-lockfile
+          bun run build
+          test -f build/index.html
+          mkdir -p "$GITHUB_WORKSPACE/release-assets"
+          tar -czf "$GITHUB_WORKSPACE/release-assets/web-console-build.tar.gz" -C build .
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS
+
+      - name: Generate strict Web Console release manifest
+        env:
+          RELEASE_TAG: ${{ needs.release-please.outputs.web_console_tag_name }}
+        run: |
+          bun run packages/delivery/scripts/generate-release-manifest.ts \
+            --component web-console \
+            --package-json web-console-release-package.json \
+            --assets-dir release-assets \
+            --tag "$RELEASE_TAG" \
+            --source-commit "$(git rev-parse HEAD)"
+          rm -f web-console-release-package.json
+
+      - name: Attest Web Console release artifacts
+        id: attest-web-console-release
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Stage offline Web Console attestation bundle
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.attest-web-console-release.outputs.bundle-path }}
+        run: install -m 0600 "$ATTESTATION_BUNDLE" release-assets/SUPACLOUD-RELEASE.attestation.jsonl
+
+      - name: Verify Web Console assets against the offline upgrade policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for artifact in release-assets/*; do
+            [[ "$artifact" == *.attestation.jsonl ]] && continue
+            gh attestation verify "$artifact" \
+              --bundle release-assets/SUPACLOUD-RELEASE.attestation.jsonl \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-please.yml" \
+              --source-ref refs/heads/main \
+              --source-digest "$(git rev-parse HEAD)" \
+              --deny-self-hosted-runners
+          done
+
+      - name: Upload Web Console artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.web_console_tag_name }}
+          RECOVERY_TAG: ${{ inputs.recover_web_console_tag }}
+          RECOVERY_TAG_COMMIT: ${{ needs.release-please.outputs.web_console_tag_commit }}
+        run: |
+          if [[ -n "$RECOVERY_TAG" ]]; then
+            git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+            test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RECOVERY_TAG_COMMIT"
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            test "$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')" = 0
+            gh release upload "$RELEASE_TAG" release-assets/*
+          else
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
           fi

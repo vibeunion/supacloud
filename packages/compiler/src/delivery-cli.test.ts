@@ -42,7 +42,7 @@ async function run(args: string[]) {
 
 test("CLI plans an uncompiled project and writes nothing", async () => {
   const result = await run([]);
-  expect(result.result.diagnostics).toEqual([]);
+  expect(result.result.diagnostics.filter((d) => d.code !== "deprecated-route-response")).toEqual([]);
   expect(result.code).toBe(0);
   expect(result.result.ok).toBe(true);
   expect(result.stderr).toBe("");
