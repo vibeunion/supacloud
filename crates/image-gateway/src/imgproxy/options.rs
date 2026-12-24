@@ -260,6 +260,7 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
         object_class_weights: config.object_class_weights.clone(),
         classification_model_path: (!config.classification_model_path.is_empty())
             .then(|| config.classification_model_path.clone()),
+        classification_net_type: config.classification_net_type.clone(),
         classification_net_size: config.classification_net_size,
         classification_threshold: config.classification_threshold,
         classification_normalization: config.classification_normalization.clone(),

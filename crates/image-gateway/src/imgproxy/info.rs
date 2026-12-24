@@ -633,6 +633,7 @@ pub fn build_info_json(
                 &inference_bytes,
                 &supacloud_image_core::onnx::ClassifyConfig {
                     model_path: &config.classification_model_path,
+                    net_type: &config.classification_net_type,
                     input_size: config.classification_net_size,
                     threads: config.onnx_threads,
                     normalization: &config.classification_normalization,

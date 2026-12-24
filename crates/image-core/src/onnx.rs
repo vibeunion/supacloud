@@ -1,10 +1,7 @@
+use crate::candle_models::{select_device, ClassificationModel, DetectionModel};
+use candle_core::Tensor;
 use image::imageops::FilterType;
 use image::ImageReader;
-use ndarray::Array4;
-use ort::{
-    session::{builder::GraphOptimizationLevel, Session},
-    value::Tensor,
-};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,17 +10,15 @@ use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OnnxError {
-    #[error("ONNX runtime initialization failed: {0}")]
-    Runtime(String),
-    #[error("ONNX model loading failed: {0}")]
+    #[error("model loading failed: {0}")]
     Model(String),
-    #[error("ONNX image decode failed: {0}")]
+    #[error("image decode failed: {0}")]
     Decode(String),
-    #[error("ONNX model output is unsupported")]
+    #[error("model output is unsupported")]
     Output,
-    #[error("ONNX inference failed: {0}")]
+    #[error("inference failed: {0}")]
     Inference(String),
-    #[error("ONNX inference queue is busy: {0}")]
+    #[error("inference queue is busy: {0}")]
     Busy(String),
 }
 
@@ -61,6 +56,7 @@ pub struct DetectConfig<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct ClassifyConfig<'a> {
     pub model_path: &'a str,
+    pub net_type: &'a str,
     pub input_size: u32,
     pub threads: usize,
     pub normalization: &'a str,
@@ -68,27 +64,39 @@ pub struct ClassifyConfig<'a> {
     pub output_type: &'a str,
 }
 
-fn environment() -> Result<&'static ort::environment::Environment, OnnxError> {
-    static ENVIRONMENT: OnceLock<Result<(), String>> = OnceLock::new();
-    ENVIRONMENT
-        .get_or_init(|| {
-            ort::init()
-                .with_name("supacloud-image-core")
-                .with_telemetry(false)
-                .commit()
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(|error| OnnxError::Runtime(error.clone()))?;
-    ort::environment::get_environment().map_err(|error| OnnxError::Runtime(error.to_string()))
+struct ImageTensor {
+    shape: [usize; 4],
+    data: Vec<f32>,
+}
+
+impl ImageTensor {
+    fn zeros_nchw(h: usize, w: usize) -> Self {
+        Self {
+            shape: [1, 3, h, w],
+            data: vec![0.0; 3 * h * w],
+        }
+    }
+
+    #[inline]
+    fn set(&mut self, c: usize, y: usize, x: usize, value: f32) {
+        let h = self.shape[2];
+        let w = self.shape[3];
+        let idx = (c * h + y) * w + x;
+        self.data[idx] = value;
+    }
+}
+
+enum CachedModel {
+    Detection(Box<DetectionModel>),
+    Classification(ClassificationModel),
 }
 
 const DEFAULT_MAX_CACHED_SESSIONS: usize = 4;
 const DEFAULT_MAX_CONCURRENT_INFERENCE: usize = 2;
+const MAX_MODEL_FILE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 
 struct CachedSession {
-    session: Arc<Mutex<Session>>,
+    model: Arc<CachedModel>,
     last_used: u64,
 }
 
@@ -113,14 +121,14 @@ impl SessionCache {
             .clamp(1, 32)
     }
 
-    fn get(&mut self, key: &str) -> Option<Arc<Mutex<Session>>> {
+    fn get(&mut self, key: &str) -> Option<Arc<CachedModel>> {
         self.tick = self.tick.saturating_add(1);
         let cached = self.entries.get_mut(key)?;
         cached.last_used = self.tick;
-        Some(Arc::clone(&cached.session))
+        Some(Arc::clone(&cached.model))
     }
 
-    fn insert(&mut self, key: String, session: Arc<Mutex<Session>>) {
+    fn insert(&mut self, key: String, model: Arc<CachedModel>) {
         self.tick = self.tick.saturating_add(1);
         let limit = Self::max_sessions();
         while self.entries.len() >= limit && !self.entries.contains_key(&key) {
@@ -137,7 +145,7 @@ impl SessionCache {
         self.entries.insert(
             key,
             CachedSession {
-                session,
+                model,
                 last_used: self.tick,
             },
         );
@@ -154,7 +162,33 @@ fn sessions() -> &'static Mutex<SessionCache> {
     SESSIONS.get_or_init(|| Mutex::new(SessionCache::new()))
 }
 
-fn session(model_path: &str, threads: usize) -> Result<Arc<Mutex<Session>>, OnnxError> {
+fn rayon_pool(threads: usize) -> Result<Arc<rayon::ThreadPool>, OnnxError> {
+    static POOLS: OnceLock<Mutex<HashMap<usize, Arc<rayon::ThreadPool>>>> = OnceLock::new();
+    let count = threads.clamp(1, 32);
+    let pools = POOLS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = pools
+        .lock()
+        .map_err(|_| OnnxError::Inference("inference thread pool cache is poisoned".to_string()))?;
+    if let Some(pool) = guard.get(&count) {
+        return Ok(Arc::clone(pool));
+    }
+    let pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(count)
+            .build()
+            .map_err(|error| {
+                OnnxError::Inference(format!("failed to create thread pool: {error}"))
+            })?,
+    );
+    guard.insert(count, Arc::clone(&pool));
+    Ok(pool)
+}
+
+fn read_model_bytes(
+    model_path: &str,
+    kind: &str,
+    net_type: &str,
+) -> Result<(String, Vec<u8>), OnnxError> {
     let path = Path::new(model_path);
     if !path.is_file() {
         return Err(OnnxError::Model(format!(
@@ -163,43 +197,83 @@ fn session(model_path: &str, threads: usize) -> Result<Arc<Mutex<Session>>, Onnx
     }
     let metadata = std::fs::metadata(path)
         .map_err(|error| OnnxError::Model(format!("failed to stat model file: {error}")))?;
+    if metadata.len() > MAX_MODEL_FILE_BYTES {
+        return Err(OnnxError::Model(format!(
+            "model file exceeds {MAX_MODEL_FILE_BYTES} byte limit: {model_path}"
+        )));
+    }
     let modified_nanos = metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
+    let normalized = net_type.trim().to_ascii_lowercase();
     let key = format!(
-        "{model_path}\0{}\0{}\0{threads}",
+        "{kind}\0{model_path}\0{}\0{}\0{normalized}",
         metadata.len(),
         modified_nanos
     );
+    if let Ok(mut cache) = sessions().lock() {
+        if cache.get(&key).is_some() {
+            return Ok((key, Vec::new()));
+        }
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|error| OnnxError::Model(format!("failed to read model file: {error}")))?;
+    Ok((key, bytes))
+}
+
+fn load_model_cached<F>(
+    kind: &str,
+    model_path: &str,
+    net_type: &str,
+    build: F,
+) -> Result<Arc<CachedModel>, OnnxError>
+where
+    F: FnOnce(Vec<u8>) -> Result<CachedModel, String>,
+{
+    let (key, bytes) = read_model_bytes(model_path, kind, net_type)?;
     {
         let mut cache = sessions()
             .lock()
-            .map_err(|_| OnnxError::Model("ONNX session cache is poisoned".to_string()))?;
-        if let Some(session) = cache.get(&key) {
-            return Ok(session);
+            .map_err(|_| OnnxError::Model("model cache is poisoned".to_string()))?;
+        if let Some(model) = cache.get(&key) {
+            return Ok(model);
         }
     }
-    environment()?;
-    let session = Session::builder()
-        .map_err(|error| OnnxError::Model(error.to_string()))?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|error| OnnxError::Model(error.to_string()))?
-        .with_intra_threads(threads.max(1))
-        .map_err(|error| OnnxError::Model(error.to_string()))?
-        .commit_from_file(path)
-        .map_err(|error| OnnxError::Model(error.to_string()))?;
-    let session = Arc::new(Mutex::new(session));
+    let bytes = if bytes.is_empty() {
+        std::fs::read(model_path)
+            .map_err(|error| OnnxError::Model(format!("failed to read model file: {error}")))?
+    } else {
+        bytes
+    };
+    let built = Arc::new(build(bytes).map_err(OnnxError::Model)?);
     let mut cache = sessions()
         .lock()
-        .map_err(|_| OnnxError::Model("ONNX session cache is poisoned".to_string()))?;
+        .map_err(|_| OnnxError::Model("model cache is poisoned".to_string()))?;
     if let Some(existing) = cache.get(&key) {
         return Ok(existing);
     }
-    cache.insert(key, Arc::clone(&session));
-    Ok(session)
+    cache.insert(key, Arc::clone(&built));
+    Ok(built)
+}
+
+fn load_detection_model(model_path: &str, net_type: &str) -> Result<Arc<CachedModel>, OnnxError> {
+    load_model_cached("det", model_path, net_type, |bytes| {
+        let device = select_device()?;
+        DetectionModel::load(bytes, net_type, &device).map(|m| CachedModel::Detection(Box::new(m)))
+    })
+}
+
+fn load_classification_model(
+    model_path: &str,
+    net_type: &str,
+) -> Result<Arc<CachedModel>, OnnxError> {
+    load_model_cached("cls", model_path, net_type, |bytes| {
+        let device = select_device()?;
+        ClassificationModel::load(bytes, net_type, &device).map(CachedModel::Classification)
+    })
 }
 
 struct InferenceLimiter {
@@ -251,7 +325,7 @@ fn acquire_inference_slot() -> Result<InferenceSlotGuard, OnnxError> {
         let now = std::time::Instant::now();
         if now >= deadline {
             return Err(OnnxError::Busy(format!(
-                "timed out after {timeout_ms}ms waiting for an ONNX inference slot"
+                "timed out after {timeout_ms}ms waiting for an inference slot"
             )));
         }
         let remaining = deadline.saturating_duration_since(now);
@@ -262,7 +336,7 @@ fn acquire_inference_slot() -> Result<InferenceSlotGuard, OnnxError> {
         active = guard;
         if wait_result.timed_out() && *active >= limit {
             return Err(OnnxError::Busy(format!(
-                "timed out after {timeout_ms}ms waiting for an ONNX inference slot"
+                "timed out after {timeout_ms}ms waiting for an inference slot"
             )));
         }
     }
@@ -296,8 +370,6 @@ fn normalize_component(value: f32, channel: usize, mode: &str) -> f32 {
 struct ImageMapping {
     source_width: u32,
     source_height: u32,
-    input_width: u32,
-    input_height: u32,
     scale_x: f32,
     scale_y: f32,
     offset_x: f32,
@@ -320,46 +392,41 @@ impl ImageMapping {
     }
 }
 
+fn round_up_32(dim: u32) -> u32 {
+    let d = dim.max(32);
+    d.div_ceil(32) * 32
+}
+
 fn prepare_image_tensor(
     input: &[u8],
     width: u32,
     height: u32,
     swap_rb: bool,
     normalization: &str,
-    layout: &str,
-    letterbox: Option<bool>,
-) -> Result<(Array4<f32>, ImageMapping), OnnxError> {
+    letterbox: bool,
+) -> Result<(ImageTensor, ImageMapping), OnnxError> {
     let width = width.max(1);
     let height = height.max(1);
-    const MAX_ONNX_INPUT_ELEMENTS: usize = 16_000_000;
+    const MAX_INPUT_ELEMENTS: usize = 16_000_000;
     let input_elements = (width as usize)
         .saturating_mul(height as usize)
         .saturating_mul(3);
-    if input_elements > MAX_ONNX_INPUT_ELEMENTS {
+    if input_elements > MAX_INPUT_ELEMENTS {
         return Err(OnnxError::Inference(format!(
-            "ONNX input tensor too large: {width}x{height} exceeds {MAX_ONNX_INPUT_ELEMENTS} elements"
+            "input tensor too large: {width}x{height} exceeds {MAX_INPUT_ELEMENTS} elements"
         )));
     }
     let image = decode_rgb(input)?;
     let source_width = image.width();
     let source_height = image.height();
-    let (resized_width, resized_height, pad_x, pad_y, scale_x, scale_y) = if letterbox.is_some() {
-        let scale = (width as f32 / source_width as f32)
-            .min(height as f32 / source_height as f32)
+    let (resized_width, resized_height, pad_x, pad_y, scale_x, scale_y) = if letterbox {
+        let scale = (width as f32 / source_width.max(1) as f32)
+            .min(height as f32 / source_height.max(1) as f32)
             .max(f32::EPSILON);
         let resized_width = ((source_width as f32 * scale).round() as u32).clamp(1, width);
         let resized_height = ((source_height as f32 * scale).round() as u32).clamp(1, height);
-        let letterbox_top_left = letterbox.unwrap_or(false);
-        let pad_x = if letterbox_top_left {
-            0
-        } else {
-            (width - resized_width) / 2
-        };
-        let pad_y = if letterbox_top_left {
-            0
-        } else {
-            (height - resized_height) / 2
-        };
+        let pad_x = (width - resized_width) / 2;
+        let pad_y = (height - resized_height) / 2;
         (resized_width, resized_height, pad_x, pad_y, scale, scale)
     } else {
         (
@@ -375,28 +442,17 @@ fn prepare_image_tensor(
         image::imageops::resize(&image, resized_width, resized_height, FilterType::Triangle);
     let w = width as usize;
     let h = height as usize;
-    let is_nhwc = layout.eq_ignore_ascii_case("nhwc");
-    let mut tensor = if is_nhwc {
-        Array4::<f32>::zeros((1, h, w, 3))
-    } else {
-        Array4::<f32>::zeros((1, 3, h, w))
-    };
-    if letterbox.is_some() {
+    // Candle vision models expect NCHW [1, 3, h, w] regardless of legacy `layout` config.
+    let mut tensor = ImageTensor::zeros_nchw(h, w);
+    if letterbox {
         let pad = [
             normalize_component(114.0, 0, normalization),
             normalize_component(114.0, 1, normalization),
             normalize_component(114.0, 2, normalization),
         ];
-        for y in 0..h {
-            for x in 0..w {
-                for c in 0..3 {
-                    if is_nhwc {
-                        tensor[[0, y, x, c]] = pad[c];
-                    } else {
-                        tensor[[0, c, y, x]] = pad[c];
-                    }
-                }
-            }
+        for (c, &pad_val) in pad.iter().enumerate() {
+            let start = c * h * w;
+            tensor.data[start..start + h * w].fill(pad_val);
         }
     }
     let pad_x = pad_x as usize;
@@ -413,11 +469,7 @@ fn prepare_image_tensor(
                     c,
                     normalization,
                 );
-                if is_nhwc {
-                    tensor[[0, pad_y + y, pad_x + x, c]] = v;
-                } else {
-                    tensor[[0, c, pad_y + y, pad_x + x]] = v;
-                }
+                tensor.set(c, pad_y + y, pad_x + x, v);
             }
         }
     }
@@ -426,8 +478,6 @@ fn prepare_image_tensor(
         ImageMapping {
             source_width,
             source_height,
-            input_width: width,
-            input_height: height,
             scale_x,
             scale_y,
             offset_x: pad_x as f32,
@@ -436,49 +486,10 @@ fn prepare_image_tensor(
     ))
 }
 
-fn image_tensor_with(
-    input: &[u8],
-    width: u32,
-    height: u32,
-    swap_rb: bool,
-    normalization: &str,
-    layout: &str,
-) -> Result<(Array4<f32>, u32, u32), OnnxError> {
-    let (tensor, mapping) =
-        prepare_image_tensor(input, width, height, swap_rb, normalization, layout, None)?;
-    Ok((tensor, mapping.source_width, mapping.source_height))
-}
-
-type OutputTensor = (Vec<usize>, Vec<f32>);
-
-const MAX_ONNX_OUTPUT_ELEMENTS: usize = 5_000_000;
-
-fn first_float_output(
-    session: &mut Session,
-    tensor: Array4<f32>,
-) -> Result<OutputTensor, OnnxError> {
-    let input =
-        Tensor::from_array(tensor).map_err(|error| OnnxError::Inference(error.to_string()))?;
-    let outputs = session
-        .run(ort::inputs![input])
-        .map_err(|error| OnnxError::Inference(error.to_string()))?;
-    if outputs.len() == 0 {
-        return Err(OnnxError::Output);
-    }
-    let output = &outputs[0];
-    let (shape, values) = output
-        .try_extract_tensor::<f32>()
-        .map_err(|_| OnnxError::Output)?;
-    let shape: Vec<usize> = shape.iter().map(|&v| v as usize).collect();
-    let elements = shape
-        .iter()
-        .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
-        .ok_or(OnnxError::Output)?;
-    if elements == 0 || elements > MAX_ONNX_OUTPUT_ELEMENTS || elements != values.len() {
-        return Err(OnnxError::Output);
-    }
-    Ok((shape, values.to_vec()))
-}
+const MAX_OUTPUT_ELEMENTS: usize = 5_000_000;
+const MAX_CANDIDATES: usize = 100_000;
+const MAX_NMS_INPUT: usize = 5_000;
+const MAX_NMS_OUTPUT: usize = 1_000;
 
 fn iou(a: &Detection, b: &Detection) -> f32 {
     let ax1 = a.x;
@@ -499,9 +510,6 @@ fn iou(a: &Detection, b: &Detection) -> f32 {
         inter / union
     }
 }
-
-const MAX_NMS_INPUT: usize = 5_000;
-const MAX_NMS_OUTPUT: usize = 1_000;
 
 fn nms(mut detections: Vec<Detection>, threshold: f32) -> Vec<Detection> {
     detections.sort_by(|a, b| {
@@ -524,8 +532,6 @@ fn nms(mut detections: Vec<Detection>, threshold: f32) -> Vec<Detection> {
     }
     kept
 }
-
-const MAX_ONNX_CANDIDATES: usize = 100_000;
 
 fn detection_from_model_corners(
     mapping: &ImageMapping,
@@ -558,109 +564,45 @@ fn detection_from_model_corners(
     })
 }
 
-fn decode_flat_boxes(
-    values: &[f32],
-    mapping: &ImageMapping,
-    confidence_threshold: f32,
-) -> Option<Vec<Detection>> {
-    if !values.len().is_multiple_of(6) || values.len() / 6 > MAX_ONNX_CANDIDATES {
-        return None;
-    }
-    Some(
-        values
-            .chunks_exact(6)
-            .filter_map(|value| {
-                let score = value[4];
-                if !value.iter().all(|v| v.is_finite()) || score < confidence_threshold {
-                    return None;
-                }
-                detection_from_model_corners(
-                    mapping,
-                    value[0],
-                    value[1],
-                    value[2],
-                    value[3],
-                    score,
-                    value[5].round() as i64,
-                )
-            })
-            .collect(),
-    )
-}
-
-fn matrix_dims(shape: &[usize], values_len: usize) -> Option<(usize, usize, bool)> {
-    let [batch, dim_a, dim_b] = shape else {
-        return None;
-    };
-    if *batch != 1 || dim_a.saturating_mul(*dim_b) != values_len || dim_a == dim_b {
-        return None;
-    }
-    if dim_a < dim_b {
-        Some((*dim_a, *dim_b, true))
-    } else {
-        Some((*dim_b, *dim_a, false))
-    }
-}
-
-fn decode_yolo_matrix(
+/// Decodes an attr-major `[1, 4 + num_classes, candidates]` YOLOv8 prediction tensor.
+fn decode_yolov8_output(
     values: &[f32],
     shape: &[usize],
+    num_classes: usize,
     mapping: &ImageMapping,
     confidence_threshold: f32,
-    has_objectness: bool,
 ) -> Option<Vec<Detection>> {
-    if values.is_empty() {
+    let &[batch, attrs, candidates] = shape else {
         return None;
-    }
-    let (attrs, candidates, attr_major) = matrix_dims(shape, values.len())?;
-    let expected_attrs = if has_objectness { 5 } else { 4 };
-    if attrs <= expected_attrs || candidates == 0 || candidates > MAX_ONNX_CANDIDATES {
-        return None;
-    }
-    let class_count = attrs - expected_attrs;
-    let get = |candidate: usize, attr: usize| -> f32 {
-        if attr_major {
-            values[attr * candidates + candidate]
-        } else {
-            values[candidate * attrs + attr]
-        }
     };
+    if batch != 1
+        || num_classes == 0
+        || attrs != 4 + num_classes
+        || candidates == 0
+        || candidates > MAX_CANDIDATES
+    {
+        return None;
+    }
+    let expected = attrs.checked_mul(candidates)?;
+    if expected != values.len() || expected > MAX_OUTPUT_ELEMENTS {
+        return None;
+    }
     let mut out = Vec::new();
     for cand in 0..candidates {
-        let (cx, cy, w, h, obj, class_offset) = if has_objectness {
-            (
-                get(cand, 0),
-                get(cand, 1),
-                get(cand, 2),
-                get(cand, 3),
-                get(cand, 4),
-                expected_attrs,
-            )
-        } else {
-            (
-                get(cand, 0),
-                get(cand, 1),
-                get(cand, 2),
-                get(cand, 3),
-                1.0,
-                expected_attrs,
-            )
-        };
+        let cx = values[cand];
+        let cy = values[candidates + cand];
+        let w = values[2 * candidates + cand];
+        let h = values[3 * candidates + cand];
         let mut best_score = f32::NEG_INFINITY;
         let mut best_class = 0usize;
-        for class_idx in 0..class_count {
-            let s = get(cand, class_offset + class_idx);
+        for class_idx in 0..num_classes {
+            let s = values[(4 + class_idx) * candidates + cand];
             if s > best_score {
                 best_score = s;
                 best_class = class_idx;
             }
         }
-        let score = if has_objectness {
-            obj * best_score
-        } else {
-            best_score
-        };
-        if !score.is_finite() || score < confidence_threshold {
+        if !best_score.is_finite() || best_score < confidence_threshold {
             continue;
         }
         if !cx.is_finite() || !cy.is_finite() || !w.is_finite() || !h.is_finite() {
@@ -672,7 +614,7 @@ fn decode_yolo_matrix(
             cy - h / 2.0,
             cx + w / 2.0,
             cy + h / 2.0,
-            score,
+            best_score,
             best_class as i64,
         ) {
             out.push(detection);
@@ -681,189 +623,45 @@ fn decode_yolo_matrix(
     Some(out)
 }
 
-fn decode_flat_shape(shape: &[usize], values_len: usize) -> bool {
-    if values_len == 0 || !values_len.is_multiple_of(6) {
-        return false;
-    }
-    if shape.len() == 2 {
-        shape[1] == 6 && shape[0].saturating_mul(6) == values_len
-    } else if shape.len() == 3 {
-        shape[0] == 1 && shape[2] == 6 && shape[1].saturating_mul(6) == values_len
-    } else {
-        false
-    }
-}
-
-fn flat_values_look_like_decoded_boxes(values: &[f32]) -> bool {
-    if values.is_empty() || !values.len().is_multiple_of(6) {
-        return false;
-    }
-    values.chunks_exact(6).all(|row| {
-        row.iter().all(|value| value.is_finite())
-            && (row[5] - row[5].round()).abs() < 1e-2
-            && row[2] + 1e-3 >= row[0]
-            && row[3] + 1e-3 >= row[1]
-    })
-}
-
-fn yolox_raw_grid_candidates(width: u32, height: u32) -> usize {
-    [8u32, 16, 32]
-        .iter()
-        .map(|&stride| ((width / stride) as usize) * ((height / stride) as usize))
-        .sum()
-}
-
-fn decode_yolox_raw(
-    values: &[f32],
-    shape: &[usize],
-    mapping: &ImageMapping,
-    confidence_threshold: f32,
-) -> Option<Vec<Detection>> {
-    let (attrs, candidates, attr_major) = matrix_dims(shape, values.len())?;
-    if attrs < 6 || candidates == 0 || candidates > MAX_ONNX_CANDIDATES {
-        return None;
-    }
-    if candidates != yolox_raw_grid_candidates(mapping.input_width, mapping.input_height) {
-        return None;
-    }
-    let class_count = attrs - 5;
-    let get = |candidate: usize, attr: usize| -> f32 {
-        if attr_major {
-            values[attr * candidates + candidate]
-        } else {
-            values[candidate * attrs + attr]
-        }
-    };
-    let mut out = Vec::new();
-    let mut candidate = 0usize;
-    for stride in [8u32, 16, 32] {
-        let grid_w = (mapping.input_width / stride) as usize;
-        let grid_h = (mapping.input_height / stride) as usize;
-        let stride_f = stride as f32;
-        for gy in 0..grid_h {
-            for gx in 0..grid_w {
-                let tx = get(candidate, 0);
-                let ty = get(candidate, 1);
-                let tw = get(candidate, 2);
-                let th = get(candidate, 3);
-                let obj = get(candidate, 4);
-                if tx.is_finite()
-                    && ty.is_finite()
-                    && tw.is_finite()
-                    && th.is_finite()
-                    && obj.is_finite()
-                {
-                    let mut best_score = f32::NEG_INFINITY;
-                    let mut best_class = 0usize;
-                    for class_idx in 0..class_count {
-                        let score = get(candidate, 5 + class_idx);
-                        if score > best_score {
-                            best_score = score;
-                            best_class = class_idx;
-                        }
-                    }
-                    let score = obj * best_score;
-                    if score.is_finite() && score >= confidence_threshold {
-                        let cx = (tx + gx as f32) * stride_f;
-                        let cy = (ty + gy as f32) * stride_f;
-                        let w = tw.clamp(-50.0, 50.0).exp() * stride_f;
-                        let h = th.clamp(-50.0, 50.0).exp() * stride_f;
-                        if let Some(detection) = detection_from_model_corners(
-                            mapping,
-                            cx - w / 2.0,
-                            cy - h / 2.0,
-                            cx + w / 2.0,
-                            cy + h / 2.0,
-                            score,
-                            best_class as i64,
-                        ) {
-                            out.push(detection);
-                        }
-                    }
-                }
-                candidate += 1;
-            }
-        }
-    }
-    Some(out)
-}
-
-fn decode_detections(
-    values: &[f32],
-    shape: &[usize],
-    mapping: &ImageMapping,
-    net_type: &str,
-    confidence_threshold: f32,
-    output_schema: &str,
-) -> Option<Vec<Detection>> {
-    let net_type = net_type.trim().to_ascii_lowercase();
-    let output_schema = output_schema.trim().to_ascii_lowercase();
-    let allows_flat = matches!(net_type.as_str(), "yolox" | "yolo-nas");
-    if matches!(output_schema.as_str(), "flat")
-        || (output_schema == "auto"
-            && allows_flat
-            && decode_flat_shape(shape, values.len())
-            && flat_values_look_like_decoded_boxes(values))
-    {
-        if !decode_flat_shape(shape, values.len()) {
-            return None;
-        }
-        return decode_flat_boxes(values, mapping, confidence_threshold);
-    }
-    if output_schema == "yolox-raw"
-        || (output_schema == "auto"
-            && net_type == "yolox"
-            && matrix_dims(shape, values.len()).is_some_and(|(attrs, candidates, _)| {
-                attrs >= 6
-                    && candidates
-                        == yolox_raw_grid_candidates(mapping.input_width, mapping.input_height)
-            }))
-    {
-        return decode_yolox_raw(values, shape, mapping, confidence_threshold);
-    }
-    if matches!(output_schema.as_str(), "yolox-raw") {
-        return None;
-    }
-    let has_objectness = match net_type.as_str() {
-        "yolox" | "yolov4" => true,
-        "yolov5" | "yolov6" | "yolov7" | "yolov8" | "yolov9" | "yolov10" | "yolov11"
-        | "yolo-nas" => false,
-        _ => return None,
-    };
-    decode_yolo_matrix(values, shape, mapping, confidence_threshold, has_objectness)
-}
-
 fn detect_with_dimensions(
     input: &[u8],
     config: &DetectConfig<'_>,
     input_width: u32,
     input_height: u32,
 ) -> Result<Vec<Detection>, OnnxError> {
-    let input_width = input_width.max(1);
-    let input_height = input_height.max(1);
     let _slot = acquire_inference_slot()?;
-    let letterbox_top_left = config.net_type.trim().eq_ignore_ascii_case("yolox");
-    let (tensor, mapping) = prepare_image_tensor(
+    let model = load_detection_model(config.model_path, config.net_type)?;
+    let det_model = match model.as_ref() {
+        CachedModel::Detection(m) => m,
+        CachedModel::Classification(_) => {
+            return Err(OnnxError::Model(
+                "cached model entry is not a detection model".to_string(),
+            ));
+        }
+    };
+    let width = round_up_32(input_width);
+    let height = round_up_32(input_height);
+    let (img_tensor, mapping) = prepare_image_tensor(
         input,
-        input_width,
-        input_height,
+        width,
+        height,
         config.swap_rb,
         config.normalization,
-        config.layout,
-        config.letterbox.then_some(letterbox_top_left),
+        config.letterbox,
     )?;
-    let session = session(config.model_path, config.threads)?;
-    let mut session = session
-        .lock()
-        .map_err(|_| OnnxError::Inference("ONNX session is poisoned".to_string()))?;
-    let (shape, values) = first_float_output(&mut session, tensor)?;
-    let detections = decode_detections(
+    let device = select_device().map_err(OnnxError::Inference)?;
+    let tensor = Tensor::from_vec(img_tensor.data, img_tensor.shape.as_slice(), &device)
+        .map_err(|error| OnnxError::Inference(error.to_string()))?;
+    let pool = rayon_pool(config.threads)?;
+    let (num_classes, shape, values) = pool
+        .install(|| det_model.forward(&tensor))
+        .map_err(OnnxError::Inference)?;
+    let detections = decode_yolov8_output(
         &values,
         &shape,
+        num_classes,
         &mapping,
-        config.net_type,
         config.confidence_threshold,
-        config.output_schema,
     )
     .ok_or(OnnxError::Output)?;
     Ok(nms(detections, config.nms_threshold))
@@ -873,7 +671,7 @@ pub fn detect_with_config(
     input: &[u8],
     config: &DetectConfig<'_>,
 ) -> Result<Vec<Detection>, OnnxError> {
-    let input_size = config.input_size.max(1);
+    let input_size = config.input_size.max(32);
     detect_with_dimensions(input, config, input_size, input_size)
 }
 
@@ -881,61 +679,43 @@ pub fn classify_with_config(
     input: &[u8],
     config: &ClassifyConfig<'_>,
 ) -> Result<Vec<Classification>, OnnxError> {
-    let input_size = config.input_size.max(1);
     let _slot = acquire_inference_slot()?;
-    let (tensor, _, _) = image_tensor_with(
-        input,
-        input_size,
-        input_size,
-        false,
-        config.normalization,
-        config.layout,
-    )?;
-    let session = session(config.model_path, config.threads)?;
-    let mut session = session
-        .lock()
-        .map_err(|_| OnnxError::Inference("ONNX session is poisoned".to_string()))?;
-    let (shape, values) = first_float_output(&mut session, tensor)?;
-    if values.is_empty() {
-        return Err(OnnxError::Output);
-    }
-    let output_type = config.output_type.trim().to_ascii_lowercase();
-    let pair_layout = values.len() > 2 && shape.last() == Some(&2);
-    let pair_mode = match output_type.as_str() {
-        "pairs" => true,
-        "logits" | "probabilities" => false,
-        "auto" => pair_layout,
-        _ => return Err(OnnxError::Output),
+    let model = load_classification_model(config.model_path, config.net_type)?;
+    let cls_model = match model.as_ref() {
+        CachedModel::Classification(m) => m,
+        CachedModel::Detection(_) => {
+            return Err(OnnxError::Model(
+                "cached model entry is not a classification model".to_string(),
+            ));
+        }
     };
-    if pair_mode {
-        if !pair_layout || !values.len().is_multiple_of(2) {
-            return Err(OnnxError::Output);
-        }
-        let looks_like_class_pairs = values.chunks_exact(2).all(|pair| {
-            pair[0].is_finite()
-                && (pair[0] - pair[0].round()).abs() < 1e-3
-                && pair[1].is_finite()
-                && (0.0..=1.0).contains(&pair[1])
-        });
-        if !looks_like_class_pairs {
-            return Err(OnnxError::Output);
-        }
-        return Ok(values
-            .chunks_exact(2)
-            .map(|value| Classification {
-                class_id: value[0].round() as i64,
-                score: value[1],
-            })
-            .collect());
+    let size = config.input_size.max(cls_model.min_input_size());
+    let (img_tensor, _) =
+        prepare_image_tensor(input, size, size, false, config.normalization, false)?;
+    let device = select_device().map_err(OnnxError::Inference)?;
+    let tensor = Tensor::from_vec(img_tensor.data, img_tensor.shape.as_slice(), &device)
+        .map_err(|error| OnnxError::Inference(error.to_string()))?;
+    let pool = rayon_pool(config.threads)?;
+    let (shape, values) = pool
+        .install(|| cls_model.forward(&tensor))
+        .map_err(OnnxError::Inference)?;
+    let elements = shape
+        .iter()
+        .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+        .ok_or(OnnxError::Output)?;
+    if elements == 0 || elements > MAX_OUTPUT_ELEMENTS || elements != values.len() {
+        return Err(OnnxError::Output);
     }
     if values.iter().any(|value| !value.is_finite()) {
         return Err(OnnxError::Output);
     }
+    let output_type = config.output_type.trim().to_ascii_lowercase();
     let all_probabilities = values.iter().all(|v| (0.0..=1.0).contains(v));
     let use_softmax = match output_type.as_str() {
         "logits" => true,
         "probabilities" => false,
-        _ => !all_probabilities,
+        "auto" => !all_probabilities,
+        _ => return Err(OnnxError::Output),
     };
     let scores: Vec<f32> = if use_softmax {
         let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -971,8 +751,8 @@ pub fn detect(
         input,
         &DetectConfig {
             model_path,
-            net_type: "yolox",
-            input_size: input_width.max(input_height).max(1),
+            net_type: "yolov8",
+            input_size: input_width.max(input_height).max(32),
             threads,
             confidence_threshold,
             nms_threshold: 0.4,
@@ -994,14 +774,14 @@ pub fn classify(
     input_height: u32,
     threads: usize,
 ) -> Result<Vec<Classification>, OnnxError> {
-    let _ = (input_width, input_height);
     classify_with_config(
         input,
         &ClassifyConfig {
             model_path,
-            input_size: input_width.max(input_height).max(1),
+            net_type: "auto",
+            input_size: input_width.max(input_height).max(16),
             threads,
-            normalization: "half",
+            normalization: "imagenet",
             layout: "nchw",
             output_type: "auto",
         },
@@ -1021,8 +801,6 @@ mod tests {
         ImageMapping {
             source_width,
             source_height,
-            input_width,
-            input_height,
             scale_x: input_width as f32 / source_width.max(1) as f32,
             scale_y: input_height as f32 / source_height.max(1) as f32,
             offset_x: 0.0,
@@ -1030,18 +808,80 @@ mod tests {
         }
     }
 
+    fn write_safetensors(path: &Path, tensors: &[(&str, Vec<usize>, Vec<f32>)]) {
+        let mut data = Vec::new();
+        let mut header = serde_json::Map::new();
+        for (name, shape, values) in tensors {
+            let start = data.len();
+            for v in values {
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            let end = data.len();
+            header.insert(
+                (*name).to_string(),
+                serde_json::json!({
+                    "dtype": "F32",
+                    "shape": shape,
+                    "data_offsets": [start, end],
+                }),
+            );
+        }
+        let header_bytes = serde_json::to_vec(&header).expect("serialize header");
+        let mut file_bytes = Vec::with_capacity(8 + header_bytes.len() + data.len());
+        file_bytes.extend_from_slice(&(header_bytes.len() as u64).to_le_bytes());
+        file_bytes.extend_from_slice(&header_bytes);
+        file_bytes.extend_from_slice(&data);
+        std::fs::write(path, file_bytes).expect("write safetensors");
+    }
+
+    fn write_tiny_resnet(path: &Path, bias: f32) {
+        let mut t: Vec<(String, Vec<usize>, Vec<f32>)> = Vec::new();
+        let add_bn = |t: &mut Vec<(String, Vec<usize>, Vec<f32>)>, prefix: &str, c: usize| {
+            t.push((format!("{prefix}.weight"), vec![c], vec![1.0; c]));
+            t.push((format!("{prefix}.bias"), vec![c], vec![0.0; c]));
+            t.push((format!("{prefix}.running_mean"), vec![c], vec![0.0; c]));
+            t.push((format!("{prefix}.running_var"), vec![c], vec![1.0; c]));
+        };
+        t.push((
+            "conv1.weight".to_string(),
+            vec![4, 3, 7, 7],
+            vec![0.0; 4 * 3 * 49],
+        ));
+        add_bn(&mut t, "bn1", 4);
+        for stage in 1..=4 {
+            let p = format!("layer{stage}.0");
+            t.push((
+                format!("{p}.conv1.weight"),
+                vec![4, 4, 3, 3],
+                vec![0.0; 144],
+            ));
+            add_bn(&mut t, &format!("{p}.bn1"), 4);
+            t.push((
+                format!("{p}.conv2.weight"),
+                vec![4, 4, 3, 3],
+                vec![0.0; 144],
+            ));
+            add_bn(&mut t, &format!("{p}.bn2"), 4);
+        }
+        t.push(("fc.weight".to_string(), vec![3, 4], vec![0.0; 12]));
+        t.push(("fc.bias".to_string(), vec![3], vec![bias, 0.0, 0.0]));
+        let refs: Vec<(&str, Vec<usize>, Vec<f32>)> = t
+            .iter()
+            .map(|(n, s, v)| (n.as_str(), s.clone(), v.clone()))
+            .collect();
+        write_safetensors(path, &refs);
+    }
+
     #[test]
     fn decodes_yolov8_style_output_and_applies_nms() {
         // shape [1, attrs=6 (4 box + 2 classes), candidates=10], attr-major
         let mut values = vec![0.0f32; 6 * 10];
-        // candidate 0: box center (100,100) size 50x50, class 0 score 0.9
         values[0] = 100.0;
         values[10] = 100.0;
         values[20] = 50.0;
         values[30] = 50.0;
         values[40] = 0.9;
         values[50] = 0.1;
-        // candidate 1: overlapping same class lower score
         values[1] = 102.0;
         values[11] = 100.0;
         values[21] = 50.0;
@@ -1050,13 +890,12 @@ mod tests {
         values[51] = 0.1;
         let mapping = stretch_mapping(100, 50, 200, 200);
         let dets =
-            decode_yolo_matrix(&values, &[1, 6, 10], &mapping, 0.25, false).expect("yolo output");
+            decode_yolov8_output(&values, &[1, 6, 10], 2, &mapping, 0.25).expect("yolo output");
         assert_eq!(dets.len(), 2);
         let kept = nms(dets, 0.4);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].class_id, 0);
         assert!((kept[0].score - 0.9).abs() < 1e-6);
-        // coordinates scale by source/input_size per axis (0.5x and 0.25x)
         assert!((kept[0].x - 37.5).abs() < 1e-4);
         assert!((kept[0].y - 18.75).abs() < 1e-4);
         assert!((kept[0].width - 25.0).abs() < 1e-4);
@@ -1064,62 +903,38 @@ mod tests {
     }
 
     #[test]
-    fn decodes_flat_detection_boxes_and_filters_confidence() {
-        let values = vec![
-            10.0, 20.0, 30.0, 40.0, 0.75, 2.0, // kept
-            10.0, 20.0, 30.0, 40.0, 0.10, 2.0, // below threshold
-        ];
-        let mapping = stretch_mapping(100, 100, 100, 100);
-        let dets = decode_flat_boxes(&values, &mapping, 0.25).expect("flat output");
-        assert_eq!(dets.len(), 1);
-        assert_eq!(dets[0].class_id, 2);
-        assert_eq!(dets[0].width, 20.0);
-        assert_eq!(dets[0].height, 20.0);
-    }
-
-    #[test]
-    fn keeps_yolox_flat_boxes_and_matrix_outputs_distinct() {
-        let flat = vec![
-            10.0, 20.0, 30.0, 40.0, 0.75, 2.0, 5.0, 6.0, 15.0, 16.0, 0.5, 1.0,
-        ];
-        let mapping = stretch_mapping(100, 100, 100, 100);
-        let dets = decode_detections(&flat, &[1, 2, 6], &mapping, "yolox", 0.25, "flat")
-            .expect("flat yolox");
-        assert_eq!(dets.len(), 2);
-        assert_eq!(dets[0].class_id, 2);
-        assert_eq!(dets[0].width, 20.0);
-
-        // Matrix rows with continuous scores must not be mistaken for flat boxes.
-        let mut matrix = vec![0.0f32; 10 * 6];
-        matrix[0..6].copy_from_slice(&[20.0, 20.0, 20.0, 20.0, 0.9, 0.9]);
-        matrix[6..12].copy_from_slice(&[21.0, 20.0, 20.0, 20.0, 0.9, 0.85]);
-        let dets = decode_detections(&matrix, &[1, 10, 6], &mapping, "yolox", 0.25, "matrix")
-            .expect("matrix yolox");
-        assert_eq!(dets.len(), 2);
-        assert_eq!(dets[0].class_id, 0);
-        assert_eq!(dets[0].width, 20.0);
-    }
-
-    #[test]
     fn evicts_least_recently_used_sessions() {
-        let path = format!(
-            "{}/tests/fixtures/onnx/classifier_pairs.onnx",
-            env!("CARGO_MANIFEST_DIR")
-        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p1 = dir.path().join("m1.safetensors");
+        let p2 = dir.path().join("m2.safetensors");
+        let p3 = dir.path().join("m3.safetensors");
+        write_tiny_resnet(&p1, 0.1);
+        write_tiny_resnet(&p2, 0.2);
+        write_tiny_resnet(&p3, 0.3);
+        let path1 = p1.to_string_lossy().into_owned();
+        let path2 = p2.to_string_lossy().into_owned();
+        let path3 = p3.to_string_lossy().into_owned();
+
         std::env::set_var("IMGPROXY_ONNX_MAX_SESSIONS", "2");
         {
             let mut cache = sessions().lock().expect("session cache");
             cache.entries.clear();
         }
-        let _ = session(&path, 1).expect("session 1");
-        let _ = session(&path, 2).expect("session 2");
-        let _ = session(&path, 1).expect("touch session 1");
-        let _ = session(&path, 3).expect("session 3 evicts lru");
+        // `threads` does not split the model cache (Rayon pool is selected per inference).
+        let m1_a = load_classification_model(&path1, "auto").expect("load m1");
+        let m1_b = load_classification_model(&path1, "auto").expect("reload m1");
+        assert!(Arc::ptr_eq(&m1_a, &m1_b));
+        let _ = rayon_pool(1).expect("pool 1");
+        let _ = rayon_pool(4).expect("pool 4");
+        let _ = load_classification_model(&path2, "auto").expect("load m2");
+        let _ = load_classification_model(&path1, "auto").expect("touch m1");
+        let _ = load_classification_model(&path3, "auto").expect("load m3 evicts m2");
         {
             let cache = sessions().lock().expect("session cache");
             assert_eq!(cache.len(), 2);
-            assert!(cache.entries.keys().any(|key| key.ends_with("\u{0}3")));
-            assert!(!cache.entries.keys().any(|key| key.ends_with("\u{0}2")));
+            assert!(cache.entries.keys().any(|key| key.contains(&path1)));
+            assert!(cache.entries.keys().any(|key| key.contains(&path3)));
+            assert!(!cache.entries.keys().any(|key| key.contains(&path2)));
         }
         std::env::remove_var("IMGPROXY_ONNX_MAX_SESSIONS");
     }

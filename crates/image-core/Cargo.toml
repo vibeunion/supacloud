@@ -11,8 +11,12 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = []
 napi = ["dep:napi", "dep:napi-derive"]
-pdf = ["dep:hayro", "dep:pdfium-render"]
-onnx = ["dep:ndarray", "dep:ort"]
+pdf = ["dep:hayro"]
+pdfium = ["pdf", "dep:pdfium-render"]
+onnx = ["dep:candle-core", "dep:candle-nn", "dep:rayon"]
+candle = ["onnx"]
+cuda = ["onnx", "candle-core/cuda", "candle-nn/cuda"]
+metal = ["onnx", "candle-core/metal", "candle-nn/metal"]
 c2pa = ["dep:crc32fast", "dep:img-parts", "dep:ciborium", "dep:coset"]
 icc = ["dep:moxcms", "dep:flate2", "dep:img-parts"]
 
@@ -29,14 +33,18 @@ ciborium = { workspace = true, optional = true }
 coset = { workspace = true, optional = true }
 napi = { version = "3", default-features = false, features = ["napi4"], optional = true }
 napi-derive = { version = "3", optional = true }
-ndarray = { version = "0.16", optional = true }
-ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "ndarray", "download-binaries"], optional = true }
+candle-core = { version = "0.11.1", default-features = false, optional = true }
+candle-nn = { version = "0.11.1", default-features = false, optional = true }
+rayon = { version = "1.10", optional = true }
 moxcms = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 crc32fast = { workspace = true, optional = true }
 
 [build-dependencies]
 napi-build = "2"
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [package.metadata.napi]
 name = "supacloud-image-core"

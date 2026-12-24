@@ -5315,10 +5315,8 @@ deploy_image_service() {
         supacloud_write_service_env_pairs /etc/supabase/image-service.env \
             IMAGE_WATERMARK_FONT_PATH "$font_path" || true
     fi
-    if [[ -f "${media_tools_dir}/lib/libpdfium.so" ]]; then
-        supacloud_write_service_env_pairs /etc/supabase/image-service.env \
-            IMGPROXY_PDFIUM_LIBRARY_PATH "${media_tools_dir}/lib/libpdfium.so" || true
-    fi
+    # supacloud-image uses built-in pure-Rust hayro for PDF rendering by default;
+    # IMGPROXY_PDFIUM_LIBRARY_PATH is only for custom glibc builds with `--features pdfium`.
     if [[ -x "${media_tools_dir}/bin/ffmpeg" ]]; then
         supacloud_write_service_env_pairs /etc/supabase/image-service.env \
             IMGPROXY_FFMPEG_PATH "${media_tools_dir}/bin/ffmpeg" || true

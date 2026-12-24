@@ -127,8 +127,8 @@ for bin in ffmpeg ffprobe pdftocairo pdfinfo python3 node; do
     log_pass "Host binary present: $bin ($(command -v "$bin"))"
   elif [[ "$bin" == "ffmpeg" || "$bin" == "ffprobe" ]] && [[ -x "${MEDIA_TOOLS_DIR}/bin/${bin}" ]]; then
     log_pass "Bundled media-tools binary present: $bin (${MEDIA_TOOLS_DIR}/bin/${bin})"
-  elif [[ "$bin" == "pdftocairo" || "$bin" == "pdfinfo" ]] && [[ -f "${MEDIA_TOOLS_DIR}/lib/libpdfium.so" ]]; then
-    log_pass "Bundled PDFium runtime satisfies $bin (${MEDIA_TOOLS_DIR}/lib/libpdfium.so)"
+  elif [[ "$bin" == "pdftocairo" || "$bin" == "pdfinfo" ]]; then
+    log_pass "Built-in pure-Rust hayro in supacloud-image / supacloud-pdf-helper satisfies $bin"
   else
     log_warn "Host binary missing: $bin"
   fi

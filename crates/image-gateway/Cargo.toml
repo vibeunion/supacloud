@@ -16,6 +16,10 @@ path = "src/main.rs"
 [features]
 default = []
 onnx = ["supacloud-image-core/onnx"]
+candle = ["onnx"]
+cuda = ["onnx", "supacloud-image-core/cuda"]
+metal = ["onnx", "supacloud-image-core/metal"]
+pdfium = ["supacloud-image-core/pdfium"]
 
 [dependencies]
 supacloud-image-core = { workspace = true, features = ["icc", "pdf", "c2pa"] }
