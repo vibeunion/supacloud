@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Build the ONNX image-gateway variant in a glibc-compatible builder container.
 #
-# The prebuilt ONNX Runtime static archive is a C++ library that needs GCC 11+
-# libstdc++ (including floating-point from_chars) and glibc >= 2.32 symbols.
-# cargo-zigbuild's glibc 2.28 linker cannot resolve that archive, while the
-# Ubuntu 24.04 release runner would emit binaries requiring GLIBC_2.39.
-# Building in an Ubuntu 22.04 container keeps the ONNX assets compatible with
-# the glibc 2.34 management-api floor while the other binaries stay at 2.28.
+# The prebuilt ONNX Runtime static archive is a C++ library that cannot link
+# against cargo-zigbuild's glibc 2.28 sysroot, while the Ubuntu 24.04 release
+# runner would emit binaries requiring GLIBC_2.39. The pinned `ort` release
+# (2.0.0-rc.10, ONNX Runtime 1.22) ships an archive built with the Ubuntu 22.04
+# toolchain; building in an Ubuntu 22.04 container keeps the ONNX assets at the
+# glibc 2.34 management-api floor while the other binaries stay at 2.28.
 #
 # Usage:
 #   OUT_DIR=dist bash scripts/build_supacloud_image_onnx_container.sh \
@@ -26,6 +26,9 @@ mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 HOST_ARCH="$(uname -m)"
+case "${HOST_ARCH}" in
+    arm64) HOST_ARCH=aarch64 ;;
+esac
 NEEDS_CROSS=0
 TARGETS=()
 SPECS=()
@@ -65,7 +68,7 @@ docker run --rm \
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
         apt-get install -y --no-install-recommends \
-            build-essential ca-certificates curl pkg-config cmake protobuf-compiler
+            build-essential ca-certificates curl pkg-config cmake protobuf-compiler libssl-dev
         if [[ "${ONNX_NEEDS_CROSS}" == "1" ]]; then
             apt-get install -y --no-install-recommends \
                 gcc-aarch64-linux-gnu g++-aarch64-linux-gnu

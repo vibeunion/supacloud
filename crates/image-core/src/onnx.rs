@@ -69,17 +69,20 @@ pub struct ClassifyConfig<'a> {
 }
 
 fn environment() -> Result<&'static ort::environment::Environment, OnnxError> {
-    static ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+    static ENVIRONMENT: OnceLock<Result<(), String>> = OnceLock::new();
     ENVIRONMENT
         .get_or_init(|| {
             ort::init()
                 .with_name("supacloud-image-core")
                 .with_telemetry(false)
-                .build()
+                .commit()
+                .map(|_| ())
                 .map_err(|error| error.to_string())
         })
         .as_ref()
-        .map_err(|error| OnnxError::Runtime(error.clone()))
+        .map_err(|error| OnnxError::Runtime(error.clone()))?;
+    ort::environment::get_environment()
+        .map_err(|error| OnnxError::Runtime(error.to_string()))
 }
 
 const DEFAULT_MAX_CACHED_SESSIONS: usize = 4;
@@ -180,7 +183,8 @@ fn session(model_path: &str, threads: usize) -> Result<Arc<Mutex<Session>>, Onnx
             return Ok(session);
         }
     }
-    let session = Session::builder(environment()?)
+    environment()?;
+    let session = Session::builder()
         .map_err(|error| OnnxError::Model(error.to_string()))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|error| OnnxError::Model(error.to_string()))?

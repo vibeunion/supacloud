@@ -29,8 +29,8 @@ ciborium = { workspace = true, optional = true }
 coset = { workspace = true, optional = true }
 napi = { version = "3", default-features = false, features = ["napi4"], optional = true }
 napi-derive = { version = "3", optional = true }
-ndarray = { version = "0.17", optional = true }
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-rustls"], optional = true }
+ndarray = { version = "0.16", optional = true }
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "ndarray", "download-binaries"], optional = true }
 moxcms = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 crc32fast = { workspace = true, optional = true }
