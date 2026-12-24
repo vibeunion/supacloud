@@ -107,7 +107,7 @@ pub(crate) async fn build_pinned_hook_client(
     let pinned = supacloud_runtime_core::ssrf::resolve_and_pin_outbound_url(
         url,
         allow_private,
-        false,
+        allow_private,
     )
     .await?;
     if pinned.host.parse::<std::net::IpAddr>().is_ok() || pinned.resolved_addrs.is_empty() {

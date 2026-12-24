@@ -141,9 +141,26 @@ pub fn is_alternate_numeric_host(raw_host: &str) -> bool {
     })
 }
 
+fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4 == Ipv4Addr::new(169, 254, 169, 254) || v4 == Ipv4Addr::new(100, 100, 100, 200)
+        }
+        IpAddr::V6(v6) => {
+            v6.to_ipv4_mapped().is_some_and(|v4| {
+                v4 == Ipv4Addr::new(169, 254, 169, 254)
+                    || v4 == Ipv4Addr::new(100, 100, 100, 200)
+            }) || v6 == "fd00:ec2::254".parse::<Ipv6Addr>().unwrap()
+        }
+    }
+}
+
 /// Checks whether an IP address is safe for untrusted outbound egress
 /// using standardized `ipnet` CIDR tables (including IPv4-mapped IPv6, NAT64, 6to4, Teredo, CGNAT, and ULA).
 pub fn is_egress_ip_safe(ip: IpAddr, allow_private: bool) -> bool {
+    if is_cloud_metadata_ip(ip) {
+        return false;
+    }
     if allow_private {
         return !ip.is_unspecified() && !ip.is_multicast();
     }
