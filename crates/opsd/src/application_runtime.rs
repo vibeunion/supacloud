@@ -26,6 +26,11 @@ pub const RESERVED_ENV_NAMES: &[&str] = &[
     "HOST",
     "PORT",
     "SHUTDOWN_TIMEOUT_MS",
+    "SUPACLOUD_DB_POOL_MAX",
+    "SUPACLOUD_DB_IDLE_TIMEOUT",
+    "SUPACLOUD_DB_MAX_LIFETIME",
+    "SUPACLOUD_DB_CONNECTION_TIMEOUT",
+    "SUPACLOUD_DB_CLOSE_TIMEOUT",
     "NODE_OPTIONS",
     "BUN_OPTIONS",
     "SUPACLOUD_PROJECT_REF",
@@ -50,6 +55,35 @@ pub const RESERVED_ENV_NAMES: &[&str] = &[
 
 pub fn validate_application_env_var(name: &str, value: &str) -> Result<String, String> {
     render_systemd_env_line(name, value)
+}
+
+fn compute_managed_db_pool_budget(
+    kind: &str,
+    total_instances: usize,
+    shutdown_ms: u64,
+) -> (usize, u64, u64, u64, u64) {
+    let instances = total_instances.max(1);
+    let max = if kind == "worker" {
+        (8 / instances).clamp(2, 8)
+    } else {
+        (12 / instances).clamp(2, 12)
+    };
+    let idle_timeout = 60;
+    let max_lifetime = 1_800;
+    let connection_timeout = if kind == "worker" { 10 } else { 5 };
+    let close_timeout = if kind == "worker" {
+        ((shutdown_ms / 1_000).saturating_sub(1)).clamp(1, 30)
+    } else {
+        let http_drain_ms = (shutdown_ms / 2).max(1);
+        (((shutdown_ms.saturating_sub(http_drain_ms)) / 1_000).saturating_sub(1)).clamp(1, 30)
+    };
+    (
+        max,
+        idle_timeout,
+        max_lifetime,
+        connection_timeout,
+        close_timeout,
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +339,14 @@ pub fn application_runtime_plan_with_root(
             };
             let shutdown_ms = shutdown_grace_sec.map_or(10_000, |s| s * 1_000);
             let timeout_stop = shutdown_grace_sec.map_or(15, |s| s + 5);
+            let total_instances = replica_count * shard_count;
+            let (
+                db_pool_max,
+                db_idle_timeout,
+                db_max_lifetime,
+                db_connection_timeout,
+                db_close_timeout,
+            ) = compute_managed_db_pool_budget(&target.kind, total_instances, shutdown_ms);
             let syslog_id = unit.strip_suffix(".service").unwrap_or(&unit);
 
             let unit_content = format!(
@@ -334,6 +376,11 @@ Environment=\"SUPACLOUD_ENVIRONMENT_ID={}\"\n\
 Environment=\"SUPACLOUD_TARGET={name}\"\n\
 Environment=\"SUPACLOUD_OBJECT_ID={}\"\n\
 Environment=\"SHUTDOWN_TIMEOUT_MS={shutdown_ms}\"\n\
+Environment=\"SUPACLOUD_DB_POOL_MAX={db_pool_max}\"\n\
+Environment=\"SUPACLOUD_DB_IDLE_TIMEOUT={db_idle_timeout}\"\n\
+Environment=\"SUPACLOUD_DB_MAX_LIFETIME={db_max_lifetime}\"\n\
+Environment=\"SUPACLOUD_DB_CONNECTION_TIMEOUT={db_connection_timeout}\"\n\
+Environment=\"SUPACLOUD_DB_CLOSE_TIMEOUT={db_close_timeout}\"\n\
 {uds_line}\
 {exec_block}\
 {res_block}\

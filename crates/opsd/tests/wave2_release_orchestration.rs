@@ -337,9 +337,57 @@ async fn application_release_intake_runtime_files_active_cas_and_rpc_roundtrip()
         assert_managed_systemd_unit_content(&t.unit, &t.unit_content)
             .expect("systemd unit passes broker validation");
     }
+    assert!(plan.targets[0]
+        .unit_content
+        .contains("Environment=\"SUPACLOUD_DB_POOL_MAX=12\""));
+    assert!(plan.targets[0]
+        .unit_content
+        .contains("Environment=\"SUPACLOUD_DB_IDLE_TIMEOUT=60\""));
+    assert!(plan.targets[0]
+        .unit_content
+        .contains("Environment=\"SUPACLOUD_DB_MAX_LIFETIME=1800\""));
+    assert!(plan.targets[0]
+        .unit_content
+        .contains("Environment=\"SUPACLOUD_DB_CONNECTION_TIMEOUT=5\""));
+    assert!(plan.targets[0]
+        .unit_content
+        .contains("Environment=\"SUPACLOUD_DB_CLOSE_TIMEOUT=4\""));
     assert!(plan.targets[1]
         .unit_content
         .contains("WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock"));
+    assert!(plan.targets[1]
+        .unit_content
+        .contains("Environment=\"SUPACLOUD_DB_POOL_MAX=8\""));
+    assert!(plan.targets[1]
+        .unit_content
+        .contains("Environment=\"SUPACLOUD_DB_CONNECTION_TIMEOUT=10\""));
+    assert!(plan.targets[1]
+        .unit_content
+        .contains("Environment=\"SUPACLOUD_DB_CLOSE_TIMEOUT=9\""));
+
+    let mut scaled_rt_input = rt_input.clone();
+    scaled_rt_input.release.targets[1].execution = Some(json!({
+        "replicas": 2,
+        "shardCount": 1,
+    }));
+    let scaled_plan = application_runtime_plan(&scaled_rt_input).expect("scaled runtime plan");
+    let worker_targets: Vec<_> = scaled_plan
+        .targets
+        .iter()
+        .filter(|t| t.kind == "worker")
+        .collect();
+    assert_eq!(worker_targets.len(), 2);
+    for wt in worker_targets {
+        assert!(wt
+            .unit_content
+            .contains("Environment=\"SUPACLOUD_DB_POOL_MAX=4\""));
+        assert!(wt
+            .unit_content
+            .contains("Environment=\"SUPACLOUD_DB_CONNECTION_TIMEOUT=10\""));
+        assert!(wt
+            .unit_content
+            .contains("Environment=\"SUPACLOUD_DB_CLOSE_TIMEOUT=9\""));
+    }
 
     let mut env_map = BTreeMap::new();
     let mut api_env = BTreeMap::new();
