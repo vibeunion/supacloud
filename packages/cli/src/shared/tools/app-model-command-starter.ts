@@ -38,7 +38,7 @@ model Order {
 `;
 
 const CONTRACTS = `import { Type, type Static, type TSchema } from "typebox";
-import { Compile } from "typebox/compile";
+import { Value } from "typebox/value";
 
 const Id = Type.String({ minLength: 1, maxLength: 100 });
 export const CreateInput = Type.Object({ id: Id, title: Type.String({ minLength: 1, maxLength: 200 }) }, { additionalProperties: false });
@@ -61,8 +61,8 @@ export type Principal = { readonly id: string; readonly tenantId: string; readon
 export type OrderReceipt = Static<typeof ReceiptResult>;
 
 export function decoder<S extends TSchema>(schema: S): (value: unknown) => Static<S> {
-  const compiled = Compile(schema);
-  return value => { if (!compiled.Check(value)) throw new TypeError("Invalid order contract"); return value; };
+  const snapshot = Value.Clone(schema);
+  return (value): Static<S> => { if (!Value.Check(snapshot, value)) throw new TypeError("Invalid order contract"); return value; };
 }
 export const decodeCreate = decoder(CreateInput);
 export const decodeApprove = decoder(ApproveInput);

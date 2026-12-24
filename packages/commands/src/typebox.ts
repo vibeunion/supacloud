@@ -1,5 +1,4 @@
 import type { Static, TSchema } from "typebox";
-import { Compile } from "typebox/compile";
 import { Value } from "typebox/value";
 import { createTransactionalCommand } from "./transactional";
 import type { CommandIdentity, ContractDecoder } from "@supacloud/contracts";
@@ -39,10 +38,10 @@ export type TypeBoxCommandDefinition<
 };
 
 function decoder<Schema extends TSchema>(schema: Schema): ContractDecoder<Static<Schema>> {
-  // Isolate the compiled contract from subsequent edits to the caller's schema.
-  const validator = Compile(Value.Clone(schema));
+  // Isolate the schema snapshot without runtime `new Function(...)` compilation (`typebox/compile`).
+  const snapshot = Value.Clone(schema);
   return (value: unknown): Static<Schema> => {
-    if (!validator.Check(value)) throw new TypeError("Invalid command schema value");
+    if (!Value.Check(snapshot, value)) throw new TypeError("Invalid command schema value");
     return value;
   };
 }
