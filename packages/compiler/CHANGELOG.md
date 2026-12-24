@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.96.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.95.0...compiler-v0.96.0) (2026-12-24)
+
+
+### Features
+
+* **app,compiler,delivery:** add Metalama contracts, cache invalidation, diff preview, and aspect divorce ([#3461](https://github.com/vibeunion/supacloud/issues/3461)) ([36b3cab](https://github.com/vibeunion/supacloud/commit/36b3cab1e1a33c9ecc03aca2adce750f0b47103e))
+* **app,compiler:** add Metalama hierarchical options, inherited cascade, ifEligible selectors, and SC4039/SC4216/SC4217 governance ([#3465](https://github.com/vibeunion/supacloud/issues/3465)) ([423d6ff](https://github.com/vibeunion/supacloud/commit/423d6ffbd8ff0184fd55734197147d472780636c))
+
 ## [0.95.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.94.1...compiler-v0.95.0) (2026-12-24)
 
 

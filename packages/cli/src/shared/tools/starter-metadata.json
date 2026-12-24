@@ -3,10 +3,10 @@
   "generatedBy": "supacloud/starter-metadata-v1",
   "packages": {
     "compiler": {
-      "version": "0.95.0"
+      "version": "0.96.0"
     },
     "app": {
-      "version": "0.57.0",
+      "version": "0.58.0",
       "dependencies": {
         "rxjs": "7.8.2"
       }
