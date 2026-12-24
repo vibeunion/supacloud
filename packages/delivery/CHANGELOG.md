@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.43.0...delivery-v0.44.0) (2026-12-24)
+
+
+### Features
+
+* **app,compiler,delivery:** add Metalama contracts, cache invalidation, diff preview, and aspect divorce ([#3461](https://github.com/vibeunion/supacloud/issues/3461)) ([36b3cab](https://github.com/vibeunion/supacloud/commit/36b3cab1e1a33c9ecc03aca2adce750f0b47103e))
+
 ## [0.43.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.42.0...delivery-v0.43.0) (2026-12-24)
 
 
