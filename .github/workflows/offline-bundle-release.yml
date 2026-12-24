@@ -162,7 +162,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Ensure pinned Rust toolchain
-        run: rustup toolchain install 1.97.1 --profile minimal
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup target add --toolchain 1.97.1 x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
       - name: Resolve target release version and bundle kind
         id: meta
@@ -200,7 +202,7 @@ jobs:
       - name: Sync Cargo.lock with the release package version
         run: cargo metadata --manifest-path crates/Cargo.toml --format-version 1 > /dev/null
 
-      - name: Compile native Linux binaries & stage artifacts (glibc 2.28 + private runtime)
+      - name: Compile native Linux binaries & stage artifacts (zero-glibc static musl + glibc 2.28 external deps)
         env:
           ARCH: ${{ matrix.arch }}
           BUN_TARGET: ${{ matrix.bun_target }}
@@ -212,8 +214,14 @@ jobs:
           STAGE_DIR="${{ github.workspace }}/dist/staged-${ARCH}"
           mkdir -p "$STAGE_DIR/core/bin" "$STAGE_DIR/core/images" "$STAGE_DIR/core/web-console" "$STAGE_DIR/core/runtime-lib"
           case "$ARCH" in
-            amd64) RUST_TARGET="x86_64-unknown-linux-gnu" ;;
-            arm64) RUST_TARGET="aarch64-unknown-linux-gnu" ;;
+            amd64)
+              RUST_MUSL_TARGET="x86_64-unknown-linux-musl"
+              RUST_GNU_TARGET="x86_64-unknown-linux-gnu"
+              ;;
+            arm64)
+              RUST_MUSL_TARGET="aarch64-unknown-linux-musl"
+              RUST_GNU_TARGET="aarch64-unknown-linux-gnu"
+              ;;
             *) echo "Unsupported matrix arch: $ARCH" >&2; exit 1 ;;
           esac
 
@@ -223,23 +231,23 @@ jobs:
           # 2. Single-binary Rust control plane + compiled Bun runtime
           (cd packages/edge-runtime && bun run scripts/build-compiled.ts --target "$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud-edge-runtime")
 
-          # 3. Postrust pinned release build
-          OUT_DIR="$STAGE_DIR/core/bin" SUPACLOUD_POSTRUST_TARGET="$RUST_TARGET" bash scripts/build_supacloud_postrust.sh
+          # 3. Postrust pinned release build (standalone rustc tarball only ships gnu stdlib)
+          OUT_DIR="$STAGE_DIR/core/bin" SUPACLOUD_POSTRUST_TARGET="$RUST_GNU_TARGET" bash scripts/build_supacloud_postrust.sh
 
-          # 4. Rust Pingap edge gateway
+          # 4. Rust Pingap edge gateway (zero-glibc static musl)
           EDGE_GW_OUT="$(mktemp -d)"
-          OUT_DIR="$EDGE_GW_OUT" EDGE_GATEWAY_BUILD_TARGETS="linux-${ARCH}" bash scripts/build_supacloud_edge_gateway.sh
+          OUT_DIR="$EDGE_GW_OUT" EDGE_GATEWAY_BUILD_TARGETS="linux-${ARCH}-musl" bash scripts/build_supacloud_edge_gateway.sh
           install -m 0755 "$EDGE_GW_OUT/supacloud-edge-gateway-linux-${ARCH}" "$STAGE_DIR/core/bin/supacloud-edge-gateway"
 
-          # 5. Native Rust gateways
+          # 5. Native Rust gateways (zero-glibc static musl, including pure-Rust Candle vision variant)
           REALTIME_OUT="$(mktemp -d)"
-          OUT_DIR="$REALTIME_OUT" SUPACLOUD_REALTIME_GATEWAY_TARGET="$RUST_TARGET" \
+          OUT_DIR="$REALTIME_OUT" SUPACLOUD_REALTIME_GATEWAY_TARGET="$RUST_MUSL_TARGET" \
             SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway \
             bash scripts/build_supacloud_realtime_gateway.sh
           install -m 0755 "$REALTIME_OUT/supacloud-realtime-gateway" "$STAGE_DIR/core/bin/supacloud-realtime-gateway"
 
           IMAGE_OUT="$(mktemp -d)"
-          OUT_DIR="$IMAGE_OUT" SUPACLOUD_IMAGE_TARGET="$RUST_TARGET" SUPACLOUD_IMAGE_OUTFILE=supacloud-image \
+          OUT_DIR="$IMAGE_OUT" SUPACLOUD_IMAGE_TARGET="$RUST_MUSL_TARGET" SUPACLOUD_IMAGE_OUTFILE=supacloud-image \
             bash scripts/build_supacloud_image.sh --all
           install -m 0755 "$IMAGE_OUT/supacloud-image" "$STAGE_DIR/core/bin/supacloud-image"
           install -m 0755 "$IMAGE_OUT/supacloud-image-candle" "$STAGE_DIR/core/bin/supacloud-image-candle"
@@ -250,7 +258,7 @@ jobs:
             SUPACLOUD_EMIT_JIT_GATEWAY=true \
             SUPACLOUD_EMIT_API=true \
             SUPACLOUD_RUST_OPS_LINK_MODE=hardlink \
-            SUPACLOUD_RUST_OPS_TARGET="$RUST_TARGET" \
+            SUPACLOUD_RUST_OPS_TARGET="$RUST_MUSL_TARGET" \
             bash scripts/build_supacloud_rust_ops.sh
           install -m 0755 "$RUST_OPS_OUT/supacloud-platformd" "$STAGE_DIR/core/bin/supacloud-platformd"
           for rust_bin in supacloud supacloud-jit-gateway supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
@@ -293,10 +301,19 @@ jobs:
             --arch "$ARCH" \
             --output "$STAGE_DIR/core/runtime-lib/glibc-runtime.tar"
 
-          # 10. Enforce GLIBC <= 2.28 baseline on all Rust/Go binaries
+          # 10. Enforce zero-glibc static ELF on all SupaCloud Rust binaries (including Candle image variant)
+          bash scripts/check_glibc_baseline.sh --require-static \
+            "$STAGE_DIR/core/bin/supacloud-platformd" \
+            "$STAGE_DIR/core/bin/supacloud-edge-gateway" \
+            "$STAGE_DIR/core/bin/supacloud-realtime-gateway" \
+            "$STAGE_DIR/core/bin/supacloud-image" \
+            "$STAGE_DIR/core/bin/supacloud-image-candle"
+
+          # 11. Enforce GLIBC <= 2.28 baseline on external/upstream binaries
           bash scripts/check_glibc_baseline.sh --max-glibc 2.28 \
-            --skip-pattern 'supacloud-edge-runtime' \
-            "$STAGE_DIR/core/bin"
+            "$STAGE_DIR/core/bin/postrust" \
+            "$STAGE_DIR/core/bin/gotrue" \
+            "$STAGE_DIR/core/bin/victoria-logs-prod"
 
           for required in \
             core/bin/supacloud core/bin/postrust core/bin/gotrue core/bin/supacloud-realtime-gateway \

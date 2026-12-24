@@ -1,3 +1,7 @@
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::env;
 use std::net::SocketAddr;
 use supacloud_realtime_gateway::{

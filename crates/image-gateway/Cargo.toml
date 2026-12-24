@@ -68,3 +68,6 @@ flate2.workspace = true
 crc32fast.workspace = true
 moxcms.workspace = true
 jpeg-encoder.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+mimalloc.workspace = true

@@ -31,10 +31,13 @@ jobs:
         include:
           - os: ubuntu-24.04
             rid: linux-x64
+            rust_target: x86_64-unknown-linux-musl
           - os: ubuntu-24.04-arm
             rid: linux-arm64
+            rust_target: aarch64-unknown-linux-musl
           - os: macos-15
             rid: osx-arm64
+            rust_target: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -45,6 +48,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Check formatting and clippy
         working-directory: crates/office-converter
@@ -52,18 +57,20 @@ jobs:
           cargo fmt --package supacloud-office-converter -- --check
           cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Install Zig and cargo-zigbuild (glibc 2.28 baseline)
+      - name: Install Zig and cargo-zigbuild (zero-glibc static musl)
+        if: ${{ runner.os == 'Linux' }}
         run: bash scripts/ci/install_zigbuild.sh
 
       - name: Build supacloud-office-converter
         env:
           OUT_DIR: ${{ github.workspace }}/dist/office-${{ matrix.rid }}
-          SUPACLOUD_USE_ZIGBUILD: "true"
-          SUPACLOUD_GLIBC_VERSION: "2.28"
+          SUPACLOUD_OFFICE_TARGET: ${{ matrix.rust_target }}
+          SUPACLOUD_USE_ZIGBUILD: ${{ runner.os == 'Linux' && 'true' || 'false' }}
         run: bash scripts/build_supacloud_office.sh
 
-      - name: Verify GLIBC <= 2.28 baseline
-        run: bash scripts/check_glibc_baseline.sh --max-glibc 2.28 "${{ github.workspace }}/dist/office-${{ matrix.rid }}/supacloud-office-converter"
+      - name: Verify zero-glibc static ELF
+        if: ${{ runner.os == 'Linux' }}
+        run: bash scripts/check_glibc_baseline.sh --require-static "${{ github.workspace }}/dist/office-${{ matrix.rid }}/supacloud-office-converter"
 
       - name: Smoke test converter CLI
         run: |
