@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.61.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.60.2...elysia-v0.61.0) (2026-12-24)
+
+
+### Features
+
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+* **worker:** use monotonic clock for claim rate limiting ([#3395](https://github.com/vibeunion/supacloud/issues/3395)) ([d3ad1ed](https://github.com/vibeunion/supacloud/commit/d3ad1edd3d20b5f9bfe8a81785dce25c72d9872f))
+
 ## [0.60.2](https://github.com/vibeunion/supacloud/compare/elysia-v0.60.1...elysia-v0.60.2) (2026-12-22)
 
 

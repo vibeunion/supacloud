@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.93.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.92.2...compiler-v0.93.0) (2026-12-24)
+
+
+### Features
+
+* **compiler:** add aspect policies, provenance, and conflict quickfix ([#3425](https://github.com/vibeunion/supacloud/issues/3425)) ([c81f5cf](https://github.com/vibeunion/supacloud/commit/c81f5cfa18323c5a7f490cf7602de71b3ed98bbb))
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Bug Fixes
+
+* **compiler:** import ApplicationGraph in RLS lint test ([#3386](https://github.com/vibeunion/supacloud/issues/3386)) ([4a6dea6](https://github.com/vibeunion/supacloud/commit/4a6dea6be13df1a2364fab4bb3938d49d64f7501))
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
+
+### Performance Improvements
+
+* **host,compiler:** decouple pendingWork direct fast-path and optimize AOT response serializers ([#3390](https://github.com/vibeunion/supacloud/issues/3390)) ([48f93b4](https://github.com/vibeunion/supacloud/commit/48f93b4da1cfb492a70fc88443e8a859f027e8a6))
+
+
+### Miscellaneous Chores
+
+* **compiler:** migrate migration-policy, consumer verification, and model-tooling to @supacloud/host ([#3382](https://github.com/vibeunion/supacloud/issues/3382)) ([5db2008](https://github.com/vibeunion/supacloud/commit/5db200871766fc6b355e426759487c95b0a226c2))
+
 ## [0.92.2](https://github.com/vibeunion/supacloud/compare/compiler-v0.92.1...compiler-v0.92.2) (2026-12-22)
 
 

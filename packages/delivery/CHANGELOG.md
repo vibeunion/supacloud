@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.41.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.40.1...delivery-v0.41.0) (2026-12-24)
+
+
+### Features
+
+* **ai-gateway:** production AI gateway data plane with control-plane sync, hexagonal ports, and streaming edge routes ([#3396](https://github.com/vibeunion/supacloud/issues/3396)) ([6668d08](https://github.com/vibeunion/supacloud/commit/6668d08409529d12b55a24863c0be3a68c369b80))
+* **compiler:** add aspect policies, provenance, and conflict quickfix ([#3425](https://github.com/vibeunion/supacloud/issues/3425)) ([c81f5cf](https://github.com/vibeunion/supacloud/commit/c81f5cfa18323c5a7f490cf7602de71b3ed98bbb))
+* **control-bff,opsd,pingap-edge:** support native application runtime deployment and cutover ([#3414](https://github.com/vibeunion/supacloud/issues/3414)) ([0c01df7](https://github.com/vibeunion/supacloud/commit/0c01df742c55125e29641739e2cce4a1e8614b76))
+
+
+### Bug Fixes
+
+* **security,compiler,edge-runtime:** close security review findings and enforce AOT zero-eval ([#3426](https://github.com/vibeunion/supacloud/issues/3426)) ([f34fb2c](https://github.com/vibeunion/supacloud/commit/f34fb2ca474ef99527d75ed0fc8a860b40b519bb))
+
 ## [0.40.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.40.0...delivery-v0.40.1) (2026-12-22)
 
 

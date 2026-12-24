@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.2.2...management-api-v0.3.0) (2026-12-24)
+
+
+### Features
+
+* **ai-gateway:** production AI gateway data plane with control-plane sync, hexagonal ports, and streaming edge routes ([#3396](https://github.com/vibeunion/supacloud/issues/3396)) ([6668d08](https://github.com/vibeunion/supacloud/commit/6668d08409529d12b55a24863c0be3a68c369b80))
+* **standalone:** replace supacloud-lite with single-file Rust runtime and passwordless Bun SSR studio ([#3401](https://github.com/vibeunion/supacloud/issues/3401)) ([6c07e9d](https://github.com/vibeunion/supacloud/commit/6c07e9d51cee64ad2fc5b12d78c1a57f3dbedc9f))
+
+
+### Elegance & Refactoring
+
+* **rust:** converge dataplane-core, ops-tooling, auth-broker, and &lt;2000L boundaries ([#3422](https://github.com/vibeunion/supacloud/issues/3422)) ([27d0e83](https://github.com/vibeunion/supacloud/commit/27d0e83bcf527b33760f80765524a506d78d7f31))
+
+
+### Miscellaneous Chores
+
+* **standalone:** remove legacy @supacloud/lite CLI wrappers, aliases, and stale docs ([#3412](https://github.com/vibeunion/supacloud/issues/3412)) ([3a2f8a1](https://github.com/vibeunion/supacloud/commit/3a2f8a1a363db5281f4896948083b22bc8564849))
+
 ## [0.2.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.2.1...management-api-v0.2.2) (2026-12-22)
 
 
