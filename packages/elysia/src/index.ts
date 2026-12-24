@@ -105,17 +105,20 @@ export {
 export type { CompiledEffectDescriptor, CompiledEffectError, SupaCloudEffectRuntime } from "./effect";
 export {
   computeJobBackoffMs,
+  createInMemoryModelDatabase,
   createJobSlicePort,
   createLiteDevHost,
   createLiteModelBridge,
   createMembersSlicePort,
   createModelHost,
   createModelSlicePort,
+  createStaticModelDelegateMap,
   createTxCommandPort,
   startJobSliceWorkerLoop,
   verifyModelHostRole,
 } from "./model-host";
 export type {
+  InMemoryModelDatabaseOptions,
   JobSliceCommandConstructor,
   JobSlicePort,
   JobSlicePortOptions,
@@ -133,6 +136,7 @@ export type {
   MembersSliceRow,
   MembersSliceStatus,
   MembersSliceStoreTx,
+  ModelDelegateMapOptions,
   ModelHostActor,
   ModelHostContextBinding,
   ModelHostDatabaseFacade,
