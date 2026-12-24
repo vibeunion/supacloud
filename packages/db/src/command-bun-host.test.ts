@@ -22,6 +22,24 @@ test("Bun SQL host validates and owns the runtime connection settings", async ()
   await host.close();
 });
 
+test("Bun SQL host bounds idle connection retention and validates lifecycle settings", async () => {
+  const host = createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app" },
+    idleTimeout: 15,
+    maxLifetime: 300,
+  });
+  expect(host.pool).toBeDefined();
+  await host.close();
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app" },
+    idleTimeout: -1,
+  })).toThrow("Invalid idleTimeout");
+  expect(() => createBunSqlHost({
+    env: { DATABASE_URL: "postgres://user:secret@127.0.0.1:5432/app" },
+    maxLifetime: 1.5,
+  })).toThrow("Invalid maxLifetime");
+});
+
 test("Bun SQL host rejects conflicting or invalid connection settings", () => {
   expect(() => createBunSqlHost({
     env: { DATABASE_URL: "postgres://user:secret@127.0.0.1/app", DATABASE_SOCKET_PATH: "/tmp/app.sock" },

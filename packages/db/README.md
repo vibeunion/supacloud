@@ -94,7 +94,11 @@ platform-owned Bun SQL pool from its runtime settings. Pass `host.pool` to
 `createBunCommandDatabase`; application modules receive only their injected
 database port and never read or parse `DATABASE_URL`. Call `host.close()` during
 shutdown. The helper supports both `DATABASE_URL` and the private Unix socket
-settings (`DATABASE_SOCKET_PATH`, `DATABASE_NAME`, `DATABASE_USER`).
+settings (`DATABASE_SOCKET_PATH`, `DATABASE_NAME`, `DATABASE_USER`). Pooled
+connections close after 60 seconds idle (`idleTimeout`) and retire after 1,800
+seconds (`maxLifetime`) by default, so an idle application process does not
+hold PostgreSQL connection slots indefinitely; both thresholds can be overridden
+per host or disabled with `0`.
 This package contains transaction/receipt SQL, Workflow binding, row validation
 and input redaction. It does not own a recovery polling queue.
 
