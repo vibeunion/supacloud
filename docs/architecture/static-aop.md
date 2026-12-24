@@ -5,6 +5,8 @@
 或 injector 示例。`@angular/core` 仍是 `@supacloud/app` 的打包期 external，
 本冻结不删除它。`createApplication` 没有 `injector` 字段。
 日常功能开发从[功能迭代手册](../feature-development.md)进入。
+Metalama 对齐能力（契约代码生成、缓存失效、架构门禁、AOP Diff 预览与源码物化 / `divorce`）见
+[metalama-alignment.md](metalama-alignment.md)。
 
 ## 决策
 

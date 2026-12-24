@@ -481,7 +481,7 @@ sync_rust_ops_env_files() {
     local logs_enabled vlogs_url log_state_dir img_url storage_port tus_max
     local storage_type s3_type storage_mount jfs_mode
     local s3_ep s3_proto s3_ak s3_sk s3_bucket s3_prefix s3_region s3_path_style
-    local ext_s3_ep ext_s3_region ext_s3_bucket ext_s3_prefix ext_s3_ak ext_s3_sk
+    local ext_s3_ep ext_s3_region ext_s3_bucket ext_s3_prefix ext_s3_ak ext_s3_sk project_s3_allowed_origins
     local tenants_dir pgredis_tenants_dir
 
     db_url="$(read_env_across_files DATABASE_URL "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$OPSD_ENV_FILE")"
@@ -541,6 +541,10 @@ sync_rust_ops_env_files() {
     ext_s3_prefix="$(read_env_across_files EXTERNAL_S3_PREFIX "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
     ext_s3_ak="$(read_env_across_files EXTERNAL_S3_ACCESS_KEY "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
     ext_s3_sk="$(read_env_across_files EXTERNAL_S3_SECRET_KEY "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    project_s3_allowed_origins="$(read_env_across_files SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "$DGW_ENV_FILE" "$MGMT_ENV_FILE" "$CREDENTIALS_FILE")"
+    if [[ -z "$project_s3_allowed_origins" && "${s3_type:-$effective_storage_type}" == "external" && -n "$ext_s3_ep" ]]; then
+        project_s3_allowed_origins="$(printf '%s' "$ext_s3_ep" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://[^/,]+).*#\1#; s#/$##')"
+    fi
 
     set_env_file_pairs "$OPSD_ENV_FILE" \
         DATABASE_URL "$db_url" \
@@ -600,7 +604,8 @@ sync_rust_ops_env_files() {
         EXTERNAL_S3_BUCKET "$ext_s3_bucket" \
         EXTERNAL_S3_PREFIX "$ext_s3_prefix" \
         EXTERNAL_S3_ACCESS_KEY "$ext_s3_ak" \
-        EXTERNAL_S3_SECRET_KEY "$ext_s3_sk"
+        EXTERNAL_S3_SECRET_KEY "$ext_s3_sk" \
+        SUPACLOUD_PROJECT_S3_ALLOWED_ORIGINS "$project_s3_allowed_origins"
 }
 
 if [[ "$MODE" == "rollback" ]]; then

@@ -4,6 +4,7 @@
  */
 
 import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
+import type { ContractValidatorSpec } from "./contract-codegen";
 import type { DataCatalogDocument } from "./data-catalog";
 import type { IncrementalProgramSession } from "./program";
 import type { PiiFieldRule } from "./pii-codegen";
@@ -71,6 +72,12 @@ export interface AspectTargetContractConfig {
 }
 
 export interface AspectPolicyMatchConfig {
+  /**
+   * Selector matching mode:
+   * - `"exact"` (default): literal exact string equality (fail-closed).
+   * - `"glob"`: `*` wildcard matching via `matchAspectWildcardPattern`.
+   */
+  readonly matchMode?: "exact" | "glob";
   readonly modules?: readonly string[];
   readonly excludeModules?: readonly string[];
   readonly operations?: readonly string[];
@@ -160,7 +167,19 @@ export interface FabricVerifyConfig {
     readonly requireAspects?: readonly string[];
   };
   /** Structural class/operation/route naming convention invariants across matched modules (SC4216). */
-  readonly namingConventions?: NamingConventionsConfig;
+  readonly namingConventions?: NamingConventionsConfig | readonly {
+    readonly target: "module" | "controller" | "command" | "job" | "query" | "provider" | "permission";
+    readonly pattern?: string;
+    readonly prefix?: string;
+    readonly suffix?: string;
+  }[];
+  /** Mandatory operation aspect/role invariants across matched modules (SC4241). */
+  readonly requireOperationAspects?: readonly {
+    readonly targets?: readonly AspectPolicyTarget[];
+    readonly methods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
+    readonly requireAspects?: readonly string[];
+    readonly requireRoles?: readonly AspectSemanticRole[];
+  }[];
   /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
   readonly forbidControllerWriteSql?: boolean;
   /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
@@ -463,6 +482,22 @@ export type DiagnosticFix =
       targetModule: string;
       importedModule: string;
       importedSymbol?: string;
+    }
+  | {
+      type: "reorder_explicit_aspects";
+      targetFile: string;
+      ownerKind: "module" | "route" | "command" | "job";
+      ownerClass: string;
+      routeHandler?: string;
+      expectedOrder: string[];
+    }
+  | {
+      type: "remove_explicit_aspect";
+      targetFile: string;
+      ownerKind: "module" | "route" | "command" | "job";
+      ownerClass: string;
+      routeHandler?: string;
+      aspect: string;
     }
   | {
       type: "replace_client_service_role_env";
@@ -818,6 +853,10 @@ export interface JobNode {
   schedule?: JobScheduleNode;
   /** Marks this job as experimental (`SC4039`). */
   experimental?: string;
+  /** Project-relative source file declaring the @Job class. */
+  file?: string;
+  /** 1-based declaration line of the @Job class. */
+  line?: number;
 }
 
 /** Static provider information exposed to deployment and tooling consumers. */
@@ -1158,6 +1197,8 @@ export interface CompileOptions {
   generateHealth?: boolean;
   /** Compile zero-reflection PII redactors into pii.ts. */
   piiRedactors?: readonly PiiRedactorSpec[];
+  /** Compile zero-reflection precondition/postcondition contract validators into contracts.ts. */
+  contracts?: readonly ContractValidatorSpec[];
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental dependency graph cache. */
@@ -1225,7 +1266,7 @@ export interface CompileOptions {
   generateResponseSerializers?: boolean;
   /** Emit standalone generated/validators.ts module (default: false). */
   generateValidators?: boolean;
-  /** Target HTTP runtime host ("bun-native" default; "elysia" is deprecated and auto-retires in 0.97.0). */
+  /** Target HTTP runtime host ("bun-native" default; "elysia" is deprecated and auto-retires in 0.98.0). */
   hostTarget?: CompilerHostTarget;
   /** Omit statically covered runtime TypeBox schema imports from generated/application.ts (defaults to true when hostTarget === "bun-native"). */
   omitRuntimeSchemas?: boolean;

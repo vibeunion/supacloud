@@ -8,8 +8,11 @@ import {
   routeSchemaGraphKey,
   type AotCoverageReport,
 } from "./route-schema-aot";
-import type { ApplicationGraph, Diagnostic, GovernanceProfileName } from "./types";
+import type { ApplicationGraph, Diagnostic, GovernanceProfileName, NamingConventionsConfig } from "./types";
 import { joinRoutePaths } from "./util";
+
+const isNamingConventionsConfigObject = (value: unknown): value is NamingConventionsConfig =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 export interface GovernanceRatchetResult {
   readonly ok: boolean;
@@ -1468,6 +1471,19 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         }
       }
     }
+
+    const baseContracts = hasNonEmptyArraySetting(base, "contracts");
+    const currContracts = hasNonEmptyArraySetting(curr, "contracts");
+    if (baseContracts.present && !baseContracts.empty && (!currContracts.present || currContracts.empty)) {
+      diagnostics.push({
+        severity: "error",
+        code: "ratchet-governance-downgrade",
+        errorCode: "SC4230",
+        file: "supacloud.config.ts",
+        message: "Governance ratchet rejected removal or clearing of compile-time contracts.",
+        suggestion: "Preserve declarative contract validator specifications in supacloud.config.ts contracts.",
+      });
+    }
   }
 
   if (input.baseTsconfigSource !== undefined && input.currentTsconfigSource !== undefined) {
@@ -1604,7 +1620,32 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         if (bv.namingConventions) {
           if (!cv.namingConventions) {
             droppedSections.push("verify.namingConventions");
-          } else {
+          } else if (Array.isArray(bv.namingConventions) || Array.isArray(cv.namingConventions)) {
+            const baseRules = bv.namingConventions;
+            const currRules = cv.namingConventions;
+            if (!Array.isArray(baseRules) || !Array.isArray(currRules)) {
+              droppedSections.push("verify.namingConventions");
+            } else if (
+              baseRules.length !== currRules.length
+              || baseRules.some((baseRule, idx) => {
+                const currRule = currRules[idx];
+                return (
+                  !currRule
+                  || baseRule.target !== currRule.target
+                  || baseRule.pattern !== currRule.pattern
+                  || baseRule.prefix !== currRule.prefix
+                  || baseRule.suffix !== currRule.suffix
+                );
+              })
+            ) {
+              droppedSections.push("verify.namingConventions");
+            }
+          } else if (
+            isNamingConventionsConfigObject(bv.namingConventions)
+            && isNamingConventionsConfigObject(cv.namingConventions)
+          ) {
+            const baseNaming = bv.namingConventions;
+            const currNaming = cv.namingConventions;
             for (const ncKey of [
               "controllerClassPattern",
               "commandClassPattern",
@@ -1613,10 +1654,12 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               "jobNamePrefixMode",
               "routePathPrefix",
             ] as const) {
-              if (bv.namingConventions[ncKey] !== undefined && cv.namingConventions[ncKey] !== bv.namingConventions[ncKey]) {
+              if (baseNaming[ncKey] !== undefined && currNaming[ncKey] !== baseNaming[ncKey]) {
                 droppedSections.push(`verify.namingConventions.${ncKey}`);
               }
             }
+          } else {
+            droppedSections.push("verify.namingConventions");
           }
         }
       }

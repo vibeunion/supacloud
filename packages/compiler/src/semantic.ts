@@ -206,8 +206,8 @@ function node(
 }
 
 function aspectNames(aspects: ModuleNode["aspects"]): string[] {
-  return sorted((aspects ?? []).map(aspect =>
-    aspect.factoryArgs !== undefined ? `${aspect.name}(${canonical(aspect.factoryArgs)})` : aspect.name));
+  return (aspects ?? []).map(aspect =>
+    aspect.factoryArgs !== undefined ? `${aspect.name}(${canonical(aspect.factoryArgs)})` : aspect.name);
 }
 
 function routeValue(module: ModuleNode, controller: ModuleNode["controllers"][number], route: RouteNode): unknown {

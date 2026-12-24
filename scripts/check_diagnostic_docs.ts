@@ -141,6 +141,39 @@ export class BillingModule {}`,
   }),
 })
 export class BillingModule {}`,
+  SC4240: `defineSupacloudConfig({
+  architectureRules: [
+    { id: "vault-only-billing", kind: "can-only-be-used-from", targetModules: ["vault"], allowedModules: ["billing"] },
+  ],
+});
+// Module "marketing" imports restricted module "vault".`,
+  SC4241: `defineSupacloudConfig({
+  architectureRules: [
+    { id: "require-telemetry", kind: "require-operation-aspects", targets: ["route"], requireRoles: ["telemetry"] },
+  ],
+});
+// Route GET /orders lacks any aspect with semantic role "telemetry".`,
+  SC4242: `defineSupacloudConfig({
+  architectureRules: [
+    { id: "beta-billing", kind: "experimental-api", experimentalModules: ["billing-v2"], allowModules: ["internal-lab"] },
+  ],
+});
+// Module "checkout" imports experimental module "billing-v2".`,
+  SC4243: `defineSupacloudConfig({
+  architectureRules: [
+    { id: "cmd-suffix", kind: "naming-convention", target: "command", pattern: "^[a-z]+\\\\.[a-z][A-Za-z0-9]*$" },
+  ],
+});
+// Command "CreateOrder" does not match the project naming convention.`,
+  SC6014: `compileContractValidator({
+  name: "createOrder",
+  knownPaths: ["amount", "email"],
+  fields: [{ path: "unknownField", positive: true }],
+});`,
+  SC6015: `compileContractValidator({
+  name: "createOrder",
+  fields: [{ path: "invalid..path", min: 10, max: 1 }],
+});`,
   SC4031: `@Controller("/orders")
 export class OrdersController {
   @Get("/")
@@ -867,6 +900,12 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4039") return "Declare allowExperimental: [\"<targetName>\"] (or [\"*\"]) on the consuming @Module to explicitly opt into the experimental module, provider, or static aspect, or switch to a stable non-experimental dependency.";
   if (entry.code === "SC4216") return "Rename the controller, command, job, or route path prefix to conform to the configured fabric namingConventions rule.";
   if (entry.code === "SC4217") return "Remove the disallowed outbound module dependency (or apply the remove_module_import quickfix) and route cross-domain interactions through an allowed port or module layer.";
+  if (entry.code === "SC4240") return "Remove the restricted import/token usage or widen allowedModules/allowedTags in the can-only-be-used-from architecture rule.";
+  if (entry.code === "SC4241") return "Bind the required static aspect or semantic role explicitly, via defaultAspects/aspectPolicies, or via a fabric.";
+  if (entry.code === "SC4242") return "Replace the experimental module/token/import with a stable API or explicitly opt in via allowModules/allowTags.";
+  if (entry.code === "SC4243") return "Rename the module, controller, command, job, query, provider token, or permission to satisfy the declared naming-convention rule.";
+  if (entry.code === "SC6014") return "Use only field paths declared in knownPaths / the contract schema when configuring compile-time contract rules.";
+  if (entry.code === "SC6015") return "Use valid dot-separated field paths (with optional [] array segments) and consistent min/max/minLength/maxLength bounds.";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";
   if (entry.code === "SC6007") return "Keep raw SQL results unknown and validate them with an explicit result decoder.";
   if (entry.code === "SC6008") return "Use parameterized SQL templates for values; raw SQL must be a static literal.";

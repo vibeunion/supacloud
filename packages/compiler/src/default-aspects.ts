@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import {
+  BUILTIN_ASPECT_INTRINSIC_META,
   extractStaticAspectMetadataForSpec,
   type ExtractedStaticAspectMetadata,
 } from "./aspect-metadata-ast";
@@ -22,6 +23,7 @@ import type {
   AspectTargetContractConfig,
   DefaultAspectsConfig,
   Diagnostic,
+  DiagnosticFix,
   RouteAuth,
   RouteNode,
   StaticAspectJsonValue,
@@ -238,6 +240,13 @@ export interface AspectPolicyMatchCandidate {
   readonly streaming?: boolean;
 }
 
+export function matchAspectWildcardPattern(pattern: string, value: string): boolean {
+  if (!pattern.includes("*")) return pattern === value;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+  return new RegExp(`^${escaped}$`).test(value);
+}
+
+
 export function matchesAspectPolicy(
   policy: AspectPolicyConfig,
   candidate: AspectPolicyMatchCandidate,
@@ -245,19 +254,38 @@ export function matchesAspectPolicy(
   if (policy.target !== candidate.target) return false;
   const match = policy.match;
   if (!match) return true;
-  if (match.modules !== undefined && !match.modules.includes(candidate.moduleName)) {
+  const useGlob = match.matchMode === "glob";
+  if (
+    match.modules !== undefined
+    && !(useGlob
+      ? match.modules.some((pat) => matchAspectWildcardPattern(pat, candidate.moduleName))
+      : match.modules.includes(candidate.moduleName))
+  ) {
     return false;
   }
-  if (match.excludeModules !== undefined && match.excludeModules.includes(candidate.moduleName)) {
-    return false;
+  if (match.excludeModules !== undefined) {
+    const excluded = useGlob
+      ? match.excludeModules.some((pat) => matchAspectWildcardPattern(pat, candidate.moduleName))
+      : match.excludeModules.includes(candidate.moduleName);
+    if (excluded) return false;
   }
-  if (match.tags !== undefined && !match.tags.some((tag) => candidate.moduleTags.includes(tag))) {
+  if (
+    match.tags !== undefined
+    && !(useGlob
+      ? match.tags.some((pat) => candidate.moduleTags.some((tag) => matchAspectWildcardPattern(pat, tag)))
+      : match.tags.some((tag) => candidate.moduleTags.includes(tag)))
+  ) {
     return false;
   }
   if (match.excludeTags !== undefined && match.excludeTags.some((tag) => candidate.moduleTags.includes(tag))) {
     return false;
   }
-  if (match.operations !== undefined && !match.operations.includes(candidate.operationName)) {
+  if (
+    match.operations !== undefined
+    && !(useGlob
+      ? match.operations.some((pat) => matchAspectWildcardPattern(pat, candidate.operationName))
+      : match.operations.includes(candidate.operationName))
+  ) {
     return false;
   }
   if (match.excludeOperations !== undefined && match.excludeOperations.includes(candidate.operationName)) {
@@ -772,6 +800,7 @@ function checkSingleEligibilityRule(
   ownerLabel: string,
   file: string,
   diagnostics: Diagnostic[],
+  explicitFix?: DiagnosticFix,
 ): void {
   const failure = evaluateSingleEligibilityFailure(aspectName, rule, targetCtx, ownerLabel);
   if (!failure) return;
@@ -784,6 +813,7 @@ function checkSingleEligibilityRule(
     file,
     message: `Aspect "${aspectName}" is ineligible for ${ownerLabel}: ${failure.reason}`,
     suggestion: failure.suggestion,
+    ...(explicitFix ? { fix: explicitFix } : {}),
   });
 }
 
@@ -974,6 +1004,25 @@ function sortAspectsTopologically(
     }
   };
 
+  const effectiveRoleAt = (idx: number): string | undefined => {
+    const ref = combined[idx]!;
+    return ref.role ?? BUILTIN_ASPECT_INTRINSIC_META[ref.name]?.role;
+  };
+  const hasBeforeStar = new Set<number>();
+  const hasAfterStar = new Set<number>();
+  for (let i = 0; i < combined.length; i += 1) {
+    const ref = combined[i]!;
+    const srcs: readonly (AspectOrderConfig | undefined)[] = [
+      ref.intrinsicOrder,
+      aspectRules?.[ref.name],
+      policyOrderByAspect.get(ref.name),
+    ];
+    for (const src of srcs) {
+      if (src?.before?.includes("*")) hasBeforeStar.add(i);
+      if (src?.after?.includes("*")) hasAfterStar.add(i);
+    }
+  }
+
   for (let i = 0; i < combined.length; i += 1) {
     const ref = combined[i]!;
     const name = ref.name;
@@ -985,12 +1034,34 @@ function sortAspectsTopologically(
     for (const src of sources) {
       if (!src) continue;
       for (const targetBefore of src.before ?? []) {
-        const j = indexByName.get(targetBefore);
-        if (j !== undefined) addDirectedEdge(i, j);
+        if (targetBefore === "*") {
+          for (let j = 0; j < combined.length; j += 1) {
+            if (j !== i && !hasBeforeStar.has(j)) addDirectedEdge(i, j);
+          }
+        } else if (targetBefore.startsWith("role:")) {
+          const wantRole = targetBefore.slice(5);
+          for (let j = 0; j < combined.length; j += 1) {
+            if (j !== i && effectiveRoleAt(j) === wantRole) addDirectedEdge(i, j);
+          }
+        } else {
+          const j = indexByName.get(targetBefore);
+          if (j !== undefined) addDirectedEdge(i, j);
+        }
       }
       for (const targetAfter of src.after ?? []) {
-        const j = indexByName.get(targetAfter);
-        if (j !== undefined) addDirectedEdge(j, i);
+        if (targetAfter === "*") {
+          for (let j = 0; j < combined.length; j += 1) {
+            if (j !== i && !hasAfterStar.has(j)) addDirectedEdge(j, i);
+          }
+        } else if (targetAfter.startsWith("role:")) {
+          const wantRole = targetAfter.slice(5);
+          for (let j = 0; j < combined.length; j += 1) {
+            if (j !== i && effectiveRoleAt(j) === wantRole) addDirectedEdge(j, i);
+          }
+        } else {
+          const j = indexByName.get(targetAfter);
+          if (j !== undefined) addDirectedEdge(j, i);
+        }
       }
     }
   }
@@ -1241,6 +1312,7 @@ async function weaveAspects(
   ownerLabel: string,
   fallbackFile: string,
   suppressTargetOrderCycles: boolean,
+  explicitTarget?: { readonly ownerKind: "route" | "command" | "job"; readonly ownerClass: string; readonly routeHandler?: string },
 ): Promise<AspectRefNode[] | undefined> {
   // Collect prerequisite & inherited/controller cascaded names so audited skips never trigger spurious SC4032
   const effectiveConfiguredNames = new Set<string>(configuredNames);
@@ -1462,15 +1534,27 @@ async function weaveAspects(
     const pol = policyByAspect.get(ref.name);
     const polElig = pol?.eligibility;
     const polDiagFile = pol?.fabricId?.startsWith("module:") ? fallbackFile : "supacloud.config.ts";
-    const diagFile = ref.binding === "explicit" || ref.declaredBy === "moduleFabric" ? fallbackFile : "supacloud.config.ts";
+    const isExplicit = (ref.binding === undefined || ref.binding === "explicit") && !ref.requiredBy;
+    const diagFile = isExplicit || ref.declaredBy === "moduleFabric" ? fallbackFile : "supacloud.config.ts";
+    const explicitFix: DiagnosticFix | undefined =
+      isExplicit && explicitTarget
+        ? {
+            type: "remove_explicit_aspect",
+            targetFile: fallbackFile,
+            ownerKind: explicitTarget.ownerKind,
+            ownerClass: explicitTarget.ownerClass,
+            ...(explicitTarget.routeHandler ? { routeHandler: explicitTarget.routeHandler } : {}),
+            aspect: ref.name,
+          }
+        : undefined;
     if (intrinsicElig) {
-      checkSingleEligibilityRule(ref.name, intrinsicElig, targetCtx, ownerLabel, diagFile, diagnostics);
+      checkSingleEligibilityRule(ref.name, intrinsicElig, targetCtx, ownerLabel, diagFile, diagnostics, explicitFix);
     }
     if (globalElig) {
-      checkSingleEligibilityRule(ref.name, globalElig, targetCtx, ownerLabel, diagFile, diagnostics);
+      checkSingleEligibilityRule(ref.name, globalElig, targetCtx, ownerLabel, diagFile, diagnostics, explicitFix);
     }
     if (polElig) {
-      checkSingleEligibilityRule(ref.name, polElig, targetCtx, ownerLabel, polDiagFile, diagnostics);
+      checkSingleEligibilityRule(ref.name, polElig, targetCtx, ownerLabel, polDiagFile, diagnostics, undefined);
     }
 
     const intrinsicContract = ref.intrinsicTargetContract;
@@ -1773,6 +1857,7 @@ export async function resolveDefaultAspects(
           `route ${operationName}`,
           ctrl.file,
           hasGlobalRuleCycle,
+          { ownerKind: "route", ownerClass: ctrl.className, routeHandler: route.handler },
         );
         const nextRoute: RouteNode = { ...route };
         if (woven === undefined) {
@@ -1842,6 +1927,7 @@ export async function resolveDefaultAspects(
         `command ${cmd.name}`,
         cmd.file ?? mod.file,
         hasGlobalRuleCycle,
+        { ownerKind: "command", ownerClass: cmd.className },
       );
       const nextCmd = { ...cmd };
       if (woven === undefined) {
@@ -1871,7 +1957,7 @@ export async function resolveDefaultAspects(
             hasCacheTags: false,
           };
 
-          checkModuleAspectsOnTarget(targetCtx, contractCtx, `job ${job.name}`, mod.file);
+          checkModuleAspectsOnTarget(targetCtx, contractCtx, `job ${job.name}`, job.file ?? mod.file);
 
           const hydratedExplicit = job.aspects
             ? await Promise.all(job.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)))
@@ -1900,8 +1986,9 @@ export async function resolveDefaultAspects(
             metaCache,
             diagnostics,
             `job ${job.name}`,
-            mod.file,
+            job.file ?? mod.file,
             hasGlobalRuleCycle,
+            { ownerKind: "job", ownerClass: job.className },
           );
           const nextJob = { ...job };
           if (woven === undefined) {

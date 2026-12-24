@@ -462,6 +462,7 @@ export type {
   ArchitectureRule,
   EnvSchemaConfig,
   EnvVarRule,
+  NamingConventionTarget,
   SourceTextFile,
 } from "./architecture-governance";
 export { SLICE_HYGIENE_DIAGNOSTIC_CODES, lintSliceHygiene } from "./slice-hygiene";
@@ -515,7 +516,34 @@ export type {
   AspectTestTargetReport,
   AspectTestWovenAspectReport,
 } from "./aspect-testing";
-export { matchesAspectPolicy, resolveDefaultAspects } from "./default-aspects";
+export {
+  matchAspectWildcardPattern,
+  matchesAspectPolicy,
+  resolveDefaultAspects,
+} from "./default-aspects";
+export {
+  formatAspectDiffText,
+  materializeProjectAspects,
+  renderAspectDiffPreview,
+  verifyAspectDivorceEquivalence,
+} from "./aspect-diff";
+export type {
+  AspectDiffEntry,
+  AspectDiffReport,
+  MaterializeAspectsOptions,
+  MaterializeAspectsResult,
+  MaterializedAspectFile,
+} from "./aspect-diff";
+export {
+  CONTRACT_CODEGEN_DIAGNOSTIC_CODES,
+  compileContractValidator,
+  renderContractsModule,
+} from "./contract-codegen";
+export type {
+  CompiledContractValidatorArtifact,
+  ContractFieldRuleSpec,
+  ContractValidatorSpec,
+} from "./contract-codegen";
 export { runDeepGovernanceChecks } from "./deep-governance";
 export {
   SQL_PREPARE_DIAGNOSTIC_CODES,
