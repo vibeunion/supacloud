@@ -206,8 +206,8 @@ async fn resolve_pdf_source_bytes(
         return Ok(body.to_vec());
     }
     if let Some(source_url) = extract_source_url_header(req_headers) {
-        let (fetched, _) = fetch_internal_source_bytes_with_config(source_url, &state.config)
-            .await?;
+        let (fetched, _) =
+            fetch_internal_source_bytes_with_config(source_url, &state.config).await?;
         if fetched.is_empty() {
             return Err(GatewayError::bad_request("Empty PDF payload"));
         }

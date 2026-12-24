@@ -427,7 +427,62 @@ pub fn is_blocked_postrust_upstream_path(raw_path: &str) -> bool {
 }
 
 pub fn rewrite_postrust_columns_query(raw_query: &str) -> Option<String> {
-    supacloud_dataplane_core::postrust_guard::rewrite_postrust_columns_query(raw_query)
+    use supacloud_dataplane_core::postrust_guard::percent_decode_once;
+
+    if !raw_query.contains("columns=") {
+        return None;
+    }
+    let mut changed = false;
+    let mut out_parts = Vec::new();
+    for pair in raw_query.split('&') {
+        let Some(val) = pair.strip_prefix("columns=") else {
+            out_parts.push(pair.to_owned());
+            continue;
+        };
+        let decoded = percent_decode_once(val);
+        let mut fields = Vec::new();
+        let mut current = String::new();
+        let mut in_quotes = false;
+        let mut chars = decoded.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_quotes {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        current.push('"');
+                    } else {
+                        in_quotes = false;
+                    }
+                } else {
+                    current.push(ch);
+                }
+            } else if ch == ',' {
+                fields.push(current.clone());
+                current.clear();
+            } else if ch == '"' && current.is_empty() {
+                in_quotes = true;
+            } else {
+                current.push(ch);
+            }
+        }
+        fields.push(current);
+        let rewritten = fields
+            .iter()
+            .map(|f| f.trim().replace('"', "%22"))
+            .collect::<Vec<_>>()
+            .join(",");
+        if rewritten != val {
+            changed = true;
+            out_parts.push(format!("columns={rewritten}"));
+        } else {
+            out_parts.push(pair.to_owned());
+        }
+    }
+    if changed {
+        Some(out_parts.join("&"))
+    } else {
+        None
+    }
 }
 
 fn percent_decode(input: &str) -> Result<String, ()> {

@@ -693,8 +693,8 @@ async fn forward_to_bun_worker(
             .await
             {
                 Ok(uds_resp) => {
-                    let code = StatusCode::from_u16(uds_resp.status)
-                        .unwrap_or(StatusCode::BAD_GATEWAY);
+                    let code =
+                        StatusCode::from_u16(uds_resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
                     let mut out = (code, uds_resp.body).into_response();
                     for (name, value) in &uds_resp.headers {
                         let lower = name.trim().to_ascii_lowercase();

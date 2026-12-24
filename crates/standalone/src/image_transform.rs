@@ -48,8 +48,12 @@ pub fn transform_image_bytes(
     source_mime: &str,
     spec: &ImageTransformSpec,
 ) -> Result<TransformedImage, String> {
-    if spec.width.is_some_and(|w| w == 0 || w > MAX_OUTPUT_DIMENSION)
-        || spec.height.is_some_and(|h| h == 0 || h > MAX_OUTPUT_DIMENSION)
+    if spec
+        .width
+        .is_some_and(|w| w == 0 || w > MAX_OUTPUT_DIMENSION)
+        || spec
+            .height
+            .is_some_and(|h| h == 0 || h > MAX_OUTPUT_DIMENSION)
     {
         return Err(format!(
             "Requested transform dimensions exceed {MAX_OUTPUT_DIMENSION}px limit"

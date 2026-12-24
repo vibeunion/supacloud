@@ -77,9 +77,7 @@ fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
     }
     let segs = ip.segments();
     // IPv4-compatible IPv6 (::w.x.y.z)
-    if segs[0..6] == [0, 0, 0, 0, 0, 0]
-        && ip != Ipv6Addr::LOCALHOST
-        && ip != Ipv6Addr::UNSPECIFIED
+    if segs[0..6] == [0, 0, 0, 0, 0, 0] && ip != Ipv6Addr::LOCALHOST && ip != Ipv6Addr::UNSPECIFIED
     {
         let v4 = Ipv4Addr::new(
             (segs[6] >> 8) as u8,
@@ -148,8 +146,7 @@ fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
         }
         IpAddr::V6(v6) => {
             v6.to_ipv4_mapped().is_some_and(|v4| {
-                v4 == Ipv4Addr::new(169, 254, 169, 254)
-                    || v4 == Ipv4Addr::new(100, 100, 100, 200)
+                v4 == Ipv4Addr::new(169, 254, 169, 254) || v4 == Ipv4Addr::new(100, 100, 100, 200)
             }) || v6 == "fd00:ec2::254".parse::<Ipv6Addr>().unwrap()
         }
     }
@@ -247,7 +244,9 @@ pub fn evaluate_outbound_with_project_policy(
             }
         });
         if !matched {
-            return Err(format!("outbound host '{host}' is not in project egress allowlist"));
+            return Err(format!(
+                "outbound host '{host}' is not in project egress allowlist"
+            ));
         }
     }
     Ok(parsed)
@@ -334,10 +333,7 @@ mod tests {
             "64:ff9b::7f00:1".parse().unwrap(),
             false
         ));
-        assert!(!is_egress_ip_safe(
-            "2002:7f00:1::1".parse().unwrap(),
-            false
-        ));
+        assert!(!is_egress_ip_safe("2002:7f00:1::1".parse().unwrap(), false));
         assert!(!is_egress_ip_safe(
             "2001:0000:4136:e378:8000:63bf:3fff:fdd2".parse().unwrap(),
             false

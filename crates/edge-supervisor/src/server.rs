@@ -201,7 +201,10 @@ impl<'a> WorkerLeaseGuard<'a> {
         slug: &str,
         start_ms: u64,
     ) -> Result<Self, String> {
-        state.pool.lock().acquire_lease(project_ref, slug, start_ms)?;
+        state
+            .pool
+            .lock()
+            .acquire_lease(project_ref, slug, start_ms)?;
         Ok(Self {
             state,
             project_ref: project_ref.to_owned(),

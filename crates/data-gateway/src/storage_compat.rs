@@ -127,11 +127,10 @@ impl StorageCompatState {
     }
 
     pub fn from_env() -> Self {
-        let secret =
-            supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
-                "SUPACLOUD_STORAGE_SIGNING_SECRET",
-                &["SUPACLOUD_INTERNAL_TOKEN"],
-            );
+        let secret = supacloud_runtime_core::security::resolve_required_or_ephemeral_secret(
+            "SUPACLOUD_STORAGE_SIGNING_SECRET",
+            &["SUPACLOUD_INTERNAL_TOKEN"],
+        );
         let max_tus_bytes = std::env::var("TUS_PLATFORM_MAX_BYTES")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -1613,9 +1612,7 @@ async fn verify_s3_sigv4_request(
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|v| v.starts_with(&parsed.date))
-        .ok_or_else(|| {
-            storage_error(StatusCode::FORBIDDEN, "Missing or mismatched x-amz-date")
-        })?;
+        .ok_or_else(|| storage_error(StatusCode::FORBIDDEN, "Missing or mismatched x-amz-date"))?;
     let req_epoch = parse_amz_date_epoch_secs(amz_date)
         .ok_or_else(|| storage_error(StatusCode::FORBIDDEN, "Invalid x-amz-date format"))?;
     let now = now_epoch_secs();

@@ -52,10 +52,7 @@ pub(super) fn build_thumbor_transform_path(query: Option<&str>, info_only: bool)
             }
             "format" => {
                 let f = v.trim().to_ascii_lowercase();
-                if matches!(
-                    f.as_str(),
-                    "webp" | "avif" | "jpeg" | "jpg" | "png" | "gif"
-                ) {
+                if matches!(f.as_str(), "webp" | "avif" | "jpeg" | "jpg" | "png" | "gif") {
                     format = Some(f);
                 }
                 has_any = true;
@@ -180,11 +177,7 @@ pub async fn serve_native_object_download(
                     );
                 }
                 if r.try_get::<_, bool>(4).unwrap_or(false) {
-                    return storage_err(
-                        StatusCode::LOCKED,
-                        "Locked",
-                        "Object is quarantined",
-                    );
+                    return storage_err(StatusCode::LOCKED, "Locked", "Object is quarantined");
                 }
                 if let Ok(id) = r.try_get::<_, String>(1) {
                     etag = Some(format!("\"{id}\""));

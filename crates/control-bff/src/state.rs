@@ -389,8 +389,13 @@ pub async fn authorize_project_route(
     match &principal {
         AuthPrincipal::Master => Ok((principal, capability)),
         AuthPrincipal::Admin { principal_id, .. } => {
-            if check_admin_or_collaborator_project_access(state, principal_id, project_ref, capability)
-                .await?
+            if check_admin_or_collaborator_project_access(
+                state,
+                principal_id,
+                project_ref,
+                capability,
+            )
+            .await?
             {
                 Ok((principal, capability))
             } else {

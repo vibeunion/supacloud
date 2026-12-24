@@ -420,8 +420,7 @@ fn decode_mmdb_value(
         let target = base_offset
             .checked_add(ptr_val)
             .ok_or_else(|| "MMDB pointer target overflow".to_owned())?;
-        let (pointed, _) =
-            decode_mmdb_value(buf, target, base_offset, depth + 1, remaining_nodes)?;
+        let (pointed, _) = decode_mmdb_value(buf, target, base_offset, depth + 1, remaining_nodes)?;
         return Ok((pointed, cursor));
     }
     if type_num == 0 {

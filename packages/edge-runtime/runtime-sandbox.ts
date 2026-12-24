@@ -9,6 +9,8 @@
  * active tenant project directory.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import * as nodeFs from "node:fs";
+import * as nodeFsPromises from "node:fs/promises";
 import path from "path";
 import { builtinModules, syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";

@@ -208,8 +208,7 @@ fn contains_introspection_field(sanitized: &str) -> bool {
         while let Some(rel) = sanitized[search_from..].find(needle) {
             let pos = search_from + rel;
             let prev_ok = pos == 0
-                || !sanitized.as_bytes()[pos - 1]
-                    .is_ascii_alphanumeric()
+                || !sanitized.as_bytes()[pos - 1].is_ascii_alphanumeric()
                     && sanitized.as_bytes()[pos - 1] != b'_';
             let end = pos + needle.len();
             let next_ok = end >= sanitized.len()

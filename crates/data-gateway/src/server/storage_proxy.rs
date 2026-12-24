@@ -52,8 +52,7 @@ pub(super) fn is_public_or_presigned_storage_request(
 ) -> bool {
     let trimmed = rest.trim_start_matches('/');
     let has_presigned_token = query.is_some_and(|q| {
-        url::form_urlencoded::parse(q.as_bytes())
-            .any(|(k, v)| k == "token" && !v.trim().is_empty())
+        url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| k == "token" && !v.trim().is_empty())
     });
     let is_public_read_route = trimmed.starts_with("object/public/")
         || trimmed.starts_with("object/info/public/")

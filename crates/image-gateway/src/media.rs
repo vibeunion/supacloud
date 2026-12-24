@@ -116,7 +116,9 @@ pub fn validate_media_source_url_with_config(
     let parsed = url::Url::parse(&validated)
         .map_err(|_| GatewayError::bad_request("Internal source URL is malformed"))?;
     let trusted_s3 = is_trusted_configured_s3_origin(&parsed, config);
-    if !trusted_s3 && !crate::imgproxy::source::is_source_allowed(&validated, &config.allowed_sources) {
+    if !trusted_s3
+        && !crate::imgproxy::source::is_source_allowed(&validated, &config.allowed_sources)
+    {
         return Err(GatewayError::forbidden("Source URL is not allowed"));
     }
     let host = parsed
@@ -166,9 +168,10 @@ pub async fn fetch_internal_source_bytes_with_config(
     } else {
         crate::imgproxy::source::build_media_http_client(config, timeout_ms)?
     };
-    let response = client.get(&validated).send().await.map_err(|err| {
-        GatewayError::unprocessable(format!("Failed to fetch source URL: {err}"))
-    })?;
+    let response =
+        client.get(&validated).send().await.map_err(|err| {
+            GatewayError::unprocessable(format!("Failed to fetch source URL: {err}"))
+        })?;
     if !response.status().is_success() {
         return Err(GatewayError::unprocessable(format!(
             "Internal source URL returned HTTP {}",

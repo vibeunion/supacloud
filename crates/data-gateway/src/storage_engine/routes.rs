@@ -986,11 +986,7 @@ pub(super) async fn handle_render_routes(
                         );
                     }
                     if row.try_get::<_, bool>(1).unwrap_or(false) {
-                        return storage_err(
-                            StatusCode::LOCKED,
-                            "Locked",
-                            "Object is quarantined",
-                        );
+                        return storage_err(StatusCode::LOCKED, "Locked", "Object is quarantined");
                     }
                 }
                 Ok(None) => {
@@ -1024,7 +1020,11 @@ pub(super) async fn handle_render_routes(
                 .filter(|c| c.is_ascii_digit() || *c == ',' || *c == '-')
                 .take(64)
                 .collect();
-            let pages = if pages.is_empty() { "1".to_owned() } else { pages };
+            let pages = if pages.is_empty() {
+                "1".to_owned()
+            } else {
+                pages
+            };
             let dpi = sanitize_dpi(query);
             format!("/media/pdf/pages?pages={pages}&dpi={dpi}")
         }

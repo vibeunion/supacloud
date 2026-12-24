@@ -190,7 +190,9 @@ mod tests {
         assert!(is_blocked_edge_outbound_address("::ffff:7f00:0001"));
         assert!(is_blocked_edge_outbound_address("64:ff9b::169.254.169.254"));
         assert!(is_blocked_edge_outbound_address("2002:7f00:1::1"));
-        assert!(is_blocked_edge_outbound_address("2001:0000:4136:e378:8000:63bf:3fff:fdd2"));
+        assert!(is_blocked_edge_outbound_address(
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2"
+        ));
         assert!(is_blocked_edge_outbound_address("fe80::1"));
         assert!(!is_blocked_edge_outbound_address("1.1.1.1"));
 
@@ -205,18 +207,11 @@ mod tests {
             ..EdgeProjectEgressPolicy::default()
         };
         let stripe_url = format!("{}://api.stripe.com/v1/charges", "https");
-        assert!(evaluate_outbound_url(
-            &stripe_url,
-            &["1.1.1.1".parse().unwrap()],
-            &policy
-        )
-        .is_ok());
-        assert!(evaluate_outbound_url(
-            &stripe_url,
-            &["169.254.169.254".parse().unwrap()],
-            &policy
-        )
-        .is_err());
+        assert!(evaluate_outbound_url(&stripe_url, &["1.1.1.1".parse().unwrap()], &policy).is_ok());
+        assert!(
+            evaluate_outbound_url(&stripe_url, &["169.254.169.254".parse().unwrap()], &policy)
+                .is_err()
+        );
 
         policy.mode = EgressPolicyMode::DenylistPrivateOnly;
         let meta_url = format!("{}://metadata.google.internal/", "http");

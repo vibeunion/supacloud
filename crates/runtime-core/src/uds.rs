@@ -254,9 +254,8 @@ pub fn decode_http1_chunked_body(raw: &[u8]) -> io::Result<Vec<u8>> {
             io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in chunk size")
         })?;
         let size_hex = line_str.split(';').next().unwrap_or("").trim();
-        let chunk_len = usize::from_str_radix(size_hex, 16).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "invalid hex chunk length")
-        })?;
+        let chunk_len = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid hex chunk length"))?;
         pos += rel_end + 2;
         if chunk_len == 0 {
             break;
@@ -372,8 +371,7 @@ pub async fn uds_http1_exchange(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> io::Result<(u16, Vec<u8>)> {
-    let full =
-        uds_http1_exchange_full(socket_path, method, path_and_query, headers, body).await?;
+    let full = uds_http1_exchange_full(socket_path, method, path_and_query, headers, body).await?;
     Ok((full.status, full.body))
 }
 

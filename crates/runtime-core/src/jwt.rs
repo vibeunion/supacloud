@@ -287,7 +287,8 @@ mod tests {
 
     #[test]
     fn verify_hs256_never_falls_back_to_global_secret_when_tenant_secret_is_configured() {
-        let verifier = UnifiedJwtVerifier::new(Some("global-shared-secret-value-123456".to_owned()));
+        let verifier =
+            UnifiedJwtVerifier::new(Some("global-shared-secret-value-123456".to_owned()));
         let now = jsonwebtoken::get_current_timestamp();
         let global_tok = encode(
             &Header::new(Algorithm::HS256),

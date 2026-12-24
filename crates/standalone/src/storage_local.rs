@@ -498,13 +498,8 @@ pub(crate) async fn stream_body_to_storage(
     let mut total = 0u64;
     let mut stream = body.into_data_stream();
     while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| {
-            storage_err(
-                StatusCode::BAD_REQUEST,
-                "StreamReadError",
-                e.to_string(),
-            )
-        })?;
+        let chunk = chunk_res
+            .map_err(|e| storage_err(StatusCode::BAD_REQUEST, "StreamReadError", e.to_string()))?;
         total = total.saturating_add(chunk.len() as u64);
         if total > state.max_object_bytes {
             return Err(storage_err(
@@ -540,13 +535,15 @@ pub(crate) async fn stream_body_to_storage(
             if let Some((unpacked, inner_ct, inner_cc)) =
                 unpack_multipart_upload(&raw_ct, &raw_bytes)
             {
-                tokio::fs::write(&spool_guard.0, &unpacked).await.map_err(|e| {
-                    storage_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "SpoolWriteError",
-                        e.to_string(),
-                    )
-                })?;
+                tokio::fs::write(&spool_guard.0, &unpacked)
+                    .await
+                    .map_err(|e| {
+                        storage_err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "SpoolWriteError",
+                            e.to_string(),
+                        )
+                    })?;
                 effective_ct = inner_ct;
                 if let Some(cc) = inner_cc {
                     cache_control = cc;
@@ -1144,12 +1141,22 @@ fn write_confined_object_bytes(
 ) -> Result<(), Response> {
     use std::io::Write as _;
     let _ = fs::create_dir_all(storage_root);
-    let root = open_confined_root(storage_root)
-        .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "StorageIoError", e.to_string()))?;
+    let root = open_confined_root(storage_root).map_err(|e| {
+        storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "StorageIoError",
+            e.to_string(),
+        )
+    })?;
     let rel = PathBuf::from(bucket).join(clean_key);
     if let Some(parent) = rel.parent() {
-        root.create_dir_all(parent)
-            .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "StorageIoError", e.to_string()))?;
+        root.create_dir_all(parent).map_err(|e| {
+            storage_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "StorageIoError",
+                e.to_string(),
+            )
+        })?;
     }
     let tmp_name = format!(".tmp-{}", Uuid::new_v4());
     let tmp_rel = match rel.parent() {
@@ -1164,7 +1171,11 @@ fn write_confined_object_bytes(
     })();
     if let Err(err) = write_res {
         let _ = root.remove_file(&tmp_rel);
-        return Err(storage_err(StatusCode::INTERNAL_SERVER_ERROR, "StorageIoError", err));
+        return Err(storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "StorageIoError",
+            err,
+        ));
     }
     if let Err(err) = root.rename(&tmp_rel, &root, &rel) {
         let _ = root.remove_file(&tmp_rel);

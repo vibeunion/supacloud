@@ -145,7 +145,9 @@ pub async fn invoke_pre_request_hook(
                 "fail_open" => "false"
             )
             .increment(1);
-            return Err(format!("pre_request hook URL blocked by SSRF policy: {ssrf_err}"));
+            return Err(format!(
+                "pre_request hook URL blocked by SSRF policy: {ssrf_err}"
+            ));
         }
     };
     let mut req = client.post(url).timeout(timeout).json(input);

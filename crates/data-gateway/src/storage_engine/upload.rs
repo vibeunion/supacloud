@@ -247,13 +247,8 @@ pub async fn store_uploaded_stream(
     let mut total = 0u64;
     let mut stream = body.into_data_stream();
     while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| {
-            storage_err(
-                StatusCode::BAD_REQUEST,
-                "StreamReadError",
-                e.to_string(),
-            )
-        })?;
+        let chunk = chunk_res
+            .map_err(|e| storage_err(StatusCode::BAD_REQUEST, "StreamReadError", e.to_string()))?;
         total = total.saturating_add(chunk.len() as u64);
         if total > max_bytes {
             return Err(storage_err(
@@ -288,8 +283,7 @@ pub async fn store_uploaded_stream(
         if let Ok(raw_bytes) = tokio::fs::read(&spool_guard.0).await {
             if let Some((extracted_bytes, part_ct, part_cc)) =
                 supacloud_dataplane_core::storage_helpers::unpack_multipart_upload(
-                    &raw_ct,
-                    &raw_bytes,
+                    &raw_ct, &raw_bytes,
                 )
             {
                 effective_ct = part_ct;

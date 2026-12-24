@@ -133,10 +133,7 @@ pub fn is_strict_production_env() -> bool {
 /// Resolves a signing/control secret from `primary_env` or `fallback_envs`.
 /// Never falls back to a static hardcoded string: panics in strict production if unset,
 /// or generates a 32-byte random hex ephemeral secret per process in local/dev/test runs.
-pub fn resolve_required_or_ephemeral_secret(
-    primary_env: &str,
-    fallback_envs: &[&str],
-) -> Vec<u8> {
+pub fn resolve_required_or_ephemeral_secret(primary_env: &str, fallback_envs: &[&str]) -> Vec<u8> {
     for key in std::iter::once(&primary_env).chain(fallback_envs.iter()) {
         if let Ok(val) = std::env::var(key) {
             let trimmed = val.trim();

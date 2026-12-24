@@ -761,7 +761,9 @@ pub fn validate_dev_session_origin(raw: &str) -> Result<String, DataGatewayError
     Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
-pub async fn resolve_and_validate_dev_session_origin(raw: &str) -> Result<String, DataGatewayError> {
+pub async fn resolve_and_validate_dev_session_origin(
+    raw: &str,
+) -> Result<String, DataGatewayError> {
     let target = supacloud_runtime_core::ssrf::resolve_and_pin_outbound_url(raw, true, false)
         .await
         .map_err(DataGatewayError::DevSessionRejected)?;
