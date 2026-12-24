@@ -68,11 +68,33 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
   defaultStructuredLogAspect: { effectKind: "observer", role: "telemetry" },
   createRateLimitAspect: { effectKind: "guard", role: "backpressure" },
   defaultRateLimitAspect: { effectKind: "guard", role: "backpressure" },
+  rateLimitAspect: {
+    effectKind: "guard",
+    role: "backpressure",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "application",
+    deps: ["RATE_LIMIT_STORE_PORT"],
+    dependencyOptions: [{ optional: true }],
+  },
   createBulkheadAspect: { effectKind: "guard", role: "backpressure" },
   createCircuitBreakerAspect: { effectKind: "guard", role: "backpressure" },
   createReadCacheAspect: {
     effectKind: "interceptor",
     role: "read-cache",
+    intrinsicEligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+    },
+  },
+  readCacheAspect: {
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "application",
+    deps: ["READ_CACHE_STORE_PORT"],
     intrinsicEligibility: {
       allowedTargets: ["route"],
       httpMethods: ["GET", "HEAD"],
@@ -114,6 +136,18 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
       httpMethods: ["POST", "PUT", "PATCH", "DELETE"],
     },
   },
+  cacheInvalidationAspect: {
+    effectKind: "observer",
+    role: "custom",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "application",
+    deps: ["READ_CACHE_STORE_PORT"],
+    intrinsicEligibility: {
+      allowedTargets: ["command", "route", "job"],
+      httpMethods: ["POST", "PUT", "PATCH", "DELETE"],
+    },
+  },
   createContractAspect: { effectKind: "guard", role: "custom" },
   createMetricsAspect: { effectKind: "observer", role: "telemetry" },
 };
@@ -122,9 +156,11 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
 export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
   "createOtelAspect",
   "createRateLimitAspect",
+  "rateLimitAspect",
   "createBulkheadAspect",
   "createCircuitBreakerAspect",
   "createReadCacheAspect",
+  "readCacheAspect",
   "createRedactionAspect",
   "createCompiledRedactorAspect",
   "createTimeoutAspect",
@@ -132,6 +168,7 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
   "rebacGuardAspect",
   "createRebacGuardAspect",
   "createCacheInvalidationAspect",
+  "cacheInvalidationAspect",
   "createContractAspect",
   "createMetricsAspect",
 ]);

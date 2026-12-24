@@ -292,8 +292,8 @@ export async function parseJobOptions(
   meta: ObjectLiteralExpression,
   owner: string,
   ctx: AnalysisContext,
-): Promise<Partial<Pick<JobNode, "input" | "output" | "schemaKinds" | "schemaImports" | "mode" | "timeoutSec" | "maxAttempts" | "idempotency">>> {
-  const result: Partial<Pick<JobNode, "input" | "output" | "schemaKinds" | "schemaImports" | "mode" | "timeoutSec" | "maxAttempts" | "idempotency">> = {};
+): Promise<Partial<Pick<JobNode, "input" | "output" | "schemaKinds" | "schemaImports" | "mode" | "timeoutSec" | "maxAttempts" | "idempotency" | "queue">>> {
+  const result: Partial<Pick<JobNode, "input" | "output" | "schemaKinds" | "schemaImports" | "mode" | "timeoutSec" | "maxAttempts" | "idempotency" | "queue">> = {};
   const mode = parseJobEnum(meta, "mode", JOB_MODES, owner, ctx, "invalid-job-mode", "SC4018");
   const effectiveMode = mode ?? "task";
   if (mode !== undefined) result.mode = mode;
@@ -332,6 +332,22 @@ export async function parseJobOptions(
     "SC4017",
   );
   if (idempotency !== undefined) result.idempotency = idempotency;
+
+  const queueExpr = getProp(meta, "queue");
+  if (queueExpr) {
+    const queueName = stringLiteralProp(meta, "queue")?.trim();
+    if (!queueName) {
+      jobOptionError(
+        ctx,
+        "invalid-job-mode",
+        `${owner} 的 queue 必须是非空静态字符串字面量`,
+        queueExpr,
+        "SC4018",
+      );
+    } else {
+      result.queue = queueName;
+    }
+  }
 
   const schemaImports: Record<string, string> = {};
   const schemaKinds: Partial<Record<"input" | "output", JobSchemaKind>> = {};

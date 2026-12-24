@@ -1619,6 +1619,9 @@ async function parseModuleFabric(
             "requireCommandGovernance",
             "requireOperationAspects",
             "requireRebacGovernance",
+            "requireCacheGovernance",
+            "requireQueueGovernance",
+            "forbidSyncHeavyMedia",
             "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
@@ -1742,6 +1745,72 @@ async function parseModuleFabric(
         );
       }
     }
+    let requireCacheGovernance: ModuleFabricVerifyNode["requireCacheGovernance"];
+    const rcacheExpr = getProp(verifyExpr, "requireCacheGovernance");
+    if (rcacheExpr) {
+      if (rcacheExpr.kind === ts.SyntaxKind.TrueKeyword) {
+        requireCacheGovernance = true;
+      } else if (rcacheExpr.kind === ts.SyntaxKind.FalseKeyword) {
+        requireCacheGovernance = false;
+      } else if (
+        ts.isObjectLiteralExpression(rcacheExpr)
+        && rcacheExpr.properties.every(
+          (prop) =>
+            ts.isPropertyAssignment(prop)
+            && !ts.isComputedPropertyName(prop.name)
+            && ["requireTenantVary", "requireTagClosure"].includes(propertyName(prop.name)),
+        )
+      ) {
+        const requireTenantVary = booleanProp(rcacheExpr, "requireTenantVary");
+        const requireTagClosure = booleanProp(rcacheExpr, "requireTagClosure");
+        requireCacheGovernance = {
+          ...(requireTenantVary !== undefined ? { requireTenantVary } : {}),
+          ...(requireTagClosure !== undefined ? { requireTagClosure } : {}),
+        };
+      } else {
+        return reportInvalid(
+          rcacheExpr,
+          `module ${moduleName} 的 fabric.verify.requireCacheGovernance 必须是布尔字面量或包含 requireTenantVary/requireTagClosure 的静态对象`,
+        );
+      }
+    }
+    let requireQueueGovernance: ModuleFabricVerifyNode["requireQueueGovernance"];
+    const rqueueExpr = getProp(verifyExpr, "requireQueueGovernance");
+    if (rqueueExpr) {
+      if (rqueueExpr.kind === ts.SyntaxKind.TrueKeyword) {
+        requireQueueGovernance = true;
+      } else if (rqueueExpr.kind === ts.SyntaxKind.FalseKeyword) {
+        requireQueueGovernance = false;
+      } else if (
+        ts.isObjectLiteralExpression(rqueueExpr)
+        && rqueueExpr.properties.every(
+          (prop) =>
+            ts.isPropertyAssignment(prop)
+            && !ts.isComputedPropertyName(prop.name)
+            && ["requireIdempotency", "requireTimeout", "requireProducerConsumerClosure", "requireRoles"].includes(propertyName(prop.name)),
+        )
+      ) {
+        const requireIdempotency = booleanProp(rqueueExpr, "requireIdempotency");
+        const requireTimeout = booleanProp(rqueueExpr, "requireTimeout");
+        const requireProducerConsumerClosure = booleanProp(rqueueExpr, "requireProducerConsumerClosure");
+        const requireRoles = readNonEmptyStringArray(rqueueExpr, "requireRoles", `module ${moduleName} fabric.verify.requireQueueGovernance`)
+          ?.filter((r): r is AspectSemanticRole =>
+            ["telemetry", "backpressure", "read-cache", "redaction", "timeout", "authz", "custom"].includes(r),
+          );
+        requireQueueGovernance = {
+          ...(requireIdempotency !== undefined ? { requireIdempotency } : {}),
+          ...(requireTimeout !== undefined ? { requireTimeout } : {}),
+          ...(requireProducerConsumerClosure !== undefined ? { requireProducerConsumerClosure } : {}),
+          ...(requireRoles && requireRoles.length > 0 ? { requireRoles } : {}),
+        };
+      } else {
+        return reportInvalid(
+          rqueueExpr,
+          `module ${moduleName} 的 fabric.verify.requireQueueGovernance 必须是布尔字面量或包含 requireIdempotency/requireTimeout/requireProducerConsumerClosure/requireRoles 的静态对象`,
+        );
+      }
+    }
+    const forbidSyncHeavyMedia = booleanProp(verifyExpr, "forbidSyncHeavyMedia");
     let namingConventions: ModuleFabricVerifyNode["namingConventions"];
     const ncExpr = getProp(verifyExpr, "namingConventions");
     if (ncExpr) {
@@ -1852,6 +1921,9 @@ async function parseModuleFabric(
       ...(requireCommandGovernance !== undefined ? { requireCommandGovernance } : {}),
       ...(requireOperationAspects !== undefined ? { requireOperationAspects } : {}),
       ...(requireRebacGovernance !== undefined ? { requireRebacGovernance } : {}),
+      ...(requireCacheGovernance !== undefined ? { requireCacheGovernance } : {}),
+      ...(requireQueueGovernance !== undefined ? { requireQueueGovernance } : {}),
+      ...(forbidSyncHeavyMedia !== undefined ? { forbidSyncHeavyMedia } : {}),
       ...(namingConventions !== undefined ? { namingConventions } : {}),
       ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),
       ...(forbidUnguardedMutationRoute !== undefined ? { forbidUnguardedMutationRoute } : {}),

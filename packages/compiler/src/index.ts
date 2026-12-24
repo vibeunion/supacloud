@@ -502,6 +502,22 @@ export {
 } from "./rebac-governance";
 export type { OperationRebacInspection } from "./rebac-governance";
 export {
+  renderImagePresetsModule,
+  renderStorageBucketsModule,
+  validateInfraDeepGovernance,
+  validateInfraOperationContracts,
+} from "./infra-governance";
+export type {
+  CacheGovernanceOptions,
+  ImagePresetFormat,
+  ImagePresetResizeMode,
+  ImagePresetSpec,
+  ImagePresetWatermarkSpec,
+  InfraOperationValidationOptions,
+  QueueGovernanceOptions,
+  StorageBucketContractSpec,
+} from "./infra-governance";
+export {
   BUILTIN_ASPECT_FACTORY_NAMES,
   BUILTIN_ASPECT_INTRINSIC_META,
   extractStaticAspectJsonLiteral,

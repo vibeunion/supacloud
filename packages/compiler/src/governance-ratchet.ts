@@ -377,6 +377,10 @@ function astBooleanOf(node: ConfigAstNode | undefined): boolean | undefined {
   return node?.kind === "boolean" ? node.value : undefined;
 }
 
+function astNumberOf(node: ConfigAstNode | undefined): number | undefined {
+  return node?.kind === "number" ? node.value : undefined;
+}
+
 function astStringSetOf(node: ConfigAstNode | undefined): Set<string> | undefined {
   const arr = astArrayOf(node);
   if (!arr) return undefined;
@@ -409,7 +413,7 @@ function compareVerifyObjectAst(
   if (baseSev === "error" && currSev === "warn") {
     pushErr(`severity downgraded from "error" to "warn"`);
   }
-  for (const boolKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute"] as const) {
+  for (const boolKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia"] as const) {
     if (astBooleanOf(baseVerify.get(boolKey)) === true && astBooleanOf(currVerify.get(boolKey)) !== true) {
       pushErr(`${boolKey} disabled or removed`);
     }
@@ -484,6 +488,48 @@ function compareVerifyObjectAst(
         }
         if (baseRouteAuthz && !currRouteAuthz) {
           pushErr("requireRebacGovernance.requireRouteAuthzAspect disabled");
+        }
+      }
+    }
+  }
+  const baseCacheGov = baseVerify.get("requireCacheGovernance");
+  if (baseCacheGov) {
+    const bBool = astBooleanOf(baseCacheGov);
+    const bObj = astObjectOf(baseCacheGov);
+    if (bBool === true || bObj !== undefined) {
+      const cNode = currVerify.get("requireCacheGovernance");
+      const cBool = cNode ? astBooleanOf(cNode) : undefined;
+      const cObj = cNode ? astObjectOf(cNode) : undefined;
+      if (!cNode || cBool === false) {
+        pushErr("requireCacheGovernance disabled or removed");
+      } else if (cObj) {
+        const bVary = bBool === true ? true : (astBooleanOf(bObj?.get("requireTenantVary")) ?? true);
+        const bClosure = bBool === true ? true : (astBooleanOf(bObj?.get("requireTagClosure")) ?? true);
+        if (bVary && (astBooleanOf(cObj.get("requireTenantVary")) ?? true) === false) {
+          pushErr("requireCacheGovernance.requireTenantVary disabled");
+        }
+        if (bClosure && (astBooleanOf(cObj.get("requireTagClosure")) ?? true) === false) {
+          pushErr("requireCacheGovernance.requireTagClosure disabled");
+        }
+      }
+    }
+  }
+  const baseQueueGov = baseVerify.get("requireQueueGovernance");
+  if (baseQueueGov) {
+    const bBool = astBooleanOf(baseQueueGov);
+    const bObj = astObjectOf(baseQueueGov);
+    if (bBool === true || bObj !== undefined) {
+      const cNode = currVerify.get("requireQueueGovernance");
+      const cBool = cNode ? astBooleanOf(cNode) : undefined;
+      const cObj = cNode ? astObjectOf(cNode) : undefined;
+      if (!cNode || cBool === false) {
+        pushErr("requireQueueGovernance disabled or removed");
+      } else if (cObj) {
+        for (const k of ["requireIdempotency", "requireTimeout", "requireProducerConsumerClosure"] as const) {
+          const bFlag = bBool === true ? true : (astBooleanOf(bObj?.get(k)) ?? true);
+          if (bFlag && (astBooleanOf(cObj.get(k)) ?? true) === false) {
+            pushErr(`requireQueueGovernance.${k} disabled`);
+          }
         }
       }
     }
@@ -1560,6 +1606,150 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         }
       }
     }
+
+    // SC4230: storageBuckets ratchet
+    if (baseTree && currTree) {
+      const baseBuckets = astArrayOf(baseTree.get("storageBuckets"));
+      if (baseBuckets && baseBuckets.length > 0) {
+        const currBuckets = astArrayOf(currTree.get("storageBuckets")) ?? [];
+        const currBucketById = new Map<string, ReadonlyMap<string, ConfigAstNode>>();
+        for (const item of currBuckets) {
+          const obj = astObjectOf(item);
+          const id = astStringOf(obj?.get("id"));
+          if (obj && id) currBucketById.set(id, obj);
+        }
+        for (const item of baseBuckets) {
+          const bObj = astObjectOf(item);
+          const id = astStringOf(bObj?.get("id"));
+          if (!bObj || !id) continue;
+          const cObj = currBucketById.get(id);
+          if (!cObj) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected removal of storage bucket contract "${id}".`,
+              suggestion: "Keep declared storageBuckets entries intact in supacloud.config.ts.",
+            });
+            continue;
+          }
+          if (astBooleanOf(bObj.get("public")) !== true && astBooleanOf(cObj.get("public")) === true) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected widening storage bucket "${id}" from private to public: true.`,
+              suggestion: "Keep storage buckets private with explicit RLS pathPattern rules.",
+            });
+          }
+          if ((bObj.has("pathPattern") || bObj.has("rls")) && !cObj.has("pathPattern") && !cObj.has("rls")) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected removal of pathPattern/rls from storage bucket "${id}".`,
+              suggestion: "Preserve storage bucket RLS path patterns.",
+            });
+          }
+          const bSize = astNumberOf(bObj.get("fileSizeLimit"));
+          const cSize = astNumberOf(cObj.get("fileSizeLimit"));
+          if (bSize !== undefined && (cSize === undefined || cSize > bSize)) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected raising or removing fileSizeLimit on storage bucket "${id}" (${bSize} -> ${String(cSize ?? "unlimited")}).`,
+              suggestion: "Maintain or lower fileSizeLimit budgets in storageBuckets.",
+            });
+          }
+          const bMimes = astStringSetOf(bObj.get("allowedMimeTypes"));
+          if (bMimes && bMimes.size > 0) {
+            const cMimes = astStringSetOf(cObj.get("allowedMimeTypes"));
+            if (!cMimes || cMimes.size === 0 || [...cMimes].some((m) => !bMimes.has(m))) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected widening or clearing allowedMimeTypes on storage bucket "${id}".`,
+                suggestion: "Keep allowedMimeTypes restricted to reviewed MIME patterns.",
+              });
+            }
+          }
+        }
+      }
+
+      // SC4230: imagePresets ratchet
+      const basePresets = astArrayOf(baseTree.get("imagePresets"));
+      if (basePresets && basePresets.length > 0) {
+        const currPresets = astArrayOf(currTree.get("imagePresets")) ?? [];
+        const currPresetByName = new Map<string, ReadonlyMap<string, ConfigAstNode>>();
+        for (const item of currPresets) {
+          const obj = astObjectOf(item);
+          const name = astStringOf(obj?.get("name"));
+          if (obj && name) currPresetByName.set(name, obj);
+        }
+        for (const item of basePresets) {
+          const bObj = astObjectOf(item);
+          const name = astStringOf(bObj?.get("name"));
+          if (!bObj || !name) continue;
+          const cObj = currPresetByName.get(name);
+          if (!cObj) {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected removal of image preset "${name}".`,
+              suggestion: "Preserve declared imagePresets entries in supacloud.config.ts.",
+            });
+            continue;
+          }
+          if (astStringOf(bObj.get("access")) === "authenticated" && astStringOf(cObj.get("access")) === "public") {
+            diagnostics.push({
+              severity: "error",
+              code: "ratchet-governance-downgrade",
+              errorCode: "SC4230",
+              file: "supacloud.config.ts",
+              message: `Governance ratchet rejected widening image preset "${name}" access from "authenticated" to "public".`,
+              suggestion: "Keep sensitive image presets authenticated.",
+            });
+          }
+          for (const dimKey of ["maxWidth", "maxHeight"] as const) {
+            const bMax = astNumberOf(bObj.get(dimKey));
+            const cMax = astNumberOf(cObj.get(dimKey));
+            if (bMax !== undefined && (cMax === undefined || cMax > bMax)) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected raising or removing ${dimKey} on image preset "${name}" (${bMax} -> ${String(cMax ?? "unlimited")}).`,
+                suggestion: `Keep ${dimKey} <= ${bMax} on image preset "${name}".`,
+              });
+            }
+          }
+          const bWm = astObjectOf(bObj.get("watermark"));
+          if (astBooleanOf(bWm?.get("required")) === true) {
+            const cWm = astObjectOf(cObj.get("watermark"));
+            if (!cWm || astBooleanOf(cWm.get("required")) !== true) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected removing or unlocking required watermark on image preset "${name}".`,
+                suggestion: "Keep watermark.required: true intact on sensitive image presets.",
+              });
+            }
+          }
+        }
+      }
+    }
   }
 
   if (input.baseTsconfigSource !== undefined && input.currentTsconfigSource !== undefined) {
@@ -1666,7 +1856,7 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
         if ((bv.severity ?? "error") === "error" && cv.severity === "warn") {
           droppedSections.push("verify.severity");
         }
-        for (const bKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute"] as const) {
+        for (const bKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia"] as const) {
           if (bv[bKey] === true && cv[bKey] !== true) {
             droppedSections.push(`verify.${bKey}`);
           }
@@ -1704,6 +1894,38 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
             }
             if (bRouteAuthz && cv.requireRebacGovernance.requireRouteAuthzAspect === false) {
               droppedSections.push("verify.requireRebacGovernance.requireRouteAuthzAspect");
+            }
+          }
+        }
+        if (bv.requireCacheGovernance) {
+          const bVary = bv.requireCacheGovernance === true ? true : bv.requireCacheGovernance.requireTenantVary !== false;
+          const bClosure = bv.requireCacheGovernance === true ? true : bv.requireCacheGovernance.requireTagClosure !== false;
+          if (!cv.requireCacheGovernance) {
+            droppedSections.push("verify.requireCacheGovernance");
+          } else if (cv.requireCacheGovernance !== true) {
+            if (bVary && cv.requireCacheGovernance.requireTenantVary === false) {
+              droppedSections.push("verify.requireCacheGovernance.requireTenantVary");
+            }
+            if (bClosure && cv.requireCacheGovernance.requireTagClosure === false) {
+              droppedSections.push("verify.requireCacheGovernance.requireTagClosure");
+            }
+          }
+        }
+        if (bv.requireQueueGovernance) {
+          const bIdem = bv.requireQueueGovernance === true ? true : bv.requireQueueGovernance.requireIdempotency !== false;
+          const bTimeout = bv.requireQueueGovernance === true ? true : bv.requireQueueGovernance.requireTimeout !== false;
+          const bClosure = bv.requireQueueGovernance === true ? true : bv.requireQueueGovernance.requireProducerConsumerClosure !== false;
+          if (!cv.requireQueueGovernance) {
+            droppedSections.push("verify.requireQueueGovernance");
+          } else if (cv.requireQueueGovernance !== true) {
+            if (bIdem && cv.requireQueueGovernance.requireIdempotency === false) {
+              droppedSections.push("verify.requireQueueGovernance.requireIdempotency");
+            }
+            if (bTimeout && cv.requireQueueGovernance.requireTimeout === false) {
+              droppedSections.push("verify.requireQueueGovernance.requireTimeout");
+            }
+            if (bClosure && cv.requireQueueGovernance.requireProducerConsumerClosure === false) {
+              droppedSections.push("verify.requireQueueGovernance.requireProducerConsumerClosure");
             }
           }
         }

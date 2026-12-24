@@ -11,6 +11,12 @@ import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaC
 import type { ContractValidatorSpec } from "./contract-codegen";
 import { collectModuleConsumers } from "./di-resolution";
 import type {
+  CacheGovernanceOptions,
+  ImagePresetSpec,
+  QueueGovernanceOptions,
+  StorageBucketContractSpec,
+} from "./infra-governance";
+import type {
   ApplicationGraph,
   AspectEligibilityConfig,
   AspectPolicyConfig,
@@ -115,6 +121,10 @@ export interface SupaCloudConfig {
   aspectRules?: AspectRulesMap;
   fabrics?: readonly FabricConfig[];
   contracts?: readonly ContractValidatorSpec[];
+  storageBuckets?: readonly StorageBucketContractSpec[];
+  cacheGovernance?: CacheGovernanceOptions;
+  queueGovernance?: QueueGovernanceOptions;
+  imagePresets?: readonly ImagePresetSpec[];
 }
 
 export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
@@ -129,7 +139,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "omitRuntimeSchemas" | "generateRouteValidators" | "generateRouteDecoders" | "generateResponseSerializers" | "generateValidators"
   | "warnOnAotFallback" | "requireStaticAot"
   | "standaloneClientTypes" | "generateWebMcp" | "webMcp"
-  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "contracts" | "permissions" | "strictDeprecations"
+  | "governance" | "hygiene" | "defaultAspects" | "aspectPolicies" | "aspectRules" | "fabrics" | "contracts" | "storageBuckets" | "cacheGovernance" | "queueGovernance" | "imagePresets" | "permissions" | "strictDeprecations"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -371,6 +381,28 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
           kind: "forbid-unguarded-mutation-route",
           ...(modules ? { modules } : {}),
           ...(tags ? { matchTags: tags } : {}),
+          severity,
+        });
+      }
+      if (fabric.verify.forbidSyncHeavyMedia) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:forbid-sync-heavy-media`,
+          kind: "forbid-sync-heavy-media",
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          severity,
+        });
+      }
+      if (fabric.verify.requireQueueGovernance) {
+        const rqg = fabric.verify.requireQueueGovernance === true ? {} : fabric.verify.requireQueueGovernance;
+        architectureRules.push({
+          id: `fabric:${fabricId}:require-queue-governance`,
+          kind: "require-queue-governance",
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          ...(rqg.requireIdempotency !== undefined ? { requireIdempotency: rqg.requireIdempotency } : {}),
+          ...(rqg.requireTimeout !== undefined ? { requireTimeout: rqg.requireTimeout } : {}),
+          ...(rqg.requireRoles !== undefined ? { requireRoles: [...rqg.requireRoles] } : {}),
           severity,
         });
       }
@@ -619,6 +651,26 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
           severity,
         });
       }
+      if (fabric.verify.forbidSyncHeavyMedia) {
+        architectureRules.push({
+          id: `module-fabric:${mod.name}:forbid-sync-heavy-media`,
+          kind: "forbid-sync-heavy-media",
+          modules: targetModules,
+          severity,
+        });
+      }
+      if (fabric.verify.requireQueueGovernance) {
+        const rqg = fabric.verify.requireQueueGovernance === true ? {} : fabric.verify.requireQueueGovernance;
+        architectureRules.push({
+          id: `module-fabric:${mod.name}:require-queue-governance`,
+          kind: "require-queue-governance",
+          modules: targetModules,
+          ...(rqg.requireIdempotency !== undefined ? { requireIdempotency: rqg.requireIdempotency } : {}),
+          ...(rqg.requireTimeout !== undefined ? { requireTimeout: rqg.requireTimeout } : {}),
+          ...(rqg.requireRoles !== undefined ? { requireRoles: [...rqg.requireRoles] } : {}),
+          severity,
+        });
+      }
       for (const [idx, roa] of (fabric.verify.requireOperationAspects ?? []).entries()) {
         architectureRules.push({
           id: `module-fabric:${mod.name}:require-operation-aspects:${idx}`,
@@ -802,6 +854,10 @@ function validateGovernanceConfig(config: {
   aspectRules?: unknown;
   fabrics?: unknown;
   contracts?: unknown;
+  storageBuckets?: unknown;
+  cacheGovernance?: unknown;
+  queueGovernance?: unknown;
+  imagePresets?: unknown;
   zmodel?: unknown;
   generateFeatureManifest?: unknown;
   generateCommandContracts?: unknown;
@@ -1403,6 +1459,9 @@ function validateGovernanceConfig(config: {
             "requireCommandGovernance",
             "requireOperationAspects",
             "requireRebacGovernance",
+            "requireCacheGovernance",
+            "requireQueueGovernance",
+            "forbidSyncHeavyMedia",
             "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
@@ -1437,6 +1496,38 @@ function validateGovernanceConfig(config: {
         }
         if (verify["forbidUnguardedMutationRoute"] !== undefined && typeof verify["forbidUnguardedMutationRoute"] !== "boolean") {
           throw new Error(`fabrics "${fabricId}" verify.forbidUnguardedMutationRoute must be boolean.`);
+        }
+        if (verify["forbidSyncHeavyMedia"] !== undefined && typeof verify["forbidSyncHeavyMedia"] !== "boolean") {
+          throw new Error(`fabrics "${fabricId}" verify.forbidSyncHeavyMedia must be boolean.`);
+        }
+        if (verify["requireCacheGovernance"] !== undefined) {
+          const rcg = verify["requireCacheGovernance"];
+          if (typeof rcg !== "boolean") {
+            if (!isPlainRecord(rcg) || Object.keys(rcg).some((k) => !["requireTenantVary", "requireTagClosure"].includes(k))) {
+              throw new Error(`fabrics "${fabricId}" verify.requireCacheGovernance must be boolean or plain object with requireTenantVary, requireTagClosure.`);
+            }
+            for (const bKey of ["requireTenantVary", "requireTagClosure"] as const) {
+              if (rcg[bKey] !== undefined && typeof rcg[bKey] !== "boolean") {
+                throw new Error(`fabrics "${fabricId}" verify.requireCacheGovernance.${bKey} must be boolean.`);
+              }
+            }
+          }
+        }
+        if (verify["requireQueueGovernance"] !== undefined) {
+          const rqg = verify["requireQueueGovernance"];
+          if (typeof rqg !== "boolean") {
+            if (
+              !isPlainRecord(rqg)
+              || Object.keys(rqg).some((k) => !["requireIdempotency", "requireTimeout", "requireProducerConsumerClosure", "requireRoles"].includes(k))
+            ) {
+              throw new Error(`fabrics "${fabricId}" verify.requireQueueGovernance must be boolean or plain object.`);
+            }
+            for (const bKey of ["requireIdempotency", "requireTimeout", "requireProducerConsumerClosure"] as const) {
+              if (rqg[bKey] !== undefined && typeof rqg[bKey] !== "boolean") {
+                throw new Error(`fabrics "${fabricId}" verify.requireQueueGovernance.${bKey} must be boolean.`);
+              }
+            }
+          }
         }
         if (verify["severity"] !== undefined && verify["severity"] !== "error" && verify["severity"] !== "warn") {
           throw new Error(`fabrics "${fabricId}" verify.severity must be "error" or "warn".`);
@@ -1679,6 +1770,10 @@ export function resolveSupacloudConfig(
   aspectRules?: AspectRulesMap;
   fabrics?: readonly FabricConfig[];
   contracts?: readonly ContractValidatorSpec[];
+  storageBuckets?: readonly StorageBucketContractSpec[];
+  cacheGovernance?: CacheGovernanceOptions;
+  queueGovernance?: QueueGovernanceOptions;
+  imagePresets?: readonly ImagePresetSpec[];
 } {
   const resolved = defineSupacloudConfig(config);
   return {
@@ -1749,6 +1844,10 @@ export function resolveSupacloudConfig(
     ...(resolved.aspectRules !== undefined ? { aspectRules: resolved.aspectRules } : {}),
     ...(resolved.fabrics !== undefined ? { fabrics: resolved.fabrics } : {}),
     ...(resolved.contracts !== undefined ? { contracts: resolved.contracts } : {}),
+    ...(resolved.storageBuckets !== undefined ? { storageBuckets: resolved.storageBuckets } : {}),
+    ...(resolved.cacheGovernance !== undefined ? { cacheGovernance: resolved.cacheGovernance } : {}),
+    ...(resolved.queueGovernance !== undefined ? { queueGovernance: resolved.queueGovernance } : {}),
+    ...(resolved.imagePresets !== undefined ? { imagePresets: resolved.imagePresets } : {}),
     ...(resolved.graphql === undefined || resolved.graphql === false ? {} : { graphql: {
       ...resolved.graphql,
       schema: resolve(cwd, resolved.graphql.schema),

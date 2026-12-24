@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { invokeAspect } from "./aspect";
 import {
+  RATE_LIMIT_STORE_PORT,
+  READ_CACHE_STORE_PORT,
+  cacheInvalidationAspect,
   createBulkheadAspect,
   createCacheInvalidationAspect,
   createCircuitBreakerAspect,
@@ -9,6 +12,7 @@ import {
   createContractAspect,
   createDeterministicCacheKey,
   createInMemoryMetricsCollector,
+  createInMemoryRateLimitStore,
   createInMemoryReadCacheStore,
   createMetricsAspect,
   createOtelAspect,
@@ -23,8 +27,11 @@ import {
   defaultStructuredLogAspect,
   defaultTimeoutAspect,
   defaultTimingAspect,
+  extractCacheScopeIdentity,
   getDefaultTimingSnapshot,
   getStaticAspectMeta,
+  rateLimitAspect,
+  readCacheAspect,
   resetDefaultTimingSnapshot,
   setDefaultAspectLogSink,
   STANDARD_DEFAULT_ASPECTS_PRESET,
@@ -1249,4 +1256,126 @@ test("createDeterministicCacheKey, tag-based caching/invalidation, enriched cont
     maxMs: 25,
     totalMs: 30,
   });
+});
+
+test("extractCacheScopeIdentity, readCacheAspect, cacheInvalidationAspect, and rateLimitAspect enforce tenant isolation and DI ports", async () => {
+  expect(extractCacheScopeIdentity({ kind: "route", name: "GET /public", input: {} }, "public")).toBe("public");
+  expect(
+    extractCacheScopeIdentity(
+      { kind: "route", name: "GET /cases", input: {}, requestContext: { identity: { tenantId: "t-1", userId: "u-9" } } },
+      "tenant",
+    ),
+  ).toBe("tenant:t-1");
+  expect(
+    extractCacheScopeIdentity(
+      { kind: "route", name: "GET /cases", input: {}, scope: { tenantId: "t-2", sub: "u-2" } },
+      "principal",
+    ),
+  ).toBe("tenant:t-2:principal:u-2");
+  expect(() =>
+    extractCacheScopeIdentity({ kind: "route", name: "GET /cases", input: {} }, "tenant"),
+  ).toThrow("ASPECT_CACHE_IDENTITY_REQUIRED");
+  expect(() =>
+    extractCacheScopeIdentity({ kind: "route", name: "GET /cases", input: {}, requestContext: { tenantId: "t-1" } }, "principal"),
+  ).toThrow("ASPECT_CACHE_IDENTITY_REQUIRED");
+
+  expect(readCacheAspect.deps).toEqual([READ_CACHE_STORE_PORT]);
+  expect(cacheInvalidationAspect.deps).toEqual([READ_CACHE_STORE_PORT]);
+  expect(rateLimitAspect.deps).toEqual([{ token: RATE_LIMIT_STORE_PORT, optional: true }]);
+  expect(getStaticAspectMeta(readCacheAspect)?.optionsStrategy).toBe("merge");
+  expect(getStaticAspectMeta(readCacheAspect)?.inheritable).toBe(true);
+  expect(getStaticAspectMeta(cacheInvalidationAspect)?.optionsStrategy).toBe("merge");
+  expect(getStaticAspectMeta(rateLimitAspect)?.role).toBe("backpressure");
+
+  const store = createInMemoryReadCacheStore();
+  const readAsp = readCacheAspect({ ttlSeconds: 60, tags: ["cases:list"] }).instantiate(store);
+  const invAsp = cacheInvalidationAspect({ tags: ["cases:list"] }).instantiate(store);
+
+  const calls: string[] = [];
+  const resA1 = await invokeAspect(
+    { kind: "route", name: "GET /cases", input: { page: 1 }, requestContext: { tenantId: "tenant-a" } },
+    readAsp,
+    async () => {
+      calls.push("A");
+      return { items: ["secret-a"] };
+    },
+  );
+  const resB1 = await invokeAspect(
+    { kind: "route", name: "GET /cases", input: { page: 1 }, requestContext: { tenantId: "tenant-b" } },
+    readAsp,
+    async () => {
+      calls.push("B");
+      return { items: ["secret-b"] };
+    },
+  );
+  const resA2 = await invokeAspect(
+    { kind: "route", name: "GET /cases", input: { page: 1 }, requestContext: { tenantId: "tenant-a" } },
+    readAsp,
+    async () => {
+      calls.push("A-miss");
+      return { items: ["unexpected"] };
+    },
+  );
+  expect(resA1).toEqual({ items: ["secret-a"] });
+  expect(resB1).toEqual({ items: ["secret-b"] });
+  expect(resA2).toEqual({ items: ["secret-a"] });
+  expect(calls).toEqual(["A", "B"]);
+
+  const cmdOut = Object.freeze({ created: true });
+  const invRes = await invokeAspect(
+    { kind: "command", name: "cases.create", input: {} },
+    invAsp,
+    async () => cmdOut,
+  );
+  expect(Object.is(invRes, cmdOut)).toBe(true);
+
+  const resA3 = await invokeAspect(
+    { kind: "route", name: "GET /cases", input: { page: 1 }, requestContext: { tenantId: "tenant-a" } },
+    readAsp,
+    async () => {
+      calls.push("A-after-inv");
+      return { items: ["fresh-a"] };
+    },
+  );
+  expect(resA3).toEqual({ items: ["fresh-a"] });
+  expect(calls).toEqual(["A", "B", "A-after-inv"]);
+
+  // rateLimitAspect optional fallback (null -> in-memory) and custom store delegation
+  const rlFallback = rateLimitAspect({ limit: 1, windowMs: 1000, varyBy: "tenant" }).instantiate(null);
+  expect(
+    await invokeAspect(
+      { kind: "route", name: "GET /cases", input: {}, requestContext: { tenantId: "tenant-a" } },
+      rlFallback,
+      async () => "a-1",
+    ),
+  ).toBe("a-1");
+  expect(
+    await invokeAspect(
+      { kind: "route", name: "GET /cases", input: {}, requestContext: { tenantId: "tenant-b" } },
+      rlFallback,
+      async () => "b-1",
+    ),
+  ).toBe("b-1");
+  await expect(
+    invokeAspect(
+      { kind: "route", name: "GET /cases", input: {}, requestContext: { tenantId: "tenant-a" } },
+      rlFallback,
+      async () => "a-2",
+    ),
+  ).rejects.toThrow("ASPECT_RATE_LIMITED");
+
+  const customSeen: string[] = [];
+  const baseStore = createInMemoryRateLimitStore();
+  const rlCustom = rateLimitAspect({ limit: 2, windowMs: 1000, varyBy: "tenant" }).instantiate({
+    consume(key, limit, windowMs, nowMs) {
+      customSeen.push(key);
+      return baseStore.consume(key, limit, windowMs, nowMs);
+    },
+  });
+  await invokeAspect(
+    { kind: "route", name: "GET /cases", input: {}, requestContext: { tenantId: "tenant-z" } },
+    rlCustom,
+    async () => "ok",
+  );
+  expect(customSeen).toEqual(["tenant:tenant-z:route:GET /cases"]);
 });
