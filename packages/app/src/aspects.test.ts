@@ -1023,17 +1023,17 @@ test("createDeterministicCacheKey, tag-based caching/invalidation, enriched cont
     invalidateTags: Object.freeze(["orders:list"]),
   });
   let fetches = 0;
-  await readCache({ kind: "route", name: "GET /orders", input: { p: 1 }, request: { method: "GET" }, target: targetGet }, async () => {
+  await readCache({ kind: "route", name: "GET /orders", input: { p: 1 }, request: new Request("http://localhost/orders?p=1"), target: targetGet }, async () => {
     fetches += 1;
     return { items: [1] };
   });
-  await readCache({ kind: "route", name: "GET /orders", input: { p: 1 }, request: { method: "GET" }, target: targetGet }, async () => {
+  await readCache({ kind: "route", name: "GET /orders", input: { p: 1 }, request: new Request("http://localhost/orders?p=1"), target: targetGet }, async () => {
     fetches += 1;
     return { items: [2] };
   });
   expect(fetches).toBe(1);
   await invCache({ kind: "route", name: "POST /orders", input: {}, target: targetPost }, async () => ({ ok: true }));
-  await readCache({ kind: "route", name: "GET /orders", input: { p: 1 }, request: { method: "GET" }, target: targetGet }, async () => {
+  await readCache({ kind: "route", name: "GET /orders", input: { p: 1 }, request: new Request("http://localhost/orders?p=1"), target: targetGet }, async () => {
     fetches += 1;
     return { items: [3] };
   });
