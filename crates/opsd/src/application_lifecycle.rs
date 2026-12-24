@@ -737,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn reserved_env_names_block_all_libpq_ambient_variables() {
+    fn reserved_env_names_block_all_libpq_and_managed_pool_variables() {
         for blocked in [
             "PGDATABASE",
             "PGUSER",
@@ -746,10 +746,15 @@ mod tests {
             "PGPASSFILE",
             "PGSERVICE",
             "PGSSLMODE",
+            "SUPACLOUD_DB_POOL_MAX",
+            "SUPACLOUD_DB_IDLE_TIMEOUT",
+            "SUPACLOUD_DB_MAX_LIFETIME",
+            "SUPACLOUD_DB_CONNECTION_TIMEOUT",
+            "SUPACLOUD_DB_CLOSE_TIMEOUT",
         ] {
             assert!(RESERVED_ENV_NAMES.contains(&blocked));
             let err = validate_application_env_var(blocked, "hijacked")
-                .expect_err("libpq env var must be rejected");
+                .expect_err("reserved env var must be rejected");
             assert_eq!(err, "APPLICATION_RUNTIME_ENVIRONMENT_INVALID");
         }
         assert!(validate_application_env_var("APP_FEATURE_FLAG", "enabled").is_ok());

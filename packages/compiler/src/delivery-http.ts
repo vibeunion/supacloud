@@ -22,7 +22,14 @@ const createDeliveryDatabase: DeliveryDatabaseFactory = createDeliveryDatabaseCa
     : "";
   const databaseLifecycle = database
     ? `
-    databaseHost = createDeliverySqlHost({ env: deliveryProcess.env });
+    const deliveryDbCloseTimeout = Math.max(
+      1,
+      Math.min(30, Math.floor((shutdownTimeout - Math.max(1, Math.floor(shutdownTimeout / 2))) / 1000) - 1),
+    );
+    databaseHost = createDeliverySqlHost({
+      env: deliveryProcess.env,
+      ...(deliveryProcess.env["SUPACLOUD_DB_CLOSE_TIMEOUT"] ? {} : { closeTimeout: deliveryDbCloseTimeout }),
+    });
     const dbClient = await createDeliveryDatabase(databaseHost.pool, { signal });`
     : "";
   const lifecycleType = database ? "{ signal: AbortSignal; deps?: Record<string, unknown> }" : "{ signal: AbortSignal }";

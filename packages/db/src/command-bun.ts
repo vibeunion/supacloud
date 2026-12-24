@@ -2,9 +2,30 @@ import { createHash } from "node:crypto";
 import { SQL, type SQL as SQLType } from "bun";
 import type { CommandDatabase } from "./command-adapter";
 
+export interface BunSqlHostSettings {
+  readonly database: string;
+  readonly max: number;
+  readonly idleTimeout: number;
+  readonly maxLifetime: number;
+  readonly connectionTimeout: number;
+  readonly closeTimeout: number;
+  readonly prepare: boolean;
+}
+
 export interface BunSqlHostOptions {
   /** Environment used to resolve the platform-owned database connection. */
   env?: Record<string, string | undefined>;
+  /**
+   * Expected PostgreSQL database name (falls back to
+   * `SUPACLOUD_DB_EXPECTED_DATABASE`). When set, startup fails if the resolved
+   * URL or Unix-socket database name does not match exactly.
+   */
+  expectedDatabase?: string;
+  /**
+   * Additional URL query parameter keys permitted beyond the built-in safe
+   * allowlist (`sslmode`, `application_name`, `connect_timeout`).
+   */
+  allowedQueryParams?: readonly string[];
   max?: number;
   connectionTimeout?: number;
   /**
@@ -31,6 +52,7 @@ export interface BunSqlHostOptions {
 export interface BunSqlHost {
   readonly pool: SQLType;
   readonly prepare: boolean;
+  readonly settings: BunSqlHostSettings;
   close(): Promise<void>;
 }
 
@@ -52,47 +74,223 @@ function resolvePrepareOption(
   throw new Error("Invalid DATABASE_PREPARE value: expected boolean");
 }
 
+const DEFAULT_SQL_POOL_MAX = 12;
 const DEFAULT_SQL_POOL_IDLE_TIMEOUT_SECONDS = 60;
 const DEFAULT_SQL_POOL_MAX_LIFETIME_SECONDS = 1_800;
+const DEFAULT_SQL_POOL_CONNECTION_TIMEOUT_SECONDS = 5;
+const DEFAULT_SQL_POOL_CLOSE_TIMEOUT_SECONDS = 5;
 
-function resolvePoolSeconds(
-  name: string,
-  value: number | undefined,
-  fallback: number,
-): number {
-  if (value === undefined) return fallback;
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`Invalid ${name}: expected non-negative integer seconds`);
+const DEFAULT_ALLOWED_URL_QUERY_PARAMS = new Set([
+  "sslmode",
+  "application_name",
+  "connect_timeout",
+]);
+const ALLOWED_PG_SSLMODES = new Set([
+  "disable",
+  "allow",
+  "prefer",
+  "require",
+  "verify-ca",
+  "verify-full",
+]);
+const QUERY_KEY_RE = /^[a-z0-9_]+$/;
+const INT_STRING_RE = /^-?\d+$/;
+const UINT_STRING_RE = /^\d+$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function utf8ByteLength(value: string): number {
+  return Buffer.byteLength(value, "utf8");
+}
+
+function validateDatabaseIdentifier(value: string, label: string): string {
+  if (
+    value.length === 0
+    || utf8ByteLength(value) > 63
+    || value.includes("/")
+    || CONTROL_CHAR_RE.test(value)
+  ) {
+    throw new Error(`Invalid ${label}`);
   }
   return value;
 }
 
-function databaseConnection(env: Record<string, string | undefined>): SQLType.Options {
+function resolvePoolIntOption(
+  name: string,
+  explicit: number | undefined,
+  env: Record<string, string | undefined>,
+  envKey: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  let value: number;
+  if (explicit !== undefined) {
+    value = explicit;
+  } else {
+    const raw = env[envKey]?.trim();
+    if (!raw) {
+      return fallback;
+    }
+    if (!INT_STRING_RE.test(raw)) {
+      throw new Error(`Invalid ${name}: expected integer between ${min} and ${max}`);
+    }
+    value = Number(raw);
+  }
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`Invalid ${name}: expected integer between ${min} and ${max}`);
+  }
+  return value;
+}
+
+function parseShutdownBudget(
+  env: Record<string, string | undefined>,
+): { maxCloseSec: number; defaultCloseSec: number } | undefined {
+  const raw = env["SHUTDOWN_TIMEOUT_MS"]?.trim();
+  if (!raw) return undefined;
+  if (!UINT_STRING_RE.test(raw)) {
+    throw new Error("Invalid SHUTDOWN_TIMEOUT_MS: expected integer milliseconds between 1 and 300000");
+  }
+  const ms = Number(raw);
+  if (!Number.isSafeInteger(ms) || ms < 1 || ms > 300_000) {
+    throw new Error("Invalid SHUTDOWN_TIMEOUT_MS: expected integer milliseconds between 1 and 300000");
+  }
+  return {
+    maxCloseSec: Math.max(1, Math.floor(ms / 1000) - 1),
+    defaultCloseSec: Math.max(1, Math.min(30, Math.floor(ms / 2000))),
+  };
+}
+
+function resolveCloseTimeout(
+  explicit: number | undefined,
+  env: Record<string, string | undefined>,
+): number {
+  const shutdownBudget = parseShutdownBudget(env);
+  const fallback = shutdownBudget?.defaultCloseSec ?? DEFAULT_SQL_POOL_CLOSE_TIMEOUT_SECONDS;
+  const resolved = resolvePoolIntOption(
+    "closeTimeout",
+    explicit,
+    env,
+    "SUPACLOUD_DB_CLOSE_TIMEOUT",
+    fallback,
+    0,
+    300,
+  );
+  if (shutdownBudget !== undefined && resolved > 0) {
+    return Math.min(resolved, shutdownBudget.maxCloseSec);
+  }
+  return resolved;
+}
+
+function buildAllowedQueryParams(extra: readonly string[] | undefined): Set<string> {
+  if (!extra || extra.length === 0) return DEFAULT_ALLOWED_URL_QUERY_PARAMS;
+  const allowed = new Set(DEFAULT_ALLOWED_URL_QUERY_PARAMS);
+  for (const rawKey of extra) {
+    const key = rawKey.trim().toLowerCase();
+    if (!QUERY_KEY_RE.test(key)) {
+      throw new Error(`Invalid allowedQueryParams entry: "${rawKey}"`);
+    }
+    allowed.add(key);
+  }
+  return allowed;
+}
+
+function databaseConnection(
+  env: Record<string, string | undefined>,
+  options: Pick<BunSqlHostOptions, "expectedDatabase" | "allowedQueryParams">,
+): { connection: SQLType.Options; database: string } {
   const socket = env["DATABASE_SOCKET_PATH"]?.trim();
   const urlValue = env["DATABASE_URL"]?.trim();
   if (socket && urlValue) throw new Error("Conflicting database connection settings");
+  const expected = options.expectedDatabase?.trim() || env["SUPACLOUD_DB_EXPECTED_DATABASE"]?.trim();
+
   if (socket) {
+    const database = validateDatabaseIdentifier(requiredEnvironment(env, "DATABASE_NAME"), "database name");
+    const username = validateDatabaseIdentifier(requiredEnvironment(env, "DATABASE_USER"), "database user");
+    if (expected && database !== expected) {
+      throw new Error(`Database name mismatch: expected "${expected}"`);
+    }
     return {
-      adapter: "postgres",
-      path: socket,
-      database: requiredEnvironment(env, "DATABASE_NAME"),
-      username: requiredEnvironment(env, "DATABASE_USER"),
+      database,
+      connection: {
+        adapter: "postgres",
+        path: socket,
+        database,
+        username,
+      },
     };
   }
+
   let url: URL;
   try { url = new URL(requiredEnvironment(env, "DATABASE_URL")); }
   catch { throw new Error("Invalid database URL"); }
   if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
     throw new Error("Invalid database URL");
   }
+  if (url.hash) {
+    throw new Error("Invalid database URL: fragment is not allowed");
+  }
+  const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  if (!hostname) {
+    throw new Error("Invalid database URL: missing hostname");
+  }
+  let port = 5432;
+  if (url.port) {
+    if (!UINT_STRING_RE.test(url.port)) {
+      throw new Error("Invalid database URL: invalid port");
+    }
+    port = Number(url.port);
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
+      throw new Error("Invalid database URL: invalid port");
+    }
+  }
+  let database: string;
+  try {
+    database = decodeURIComponent(url.pathname.slice(1)).trim();
+    validateDatabaseIdentifier(database, "database name");
+  } catch {
+    throw new Error("Invalid database URL: missing or invalid database name");
+  }
+
+  const allowedParams = buildAllowedQueryParams(options.allowedQueryParams);
+  for (const [key, value] of url.searchParams.entries()) {
+    const lowerKey = key.toLowerCase();
+    if (!allowedParams.has(lowerKey)) {
+      throw new Error(`Invalid database URL: disallowed query parameter "${key}"`);
+    }
+    if (lowerKey === "sslmode" && !ALLOWED_PG_SSLMODES.has(value.toLowerCase())) {
+      throw new Error("Invalid database URL: invalid sslmode");
+    }
+    if (lowerKey === "connect_timeout") {
+      if (!UINT_STRING_RE.test(value)) {
+        throw new Error("Invalid database URL: invalid connect_timeout");
+      }
+      const timeoutSec = Number(value);
+      if (!Number.isSafeInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 300) {
+        throw new Error("Invalid database URL: invalid connect_timeout");
+      }
+    }
+    if (lowerKey === "application_name") {
+      if (value.length === 0 || utf8ByteLength(value) > 63 || CONTROL_CHAR_RE.test(value)) {
+        throw new Error("Invalid database URL: invalid application_name");
+      }
+    }
+  }
+
+  if (expected && database !== expected) {
+    throw new Error(`Database name mismatch: expected "${expected}"`);
+  }
+
   return {
-    adapter: "postgres",
-    url: url.href,
-    hostname: url.hostname.replace(/^\[|\]$/g, ""),
-    port: Number(url.port || 5432),
-    username: decodeURIComponent(url.username),
-    password: decodeURIComponent(url.password),
-    database: decodeURIComponent(url.pathname.slice(1)),
+    database,
+    connection: {
+      adapter: "postgres",
+      url: url.href,
+      hostname,
+      port,
+      username: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+      database,
+    },
   };
 }
 
@@ -103,31 +301,68 @@ function databaseConnection(env: Record<string, string | undefined>): SQLType.Op
  */
 export function createBunSqlHost(options: BunSqlHostOptions = {}): BunSqlHost {
   const env = options.env ?? (typeof process === "undefined" ? {} : process.env);
-  const connection = databaseConnection(env);
+  const { connection, database } = databaseConnection(env, options);
   const prepare = resolvePrepareOption(options.prepare, env);
-  const idleTimeout = resolvePoolSeconds(
+  const max = resolvePoolIntOption(
+    "max",
+    options.max,
+    env,
+    "SUPACLOUD_DB_POOL_MAX",
+    DEFAULT_SQL_POOL_MAX,
+    1,
+    100,
+  );
+  const idleTimeout = resolvePoolIntOption(
     "idleTimeout",
     options.idleTimeout,
+    env,
+    "SUPACLOUD_DB_IDLE_TIMEOUT",
     DEFAULT_SQL_POOL_IDLE_TIMEOUT_SECONDS,
+    0,
+    86_400,
   );
-  const maxLifetime = resolvePoolSeconds(
+  const maxLifetime = resolvePoolIntOption(
     "maxLifetime",
     options.maxLifetime,
+    env,
+    "SUPACLOUD_DB_MAX_LIFETIME",
     DEFAULT_SQL_POOL_MAX_LIFETIME_SECONDS,
+    0,
+    86_400,
   );
+  const connectionTimeout = resolvePoolIntOption(
+    "connectionTimeout",
+    options.connectionTimeout,
+    env,
+    "SUPACLOUD_DB_CONNECTION_TIMEOUT",
+    DEFAULT_SQL_POOL_CONNECTION_TIMEOUT_SECONDS,
+    1,
+    300,
+  );
+  const closeTimeout = resolveCloseTimeout(options.closeTimeout, env);
   const pool = new SQL({
     ...connection,
-    max: options.max ?? 12,
+    max,
     idleTimeout,
     maxLifetime,
-    connectionTimeout: options.connectionTimeout ?? 5,
+    connectionTimeout,
+    prepare,
+  });
+  const settings: BunSqlHostSettings = Object.freeze({
+    database,
+    max,
+    idleTimeout,
+    maxLifetime,
+    connectionTimeout,
+    closeTimeout,
     prepare,
   });
   let closing: Promise<void> | undefined;
   return {
     pool,
     prepare,
-    close: () => closing ??= pool.close({ timeout: options.closeTimeout ?? 5 }),
+    settings,
+    close: () => closing ??= pool.close({ timeout: closeTimeout }),
   };
 }
 

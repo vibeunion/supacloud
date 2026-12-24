@@ -94,11 +94,18 @@ platform-owned Bun SQL pool from its runtime settings. Pass `host.pool` to
 `createBunCommandDatabase`; application modules receive only their injected
 database port and never read or parse `DATABASE_URL`. Call `host.close()` during
 shutdown. The helper supports both `DATABASE_URL` and the private Unix socket
-settings (`DATABASE_SOCKET_PATH`, `DATABASE_NAME`, `DATABASE_USER`). Pooled
-connections close after 60 seconds idle (`idleTimeout`) and retire after 1,800
-seconds (`maxLifetime`) by default, so an idle application process does not
-hold PostgreSQL connection slots indefinitely; both thresholds can be overridden
-per host or disabled with `0`.
+settings (`DATABASE_SOCKET_PATH`, `DATABASE_NAME`, `DATABASE_USER`). It
+enforces a non-empty, valid database name, rejects URL fragments and unknown
+query parameters (built-in allowlist: `sslmode`, `application_name`,
+`connect_timeout`; extensible via `allowedQueryParams`), and verifies
+`expectedDatabase` / `SUPACLOUD_DB_EXPECTED_DATABASE` when configured. Pooled
+connections default to `max: 12`, `idleTimeout: 60`, `maxLifetime: 1800`,
+`connectionTimeout: 5`, and `closeTimeout: 5`. Managed runtimes can govern
+these through `SUPACLOUD_DB_POOL_MAX`, `SUPACLOUD_DB_IDLE_TIMEOUT`,
+`SUPACLOUD_DB_MAX_LIFETIME`, `SUPACLOUD_DB_CONNECTION_TIMEOUT`, and
+`SUPACLOUD_DB_CLOSE_TIMEOUT`; when `SHUTDOWN_TIMEOUT_MS` is set, `closeTimeout`
+is automatically derived and clamped to fit within the runtime shutdown budget.
+`idleTimeout` and `maxLifetime` can be overridden per host or disabled with `0`.
 This package contains transaction/receipt SQL, Workflow binding, row validation
 and input redaction. It does not own a recovery polling queue.
 
