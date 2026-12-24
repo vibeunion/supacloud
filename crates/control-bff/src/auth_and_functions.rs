@@ -912,17 +912,15 @@ pub async fn proxy_storage_management_compat(
     let project_ref = storage_legacy_management_project_ref(uri.path());
     match project_ref.as_deref() {
         Some(project_ref) => {
-            if let Err(resp) = crate::state::authorize_project_route(
-                &state, &method, &uri, &headers, project_ref,
-            )
-            .await
+            if let Err(resp) =
+                crate::state::authorize_project_route(&state, &method, &uri, &headers, project_ref)
+                    .await
             {
                 return resp;
             }
         }
         None => {
-            if let Err(resp) =
-                crate::state::authorize_admin(&state, &method, &uri, &headers).await
+            if let Err(resp) = crate::state::authorize_admin(&state, &method, &uri, &headers).await
             {
                 return resp;
             }

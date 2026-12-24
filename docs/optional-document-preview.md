@@ -12,7 +12,7 @@ change the default Storage deployment.
 
 ## Install
 
-Install the converter explicitly on the Management API host:
+Install the converter explicitly on the data-gateway host:
 
 ```sh
 cargo install docxide-pdf --version 0.23.0 --locked
@@ -29,8 +29,9 @@ SUPACLOUD_DOCUMENT_PREVIEW_BIN=/usr/local/bin/docxide-pdf
 SUPACLOUD_DOCUMENT_PREVIEW_FONT_DIRS=/usr/share/fonts:/usr/local/share/fonts
 ```
 
-Both values are read on the first preview request. The binary path and every
-font directory must be absolute. No engine is auto-detected, no shell is
+Set them in the data-gateway environment (for example
+`/etc/supabase/data-gateway.env`). Both values are read on the first preview
+request. The binary path and every font directory must be absolute. No engine is auto-detected, no shell is
 invoked, and there is no silent `soffice` fallback.
 
 The preview endpoint is:

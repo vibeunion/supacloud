@@ -202,12 +202,13 @@ mod download;
 pub(crate) mod physical;
 mod routes;
 mod upload;
+mod vector;
 
 pub use compat::{
     legacy_create_bucket, legacy_default_buckets, legacy_delete_file, legacy_delete_filename,
-    legacy_download_file, legacy_list_buckets, legacy_list_files, legacy_public_url,
-    legacy_render_public_image, legacy_storage_status, legacy_transform_object,
-    legacy_upload_file,
+    legacy_download_file, legacy_get_migration, legacy_list_buckets, legacy_list_files,
+    legacy_preview_file, legacy_public_url, legacy_render_public_image, legacy_start_migration,
+    legacy_storage_status, legacy_transform_object, legacy_upload_file,
 };
 pub use download::serve_native_object_download;
 pub use physical::checkout_tenant_pool_opt;
@@ -215,3 +216,4 @@ pub use routes::handle_native_storage_request;
 pub use upload::{
     authorize_object_operation, store_uploaded_file_from_disk, store_uploaded_stream,
 };
+pub use vector::legacy_vector_operation;
