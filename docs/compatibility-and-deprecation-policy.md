@@ -25,11 +25,20 @@ Every compatibility bridge must declare:
 Compiler deprecations live in `packages/compiler/src/deprecations.ts`
 (`DEPRECATION_REGISTRY`):
 
-- Each entry defines `id`, `diagnosticCode`, `errorCode` (`SC9xxx`), `introducedIn`,
-  `removeIn`, optional `migrationId`, `summary`, and `remediation`.
+| Error Code | Diagnostic Code | Target Surface | `introducedIn` | `removeIn` | Migration Path |
+| --- | --- | --- | --- | --- | --- |
+| `SC9001` | `deprecated-route-response` | Single-schema route `response` field | `0.92.2` | `0.94.0` | Automated codemod `route-response-to-responses` (`0.11.0 -> 0.12.0`) |
+| `SC9002` | `deprecated-type-safety-noop-option` | `typeSafety.noAnyInGenerated` / `typeSafety.scanProductionSource` | `0.92.2` | `0.93.0` | Automated codemod `remove-deprecated-compiler-config` (`0.13.0 -> 0.14.0`) |
+| `SC9003` | `deprecated-database-url-env` | `databaseGovernance.databaseUrlEnv` | `0.92.2` | `0.94.0` | Flagged by `remove-deprecated-compiler-config`; migrate to Management API or explicit local `databaseUrl` |
+| `SC9004` | `deprecated-elysia-host-target` | `hostTarget: "elysia"` compatibility host | `0.92.2` | `0.95.0` | Automated codemod `migrate-elysia-host-target` (`0.14.0 -> 0.15.0`) |
+| `SC9005` | `deprecated-legacy-allow-eval` | `bundle-edge --legacy-allow-eval` escape hatch | `0.92.2` | `0.94.0` | Remove flag and patch eval-emitting dependencies so `--verify-zero-eval` passes |
+
+### Lifecycle Rules
+
 - During `[introducedIn, removeIn)`, `supacloud-compiler compile` and `check`
-  emit `SC9xxx` as `warn` even under default `strict: true` so existing
-  applications are warned without breaking immediately.
+  emit `SC9001`–`SC9004` as `warn` even under default `strict: true` so existing
+  applications are warned without breaking immediately; `bundle-edge --legacy-allow-eval`
+  emits `SC9005` as `warn` on `stderr`.
 - Passing `--strict-deprecations` (or `strictDeprecations: true` in
   `supacloud.config.ts`) escalates all active `SC9xxx` warnings to `error` for
   pre-upgrade verification and starter/example CI gates.
@@ -37,3 +46,27 @@ Compiler deprecations live in `packages/compiler/src/deprecations.ts`
   automatically transitions the entry to `auto-retired` (`severity: "error"`),
   and `findOverdueDeprecations()` flags the shim in compiler tests so dead
   compatibility code cannot accumulate across releases.
+
+## Running Automated Migrations
+
+Preview all source and config migrations without modifying files:
+
+```sh
+supacloud-compiler migrate
+# or via the standalone helper (also prints the SC9xxx registry status):
+bun scripts/migrate_deprecations.ts --root /path/to/app --runtime-checklist
+```
+
+Apply automated codemods atomically:
+
+```sh
+supacloud-compiler migrate --write
+# or:
+bun scripts/migrate_deprecations.ts --root /path/to/app --write
+```
+
+Verify zero remaining deprecations before upgrading:
+
+```sh
+supacloud-compiler check --strict-deprecations
+```

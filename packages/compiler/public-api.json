@@ -471,7 +471,12 @@
     {
       "name": "collectDeprecationDiagnostics",
       "kind": "value",
-      "signature": "export declare function collectDeprecationDiagnostics(graph: ApplicationGraph, options?: DeprecationEvaluationOptions): Diagnostic[];"
+      "signature": "export declare function collectDeprecationDiagnostics(graph: ApplicationGraph, options?: CollectDeprecationOptions): Diagnostic[];"
+    },
+    {
+      "name": "CollectDeprecationOptions",
+      "kind": "type",
+      "signature": "export interface CollectDeprecationOptions extends DeprecationEvaluationOptions {\n    readonly compileOptions?: Pick<CompileOptions, \"typeSafety\" | \"databaseGovernance\" | \"hostTarget\" | \"strictDeprecations\">;\n}"
     },
     {
       "name": "CollectedCompiledRouteValidators",
@@ -1744,6 +1749,11 @@
       "signature": "export declare function generateUiCatalogFromCatalog(catalog: DataCatalogDocument, zmodelSource?: string): string;"
     },
     {
+      "name": "getDeprecationEntry",
+      "kind": "value",
+      "signature": "export declare function getDeprecationEntry(id: string): DeprecationEntry | undefined;"
+    },
+    {
       "name": "getModuleBoundaryPreset",
       "kind": "value",
       "signature": "export declare function getModuleBoundaryPreset(name: ModuleBoundaryPresetName): ModuleBoundaryRule[];"
@@ -2062,6 +2072,11 @@
       "name": "mergeLoweredFabricsIntoOptions",
       "kind": "value",
       "signature": "export declare function mergeLoweredFabricsIntoOptions<T extends {\n    readonly fabrics?: readonly FabricConfig[];\n    readonly architectureRules?: readonly ArchitectureRule[];\n    readonly aspectPolicies?: readonly AspectPolicyConfig[];\n}>(options: T): T;"
+    },
+    {
+      "name": "migrateElysiaHostTarget",
+      "kind": "value",
+      "signature": "export declare function migrateElysiaHostTarget(source: string, fileName: string): SourceMigrationResult;"
     },
     {
       "name": "MigrateFileResult",

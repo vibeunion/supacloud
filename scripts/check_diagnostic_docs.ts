@@ -742,6 +742,23 @@ class ItemController {
   @Get("/", { response: ItemResponse })
   list() {}
 }`,
+  SC9002: `defineSupacloudConfig({
+  typeSafety: {
+    noAnyInGenerated: false,
+    scanProductionSource: false,
+  },
+});`,
+  SC9003: `defineSupacloudConfig({
+  databaseGovernance: {
+    mode: "enforce",
+    databaseUrlEnv: "DATABASE_URL",
+  },
+});`,
+  SC9004: `defineSupacloudConfig({
+  hostTarget: "elysia",
+});`,
+  SC9005: `// CLI invocation:
+// supacloud-compiler bundle-edge src/index.ts --legacy-allow-eval`,
 };
 
 const ROOT = resolve(import.meta.dir, "..");

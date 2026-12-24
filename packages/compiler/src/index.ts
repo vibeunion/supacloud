@@ -91,7 +91,13 @@ export { createInferencePlan, formatInferencePlan } from "./inference";
 export type { InferenceItem, InferenceOptions, InferencePlan, InferenceReadiness } from "./inference";
 export { checkProject, compileProject } from "./compile";
 export { watchProject } from "./watch";
-export { migrateProject, SUPACLOUD_MIGRATIONS, migrateRouteResponse } from "./migrations";
+export {
+  migrateProject,
+  SUPACLOUD_MIGRATIONS,
+  migrateRouteResponse,
+  migrateDeprecatedCompilerConfig,
+  migrateElysiaHostTarget,
+} from "./migrations";
 export { assessMigration, formatMigrationAssessment } from "./migration-assess";
 export type {
   MigrationAssessmentFinding,
@@ -196,8 +202,10 @@ export {
   currentCompilerVersion,
   evaluateDeprecationLifecycle,
   findOverdueDeprecations,
+  getDeprecationEntry,
 } from "./deprecations";
 export type {
+  CollectDeprecationOptions,
   DeprecationEntry,
   DeprecationEvaluation,
   DeprecationEvaluationOptions,

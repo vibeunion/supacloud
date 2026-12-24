@@ -187,3 +187,7 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC8107](SC8107.md) | `unknown-environment-binding` | compiler |
 | [SC8108](SC8108.md) | `invalid-environment-binding` | compiler |
 | [SC9001](SC9001.md) | `deprecated-route-response` | compiler |
+| [SC9002](SC9002.md) | `deprecated-type-safety-noop-option` | compiler |
+| [SC9003](SC9003.md) | `deprecated-database-url-env` | compiler |
+| [SC9004](SC9004.md) | `deprecated-elysia-host-target` | compiler |
+| [SC9005](SC9005.md) | `deprecated-legacy-allow-eval` | compiler |

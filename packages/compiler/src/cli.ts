@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
+import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 import { startStdioContentMapperServer } from "./content-mapper";
 import { compileDataCatalog, parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { runDatabaseContractsFile } from "./database-contracts";
@@ -285,6 +286,8 @@ async function run(): Promise<void> {
     let fileTypeMode: "stub" | "memory-only" = "stub";
     let minify = true;
     let verifyZeroEval = true;
+    let usedLegacyAllowEval = false;
+    let bundleStrictDeprecations = false;
     let jsonOut = false;
     for (let idx = 2; idx < args.length; idx += 1) {
       const flag = args[idx];
@@ -302,10 +305,31 @@ async function run(): Promise<void> {
         verifyZeroEval = true;
       } else if (flag === "--legacy-allow-eval") {
         verifyZeroEval = false;
+        usedLegacyAllowEval = true;
+      } else if (flag === "--strict-deprecations") {
+        bundleStrictDeprecations = true;
+      } else if (flag === "--no-strict-deprecations") {
+        bundleStrictDeprecations = false;
       } else if (flag === "--json") {
         jsonOut = true;
       } else {
         throw new Error(`Unsupported bundle-edge option: ${flag ?? ""}`);
+      }
+    }
+    if (usedLegacyAllowEval) {
+      const entry = getDeprecationEntry("legacy-allow-eval-flag");
+      if (entry) {
+        const evaluation = evaluateDeprecationLifecycle(entry, {
+          ...(bundleStrictDeprecations ? { strictDeprecations: true } : {}),
+        });
+        const lifecycleNote = evaluation.stage === "auto-retired"
+          ? `Retired automatically in @supacloud/compiler ${entry.removeIn} (running ${evaluation.compilerVersion}).`
+          : `Deprecated since ${entry.introducedIn}; auto-retires in ${entry.removeIn}.`;
+        const message = `[${evaluation.severity}] ${entry.diagnosticCode} (${entry.errorCode}): ${entry.summary} ${lifecycleNote} ${entry.remediation}`;
+        if (evaluation.severity === "error") {
+          throw new Error(message);
+        }
+        console.error(message);
       }
     }
     const built = await bundleEdgeFunctionArtifact({

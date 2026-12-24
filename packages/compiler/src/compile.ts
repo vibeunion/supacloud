@@ -432,6 +432,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelLoaded.catalog));
   diagnostics.push(...collectDeprecationDiagnostics(graph, {
     ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
+    compileOptions: options,
   }));
   const rendered = renderApplication(graph, {
     ...options,
@@ -606,6 +607,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   diagnostics.push(...collectAotFallbackDiagnostics(graph, options, zmodelCheckLoaded.catalog));
   diagnostics.push(...collectDeprecationDiagnostics(graph, {
     ...(options.strictDeprecations === undefined ? {} : { strictDeprecations: options.strictDeprecations }),
+    compileOptions: options,
   }));
   const rendered = renderApplication(graph, {
     ...options,
