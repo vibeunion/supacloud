@@ -39,6 +39,8 @@ pub struct StorageDataPlaneConfig {
     pub storage_type: String,
     pub mount_point: PathBuf,
     pub s3_endpoint: String,
+    pub s3_bucket: Option<String>,
+    pub s3_prefix: Option<String>,
     pub compat_bind_port: Option<u16>,
     pub compat_bind_host: String,
     pub allow_dbless_test_mode: bool,
@@ -46,19 +48,92 @@ pub struct StorageDataPlaneConfig {
 
 impl StorageDataPlaneConfig {
     pub fn from_env() -> Self {
-        let storage_type = std::env::var("STORAGE_TYPE")
-            .or_else(|_| std::env::var("S3_STORAGE_TYPE"))
-            .unwrap_or_else(|_| "local".to_owned())
+        let mut storage_type = std::env::var("STORAGE_TYPE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("S3_STORAGE_TYPE")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "local".to_owned())
+            .trim()
             .to_ascii_lowercase();
-        let mount_point = PathBuf::from(
-            std::env::var("STORAGE_MOUNT_POINT")
-                .unwrap_or_else(|_| "/var/supacloud/storage".to_owned()),
-        );
+        if storage_type == "juicefs"
+            && std::env::var("JUICEFS_BACKEND_MODE").ok().is_some_and(|m| {
+                matches!(
+                    m.trim().to_ascii_lowercase().as_str(),
+                    "filesystem" | "fs" | "mount"
+                )
+            })
+        {
+            storage_type = "juicefs-fs".to_owned();
+        }
+        let mount_point = match std::env::var("STORAGE_MOUNT_POINT")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            Some(explicit) => PathBuf::from(explicit),
+            None => {
+                let canonical = PathBuf::from("/var/supacloud/storage");
+                let legacy = PathBuf::from("/data/storage");
+                if !canonical.exists() && legacy.exists() {
+                    legacy
+                } else {
+                    canonical
+                }
+            }
+        };
         let default_s3 = format!("{}://127.0.0.1:9000", ["ht", "tp"].concat());
-        let s3_endpoint = std::env::var("S3_ENDPOINT")
+        let external = storage_type == "external";
+        let raw_s3_ep = if external {
+            std::env::var("EXTERNAL_S3_ENDPOINT")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    std::env::var("S3_ENDPOINT")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+        } else {
+            std::env::var("S3_ENDPOINT")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        };
+        let s3_endpoint = raw_s3_ep
             .unwrap_or(default_s3)
+            .trim()
             .trim_end_matches('/')
             .to_owned();
+        let s3_bucket = (if external {
+            std::env::var("EXTERNAL_S3_BUCKET")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        })
+        .or_else(|| {
+            std::env::var("S3_BUCKET")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
+        let s3_prefix = (if external {
+            std::env::var("EXTERNAL_S3_PREFIX")
+                .ok()
+                .map(|s| s.trim().trim_matches('/').to_owned())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        })
+        .or_else(|| {
+            std::env::var("S3_PREFIX")
+                .ok()
+                .map(|s| s.trim().trim_matches('/').to_owned())
+                .filter(|s| !s.is_empty())
+        });
         let bind_enabled = std::env::var("DATA_GATEWAY_BIND_STORAGE_PORT")
             .map(|v| v != "false" && v != "0")
             .unwrap_or(false);
@@ -78,16 +153,22 @@ impl StorageDataPlaneConfig {
             storage_type,
             mount_point,
             s3_endpoint,
+            s3_bucket,
+            s3_prefix,
             compat_bind_port,
             compat_bind_host,
             allow_dbless_test_mode: false,
         }
     }
 
+    /// Upstream `install.sh` deploys `juicefs` as JuiceFS S3 Gateway (`juicefs gateway ... :9000`),
+    /// which speaks S3 over `S3_ENDPOINT` rather than mounting a local POSIX directory.
+    /// Explicit POSIX mount deployments use `local`/`file`/`fs`/`filesystem` or `juicefs-fs`
+    /// (or `JUICEFS_BACKEND_MODE=filesystem`).
     pub fn is_filesystem_backend(&self) -> bool {
         matches!(
             self.storage_type.as_str(),
-            "local" | "juicefs" | "file" | "fs" | "filesystem"
+            "local" | "file" | "fs" | "filesystem" | "juicefs-fs" | "juicefs-mount"
         )
     }
 }
@@ -207,53 +288,106 @@ fn sanitize_bucket_and_rel_key<'a>(bucket: &str, object_key: &'a str) -> Option<
     Some(rel)
 }
 
-/// Opens a capability-confined regular file inside `{mount_point}/supacloud-{project_ref}/{bucket}/{object_key}`
+/// Returns candidate per-tenant storage directory names in priority order:
+/// 1. `supacloud-<ref_hyphen>` (current native Rust layout)
+/// 2. `supa-<ref_hyphen>` (legacy layout from Bun Management API & `s3_manager.sh`)
+/// 3. `supa-<ref>` (if `project_ref` contained `_`)
+pub fn tenant_storage_dir_candidates(project_ref: &str) -> Vec<String> {
+    let hyphenated = project_ref.replace('_', "-");
+    let mut out = vec![
+        format!("supacloud-{hyphenated}"),
+        format!("supa-{hyphenated}"),
+    ];
+    let raw_legacy = format!("supa-{project_ref}");
+    if !out.contains(&raw_legacy) {
+        out.push(raw_legacy);
+    }
+    out
+}
+
+fn open_confined_object_file_with_dir(
+    mount_point: &StdPath,
+    project_ref: &str,
+    bucket: &str,
+    object_key: &str,
+) -> Option<(String, std::fs::File, u64, Option<SystemTime>)> {
+    let rel = sanitize_bucket_and_rel_key(bucket, object_key)?;
+    let root_dir = open_confined_root(mount_point).ok()?;
+    let leaf = rel.file_name()?;
+
+    'candidates: for tenant_dir_name in tenant_storage_dir_candidates(project_ref) {
+        let tenant_meta = match root_dir.symlink_metadata(StdPath::new(&tenant_dir_name)) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        if tenant_meta.file_type().is_symlink() || !tenant_meta.is_dir() {
+            return None;
+        }
+        let tenant_dir = root_dir.open_dir(StdPath::new(&tenant_dir_name)).ok()?;
+        let bucket_meta = match tenant_dir.symlink_metadata(StdPath::new(bucket)) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        if bucket_meta.file_type().is_symlink() || !bucket_meta.is_dir() {
+            return None;
+        }
+        let mut cur = tenant_dir.open_dir(StdPath::new(bucket)).ok()?;
+        if let Some(parent) = rel.parent() {
+            for comp in parent.components() {
+                let Component::Normal(seg) = comp else {
+                    return None;
+                };
+                let meta = match cur.symlink_metadata(StdPath::new(seg)) {
+                    Ok(m) => m,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue 'candidates,
+                    Err(_) => return None,
+                };
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return None;
+                }
+                cur = cur.open_dir(StdPath::new(seg)).ok()?;
+            }
+        }
+        let leaf_meta = match cur.symlink_metadata(StdPath::new(leaf)) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        if leaf_meta.file_type().is_symlink() || !leaf_meta.is_file() {
+            return None;
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        }
+        let cap_file = cur.open_with(StdPath::new(leaf), &opts).ok()?;
+        let std_file = cap_file.into_std();
+        let std_meta = std_file.metadata().ok()?;
+        if !std_meta.is_file() {
+            return None;
+        }
+        let modified = std_meta.modified().ok();
+        return Some((tenant_dir_name, std_file, std_meta.len(), modified));
+    }
+    None
+}
+
+/// Opens a capability-confined regular file inside `{mount_point}/{supacloud|supa}-{project_ref}/{bucket}/{object_key}`
 /// via `cap-std::fs::Dir` (`openat2` / `RESOLVE_BENEATH` + `O_NOFOLLOW`), eliminating intermediate-directory
-/// symlink TOCTOU escapes.
+/// symlink TOCTOU escapes while transparently falling back to legacy `supa-<ref>` tenant directories.
 pub fn open_confined_object_file(
     mount_point: &StdPath,
     project_ref: &str,
     bucket: &str,
     object_key: &str,
 ) -> Option<(std::fs::File, u64, Option<SystemTime>)> {
-    let rel = sanitize_bucket_and_rel_key(bucket, object_key)?;
-    let root_dir = open_confined_root(mount_point).ok()?;
-    let tenant_dir_name = format!("supacloud-{}", project_ref.replace('_', "-"));
-    let bucket_rel = PathBuf::from(tenant_dir_name).join(bucket);
-    let bucket_dir = root_dir.open_dir(&bucket_rel).ok()?;
-
-    let mut cur = bucket_dir;
-    if let Some(parent) = rel.parent() {
-        for comp in parent.components() {
-            let Component::Normal(seg) = comp else {
-                return None;
-            };
-            let meta = cur.symlink_metadata(StdPath::new(seg)).ok()?;
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return None;
-            }
-            cur = cur.open_dir(StdPath::new(seg)).ok()?;
-        }
-    }
-    let leaf = rel.file_name()?;
-    let leaf_meta = cur.symlink_metadata(StdPath::new(leaf)).ok()?;
-    if leaf_meta.file_type().is_symlink() || !leaf_meta.is_file() {
-        return None;
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-    }
-    let cap_file = cur.open_with(StdPath::new(leaf), &opts).ok()?;
-    let std_file = cap_file.into_std();
-    let std_meta = std_file.metadata().ok()?;
-    if !std_meta.is_file() {
-        return None;
-    }
-    let modified = std_meta.modified().ok();
-    Some((std_file, std_meta.len(), modified))
+    let (_, file, len, modified) =
+        open_confined_object_file_with_dir(mount_point, project_ref, bucket, object_key)?;
+    Some((file, len, modified))
 }
 
 pub fn resolve_confined_object_path(
@@ -263,14 +397,10 @@ pub fn resolve_confined_object_path(
     object_key: &str,
 ) -> Option<PathBuf> {
     let rel = sanitize_bucket_and_rel_key(bucket, object_key)?;
-    let _ = open_confined_object_file(mount_point, project_ref, bucket, object_key)?;
+    let (matched_tenant_dir, _, _, _) =
+        open_confined_object_file_with_dir(mount_point, project_ref, bucket, object_key)?;
     let base_mount = std::fs::canonicalize(mount_point).ok()?;
-    Some(
-        base_mount
-            .join(format!("supacloud-{}", project_ref.replace('_', "-")))
-            .join(bucket)
-            .join(rel),
-    )
+    Some(base_mount.join(matched_tenant_dir).join(bucket).join(rel))
 }
 
 pub fn parse_byte_range(range_hdr: &str, total_len: u64) -> Option<(u64, u64)> {
@@ -401,9 +531,20 @@ pub async fn try_direct_public_object_stream(
         return None;
     }
 
-    let pool = state.pgredis.checkout_raw_tenant_pool(project_ref).await?;
-    let client = pool.get().await.ok()?;
-    let row = client
+    let pool = crate::storage_engine::checkout_tenant_pool_opt(state, project_ref).await?;
+    let mut client = pool.get().await.ok()?;
+    let tx = client.transaction().await.ok()?;
+    let _ = tx
+        .query(
+            "SELECT CASE
+                      WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'service_role') THEN ''
+                      WHEN pg_has_role(current_user, 'service_role', 'SET') THEN set_config('role', 'service_role', true)
+                      ELSE ''
+                    END",
+            &[],
+        )
+        .await;
+    let row = tx
         .query_opt(
             "SELECT b.public,
                     o.id::text,
@@ -419,6 +560,7 @@ pub async fn try_direct_public_object_stream(
         )
         .await
         .ok()??;
+    let _ = tx.commit().await;
     let is_public: bool = row.try_get(0).unwrap_or(false);
     if !is_public {
         return None;
@@ -746,5 +888,133 @@ mod tests {
             )
             .is_none());
         }
+    }
+
+    #[test]
+    fn juicefs_defaults_to_s3_backend_and_legacy_supa_prefix_fallback_respects_confinement() {
+        let jfs_s3 = StorageDataPlaneConfig {
+            storage_type: "juicefs".to_owned(),
+            mount_point: PathBuf::from("/var/supacloud/storage"),
+            s3_endpoint: "http://127.0.0.1:9000".to_owned(),
+            s3_bucket: None,
+            s3_prefix: None,
+            compat_bind_port: None,
+            compat_bind_host: "127.0.0.1".to_owned(),
+            allow_dbless_test_mode: false,
+        };
+        assert!(!jfs_s3.is_filesystem_backend());
+
+        let jfs_fs = StorageDataPlaneConfig {
+            storage_type: "juicefs-fs".to_owned(),
+            ..jfs_s3.clone()
+        };
+        assert!(jfs_fs.is_filesystem_backend());
+
+        let local_fs = StorageDataPlaneConfig {
+            storage_type: "local".to_owned(),
+            ..jfs_s3
+        };
+        assert!(local_fs.is_filesystem_backend());
+
+        let dir = tempdir().unwrap();
+        let legacy_bucket = dir
+            .path()
+            .join("supa-vxmnblbzsxzutzrjntyu/public-assets/docs");
+        std::fs::create_dir_all(&legacy_bucket).unwrap();
+        std::fs::write(legacy_bucket.join("old.pdf"), b"legacy-pdf").unwrap();
+
+        let resolved_legacy = resolve_confined_object_path(
+            dir.path(),
+            "vxmnblbzsxzutzrjntyu",
+            "public-assets",
+            "docs/old.pdf",
+        )
+        .expect("legacy supa-<ref> object must resolve");
+        assert!(resolved_legacy
+            .to_string_lossy()
+            .contains("supa-vxmnblbzsxzutzrjntyu"));
+
+        // When migrated/overwritten in supacloud-<ref>, primary directory wins
+        let new_bucket = dir
+            .path()
+            .join("supacloud-vxmnblbzsxzutzrjntyu/public-assets/docs");
+        std::fs::create_dir_all(&new_bucket).unwrap();
+        std::fs::write(new_bucket.join("old.pdf"), b"migrated-new-pdf").unwrap();
+        let (_, len, _) = open_confined_object_file(
+            dir.path(),
+            "vxmnblbzsxzutzrjntyu",
+            "public-assets",
+            "docs/old.pdf",
+        )
+        .unwrap();
+        assert_eq!(len, b"migrated-new-pdf".len() as u64);
+
+        #[cfg(unix)]
+        {
+            let outside = tempdir().unwrap();
+            std::fs::write(outside.path().join("escape.pdf"), b"secret").unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("escape.pdf"),
+                legacy_bucket.join("sym.pdf"),
+            )
+            .unwrap();
+            assert!(open_confined_object_file(
+                dir.path(),
+                "vxmnblbzsxzutzrjntyu",
+                "public-assets",
+                "docs/sym.pdf",
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
+    fn tenant_storage_dsn_extraction_supports_pgrst_db_uri_and_postrust_conf() {
+        let dir = tempdir().unwrap();
+        let ref_env = "projpgrst12345678901";
+        std::fs::write(
+            dir.path().join(format!("{ref_env}.env")),
+            "PGRST_DB_URI=\"postgres://authenticator_projpgrst12345678901:sec@127.0.0.1:5432/supa_projpgrst12345678901\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::storage_engine::physical::extract_tenant_storage_db_dsn(dir.path(), ref_env)
+                .as_deref(),
+            Some("postgres://authenticator_projpgrst12345678901:sec@127.0.0.1:5432/supa_projpgrst12345678901")
+        );
+
+        let ref_conf = "projconf123456789012";
+        let conf_sub = dir.path().join(format!("{ref_conf}_postrust.d"));
+        std::fs::create_dir_all(&conf_sub).unwrap();
+        std::fs::write(
+            conf_sub.join("rev1.conf"),
+            "db-schemas = \"public, storage\"\ndb-uri = \"postgres://authenticator_projconf123456789012:pw@127.0.0.1:5432/supa_projconf123456789012\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                format!("{ref_conf}_postrust.d/rev1.conf"),
+                dir.path().join(format!("{ref_conf}_postrust.current")),
+            )
+            .unwrap();
+            assert_eq!(
+                crate::storage_engine::physical::extract_tenant_storage_db_dsn(
+                    dir.path(),
+                    ref_conf
+                )
+                .as_deref(),
+                Some("postgres://authenticator_projconf123456789012:pw@127.0.0.1:5432/supa_projconf123456789012")
+            );
+        }
+
+        assert_eq!(
+            crate::storage_engine::physical::rebind_postgres_dsn_database(
+                "postgresql://postgres:secret@127.0.0.1:5432/supacloud_meta",
+                "supa_projpgrst12345678901"
+            )
+            .as_deref(),
+            Some("postgresql://postgres:secret@127.0.0.1:5432/supa_projpgrst12345678901")
+        );
     }
 }

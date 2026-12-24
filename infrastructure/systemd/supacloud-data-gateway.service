@@ -14,7 +14,9 @@ Environment=DATA_GATEWAY_PORT=9112
 Environment=DATA_GATEWAY_BIND_STORAGE_PORT=true
 Environment=STORAGE_DATA_PLANE_PORT=9108
 Environment=PGREDIS_RUNTIME_TENANTS_DIR=/etc/supabase/pgredis-tenants
+Environment=TENANT_CONFIG_DIR=/etc/supabase/tenants
 Environment=SUPACLOUD_STATE_DIR=/var/lib/supacloud/runtime
+Environment=SUPACLOUD_TUS_SPOOL_DIR=/var/lib/supacloud/tus-spool
 Environment=WORKER_SUPERVISOR_UDS_PATH=/run/supacloud/worker-supervisor.sock
 EnvironmentFile=-/etc/supabase/data-gateway.env
 ExecStartPre=/bin/sh -ec 'test -x "$${DATA_GATEWAY_BINARY}"'
@@ -28,7 +30,10 @@ NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=true
 PrivateTmp=true
-CapabilityBoundingSet=
+# Retain DAC read/override so UID 0 can read 0600 non-root tenant configs
+# (/etc/supabase/tenants/*.env, *.conf, pgredis-tenants/*_pgredis.env) and
+# access filesystem storage mounts without keeping setuid/sys_admin/net_admin.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
 MemoryHigh=256M
 MemoryMax=512M
 

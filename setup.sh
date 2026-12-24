@@ -250,16 +250,32 @@ download_binaries() {
             local management_release
             management_release=$(supacloud_fetch_component_release management-api \
                 "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" \
-                "$BIN_NAME" web-console-build.tar.gz "$EDGE_GATEWAY_BIN_NAME" \
+                "$BIN_NAME" "$EDGE_GATEWAY_BIN_NAME" \
                 "$IMAGE_BIN_NAME" "$REALTIME_GATEWAY_BIN_NAME") || {
                 log_error "No verified Management API release contains all required artifacts"
                 return 1
             }
             supacloud_download_release_asset "$management_release" "$BIN_NAME" "dist/${BIN_NAME}" binary || return 1
-            supacloud_download_release_asset "$management_release" web-console-build.tar.gz "dist/web-console-build.tar.gz" tar || return 1
             supacloud_download_release_asset "$management_release" "$EDGE_GATEWAY_BIN_NAME" "dist/${EDGE_GATEWAY_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$IMAGE_BIN_NAME" "dist/${IMAGE_BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" "$REALTIME_GATEWAY_BIN_NAME" "dist/${REALTIME_GATEWAY_BIN_NAME}" binary || return 1
+
+            local web_console_release=""
+            if [[ -n "${SUPACLOUD_WEB_CONSOLE_VERSION:-}" || "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" == "latest" ]]; then
+                log_info "Resolving the verified Web Console component release..."
+                web_console_release=$(supacloud_fetch_component_release web-console \
+                    "${SUPACLOUD_WEB_CONSOLE_VERSION:-latest}" web-console-build.tar.gz 2>/dev/null || true)
+                if [[ -z "$web_console_release" && -n "${SUPACLOUD_WEB_CONSOLE_VERSION:-}" ]]; then
+                    log_error "No verified Web Console release matches SUPACLOUD_WEB_CONSOLE_VERSION=${SUPACLOUD_WEB_CONSOLE_VERSION}"
+                    return 1
+                fi
+            fi
+            if [[ -n "$web_console_release" ]]; then
+                supacloud_download_release_asset "$web_console_release" web-console-build.tar.gz "dist/web-console-build.tar.gz" tar || return 1
+            else
+                log_info "Falling back to Web Console archive bundled in verified Management API release..."
+                supacloud_download_release_asset "$management_release" web-console-build.tar.gz "dist/web-console-build.tar.gz" tar || return 1
+            fi
 
             log_info "Resolving the verified Edge Runtime component release..."
             local edge_release

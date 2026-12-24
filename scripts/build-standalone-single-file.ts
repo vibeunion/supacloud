@@ -477,18 +477,82 @@ try {
   runChecked(packCmd, repoRoot);
 
   // 4. Re-link final single-file Rust binary with SCR1 embedded in `.rodata`
-  const finalBuildCmd = ["cargo", "build", "--release", "-p", "supacloud-standalone"];
-  if (rustTarget) {
-    finalBuildCmd.push("--target", rustTarget);
+  const effectiveRustTarget =
+    rustTarget ??
+    (platform() === "linux"
+      ? arch() === "arm64"
+        ? "aarch64-unknown-linux-gnu"
+        : "x86_64-unknown-linux-gnu"
+      : undefined);
+  const zigMode = (process.env["SUPACLOUD_USE_ZIGBUILD"] ?? "auto").trim().toLowerCase();
+  const glibcVersion = (process.env["SUPACLOUD_GLIBC_VERSION"] || "2.28").trim();
+  const isLinuxGnuTarget = Boolean(
+    effectiveRustTarget && /-unknown-linux-gnu(?:\.\d+\.\d+)?$/.test(effectiveRustTarget),
+  );
+  const hasZigToolchain = Boolean(Bun.which("cargo-zigbuild") && Bun.which("zig"));
+  let useZigbuild = false;
+  if (isLinuxGnuTarget) {
+    if (["true", "1", "yes", "on"].includes(zigMode)) {
+      if (!hasZigToolchain) {
+        throw new Error(
+          "SUPACLOUD_USE_ZIGBUILD=true requires both cargo-zigbuild and zig on PATH",
+        );
+      }
+      useZigbuild = true;
+    } else if (zigMode === "auto") {
+      useZigbuild = hasZigToolchain;
+    } else if (!["false", "0", "no", "off"].includes(zigMode)) {
+      throw new Error(
+        `Invalid SUPACLOUD_USE_ZIGBUILD='${zigMode}' (expected auto|true|false)`,
+      );
+    }
   }
-  console.log("[4/4] Linking final self-contained single-file SupaCloud binary...");
-  runChecked(finalBuildCmd, cratesDir, {
-    SUPACLOUD_EMBED_RUNTIME_BUNDLE: bundlePath,
-  });
 
-  const builtBin = rustTarget
-    ? join(cargoTargetDir, rustTarget, "release", `supacloud-standalone${exeExt}`)
-    : join(cargoTargetDir, "release", `supacloud-standalone${exeExt}`);
+  const baseRustTarget = effectiveRustTarget?.replace(/\.\d+\.\d+$/, "");
+  const finalBuildCmd = useZigbuild
+    ? [
+        "cargo",
+        "zigbuild",
+        "--release",
+        "-p",
+        "supacloud-standalone",
+        "--target",
+        /\.\d+\.\d+$/.test(effectiveRustTarget!)
+          ? effectiveRustTarget!
+          : `${effectiveRustTarget!}.${glibcVersion}`,
+      ]
+    : [
+        "cargo",
+        "build",
+        "--release",
+        "-p",
+        "supacloud-standalone",
+        ...(rustTarget ? ["--target", rustTarget] : []),
+      ];
+  const finalBuildEnv: NodeJS.ProcessEnv = {
+    SUPACLOUD_EMBED_RUNTIME_BUNDLE: bundlePath,
+  };
+  if (useZigbuild) {
+    // Prevent host GCC linker overrides from bypassing cargo-zigbuild's glibc-pinned zig cc wrapper.
+    delete process.env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"];
+    delete process.env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"];
+  }
+  console.log(
+    `[4/4] Linking final self-contained single-file SupaCloud binary${
+      useZigbuild ? ` (cargo-zigbuild glibc ${glibcVersion})` : ""
+    }...`,
+  );
+  runChecked(finalBuildCmd, cratesDir, finalBuildEnv);
+
+  const builtBin =
+    useZigbuild || rustTarget
+      ? join(
+          cargoTargetDir,
+          (useZigbuild ? baseRustTarget : rustTarget)!,
+          "release",
+          `supacloud-standalone${exeExt}`,
+        )
+      : join(cargoTargetDir, "release", `supacloud-standalone${exeExt}`);
 
   mkdirSync(dirname(outPath), { recursive: true });
   copyFileSync(builtBin, outPath);

@@ -25,7 +25,7 @@ export const RELEASE_BUNDLE_SIZE_LIMITS = {
   total: 384 * MEBIBYTE,
 } as const;
 
-export type ReleaseComponent = "management-api" | "edge-runtime";
+export type ReleaseComponent = "management-api" | "edge-runtime" | "web-console";
 
 const RELEASE_ASSETS: Record<ReleaseComponent, readonly string[]> = {
   "management-api": [
@@ -58,6 +58,10 @@ const RELEASE_ASSETS: Record<ReleaseComponent, readonly string[]> = {
     "supacloud-edge-runtime-linux-arm64",
     "supacloud-edge-runtime-macos-amd64",
     "supacloud-edge-runtime-macos-arm64",
+  ],
+  "web-console": [
+    "SHA256SUMS",
+    "web-console-build.tar.gz",
   ],
 };
 
@@ -127,7 +131,9 @@ export function releaseAssetSizeLimit(component: ReleaseComponent, name: string)
   if (name === "SHA256SUMS") {
     return RELEASE_BUNDLE_SIZE_LIMITS.checksums;
   }
-  if (name === "web-console-build.tar.gz") return RELEASE_BUNDLE_SIZE_LIMITS.webConsole;
+  if (name === "web-console-build.tar.gz" || component === "web-console") {
+    return RELEASE_BUNDLE_SIZE_LIMITS.webConsole;
+  }
   if (name.startsWith("supacloud-edge-gateway-")) return RELEASE_BUNDLE_SIZE_LIMITS.edgeGateway;
   return component === "management-api"
     ? RELEASE_BUNDLE_SIZE_LIMITS.managementBinary

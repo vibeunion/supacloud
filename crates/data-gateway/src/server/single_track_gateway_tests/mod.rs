@@ -125,6 +125,8 @@ fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGa
             storage_type: "s3".to_owned(),
             mount_point: tmp.path().join("storage"),
             s3_endpoint: format!("{}://127.0.0.1:9", "http"),
+            s3_bucket: None,
+            s3_prefix: None,
             compat_bind_port: None,
             compat_bind_host: "127.0.0.1".to_owned(),
             allow_dbless_test_mode: true,

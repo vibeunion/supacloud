@@ -181,7 +181,7 @@ pub fn render_systemd_service_units(
             "supacloud-data-gateway.service",
             "SupaCloud Multi-Tenant PG18 Data Gateway",
             "supacloud-data-gateway",
-            "management-api.env",
+            "data-gateway.env",
         ),
         (
             "supacloud-realtime-gateway.service",
@@ -198,10 +198,27 @@ pub fn render_systemd_service_units(
     ];
 
     for (unit_name, desc, bin_name, env_file) in services {
+        let extra_env_file = if env_file == "data-gateway.env" {
+            format!(
+                "EnvironmentFile=-{}\n",
+                etc_dir.join("management-api.env").display()
+            )
+        } else {
+            String::new()
+        };
+        let (extra_service_lines, extra_rw_paths) = if unit_name == "supacloud-data-gateway.service"
+        {
+            (
+                    "Environment=SUPACLOUD_TUS_SPOOL_DIR=/var/lib/supacloud/tus-spool\nCapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE\n",
+                    " -/var/supacloud -/data/storage",
+                )
+        } else {
+            ("", "")
+        };
         let unit_body = format!(
             "[Unit]\nDescription={desc}\nAfter=network-online.target postgresql.service\nWants=network-online.target\n\n\
-             [Service]\nType=simple\nEnvironmentFile=-{}\nExecStart={}\nRestart=always\nRestartSec=2s\n\
-             NoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nReadWritePaths={} /var/lib/supacloud /var/log/supacloud\n\n\
+             [Service]\nType=simple\n{extra_env_file}EnvironmentFile=-{}\nExecStart={}\nRestart=always\nRestartSec=2s\n\
+             NoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\n{extra_service_lines}ReadWritePaths={} /var/lib/supacloud /var/log/supacloud{extra_rw_paths}\n\n\
              [Install]\nWantedBy=multi-user.target\n",
             etc_dir.join(env_file).display(),
             bin_dir.join(bin_name).display(),
@@ -610,6 +627,10 @@ mod tests {
         );
         assert!(units.contains_key("supacloud-edge-supervisor.service"));
         assert!(units["supacloud.service"].contains("NoNewPrivileges=true"));
+        assert!(units["supacloud-data-gateway.service"]
+            .contains("Environment=SUPACLOUD_TUS_SPOOL_DIR=/var/lib/supacloud/tus-spool"));
+        assert!(units["supacloud-data-gateway.service"]
+            .contains("CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE"));
 
         let bin_file = dir.path().join("supacloud-data-gateway");
         fs::write(&bin_file, b"elf-binary-payload").unwrap();
