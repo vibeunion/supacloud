@@ -63,6 +63,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          fetch-tags: true
+
+      - name: Reject release version regressions
+        run: node .github/scripts/check-release-version-monotonic.mjs
 
       - name: Check whether this is the exact release merge
         if: ${{ inputs.recover_management_tag == '' && inputs.recover_edge_runtime_tag == '' && inputs.recover_web_console_tag == '' && inputs.recover_elysia != true && inputs.recover_query != true }}
@@ -169,7 +173,7 @@ jobs:
           if [[ "$RELEASE_ACTION_OUTCOME" == "failure" ]]; then
             git fetch origin --tags
           fi
-          node --test .github/scripts/resolve-release-outputs.test.mjs .github/scripts/validate-release-identity.test.mjs .github/scripts/wait-for-npm-tarball.test.mjs .github/scripts/verify-npm-release-graph.test.mjs .github/scripts/recover-web-console-release.test.mjs
+          node --test .github/scripts/resolve-release-outputs.test.mjs .github/scripts/validate-release-identity.test.mjs .github/scripts/wait-for-npm-tarball.test.mjs .github/scripts/verify-npm-release-graph.test.mjs .github/scripts/recover-web-console-release.test.mjs .github/scripts/check-release-version-monotonic.test.mjs
           node .github/scripts/resolve-release-outputs.mjs
 
   publish-management-api-binaries:
