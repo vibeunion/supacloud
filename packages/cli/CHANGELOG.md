@@ -14,6 +14,18 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.158.0](https://github.com/vibeunion/supacloud/compare/cli-v0.157.3...cli-v0.158.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,sdk,control-bff:** deprecate legacy compatibility shims and add SC9006-SC9009 governance ([#3481](https://github.com/vibeunion/supacloud/issues/3481)) ([ef46082](https://github.com/vibeunion/supacloud/commit/ef46082e227c5038c60097db41d3a1922eb708e4))
+
+
+### Miscellaneous Chores
+
+* release main ([#3475](https://github.com/vibeunion/supacloud/issues/3475)) ([6820b3f](https://github.com/vibeunion/supacloud/commit/6820b3f3cef265e52aed4890f546c74e14ac8b1b))
+
 ## [0.157.3](https://github.com/vibeunion/supacloud/compare/cli-v0.157.2...cli-v0.157.3) (2026-12-24)
 
 

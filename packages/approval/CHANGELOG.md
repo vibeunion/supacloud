@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/vibeunion/supacloud/compare/approval-v0.4.0...approval-v0.5.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,sdk,control-bff:** deprecate legacy compatibility shims and add SC9006-SC9009 governance ([#3481](https://github.com/vibeunion/supacloud/issues/3481)) ([ef46082](https://github.com/vibeunion/supacloud/commit/ef46082e227c5038c60097db41d3a1922eb708e4))
+
 ## [0.4.0](https://github.com/vibeunion/supacloud/compare/approval-v0.3.1...approval-v0.4.0) (2026-12-21)
 
 

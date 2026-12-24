@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.46.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.45.0...delivery-v0.46.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,sdk,control-bff:** deprecate legacy compatibility shims and add SC9006-SC9009 governance ([#3481](https://github.com/vibeunion/supacloud/issues/3481)) ([ef46082](https://github.com/vibeunion/supacloud/commit/ef46082e227c5038c60097db41d3a1922eb708e4))
+* **image:** replace ONNX with pure-Rust candle safetensors, static musl release, and split optional pdfium ([#3478](https://github.com/vibeunion/supacloud/issues/3478)) ([191a9de](https://github.com/vibeunion/supacloud/commit/191a9deb19fbcea2faaf6e349b7d8e15d4ac08c8))
+
 ## [0.45.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.44.0...delivery-v0.45.0) (2026-12-24)
 
 
