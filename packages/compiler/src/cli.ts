@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
+import { resolveDefaultAspects } from "./default-aspects";
 import { evaluateDeprecationLifecycle, getDeprecationEntry } from "./deprecations";
 import { startStdioContentMapperServer } from "./content-mapper";
 import { compileDataCatalog, parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
@@ -788,6 +789,28 @@ async function run(): Promise<void> {
     ...(preset ? { moduleBoundaryPreset: preset } : {}),
   };
 
+  const analyzeWovenCliGraph = async () => {
+    const raw = await analyzeProject(
+      resolvedRoot,
+      compileDefaults.include,
+      undefined,
+      undefined,
+      compileDefaults.effect,
+      resolvedOut,
+    );
+    const woven = await resolveDefaultAspects(
+      raw,
+      compileDefaults.defaultAspects,
+      resolvedRoot,
+      compileDefaults.aspectPolicies,
+      compileDefaults.aspectRules,
+    );
+    return {
+      ...woven.graph,
+      diagnostics: [...(woven.graph.diagnostics ?? []), ...woven.diagnostics],
+    };
+  };
+
   const loadCliCatalog = async (autoDiscover: boolean): Promise<DataCatalogDocument | undefined> => {
     const projectRoot = dirname(compileDefaults.outDir) === compileDefaults.rootDir
       ? compileDefaults.rootDir
@@ -973,7 +996,7 @@ async function run(): Promise<void> {
     await handle.ready;
     await new Promise<void>(() => undefined);
   } else if (command === "graph") {
-    const graph = await analyzeProject(resolvedRoot);
+    const graph = await analyzeWovenCliGraph();
     if (json) console.log(JSON.stringify(graph, null, 2));
     else console.log(formatGraph(graph));
   } else if (command === "health-graph") {
@@ -992,7 +1015,7 @@ async function run(): Promise<void> {
       process.exit(1);
     }
     try {
-      const graph = await analyzeProject(resolvedRoot);
+      const graph = await analyzeWovenCliGraph();
       const explanation = explainGraph(graph, query);
       if (json) console.log(JSON.stringify({ subject: query, explanation }, null, 2));
       else console.log(explanation);
@@ -1001,7 +1024,7 @@ async function run(): Promise<void> {
       process.exit(1);
     }
   } else if (command === "dev-context") {
-    const graph = await analyzeProject(resolvedRoot);
+    const graph = await analyzeWovenCliGraph();
     const context = createApplicationDevelopmentContext(graph);
     if (json) console.log(JSON.stringify(context, null, 2));
     else console.log(formatApplicationDevelopmentContext(context));
@@ -1084,7 +1107,7 @@ async function run(): Promise<void> {
   } else if (command === "aot") {
     try {
       const [graph, catalog] = await Promise.all([
-        analyzeProject(resolvedRoot, compileDefaults.include, undefined, undefined, compileDefaults.effect, resolvedOut),
+        analyzeWovenCliGraph(),
         loadCliCatalog(true),
       ]);
       const report = inspectAotTrustReport(graph, {

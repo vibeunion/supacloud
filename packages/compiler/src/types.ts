@@ -392,6 +392,20 @@ export type DiagnosticFix =
       policyId: string;
     }
   | {
+      type: "remove_fabric_weave_rule";
+      targetFile: string;
+      policyId: string;
+      fabricId: string;
+      targetModule?: string;
+    }
+  | {
+      type: "remove_module_import";
+      targetFile: string;
+      targetModule: string;
+      importedModule: string;
+      importedSymbol?: string;
+    }
+  | {
       type: "replace_client_service_role_env";
       targetFile: string;
     }
@@ -923,8 +937,10 @@ export interface FeatureSpecNode {
 
 export interface ModuleFabricImporterNode {
   readonly onlyModules?: string[];
+  readonly forbidModules?: string[];
   readonly onlyModulesWithTags?: string[];
   readonly forbidModulesWithTags?: string[];
+  readonly includeTransitive?: boolean;
   readonly message?: string;
 }
 

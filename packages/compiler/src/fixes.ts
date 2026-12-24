@@ -1,8 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { lstat, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import type { DiagnosticFix } from "./types";
+
+const PROJECT_CONFIG_FILENAMES = new Set([
+  "supacloud.config.ts",
+  "supacloud.config.mts",
+  "supacloud.config.js",
+  "supacloud.config.mjs",
+]);
 
 export interface ApplyDiagnosticFixOptions {
   rootDir?: string;
@@ -25,7 +33,13 @@ export async function applyDiagnosticFix(
   options: ApplyDiagnosticFixOptions = {},
 ): Promise<AppliedDiagnosticFix> {
   if (!fix || typeof fix.targetFile !== "string") throw new Error("Invalid DiagnosticFix");
-  const root = await realpath(options.rootDir ?? process.cwd());
+  const baseRoot = await realpath(options.rootDir ?? process.cwd());
+  const root =
+    PROJECT_CONFIG_FILENAMES.has(fix.targetFile)
+    && !existsSync(resolve(baseRoot, fix.targetFile))
+    && existsSync(resolve(dirname(baseRoot), fix.targetFile))
+      ? await realpath(dirname(baseRoot))
+      : baseRoot;
   const file = resolve(root, fix.targetFile);
   const stat = await lstat(file);
   const resolved = await realpath(file);
@@ -244,6 +258,210 @@ export async function applyDiagnosticFix(
       content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
       break;
     }
+    case "remove_fabric_weave_rule": {
+      const policyId = fix.policyId?.trim();
+      const fabricId = fix.fabricId?.trim();
+      if (!policyId || !fabricId) {
+        throw new Error("Fabric weave fix requires non-empty policyId and fabricId");
+      }
+      const tsSource = source!;
+      if (fabricId.startsWith("module:")) {
+        const targetModName = fix.targetModule?.trim() || fabricId.slice("module:".length);
+        const targetEntry = unique(
+          namedModuleEntries(tsSource).filter(
+            (entry) => entry.name === targetModName || entry.symbolName === targetModName,
+          ),
+          `module '${targetModName}'`,
+        );
+        const fabricProp = property(targetEntry.object, "fabric");
+        if (!fabricProp) {
+          throw new Error(`Module '${targetModName}' does not declare a static fabric property`);
+        }
+        const resolvedFabric = resolveModuleFabricObject(tsSource, fabricProp.initializer);
+        const weaveProp = property(resolvedFabric.object, "weave");
+        if (!weaveProp || !ts.isArrayLiteralExpression(weaveProp.initializer)) {
+          throw new Error(`Module '${targetModName}' fabric.weave must be a static array`);
+        }
+        const { kept, matchCount } = filterWeaveArrayElements(
+          tsSource,
+          weaveProp.initializer,
+          fabricId,
+          policyId,
+        );
+        if (matchCount === 0) {
+          throw new Error(`Fabric weave rule '${policyId}' was not found in module '${targetModName}' fabric`);
+        }
+        if (matchCount > 1) {
+          throw new Error(`Duplicate fabric weave rule '${policyId}' in module '${targetModName}' fabric`);
+        }
+        const hasOtherSections = Boolean(
+          property(resolvedFabric.object, "importers") || property(resolvedFabric.object, "verify"),
+        );
+        if (kept.length === 0 && !hasOtherSections) {
+          if (!resolvedFabric.inline) {
+            throw new Error(
+              `Module '${targetModName}' standalone fabric constant cannot be left empty without importers or verify`,
+            );
+          }
+          const propEdit = removeObjectProperty(original, tsSource, fabricProp);
+          content = original.slice(0, propEdit.start) + propEdit.replacement + original.slice(propEdit.end);
+        } else {
+          const edit = removeOrUpdateObjectArrayProperty(
+            original,
+            tsSource,
+            weaveProp,
+            weaveProp.initializer,
+            kept,
+          );
+          content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
+        }
+      } else {
+        const fabricsProps: ts.PropertyAssignment[] = [];
+        const visitFabrics = (node: ts.Node): void => {
+          if (ts.isObjectLiteralExpression(node)) {
+            for (const member of node.properties) {
+              if (ts.isSpreadAssignment(member) || nameOf(member.name) !== "fabrics") continue;
+              if (!ts.isPropertyAssignment(member)) {
+                throw new Error("fabrics must be a static property assignment");
+              }
+              fabricsProps.push(member);
+            }
+          }
+          ts.forEachChild(node, visitFabrics);
+        };
+        visitFabrics(tsSource);
+        const fabricsProp = unique(fabricsProps, "fabrics property");
+        if (!ts.isArrayLiteralExpression(fabricsProp.initializer)) {
+          throw new Error("fabrics must be a static array");
+        }
+        let targetFabricObj: ts.ObjectLiteralExpression | undefined;
+        let fabricMatchCount = 0;
+        const otherFabricTexts: string[] = [];
+        for (const elem of fabricsProp.initializer.elements) {
+          if (!ts.isObjectLiteralExpression(elem)) {
+            throw new Error("fabrics entries must be static object literals");
+          }
+          const id = stringProperty(elem, "id")?.trim();
+          if (!id) {
+            throw new Error("Each fabrics entry requires a static string 'id'");
+          }
+          if (id === fabricId) {
+            fabricMatchCount += 1;
+            targetFabricObj = elem;
+          } else {
+            otherFabricTexts.push(elem.getText(tsSource));
+          }
+        }
+        if (fabricMatchCount === 0 || !targetFabricObj) {
+          throw new Error(`Fabric '${fabricId}' was not found in fabrics`);
+        }
+        if (fabricMatchCount > 1) {
+          throw new Error(`Duplicate fabric '${fabricId}' in fabrics`);
+        }
+        const weaveProp = property(targetFabricObj, "weave");
+        if (!weaveProp || !ts.isArrayLiteralExpression(weaveProp.initializer)) {
+          throw new Error(`Fabric '${fabricId}' weave must be a static array`);
+        }
+        const { kept, matchCount } = filterWeaveArrayElements(
+          tsSource,
+          weaveProp.initializer,
+          fabricId,
+          policyId,
+        );
+        if (matchCount === 0) {
+          throw new Error(`Fabric weave rule '${policyId}' was not found in fabric '${fabricId}'`);
+        }
+        if (matchCount > 1) {
+          throw new Error(`Duplicate fabric weave rule '${policyId}' in fabric '${fabricId}'`);
+        }
+        const hasVerify = Boolean(property(targetFabricObj, "verify"));
+        if (kept.length === 0 && !hasVerify) {
+          const outerEdit = removeOrUpdateObjectArrayProperty(
+            original,
+            tsSource,
+            fabricsProp,
+            fabricsProp.initializer,
+            otherFabricTexts,
+          );
+          content = original.slice(0, outerEdit.start) + outerEdit.replacement + original.slice(outerEdit.end);
+        } else {
+          const innerEdit = removeOrUpdateObjectArrayProperty(
+            original,
+            tsSource,
+            weaveProp,
+            weaveProp.initializer,
+            kept,
+          );
+          content = original.slice(0, innerEdit.start) + innerEdit.replacement + original.slice(innerEdit.end);
+        }
+      }
+      break;
+    }
+    case "remove_module_import": {
+      const targetModule = fix.targetModule?.trim();
+      const importedModule = fix.importedModule?.trim();
+      const importedSymbol = fix.importedSymbol?.trim();
+      if (!targetModule || !importedModule) {
+        throw new Error("remove_module_import requires non-empty targetModule and importedModule");
+      }
+      const tsSource = source!;
+      const targetEntry = unique(
+        namedModuleEntries(tsSource).filter(
+          (entry) => entry.name === targetModule || entry.symbolName === targetModule,
+        ),
+        `module '${targetModule}'`,
+      );
+      const importsProp = property(targetEntry.object, "imports");
+      if (!importsProp || !ts.isArrayLiteralExpression(importsProp.initializer)) {
+        throw new Error(`Module '${targetModule}' imports must be a static array`);
+      }
+      if (importsProp.initializer.elements.some(ts.isSpreadElement)) {
+        throw new Error("Module imports cannot contain spread elements");
+      }
+      const matchesTargetImport = (expr: ts.Expression): boolean => {
+        if (ts.isIdentifier(expr)) {
+          return expr.text === importedSymbol || expr.text === importedModule;
+        }
+        if (ts.isStringLiteral(expr)) {
+          return expr.text === importedModule || (importedSymbol !== undefined && expr.text === importedSymbol);
+        }
+        if (
+          ts.isCallExpression(expr)
+          && expr.expression.getText(tsSource) === "forwardRef"
+          && expr.arguments[0]
+          && ts.isArrowFunction(expr.arguments[0])
+        ) {
+          const body = expr.arguments[0].body;
+          if (ts.isIdentifier(body)) {
+            return body.text === importedSymbol || body.text === importedModule;
+          }
+        }
+        return false;
+      };
+      const kept: string[] = [];
+      let removedCount = 0;
+      for (const elem of importsProp.initializer.elements) {
+        if (matchesTargetImport(elem)) {
+          removedCount += 1;
+          continue;
+        }
+        kept.push(elem.getText(tsSource));
+      }
+      if (removedCount === 0) {
+        throw new Error(
+          `Import '${importedSymbol ?? importedModule}' was not found in module '${targetModule}' imports`,
+        );
+      }
+      const edit = removeOrUpdateObjectArrayProperty(
+        original,
+        tsSource,
+        importsProp,
+        importsProp.initializer,
+        kept,
+      );
+      content = original.slice(0, edit.start) + edit.replacement + original.slice(edit.end);
+      break;
+    }
     case "replace_client_service_role_env": {
       content = original.replace(/\bSUPABASE_SERVICE_ROLE_KEY\b/g, "SUPABASE_ANON_KEY");
       break;
@@ -337,6 +555,24 @@ function stringProperty(object: ts.ObjectLiteralExpression, key: string): string
   return value && ts.isStringLiteral(value) ? value.text : undefined;
 }
 
+function removeObjectProperty(
+  original: string,
+  tsSource: ts.SourceFile,
+  prop: ts.PropertyAssignment,
+): { readonly start: number; readonly end: number; readonly replacement: string } {
+  let start = prop.getStart(tsSource);
+  let end = prop.end;
+  if (original[end] === ",") end += 1;
+  while (end < original.length && (original[end] === " " || original[end] === "\t")) end += 1;
+  if (original[end] === "\r") end += 1;
+  if (original[end] === "\n") end += 1;
+  const prevNewline = original.lastIndexOf("\n", start - 1);
+  if (prevNewline !== -1 && /^[ \t]*$/.test(original.slice(prevNewline + 1, start))) {
+    start = prevNewline + 1;
+  }
+  return { start, end, replacement: "" };
+}
+
 function removeOrUpdateObjectArrayProperty(
   original: string,
   tsSource: ts.SourceFile,
@@ -345,23 +581,80 @@ function removeOrUpdateObjectArrayProperty(
   kept: readonly string[],
 ): { readonly start: number; readonly end: number; readonly replacement: string } {
   if (kept.length === 0) {
-    let start = prop.getStart(tsSource);
-    let end = prop.end;
-    if (original[end] === ",") end += 1;
-    while (end < original.length && (original[end] === " " || original[end] === "\t")) end += 1;
-    if (original[end] === "\r") end += 1;
-    if (original[end] === "\n") end += 1;
-    const prevNewline = original.lastIndexOf("\n", start - 1);
-    if (prevNewline !== -1 && /^[ \t]*$/.test(original.slice(prevNewline + 1, start))) {
-      start = prevNewline + 1;
-    }
-    return { start, end, replacement: "" };
+    return removeObjectProperty(original, tsSource, prop);
   }
   return {
     start: array.getStart(tsSource),
     end: array.end,
     replacement: `[${kept.join(", ")}]`,
   };
+}
+
+function filterWeaveArrayElements(
+  tsSource: ts.SourceFile,
+  weaveArray: ts.ArrayLiteralExpression,
+  fabricId: string,
+  targetPolicyId: string,
+): { readonly kept: string[]; readonly matchCount: number } {
+  const kept: string[] = [];
+  let matchCount = 0;
+  for (const [idx, elem] of weaveArray.elements.entries()) {
+    if (!ts.isObjectLiteralExpression(elem)) {
+      throw new Error("Fabric weave entries must be static object literals");
+    }
+    const entryId = stringProperty(elem, "id")?.trim() || `${fabricId}#${idx}`;
+    if (entryId === targetPolicyId) {
+      matchCount += 1;
+      continue;
+    }
+    kept.push(elem.getText(tsSource));
+  }
+  return { kept, matchCount };
+}
+
+function unwrapInlineFabricObject(expr: ts.Expression): ts.ObjectLiteralExpression | undefined {
+  let cursor = expr;
+  while (
+    ts.isAsExpression(cursor)
+    || ts.isSatisfiesExpression(cursor)
+    || ts.isParenthesizedExpression(cursor)
+  ) {
+    cursor = cursor.expression;
+  }
+  if (ts.isObjectLiteralExpression(cursor)) return cursor;
+  if (
+    ts.isCallExpression(cursor)
+    && cursor.expression.getText().split(".").pop() === "defineModuleFabric"
+    && cursor.arguments[0]
+  ) {
+    return unwrapInlineFabricObject(cursor.arguments[0]);
+  }
+  return undefined;
+}
+
+function resolveModuleFabricObject(
+  source: ts.SourceFile,
+  initializer: ts.Expression,
+): { readonly object: ts.ObjectLiteralExpression; readonly inline: boolean } {
+  const inlineObj = unwrapInlineFabricObject(initializer);
+  if (inlineObj) {
+    return { object: inlineObj, inline: true };
+  }
+  if (ts.isIdentifier(initializer)) {
+    for (const stmt of source.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === initializer.text && decl.initializer) {
+          const resolved = unwrapInlineFabricObject(decl.initializer);
+          if (resolved) {
+            return { object: resolved, inline: false };
+          }
+        }
+      }
+    }
+  }
+  throw new Error("Module fabric must be a static object literal or defineModuleFabric({...})");
 }
 
 async function replaceProperty(
@@ -391,12 +684,23 @@ function decoratorObject(node: ts.ClassDeclaration, name: string): ts.ObjectLite
   return argument;
 }
 
-function moduleObjects(source: ts.SourceFile): ts.ObjectLiteralExpression[] {
-  const result: ts.ObjectLiteralExpression[] = [];
+interface NamedModuleEntry {
+  readonly name: string | undefined;
+  readonly symbolName: string | undefined;
+  readonly object: ts.ObjectLiteralExpression;
+}
+
+function namedModuleEntries(source: ts.SourceFile): NamedModuleEntry[] {
+  const result: NamedModuleEntry[] = [];
   for (const statement of source.statements) {
     if (ts.isClassDeclaration(statement) && (ts.getDecorators(statement) ?? []).some((item) =>
       ts.isCallExpression(item.expression) && item.expression.expression.getText() === "Module")) {
-      result.push(decoratorObject(statement, "Module"));
+      const obj = decoratorObject(statement, "Module");
+      result.push({
+        name: stringProperty(obj, "name") ?? statement.name?.text,
+        symbolName: statement.name?.text,
+        object: obj,
+      });
     }
     if (ts.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) {
@@ -404,12 +708,22 @@ function moduleObjects(source: ts.SourceFile): ts.ObjectLiteralExpression[] {
         if (call && ts.isCallExpression(call) &&
           ["defineModule", "defineFeatureSlice"].includes(call.expression.getText()) &&
           call.arguments[0] && ts.isObjectLiteralExpression(call.arguments[0])) {
-          result.push(call.arguments[0]);
+          const obj = call.arguments[0];
+          const sym = ts.isIdentifier(declaration.name) ? declaration.name.text : undefined;
+          result.push({
+            name: stringProperty(obj, "name") ?? sym,
+            symbolName: sym,
+            object: obj,
+          });
         }
       }
     }
   }
   return result;
+}
+
+function moduleObjects(source: ts.SourceFile): ts.ObjectLiteralExpression[] {
+  return namedModuleEntries(source).map((entry) => entry.object);
 }
 
 async function importSymbol(source: ts.SourceFile, path: string, symbol: string): Promise<string> {
