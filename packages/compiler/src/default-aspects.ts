@@ -245,6 +245,11 @@ function weaveAspects(
         file: "supacloud.config.ts",
         message: `${ownerLabel} matched conflicting aspectPolicies "${firstPolicyId}" and "${entry.policy.id}" that both weave aspect "${entry.ref.name}".`,
         suggestion: `Narrow match selectors on aspectPolicies "${firstPolicyId}" and "${entry.policy.id}" in supacloud.config.ts so at most one policy weaves "${entry.ref.name}" onto ${ownerLabel}, or consolidate them into a single policy.`,
+        fix: {
+          type: "remove_aspect_policy",
+          targetFile: "supacloud.config.ts",
+          policyId: entry.policy.id,
+        },
       });
     } else {
       seenPolicyByAspect.set(entry.ref.name, entry.policy.id);

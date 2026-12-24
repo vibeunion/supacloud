@@ -255,6 +255,11 @@ export type DiagnosticFix =
       aspect: string;
     }
   | {
+      type: "remove_aspect_policy";
+      targetFile: string;
+      policyId: string;
+    }
+  | {
       type: "replace_client_service_role_env";
       targetFile: string;
     }

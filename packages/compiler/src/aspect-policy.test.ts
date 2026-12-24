@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,8 +8,9 @@ import {
   parseApplicationDevelopmentContext,
 } from "./application-development";
 import { checkProject, compileProject } from "./compile";
-import { compileOptionsFromConfig, defineSupacloudConfig, type SupaCloudConfig } from "./config";
+import { compileOptionsFromConfig, defineSupacloudConfig, loadSupacloudConfig, type SupaCloudConfig } from "./config";
 import { serializedExecutionSnapshot } from "./execution-snapshot";
+import { applyDiagnosticFix } from "./fixes";
 import { writeFixtureProject } from "./fixtures/helpers";
 import { FIXTURE_TSCONFIG, RUNTIME_SOURCE } from "./fixtures/runtime-source";
 import { createIncrementalCompiler } from "./incremental";
@@ -19,6 +20,7 @@ import {
   inspectApplicationAspects,
 } from "./inspect";
 import { renderExpandedStaticPipeline } from "./lsp";
+import { createDiagnosticRepairPlan } from "./repair-plan";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -702,6 +704,11 @@ export class AppModule {}
       code: "aspect-policy-conflict",
       errorCode: "SC4033",
       file: "supacloud.config.ts",
+      fix: {
+        type: "remove_aspect_policy",
+        targetFile: "supacloud.config.ts",
+        policyId: "pci-tag-wide",
+      },
     });
     expect(conflicts[0]?.message).toContain("orders-module-pci");
     expect(conflicts[0]?.message).toContain("pci-tag-wide");
@@ -712,6 +719,92 @@ export class AppModule {}
     const postOrders = conflictResult.graph.modules
       .find((m) => m.name === "orders")?.controllers[0]?.routes.find((r) => r.path === "/");
     expect(postOrders?.aspects?.filter((a) => a.name === "pciTagPolicyAspect")).toHaveLength(2);
+
+    // Verify QuickFix end-to-end against a temporary project supacloud.config.ts without touching repo files
+    const configPath = join(root, "supacloud.config.ts");
+    const initialConfigText = [
+      'import { defineSupacloudConfig } from "@supacloud/compiler";',
+      "",
+      "export default defineSupacloudConfig({",
+      '  governance: "starter",',
+      '  root: "src",',
+      '  outDir: "generated-quickfix",',
+      "  generateClient: false,",
+      "  generateOpenApi: false,",
+      "  generatePermissions: false,",
+      '  typeSafety: { exclude: ["runtime.ts"] },',
+      "  aspectPolicies: [",
+      "    {",
+      '      id: "orders-module-pci",',
+      '      target: "route",',
+      '      aspect: { name: "pciTagPolicyAspect", from: "./src/aspects/policies.ts" },',
+      '      match: { modules: ["orders"] },',
+      "    },",
+      "    {",
+      '      id: "pci-tag-wide",',
+      '      target: "route",',
+      '      aspect: { name: "pciTagPolicyAspect", from: "./src/aspects/policies.ts" },',
+      '      match: { tags: ["tier:pci"] },',
+      "    },",
+      "    {",
+      '      id: "orders-capture-cmd",',
+      '      target: "command",',
+      '      aspect: { name: "captureCommandPolicyAspect", from: "./src/aspects/policies.ts" },',
+      '      match: { operations: ["orders.capture"] },',
+      "    },",
+      "  ],",
+      "  architectureRules: [],",
+      "});",
+      "",
+    ].join("\n");
+    await writeFile(configPath, initialConfigText, "utf8");
+
+    const loadedBefore = await loadSupacloudConfig(root);
+    const beforeFixCompile = await compileProject(compileOptionsFromConfig(loadedBefore, root));
+    const sc4033Diag = beforeFixCompile.diagnostics.find((d) => d.errorCode === "SC4033");
+    expect(sc4033Diag?.fix).toEqual({
+      type: "remove_aspect_policy",
+      targetFile: "supacloud.config.ts",
+      policyId: "pci-tag-wide",
+    });
+    const repairPlan = createDiagnosticRepairPlan([sc4033Diag!]);
+    expect(repairPlan[0]?.readiness).toBe("preview");
+
+    const previewFix = await applyDiagnosticFix(sc4033Diag!.fix!, { rootDir: root });
+    expect(previewFix.changed).toBe(true);
+    expect(await readFile(configPath, "utf8")).toBe(initialConfigText);
+
+    await applyDiagnosticFix(sc4033Diag!.fix!, {
+      rootDir: root,
+      dryRun: false,
+      expectedSourceHash: previewFix.sourceHash,
+    });
+    const updatedConfigText = await readFile(configPath, "utf8");
+    expect(updatedConfigText).not.toContain('"pci-tag-wide"');
+    expect(updatedConfigText).toContain('"orders-module-pci"');
+    expect(updatedConfigText).toContain('"orders-capture-cmd"');
+
+    const loadedAfter = await loadSupacloudConfig(root);
+    const afterFixCompile = await compileProject(compileOptionsFromConfig(loadedAfter, root));
+    expect(afterFixCompile.diagnostics.filter((d) => d.errorCode === "SC4033")).toEqual([]);
+    expect(afterFixCompile.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(afterFixCompile.written.some((p) => p.endsWith("application.ts"))).toBe(true);
+    const fixedPlans = createExecutionPlans(afterFixCompile.graph);
+    expect(fixedPlans.find((p) => p.kind === "route" && p.name === "POST /orders")?.aspectProvenance).toEqual([
+      {
+        name: "pciTagPolicyAspect",
+        binding: "policy",
+        declaredBy: "aspectPolicies",
+        boundary: "route",
+        policyId: "orders-module-pci",
+      },
+      {
+        name: "explicitRouteAspect",
+        binding: "explicit",
+        declaredBy: "route",
+        boundary: "route",
+      },
+    ]);
   });
 
   test("reports SC4011 on supacloud.config.ts when a policy references a missing module or unexported symbol, and invalidates incremental cache on policy changes", async () => {
