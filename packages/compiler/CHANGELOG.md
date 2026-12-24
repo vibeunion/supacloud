@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.97.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.96.0...compiler-v0.97.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,delivery:** complete Phase-6 Metalama convergence (controller/inherited divorce, SC4039 quickfix, LSP hover, contracts ratchet) ([#3469](https://github.com/vibeunion/supacloud/issues/3469)) ([cabe374](https://github.com/vibeunion/supacloud/commit/cabe3747573c8ff2fcf73d178e6442238f34de14))
+
 ## [0.96.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.95.0...compiler-v0.96.0) (2026-12-24)
 
 
