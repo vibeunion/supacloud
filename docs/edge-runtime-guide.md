@@ -113,15 +113,29 @@ tenant-isolation requirements and acceptance plan are documented in
 [Explicit Edge Function Application Lifecycle](./edge-function-lifecycle-proposal.md).
 That document is a proposal, not a supported runtime API.
 
+## AOT / Zero-Eval vs. Bytecode Host Runtime Boundary
+
+SupaCloud enforces a strict split between **generated tenant/application artifacts** (100% zero-eval AOT/FTL JIT compatible) and **isolated host loader workers** (bytecode-only host runtime):
+
+- **Generated Edge Function & Application Delivery Bundles (100% Zero-Eval)**:
+  - All Function bundling entrypoints (`@supacloud/compiler` `bundleEdgeFunction` / `bundle-edge`, `@supacloud/cli` `bundleEdgeFunction`, and `supacloud-edge-runtime bundle-function`) enforce `verifyZeroEval: true` by default (`--legacy-allow-eval` requires an explicit opt-out and stamps `legacyEvalOptOut: true` into artifact/receipt metadata).
+  - All Application Delivery bundles (`@supacloud/compiler` `bundleDeliveryObject`) enforce `disallowEval: true` by default regardless of adapter/host (`legacyAllowRuntimeEval: true` requires explicit opt-out and writes `bundle/legacy-eval-opt-out.json`).
+  - Generated bundles must not emit `eval`, `new Function` / bare `Function(...)`, `node:vm`, dynamic `import(...)`, `bun:ffi`, `process.dlopen`, or runtime prototype monkey patching.
+- **Edge Runtime HTTP Router & CLI (`cli.ts` + `server.ts`, Zero-Eval Static Wiring)**:
+  - `packages/edge-runtime/cli.ts` statically imports `startEdgeRuntimeServer()` from `packages/edge-runtime/server.ts` with zero dynamic `import(...)`, ensuring `--version` and `bundle-function` execute without spawning worker threads, creating runtime directories, or binding network ports, and allowing the HTTP router/CLI control plane to pass zero-eval bundle verification.
+- **Isolated Tenant-Loader Workers & Sandbox (`worker-executor.ts`, `standalone-worker.ts`, `runtime-sandbox.ts`, Bytecode-Only Host Runtime)**:
+  - `worker-executor.ts` and `standalone-worker.ts` run strictly as **bytecode-only host runtime** worker entrypoints (`--compile --bytecode`) whose sole dynamic `await import(...)` loads SHA-256-attested tenant Function bundles at dispatch time.
+  - `runtime-sandbox.ts` runs strictly inside the isolate worker process before user module evaluation to apply Linux `seccomp`/`landlock` native FFI filters (`bun:ffi`) and global capability lockdown (`globalThis.Bun`, `process`, `fetch` egress policy). These host-sandbox primitives are never bundled into generated Function or Application artifacts.
+
 ## Dependency Management
 
-**Edge Runtime dependencies** (Elysia etc.) are declared in `packages/edge-runtime/package.json`.
+**Edge Runtime dependencies** (`@supacloud/host` etc.) are declared in `packages/edge-runtime/package.json`.
 
-The Bun entrypoint is `packages/edge-runtime/server.ts`. Production Release installs render the standalone unit with `/usr/local/bin/supacloud-edge-runtime`; Bun source mode is available only when local installation is explicitly selected with `SUPACLOUD_SETUP_ARTIFACT_MODE=local`.
+The CLI/server entrypoint is `packages/edge-runtime/cli.ts` (which invokes `startEdgeRuntimeServer()` from `packages/edge-runtime/server.ts`). Production Release installs render the standalone unit with `/usr/local/bin/supacloud-edge-runtime`; Bun source mode is available only when local installation is explicitly selected with `SUPACLOUD_SETUP_ARTIFACT_MODE=local`.
 
 **User function dependencies** are bundled with Bun during deployment:
 - `npm:xxx` — Bun native support
-- Local and package imports — resolved by `Bun.build()`
+- Local and package imports — resolved by `Bun.build()` with default zero-eval verification
 
 ## Outbound HTTPS Trust
 

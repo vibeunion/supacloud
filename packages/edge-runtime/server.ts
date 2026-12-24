@@ -235,7 +235,18 @@ const PGREDIS_RUNTIME_ENDPOINT: PgredisRuntimeEndpointConfig | undefined = PGRED
     }
   : undefined;
 
-// Empty clusters and CI environments might not have created the function directory yet; create on startup to prevent crashing before health checks.
+function isPathInside(candidate: string, base: string): boolean {
+  const relative = path.relative(base, candidate);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+if (!isPathInside(FUNCTIONS_DIR, FUNCTIONS_BASE_DIR)) {
+  throw new Error(`EDGE_FUNCTIONS_DIR must be inside EDGE_FUNCTIONS_BASE_DIR`);
+}
+
+// Empty clusters and CI environments might not have created the function directory yet;
+// materialize lazily on server startup or first dispatch so CLI subcommands (`--version`,
+// `bundle-function`) remain side-effect-free when `server.ts` is statically imported.
 async function ensureDir(dir: string): Promise<string> {
   if (AOT_CAPTURE) return dir;
   try {
@@ -246,14 +257,30 @@ async function ensureDir(dir: string): Promise<string> {
   }
 }
 
-const FUNCTIONS_BASE_REALPATH = await ensureDir(FUNCTIONS_BASE_DIR);
-if (
-  !isPathInside(FUNCTIONS_DIR, FUNCTIONS_BASE_DIR) &&
-  !isPathInside(FUNCTIONS_DIR, FUNCTIONS_BASE_REALPATH)
-) {
-  throw new Error(`EDGE_FUNCTIONS_DIR must be inside EDGE_FUNCTIONS_BASE_DIR`);
+let runtimeFunctionDirsPromise: Promise<{ baseRealpath: string; dirRealpath: string }> | null = null;
+
+function ensureRuntimeFunctionDirs(): Promise<{ baseRealpath: string; dirRealpath: string }> {
+  if (!runtimeFunctionDirsPromise) {
+    runtimeFunctionDirsPromise = (async () => {
+      const baseRealpath = await ensureDir(FUNCTIONS_BASE_DIR);
+      if (
+        !isPathInside(FUNCTIONS_DIR, FUNCTIONS_BASE_DIR) &&
+        !isPathInside(FUNCTIONS_DIR, baseRealpath)
+      ) {
+        throw new Error(`EDGE_FUNCTIONS_DIR must be inside EDGE_FUNCTIONS_BASE_DIR`);
+      }
+      const dirRealpath = await ensureDir(FUNCTIONS_DIR);
+      if (!isPathInside(dirRealpath, baseRealpath)) {
+        throw new Error(`EDGE_FUNCTIONS_DIR must be inside EDGE_FUNCTIONS_BASE_DIR`);
+      }
+      return { baseRealpath, dirRealpath };
+    })().catch((error) => {
+      runtimeFunctionDirsPromise = null;
+      throw error;
+    });
+  }
+  return runtimeFunctionDirsPromise;
 }
-const FUNCTIONS_DIR_REALPATH = await ensureDir(FUNCTIONS_DIR);
 
 type AuthFailureEntry = {
   count: number;
@@ -290,15 +317,6 @@ function activationPreheatProof(
     foregroundGeneration: foreground.rotation.generation,
     backgroundGeneration: background.rotation.generation,
   };
-}
-
-if (!isPathInside(FUNCTIONS_DIR_REALPATH, FUNCTIONS_BASE_REALPATH)) {
-  throw new Error(`EDGE_FUNCTIONS_DIR must be inside EDGE_FUNCTIONS_BASE_DIR`);
-}
-
-function isPathInside(candidate: string, base: string): boolean {
-  const relative = path.relative(base, candidate);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
 function isSafeProjectRef(value: string): boolean {
@@ -439,12 +457,6 @@ function unauthorized(): Response {
   });
 }
 
-if (!process.env.MANAGEMENT_API_URL) {
-  console.warn(
-    "[EdgeRuntime] WARNING: MANAGEMENT_API_URL is not set. Defaulting to http://127.0.0.1:9090. If edge-runtime runs on a different node than management-api, this will fail!",
-  );
-}
-
 const MASTER_TOKEN = INTERNAL_TOKEN;
 
 if (!process.env.EDGE_RUNTIME_VERSION) {
@@ -467,6 +479,7 @@ const HOST_TRACE_SAMPLE_RATE = traceSampleRate(process.env.SUPACLOUD_TRACE_SAMPL
 
 const pool = new WorkerPool({
   size: AOT_CAPTURE ? 0 : POOL_SIZE,
+  lazyStart: !import.meta.main,
   requestTimeout: FUNCTION_REQUEST_TIMEOUT_MS,
   smol: FOREGROUND_WORKER_SMOL,
   maxConcurrentExecutions: AOT_CAPTURE ? 0 : MAX_CONCURRENT_EXECUTIONS,
@@ -480,6 +493,7 @@ const pool = new WorkerPool({
 
 const backgroundPool = new WorkerPool({
   size: AOT_CAPTURE ? 0 : BACKGROUND_POOL_SIZE,
+  lazyStart: !import.meta.main,
   requestTimeout: BACKGROUND_FUNCTION_TIMEOUT_MS,
   smol: BACKGROUND_WORKER_SMOL,
   ...WORKER_REPLACEMENT_BUDGET_OPTIONS,
@@ -495,13 +509,14 @@ async function resolveProjectRoot(projectRef: string): Promise<string> {
     throw new Error("Invalid project reference");
   }
 
+  const { dirRealpath } = await ensureRuntimeFunctionDirs();
   const projectRoot = path.resolve(FUNCTIONS_DIR, projectRef);
   if (!isPathInside(projectRoot, FUNCTIONS_DIR)) {
     throw new Error("Invalid project root");
   }
 
   const realProjectRoot = await fs.realpath(projectRoot);
-  if (!isPathInside(realProjectRoot, FUNCTIONS_DIR_REALPATH)) {
+  if (!isPathInside(realProjectRoot, dirRealpath)) {
     throw new Error("Project root escapes functions directory");
   }
 
@@ -2390,7 +2405,22 @@ const gracefulShutdown = async (signal: string, exitCode = 0) => {
   process.exit(exitCode);
 };
 
-if (!AOT_CAPTURE) {
+let edgeRuntimeServerStarted = false;
+
+export async function startEdgeRuntimeServer(): Promise<void> {
+  if (AOT_CAPTURE || edgeRuntimeServerStarted) return;
+  edgeRuntimeServerStarted = true;
+
+  if (!process.env.MANAGEMENT_API_URL) {
+    console.warn(
+      "[EdgeRuntime] WARNING: MANAGEMENT_API_URL is not set. Defaulting to http://127.0.0.1:9090. If edge-runtime runs on a different node than management-api, this will fail!",
+    );
+  }
+
+  await ensureRuntimeFunctionDirs();
+  pool.start();
+  backgroundPool.start();
+
   app.listen({ port: PORT, hostname: HOST, maxRequestBodySize: resolveMaxHttpBodySizeBytes() });
   console.log(`🚀 Edge Runtime on ${HOST}:${PORT} (${POOL_SIZE} workers)`);
 
@@ -2437,4 +2467,8 @@ if (!AOT_CAPTURE) {
   // Keep the main runtime process alive so systemd can supervise the actual server
   // process instead of observing Bun's temporary bootstrap completion.
   await new Promise<void>(() => {});
+}
+
+if (import.meta.main && !AOT_CAPTURE) {
+  await startEdgeRuntimeServer();
 }

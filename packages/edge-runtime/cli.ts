@@ -4,6 +4,7 @@ import {
   parseBundleFunctionArgs,
   type BundleFunctionCliOptions,
 } from "./bundle-function";
+import { startEdgeRuntimeServer } from "./server";
 
 export type EdgeRuntimeCliCommand =
   | { kind: "serve" }
@@ -54,7 +55,7 @@ export async function runEdgeRuntimeCli(args: readonly string[]): Promise<number
     console.error(command.message);
     return 2;
   }
-  await import("./server");
+  await startEdgeRuntimeServer();
   return 0;
 }
 

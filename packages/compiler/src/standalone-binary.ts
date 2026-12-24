@@ -686,8 +686,14 @@ export interface SupacloudCompilerBinaryOptions {
   readonly outfile: string;
   /** Optional override for the compiler CLI entrypoint (defaults to `@supacloud/compiler`'s own `cli.ts`/`cli.js`). */
   readonly cliEntrypoint?: string;
-  /** Compilation profile (defaults to `"bytecode"` for `--compile --bytecode --trim --format=esm`). */
-  readonly mode?: StandaloneBunCompileMode;
+  /**
+   * Compilation profile for `supacloudc`.
+   * Restricted to `"bytecode"` (`--compile --bytecode --trim --format=esm`): the compiler CLI
+   * loads user config, GraphQL schema, governance, and OpenAPI modules dynamically at build time,
+   * whereas `"aot"` (`--compile-aot`) enforces strict zero-eval / zero-dynamic-import for
+   * generated application and function runtime artifacts.
+   */
+  readonly mode?: "bytecode";
   readonly target?: string;
   readonly trim?: boolean;
   readonly minify?: boolean;
@@ -701,6 +707,14 @@ export interface SupacloudCompilerBinaryOptions {
 export function compileSupacloudCompilerBinary(
   options: SupacloudCompilerBinaryOptions,
 ): Promise<StandaloneBunBinaryArtifact> {
+  const requestedMode = (options as { readonly mode?: string }).mode ?? "bytecode";
+  if (requestedMode !== "bytecode") {
+    return Promise.reject(
+      new Error(
+        `compileSupacloudCompilerBinary supports only mode="bytecode" (received ${JSON.stringify(requestedMode)}); supacloudc retains build-time dynamic config/schema loading, while mode="aot" is reserved for zero-eval application and function artifacts.`,
+      ),
+    );
+  }
   const defaultEntry = existsSync(resolve(import.meta.dir, "cli.ts"))
     ? resolve(import.meta.dir, "cli.ts")
     : resolve(import.meta.dir, "cli.js");
@@ -709,7 +723,7 @@ export function compileSupacloudCompilerBinary(
     entrypoint,
     outfile: options.outfile,
     cwd: dirname(entrypoint),
-    mode: options.mode ?? "bytecode",
+    mode: "bytecode",
     ...(options.target !== undefined ? { target: options.target } : {}),
     ...(options.trim !== undefined ? { trim: options.trim } : {}),
     ...(options.minify !== undefined ? { minify: options.minify } : {}),
