@@ -141,7 +141,8 @@ export function isStaticAspectBuilderCall(expr: ts.Expression): boolean {
 export function isStaticAspectFactoryBuilderCall(expr: ts.Expression): boolean {
   const unwrapped = unwrapExpr(expr);
   if (!ts.isCallExpression(unwrapped)) return false;
-  return calleeLeafName(unwrapped.expression) === "defineStaticAspectFactory";
+  const leaf = calleeLeafName(unwrapped.expression);
+  return leaf === "defineStaticAspectFactory" || leaf === "defineInjectableAspectFactory";
 }
 
 function propNameText(name: ts.PropertyName): string | undefined {
@@ -710,13 +711,16 @@ export async function extractStaticAspectMetadataFromExpression(
     && leaf !== "defineBoundaryAdvice"
     && leaf !== "defineStaticAspectFactory"
     && leaf !== "defineInjectableAspect"
+    && leaf !== "defineInjectableAspectFactory"
   ) {
     return {};
   }
 
   const metaArg = expr.arguments[0] ? unwrapExpr(expr.arguments[0]) : undefined;
   if (!metaArg || !ts.isObjectLiteralExpression(metaArg)) {
-    return leaf === "defineInjectableAspect" ? { diScope: "application", deps: [], dependencyOptions: [] } : {};
+    return leaf === "defineInjectableAspect" || leaf === "defineInjectableAspectFactory"
+      ? { diScope: "application", deps: [], dependencyOptions: [] }
+      : {};
   }
 
   const sf = metaArg.getSourceFile();
@@ -749,7 +753,7 @@ export async function extractStaticAspectMetadataFromExpression(
   const intrinsicRequires = parseRequiresArray(metaArg, sf, options.projectRoot);
 
   let diFields: Pick<ExtractedAspectIntrinsicMeta, "diScope" | "deps" | "dependencyOptions"> = {};
-  if (leaf === "defineInjectableAspect") {
+  if (leaf === "defineInjectableAspect" || leaf === "defineInjectableAspectFactory") {
     const rawScope = readStringProp(metaArg, "scope");
     const diScope: Scope = rawScope && VALID_SCOPES.has(rawScope as Scope)
       ? (rawScope as Scope)

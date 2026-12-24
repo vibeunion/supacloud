@@ -1716,7 +1716,9 @@ class ModuleGenerator {
       const varName = `__configuredAspect_${this.pascal}_${camelName(aspect.name)}_${hash8}`;
       const factoryIdent = this.imports.add(aspect.name, aspect.importPath, aspect.importModule);
       const argsCode = aspect.factoryArgs.map((arg) => renderStaticAspectJsonLiteral(arg)).join(", ");
-      this.targetConstantLines.push(`const ${varName}: CompiledAspect = ${factoryIdent}(${argsCode});`);
+      const isDiAspect = aspect.deps !== undefined || aspect.diScope !== undefined;
+      const typeAnnotation = isDiAspect ? "" : ": CompiledAspect";
+      this.targetConstantLines.push(`const ${varName}${typeAnnotation} = ${factoryIdent}(${argsCode});`);
       this.configuredAspectVarByKey.set(key, varName);
     }
   }
@@ -1735,8 +1737,12 @@ class ModuleGenerator {
     );
   }
 
-  private aspectSlotKey(aspectName: string): string {
-    return `__aspect_${camelName(aspectName)}`;
+  private aspectSlotKey(aspect: AspectRefNode): string {
+    if (aspect.factoryArgs !== undefined) {
+      const hash8 = createHash("sha256").update(this.configuredAspectKey(aspect)).digest("hex").slice(0, 8);
+      return `__aspect_${camelName(aspect.name)}_${hash8}`;
+    }
+    return `__aspect_${camelName(aspect.name)}`;
   }
 
   /** Pre-freezes zero-allocation static target metadata constants (Metalama meta.Target equivalent). */
@@ -2391,7 +2397,7 @@ class ModuleGenerator {
           : "context.services";
         const resolvedVar = `__diAspect${index}`;
         lines.push(
-          `  const ${resolvedVar} = resolveCompiledAspect(${bagExpr}, ${JSON.stringify(this.aspectSlotKey(aspect.name))}, ${importedIdent});`,
+          `  const ${resolvedVar} = resolveCompiledAspect(${bagExpr}, ${JSON.stringify(this.aspectSlotKey(aspect))}, ${importedIdent});`,
         );
         callTargets.push(resolvedVar);
       } else {
@@ -2540,7 +2546,7 @@ class ModuleGenerator {
     }
     const aspectSlotEntries: Array<[string, string]> = [];
     for (const aspect of this.injectableAspectsForKind(kind)) {
-      const aspectIdent = this.imports.add(aspect.name, aspect.importPath, aspect.importModule);
+      const aspectIdent = this.resolveStaticAspectIdent(aspect);
       const args = (aspect.deps ?? [])
         .map((dep, index) =>
           this.typedDepExpr(
@@ -2551,8 +2557,8 @@ class ModuleGenerator {
           ),
         )
         .join(", ");
-      const local = this.localVar(`__aspect_${aspect.name}`, kind);
-      const slotKey = this.aspectSlotKey(aspect.name);
+      const slotKey = this.aspectSlotKey(aspect);
+      const local = this.localVar(slotKey, kind);
       lines.push(`const ${local} = ${aspectIdent}.instantiate(${args});`);
       if (scoped) {
         lines.push(`Object.defineProperty(scope, ${JSON.stringify(slotKey)}, { value: ${local} });`);

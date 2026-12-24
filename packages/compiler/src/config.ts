@@ -8,6 +8,7 @@ import { assertGraphqlOptions } from "./graphql-options";
 import { assertDatabaseGovernance } from "./database-governance";
 import { parseDeliveryOptions, type DeliveryOptions } from "./delivery-schema";
 import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaConfig } from "./architecture-governance";
+import { collectModuleConsumers } from "./di-resolution";
 import type {
   ApplicationGraph,
   AspectEligibilityConfig,
@@ -352,9 +353,12 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
       const severity = fabric.verify.severity ?? "error";
       const targetModules = [mod.name];
       if (fabric.verify.scope === "module-and-importers") {
-        for (const candidate of graph.modules) {
-          if (candidate.imports.includes(mod.name) && !targetModules.includes(candidate.name)) {
-            targetModules.push(candidate.name);
+        const consumers = collectModuleConsumers(graph, mod, {
+          includeTransitive: fabric.importers?.includeTransitive === true,
+        });
+        for (const edge of consumers) {
+          if (!targetModules.includes(edge.consumer.name)) {
+            targetModules.push(edge.consumer.name);
           }
         }
       }
