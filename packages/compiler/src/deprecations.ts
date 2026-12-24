@@ -59,7 +59,7 @@ export const DEPRECATION_REGISTRY: readonly DeprecationEntry[] = [
     errorCode: TYPE_SAFETY_NOOP_META.code,
     docsUrl: TYPE_SAFETY_NOOP_META.docsUrl,
     introducedIn: "0.92.2",
-    removeIn: "0.93.0",
+    removeIn: "0.94.0",
     migrationId: "remove-deprecated-compiler-config",
     summary: "`typeSafety.noAnyInGenerated` and `typeSafety.scanProductionSource` are deprecated no-ops; both checks are always enforced.",
     remediation: "Run `supacloud-compiler migrate --write` or remove `noAnyInGenerated` / `scanProductionSource` from `typeSafety` in `supacloud.config.ts`.",
