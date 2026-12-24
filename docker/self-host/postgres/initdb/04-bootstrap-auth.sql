@@ -24,6 +24,8 @@ $$;
 
 CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin;
 ALTER ROLE supabase_auth_admin SET search_path TO auth, public;
+-- GoTrue must still authenticate during cluster connection bursts.
+GRANT pg_use_reserved_connections TO supabase_auth_admin;
 ALTER ROLE postgres SET search_path TO auth, public;
 GRANT USAGE, CREATE ON SCHEMA auth TO supabase_auth_admin;
 GRANT anon, authenticated, service_role, supabase_admin TO postgres;

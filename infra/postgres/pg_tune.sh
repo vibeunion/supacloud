@@ -178,7 +178,8 @@ alter_system "random_page_cost"         "$(${IS_SSD} && echo '1.1' || echo '4.0'
 alter_system "default_statistics_target" "100"   true    # More accurate statistics
 
 log "Applying connection and logging parameters..."
-alter_system "max_connections"          "200"              false  # Adjust based on real demand
+alter_system "max_connections"          "300"              false  # Budget active tenants, GoTrue and application pools
+alter_system "reserved_connections"     "10"               false  # Headroom for roles granted pg_use_reserved_connections
 alter_system "log_min_duration_statement" "1000"           true   # Log slow queries >1s
 alter_system "log_connections"          "off"              true   # Align with Supabase 2026 default, reducing log noise
 
@@ -203,7 +204,7 @@ if [[ "${DRY_RUN}" == "false" ]]; then
       'shared_buffers','effective_cache_size','work_mem',
       'maintenance_work_mem','effective_io_concurrency',
       'maintenance_io_concurrency','io_method','io_combine_limit',
-      'wal_compression','random_page_cost','max_connections','log_connections'
+      'wal_compression','random_page_cost','max_connections','reserved_connections','log_connections'
     )
     ORDER BY name;
   "
@@ -216,7 +217,7 @@ echo "  PostgreSQL tuning complete"
 echo "════════════════════════════════════════════════════"
 echo ""
 echo "  Parameters requiring restart to take effect:"
-echo "    shared_buffers / max_connections"
+echo "    shared_buffers / max_connections / reserved_connections"
 if ${IO_URING_SUPPORTED} && [[ "${PG_VERSION}" -ge 18 ]]; then
   echo "    io_method / io_combine_limit"
 fi

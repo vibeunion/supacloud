@@ -312,6 +312,15 @@ configuration files are not changed. These pool settings budget connections
 within the existing PostgreSQL capacity; they do not change PostgreSQL
 `max_connections`.
 
+Application hosts using `createBunSqlHost` keep the 12-connection per-process
+cap, but Bun now closes idle pooled connections after 60 seconds and retires
+them after 30 minutes by default. The PostgreSQL image and `pg_tune.sh` budget
+`max_connections = 300` with `reserved_connections = 10`, and
+`supabase_auth_admin` is granted `pg_use_reserved_connections` so GoTrue can
+still authenticate when ordinary slots are saturated. Existing clusters receive
+that grant idempotently from `scripts/pre_start_recovery.sh`; changing
+`max_connections` or `reserved_connections` requires a PostgreSQL restart.
+
 `GOTRUE_DB_MAX_POOL_SIZE` bounds each tenant GoTrue runtime's direct auth
 database connections. It is rendered by both the Management API runtime
 generator and the legacy shell generator so auth tenants do not fall back to

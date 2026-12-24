@@ -7,6 +7,17 @@ export interface BunSqlHostOptions {
   env?: Record<string, string | undefined>;
   max?: number;
   connectionTimeout?: number;
+  /**
+   * Seconds an unused pooled connection may remain open before Bun closes it.
+   * Defaults to 60 seconds so idle application processes do not retain
+   * PostgreSQL connection slots indefinitely. Set `0` to disable.
+   */
+  idleTimeout?: number;
+  /**
+   * Seconds before an idle pooled connection is retired regardless of reuse.
+   * Defaults to 1,800 seconds (30 minutes). Set `0` to disable.
+   */
+  maxLifetime?: number;
   closeTimeout?: number;
   /**
    * Controls Bun PostgreSQL named prepared statement caching (Bun caches up to
@@ -39,6 +50,21 @@ function resolvePrepareOption(
   if (raw === "true" || raw === "1" || raw === "yes") return true;
   if (raw === "false" || raw === "0" || raw === "no") return false;
   throw new Error("Invalid DATABASE_PREPARE value: expected boolean");
+}
+
+const DEFAULT_SQL_POOL_IDLE_TIMEOUT_SECONDS = 60;
+const DEFAULT_SQL_POOL_MAX_LIFETIME_SECONDS = 1_800;
+
+function resolvePoolSeconds(
+  name: string,
+  value: number | undefined,
+  fallback: number,
+): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Invalid ${name}: expected non-negative integer seconds`);
+  }
+  return value;
 }
 
 function databaseConnection(env: Record<string, string | undefined>): SQLType.Options {
@@ -79,9 +105,21 @@ export function createBunSqlHost(options: BunSqlHostOptions = {}): BunSqlHost {
   const env = options.env ?? (typeof process === "undefined" ? {} : process.env);
   const connection = databaseConnection(env);
   const prepare = resolvePrepareOption(options.prepare, env);
+  const idleTimeout = resolvePoolSeconds(
+    "idleTimeout",
+    options.idleTimeout,
+    DEFAULT_SQL_POOL_IDLE_TIMEOUT_SECONDS,
+  );
+  const maxLifetime = resolvePoolSeconds(
+    "maxLifetime",
+    options.maxLifetime,
+    DEFAULT_SQL_POOL_MAX_LIFETIME_SECONDS,
+  );
   const pool = new SQL({
     ...connection,
     max: options.max ?? 12,
+    idleTimeout,
+    maxLifetime,
     connectionTimeout: options.connectionTimeout ?? 5,
     prepare,
   });
