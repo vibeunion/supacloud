@@ -1136,6 +1136,47 @@ async fn list_objects(
     with_storage_cors(Json(items).into_response())
 }
 
+fn write_confined_object_bytes(
+    storage_root: &StdPath,
+    bucket: &str,
+    clean_key: &str,
+    bytes: &[u8],
+) -> Result<(), Response> {
+    use std::io::Write as _;
+    let _ = fs::create_dir_all(storage_root);
+    let root = open_confined_root(storage_root)
+        .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "StorageIoError", e.to_string()))?;
+    let rel = PathBuf::from(bucket).join(clean_key);
+    if let Some(parent) = rel.parent() {
+        root.create_dir_all(parent)
+            .map_err(|e| storage_err(StatusCode::INTERNAL_SERVER_ERROR, "StorageIoError", e.to_string()))?;
+    }
+    let tmp_name = format!(".tmp-{}", Uuid::new_v4());
+    let tmp_rel = match rel.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(&tmp_name),
+        _ => PathBuf::from(&tmp_name),
+    };
+    let write_res = (|| -> Result<(), String> {
+        let mut dst_f = root.create(&tmp_rel).map_err(|e| e.to_string())?;
+        dst_f.write_all(bytes).map_err(|e| e.to_string())?;
+        dst_f.sync_data().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = root.remove_file(&tmp_rel);
+        return Err(storage_err(StatusCode::INTERNAL_SERVER_ERROR, "StorageIoError", err));
+    }
+    if let Err(err) = root.rename(&tmp_rel, &root, &rel) {
+        let _ = root.remove_file(&tmp_rel);
+        return Err(storage_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "StorageIoError",
+            err.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 async fn move_or_copy_object(
     state: Arc<LocalStorageState>,
     headers: HeaderMap,

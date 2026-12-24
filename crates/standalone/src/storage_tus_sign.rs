@@ -188,7 +188,7 @@ async fn tus_create(
 
     let _ = tokio::fs::create_dir_all(&state.tus_spool_dir).await;
     let raw_uuid = Uuid::new_v4().to_string();
-    let sig = state.token_codec.sign(&format!("tus:{raw_uuid}"));
+    let sig = state.token_codec.sign_message(&format!("tus:{raw_uuid}"));
     let upload_id = format!("{raw_uuid}.{sig}");
     let spool_path = state.tus_spool_dir.join(format!("{raw_uuid}.part"));
 

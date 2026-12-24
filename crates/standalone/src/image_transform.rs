@@ -27,12 +27,14 @@ fn decode_with_limits(raw_bytes: &[u8], fmt: Option<ImageFormat>) -> Result<Dyna
     limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
 
     let mut reader = ImageReader::new(Cursor::new(raw_bytes));
-    reader = match fmt {
-        Some(f) => reader.with_format(f),
-        None => reader
-            .with_guessed_format()
-            .map_err(|e| format!("Failed to inspect image header: {e}"))?,
-    };
+    match fmt {
+        Some(f) => reader.set_format(f),
+        None => {
+            reader = reader
+                .with_guessed_format()
+                .map_err(|e| format!("Failed to inspect image header: {e}"))?;
+        }
+    }
     reader.limits(limits);
     reader
         .decode()
