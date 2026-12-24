@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.6.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.5.0...management-api-v0.6.0) (2026-12-24)
+## [0.171.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.5.0...management-api-v0.171.0) (2026-12-24)
 
 
 ### Features
