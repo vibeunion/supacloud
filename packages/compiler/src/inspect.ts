@@ -17,7 +17,7 @@ import type {
 } from "./types";
 import type { ArchitectureRule } from "./architecture-governance";
 import { checkProject } from "./compile";
-import { compileOptionsFromConfig, type SupaCloudConfig } from "./config";
+import { compileOptionsFromConfig, lowerModuleFabricsFromGraph, type SupaCloudConfig } from "./config";
 import type { DataCatalogDocument } from "./data-catalog";
 import { canonical } from "./delivery-files";
 import { inspectRouteContracts } from "./route-contracts";
@@ -850,11 +850,19 @@ export function inspectApplicationAspects(
     }
   }
 
-  const policySummaries = governanceOptions?.aspectPolicies?.map((p) => ({
-    id: p.id,
-    target: p.target,
-    aspect: { name: p.aspect.name, from: p.aspect.from },
-  }));
+  const hasModuleFabricWeave = graph.modules.some((m) => (m.fabric?.weave?.length ?? 0) > 0);
+  const policySummaries = governanceOptions?.aspectPolicies !== undefined || hasModuleFabricWeave
+    ? (() => {
+        const base = governanceOptions?.aspectPolicies ?? [];
+        const seen = new Set(base.map((p) => p.id));
+        const lowered = hasModuleFabricWeave ? lowerModuleFabricsFromGraph(graph).aspectPolicies : [];
+        return [...base, ...lowered.filter((p) => !seen.has(p.id))].map((p) => ({
+          id: p.id,
+          target: p.target,
+          aspect: { name: p.aspect.name, from: p.aspect.from },
+        }));
+      })()
+    : undefined;
 
   return {
     ...(governanceOptions?.profile ? { profile: governanceOptions.profile } : {}),

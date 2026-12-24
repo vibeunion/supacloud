@@ -7,7 +7,8 @@ import { analyzeProject } from "./analyze";
 import { classifyAspectPipelineExecutionMode, type AspectPipelineExecutionMode } from "./aspect-testing";
 import { lowerFabricsConfig } from "./config";
 import { resolveDefaultAspects } from "./default-aspects";
-import { createExecutionPlans } from "./inspect";
+import { canonical } from "./delivery-files";
+import { createExecutionPlans, inspectApplicationAspects } from "./inspect";
 import type {
   ApplicationGraph,
   AspectPolicyConfig,
@@ -54,8 +55,28 @@ function formatOriginBadge(ref: AspectRefNode): string {
     : `[${binding}/${declaredBy}]`;
 }
 
-function isImplicitAspect(ref: AspectRefNode): boolean {
-  return ref.binding === "default" || ref.binding === "policy" || Boolean(ref.requiredBy);
+function isOperationDirectAspect(ref: AspectRefNode): boolean {
+  if (ref.binding === "default" || ref.binding === "policy" || Boolean(ref.requiredBy)) {
+    return false;
+  }
+  if (ref.declaredBy === "controller" || ref.declaredBy === "inherited") {
+    return false;
+  }
+  return true;
+}
+
+function hasMergedFactoryArgsDiff(
+  directAspects: readonly AspectRefNode[],
+  rawArgsByName: ReadonlyMap<string, string | undefined> | undefined,
+): boolean {
+  if (!rawArgsByName) return false;
+  for (const asp of directAspects) {
+    if (!rawArgsByName.has(asp.name)) continue;
+    const rawKey = rawArgsByName.get(asp.name);
+    const wovenKey = asp.factoryArgs !== undefined ? canonical(asp.factoryArgs) : undefined;
+    if (rawKey !== wovenKey) return true;
+  }
+  return false;
 }
 
 function buildUnifiedDiff(file: string, before: string, after: string): string {
@@ -198,8 +219,8 @@ export function renderAspectDiffPreview(
         const routeAspects = route.aspects ?? [];
         const boundCmdAspects = boundCommand?.aspects ?? [];
         const allAspects = [...modAspects, ...routeAspects, ...boundCmdAspects];
-        const explicitAspects = routeAspects.filter((a) => !isImplicitAspect(a));
-        const hasWoven = allAspects.length > explicitAspects.length || routeAspects.some(isImplicitAspect);
+        const explicitAspects = routeAspects.filter(isOperationDirectAspect);
+        const hasWoven = allAspects.length > explicitAspects.length || routeAspects.some((a) => !isOperationDirectAspect(a));
         const executionMode = classifyAspectPipelineExecutionMode({
           kind: "route",
           moduleAspects: modAspects,
@@ -228,8 +249,8 @@ export function renderAspectDiffPreview(
       if (!matches(mod.name, cmd.name, cmd.className)) continue;
       const cmdAspects = cmd.aspects ?? [];
       const allAspects = [...modAspects, ...cmdAspects];
-      const explicitAspects = cmdAspects.filter((a) => !isImplicitAspect(a));
-      const hasWoven = allAspects.length > explicitAspects.length || cmdAspects.some(isImplicitAspect);
+      const explicitAspects = cmdAspects.filter(isOperationDirectAspect);
+      const hasWoven = allAspects.length > explicitAspects.length || cmdAspects.some((a) => !isOperationDirectAspect(a));
       const executionMode = classifyAspectPipelineExecutionMode({
         kind: "command",
         moduleAspects: modAspects,
@@ -256,8 +277,8 @@ export function renderAspectDiffPreview(
       if (!matches(mod.name, job.name, job.className)) continue;
       const jobAspects = job.aspects ?? [];
       const allAspects = [...modAspects, ...jobAspects];
-      const explicitAspects = jobAspects.filter((a) => !isImplicitAspect(a));
-      const hasWoven = allAspects.length > explicitAspects.length || jobAspects.some(isImplicitAspect);
+      const explicitAspects = jobAspects.filter(isOperationDirectAspect);
+      const hasWoven = allAspects.length > explicitAspects.length || jobAspects.some((a) => !isOperationDirectAspect(a));
       const executionMode = classifyAspectPipelineExecutionMode({
         kind: "job",
         moduleAspects: modAspects,
@@ -303,7 +324,14 @@ export function verifyAspectDivorceEquivalence(
   const afterPlans = createExecutionPlans(afterGraph);
   const beforeMap = new Map(beforePlans.map((p) => [`${p.kind}:${p.module}:${p.name}`, p.stages]));
   const afterMap = new Map(afterPlans.map((p) => [`${p.kind}:${p.module}:${p.name}`, p.stages]));
-  const keys = new Set([...beforeMap.keys(), ...afterMap.keys()]);
+  const beforeOps = inspectApplicationAspects(beforeGraph).operations;
+  const afterOps = inspectApplicationAspects(afterGraph).operations;
+  const sigOf = (op: (typeof beforeOps)[number]): string[] =>
+    (op.aspectProvenance ?? []).map((p) =>
+      p.factoryArgs !== undefined ? `${p.name}(${canonical(p.factoryArgs)})` : p.name);
+  const beforeArgsMap = new Map(beforeOps.map((op) => [`${op.kind}:${op.module}:${op.operation}`, sigOf(op)]));
+  const afterArgsMap = new Map(afterOps.map((op) => [`${op.kind}:${op.module}:${op.operation}`, sigOf(op)]));
+  const keys = new Set([...beforeMap.keys(), ...afterMap.keys(), ...beforeArgsMap.keys(), ...afterArgsMap.keys()]);
   const mismatches: string[] = [];
 
   for (const key of [...keys].sort()) {
@@ -315,6 +343,12 @@ export function verifyAspectDivorceEquivalence(
     }
     if (bStages.length !== aStages.length || bStages.some((s, i) => s !== aStages[i])) {
       mismatches.push(`${key}: [${bStages.join(" -> ")}] !== [${aStages.join(" -> ")}]`);
+      continue;
+    }
+    const bArgs = beforeArgsMap.get(key) ?? [];
+    const aArgs = afterArgsMap.get(key) ?? [];
+    if (bArgs.length !== aArgs.length || bArgs.some((s, i) => s !== aArgs[i])) {
+      mismatches.push(`${key}: args [${bArgs.join(" -> ")}] !== [${aArgs.join(" -> ")}]`);
     }
   }
   return { equivalent: mismatches.length === 0, mismatches };
@@ -477,31 +511,66 @@ export async function materializeProjectAspects(
     opsByFile.set(abs, list);
   };
 
-  let operationsMaterialized = 0;
-  for (const mod of graph.modules) {
+  const rawAspectArgsByOp = new Map<string, Map<string, string | undefined>>();
+  const recordRawArgs = (key: string, aspects: readonly AspectRefNode[] | undefined): void => {
+    if (!aspects || aspects.length === 0) return;
+    const map = new Map<string, string | undefined>();
+    for (const asp of aspects) {
+      map.set(asp.name, asp.factoryArgs !== undefined ? canonical(asp.factoryArgs) : undefined);
+    }
+    rawAspectArgsByOp.set(key, map);
+  };
+  for (const mod of rawGraph.modules) {
     for (const ctrl of mod.controllers) {
       for (const route of ctrl.routes) {
+        const opName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
+        recordRawArgs(`route:${mod.name}:${opName}`, route.aspects);
+      }
+    }
+    for (const cmd of mod.commands) {
+      recordRawArgs(`command:${mod.name}:${cmd.name}`, cmd.aspects);
+    }
+    for (const job of mod.jobs ?? []) {
+      recordRawArgs(`job:${mod.name}:${job.name}`, job.aspects);
+    }
+  }
+
+  let operationsMaterialized = 0;
+  const stripControllerCascadeClasses = new Map<string, Set<string>>();
+  for (const mod of graph.modules) {
+    for (const ctrl of mod.controllers) {
+      if (options.stripConfigPolicies && ((ctrl.aspects?.length ?? 0) > 0 || (ctrl.skipAspects?.length ?? 0) > 0)) {
+        const absCtrl = resolve(rootDir, ctrl.file);
+        const set = stripControllerCascadeClasses.get(absCtrl) ?? new Set<string>();
+        set.add(ctrl.className);
+        stripControllerCascadeClasses.set(absCtrl, set);
+      }
+      for (const route of ctrl.routes) {
+        const opName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
         const aspects = route.aspects ?? [];
-        const hasImplicit = aspects.some(isImplicitAspect);
+        const hasImplicit = aspects.some((a) => !isOperationDirectAspect(a));
         const hasSkip = (route.skipAspects?.length ?? 0) > 0;
-        if (!hasImplicit && !hasSkip) continue;
+        const hasMergedArgs = hasMergedFactoryArgsDiff(aspects, rawAspectArgsByOp.get(`route:${mod.name}:${opName}`));
+        if (!hasImplicit && !hasSkip && !hasMergedArgs) continue;
         operationsMaterialized += 1;
         addOp(ctrl.file, { className: ctrl.className, kind: "route", handlerName: route.handler, aspects });
       }
     }
     for (const cmd of mod.commands) {
       const aspects = cmd.aspects ?? [];
-      const hasImplicit = aspects.some(isImplicitAspect);
+      const hasImplicit = aspects.some((a) => !isOperationDirectAspect(a));
       const hasSkip = (cmd.skipAspects?.length ?? 0) > 0;
-      if (!hasImplicit && !hasSkip) continue;
+      const hasMergedArgs = hasMergedFactoryArgsDiff(aspects, rawAspectArgsByOp.get(`command:${mod.name}:${cmd.name}`));
+      if (!hasImplicit && !hasSkip && !hasMergedArgs) continue;
       operationsMaterialized += 1;
       addOp(cmd.file ?? mod.file, { className: cmd.className, kind: "command", aspects });
     }
     for (const job of mod.jobs ?? []) {
       const aspects = job.aspects ?? [];
-      const hasImplicit = aspects.some(isImplicitAspect);
+      const hasImplicit = aspects.some((a) => !isOperationDirectAspect(a));
       const hasSkip = (job.skipAspects?.length ?? 0) > 0;
-      if (!hasImplicit && !hasSkip) continue;
+      const hasMergedArgs = hasMergedFactoryArgsDiff(aspects, rawAspectArgsByOp.get(`job:${mod.name}:${job.name}`));
+      if (!hasImplicit && !hasSkip && !hasMergedArgs) continue;
       operationsMaterialized += 1;
       addOp(job.file ?? mod.file, { className: job.className, kind: "job", aspects });
     }
@@ -516,7 +585,11 @@ export async function materializeProjectAspects(
     }
   }
 
-  const allFilesToEdit = new Set<string>([...opsByFile.keys(), ...stripFabricWeaveFiles]);
+  const allFilesToEdit = new Set<string>([
+    ...opsByFile.keys(),
+    ...stripFabricWeaveFiles,
+    ...stripControllerCascadeClasses.keys(),
+  ]);
   const files: MaterializedAspectFile[] = [];
 
   for (const absFile of allFilesToEdit) {
@@ -569,6 +642,40 @@ export async function materializeProjectAspects(
         } else if (call.arguments.length === 0 && aspectExprs.length > 0) {
           const insertPos = call.end - 1;
           edits.push({ start: insertPos, end: insertPos, text: `\"/\", { aspects: [${aspectExprs.join(", ")}] }` });
+        }
+      }
+    }
+
+    if (stripControllerCascadeClasses.has(absFile)) {
+      const targetClasses = stripControllerCascadeClasses.get(absFile)!;
+      for (const stmt of sf.statements) {
+        if (!ts.isClassDeclaration(stmt) || !stmt.name || !targetClasses.has(stmt.name.text)) continue;
+        const ctrlDec = (ts.getDecorators(stmt) ?? []).find(
+          (d) => ts.isCallExpression(d.expression) && d.expression.expression.getText(sf) === "Controller",
+        );
+        if (!ctrlDec || !ts.isCallExpression(ctrlDec.expression)) continue;
+        const call = ctrlDec.expression;
+        const optsArg = call.arguments[1] && ts.isObjectLiteralExpression(call.arguments[1])
+          ? call.arguments[1]
+          : call.arguments[0] && ts.isObjectLiteralExpression(call.arguments[0])
+            ? call.arguments[0]
+            : undefined;
+        if (!optsArg) continue;
+        const propsToRemove = optsArg.properties.filter(
+          (p): p is ts.PropertyAssignment =>
+            ts.isPropertyAssignment(p) && ["aspects", "skipAspects"].includes(propNameOf(p.name)),
+        );
+        if (propsToRemove.length === 0) continue;
+        if (propsToRemove.length === optsArg.properties.length) {
+          if (call.arguments[1] === optsArg && call.arguments[0]) {
+            edits.push({ start: call.arguments[0].end, end: optsArg.end, text: "" });
+          } else {
+            edits.push({ start: optsArg.getStart(sf), end: optsArg.end, text: "{}" });
+          }
+        } else {
+          for (const prop of propsToRemove) {
+            edits.push(computePropertyRemovalEdit(original, sf, prop));
+          }
         }
       }
     }

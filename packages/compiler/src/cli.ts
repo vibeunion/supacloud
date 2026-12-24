@@ -1185,11 +1185,20 @@ async function run(): Promise<void> {
           if (json) console.log(JSON.stringify(report, null, 2));
           else console.log(formatAspectDiffText(report));
         } else {
+          const loweredPolicies = compileDefaults.fabrics
+            ? lowerFabricsConfig(compileDefaults.fabrics).aspectPolicies
+            : [];
+          const seenPolicyIds = new Set((compileDefaults.aspectPolicies ?? []).map((p) => p.id));
+          const effectivePolicies = [
+            ...(compileDefaults.aspectPolicies ?? []),
+            ...loweredPolicies.filter((p) => !seenPolicyIds.has(p.id)),
+          ];
+          const hasPolicies = compileDefaults.aspectPolicies !== undefined || compileDefaults.fabrics !== undefined;
           const report = inspectApplicationAspects(
             graph,
             {
               ...(compileDefaults.defaultAspects ? { defaultAspects: compileDefaults.defaultAspects } : {}),
-              ...(compileDefaults.aspectPolicies ? { aspectPolicies: compileDefaults.aspectPolicies } : {}),
+              ...(hasPolicies ? { aspectPolicies: effectivePolicies } : {}),
             },
             query,
           );

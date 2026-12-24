@@ -1456,6 +1456,12 @@ export function validateGraph(
         consumer.file,
         consumer.line,
         `Add allowExperimental: [${JSON.stringify(targetModule.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
+        {
+          type: "allow_experimental_dependency",
+          targetFile: consumer.file,
+          targetModule: consumer.name,
+          dependency: targetModule.name,
+        },
       );
     }
   }
@@ -1490,6 +1496,12 @@ export function validateGraph(
         ownerFile,
         ownerLine,
         `Add allowExperimental: [${JSON.stringify(targetProv.token)}] to @Module("${consumer.name}") to explicitly opt in.`,
+        {
+          type: "allow_experimental_dependency",
+          targetFile: consumer.file,
+          targetModule: consumer.name,
+          dependency: targetProv.token,
+        },
       );
     };
 
@@ -1522,6 +1534,12 @@ export function validateGraph(
         consumer.file,
         consumer.line,
         `Add allowExperimental: [${JSON.stringify(aspect.name)}] to @Module("${consumer.name}") to explicitly opt in.`,
+        {
+          type: "allow_experimental_dependency",
+          targetFile: consumer.file,
+          targetModule: consumer.name,
+          dependency: aspect.name,
+        },
       );
     }
   }

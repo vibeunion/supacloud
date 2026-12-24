@@ -559,6 +559,41 @@ export async function applyDiagnosticFix(
       }
       break;
     }
+    case "allow_experimental_dependency": {
+      const targetMod = fix.targetModule?.trim();
+      const dependency = fix.dependency?.trim();
+      if (!targetMod || !dependency) {
+        throw new Error("allow_experimental_dependency requires non-empty targetModule and dependency");
+      }
+      const tsSource = await parse(file, original);
+      const entries = namedModuleEntries(tsSource);
+      const matched = entries.filter((e) => e.name === targetMod || e.symbolName === targetMod);
+      if (matched.length !== 1) {
+        throw new Error(`Expected exactly one module declaration matching '${targetMod}', found ${matched.length}`);
+      }
+      const obj = matched[0]!.object;
+      const allowProp = property(obj, "allowExperimental");
+      if (allowProp) {
+        if (!ts.isArrayLiteralExpression(allowProp.initializer)) {
+          throw new Error("allowExperimental must be a static string array literal");
+        }
+        const existingValues = allowProp.initializer.elements.map((el) =>
+          ts.isStringLiteral(el) || ts.isNoSubstitutionTemplateLiteral(el) ? el.text : undefined);
+        if (existingValues.includes("*") || existingValues.includes(dependency)) {
+          content = original;
+          break;
+        }
+        const updatedArray = ts.factory.createArrayLiteralExpression([
+          ...allowProp.initializer.elements,
+          ts.factory.createStringLiteral(dependency, ts.TokenFlags.None),
+        ], false);
+        content = await replaceProperty(tsSource, obj, "allowExperimental", updatedArray);
+      } else {
+        const createdArray = ts.factory.createArrayLiteralExpression([ts.factory.createStringLiteral(dependency, ts.TokenFlags.None)], false);
+        content = await replaceProperty(tsSource, obj, "allowExperimental", createdArray);
+      }
+      break;
+    }
     case "replace_client_service_role_env": {
       content = original.replace(/\bSUPABASE_SERVICE_ROLE_KEY\b/g, "SUPABASE_ANON_KEY");
       break;

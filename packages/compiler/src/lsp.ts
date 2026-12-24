@@ -1187,6 +1187,51 @@ export class SupaCloudLanguageServer {
         if (!word) return null;
 
         const analysis = this.cachedAnalysis ?? (await this.runAnalysis(filePath));
+        const plans = createExecutionPlans(analysis.graph);
+        const baseRoot = analysis.rootDir ?? inferProjectRoot(filePath, this.rootDir);
+        const resolvedHoverFile = resolve(filePath);
+        const formatHoverAspect = (asp: { readonly name: string; readonly factoryArgs?: readonly StaticAspectJsonValue[]; readonly binding?: string; readonly declaredBy?: string; readonly experimental?: string }): string => {
+          const args = asp.factoryArgs !== undefined ? `(${asp.factoryArgs.map((a) => canonical(a)).join(", ")})` : "";
+          const origin = `${asp.binding ?? "explicit"}/${asp.declaredBy ?? "route"}`;
+          const exp = asp.experimental ? ` (experimental: ${asp.experimental})` : "";
+          return `\`${asp.name}${args}\` [${origin}]${exp}`;
+        };
+
+        for (const mod of analysis.graph.modules) {
+          const job = (mod.jobs ?? []).find((j) => j.className === word || j.name === word);
+          if (job) {
+            const plan = plans.find((pl) => pl.kind === "job" && pl.module === mod.name && pl.name === job.name);
+            return {
+              contents: {
+                kind: "markdown",
+                value: [
+                  `### Background Job \`${job.name}\``,
+                  `- Module: \`${mod.name}\``,
+                  `- Mode: \`${job.mode}\` | Idempotency: \`${job.idempotency}\``,
+                  ...(job.experimental ? [`- Experimental: \`${job.experimental}\``] : []),
+                  ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),
+                ].join("\n"),
+              },
+            };
+          }
+          const ctrl = mod.controllers.find((c) => c.className === word);
+          if (ctrl) {
+            const cascaded = (ctrl.aspects ?? []).map((a) => `\`${a.name}\``);
+            const skipped = (ctrl.skipAspects ?? []).map((s) => `\`${s.name}\``);
+            return {
+              contents: {
+                kind: "markdown",
+                value: [
+                  `### Controller \`${ctrl.className}\``,
+                  `- Module: \`${mod.name}\` | Base Path: \`${ctrl.path}\` | Routes: \`${ctrl.routes.length}\``,
+                  ...(cascaded.length > 0 ? [`- Cascaded Aspects: ${cascaded.join(", ")}`] : []),
+                  ...(skipped.length > 0 ? [`- Skipped Aspects: ${skipped.join(", ")}`] : []),
+                ].join("\n"),
+              },
+            };
+          }
+        }
+
         try {
           const explanation = explainGraph(analysis.graph, word);
           return {
@@ -1196,8 +1241,7 @@ export class SupaCloudLanguageServer {
             },
           };
         } catch {
-          // Check command / job class name match
-          const plans = createExecutionPlans(analysis.graph);
+          // Check command and route handler hover cards
           for (const mod of analysis.graph.modules) {
             const cmd = mod.commands.find((c) => c.className === word || c.name === word);
             if (cmd) {
@@ -1210,10 +1254,35 @@ export class SupaCloudLanguageServer {
                     `- Module: \`${mod.name}\``,
                     `- Transaction: \`${cmd.transaction}\` | Idempotency: \`${cmd.idempotency}\``,
                     ...(cmd.permission ? [`- Permission: \`${cmd.permission}\``] : []),
+                    ...(cmd.experimental ? [`- Experimental: \`${cmd.experimental}\``] : []),
                     ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),
                   ].join("\n"),
                 },
               };
+            }
+            for (const c of mod.controllers) {
+              if (resolveLspDiagnosticPath(baseRoot, c.file) !== resolvedHoverFile) continue;
+              const route = c.routes.find((r) => r.handler === word);
+              if (route) {
+                const fullPath = joinRoutePaths(c.path, route.path);
+                const opName = `${route.method} ${fullPath}`;
+                const plan = plans.find((pl) => pl.kind === "route" && pl.module === mod.name && pl.name === opName);
+                const authLabel = route.permission
+                  ? `permission: \`${route.permission}\``
+                  : `auth: \`${route.auth ?? "public"}\``;
+                const bindings = (route.aspects ?? []).map(formatHoverAspect);
+                return {
+                  contents: {
+                    kind: "markdown",
+                    value: [
+                      `### Route \`${opName}\``,
+                      `- Module: \`${mod.name}\` | Controller: \`${c.className}\` | ${authLabel}`,
+                      ...(bindings.length > 0 ? [`- Aspects: ${bindings.join(" → ")}`] : []),
+                      ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),
+                    ].join("\n"),
+                  },
+                };
+              }
             }
           }
           return null;
