@@ -154,6 +154,13 @@ export function createEdgeRuntimePlugins(options: {
       build.onLoad({ filter: SOURCE_FILE_PATTERN }, async (args) => {
         if (args.namespace !== "file") return undefined;
         const normalizedPath = args.path.replaceAll("\\", "/");
+        if (/\/node_modules\/function-bind\/(?:index|implementation)\.js$/u.test(normalizedPath)) {
+          return {
+            contents: "module.exports = Function.prototype.bind;\n",
+            loader: "js",
+            resolveDir: dirname(args.path),
+          };
+        }
         if (
           /\/elysia\/dist\/type\/(?:typebox-(?:type|value|system-require)|validator\/exact-mirror)\.mjs$/u.test(
             normalizedPath,

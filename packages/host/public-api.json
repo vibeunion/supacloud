@@ -589,6 +589,11 @@
       "signature": "export declare function createHttpPolicySuite(options: HttpPolicySuiteOptions): {\n    requestContext: (request: Request) => Promise<SupaCloudRequestContext | SupAuthRequestContext>;\n    httpPolicies: HttpPolicyRegistryFor<HttpPolicyMinimalHttpContext>;\n};"
     },
     {
+      "name": "createInMemoryModelDatabase",
+      "kind": "value",
+      "signature": "export declare function createInMemoryModelDatabase(options?: InMemoryModelDatabaseOptions): ModelHostDatabaseFacade<ModelHostPrincipal>;"
+    },
+    {
       "name": "createJobSlicePort",
       "kind": "value",
       "signature": "export declare function createJobSlicePort<TEnqueueInput = unknown, TAdvanceInput = unknown, TCancelInput = unknown, TDecision = unknown, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TReplayInput = {\n    readonly id: string;\n}>(options: JobSlicePortOptions<TEnqueueInput, TAdvanceInput, TCancelInput, TDecision, TPrincipal, TReplayInput>): JobSlicePort<TEnqueueInput, TAdvanceInput, TCancelInput, TDecision, TReplayInput>;"
@@ -597,6 +602,11 @@
       "name": "createLiteDevHost",
       "kind": "value",
       "signature": "export declare function createLiteDevHost(options: LiteDevHostOptions): any;"
+    },
+    {
+      "name": "createLiteDevHostWithFactory",
+      "kind": "value",
+      "signature": "export declare function createLiteDevHostWithFactory<TApp>(options: LiteDevHostOptions, buildApplication: (input: ModelHostApplicationBuildInput, telemetry: HttpTelemetryObserver | undefined) => TApp): TApp;"
     },
     {
       "name": "createLiteModelBridge",
@@ -632,6 +642,11 @@
       "name": "createModelHost",
       "kind": "value",
       "signature": "export declare function createModelHost<TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TPorts = Record<string, unknown>, TWorkerInput = unknown, TWorkerResult = unknown>(options: ModelHostOptions<TPrincipal, TPorts, TWorkerInput, TWorkerResult>): unknown;"
+    },
+    {
+      "name": "createModelHostWithFactory",
+      "kind": "value",
+      "signature": "export declare function createModelHostWithFactory<TApp, TPrincipal extends ModelHostPrincipal = ModelHostPrincipal, TPorts = Record<string, unknown>, TWorkerInput = unknown, TWorkerResult = unknown>(options: ModelHostOptions<TPrincipal, TPorts, TWorkerInput, TWorkerResult>, buildApplication: (input: ModelHostApplicationBuildInput) => TApp): unknown;"
     },
     {
       "name": "createModelSlicePort",
@@ -672,6 +687,11 @@
       "name": "createSchemaDecoder",
       "kind": "value",
       "signature": "export declare function createSchemaDecoder<const Schema extends TSchema>(schema: Schema, options?: SchemaDecoderOptions): (value: unknown) => StaticDecode<Schema>;"
+    },
+    {
+      "name": "createStaticModelDelegateMap",
+      "kind": "value",
+      "signature": "export declare function createStaticModelDelegateMap(models: readonly string[], makeDelegate: (model: string) => Record<string, unknown>): Record<string, Record<string, unknown>>;"
     },
     {
       "name": "createSupaCloudRequestContext",
@@ -1019,6 +1039,11 @@
       "signature": "export declare const IDEMPOTENCY_KEY_HEADER = \"idempotency-key\";"
     },
     {
+      "name": "InMemoryModelDatabaseOptions",
+      "kind": "type",
+      "signature": "export interface InMemoryModelDatabaseOptions extends ModelDelegateMapOptions {\n}"
+    },
+    {
       "name": "isApplicationHost",
       "kind": "value",
       "signature": "export declare function isApplicationHost(value: unknown): value is CreatedApplicationHost;"
@@ -1101,12 +1126,12 @@
     {
       "name": "LiteDevHostOptions",
       "kind": "type",
-      "signature": "export interface LiteDevHostOptions {\n    readonly name: string;\n    readonly modules: CompiledModule[];\n    readonly liteUrl: string;\n    readonly anonKey: string;\n    readonly deps?: Record<string, unknown>;\n    readonly bridgeToken?: string;\n    readonly otlpEndpoint?: string;\n    readonly createSliceDeps?: (bind: (context: unknown) => Promise<ModelHostContextBinding<ModelHostPrincipal>>) => Record<string, unknown>;\n    readonly commandGovernance?: CommandGovernance;\n    readonly onExecution?: ExecutionObserver;\n    readonly verifyUser?: (request: Request) => Promise<ModelHostPrincipal | null>;\n    readonly declaredPermissions?: readonly string[];\n    readonly publicPaths?: readonly string[];\n    readonly fetchImpl?: typeof fetch;\n}"
+      "signature": "export interface LiteDevHostOptions extends ModelDelegateMapOptions {\n    readonly name: string;\n    readonly modules: CompiledModule[];\n    readonly liteUrl: string;\n    readonly anonKey: string;\n    readonly deps?: Record<string, unknown>;\n    readonly bridgeToken?: string;\n    readonly otlpEndpoint?: string;\n    readonly createSliceDeps?: (bind: (context: unknown) => Promise<ModelHostContextBinding<ModelHostPrincipal>>) => Record<string, unknown>;\n    readonly commandGovernance?: CommandGovernance;\n    readonly onExecution?: ExecutionObserver;\n    readonly verifyUser?: (request: Request) => Promise<ModelHostPrincipal | null>;\n    readonly declaredPermissions?: readonly string[];\n    readonly publicPaths?: readonly string[];\n    readonly fetchImpl?: typeof fetch;\n}"
     },
     {
       "name": "LiteModelBridgeOptions",
       "kind": "type",
-      "signature": "export interface LiteModelBridgeOptions {\n    readonly liteUrl: string;\n    readonly bridgeToken: string;\n    readonly fetchImpl?: typeof fetch;\n}"
+      "signature": "export interface LiteModelBridgeOptions extends ModelDelegateMapOptions {\n    readonly liteUrl: string;\n    readonly bridgeToken: string;\n    readonly fetchImpl?: typeof fetch;\n}"
     },
     {
       "name": "matchNativeRouteSegments",
@@ -1189,9 +1214,19 @@
       "signature": "export declare function mergeStandardEffectErrors(errors?: readonly CompiledEffectError[]): CompiledEffectError[];"
     },
     {
+      "name": "ModelDelegateMapOptions",
+      "kind": "type",
+      "signature": "export interface ModelDelegateMapOptions {\n    readonly models?: readonly string[];\n    readonly pureAot?: boolean;\n}"
+    },
+    {
       "name": "ModelHostActor",
       "kind": "type",
       "signature": "export interface ModelHostActor {\n    readonly id: string;\n    readonly tenantId: string;\n}"
+    },
+    {
+      "name": "ModelHostApplicationBuildInput",
+      "kind": "type",
+      "signature": "export interface ModelHostApplicationBuildInput {\n    readonly name: string;\n    readonly modules: CompiledModule[];\n    readonly deps: Record<string, unknown>;\n    readonly requestContext: (request: Request, context: unknown, signal?: AbortSignal) => unknown | Promise<unknown>;\n    readonly commandGovernance?: CommandGovernance;\n    readonly commandExecutor?: CommandExecutor;\n    readonly onExecution?: ExecutionObserver;\n}"
     },
     {
       "name": "ModelHostContextBinding",

@@ -5,6 +5,13 @@ const RUNTIME_IMPORT_MARKER = "@supacloud/runtime-import";
 /** Resolve private literal-only import wrappers without permitting an open dependency set. */
 export async function staticDeliveryImports(path: string, contents: Uint8Array): Promise<Uint8Array> {
   if (!/\.[cm]?[jt]sx?$/.test(path)) return contents;
+  const normalizedPath = path.replaceAll("\\", "/");
+  // `function-bind` (transitive ES3 polyfill in `hasown`/`pg`) eagerly requires `./implementation.js`
+  // which constructs `Function("binder", "return function...")` even though `Function.prototype.bind`
+  // is always built into Bun/JSC. Replace with native `Function.prototype.bind` for zero-eval AOT.
+  if (/\/node_modules\/function-bind\/(?:index|implementation)\.js$/u.test(normalizedPath)) {
+    return new TextEncoder().encode("module.exports = Function.prototype.bind;\n");
+  }
   const syntax = await ts.createSourceFile(path, new TextDecoder().decode(contents));
   let source: ts.SourceFile = syntax;
   const computed: ts.CallExpression[] = [];

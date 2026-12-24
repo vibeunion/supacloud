@@ -1058,8 +1058,9 @@ test("pureAot / static model delegate maps avoid Proxy and __SUPACLOUD_PURE_AOT_
 
   const memDb = createInMemoryModelDatabase({ models: ["orders"], pureAot: true });
   const scoped = memDb.forIdentity({ id: "u1", tenantId: "t1" });
-  expect(Object.keys(scoped.models)).toEqual(["orders"]);
-  expect(scoped.models["unlisted"]).toBeUndefined();
+  const scopedModels = scoped.models as Record<string, unknown>;
+  expect(Object.keys(scopedModels)).toEqual(["orders"]);
+  expect(scopedModels["unlisted"]).toBeUndefined();
 
   // Verify elysia/src/model-host.ts is deduplicated with zero Proxy occurrences
   const elysiaModelHostSource = await readFile(resolve(import.meta.dir, "model-host.ts"), "utf8");

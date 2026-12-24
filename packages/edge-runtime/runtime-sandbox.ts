@@ -9,8 +9,6 @@
  * active tenant project directory.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import * as nodeFs from "node:fs";
-import * as nodeFsPromises from "node:fs/promises";
 import path from "path";
 import { builtinModules, syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -191,11 +189,14 @@ export function disableSubprocessApis(): void {
   const cluster = require("node:cluster") as Record<string, unknown>;
   cluster.fork = subprocessDisabled;
 
+  // ESM namespace objects (`import * as`) have read-only, non-configurable bindings.
+  // The isolate worker sandbox must patch the mutable CJS builtin exports table via
+  // `require(...)` before calling `syncBuiltinESMExports()` below.
   guardFunctionExports(
-    nodeFs as unknown as Record<string, unknown>,
+    require("node:fs") as Record<string, unknown>,
   );
   guardFunctionExports(
-    nodeFsPromises as unknown as Record<string, unknown>,
+    require("node:fs/promises") as Record<string, unknown>,
   );
 
   const processApi = process as unknown as Record<string, unknown>;

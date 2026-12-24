@@ -82,18 +82,19 @@ test("delivery bundle enforces disallowEval by default even on legacy @supacloud
   const project = await mkdtemp(join(tmpdir(), "delivery-zero-eval-"));
   try {
     const cleanCode = `export default { fetch() { return new Response("ok"); } };\n`;
-    const cleanBundle = await bundleDeliveryTargetInProcess("http", cleanCode, project, project, {});
+    const cleanBundle = await bundleDeliveryTargetInProcess("http", cleanCode, project, project, { version: 1 });
     expect(cleanBundle.files.has("bundle/index.js")).toBe(true);
     expect(cleanBundle.files.has("bundle/legacy-eval-opt-out.json")).toBe(false);
 
     // Even if code mentions @supacloud/elysia, runtime eval / new Function must fail closed by default.
     const evalCode = `// @supacloud/elysia legacy marker\nconst dyn = new Function("a", "return a + 1");\nexport default { fetch() { return new Response(String(dyn(1))); } };\n`;
     await expect(
-      bundleDeliveryTargetInProcess("http", evalCode, project, project, {}),
+      bundleDeliveryTargetInProcess("http", evalCode, project, project, { version: 1 }),
     ).rejects.toThrow(/new Function/);
 
     // Explicit legacyAllowRuntimeEval opt-out is required and recorded into bundle metadata.
     const optedOut = await bundleDeliveryTargetInProcess("http", evalCode, project, project, {
+      version: 1,
       build: { legacyAllowRuntimeEval: true },
     });
     expect(optedOut.files.has("bundle/legacy-eval-opt-out.json")).toBe(true);
