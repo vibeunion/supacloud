@@ -68,7 +68,7 @@ fn read_fallback_env_var(key: &str) -> Option<String> {
     None
 }
 
-fn image_transform_base_url() -> String {
+pub(crate) fn image_transform_base_url() -> String {
     read_fallback_env_var("IMAGE_TRANSFORM_URL")
         .unwrap_or_else(|| "http://127.0.0.1:9010".to_owned())
         .trim_end_matches('/')

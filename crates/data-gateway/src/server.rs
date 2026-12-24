@@ -85,6 +85,14 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "POST /storage/v1/object/upload/sign/:bucket/*path",
     "PUT /storage/v1/object/upload/sign/:bucket/*path",
     "ANY /v1/storage/:project_ref/s3/*rest",
+    "POST /v1/storage/:project_ref/transform/bytes",
+    "POST /v1/storage/:project_ref/transform/pdf/meta",
+    "POST /v1/storage/:project_ref/transform/pdf/page/:page",
+    "POST /v1/storage/:project_ref/transform/pdf/pages",
+    "POST /v1/storage/:project_ref/transform/video/meta",
+    "POST /v1/storage/:project_ref/transform/video/frame",
+    "POST /v1/storage/:project_ref/transform/video/frames",
+    "GET /v1/storage/image-transform/health",
     "ANY /auth/v1",
     "ANY /auth/v1/",
     "ANY /auth/v1/*rest",
@@ -376,6 +384,7 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         )
         .layer(TraceLayer::new_for_http());
     let router = crate::storage_compat::storage_compat_routes(router);
+    let router = crate::storage_transform_routes::legacy_storage_transform_routes(router);
     router.with_state(state)
 }
 
