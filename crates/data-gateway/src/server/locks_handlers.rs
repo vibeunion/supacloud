@@ -66,11 +66,16 @@ pub(super) fn authorize_project_locks(
         .snapshots
         .resolve_active_tenant(project_ref)
         .map_err(map_gateway_err)?;
+    let jwt_secret = crate::gateway::resolve_tenant_jwt_hs256_secret(
+        state.auth_admin.tenants_dir(),
+        project_ref,
+        state.jwt_secret_fallback.as_deref(),
+    );
     let role = authenticate_credential_with_verifier(
         &tenant,
         raw_cred,
         &state.jwt_verifier,
-        state.jwt_secret_fallback.as_deref(),
+        jwt_secret.as_deref(),
         now_ms,
     )
     .map_err(map_gateway_err)?;

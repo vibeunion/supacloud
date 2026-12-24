@@ -46,6 +46,54 @@ fn storage_err(status: StatusCode, error: &str, message: impl Into<String>) -> R
         .into_response()
 }
 
+/// Render a PostgreSQL/server error with its SQLSTATE and detail.
+///
+/// `tokio_postgres::Error`'s `Display` collapses every server error into the
+/// generic `db error` text, which hides RLS/duplicate-key details needed by
+/// storage error classifiers and callers.
+pub(super) fn pg_error_detail(err: &tokio_postgres::Error) -> String {
+    match err.as_db_error() {
+        Some(db) => {
+            let mut detail = format!("{}: {}", db.code().code(), db.message());
+            if let Some(extra) = db.detail().filter(|value| !value.trim().is_empty()) {
+                detail.push_str(&format!("; {extra}"));
+            }
+            if let Some(hint) = db.hint().filter(|value| !value.trim().is_empty()) {
+                detail.push_str(&format!("; hint: {hint}"));
+            }
+            detail
+        }
+        None => err.to_string(),
+    }
+}
+
+pub(super) fn map_storage_insert_error(err: &tokio_postgres::Error) -> Response {
+    let code = err.as_db_error().map(|db| db.code().code());
+    let detail = pg_error_detail(err);
+    classify_storage_insert_error(code, &detail)
+}
+
+fn classify_storage_insert_error(code: Option<&str>, detail: &str) -> Response {
+    if code == Some("23505") || detail.contains("duplicate key") {
+        storage_err(
+            StatusCode::CONFLICT,
+            "Duplicate",
+            "The resource already exists",
+        )
+    } else if code == Some("42501")
+        || detail.contains("row-level security")
+        || detail.contains("permission denied")
+    {
+        storage_err(
+            StatusCode::FORBIDDEN,
+            "Unauthorized",
+            "new row violates row-level security policy",
+        )
+    } else {
+        storage_err(StatusCode::BAD_REQUEST, "DatabaseError", detail)
+    }
+}
+
 fn read_fallback_env_var(key: &str) -> Option<String> {
     if let Ok(v) = std::env::var(key) {
         let t = v.trim();
@@ -142,18 +190,14 @@ pub fn extract_verified_caller_claims(
             }
         }
         if verified.is_none() {
-            let tenant_jwt_secret = supacloud_fs_authority::tenant_env::read_tenant_env(
+            let tenant_jwt_secret = crate::gateway::resolve_tenant_jwt_hs256_secret(
                 state.auth_admin.tenants_dir(),
                 project_ref,
-            )
-            .ok()
-            .and_then(|m| m.get("JWT_SECRET").cloned())
-            .filter(|s| !s.trim().is_empty());
-            if let Some(ref sec) = tenant_jwt_secret {
-                verified = state.jwt_verifier.verify_hs256(tok, Some(sec.trim()));
-            } else if let Some(ref fb) = state.jwt_secret_fallback {
-                if let Ok(sec) = std::str::from_utf8(fb) {
-                    verified = state.jwt_verifier.verify_hs256(tok, Some(sec));
+                state.jwt_secret_fallback.as_deref(),
+            );
+            if let Some(secret_bytes) = tenant_jwt_secret {
+                if let Ok(secret) = std::str::from_utf8(&secret_bytes) {
+                    verified = state.jwt_verifier.verify_hs256(tok, Some(secret));
                 }
             }
         }
@@ -217,3 +261,49 @@ pub use upload::{
     authorize_object_operation, store_uploaded_file_from_disk, store_uploaded_stream,
 };
 pub use vector::legacy_vector_operation;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn response_json(resp: Response) -> (StatusCode, Value) {
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn storage_insert_error_maps_rls_and_duplicate_by_sqlstate() {
+        let (status, body) = response_json(classify_storage_insert_error(
+            Some("42501"),
+            "42501: permission denied",
+        ))
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "Unauthorized");
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("row-level security"));
+
+        let (status, body) = response_json(classify_storage_insert_error(
+            Some("23505"),
+            "23505: duplicate key value",
+        ))
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "Duplicate");
+
+        let (status, body) = response_json(classify_storage_insert_error(
+            Some("42P01"),
+            "42P01: relation does not exist",
+        ))
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "DatabaseError");
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("relation does not exist"));
+    }
+}

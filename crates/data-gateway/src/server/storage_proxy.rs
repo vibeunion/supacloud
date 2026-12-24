@@ -115,12 +115,17 @@ pub(crate) fn storage_principal(
         ));
     }
     let now = current_epoch_ms();
+    let tenant_jwt_secret = crate::gateway::resolve_tenant_jwt_hs256_secret(
+        state.auth_admin.tenants_dir(),
+        &tenant.project_ref,
+        state.jwt_secret_fallback.as_deref(),
+    );
     let authenticate = |credential| {
         authenticate_credential_with_verifier(
             tenant,
             credential,
             &state.jwt_verifier,
-            state.jwt_secret_fallback.as_deref(),
+            tenant_jwt_secret.as_deref(),
             now,
         )
     };
