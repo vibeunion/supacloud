@@ -2074,9 +2074,14 @@
       "signature": "export declare function mergeLoweredFabricsIntoOptions<T extends {\n    readonly fabrics?: readonly FabricConfig[];\n    readonly architectureRules?: readonly ArchitectureRule[];\n    readonly aspectPolicies?: readonly AspectPolicyConfig[];\n}>(options: T): T;"
     },
     {
+      "name": "migrateDeprecatedCompilerConfig",
+      "kind": "value",
+      "signature": "export declare function migrateDeprecatedCompilerConfig(source: string, fileName: string): Promise<SourceMigrationResult>;"
+    },
+    {
       "name": "migrateElysiaHostTarget",
       "kind": "value",
-      "signature": "export declare function migrateElysiaHostTarget(source: string, fileName: string): SourceMigrationResult;"
+      "signature": "export declare function migrateElysiaHostTarget(source: string, fileName: string): Promise<SourceMigrationResult>;"
     },
     {
       "name": "MigrateFileResult",
