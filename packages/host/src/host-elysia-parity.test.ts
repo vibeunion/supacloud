@@ -19,10 +19,14 @@ describe("Dual-Host (@supacloud/host vs @supacloud/elysia) & --compile --bytecod
 
   beforeAll(async () => {
     projectDir = await mkdtemp(join(tmpdir(), "sc-dual-host-parity-"));
-    await mkdir(join(projectDir, "node_modules"), { recursive: true });
+    await mkdir(join(projectDir, "node_modules/@supacloud"), { recursive: true });
     await symlink(
       resolve(import.meta.dir, "../../compiler/node_modules/typebox"),
       join(projectDir, "node_modules/typebox"),
+    );
+    await symlink(
+      resolve(import.meta.dir, ".."),
+      join(projectDir, "node_modules/@supacloud/host"),
     );
     await symlink(
       resolve(import.meta.dir, "../../elysia/node_modules/elysia"),
@@ -45,7 +49,7 @@ describe("Dual-Host (@supacloud/host vs @supacloud/elysia) & --compile --bytecod
     await writeFile(
       join(projectDir, "src/contracts.ts"),
       `import { Type } from "typebox";
-import { t } from "elysia";
+import { t } from "@supacloud/host";
 
 export const ItemParams = Type.Object({
   id: Type.String({ minLength: 1 }),
