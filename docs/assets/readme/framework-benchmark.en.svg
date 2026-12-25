@@ -19,13 +19,13 @@
 <text x="1066" y="210" class="colhdr-c">TAIL LATENCY</text>
 <text x="368" y="210" class="tick">0</text>
 <line x1="368" y1="220" x2="368" y2="606" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="none"/>
-<text x="492" y="210" class="tick">15k</text>
+<text x="492" y="210" class="tick">13k</text>
 <line x1="492" y1="220" x2="492" y2="606" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3"/>
-<text x="616" y="210" class="tick">30k</text>
+<text x="616" y="210" class="tick">25k</text>
 <line x1="616" y1="220" x2="616" y2="606" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3"/>
-<text x="740" y="210" class="tick">45k</text>
+<text x="740" y="210" class="tick">38k</text>
 <line x1="740" y1="220" x2="740" y2="606" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3"/>
-<text x="864" y="210" class="tick">60k</text>
+<text x="864" y="210" class="tick">50k</text>
 <line x1="864" y1="220" x2="864" y2="606" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3"/>
 <line x1="64" y1="220" x2="1136" y2="220" stroke="#F1F5F9" stroke-width="1"/>
 <rect x="64" y="228" width="1072" height="36" rx="9" fill="#F0FDFA" stroke="#99F6E4"/>
@@ -33,82 +33,82 @@
 <text x="86" y="250" class="rank-hi">1</text>
 <text x="108" y="251" class="barlbl-hi">SupaCloud Native AOT Binary</text>
 <rect x="368" y="237" width="496" height="18" rx="6" fill="#CCFBF1"/>
-<rect x="368" y="237" width="484" height="18" rx="6" fill="url(#supaBar)"/>
-<text x="994" y="251" class="rps-hi">58,592 req/s</text>
+<rect x="368" y="237" width="460" height="18" rx="6" fill="url(#supaBar)"/>
+<text x="994" y="251" class="rps-hi">46,413 req/s</text>
 <rect x="1008" y="235" width="116" height="22" rx="6" fill="#ECFDF5" stroke="#99F6E4"/>
-<text x="1066" y="250" class="p95-hi">P95 2.54 ms</text>
+<text x="1066" y="250" class="p95-hi">P95 3.07 ms</text>
 <rect x="64" y="270" width="1072" height="36" rx="9" fill="#F0FDFA" stroke="#99F6E4"/>
 <rect x="74" y="277" width="24" height="22" rx="6" fill="#0D9488"/>
 <text x="86" y="292" class="rank-hi">2</text>
 <text x="108" y="293" class="barlbl-hi">SupaCloud Native Host (Bun.serve)</text>
 <rect x="368" y="279" width="496" height="18" rx="6" fill="#CCFBF1"/>
-<rect x="368" y="279" width="464" height="18" rx="6" fill="url(#supaBar)"/>
-<text x="994" y="293" class="rps-hi">56,155 req/s</text>
+<rect x="368" y="279" width="445" height="18" rx="6" fill="url(#supaBar)"/>
+<text x="994" y="293" class="rps-hi">44,909 req/s</text>
 <rect x="1008" y="277" width="116" height="22" rx="6" fill="#ECFDF5" stroke="#99F6E4"/>
-<text x="1066" y="292" class="p95-hi">P95 2.75 ms</text>
+<text x="1066" y="292" class="p95-hi">P95 3.25 ms</text>
 <rect x="64" y="312" width="1072" height="36" rx="9" fill="none" stroke="none"/>
 <rect x="74" y="319" width="24" height="22" rx="6" fill="#E2E8F0"/>
 <text x="86" y="334" class="rank">3</text>
-<text x="108" y="335" class="barlbl">Elysia 2 Native</text>
+<text x="108" y="335" class="barlbl">Hono 5</text>
 <rect x="368" y="321" width="496" height="18" rx="6" fill="#EEF2F6"/>
-<rect x="368" y="321" width="429" height="18" rx="6" fill="url(#baseBar)"/>
-<text x="994" y="335" class="rps">51,874 req/s</text>
+<rect x="368" y="321" width="399" height="18" rx="6" fill="url(#baseBar)"/>
+<text x="994" y="335" class="rps">40,202 req/s</text>
 <rect x="1008" y="319" width="116" height="22" rx="6" fill="#F1F5F9" stroke="#E2E8F0"/>
-<text x="1066" y="334" class="p95">P95 2.79 ms</text>
+<text x="1066" y="334" class="p95">P95 3.24 ms</text>
 <rect x="64" y="354" width="1072" height="36" rx="9" fill="#F8FAFC" stroke="none"/>
 <rect x="74" y="361" width="24" height="22" rx="6" fill="#E2E8F0"/>
 <text x="86" y="376" class="rank">4</text>
-<text x="108" y="377" class="barlbl">Hono 5</text>
+<text x="108" y="377" class="barlbl">Elysia 2 Native</text>
 <rect x="368" y="363" width="496" height="18" rx="6" fill="#EEF2F6"/>
-<rect x="368" y="363" width="407" height="18" rx="6" fill="url(#baseBar)"/>
-<text x="994" y="377" class="rps">49,214 req/s</text>
+<rect x="368" y="363" width="388" height="18" rx="6" fill="url(#baseBar)"/>
+<text x="994" y="377" class="rps">39,074 req/s</text>
 <rect x="1008" y="361" width="116" height="22" rx="6" fill="#F1F5F9" stroke="#E2E8F0"/>
-<text x="1066" y="376" class="p95">P95 2.62 ms</text>
+<text x="1066" y="376" class="p95">P95 3.48 ms</text>
 <rect x="64" y="396" width="1072" height="36" rx="9" fill="none" stroke="none"/>
 <rect x="74" y="403" width="24" height="22" rx="6" fill="#E2E8F0"/>
 <text x="86" y="418" class="rank">5</text>
 <text x="108" y="419" class="barlbl">Gin</text>
 <rect x="368" y="405" width="496" height="18" rx="6" fill="#EEF2F6"/>
-<rect x="368" y="405" width="359" height="18" rx="6" fill="url(#baseBar)"/>
-<text x="994" y="419" class="rps">43,484 req/s</text>
+<rect x="368" y="405" width="335" height="18" rx="6" fill="url(#baseBar)"/>
+<text x="994" y="419" class="rps">33,743 req/s</text>
 <rect x="1008" y="403" width="116" height="22" rx="6" fill="#F1F5F9" stroke="#E2E8F0"/>
-<text x="1066" y="418" class="p95">P95 3.94 ms</text>
+<text x="1066" y="418" class="p95">P95 5.08 ms</text>
 <rect x="64" y="438" width="1072" height="36" rx="9" fill="#F8FAFC" stroke="none"/>
 <rect x="74" y="445" width="24" height="22" rx="6" fill="#E2E8F0"/>
 <text x="86" y="460" class="rank">6</text>
 <text x="108" y="461" class="barlbl">Fastify 5</text>
 <rect x="368" y="447" width="496" height="18" rx="6" fill="#EEF2F6"/>
-<rect x="368" y="447" width="134" height="18" rx="6" fill="url(#baseBar)"/>
-<text x="994" y="461" class="rps">16,199 req/s</text>
+<rect x="368" y="447" width="129" height="18" rx="6" fill="url(#baseBar)"/>
+<text x="994" y="461" class="rps">12,990 req/s</text>
 <rect x="1008" y="445" width="116" height="22" rx="6" fill="#F1F5F9" stroke="#E2E8F0"/>
-<text x="1066" y="460" class="p95">P95 5.79 ms</text>
+<text x="1066" y="460" class="p95">P95 7.46 ms</text>
 <rect x="64" y="480" width="1072" height="36" rx="9" fill="none" stroke="none"/>
 <rect x="74" y="487" width="24" height="22" rx="6" fill="#E2E8F0"/>
 <text x="86" y="502" class="rank">7</text>
 <text x="108" y="503" class="barlbl">NestJS 12 (Platform Node)</text>
 <rect x="368" y="489" width="496" height="18" rx="6" fill="#EEF2F6"/>
-<rect x="368" y="489" width="102" height="18" rx="6" fill="url(#baseBar)"/>
-<text x="994" y="503" class="rps">12,383 req/s</text>
+<rect x="368" y="489" width="98" height="18" rx="6" fill="url(#baseBar)"/>
+<text x="994" y="503" class="rps">9,869 req/s</text>
 <rect x="1008" y="487" width="116" height="22" rx="6" fill="#F1F5F9" stroke="#E2E8F0"/>
-<text x="1066" y="502" class="p95">P95 5.92 ms</text>
+<text x="1066" y="502" class="p95">P95 7.80 ms</text>
 <rect x="64" y="522" width="1072" height="36" rx="9" fill="#F8FAFC" stroke="none"/>
 <rect x="74" y="529" width="24" height="22" rx="6" fill="#E2E8F0"/>
 <text x="86" y="544" class="rank">8</text>
-<text x="108" y="545" class="barlbl">Express 5</text>
+<text x="108" y="545" class="barlbl">NestJS 12 (Express)</text>
 <rect x="368" y="531" width="496" height="18" rx="6" fill="#EEF2F6"/>
-<rect x="368" y="531" width="65" height="18" rx="6" fill="url(#baseBar)"/>
-<text x="994" y="545" class="rps">7,860 req/s</text>
+<rect x="368" y="531" width="61" height="18" rx="6" fill="url(#baseBar)"/>
+<text x="994" y="545" class="rps">6,173 req/s</text>
 <rect x="1008" y="529" width="116" height="22" rx="6" fill="#F1F5F9" stroke="#E2E8F0"/>
-<text x="1066" y="544" class="p95">P95 9.54 ms</text>
+<text x="1066" y="544" class="p95">P95 11.20 ms</text>
 <rect x="64" y="564" width="1072" height="36" rx="9" fill="none" stroke="none"/>
 <rect x="74" y="571" width="24" height="22" rx="6" fill="#E2E8F0"/>
 <text x="86" y="586" class="rank">9</text>
-<text x="108" y="587" class="barlbl">NestJS 12 (Express)</text>
+<text x="108" y="587" class="barlbl">Express 5</text>
 <rect x="368" y="573" width="496" height="18" rx="6" fill="#EEF2F6"/>
-<rect x="368" y="573" width="65" height="18" rx="6" fill="url(#baseBar)"/>
-<text x="994" y="587" class="rps">7,823 req/s</text>
+<rect x="368" y="573" width="61" height="18" rx="6" fill="url(#baseBar)"/>
+<text x="994" y="587" class="rps">6,150 req/s</text>
 <rect x="1008" y="571" width="116" height="22" rx="6" fill="#F1F5F9" stroke="#E2E8F0"/>
-<text x="1066" y="586" class="p95">P95 8.99 ms</text>
+<text x="1066" y="586" class="p95">P95 12.28 ms</text>
 <rect data-card="1" x="48" y="636" width="536" height="216" rx="16" fill="url(#accentCardBg)" stroke="#99F6E4" stroke-width="1.2" filter="url(#cardShadow)"/>
 <rect x="68" y="652" width="4" height="20" rx="2" fill="#0D9488"/>
 <line x1="68" y1="684" x2="564" y2="684" stroke="#CCFBF1" stroke-width="1"/>
