@@ -18,6 +18,7 @@
 import * as ts from "@supacloud/db/typescript";
 import { Type, type TProperties, type TSchema } from "typebox";
 import { Code } from "typebox/compile";
+import { HasCodec } from "typebox/value";
 import type { DataCatalogDocument } from "./data-catalog";
 import {
   HTTP_COERCE_META_KEY,
@@ -112,6 +113,8 @@ export interface CollectedCompiledRouteValidators {
     eventName: string,
     symbol: string,
   ): "static" | "opaque" | "runtime";
+  /** Check whether `route.params` is a pure zero-coercion string object schema covering every `:param` segment. */
+  isPureZeroCoerceStringParams(controller: ControllerNode, route: RouteNode): boolean;
   /** Check whether a job boundary is 100% covered by static validators. */
   isJobBoundaryStaticallyCovered(job: JobNode, field: JobContractBoundary): boolean;
 }
@@ -1847,6 +1850,7 @@ export function collectCompiledRouteValidators(
       isRouteBoundaryStaticallyCovered: () => false,
       classifyRouteResponseSelectorCoverage: () => "runtime",
       classifyRouteSseEventCoverage: () => "runtime",
+      isPureZeroCoerceStringParams: () => false,
       isJobBoundaryStaticallyCovered: () => false,
     };
   }
@@ -2017,8 +2021,51 @@ export function collectCompiledRouteValidators(
   const routeCoveredMap = new Map<string, Set<RouteContractBoundary>>();
   const routeResponseSelectorCoverageMap = new Map<string, Map<string, "static" | "opaque" | "runtime">>();
   const routeSseEventCoverageMap = new Map<string, Map<string, "static" | "opaque" | "runtime">>();
+  const pureZeroCoerceParamsSet = new Set<string>();
   const jobValidatorsMap = new Map<string, string>();
   const jobCoveredMap = new Map<string, Set<JobContractBoundary>>();
+
+  const isPureZeroCoerceParamsRoute = (controller: ControllerNode, route: RouteNode): boolean => {
+    if (route.schemaKinds?.params === "opaque" || typeof route.params !== "string") return false;
+    if (route.paramTransforms && Object.keys(route.paramTransforms).length > 0) return false;
+    if (route.paramDefaults && Object.keys(route.paramDefaults).length > 0) return false;
+    const fullPath = joinInspectionRoutePath(controller.path, route.path);
+    const rawParts = fullPath.split("/").filter((part) => part.length > 0);
+    const paramNames: string[] = [];
+    for (const part of rawParts) {
+      if (part === "*") return false;
+      if (part.startsWith(":")) paramNames.push(part.slice(1));
+    }
+    if (paramNames.length === 0) return false;
+    const importPath = controller.schemaImports?.[route.params];
+    const schema = resolveExpandedSchema(importPath, route.params);
+    if (!schema || !isPlainRecord(schema) || schema["type"] !== "object" || HasCodec(schema) || "~codec" in schema) {
+      return false;
+    }
+    if (
+      "allOf" in schema
+      || "anyOf" in schema
+      || "oneOf" in schema
+      || "not" in schema
+      || "$ref" in schema
+      || "patternProperties" in schema
+    ) {
+      return false;
+    }
+    const addl = schema["additionalProperties"];
+    if (addl !== undefined && typeof addl !== "boolean") return false;
+    const props = schema["properties"];
+    if (!isPlainRecord(props)) return false;
+    let count = 0;
+    for (const [key, prop] of Object.entries(props)) {
+      if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
+      if (!isPlainRecord(prop) || prop["type"] !== "string") return false;
+      if ("default" in prop || HTTP_COERCE_META_KEY in prop || "~codec" in prop) return false;
+      count += 1;
+    }
+    if (count === 0) return false;
+    return paramNames.every((paramName) => Object.prototype.hasOwnProperty.call(props, paramName));
+  };
 
   for (const mod of modules) {
     for (const controller of mod.controllers) {
@@ -2235,6 +2282,9 @@ export function collectCompiledRouteValidators(
         if (serializerProps.length > 0) {
           routeSerializersMap.set(rKey, `serializers: { ${serializerProps.join(", ")} }`);
         }
+        if (isPureZeroCoerceParamsRoute(controller, route)) {
+          pureZeroCoerceParamsSet.add(rKey);
+        }
         routeCoveredMap.set(rKey, covered);
       }
     }
@@ -2300,6 +2350,8 @@ export function collectCompiledRouteValidators(
       routeResponseSelectorCoverageMap.get(routeLookupKey(controller, route))?.get(selector) ?? "runtime",
     classifyRouteSseEventCoverage: (controller, route, eventName, _symbol) =>
       routeSseEventCoverageMap.get(routeLookupKey(controller, route))?.get(eventName) ?? "runtime",
+    isPureZeroCoerceStringParams: (controller, route) =>
+      pureZeroCoerceParamsSet.has(routeLookupKey(controller, route)),
     isJobBoundaryStaticallyCovered: (job, field) =>
       jobCoveredMap.get(jobLookupKey(job))?.has(field) === true,
   };

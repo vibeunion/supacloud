@@ -506,4 +506,291 @@ describe("bun-native fast-path optimizations", () => {
       await app.destroy();
     }
   });
+
+  test("isolates BunRequest.params and frozen defaults across @Context(), policies, aspects, and non-scalar positional invokers while keeping zero-alloc scalar @Param fast path", async () => {
+    let scalarDecoderCalls = 0;
+    let handWrittenDecoderCalls = 0;
+    let undeclaredSegmentDecoderCalls = 0;
+    let policySawMutableParams = false;
+
+    const idSchema = Type.Object({ id: Type.String({ minLength: 2 }) });
+    const validateId = (val: unknown): boolean =>
+      typeof val === "object"
+      && val !== null
+      && typeof (val as Record<string, unknown>)["id"] === "string"
+      && ((val as Record<string, unknown>)["id"] as string).length >= 2;
+
+    const moduleDef: BunNativeCompiledModule = {
+      name: "ParamsMutabilityBoundaryModule",
+      createServices: () => ({
+        ctrl: {
+          scalarOnly(id: string) {
+            return { ok: true, id };
+          },
+          omittedSchemaScalar(id: string) {
+            return { ok: true, omitted: true, id };
+          },
+          handWrittenPositional(paramsObj: Record<string, unknown>) {
+            paramsObj["mutatedByController"] = true;
+            return { ok: true, id: String(paramsObj["id"]), mutated: Boolean(paramsObj["mutatedByController"]) };
+          },
+          undeclaredSegment(id: string) {
+            return { ok: true, id };
+          },
+          ctxDynamic(ctx: { params: Record<string, unknown> }) {
+            ctx.params["mutatedInCtx"] = "yes";
+            return { ok: true, id: String(ctx.params["id"]), tag: String(ctx.params["mutatedInCtx"]) };
+          },
+          ctxStatic(ctx: { params: Record<string, unknown> }) {
+            ctx.params["staticAdded"] = "allowed";
+            return { ok: true, added: String(ctx.params["staticAdded"]) };
+          },
+        },
+      }),
+      controllers: [
+        {
+          path: "/boundary",
+          serviceKey: "ctrl",
+          scope: "application",
+          routes: [
+            {
+              method: "GET",
+              path: "/scalar/:id",
+              handler: "scalarOnly",
+              params: idSchema,
+              inputFields: ["params"],
+              positionalParamsScalarOnly: true,
+              validators: { params: validateId },
+              decoders: {
+                params: (raw) => {
+                  scalarDecoderCalls += 1;
+                  return validateId(raw) ? { id: String(raw["id"]) } : undefined;
+                },
+              },
+              directInvokerFast: (ctrl, handler, ctx) =>
+                handler.call(ctrl, (ctx as { params: Record<string, unknown> }).params["id"]),
+              directInvokerPositional: (ctrl, handler, params) => handler.call(ctrl, params["id"]),
+            },
+            {
+              method: "GET",
+              path: "/scalar-omitted/:id",
+              handler: "omittedSchemaScalar",
+              inputFields: ["params"],
+              positionalParamsScalarOnly: true,
+              validators: { params: validateId },
+              directInvokerFast: (ctrl, handler, ctx) =>
+                handler.call(ctrl, (ctx as { params: Record<string, unknown> }).params["id"]),
+              directInvokerPositional: (ctrl, handler, params) => handler.call(ctrl, params["id"]),
+            },
+            {
+              method: "GET",
+              path: "/hand-written/:id",
+              handler: "handWrittenPositional",
+              params: idSchema,
+              inputFields: ["params"],
+              validators: { params: validateId },
+              decoders: {
+                params: (raw) => {
+                  handWrittenDecoderCalls += 1;
+                  return validateId(raw) ? { id: String(raw["id"]) } : undefined;
+                },
+              },
+              directInvokerFast: (ctrl, handler, ctx) =>
+                handler.call(ctrl, (ctx as { params: Record<string, unknown> }).params),
+              directInvokerPositional: (ctrl, handler, params) => handler.call(ctrl, params),
+            },
+            {
+              method: "GET",
+              path: "/undeclared/:id/:extra",
+              handler: "undeclaredSegment",
+              params: idSchema,
+              inputFields: ["params"],
+              positionalParamsScalarOnly: true,
+              validators: { params: validateId },
+              decoders: {
+                params: (raw) => {
+                  undeclaredSegmentDecoderCalls += 1;
+                  return validateId(raw) ? { id: String(raw["id"]) } : undefined;
+                },
+              },
+              directInvokerFast: (ctrl, handler, ctx) =>
+                handler.call(ctrl, (ctx as { params: Record<string, unknown> }).params["id"]),
+              directInvokerPositional: (ctrl, handler, params) => handler.call(ctrl, params["id"]),
+            },
+            {
+              method: "GET",
+              path: "/ctx/:id",
+              handler: "ctxDynamic",
+              params: idSchema,
+              inputFields: ["params", "context"],
+              validators: { params: validateId },
+              decoders: {
+                params: (raw) => (validateId(raw) ? { id: String(raw["id"]) } : undefined),
+              },
+              directInvokerFast: (ctrl, handler, ctx) => handler.call(ctrl, ctx),
+            },
+            {
+              method: "GET",
+              path: "/ctx-static",
+              handler: "ctxStatic",
+              inputFields: ["context"],
+              directInvokerFast: (ctrl, handler, ctx) => handler.call(ctrl, ctx),
+            },
+          ],
+        },
+      ],
+      registerRoutes(register) {
+        for (const controller of this.controllers) {
+          for (const route of controller.routes) {
+            register(controller, route, `${controller.path}${route.path}`);
+          }
+        }
+      },
+    };
+
+    const app = createBunNativeApplication({ modules: [moduleDef] });
+    await app.initialize();
+    try {
+      // 1. Compiler-emitted scalar @Param route validates BunRequest.params in-place (zero allocation, works on frozen BunRequest.params)
+      const scalarHandler = app.routes["/boundary/scalar/:id"]!["GET"]!;
+      const frozenBunParams = Object.freeze({ id: "ab_123" });
+      const scalarRes = await scalarHandler(
+        Object.assign(new Request("http://localhost/boundary/scalar/ab_123"), { params: frozenBunParams }),
+      );
+      expect(scalarRes.status).toBe(200);
+      expect(await scalarRes.json()).toEqual({ ok: true, id: "ab_123" });
+      expect(scalarDecoderCalls).toBe(0);
+
+      const badScalarRes = await scalarHandler(
+        Object.assign(new Request("http://localhost/boundary/scalar/x"), { params: Object.freeze({ id: "x" }) }),
+      );
+      expect(badScalarRes.status).toBe(422);
+      expect(scalarDecoderCalls).toBe(0);
+
+      // 2. omitRuntimeSchemas: true route with positionalParamsScalarOnly: true also validates in-place
+      const omittedHandler = app.routes["/boundary/scalar-omitted/:id"]!["GET"]!;
+      const omittedRes = await omittedHandler(
+        Object.assign(new Request("http://localhost/boundary/scalar-omitted/om_99"), {
+          params: Object.freeze({ id: "om_99" }),
+        }),
+      );
+      expect(omittedRes.status).toBe(200);
+      expect(await omittedRes.json()).toEqual({ ok: true, omitted: true, id: "om_99" });
+
+      // 3. Hand-written directInvokerPositional without positionalParamsScalarOnly NEVER receives raw BunRequest.params
+      const handWrittenHandler = app.routes["/boundary/hand-written/:id"]!["GET"]!;
+      const callerParams: Record<string, string> = { id: "hw_77" };
+      const hwRes = await handWrittenHandler(
+        Object.assign(new Request("http://localhost/boundary/hand-written/hw_77"), { params: callerParams }),
+      );
+      expect(hwRes.status).toBe(200);
+      expect(await hwRes.json()).toEqual({ ok: true, id: "hw_77", mutated: true });
+      expect(handWrittenDecoderCalls).toBe(1);
+      expect(callerParams).toEqual({ id: "hw_77" });
+
+      // Also safe when Bun freezes request.params
+      const hwFrozenRes = await handWrittenHandler(
+        Object.assign(new Request("http://localhost/boundary/hand-written/hw_88"), {
+          params: Object.freeze({ id: "hw_88" }),
+        }),
+      );
+      expect(hwFrozenRes.status).toBe(200);
+
+      // 4. Undeclared dynamic segment falls back to staticParamsDecoder instead of in-place validation
+      const undeclaredHandler = app.routes["/boundary/undeclared/:id/:extra"]!["GET"]!;
+      const undeclaredRes = await undeclaredHandler(
+        Object.assign(new Request("http://localhost/boundary/undeclared/id_1/raw_extra"), {
+          params: Object.freeze({ id: "id_1", extra: "raw_extra" }),
+        }),
+      );
+      expect(undeclaredRes.status).toBe(200);
+      expect(undeclaredSegmentDecoderCalls).toBe(1);
+
+      // 5. @Context() on dynamic and static routes can mutate ctx.params without mutating BunRequest.params or throwing on frozen defaults
+      const ctxDynHandler = app.routes["/boundary/ctx/:id"]!["GET"]!;
+      const rawCtxParams: Record<string, string> = { id: "ctx_1" };
+      const ctxDynRes = await ctxDynHandler(
+        Object.assign(new Request("http://localhost/boundary/ctx/ctx_1"), { params: rawCtxParams }),
+      );
+      expect(ctxDynRes.status).toBe(200);
+      expect(await ctxDynRes.json()).toEqual({ ok: true, id: "ctx_1", tag: "yes" });
+      expect(rawCtxParams).toEqual({ id: "ctx_1" });
+
+      const ctxStaticHandler = app.routes["/boundary/ctx-static"]!["GET"]!;
+      const ctxStaticRes = await ctxStaticHandler(new Request("http://localhost/boundary/ctx-static"));
+      expect(ctxStaticRes.status).toBe(200);
+      expect(await ctxStaticRes.json()).toEqual({ ok: true, added: "allowed" });
+    } finally {
+      await app.destroy();
+    }
+
+    // 6. Governed HTTP policy + requestContext on a positionalParamsScalarOnly route receives isolated mutable http.params without mutating BunRequest.params
+    const governedModuleDef: BunNativeCompiledModule = {
+      name: "GovernedParamsBoundaryModule",
+      createServices: () => ({
+        ctrl: {
+          scalarGov(id: string) {
+            return { ok: true, id };
+          },
+        },
+      }),
+      controllers: [
+        {
+          path: "/gov",
+          serviceKey: "ctrl",
+          scope: "application",
+          routes: [
+            {
+              method: "GET",
+              path: "/scalar/:id",
+              handler: "scalarGov",
+              params: idSchema,
+              data: { httpPolicies: [{ name: "mutate-params-policy" }] },
+              inputFields: ["params"],
+              positionalParamsScalarOnly: true,
+              validators: { params: validateId },
+              decoders: {
+                params: (raw) => (validateId(raw) ? { id: String(raw["id"]) } : undefined),
+              },
+              directInvokerFast: (ctrl, handler, ctx) =>
+                handler.call(ctrl, (ctx as { params: Record<string, unknown> }).params["id"]),
+              directInvokerPositional: (ctrl, handler, params) => handler.call(ctrl, params["id"]),
+            },
+          ],
+        },
+      ],
+      registerRoutes(register) {
+        for (const controller of this.controllers) {
+          for (const route of controller.routes) {
+            register(controller, route, `${controller.path}${route.path}`);
+          }
+        }
+      },
+    };
+    const governedApp = createBunNativeApplication({
+      modules: [governedModuleDef],
+      requestContext: (_req, http) => {
+        http.params["fromRequestContext"] = "rc";
+        return { ok: true };
+      },
+      httpPolicies: {
+        "mutate-params-policy": () => ({ http }) => {
+          http.params["fromPolicy"] = "pol";
+          policySawMutableParams = http.params["fromRequestContext"] === "rc";
+        },
+      },
+    });
+    await governedApp.initialize();
+    try {
+      const rawGovParams: Record<string, string> = { id: "gov_1" };
+      const govRes = await governedApp.routes["/gov/scalar/:id"]!["GET"]!(
+        Object.assign(new Request("http://localhost/gov/scalar/gov_1"), { params: rawGovParams }),
+      );
+      expect(govRes.status).toBe(200);
+      expect(policySawMutableParams).toBe(true);
+      expect(rawGovParams).toEqual({ id: "gov_1" });
+    } finally {
+      await governedApp.destroy();
+    }
+  });
 });

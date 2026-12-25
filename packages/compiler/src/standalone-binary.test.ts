@@ -49,6 +49,9 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       expect(artifact.args).toContain("--bytecode");
       expect(artifact.args).toContain("--format=esm");
       expect(artifact.args).toContain("--trim");
+      expect(artifact.args).toContain("--minify-whitespace");
+      expect(artifact.args).toContain("--minify-syntax");
+      expect(artifact.args).not.toContain("--minify");
       expect(artifact.args).not.toContain("--aot");
       expect(artifact.bytes).toBeGreaterThan(0);
 
@@ -466,6 +469,10 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
         bytecodeOrder: orderFile,
       });
       expect(derivedBcPgo.args.some((a) => a.startsWith("--bytecode-order="))).toBe(true);
+      expect(derivedBcPgo.args).toContain("--minify-whitespace");
+      expect(derivedBcPgo.args).toContain("--minify-syntax");
+      expect(derivedBcPgo.args).not.toContain("--minify");
+      expect(derivedAot.args).toContain("--minify");
       const runPgo = spawnSync(derivedBcPgo.outfile, [], { encoding: "utf8" });
       expect(runPgo.status, runPgo.stderr).toBe(0);
       expect(JSON.parse(runPgo.stdout.trim())).toEqual({ ok: true, score: 42 });
@@ -473,4 +480,119 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
       await rm(dir, { recursive: true, force: true });
     }
   }, 90_000);
+
+  test("bundleStage1AotArtifact resolves @supacloud/host 'aot' exports + untyped JS deps into index.aot.ts and derives working Stage-2 --aot application binary", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-stage1-host-aot-ts-"));
+    try {
+      const repoRoot = join(import.meta.dir, "../../..");
+      const srcDir = join(dir, "app-project");
+      await mkdir(srcDir, { recursive: true });
+      const { symlink } = await import("node:fs/promises");
+      await symlink(join(repoRoot, "node_modules"), join(srcDir, "node_modules"), "dir");
+      await writeFile(
+        join(srcDir, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            strict: true,
+            target: "ESNext",
+            module: "ESNext",
+            moduleResolution: "bundler",
+            types: ["bun"],
+          },
+        }),
+        "utf8",
+      );
+      await writeFile(
+        join(srcDir, "server-entry.ts"),
+        [
+          'import { createBunNativeApplication, t, type BunNativeCompiledModule } from "@supacloud/host";',
+          "const ParamsSchema = t.Object({ id: t.String({ minLength: 2 }) });",
+          "const UploadSchema = t.File();",
+          "const validateParams = (val: unknown): boolean =>",
+          '  typeof val === "object" && val !== null && typeof (val as Record<string, unknown>)["id"] === "string" && ((val as Record<string, unknown>)["id"] as string).length >= 2;',
+          "const mod: BunNativeCompiledModule = {",
+          '  name: "Stage1AotHostModule",',
+          "  createServices: () => ({",
+          "    itemCtrl: {",
+          "      getById(id: string) {",
+          "        return { ok: true, id, hasUploadSchema: Boolean(UploadSchema) };",
+          "      },",
+          "    },",
+          "  }),",
+          "  controllers: [",
+          "    {",
+          '      path: "/items",',
+          '      serviceKey: "itemCtrl",',
+          '      scope: "application",',
+          "      routes: [",
+          "        {",
+          '          method: "GET",',
+          '          path: "/:id",',
+          '          handler: "getById",',
+          "          params: ParamsSchema,",
+          '          inputFields: ["params"],',
+          "          positionalParamsScalarOnly: true,",
+          "          validators: { params: validateParams },",
+          "          serializers: {",
+          "            response: (val: unknown) => JSON.stringify(val),",
+          "          },",
+          '          directInvokerFast: (ctrl, handler, ctx) => handler.call(ctrl, (ctx as { params: Record<string, unknown> }).params["id"]),',
+          '          directInvokerPositional: (ctrl, handler, params) => handler.call(ctrl, params["id"]),',
+          "        },",
+          "      ],",
+          "    },",
+          "  ],",
+          "  registerRoutes(register) {",
+          "    for (const controller of this.controllers) {",
+          "      for (const route of controller.routes) {",
+          "        register(controller, route, `${controller.path}${route.path}`);",
+          "      }",
+          "    }",
+          "  },",
+          "};",
+          "const app = createBunNativeApplication({ modules: [mod] });",
+          "await app.initialize();",
+          'const okRes = await app.fetch(new Request("http://localhost/items/aot_42"));',
+          'const badRes = await app.fetch(new Request("http://localhost/items/x"));',
+          "await app.waitForIdle();",
+          "await app.destroy();",
+          "console.log(JSON.stringify({ okStatus: okRes.status, okBody: await okRes.json(), badStatus: badRes.status }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const stage1Out = join(dir, "stage1-out");
+      const stage1 = await bundleStage1AotArtifact({
+        entrypoint: join(srcDir, "server-entry.ts"),
+        outdir: stage1Out,
+        cwd: srcDir,
+        pureAot: true,
+      });
+
+      expect(stage1.aotTsPath).toBeDefined();
+      expect(existsSync(stage1.aotTsPath!)).toBe(true);
+      expect(stage1.aotTsBytes).toBeGreaterThan(1_000);
+
+      // Remove project sources & symlinked node_modules before Stage-2 compilation
+      await rm(srcDir, { recursive: true, force: true });
+
+      const derivedAot = await compileDerivedDeliveryBinary({
+        bundlePath: stage1.aotTsPath!,
+        expectedSha256: stage1.aotTsSha256!,
+        outfile: join(dir, "derived-host-aot"),
+        mode: "aot",
+        pureAot: true,
+      });
+
+      const execAot = spawnSync(derivedAot.outfile, [], { encoding: "utf8" });
+      expect(execAot.status, execAot.stderr).toBe(0);
+      expect(JSON.parse(execAot.stdout.trim())).toEqual({
+        okStatus: 200,
+        okBody: { ok: true, id: "aot_42", hasUploadSchema: true },
+        badStatus: 422,
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

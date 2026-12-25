@@ -90,7 +90,9 @@ export function createEffectRuntimeFromLayer<Services>(
         program as Effect.Effect<unknown, unknown, Services>,
       );
     },
-    dispose: () => managedRuntime.dispose(),
+    dispose: async (): Promise<void> => {
+      await managedRuntime.dispose();
+    },
   };
 }
 
