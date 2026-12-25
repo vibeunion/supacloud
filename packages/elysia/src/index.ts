@@ -303,6 +303,7 @@ export interface CompiledRoute {
     headers: Record<string, unknown>,
     cookie: Record<string, unknown>,
     body: unknown,
+    requestContext?: unknown,
   ) => unknown | Promise<unknown>;
   /** True when directInvokerPositional reads only scalar params[key] fields and never exposes the params record. */
   positionalParamsScalarOnly?: boolean;
