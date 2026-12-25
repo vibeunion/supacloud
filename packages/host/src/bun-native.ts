@@ -46,7 +46,7 @@ import {
   buildBunNativeDocumentationRoutes,
   buildBunNativeHealthProbeRoutes,
 } from "./mounts.js";
-import { commandErrorCode, commandErrorStatus } from "./command-errors.js";
+import { commandErrorCode, commandErrorStatus, resolveAspectHttpError } from "./command-errors.js";
 import type {
   ApplicationDocumentationOptions,
   DocumentationSource,
@@ -1377,6 +1377,15 @@ export function defaultBunNativeErrorResponse(
       metadata: commandFailureMetadata(protocolCode),
     }, { status: commandErrorStatus(protocolCode) });
   }
+  const aspectError = resolveAspectHttpError(error);
+  if (aspectError) {
+    return Response.json({
+      ok: false,
+      code: aspectError.code,
+      message: aspectError.message,
+      ...(aspectError.details === undefined ? {} : { details: aspectError.details }),
+    }, { status: aspectError.status });
+  }
   if (isPublicApplicationError(error)) {
     if (error.details === undefined && error.metadata === undefined) {
       if (
@@ -1821,6 +1830,16 @@ function formatSanitizedSseErrorFrame(error: unknown): string {
       message: protocolCode,
       status: commandErrorStatus(protocolCode),
       metadata: commandFailureMetadata(protocolCode),
+    })}\n\n`;
+  }
+  const aspectError = resolveAspectHttpError(error);
+  if (aspectError) {
+    return `event: __error\ndata: ${JSON.stringify({
+      ok: false,
+      code: aspectError.code,
+      message: aspectError.message,
+      status: aspectError.status,
+      ...(aspectError.details === undefined ? {} : { details: aspectError.details }),
     })}\n\n`;
   }
   if (isPublicApplicationError(error)) {

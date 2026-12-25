@@ -264,7 +264,7 @@ import {
 } from "@supacloud/app/execution";
 import type { PendingWorkRegistry } from "@supacloud/app/pending-work";
 import { commandFailureMetadata, decodeCommandPreview, type CommandPreview } from "@supacloud/contracts";
-import { commandErrorCode, commandErrorStatus } from "./command-errors.js";
+import { commandErrorCode, commandErrorStatus, resolveAspectHttpError } from "./command-errors.js";
 import type { CompiledEffectDescriptor } from "./effect.js";
 
 export type CompiledValueValidator = (value: unknown) => boolean;
@@ -941,6 +941,15 @@ export function defaultErrorResponse(
       message: protocolCode,
       metadata: commandFailureMetadata(protocolCode),
     }, { status: commandErrorStatus(protocolCode) });
+  }
+  const aspectError = resolveAspectHttpError(error);
+  if (aspectError) {
+    return Response.json({
+      ok: false,
+      code: aspectError.code,
+      message: aspectError.message,
+      ...(aspectError.details === undefined ? {} : { details: aspectError.details }),
+    }, { status: aspectError.status });
   }
   if (isPublicApplicationError(error)) {
     return Response.json({

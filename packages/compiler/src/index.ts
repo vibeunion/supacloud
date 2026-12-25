@@ -544,6 +544,7 @@ export {
 } from "./aspect-testing";
 export type {
   AspectPipelineExecutionMode,
+  AspectTestControllerFabricSummary,
   AspectTestModuleFabricSummary,
   AspectTestScenarioInput,
   AspectTestScenarioResult,

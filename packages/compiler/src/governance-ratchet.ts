@@ -1379,6 +1379,83 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               suggestion: "Keep error-level enforcement on existing architectureRules entries.",
             });
           }
+          if (astStringOf(obj.get("kind")) === "can-only-be-used-from") {
+            for (const targetKey of ["targetModules", "targetTokens"] as const) {
+              const bSet = astStringSetOf(obj.get(targetKey));
+              if (!bSet || bSet.size === 0) continue;
+              const cSet = astStringSetOf(currObj.get(targetKey));
+              for (const item of bSet) {
+                if (!cSet?.has(item)) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected removing "${item}" from ${targetKey} on can-only-be-used-from rule "${id}".`,
+                    suggestion: "Preserve restricted target modules and tokens in can-only-be-used-from rules.",
+                  });
+                }
+              }
+            }
+            const bPat = astStringOf(obj.get("targetImportPattern"));
+            if (bPat !== undefined && astStringOf(currObj.get("targetImportPattern")) !== bPat) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected altering or removing targetImportPattern on can-only-be-used-from rule "${id}".`,
+                suggestion: "Preserve targetImportPattern on existing can-only-be-used-from rules.",
+              });
+            }
+            for (const allowKey of ["allowedModules", "allowedTags"] as const) {
+              const bAllow = astStringSetOf(obj.get(allowKey));
+              if (!bAllow || bAllow.size === 0) continue;
+              const cAllow = astStringSetOf(currObj.get(allowKey));
+              for (const added of cAllow ?? []) {
+                if (!bAllow.has(added)) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected widening ${allowKey} with "${added}" on can-only-be-used-from rule "${id}".`,
+                    suggestion: "Keep caller allowlists narrow instead of widening access to restricted internals.",
+                  });
+                }
+              }
+            }
+          }
+          if (astStringOf(obj.get("kind")) === "cannot-be-used-from") {
+            for (const reqKey of ["targetModules", "targetTokens", "forbiddenModules", "forbiddenTags"] as const) {
+              const bSet = astStringSetOf(obj.get(reqKey));
+              if (!bSet || bSet.size === 0) continue;
+              const cSet = astStringSetOf(currObj.get(reqKey));
+              for (const item of bSet) {
+                if (!cSet?.has(item)) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected removing "${item}" from ${reqKey} on cannot-be-used-from rule "${id}".`,
+                    suggestion: "Preserve restricted targets and forbidden callers in cannot-be-used-from rules.",
+                  });
+                }
+              }
+            }
+            const bPat = astStringOf(obj.get("targetImportPattern"));
+            if (bPat !== undefined && astStringOf(currObj.get("targetImportPattern")) !== bPat) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected altering or removing targetImportPattern on cannot-be-used-from rule "${id}".`,
+                suggestion: "Preserve targetImportPattern on existing cannot-be-used-from rules.",
+              });
+            }
+          }
           if (astStringOf(obj.get("kind")) === "layer-architecture") {
             if (astBooleanOf(obj.get("allowSameLayer")) === false && astBooleanOf(currObj.get("allowSameLayer")) !== false) {
               diagnostics.push({
@@ -1389,6 +1466,33 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
                 message: `Governance ratchet rejected relaxing allowSameLayer: false on layer-architecture rule "${id}".`,
                 suggestion: "Keep intra-layer isolation intact on existing layer-architecture rules.",
               });
+            }
+            if (
+              astBooleanOf(obj.get("requireAllModulesLayered")) === true
+              && astBooleanOf(currObj.get("requireAllModulesLayered")) !== true
+            ) {
+              diagnostics.push({
+                severity: "error",
+                code: "ratchet-governance-downgrade",
+                errorCode: "SC4230",
+                file: "supacloud.config.ts",
+                message: `Governance ratchet rejected disabling requireAllModulesLayered on layer-architecture rule "${id}".`,
+                suggestion: "Assign new modules to an architectural layer instead of disabling requireAllModulesLayered.",
+              });
+            }
+            const baseExcluded = astStringSetOf(obj.get("excludeModules")) ?? new Set<string>();
+            const currExcluded = astStringSetOf(currObj.get("excludeModules")) ?? new Set<string>();
+            for (const addedExcl of currExcluded) {
+              if (!baseExcluded.has(addedExcl)) {
+                diagnostics.push({
+                  severity: "error",
+                  code: "ratchet-governance-downgrade",
+                  errorCode: "SC4230",
+                  file: "supacloud.config.ts",
+                  message: `Governance ratchet rejected widening excludeModules with "${addedExcl}" on layer-architecture rule "${id}".`,
+                  suggestion: "Assign modules to a declared layer instead of exempting them via excludeModules.",
+                });
+              }
             }
             const baseLayers = astArrayOf(obj.get("layers")) ?? [];
             const currLayers = astArrayOf(currObj.get("layers")) ?? [];

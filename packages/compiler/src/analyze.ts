@@ -979,6 +979,7 @@ async function collectModuleSourceClosure(
     for (const aspect of command.aspects ?? []) addRelativeModule(aspect.file ?? aspect.importPath);
   }
   for (const job of module.jobs ?? []) {
+    addRelativeModule(job.file);
     for (const schemaImport of Object.values(job.schemaImports ?? {})) {
       addRelativeModule(schemaImport);
     }

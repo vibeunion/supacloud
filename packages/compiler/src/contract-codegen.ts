@@ -304,13 +304,8 @@ function checkRuleTypeCompatibility(
 }
 
 function renderPathLookup(rootVar: string, path: string): string {
-  const segments = path.split(".");
-  let expr = rootVar;
-  for (let i = 0; i < segments.length; i += 1) {
-    const key = JSON.stringify(segments[i]!);
-    expr = `(${expr} !== null && typeof ${expr} === "object" && !Array.isArray(${expr}) && Object.prototype.hasOwnProperty.call(${expr}, ${key}) ? (${expr} as Record<string, unknown>)[${key}] : undefined)`;
-  }
-  return expr;
+  const segList = path.split(".").map((s) => JSON.stringify(s)).join(", ");
+  return `__readContractPath(${rootVar}, [${segList}])`;
 }
 
 function renderValueChecks(
@@ -419,7 +414,7 @@ function renderValueChecks(
   if (rule.uniqueItems) {
     lines.push(`${indent}  if (Array.isArray(${valExpr})) {`);
     lines.push(`${indent}    const __seen = new Set<string>();`);
-    lines.push(`${indent}    for (let __u = 0; __u < ${valExpr}.length; __u += 1) {`);
+    lines.push(`${indent}    for (let __u: number = 0; __u < ${valExpr}.length; __u += 1) {`);
     lines.push(`${indent}      const __uk = JSON.stringify(${valExpr}[__u]);`);
     lines.push(`${indent}      if (__seen.has(__uk)) { ${pushViolation("array items must be unique")} break; }`);
     lines.push(`${indent}      __seen.add(__uk);`);
@@ -490,7 +485,7 @@ function renderContractNode(
       const itemVar = `__cit${++counter.id}`;
       const idxVar = `__cidx${++counter.id}`;
       lines.push(`${indent}if (Array.isArray(${valVar})) {`);
-      lines.push(`${indent}  for (let ${idxVar} = 0; ${idxVar} < ${valVar}.length; ${idxVar} += 1) {`);
+      lines.push(`${indent}  for (let ${idxVar}: number = 0; ${idxVar} < ${valVar}.length; ${idxVar} += 1) {`);
       lines.push(`${indent}    const ${itemVar} = ${valVar}[${idxVar}];`);
       const elemPathExpr = `${propPathExpr} + "[" + ${idxVar} + "]"`;
       if (child.children.size === 0) {
@@ -499,8 +494,8 @@ function renderContractNode(
         }
       } else {
         const recVar = `__crec${++counter.id}`;
-        lines.push(`${indent}    if (${itemVar} !== null && typeof ${itemVar} === "object" && !Array.isArray(${itemVar})) {`);
-        lines.push(`${indent}      const ${recVar} = ${itemVar} as Record<string, unknown>;`);
+        lines.push(`${indent}    if (__isPlainContractRecord(${itemVar})) {`);
+        lines.push(`${indent}      const ${recVar} = ${itemVar};`);
         lines.push(...renderContractNode(child, recVar, elemPathExpr, `${indent}      `, counter, hoistedPatterns, patternMap, rootSrcVar));
         lines.push(`${indent}    }`);
       }
@@ -518,8 +513,8 @@ function renderContractNode(
       }
       if (child.children.size > 0) {
         const nestedVar = `__cn${++counter.id}`;
-        lines.push(`${indent}if (${valVar} !== null && typeof ${valVar} === "object" && !Array.isArray(${valVar})) {`);
-        lines.push(`${indent}  const ${nestedVar} = ${valVar} as Record<string, unknown>;`);
+        lines.push(`${indent}if (__isPlainContractRecord(${valVar})) {`);
+        lines.push(`${indent}  const ${nestedVar} = ${valVar};`);
         lines.push(...renderContractNode(child, nestedVar, propPathExpr, `${indent}  `, counter, hoistedPatterns, patternMap, rootSrcVar));
         lines.push(`${indent}}`);
       }
@@ -552,7 +547,58 @@ const __UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 const __URL_RE = /^https?:\\/\\/[^\\s/$.?#].[^\\s]*$/i;
 const __PHONE_RE = /^\\+?[1-9]\\d{6,14}$/;
 const __CONTRACT_STATIC_META = Object.freeze({ effectKind: "guard" as const, role: "contract" as const });
-const __CONTRACT_META_SYMBOL = Symbol.for("supacloud.staticAspectMeta");`;
+const __CONTRACT_META_SYMBOL = Symbol.for("supacloud.staticAspectMeta");
+
+function __isPlainContractRecord(value: unknown): value is Record<string, unknown> {
+  return (
+    value !== null
+    && typeof value === "object"
+    && !Array.isArray(value)
+    && !(value instanceof Date)
+    && (typeof Request === "undefined" || !(value instanceof Request))
+  );
+}
+
+function __readContractPath(root: Record<string, unknown>, segments: readonly string[]): unknown {
+  let cursor: unknown = root;
+  for (let i: number = 0; i < segments.length; i += 1) {
+    const key = segments[i];
+    if (key === undefined || !__isPlainContractRecord(cursor) || !Object.prototype.hasOwnProperty.call(cursor, key)) {
+      return undefined;
+    }
+    cursor = cursor[key];
+  }
+  return cursor;
+}
+
+function __unwrapContractInput(input: unknown): unknown {
+  if (
+    !__isPlainContractRecord(input)
+    || !Object.prototype.hasOwnProperty.call(input, "body")
+    || !Object.prototype.hasOwnProperty.call(input, "params")
+    || !Object.prototype.hasOwnProperty.call(input, "query")
+  ) {
+    return input;
+  }
+  const params = input["params"];
+  const query = input["query"];
+  if (!__isPlainContractRecord(params) || !__isPlainContractRecord(query)) {
+    return input;
+  }
+  const body = input["body"];
+  const headers = input["headers"];
+  const cookie = input["cookie"];
+  return {
+    ...params,
+    ...query,
+    ...(__isPlainContractRecord(body) ? body : {}),
+    body,
+    params,
+    query,
+    ...(headers !== undefined ? { headers } : {}),
+    ...(cookie !== undefined ? { cookie } : {}),
+  };
+}`;
 
 /**
  * Generates zero-reflection, zero-eval TypeScript precondition/postcondition
@@ -681,14 +727,15 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
     ...hoistedPatterns,
     ...(hoistedPatterns.length > 0 ? [""] : []),
     `export function ${validatorExportName}(input: unknown): readonly CompiledContractViolation[] {`,
+    `  const normalized = __unwrapContractInput(input);`,
     `  const violations: CompiledContractViolation[] = [];`,
-    `  if (input === null || typeof input !== "object" || Array.isArray(input)) {`,
+    `  if (!__isPlainContractRecord(normalized)) {`,
     ...(preRules.some((r) => r.required)
       ? [`    violations.push({ path: "", message: "Contract failed: expected object input" });`]
       : []),
     `    return violations;`,
     `  }`,
-    `  const src = input as Record<string, unknown>;`,
+    `  const src = normalized;`,
     ...preBody,
     `  return violations;`,
     `}`,
@@ -699,13 +746,13 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
       ``,
       `export function ${postFnName}(output: unknown): readonly CompiledContractViolation[] {`,
       `  const violations: CompiledContractViolation[] = [];`,
-      `  if (output === null || typeof output !== "object" || Array.isArray(output)) {`,
+      `  if (!__isPlainContractRecord(output)) {`,
       ...(postRules.some((r) => r.required)
         ? [`    violations.push({ path: "", message: "Contract failed: expected object output" });`]
         : []),
       `    return violations;`,
       `  }`,
-      `  const src = output as Record<string, unknown>;`,
+      `  const src = output;`,
       ...postBody,
       `  return violations;`,
       `}`,

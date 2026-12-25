@@ -325,6 +325,10 @@ COMPILER_DIAGNOSTIC_CODES["arch-layer-violation"] = {
   code: "SC4250",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4250`,
 };
+COMPILER_DIAGNOSTIC_CODES["arch-cannot-be-used-from"] = {
+  code: "SC4251",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4251`,
+};
 COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = {
   code: "SC6014",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC6014`,

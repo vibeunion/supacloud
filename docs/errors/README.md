@@ -158,6 +158,7 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4245](SC4245.md) | `arch-require-queue-governance` | compiler |
 | [SC4249](SC4249.md) | `arch-code-metrics-threshold` | compiler |
 | [SC4250](SC4250.md) | `arch-layer-violation` | compiler |
+| [SC4251](SC4251.md) | `arch-cannot-be-used-from` | compiler |
 | [SC5001](SC5001.md) | `unused-root-provider` | compiler |
 | [SC6001](SC6001.md) | `generated-any` | type-safety |
 | [SC6002](SC6002.md) | `source-any` | type-safety |

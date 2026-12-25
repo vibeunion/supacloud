@@ -1,4 +1,4 @@
-import { existsSync, symlinkSync } from "node:fs";
+import { existsSync, readdirSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { renderAspectDiffPreview, type AspectDiffReport } from "./aspect-diff";
 import { compileProject } from "./compile";
 import { compileOptionsFromConfig, defineSupacloudConfig, type SupaCloudConfig } from "./config";
+import { collectEffectiveContractSpecs, type ContractValidatorSpec } from "./contract-codegen";
 import { canonical } from "./delivery-files";
 import { createExecutionPlans } from "./inspect";
 import type {
@@ -15,6 +16,8 @@ import type {
   AspectPolicyTarget,
   AspectRefNode,
   AspectSemanticRole,
+  ControllerFabricNode,
+  ControllerNode,
   Diagnostic,
   ModuleFabricNode,
   ModuleNode,
@@ -55,6 +58,12 @@ export interface AspectTestModuleFabricSummary {
   readonly fabric: ModuleFabricNode;
 }
 
+export interface AspectTestControllerFabricSummary {
+  readonly module: string;
+  readonly controller: string;
+  readonly fabric: ControllerFabricNode;
+}
+
 export interface AspectTestScenarioInput {
   /** Virtual project files keyed by relative path (e.g. `"src/orders.module.ts"`). */
   readonly files: Readonly<Record<string, string>>;
@@ -70,13 +79,15 @@ export interface AspectTestScenarioResult {
   readonly graph: ApplicationGraph;
   readonly targets: readonly AspectTestTargetReport[];
   readonly moduleFabrics: readonly AspectTestModuleFabricSummary[];
+  readonly controllerFabrics: readonly AspectTestControllerFabricSummary[];
+  readonly effectiveContracts: readonly ContractValidatorSpec[];
   readonly applicationCode?: string;
   readonly contractsCode?: string;
   readonly aspectDiff: AspectDiffReport;
   readonly snapshot: string;
 }
 
-function resolveWorkspacePkgRoot(pkgName: "app" | "contracts"): string | undefined {
+function resolveWorkspacePkgRoot(pkgName: "app" | "contracts" | "db" | "delivery"): string | undefined {
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [
     resolve(here, `../../${pkgName}`),
@@ -89,6 +100,16 @@ function resolveWorkspacePkgRoot(pkgName: "app" | "contracts"): string | undefin
     }
   }
   return undefined;
+}
+
+function resolveExternalNodeModulesDirs(): readonly string[] {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, "../node_modules"),
+    resolve(here, "../../../node_modules"),
+    resolve(process.cwd(), "node_modules"),
+  ];
+  return [...new Set(candidates)].filter((dir) => existsSync(dir));
 }
 
 function buildScenarioTsconfig(): string {
@@ -295,6 +316,7 @@ export function formatAspectTestSnapshot(input: {
   readonly diagnostics: readonly Diagnostic[];
   readonly targets: readonly AspectTestTargetReport[];
   readonly moduleFabrics?: readonly AspectTestModuleFabricSummary[];
+  readonly controllerFabrics?: readonly AspectTestControllerFabricSummary[];
 }): string {
   const lines: string[] = ["=== SupaCloud Static Aspect Scenario ==="];
 
@@ -349,6 +371,16 @@ export function formatAspectTestSnapshot(input: {
     }
   }
 
+  if (input.controllerFabrics && input.controllerFabrics.length > 0) {
+    lines.push(`Colocated Controller Fabrics (${input.controllerFabrics.length}):`);
+    for (const cf of input.controllerFabrics) {
+      const parts: string[] = [];
+      if (cf.fabric.verify) parts.push("verify");
+      if (cf.fabric.weave) parts.push(`weave(${cf.fabric.weave.length} rule(s))`);
+      lines.push(`  - controller "${cf.module}.${cf.controller}": ${parts.join(" | ")}`);
+    }
+  }
+
   lines.push(`Targets (${input.targets.length}):`);
   if (input.targets.length === 0) {
     lines.push("  (none)");
@@ -391,13 +423,38 @@ export async function runAspectTestScenario(
     });
     const defaultRoot = hasSrcPrefixedFiles ? "src" : ".";
 
-    const appPkgRoot = resolveWorkspacePkgRoot("app");
-    const contractsPkgRoot = resolveWorkspacePkgRoot("contracts");
-    if (appPkgRoot || contractsPkgRoot) {
-      const scopeDir = join(tempRoot, "node_modules", "@supacloud");
-      await mkdir(scopeDir, { recursive: true });
-      if (appPkgRoot) symlinkSync(appPkgRoot, join(scopeDir, "app"));
-      if (contractsPkgRoot) symlinkSync(contractsPkgRoot, join(scopeDir, "contracts"));
+    const tempNodeModules = join(tempRoot, "node_modules");
+    await mkdir(tempNodeModules, { recursive: true });
+    for (const nmDir of resolveExternalNodeModulesDirs()) {
+      let entries;
+      try {
+        entries = readdirSync(nmDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (entry.name === "@supacloud" || entry.name.startsWith(".")) continue;
+        const dst = join(tempNodeModules, entry.name);
+        if (existsSync(dst)) continue;
+        try {
+          symlinkSync(join(nmDir, entry.name), dst);
+        } catch {
+          // Ignore racing or duplicate entries across candidate node_modules dirs.
+        }
+      }
+    }
+    const scopeDir = join(tempNodeModules, "@supacloud");
+    await mkdir(scopeDir, { recursive: true });
+    for (const pkgName of ["app", "contracts", "db", "delivery"] as const) {
+      const pkgRoot = resolveWorkspacePkgRoot(pkgName);
+      const dst = join(scopeDir, pkgName);
+      if (pkgRoot && !existsSync(dst)) {
+        try {
+          symlinkSync(pkgRoot, dst);
+        } catch {
+          // Ignore duplicate symlink attempts.
+        }
+      }
     }
 
     if (!Object.hasOwn(input.files, "tsconfig.json")) {
@@ -442,12 +499,19 @@ export async function runAspectTestScenario(
     const moduleFabrics: AspectTestModuleFabricSummary[] = compiled.graph.modules
       .filter((m): m is ModuleNode & { fabric: ModuleFabricNode } => m.fabric !== undefined)
       .map((m) => ({ module: m.name, fabric: m.fabric }));
+    const controllerFabrics: AspectTestControllerFabricSummary[] = compiled.graph.modules.flatMap((m) =>
+      m.controllers
+        .filter((c): c is ControllerNode & { fabric: ControllerFabricNode } => c.fabric !== undefined)
+        .map((c) => ({ module: m.name, controller: c.className, fabric: c.fabric })),
+    );
+    const effectiveContracts = collectEffectiveContractSpecs(compiled.graph, compileOpts.contracts);
 
     const errors = compiled.diagnostics.filter((d) => d.severity === "error");
     const snapshot = formatAspectTestSnapshot({
       diagnostics: compiled.diagnostics,
       targets,
       moduleFabrics,
+      controllerFabrics,
     });
 
     return {
@@ -456,6 +520,8 @@ export async function runAspectTestScenario(
       graph: compiled.graph,
       targets,
       moduleFabrics,
+      controllerFabrics,
+      effectiveContracts,
       ...(applicationCode !== undefined ? { applicationCode } : {}),
       ...(contractsCode !== undefined ? { contractsCode } : {}),
       aspectDiff,

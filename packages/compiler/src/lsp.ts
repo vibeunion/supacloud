@@ -342,6 +342,25 @@ const BUILTIN_ASPECT_COMPLETIONS = [
   { label: "createMetricsAspect", detail: "@supacloud/app/aspects · Operation counter, latency & in-flight metrics observer" },
   { label: "createRedactionAspect", detail: "@supacloud/app/aspects · Static PII field redaction" },
   { label: "createTimeoutAspect", detail: "@supacloud/app/aspects · Execution timeout budget" },
+  { label: "createRoutePermissionAspect", detail: "@supacloud/app · Static ReBAC route permission guard (role=authz)" },
+] as const;
+
+const INLINE_CONTRACT_COMPLETIONS = [
+  { label: "path", detail: "ContractFieldRuleSpec · Target dot-separated schema path" },
+  { label: "phase", detail: "ContractFieldRuleSpec · 'precondition' | 'postcondition'" },
+  { label: "required", detail: "ContractFieldRuleSpec · Reject null/undefined value" },
+  { label: "notEmpty", detail: "ContractFieldRuleSpec · Reject empty string or empty array" },
+  { label: "trimmed", detail: "ContractFieldRuleSpec · Require string === string.trim()" },
+  { label: "positive", detail: "ContractFieldRuleSpec · Require finite number > 0" },
+  { label: "nonNegative", detail: "ContractFieldRuleSpec · Require finite number >= 0" },
+  { label: "min", detail: "ContractFieldRuleSpec · Minimum numeric bound" },
+  { label: "max", detail: "ContractFieldRuleSpec · Maximum numeric bound" },
+  { label: "email", detail: "ContractFieldRuleSpec · Valid email format" },
+  { label: "uuid", detail: "ContractFieldRuleSpec · Valid RFC UUID format" },
+  { label: "lessThanField", detail: "ContractFieldRuleSpec · Cross-field < relational invariant" },
+  { label: "greaterThanField", detail: "ContractFieldRuleSpec · Cross-field > relational invariant" },
+  { label: "equalsField", detail: "ContractFieldRuleSpec · Cross-field === equality invariant" },
+  { label: "message", detail: "ContractFieldRuleSpec · Custom violation diagnostic message" },
 ] as const;
 
 function formatLspAspectProvenance(item: {
@@ -1062,6 +1081,35 @@ export class SupaCloudLanguageServer {
                 },
               });
             }
+          } else if (decl.ownerClass) {
+            for (const mod of analysis.graph.modules) {
+              const ctrl = mod.controllers.find((c) => c.className === decl.ownerClass);
+              const route = ctrl?.routes.find((r) => r.handler === decl.symbol);
+              if (ctrl && route) {
+                const boundCmd = route.command === undefined
+                  ? undefined
+                  : mod.commands.find((c) => c.className === route.command || c.name === route.command);
+                const hasWoven =
+                  (mod.aspects?.length ?? 0) > 0
+                  || (route.aspects?.length ?? 0) > 0
+                  || (boundCmd?.aspects?.length ?? 0) > 0;
+                if (hasWoven) {
+                  const opName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
+                  lenses.push({
+                    range: {
+                      start: { line: decl.line, character: 0 },
+                      end: { line: decl.line, character: decl.endChar },
+                    },
+                    command: {
+                      title: "Diff Woven AOP",
+                      command: "supacloud.previewAspectDiff",
+                      arguments: [{ subject: opName, uri: td.uri }],
+                    },
+                  });
+                }
+                break;
+              }
+            }
           }
         }
         return lenses;
@@ -1141,6 +1189,15 @@ export class SupaCloudLanguageServer {
               label: builtin.label,
               kind: 3,
               detail: builtin.detail,
+            });
+          }
+        }
+        if (/\bcontracts\b|\bpath\s*:|\bphase\s*:/.test(lineText)) {
+          for (const ruleField of INLINE_CONTRACT_COMPLETIONS) {
+            pushItem({
+              label: ruleField.label,
+              kind: 10,
+              detail: ruleField.detail,
             });
           }
         }
@@ -1341,6 +1398,8 @@ export class SupaCloudLanguageServer {
                   `- Mode: \`${job.mode}\` | Idempotency: \`${job.idempotency}\``,
                   ...(job.queue ? [`- Queue: \`${job.queue}\``] : []),
                   ...(rebac ? [`- ReBAC: \`${rebac.permission}\` on domain \`${rebac.domainType ?? "(unset)"}\` (param: \`${rebac.resourceParam}\`, via \`${rebac.enforcement}\`)`] : []),
+                  ...(job.contracts && job.contracts.length > 0 ? [`- Colocated Contracts: ${job.contracts.length} rule(s)`] : []),
+                  ...(job.suppressDiagnostics && job.suppressDiagnostics.length > 0 ? [`- Audited Suppressions: ${job.suppressDiagnostics.map((s) => `\`${s.code}\``).join(", ")}`] : []),
                   ...(job.experimental ? [`- Experimental: \`${job.experimental}\``] : []),
                   ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),
                 ].join("\n"),
@@ -1351,14 +1410,19 @@ export class SupaCloudLanguageServer {
           if (ctrl) {
             const cascaded = (ctrl.aspects ?? []).map((a) => `\`${a.name}\``);
             const skipped = (ctrl.skipAspects ?? []).map((s) => `\`${s.name}\``);
+            const fabricParts: string[] = [];
+            if (ctrl.fabric?.verify) fabricParts.push("verify");
+            if (ctrl.fabric?.weave) fabricParts.push(`weave(${ctrl.fabric.weave.length})`);
             return {
               contents: {
                 kind: "markdown",
                 value: [
                   `### Controller \`${ctrl.className}\``,
                   `- Module: \`${mod.name}\` | Base Path: \`${ctrl.path}\` | Routes: \`${ctrl.routes.length}\``,
+                  ...(fabricParts.length > 0 ? [`- TypeFabric: \`${fabricParts.join(" + ")}\``] : []),
                   ...(cascaded.length > 0 ? [`- Cascaded Aspects: ${cascaded.join(", ")}`] : []),
                   ...(skipped.length > 0 ? [`- Skipped Aspects: ${skipped.join(", ")}`] : []),
+                  ...(ctrl.suppressDiagnostics && ctrl.suppressDiagnostics.length > 0 ? [`- Audited Suppressions: ${ctrl.suppressDiagnostics.map((s) => `\`${s.code}\``).join(", ")}`] : []),
                 ].join("\n"),
               },
             };
@@ -1389,6 +1453,8 @@ export class SupaCloudLanguageServer {
                     `- Transaction: \`${cmd.transaction}\` | Idempotency: \`${cmd.idempotency}\``,
                     ...(cmd.permission ? [`- Permission: \`${cmd.permission}\``] : []),
                     ...(rebac ? [`- ReBAC: \`${rebac.permission}\` on domain \`${rebac.domainType ?? "(unset)"}\` (param: \`${rebac.resourceParam}\`, via \`${rebac.enforcement}\`)`] : []),
+                    ...(cmd.contracts && cmd.contracts.length > 0 ? [`- Colocated Contracts: ${cmd.contracts.length} rule(s)`] : []),
+                    ...(cmd.suppressDiagnostics && cmd.suppressDiagnostics.length > 0 ? [`- Audited Suppressions: ${cmd.suppressDiagnostics.map((s) => `\`${s.code}\``).join(", ")}`] : []),
                     ...(cmd.experimental ? [`- Experimental: \`${cmd.experimental}\``] : []),
                     ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),
                   ].join("\n"),
@@ -1414,6 +1480,8 @@ export class SupaCloudLanguageServer {
                       `### Route \`${opName}\``,
                       `- Module: \`${mod.name}\` | Controller: \`${c.className}\` | ${authLabel}`,
                       ...(rebac ? [`- ReBAC: \`${rebac.permission}\` on domain \`${rebac.domainType ?? "(unset)"}\` (param: \`${rebac.resourceParam}\`, via \`${rebac.enforcement}\`)`] : []),
+                      ...(route.contracts && route.contracts.length > 0 ? [`- Colocated Contracts: ${route.contracts.length} rule(s)`] : []),
+                      ...(route.suppressDiagnostics && route.suppressDiagnostics.length > 0 ? [`- Audited Suppressions: ${route.suppressDiagnostics.map((s) => `\`${s.code}\``).join(", ")}`] : []),
                       ...(bindings.length > 0 ? [`- Aspects: ${bindings.join(" → ")}`] : []),
                       ...(plan ? [`- Static Pipeline: \`${plan.stages.join(" → ")}\``] : []),
                     ].join("\n"),
@@ -1451,9 +1519,17 @@ export class SupaCloudLanguageServer {
           if (provider) return makeLoc(provider.file, provider.line);
           const ctrl = mod.controllers.find((ct) => ct.className === word);
           if (ctrl) return makeLoc(ctrl.file, 1);
+          const cmd = mod.commands.find((cm) => cm.className === word || cm.name === word);
+          if (cmd) return makeLoc(cmd.file ?? mod.file, cmd.line ?? mod.line);
           const job = (mod.jobs ?? []).find((jb) => jb.className === word || jb.name === word);
           if (job) return makeLoc(job.file ?? mod.file, job.line ?? mod.line);
-          const aspect = (mod.aspects ?? []).find((asp) => asp.name === word);
+          const allModAspects = [
+            ...(mod.aspects ?? []),
+            ...mod.controllers.flatMap((ct) => [...(ct.aspects ?? []), ...ct.routes.flatMap((rt) => rt.aspects ?? [])]),
+            ...mod.commands.flatMap((cm) => cm.aspects ?? []),
+            ...(mod.jobs ?? []).flatMap((jb) => jb.aspects ?? []),
+          ];
+          const aspect = allModAspects.find((asp) => asp.name === word && asp.file);
           if (aspect?.file) return makeLoc(aspect.file, 1);
         }
         const resource = (analysis.graph.resources ?? []).find((res) => res.name === word || res.className === word);

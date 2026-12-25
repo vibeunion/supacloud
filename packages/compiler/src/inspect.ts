@@ -1026,10 +1026,17 @@ export function formatGovernancePrSummaryMarkdown(input: {
   }
 
   const boundaryCount = input.diagnostics.filter((d) =>
-    ["SC4204", "SC4205", "SC4206", "SC4207", "SC4208", "SC4209", "SC4214", "SC4215", "SC4216", "SC4217", "SC4039"].includes(d.errorCode ?? ""),
+    [
+      "SC4204", "SC4205", "SC4206", "SC4207", "SC4208", "SC4209",
+      "SC4214", "SC4215", "SC4216", "SC4217", "SC4039",
+      "SC4053", "SC4054",
+      "SC4240", "SC4241", "SC4242", "SC4243", "SC4244", "SC4245",
+      "SC4246", "SC4247", "SC4248", "SC4249", "SC4250", "SC4251",
+      "SC6014", "SC6015",
+    ].includes(d.errorCode ?? ""),
   ).length;
   const hygieneCount = input.diagnostics.filter((d) =>
-    ["SC4220", "SC4221", "SC4222"].includes(d.errorCode ?? ""),
+    ["SC4220", "SC4221", "SC4222", "SC4051", "SC4052"].includes(d.errorCode ?? ""),
   ).length;
   const ratchetCount = input.diagnostics.filter((d) =>
     ["SC4230", "SC4231", "SC4232", "SC4233", "SC4234", "SC4235", "SC4236"].includes(d.errorCode ?? ""),

@@ -745,6 +745,15 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "fsm.ts": rendered.fsmCode,
       "hybrid-search.ts": rendered.hybridSearchCode,
       "dev-personas.ts": rendered.devPersonasCode,
+      "cache-tags.ts": rendered.cacheTagsCode,
+      "queries.ts": rendered.queryBridgeCode,
+      "events.schema.ts": rendered.outboxEventsCode,
+      "approvals.ts": rendered.approvalsCode,
+      "api-smoke.ts": rendered.apiSmokeCode,
+      "i18n.ts": rendered.i18nCode,
+      "office-contracts.ts": rendered.officeContractsCode,
+      "contracts.manifest.json": rendered.contractsManifestJson,
+      "trust-axioms.manifest.json": rendered.trustAxiomsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
     }, options.strict ?? false, options.cache)));
@@ -801,6 +810,12 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.contractsCode) {
     expectedFiles["contracts.ts"] = rendered.contractsCode;
+  }
+  if (rendered.storageBucketsCode) {
+    expectedFiles["storage-buckets.ts"] = rendered.storageBucketsCode;
+  }
+  if (rendered.imagePresetsCode) {
+    expectedFiles["image-presets.ts"] = rendered.imagePresetsCode;
   }
   if (rendered.modelsSchemaCode) {
     expectedFiles["models.schema.ts"] = rendered.modelsSchemaCode;

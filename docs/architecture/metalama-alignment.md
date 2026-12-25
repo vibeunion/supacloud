@@ -69,7 +69,22 @@ supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--diff] [--mater
 supacloud app generate --kind aspect --module <module> --name <aspect-name>
 ```
 
-## Wave 7, Wave 8 & Wave 9 Final Convergence — True Compile-Time Ceiling Closure
+## Wave 7, Wave 8, Wave 9 & Wave 10 Final Convergence — Cross-Package Compile-Time & Native Host Ceiling Closure
+
+### Wave 10 Capabilities (Cross-Package Runtime/Host Envelope Parity, Architecture Symmetry, Lossless Contract Divorce & Incremental Soundness)
+
+1. **HTTP / Command / Job Envelope Normalization & Native `@supacloud/host` Aspect Error HTTP Protocol**:
+   - Compiled `validate<Pascal>Contract` (`generated/contracts.ts`) and runtime `createContractAspect` (`@supacloud/app/aspects`) automatically unwrap `{ body, params, query }` HTTP envelopes on route pipelines (zero allocation on flat `@Command`/`@Job` inputs) while supporting both unprefixed (`limit`, `amount`) and prefixed (`query.limit`, `params.id`, `body.amount`) contract field paths.
+   - `createDeterministicCacheKey` (`createReadCacheAspect` / `injectableReadCacheAspect`) strips volatile per-request transport metadata (`request`, `context`, `requestContext`, `scope`, `headers`, `cookie`) by default while projecting `[CacheKey]` / `[NotCacheKey]` across `params`, `query`, and `body`, guaranteeing deterministic read-cache hits across distinct live HTTP requests.
+   - `createRoutePermissionAspect` carries intrinsic `{ effectKind: "guard", role: "authz" }` static metadata so it unrolls monomorphically on non-command route pipelines and satisfies `SC4241` `requireRoles: ["authz"]`.
+   - `@supacloud/host` (`resolveAspectHttpError`, `defaultBunNativeErrorResponse`, `formatSanitizedSseErrorFrame`, `defaultErrorResponse`) maps `AspectExecutionError`, `CompiledContractError`, and `RoutePermissionError` to structured HTTP responses (`422` `ASPECT_PRECONDITION_FAILED` with violation `details`, `401` `ASPECT_CACHE_IDENTITY_REQUIRED`, `403` `ROUTE_PERMISSION_DENIED`, `429` `ASPECT_RATE_LIMITED`, `503` `ASPECT_BULKHEAD_REJECTED` / `ASPECT_CIRCUIT_OPEN`, `504` `ASPECT_TIMEOUT`, and sanitized `500` `ASPECT_POSTCONDITION_FAILED` / `ROUTE_PERMISSION_MISSING`).
+2. **`Metalama.Extensions.Architecture` Symmetry (`SC4251` & `SC4250`) & Role/Wildcard `[ExcludeAspect]` (`skipAspects`)**:
+   - Added `ArchitectureRule` `kind: "cannot-be-used-from"` (`targetModules`, `targetTokens`, `targetImportPattern` vs. `forbiddenModules`, `forbiddenTags` -> `SC4251` + `remove_module_import` QuickFix) as the negative dual of `can-only-be-used-from` (`SC4240`), plus `layer-architecture.requireAllModulesLayered` & `excludeModules` (`SC4250`) and `SC4230` anti-weakening ratchets.
+   - Extended `skipAspects` with `"role:<role>"` and `"*"` (`SC4032` validated), distinguishing controller-originated skips (Tier 0–5) from operation-originated skips (Tier 0–6) while preserving explicit operation-level replacement aspects.
+3. **Lossless `metalama divorce` for Auto-Woven & Colocated `contracts`**:
+   - `materializeProjectAspects` emits `src/aspects/contracts.materialized.ts` (`role: "contract"`, `effectKind: "guard"`), rewrites contract imports without `src -> generated` coupling, strips colocated `contracts` and `supacloud.config.ts` auto-woven `contracts` when `--strip-config` is enabled, and passes `verifyAspectDivorceEquivalence` + fresh `compileProject` / `checkProject` cleanly.
+4. **Incremental Compiler Cache Soundness & `AspectTesting` / Live LSP Full Parity**:
+   - Bumped `COMPILER_CODEGEN_TEMPLATE_EPOCH` (`supacloud-compiler-aot-v3-2026-12`), completed `optionsKeyOf` (`contracts`, `storageBuckets`, `imagePresets`, `cacheGovernance`, `queueGovernance`, `strictDeprecations`, `strictExplicitAspectOrder`) and `ModuleDependencyGraph` (`cmd.schemaImports`, `job.file`), aligned `checkProject` artifact checks (`storage-buckets.ts`, `image-presets.ts`, and generated type-safety scans), and upgraded `runAspectTestScenario`, `SupaCloudLanguageServer`, and `formatGovernancePrSummaryMarkdown` for full Wave 8–10 parity.
 
 ### Wave 9 Capabilities (End-to-End Compile-Time Closure)
 

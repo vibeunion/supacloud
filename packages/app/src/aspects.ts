@@ -468,13 +468,61 @@ function deleteDotPathMutable(target: Record<string, unknown>, segments: readonl
   }
 }
 
+function isPlainEnvelopePart(value: unknown): value is Record<string, unknown> {
+  return (
+    value !== null
+    && typeof value === "object"
+    && !Array.isArray(value)
+    && !(value instanceof Date)
+    && (typeof Request === "undefined" || !(value instanceof Request))
+  );
+}
+
+function isHttpAspectEnvelope(record: Record<string, unknown>): boolean {
+  return (
+    Object.hasOwn(record, "body")
+    && Object.hasOwn(record, "params")
+    && Object.hasOwn(record, "query")
+    && isPlainEnvelopePart(record["params"])
+    && isPlainEnvelopePart(record["query"])
+  );
+}
+
+function unwrapHttpAspectEnvelope(input: unknown): unknown {
+  if (!isPlainEnvelopePart(input) || !isHttpAspectEnvelope(input)) {
+    return input;
+  }
+  const params = input["params"] as Record<string, unknown>;
+  const query = input["query"] as Record<string, unknown>;
+  const body = input["body"];
+  const headers = input["headers"];
+  const cookie = input["cookie"];
+  return {
+    ...params,
+    ...query,
+    ...(isPlainEnvelopePart(body) ? body : {}),
+    body,
+    params,
+    query,
+    ...(headers !== undefined ? { headers } : {}),
+    ...(cookie !== undefined ? { cookie } : {}),
+  };
+}
+
 function projectCacheKeyValue(value: unknown, options?: DeterministicCacheKeyOptions): unknown {
-  if (!options || value === null || typeof value !== "object" || Array.isArray(value) || value instanceof Date) {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || value instanceof Date) {
     return value;
   }
   const record = value as Record<string, unknown>;
+  const httpEnvelope = isHttpAspectEnvelope(record);
+  if (!options && !httpEnvelope) {
+    return value;
+  }
+  const unwrappedLookup = httpEnvelope && options?.includeFields && options.includeFields.length > 0
+    ? (unwrapHttpAspectEnvelope(record) as Record<string, unknown>)
+    : record;
   let working: Record<string, unknown>;
-  if (options.includeFields && options.includeFields.length > 0) {
+  if (options?.includeFields && options.includeFields.length > 0) {
     working = {};
     for (const rawPath of options.includeFields) {
       const trimmed = rawPath.trim();
@@ -482,22 +530,45 @@ function projectCacheKeyValue(value: unknown, options?: DeterministicCacheKeyOpt
       if (!trimmed.includes(".")) {
         if (Object.hasOwn(record, trimmed)) {
           working[trimmed] = record[trimmed];
+        } else if (httpEnvelope && Object.hasOwn(unwrappedLookup, trimmed)) {
+          working[trimmed] = unwrappedLookup[trimmed];
         }
       } else {
         const hit = readDotPathValue(record, trimmed);
         if (hit.found) {
           working[trimmed] = hit.value;
+        } else if (httpEnvelope) {
+          const unwrappedHit = readDotPathValue(unwrappedLookup, trimmed);
+          if (unwrappedHit.found) {
+            working[trimmed] = unwrappedHit.value;
+          }
         }
       }
     }
+  } else if (httpEnvelope) {
+    working = {
+      params: record["params"],
+      query: record["query"],
+      ...(record["body"] !== undefined ? { body: record["body"] } : {}),
+    };
   } else {
     working = { ...record };
   }
-  if (options.excludeFields && options.excludeFields.length > 0) {
+  if (options?.excludeFields && options.excludeFields.length > 0) {
     for (const rawPath of options.excludeFields) {
       const trimmed = rawPath.trim();
       if (!trimmed) continue;
       delete working[trimmed];
+      if (httpEnvelope && !trimmed.includes(".")) {
+        for (const section of ["params", "query", "body"] as const) {
+          const sub = working[section];
+          if (isPlainEnvelopePart(sub) && Object.hasOwn(sub, trimmed)) {
+            const clone = { ...sub };
+            delete clone[trimmed];
+            working[section] = clone;
+          }
+        }
+      }
       if (trimmed.includes(".")) {
         deleteDotPathMutable(working, trimmed.split(".").filter(Boolean), 0);
         for (const k of Object.keys(working)) {
@@ -507,6 +578,16 @@ function projectCacheKeyValue(value: unknown, options?: DeterministicCacheKeyOpt
             const clone = { ...(nested as Record<string, unknown>) };
             deleteDotPathMutable(clone, trimmed.slice(k.length + 1).split(".").filter(Boolean), 0);
             working[k] = clone;
+          }
+        }
+        if (httpEnvelope) {
+          for (const section of ["params", "query", "body"] as const) {
+            const sub = working[section];
+            if (isPlainEnvelopePart(sub)) {
+              const clone = { ...sub };
+              deleteDotPathMutable(clone, trimmed.split(".").filter(Boolean), 0);
+              working[section] = clone;
+            }
           }
         }
       }
@@ -1235,12 +1316,13 @@ export function evaluateContractFieldChecks(
   value: unknown,
   checks: readonly ContractFieldCheck[],
 ): ContractViolation | undefined {
+  const normalizedRoot = phase === "precondition" ? unwrapHttpAspectEnvelope(value) : value;
   for (const entry of checks) {
     const segments = entry.path.split(".").filter(Boolean);
     const matches: Array<{ path: string; value: unknown }> = [];
-    collectPathValues(value, segments, 0, "", matches);
+    collectPathValues(normalizedRoot, segments, 0, "", matches);
     for (const item of matches) {
-      const violation = checkSingleContractValue(phase, item.path, item.value, entry.rule, value);
+      const violation = checkSingleContractValue(phase, item.path, item.value, entry.rule, normalizedRoot);
       if (violation) return violation;
     }
   }

@@ -661,6 +661,10 @@ async function resolvePrerequisiteSpecToAspectRef(
  * equivalent), deduplicating by aspect name, honoring `skipSet`, and placing prerequisites
  * ahead of their parent so Kahn's min-index topological sort runs prerequisites outermost-first.
  */
+function effectiveRoleOfAspectRef(ref: Pick<AspectRefNode, "name" | "role">): string | undefined {
+  return ref.role ?? BUILTIN_ASPECT_INTRINSIC_META[ref.name]?.role;
+}
+
 async function expandAspectPrerequisites(
   seedAspects: readonly AspectRefNode[],
   skipSet: ReadonlySet<string>,
@@ -672,6 +676,7 @@ async function expandAspectPrerequisites(
   diagnostics: Diagnostic[],
   ownerLabel: string,
   fallbackFile: string,
+  skipRoles?: ReadonlySet<string>,
 ): Promise<AspectRefNode[]> {
   const hasAnyRequires = seedAspects.some((ref) =>
     (ref.intrinsicRequires?.length ?? 0) > 0
@@ -690,6 +695,11 @@ async function expandAspectPrerequisites(
   const emittedNames = new Set<string>();
   const expandingNames = new Set<string>();
   const result: AspectRefNode[] = [];
+  const isNodeRoleSkipped = (candidate: AspectRefNode): boolean => {
+    if (!skipRoles || skipRoles.size === 0) return false;
+    const role = effectiveRoleOfAspectRef(candidate);
+    return role !== undefined && skipRoles.has(role);
+  };
 
   const emitWithPrereqs = async (node: AspectRefNode): Promise<void> => {
     if (emittedNames.has(node.name) || skipSet.has(node.name) || expandingNames.has(node.name)) {
@@ -708,7 +718,9 @@ async function expandAspectPrerequisites(
       }
       const existing = existingSeedByName.get(reqName);
       if (existing) {
-        await emitWithPrereqs(existing);
+        if (!isNodeRoleSkipped(existing)) {
+          await emitWithPrereqs(existing);
+        }
       } else {
         const resolved = await resolvePrerequisiteSpecToAspectRef(
           reqSpec,
@@ -720,7 +732,7 @@ async function expandAspectPrerequisites(
           ownerLabel,
           fallbackFile,
         );
-        if (resolved) {
+        if (resolved && !isNodeRoleSkipped(resolved)) {
           await emitWithPrereqs(resolved);
         }
       }
@@ -1611,26 +1623,80 @@ async function weaveAspects(
   moduleFileByFabricId: ReadonlyMap<string, string>,
   strictExplicitOrder: boolean,
   explicitTarget?: { readonly ownerKind: "route" | "command" | "job"; readonly ownerClass: string; readonly routeHandler?: string },
+  controllerSkips?: readonly AspectSkipNode[],
 ): Promise<AspectRefNode[] | undefined> {
-  // Collect prerequisite & inherited/controller cascaded names so audited skips never trigger spurious SC4032
+  // Collect prerequisite & inherited/controller cascaded names and semantic roles so audited skips never trigger spurious SC4032
   const effectiveConfiguredNames = new Set<string>(configuredNames);
   for (const exp of explicit ?? []) {
     if (exp.declaredBy === "inherited" || exp.declaredBy === "controller") {
       effectiveConfiguredNames.add(exp.name);
+      const expRole = effectiveRoleOfAspectRef(exp);
+      if (expRole) effectiveConfiguredNames.add(`role:${expRole}`);
     }
   }
+  for (const cand of [...defaults, ...matchedPolicies.map((m) => m.ref), ...(autoContractRefs ?? [])]) {
+    const cRole = effectiveRoleOfAspectRef(cand);
+    if (cRole) effectiveConfiguredNames.add(`role:${cRole}`);
+  }
   for (const cand of [...defaults, ...matchedPolicies.map((m) => m.ref), ...(explicit ?? [])]) {
-    for (const req of cand.intrinsicRequires ?? []) effectiveConfiguredNames.add(req.name.trim());
-    for (const req of aspectRules?.[cand.name]?.requires ?? []) effectiveConfiguredNames.add(req.name.trim());
+    for (const req of cand.intrinsicRequires ?? []) {
+      const reqName = req.name.trim();
+      if (reqName) {
+        effectiveConfiguredNames.add(reqName);
+        const reqRole = BUILTIN_ASPECT_INTRINSIC_META[reqName]?.role;
+        if (reqRole) effectiveConfiguredNames.add(`role:${reqRole}`);
+      }
+    }
+    for (const req of aspectRules?.[cand.name]?.requires ?? []) {
+      const reqName = req.name.trim();
+      if (reqName) {
+        effectiveConfiguredNames.add(reqName);
+        const reqRole = BUILTIN_ASPECT_INTRINSIC_META[reqName]?.role;
+        if (reqRole) effectiveConfiguredNames.add(`role:${reqRole}`);
+      }
+    }
   }
   for (const entry of matchedPolicies) {
-    for (const req of entry.policy.requires ?? []) effectiveConfiguredNames.add(req.name.trim());
+    for (const req of entry.policy.requires ?? []) {
+      const reqName = req.name.trim();
+      if (reqName) {
+        effectiveConfiguredNames.add(reqName);
+        const reqRole = BUILTIN_ASPECT_INTRINSIC_META[reqName]?.role;
+        if (reqRole) effectiveConfiguredNames.add(`role:${reqRole}`);
+      }
+    }
   }
 
+  const hasAnyConfiguredName = [...effectiveConfiguredNames].some((k) => !k.startsWith("role:"));
+  const ctrlSkipKeySet = new Set(
+    (controllerSkips ?? []).map((s) => `${s.name}@@${s.line ?? -1}`),
+  );
   const skipSet = new Set<string>();
+  const skipRolesBelowController = new Set<string>();
+  const skipRolesIncludingController = new Set<string>();
+  let skipWildcardBelowController = false;
+  let skipWildcardIncludingController = false;
+
   for (const skip of skips ?? []) {
-    skipSet.add(skip.name);
-    if (!effectiveConfiguredNames.has(skip.name)) {
+    const trimmedSkip = skip.name.trim();
+    const isFromController = ctrlSkipKeySet.has(`${skip.name}@@${skip.line ?? -1}`);
+    let isKnownSkip = false;
+    if (trimmedSkip === "*") {
+      isKnownSkip = hasAnyConfiguredName;
+      skipWildcardBelowController = true;
+      if (!isFromController) skipWildcardIncludingController = true;
+    } else if (trimmedSkip.startsWith("role:")) {
+      const roleName = trimmedSkip.slice("role:".length).trim();
+      if (roleName) {
+        isKnownSkip = effectiveConfiguredNames.has(`role:${roleName}`);
+        skipRolesBelowController.add(roleName);
+        if (!isFromController) skipRolesIncludingController.add(roleName);
+      }
+    } else {
+      skipSet.add(skip.name);
+      isKnownSkip = effectiveConfiguredNames.has(skip.name);
+    }
+    if (!isKnownSkip) {
       diagnostics.push({
         severity: "warn",
         code: "unknown-skip-aspect",
@@ -1638,7 +1704,7 @@ async function weaveAspects(
         file: skip.file ?? fallbackFile,
         ...(skip.line === undefined ? {} : { line: skip.line }),
         message: `${ownerLabel} declares skipAspects for "${skip.name}", which is not configured in defaultAspects, aspectPolicies, fabrics, or requires.`,
-        suggestion: "Remove obsolete skipAspects entries or verify the aspect name in supacloud.config.ts.",
+        suggestion: "Remove obsolete skipAspects entries or verify the aspect name / role:<role> selector in supacloud.config.ts.",
         fix: {
           type: "remove_obsolete_skip_aspect",
           targetFile: skip.file ?? fallbackFile,
@@ -1648,10 +1714,27 @@ async function weaveAspects(
     }
   }
 
+  const isSkippedBelowController = (ref: AspectRefNode): boolean => {
+    if (skipWildcardBelowController || skipSet.has(ref.name)) return true;
+    if (skipRolesBelowController.size > 0) {
+      const role = effectiveRoleOfAspectRef(ref);
+      if (role !== undefined && skipRolesBelowController.has(role)) return true;
+    }
+    return false;
+  };
+  const isSkippedControllerTier = (ref: AspectRefNode): boolean => {
+    if (skipWildcardIncludingController || skipSet.has(ref.name)) return true;
+    if (skipRolesIncludingController.size > 0) {
+      const role = effectiveRoleOfAspectRef(ref);
+      if (role !== undefined && skipRolesIncludingController.has(role)) return true;
+    }
+    return false;
+  };
+
   // Pre-filter `ifEligible: true` (`AddAspectIfEligible`) policies before conflict checking and weaving
   const eligibleMatchedPolicies = matchedPolicies.filter(
     (entry) =>
-      !skipSet.has(entry.ref.name)
+      !isSkippedBelowController(entry.ref)
       && (entry.policy.ifEligible !== true || isPolicyEntryEligibleForTarget(entry, aspectRules, targetCtx, ownerLabel)),
   );
 
@@ -1747,14 +1830,18 @@ async function weaveAspects(
   // Tier 5: colocated @Controller({ fabric }) (`controller:<mod>.<ctrl>`)
   // Tier 6: @Controller({ aspects })
   // Tier 7: operation-explicit @Get/@Post/@Command/@Job
-  const activeExplicit = (explicit ?? []).filter((ref) => !skipSet.has(ref.name));
+  const activeExplicit = (explicit ?? []).filter((ref) => {
+    if (ref.declaredBy === "inherited") return !isSkippedBelowController(ref);
+    if (ref.declaredBy === "controller") return !isSkippedControllerTier(ref);
+    return !skipSet.has(ref.name);
+  });
   const explicitNameSet = new Set(activeExplicit.map((r) => r.name));
   const activeAutoContracts = (autoContractRefs ?? []).filter(
-    (ref) => !skipSet.has(ref.name) && !explicitNameSet.has(ref.name),
+    (ref) => !isSkippedBelowController(ref) && !explicitNameSet.has(ref.name),
   );
   const allOccurrences: TierAspectOccurrence[] = [
     ...defaults
-      .filter((ref) => !skipSet.has(ref.name))
+      .filter((ref) => !isSkippedBelowController(ref))
       .map((ref): TierAspectOccurrence => ({ tier: 0, ref })),
     ...tier1Policies.map((e): TierAspectOccurrence => ({ tier: 1, ref: e.ref, policy: e.policy })),
     ...activeAutoContracts.map((ref): TierAspectOccurrence => ({ tier: 1, ref })),
@@ -1859,6 +1946,7 @@ async function weaveAspects(
     diagnostics,
     ownerLabel,
     fallbackFile,
+    skipRolesBelowController,
   );
   if (combined.length === 0) return undefined;
 
@@ -2088,18 +2176,47 @@ export async function resolveDefaultAspects(
   ): Set<string> => {
     const names = new Set(defaultSpecs.map((s) => s.name.trim()).filter(Boolean));
     for (const d of resolvedDefaults) {
-      for (const req of d.intrinsicRequires ?? []) names.add(req.name.trim());
+      const dRole = effectiveRoleOfAspectRef(d);
+      if (dRole) names.add(`role:${dRole}`);
+      for (const req of d.intrinsicRequires ?? []) {
+        const reqName = req.name.trim();
+        if (reqName) {
+          names.add(reqName);
+          const rRole = BUILTIN_ASPECT_INTRINSIC_META[reqName]?.role;
+          if (rRole) names.add(`role:${rRole}`);
+        }
+      }
     }
     for (const policy of policies) {
       if (policy.target === target) {
         const trimmed = policy.aspect.name.trim();
-        if (trimmed) names.add(trimmed);
-        for (const req of policy.requires ?? []) names.add(req.name.trim());
+        if (trimmed) {
+          names.add(trimmed);
+          const bRole = BUILTIN_ASPECT_INTRINSIC_META[trimmed]?.role;
+          if (bRole) names.add(`role:${bRole}`);
+        }
+        for (const req of policy.requires ?? []) {
+          const reqName = req.name.trim();
+          if (reqName) {
+            names.add(reqName);
+            const rRole = BUILTIN_ASPECT_INTRINSIC_META[reqName]?.role;
+            if (rRole) names.add(`role:${rRole}`);
+          }
+        }
       }
     }
     for (const entry of resolvedPolicies) {
       if (entry.policy.target === target) {
-        for (const req of entry.ref.intrinsicRequires ?? []) names.add(req.name.trim());
+        const pRole = effectiveRoleOfAspectRef(entry.ref);
+        if (pRole) names.add(`role:${pRole}`);
+        for (const req of entry.ref.intrinsicRequires ?? []) {
+          const reqName = req.name.trim();
+          if (reqName) {
+            names.add(reqName);
+            const rRole = BUILTIN_ASPECT_INTRINSIC_META[reqName]?.role;
+            if (rRole) names.add(`role:${rRole}`);
+          }
+        }
       }
     }
     return names;
@@ -2109,13 +2226,22 @@ export async function resolveDefaultAspects(
   const commandConfiguredNames = configuredNamesForTarget("command", commandSpecs, resolvedCommandDefaults);
   const jobConfiguredNames = configuredNamesForTarget("job", jobSpecs, resolvedJobDefaults);
   for (const refs of autoWovenContracts.byRoute.values()) {
-    for (const r of refs) routeConfiguredNames.add(r.name);
+    for (const r of refs) {
+      routeConfiguredNames.add(r.name);
+      routeConfiguredNames.add("role:contract");
+    }
   }
   for (const refs of autoWovenContracts.byCommand.values()) {
-    for (const r of refs) commandConfiguredNames.add(r.name);
+    for (const r of refs) {
+      commandConfiguredNames.add(r.name);
+      commandConfiguredNames.add("role:contract");
+    }
   }
   for (const refs of autoWovenContracts.byJob.values()) {
-    for (const r of refs) jobConfiguredNames.add(r.name);
+    for (const r of refs) {
+      jobConfiguredNames.add(r.name);
+      jobConfiguredNames.add("role:contract");
+    }
   }
 
   const modules = await Promise.all(graph.modules.map(async (mod) => {
@@ -2307,6 +2433,7 @@ export async function resolveDefaultAspects(
           moduleFileByFabricId,
           strictExplicitOrder,
           { ownerKind: "route", ownerClass: ctrl.className, routeHandler: route.handler },
+          ctrl.skipAspects,
         );
         const nextRoute: RouteNode = { ...route };
         if (woven === undefined) {
