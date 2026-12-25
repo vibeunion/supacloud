@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { apiClient, getStudioSession } from "$lib/api";
   import { onMount } from "svelte";
   import { t } from "svelte-i18n";
@@ -413,20 +414,17 @@
       <p class="mt-1 text-sm text-muted-foreground">{subtitle}</p>
     </div>
     <div class="flex items-center gap-2">
-      <button
-        type="button"
+      <Button variant="outline" size="sm" type="button"
         onclick={loadAll}
-        disabled={isLoading || isRunning}
-        class="flex items-center gap-2 rounded-md border px-3 py-2 text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted disabled:opacity-50"
-      >
+        disabled={isLoading || isRunning}>
         {#if isLoading}<Loader2 size={14} class="animate-spin" />{:else}<RefreshCw size={14} />{/if}
         {$t("Common.refresh")}
-      </button>
+      </Button>
       <button
         type="button"
         onclick={runDiagnostics}
         disabled={isLoading || isRunning || repairingResultId !== null}
-        class="flex items-center gap-2 rounded-md bg-brand px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand/90 disabled:opacity-50"
+        class="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary/90 disabled:opacity-50"
       >
         {#if isRunning}<Loader2 size={14} class="animate-spin" />{:else}<ShieldCheck size={14} />{/if}
         {$t("Diagnostics.run_read_only")}
@@ -520,8 +518,8 @@
           </div>
         {:else}
           {#each results as result (result.id)}
-            {@const transportBadge = resultTransportBadge(result.metadata)}
-            {@const itemRepairLogs = repairLogsForResult(result.id)}
+            {let transportBadge = $derived(resultTransportBadge(result.metadata))}
+            {let itemRepairLogs = $derived(repairLogsForResult(result.id))}
             <div class="p-4">
               <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
                 <div class="flex min-w-0 items-start gap-3">

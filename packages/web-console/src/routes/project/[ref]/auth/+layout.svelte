@@ -151,7 +151,7 @@
           aria-expanded={openMenu === group.labelKey}
           onclick={() => toggleMenu(group.labelKey)}
           onkeydown={(event) => closeMenuOnEscape(event, group.labelKey)}
-          class="flex cursor-pointer list-none items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors {groupIsActive(group.tabs) ? 'border-brand/30 bg-brand/10 text-brand' : 'bg-background text-muted-foreground hover:bg-muted hover:text-foreground'}"
+          class="flex cursor-pointer list-none items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors {groupIsActive(group.tabs) ? 'border-primary/30 bg-primary/10 text-primary' : 'bg-background text-muted-foreground hover:bg-muted hover:text-foreground'}"
         >
           {$t(group.labelKey)}
           <ChevronDown class="h-3.5 w-3.5 transition-transform {openMenu === group.labelKey ? 'rotate-180' : ''}" />
@@ -159,8 +159,8 @@
         {#if openMenu === group.labelKey}
           <div id={`auth-menu-${group.labelKey}`} role="menu" tabindex="-1" onkeydown={(event) => closeMenuOnEscape(event, group.labelKey)} class="absolute left-0 z-30 mt-2 w-56 overflow-hidden rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-xl">
             {#each group.tabs as tab (tab.path)}
-              {@const Icon = tab.icon}
-              <a role="menuitem" href={resolve(tab.route, { ref: projectRef })} onclick={closeMenuFromLink} class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors {isActive(tab.path) ? 'bg-brand/10 text-brand' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}">
+              {let Icon = $derived(tab.icon)}
+              <a role="menuitem" href={resolve(tab.route, { ref: projectRef })} onclick={closeMenuFromLink} class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors {isActive(tab.path) ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}">
                 <Icon class="h-4 w-4" />
                 {$t(tab.labelKey)}
               </a>

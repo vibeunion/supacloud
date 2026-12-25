@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import Textarea from "@svadmin/ui/components/ui/textarea/textarea.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
   import { t } from "svelte-i18n";
@@ -67,7 +71,7 @@
 <div class="space-y-5 pb-10">
   <div>
     <div class="flex items-center gap-2">
-      <FlaskConical size={22} class="text-brand" />
+      <FlaskConical size={22} class="text-primary" />
       <h1 class="text-2xl font-bold">{$t("RlsTester.title")}</h1>
       <span class="rounded bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-700">{$t("RlsTester.experimental")}</span>
     </div>
@@ -78,29 +82,34 @@
     <div class="grid gap-4 md:grid-cols-3">
       <label class="space-y-1 text-sm">
         <span class="font-medium">{$t("RlsTester.role")}</span>
-        <select bind:value={role} class="h-10 w-full rounded-md border bg-background px-3">
-          <option value="anon">{$t("RlsTester.role_anon")}</option>
-          <option value="authenticated">{$t("RlsTester.role_authenticated")}</option>
-        </select>
+        <NativeCustomizableSelect
+          value={role}
+          onchange={(next) => { role = next as typeof role; }}
+          options={[
+            { value: "anon", label: $t("RlsTester.role_anon") },
+            { value: "authenticated", label: $t("RlsTester.role_authenticated") },
+          ]}
+          class="w-full"
+        />
       </label>
       {#if role === "authenticated"}
         <label class="space-y-1 text-sm">
           <span class="font-medium">{$t("RlsTester.user_id")}</span>
-          <input bind:value={userId} class="h-10 w-full rounded-md border bg-background px-3 font-mono" placeholder="00000000-..." />
+          <Input bind:value={userId} class="h-10 w-full font-mono" placeholder="00000000-..." />
         </label>
         <label class="space-y-1 text-sm">
           <span class="font-medium">{$t("RlsTester.email_optional")}</span>
-          <input bind:value={email} type="email" class="h-10 w-full rounded-md border bg-background px-3" placeholder="user@example.com" />
+          <Input bind:value={email} type="email" class="h-10 w-full" placeholder="user@example.com" />
         </label>
       {/if}
     </div>
     <label class="block space-y-1 text-sm">
       <span class="font-medium">{$t("RlsTester.read_only_sql")}</span>
-      <textarea bind:value={query} rows="8" class="w-full rounded-md border bg-background p-3 font-mono text-xs" spellcheck="false"></textarea>
+      <Textarea bind:value={query} rows={8} class="w-full rounded-md border bg-background p-3 font-mono text-xs" spellcheck={false} />
     </label>
     <div class="flex items-center justify-between gap-3">
       <p class="text-xs text-muted-foreground">{$t("RlsTester.read_only_note")}</p>
-      <button onclick={runTest} disabled={running || !query.trim()} class="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-4 text-sm font-medium text-white disabled:opacity-50">
+      <button onclick={runTest} disabled={running || !query.trim()} class="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-white disabled:opacity-50">
         {#if running}<Loader2 size={15} class="animate-spin" />{:else}<Play size={15} />{/if}
         {$t("RlsTester.run")}
       </button>
@@ -109,13 +118,13 @@
 
   {#if result}
     {#if result.explanation}
-      {@const explanationTone = result.explanation.outcome === "allowed"
+      {let explanationTone = $derived(result.explanation.outcome === "allowed"
         ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-700"
         : result.explanation.outcome === "denied"
           ? "border-red-500/30 bg-red-500/5 text-red-700"
           : result.explanation.outcome === "filtered"
             ? "border-amber-500/30 bg-amber-500/5 text-amber-700"
-            : "border-muted bg-muted/30 text-muted-foreground"}
+            : "border-muted bg-muted/30 text-muted-foreground")}
       <section class={`space-y-3 rounded-xl border p-5 ${explanationTone}`} aria-label={$t("RlsTester.explanation")}>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="font-semibold">{$t("RlsTester.explanation")}</h2>
@@ -127,24 +136,24 @@
         <p class="text-xs opacity-80">{$t("RlsTester.explanation_note")}</p>
         {#if result.explanation.relations.length > 0}
           <div class="overflow-x-auto rounded-md border border-current/15">
-            <table class="min-w-full text-left text-xs">
-              <thead class="bg-current/5">
-                <tr>
-                  <th class="px-3 py-2 font-medium">{$t("RlsTester.relation")}</th>
-                  <th class="px-3 py-2 font-medium">{$t("RlsTester.rls")}</th>
-                  <th class="px-3 py-2 font-medium">{$t("RlsTester.applicable_policies")}</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-current/10">
+            <Table.Root class="min-w-full text-left text-xs">
+              <Table.Header class="bg-current/5">
+                <Table.Row>
+                  <Table.Head class="px-3 py-2 font-medium">{$t("RlsTester.relation")}</Table.Head>
+                  <Table.Head class="px-3 py-2 font-medium">{$t("RlsTester.rls")}</Table.Head>
+                  <Table.Head class="px-3 py-2 font-medium">{$t("RlsTester.applicable_policies")}</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body class="divide-y divide-current/10">
                 {#each result.explanation.relations as relation (`${relation.schema}.${relation.table}`)}
-                  <tr>
-                    <td class="px-3 py-2 font-mono">{relation.schema}.{relation.table}</td>
-                    <td class="px-3 py-2">{relation.rls_enabled === null ? "—" : relation.rls_enabled ? $t("RlsTester.enabled") : $t("RlsTester.disabled")}</td>
-                    <td class="px-3 py-2">{relation.applicable_policies.join(", ") || "—"}</td>
-                  </tr>
+                  <Table.Row>
+                    <Table.Cell class="px-3 py-2 font-mono">{relation.schema}.{relation.table}</Table.Cell>
+                    <Table.Cell class="px-3 py-2">{relation.rls_enabled === null ? "—" : relation.rls_enabled ? $t("RlsTester.enabled") : $t("RlsTester.disabled")}</Table.Cell>
+                    <Table.Cell class="px-3 py-2">{relation.applicable_policies.join(", ") || "—"}</Table.Cell>
+                  </Table.Row>
                 {/each}
-              </tbody>
-            </table>
+              </Table.Body>
+            </Table.Root>
           </div>
         {/if}
       </section>
@@ -155,21 +164,21 @@
         <span class="text-xs text-muted-foreground">{$t("RlsTester.row_count", { values: { count: result.rowCount } })}{result.truncated ? $t("RlsTester.row_limit") : ""}</span>
       </div>
       <div class="overflow-auto rounded-lg border">
-        <table class="min-w-full text-left text-xs">
-          <thead class="bg-muted/50">
-            <tr>{#each result.fields as field (field)}<th class="whitespace-nowrap px-3 py-2 font-medium">{field}</th>{/each}</tr>
-          </thead>
-          <tbody class="divide-y">
+        <Table.Root class="min-w-full text-left text-xs">
+          <Table.Header class="bg-muted/50">
+            <Table.Row>{#each result.fields as field (field)}<Table.Head class="whitespace-nowrap px-3 py-2 font-medium">{field}</Table.Head>{/each}</Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y">
             {#each result.rows as row, rowIndex (`${rowIndex}:${JSON.stringify(row)}`)}
-              <tr>{#each result.fields as field (field)}<td class="max-w-80 truncate px-3 py-2 font-mono">{JSON.stringify(row[field])}</td>{/each}</tr>
+              <Table.Row>{#each result.fields as field (field)}<Table.Cell class="max-w-80 truncate px-3 py-2 font-mono">{JSON.stringify(row[field])}</Table.Cell>{/each}</Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </section>
 
     <section class="space-y-3 rounded-xl border bg-card p-5">
-      <div class="flex items-center gap-2"><ShieldCheck size={18} class="text-brand" /><h2 class="font-semibold">{$t("RlsTester.policy_evaluation")}</h2></div>
+      <div class="flex items-center gap-2"><ShieldCheck size={18} class="text-primary" /><h2 class="font-semibold">{$t("RlsTester.policy_evaluation")}</h2></div>
       <p class="text-xs text-muted-foreground">{$t("RlsTester.query_relations")}：{result.relations.map((relation) => `${relation.schema}.${relation.table}`).join(", ") || $t("RlsTester.no_table_relations")}</p>
       {#if result.policies.length === 0}
         <div class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{$t("RlsTester.no_policies")}</div>

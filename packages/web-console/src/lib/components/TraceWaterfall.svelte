@@ -53,7 +53,7 @@
         <button
           type="button"
           onclick={() => { selectedTraceId = group.traceId; selectedSpan = group.spans[0] ?? null; }}
-          class="block w-full px-3.5 py-2.5 text-left text-xs transition-colors {activeGroup?.traceId === group.traceId ? 'bg-brand/10' : 'hover:bg-muted/40'}"
+          class="block w-full px-3.5 py-2.5 text-left text-xs transition-colors {activeGroup?.traceId === group.traceId ? 'bg-primary/10' : 'hover:bg-muted/40'}"
         >
           <div class="flex items-center justify-between gap-2">
             <span class="truncate font-mono font-semibold text-foreground">{group.traceId.slice(0, 16)}…</span>
@@ -85,7 +85,7 @@
                 <button
                   type="button"
                   onclick={() => onDiagnoseTrace(activeGroup)}
-                  class="inline-flex items-center gap-1 rounded border border-brand/30 bg-brand/10 px-2.5 py-1 text-xs font-medium text-brand hover:bg-brand/20"
+                  class="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/20"
                 >
                   <Sparkles class="h-3 w-3" />
                   {$t("TraceWaterfall.diagnose_with_ai")}

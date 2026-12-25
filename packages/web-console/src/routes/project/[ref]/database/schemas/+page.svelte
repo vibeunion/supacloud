@@ -95,9 +95,9 @@
   {:else}
     <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
       {#each filteredSchemas as schema (schema.schema_name)}
-        <div class="p-5 rounded-xl border bg-card hover:border-brand/30 transition-all group">
+        <div class="p-5 rounded-xl border bg-card hover:border-primary/30 transition-all group">
           <div class="flex items-center gap-3 mb-3">
-            <div class="w-9 h-9 rounded-lg bg-brand/10 text-brand flex items-center justify-center">
+            <div class="w-9 h-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
               <FolderOpen size={18} />
             </div>
             <div>

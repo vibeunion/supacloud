@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { apiClient } from "$lib/api";
   import { requestValidatedJson } from "$lib/validated-json";
   import { ChevronLeft, ChevronRight, Database, RefreshCw } from "lucide-svelte";
@@ -60,7 +61,7 @@
       <RefreshCw size={13} class={loading ? "animate-spin" : ""} />
     </button>
   </div>
-  <input aria-label="搜索数据表" bind:value={search} oninput={() => offset = 0} placeholder="搜索数据表"
+  <Input aria-label="搜索数据表" bind:value={search} oninput={() => offset = 0} placeholder="搜索数据表"
     class="m-2 min-w-0 rounded border bg-transparent px-2 py-1 text-xs" />
   <div class="flex-1 overflow-auto">
     {#if loading}<p role="status" class="px-3 py-2 text-xs text-muted-foreground">加载中...</p>

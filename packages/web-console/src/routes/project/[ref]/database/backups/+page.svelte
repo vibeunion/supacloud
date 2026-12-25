@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -136,22 +139,21 @@
     <div>
       <h1 class="text-2xl font-bold">{$t("Backups.title")}</h1>
       <p class="text-sm text-muted-foreground mt-1">{$t("Backups.subtitle")}</p>
-      <span class="mt-2 inline-flex rounded-full bg-brand/10 px-2 py-0.5 text-[10px] font-semibold text-brand">{$t("Backups.pitr")}</span>
+      <span class="mt-2 inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">{$t("Backups.pitr")}</span>
     </div>
     <div class="flex items-center gap-3">
       <button onclick={() => showRestore = true}
         class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border bg-background hover:bg-muted transition-colors">
         <DownloadCloud size={14} /> {$t("Backups.restore_from_file")}
       </button>
-      <button onclick={createLogicalBackup} disabled={createLogicalBackupMutation.isPending}
-        class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50">
+      <Button type="button" size="sm" onclick={createLogicalBackup} disabled={createLogicalBackupMutation.isPending}>
         {#if createLogicalBackupMutation.isPending}
           <Loader2 size={14} class="animate-spin" />
         {:else}
           <UploadCloud size={14} />
         {/if}
         {$t("Backups.create_logical")}
-      </button>
+      </Button>
     </div>
   </div>
 
@@ -175,8 +177,8 @@
       </div>
       <div>
         <span class="text-xs text-muted-foreground font-semibold">{$t("Backups.backup_file")}</span>
-        <input type="text" bind:value={restoreFile} placeholder="例如：backup_xxx.sql.gz"
-          class="w-full mt-1.5 px-3 py-2 text-xs rounded-lg border bg-background font-mono focus:outline-none focus:ring-1 focus:ring-brand" />
+        <Input type="text" bind:value={restoreFile} placeholder="例如：backup_xxx.sql.gz"
+          class="w-full mt-1.5 text-xs font-mono" />
         <p class="text-[10px] text-muted-foreground mt-1">{$t("Backups.restore_file_hint")}</p>
       </div>
       <div class="flex justify-end gap-3 pt-2">
@@ -192,7 +194,7 @@
   <!-- Database Size Card -->
   <div class="rounded-xl border bg-card p-5">
     <div class="flex items-center gap-3">
-      <div class="w-10 h-10 rounded-lg bg-brand/10 text-brand flex items-center justify-center">
+      <div class="w-10 h-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
         <HardDrive size={20} />
       </div>
       <div>
@@ -214,37 +216,37 @@
   <div class="flex-1 rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
     {#if isLoading}
       <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+        <Loader2 size={32} class="animate-spin text-primary opacity-50" />
         <p class="text-xs font-mono uppercase tracking-widest">{$t("Backups.loading")}</p>
       </div>
     {:else}
       <div class="overflow-auto">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Backups.status")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Backups.type")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Backups.created_at")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Backups.status")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Backups.type")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Backups.created_at")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20">
             {#each backups as bk}
-              {@const StatusIcon = getStatusIcon(bk.status)}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5">
+              {let StatusIcon = $derived(getStatusIcon(bk.status))}
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-4 py-2.5">
                   <div class="flex items-center gap-2">
                     <StatusIcon size={14} class={getStatusColor(bk.status)} />
                     <span title={bk.status} class="capitalize font-medium {getStatusColor(bk.status)}">{backupStatusLabel(bk.status)}</span>
                   </div>
-                </td>
-                <td class="px-3 py-2.5">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5">
                   <span title={bk.type} class="px-2 py-0.5 rounded bg-muted text-muted-foreground text-[10px] font-bold uppercase">{backupTypeLabel(bk.type)}</span>
-                </td>
-                <td class="px-3 py-2.5 text-muted-foreground">{formatTime(bk.created_at)}</td>
-              </tr>
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-muted-foreground">{formatTime(bk.created_at)}</Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     {/if}
   </div>

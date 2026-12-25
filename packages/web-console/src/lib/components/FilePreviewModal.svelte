@@ -12,6 +12,9 @@
     X,
   } from "lucide-svelte";
   import { apiClient } from "$lib/api";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Badge from "@svadmin/ui/components/ui/badge/badge.svelte";
+  import Modal from "@svadmin/ui/components/Modal.svelte";
   import type { PreviewFile } from "./file-preview.types";
 
   type PreviewMode = "pdf" | "docx" | "image" | "text" | "unsupported";
@@ -272,26 +275,19 @@
     };
   });
 
-  function handleKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape" && open) open = false;
-  }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
-
-{#if open && file}
-  <div
-    class="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-3 sm:p-6"
-    role="dialog"
-    tabindex="-1"
-    aria-modal="true"
-    aria-label={$t("Storage.preview_file")}
-    onclick={(event) => { if (event.target === event.currentTarget) open = false; }}
-    onkeydown={(event) => { if (event.key === "Escape") open = false; }}
+{#if file}
+  <Modal
+    bind:open
+    width="min(72rem, 95vw)"
+    footer={false}
+    closable={false}
+    onCancel={() => { open = false; }}
   >
-    <div class="flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-lg border bg-background shadow-2xl">
-      <header class="flex h-14 shrink-0 items-center gap-3 border-b px-4">
-        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-brand/10 text-brand">
+    {#snippet title()}
+      <div class="flex w-full items-center gap-3">
+        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
           {#if mode === "image"}
             <ImageIcon size={16} />
           {:else if mode === "pdf" || mode === "docx"}
@@ -301,101 +297,81 @@
           {/if}
         </div>
         <div class="min-w-0 flex-1">
-          <h2 class="truncate text-sm font-semibold" title={file.name}>{file.name}</h2>
-          <p class="truncate text-[11px] text-muted-foreground">
+          <div class="truncate text-sm font-semibold" title={file.name}>{file.name}</div>
+          <p class="truncate text-[11px] font-normal text-muted-foreground">
             {file.type || "—"}{#if file.size} · {file.size}{/if}
           </p>
         </div>
         {#if usedFallback}
-          <span class="shrink-0 rounded bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-700">
-            {$t("Storage.preview_fast_mode")}
-          </span>
+          <Badge variant="outline">{$t("Storage.preview_fast_mode")}</Badge>
         {/if}
-        <button
+        <Button
+          variant="ghost"
+          size="icon-sm"
           type="button"
           onclick={() => onDownload?.(file)}
-          class="rounded-md p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           title={$t("Storage.download_file")}
           aria-label={$t("Storage.download_file")}
         >
           <Download size={16} />
-        </button>
-        <button
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
           type="button"
           onclick={() => { open = false; }}
-          class="rounded-md p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           title={$t("Common.close")}
           aria-label={$t("Common.close")}
         >
           <X size={16} />
-        </button>
-      </header>
-
-      <div class="relative min-h-0 flex-1 overflow-hidden bg-muted/30">
-        <div class="h-full overflow-auto bg-muted/50 p-4 sm:p-6 {mode === 'docx' ? '' : 'hidden'}">
-          <div
-            bind:this={docxContainer}
-            class="docx-preview mx-auto"
-            style:zoom={docxScale < 1 ? docxScale : undefined}
-          ></div>
-        </div>
-
-        {#if loading || (mode === "pdf" && !PdfViewerComponent)}
-          <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-            <Loader2 size={28} class="animate-spin text-brand" />
-            <span class="text-xs">{$t("Storage.preview_loading")}</span>
-          </div>
-        {:else if error}
-          <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
-            <p class="max-w-md text-sm text-destructive">{error}</p>
-            <button
-              type="button"
-              onclick={() => { retryToken += 1; }}
-              class="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted"
-            >
-              <RefreshCw size={13} />
-              {$t("Common.retry")}
-            </button>
-          </div>
-        {:else if mode === "pdf" && pdfBytes && PdfViewerComponent}
-          <div class="h-full w-full">
-            <PdfViewerComponent src={pdfBytes} filename={file.name} />
-          </div>
-        {:else if mode === "docx"}
-          <!-- The DOCX fallback renders into the persistent container above. -->
-        {:else if mode === "image" && imageUrl}
-          <div class="flex h-full items-center justify-center overflow-auto p-4">
-            <img src={imageUrl} alt={file.name} class="max-h-full max-w-full rounded bg-background object-contain shadow-lg" />
-          </div>
-        {:else if mode === "text" && textContent !== null}
-          <pre class="h-full overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-[11px] leading-relaxed">{textContent}</pre>
-        {:else}
-          <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
-            <FileIcon size={36} class="text-muted-foreground/40" />
-            <p class="text-sm text-muted-foreground">{$t("Storage.preview_unsupported")}</p>
-            <button
-              type="button"
-              onclick={() => onDownload?.(file)}
-              class="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted"
-            >
-              <Download size={13} />
-              {$t("Storage.download_file")}
-            </button>
-          </div>
-        {/if}
+        </Button>
       </div>
+    {/snippet}
+
+    <div class="relative h-[76vh] w-full overflow-hidden rounded-md border bg-muted/30">
+      <div class="h-full overflow-auto bg-muted/40 p-4 sm:p-6 {mode === 'docx' ? '' : 'hidden'}">
+        <div
+          bind:this={docxContainer}
+          class="mx-auto [&_.docx-wrapper]:!bg-transparent [&_.docx-wrapper]:!p-0 [&_.docx-wrapper>section.docx]:mx-auto [&_.docx-wrapper>section.docx]:mb-4 [&_.docx-wrapper>section.docx]:shadow-md"
+          style:zoom={docxScale < 1 ? docxScale : undefined}
+        ></div>
+      </div>
+
+      {#if loading || (mode === "pdf" && !PdfViewerComponent)}
+        <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground">
+          <Loader2 size={28} class="animate-spin text-primary" />
+          <span class="text-xs">{$t("Storage.preview_loading")}</span>
+        </div>
+      {:else if error}
+        <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+          <p class="max-w-md text-sm text-destructive">{error}</p>
+          <Button variant="outline" size="sm" type="button" onclick={() => { retryToken += 1; }}>
+            <RefreshCw size={13} />
+            {$t("Common.retry")}
+          </Button>
+        </div>
+      {:else if mode === "pdf" && pdfBytes && PdfViewerComponent}
+        <div class="h-full w-full">
+          <PdfViewerComponent src={pdfBytes} filename={file.name} />
+        </div>
+      {:else if mode === "docx"}
+        <!-- The DOCX fallback renders into the persistent container above. -->
+      {:else if mode === "image" && imageUrl}
+        <div class="flex h-full items-center justify-center overflow-auto p-4">
+          <img src={imageUrl} alt={file.name} class="max-h-full max-w-full rounded bg-background object-contain shadow-lg" />
+        </div>
+      {:else if mode === "text" && textContent !== null}
+        <pre class="h-full overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-[11px] leading-relaxed">{textContent}</pre>
+      {:else}
+        <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+          <FileIcon size={36} class="text-muted-foreground/40" />
+          <p class="text-sm text-muted-foreground">{$t("Storage.preview_unsupported")}</p>
+          <Button variant="outline" size="sm" type="button" onclick={() => onDownload?.(file)}>
+            <Download size={13} />
+            {$t("Storage.download_file")}
+          </Button>
+        </div>
+      {/if}
     </div>
-  </div>
+  </Modal>
 {/if}
-
-<style>
-  .docx-preview :global(.docx-wrapper) {
-    background: transparent;
-    padding: 0;
-  }
-
-  .docx-preview :global(.docx-wrapper > section.docx) {
-    margin: 0 auto 16px;
-    box-shadow: 0 2px 12px rgb(0 0 0 / 0.12);
-  }
-</style>

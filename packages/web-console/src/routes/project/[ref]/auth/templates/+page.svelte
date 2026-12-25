@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import Textarea from "@svadmin/ui/components/ui/textarea/textarea.svelte";
   import { apiClient } from "$lib/api";
   import { page } from "$app/state";
   import { Loader2, Mail, Save, ChevronDown, ChevronUp, RotateCcw } from "lucide-svelte";
@@ -119,24 +122,18 @@
       <p class="text-sm text-muted-foreground mt-1">自定义认证流程中发送给用户的邮件模板（Subject 和 Body HTML）</p>
     </div>
     <div class="flex items-center gap-2">
-      <button
-        type="button"
+      <Button variant="outline" size="sm" type="button"
         onclick={resetTemplates}
-        disabled={busy || templates.length === 0}
-        class="flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border hover:bg-muted/50 transition-colors disabled:opacity-50"
-      >
+        disabled={busy || templates.length === 0}>
         {#if busy}<Loader2 size={14} class="animate-spin" />{:else}<RotateCcw size={14} />{/if}
         恢复默认
-      </button>
-      <button
-        type="button"
+      </Button>
+      <Button size="sm" type="button"
         onclick={saveTemplates}
-        disabled={busy || templates.length === 0}
-        class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50"
-      >
+        disabled={busy || templates.length === 0}>
         {#if busy}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if}
         保存全部
-      </button>
+      </Button>
     </div>
   </div>
 
@@ -151,7 +148,7 @@
 
   {#if loading}
     <div class="rounded-xl border bg-card flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-      <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+      <Loader2 size={32} class="animate-spin text-primary opacity-50" />
     </div>
   {:else if loadError}
     <div role="alert" class="rounded-xl border bg-card flex items-center justify-center py-24 text-sm text-destructive">
@@ -160,7 +157,7 @@
   {:else}
     <div class="space-y-3">
       {#each templates as template (template.id)}
-        {@const def = TEMPLATE_DEF.find((item) => item.id === template.id)}
+        {let def = $derived(TEMPLATE_DEF.find((item) => item.id === template.id))}
         <div class="rounded-xl border bg-card overflow-hidden">
           <button
             type="button"
@@ -168,7 +165,7 @@
             class="w-full p-5 flex items-center justify-between hover:bg-muted/10 transition-colors text-left"
           >
             <div class="flex items-center gap-3">
-              <div class="w-8 h-8 rounded-lg bg-brand/10 text-brand flex items-center justify-center">
+              <div class="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
                 <Mail size={16} />
               </div>
               <div>
@@ -187,22 +184,21 @@
             <div class="px-5 pb-5 space-y-3 border-t border-border/10 pt-3">
               <div>
                 <span class="text-[10px] font-semibold text-muted-foreground uppercase">Subject</span>
-                <input
+                <Input
                   type="text"
                   bind:value={template.subject}
                   placeholder="Email subject line"
-                  class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
-                />
+                  class="w-full mt-1 text-xs font-mono" />
               </div>
               <div>
                 <span class="text-[10px] font-semibold text-muted-foreground uppercase">Body (HTML)</span>
-                <textarea
+                <Textarea
                   bind:value={template.content}
                   rows={6}
                   placeholder="Confirm your signup - Follow this link: ConfirmationURL"
-                  class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand resize-y leading-5"
-                  spellcheck="false"
-                ></textarea>
+                  class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring resize-y leading-5"
+                  spellcheck={false}
+                 />
               </div>
             </div>
           {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { apiClient } from "$lib/api";
   import { page } from "$app/state";
   import { Loader2, RefreshCw, Save } from "lucide-svelte";
@@ -131,15 +132,12 @@
         {#if loading}<Loader2 size={14} class="animate-spin" />{:else}<RefreshCw size={14} />{/if}
         {$t("Common.refresh")}
       </button>
-      <button
-        type="button"
+      <Button size="sm" type="button"
         onclick={save}
-        disabled={!canSave}
-        class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50"
-      >
+        disabled={!canSave}>
         {#if busy}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if}
         {$t("AuthRateLimits.save")}
-      </button>
+      </Button>
     </div>
   </div>
 
@@ -169,7 +167,7 @@
             disabled={busy}
             value={draft(key)}
             oninput={(event) => edit(key, (event.currentTarget as HTMLInputElement).value)}
-            class="w-40 px-3 py-1.5 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
+            class="w-40 px-3 py-1.5 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
       {/each}

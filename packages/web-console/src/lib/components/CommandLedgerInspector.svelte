@@ -1,4 +1,6 @@
 <script module lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   export interface CommandMetricSummary {
     total: number;
     confirmed: number;
@@ -143,7 +145,7 @@
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
       <h2 class="flex items-center gap-2 text-base font-semibold">
-        <ShieldCheck class="h-4 w-4 text-brand" />
+        <ShieldCheck class="h-4 w-4 text-primary" />
         {$t("Applications.command_ledger_title")}
       </h2>
       <p class="text-xs text-muted-foreground">{$t("Applications.command_ledger_subtitle")}</p>
@@ -155,13 +157,18 @@
   </div>
 
   <div class="flex flex-wrap items-center gap-2">
-    <select bind:value={statusFilter} class="rounded-md border bg-background px-2.5 py-1.5 text-xs" aria-label={$t("Applications.status")}>
-      <option value="">{$t("Applications.ledger_all_statuses")}</option>
-      <option value="confirmed">confirmed</option>
-      <option value="rejected">rejected</option>
-      <option value="pending">pending</option>
-      <option value="unknown">unknown</option>
-    </select>
+    <NativeCustomizableSelect
+      bind:value={statusFilter}
+      ariaLabel={$t("Applications.status")}
+      options={[
+        { value: "", label: $t("Applications.ledger_all_statuses") },
+        { value: "confirmed", label: "confirmed" },
+        { value: "rejected", label: "rejected" },
+        { value: "pending", label: "pending" },
+        { value: "unknown", label: "unknown" },
+      ]}
+      class="text-xs"
+    />
     <Input bind:value={commandFilter} placeholder={$t("Applications.ledger_filter_command")} class="h-8 w-48 text-xs" />
     <Input bind:value={operationKeyFilter} placeholder={$t("Applications.ledger_filter_opkey")} class="h-8 w-52 font-mono text-xs" />
 
@@ -185,23 +192,23 @@
     <DataState state="empty" title={$t("Applications.ledger_empty")} description="" />
   {:else if data}
     <div class="overflow-x-auto rounded-md border">
-      <table class="w-full text-left text-xs">
-        <thead class="border-b bg-muted/40">
-          <tr>
-            <th class="w-8 p-2"></th>
-            <th class="p-2">{$t("Applications.command")}</th>
-            <th class="p-2">{$t("Applications.ledger_operation_key")}</th>
-            <th class="p-2">{$t("Applications.status")}</th>
-            <th class="p-2">{$t("Applications.ledger_actor")}</th>
-            <th class="p-2">{$t("Applications.ledger_updated")}</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y">
+      <Table.Root class="w-full text-left text-xs">
+        <Table.Header class="border-b bg-muted/40">
+          <Table.Row>
+            <Table.Head class="w-8 p-2"></Table.Head>
+            <Table.Head class="p-2">{$t("Applications.command")}</Table.Head>
+            <Table.Head class="p-2">{$t("Applications.ledger_operation_key")}</Table.Head>
+            <Table.Head class="p-2">{$t("Applications.status")}</Table.Head>
+            <Table.Head class="p-2">{$t("Applications.ledger_actor")}</Table.Head>
+            <Table.Head class="p-2">{$t("Applications.ledger_updated")}</Table.Head>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body class="divide-y">
           {#each data.items as entry (`${entry.tenant_id}:${entry.actor_id}:${entry.command}:${entry.operation_key}`)}
-            {@const rowId = `${entry.tenant_id}:${entry.actor_id}:${entry.command}:${entry.operation_key}`}
-            {@const isExpanded = expandedKey === rowId}
-            <tr class="hover:bg-muted/20">
-              <td class="p-2">
+            {let rowId = $derived(`${entry.tenant_id}:${entry.actor_id}:${entry.command}:${entry.operation_key}`)}
+            {let isExpanded = $derived(expandedKey === rowId)}
+            <Table.Row class="hover:bg-muted/20">
+              <Table.Cell class="p-2">
                 <button
                   type="button"
                   onclick={() => { expandedKey = isExpanded ? null : rowId; }}
@@ -210,19 +217,19 @@
                 >
                   {#if isExpanded}<ChevronDown class="h-3.5 w-3.5" />{:else}<ChevronRight class="h-3.5 w-3.5" />{/if}
                 </button>
-              </td>
-              <td class="p-2 font-mono font-semibold">{entry.command}</td>
-              <td class="p-2 font-mono">{entry.operation_key}</td>
-              <td class="p-2">
+              </Table.Cell>
+              <Table.Cell class="p-2 font-mono font-semibold">{entry.command}</Table.Cell>
+              <Table.Cell class="p-2 font-mono">{entry.operation_key}</Table.Cell>
+              <Table.Cell class="p-2">
                 <span class="rounded px-1.5 py-0.5 font-mono text-[10px] {statusTone(entry.status)}">{entry.status}</span>
                 <span class="ml-1 text-[10px] text-muted-foreground">({entry.audit_state})</span>
-              </td>
-              <td class="p-2 font-mono">{entry.actor_id}</td>
-              <td class="p-2 font-mono text-muted-foreground">{entry.updated_at}</td>
-            </tr>
+              </Table.Cell>
+              <Table.Cell class="p-2 font-mono">{entry.actor_id}</Table.Cell>
+              <Table.Cell class="p-2 font-mono text-muted-foreground">{entry.updated_at}</Table.Cell>
+            </Table.Row>
             {#if isExpanded}
-              <tr class="bg-muted/10">
-                <td colspan="6" class="space-y-2 p-3">
+              <Table.Row class="bg-muted/10">
+                <Table.Cell colspan={6} class="space-y-2 p-3">
                   <div class="flex flex-wrap gap-4 font-mono text-[11px] text-muted-foreground">
                     <span>tenant: {entry.tenant_id}</span>
                     <span>kind: {entry.kind}</span>
@@ -245,12 +252,12 @@
                       {/if}
                     </div>
                   {/if}
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/if}
           {/each}
-        </tbody>
-      </table>
+        </Table.Body>
+      </Table.Root>
     </div>
   {/if}
 </section>

@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
   import { toast } from "svelte-sonner";
@@ -234,7 +238,7 @@
 <div class="space-y-5 pb-8">
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
-      <div class="mb-1.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-brand">
+      <div class="mb-1.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary">
         <ShieldCheck class="h-4 w-4" />
         {$t("AuditVault.eyebrow")}
       </div>
@@ -312,67 +316,70 @@
         <form onsubmit={applyAuditFilters} class="flex flex-wrap items-end gap-2.5">
           <label class="space-y-1 text-xs">
             <span class="block font-medium text-muted-foreground">{$t("AuditVault.filter_event_type")}</span>
-            <input bind:value={eventTypeFilter} placeholder="secrets.update" class="rounded-md border bg-background px-2.5 py-1.5 text-xs" />
+            <Input bind:value={eventTypeFilter} placeholder="secrets.update" class="text-xs" />
           </label>
           <label class="space-y-1 text-xs">
             <span class="block font-medium text-muted-foreground">{$t("AuditVault.filter_actor")}</span>
-            <input bind:value={actorFilter} placeholder="user-1" class="rounded-md border bg-background px-2.5 py-1.5 text-xs" />
+            <Input bind:value={actorFilter} placeholder="user-1" class="text-xs" />
           </label>
           <label class="space-y-1 text-xs">
             <span class="block font-medium text-muted-foreground">{$t("AuditVault.filter_method")}</span>
-            <input bind:value={methodFilter} placeholder="POST" class="w-24 rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs" />
+            <Input bind:value={methodFilter} placeholder="POST" class="w-24 font-mono text-xs" />
           </label>
-          <button type="submit" class="rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90">
+          <button type="submit" class="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90">
             {$t("AuditVault.apply_filters")}
           </button>
         </form>
 
         <div class="flex items-center gap-2">
-          <select bind:value={exportFormat} aria-label={$t("AuditVault.export_format")} class="rounded-md border bg-background px-2.5 py-1.5 text-xs">
-            <option value="jsonl">JSONL</option>
-            <option value="csv">CSV</option>
-          </select>
-          <button
-            type="button"
+          <NativeCustomizableSelect
+            value={exportFormat}
+            onchange={(next) => { exportFormat = next as typeof exportFormat; }}
+            ariaLabel={$t("AuditVault.export_format")}
+            options={[
+              { value: "jsonl", label: "JSONL" },
+              { value: "csv", label: "CSV" },
+            ]}
+            class="text-xs"
+          />
+          <Button variant="outline" size="sm" type="button"
             onclick={createExport}
-            disabled={exporting}
-            class="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-1.5 text-xs font-semibold hover:bg-muted disabled:opacity-50"
-          >
+            disabled={exporting}>
             {#if exporting}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Download class="h-3.5 w-3.5" />{/if}
             {$t("AuditVault.create_export")}
-          </button>
+          </Button>
         </div>
       </div>
 
       <div class="overflow-hidden rounded-xl border bg-card">
         <div class="overflow-x-auto">
-          <table class="w-full min-w-[46rem] text-left text-xs">
-            <thead class="border-b bg-muted/30 text-muted-foreground">
-              <tr>
-                <th class="px-3 py-2.5">{$t("AuditVault.col_time")}</th>
-                <th class="px-3 py-2.5">{$t("AuditVault.col_event")}</th>
-                <th class="px-3 py-2.5">{$t("AuditVault.col_actor")}</th>
-                <th class="px-3 py-2.5">{$t("AuditVault.col_target")}</th>
-                <th class="px-3 py-2.5">{$t("AuditVault.col_status")}</th>
-                <th class="px-3 py-2.5">{$t("AuditVault.col_hash")}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y">
+          <Table.Root class="w-full min-w-[46rem] text-left text-xs">
+            <Table.Header class="border-b bg-muted/30 text-muted-foreground">
+              <Table.Row>
+                <Table.Head class="px-3 py-2.5">{$t("AuditVault.col_time")}</Table.Head>
+                <Table.Head class="px-3 py-2.5">{$t("AuditVault.col_event")}</Table.Head>
+                <Table.Head class="px-3 py-2.5">{$t("AuditVault.col_actor")}</Table.Head>
+                <Table.Head class="px-3 py-2.5">{$t("AuditVault.col_target")}</Table.Head>
+                <Table.Head class="px-3 py-2.5">{$t("AuditVault.col_status")}</Table.Head>
+                <Table.Head class="px-3 py-2.5">{$t("AuditVault.col_hash")}</Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body class="divide-y">
               {#each logs as entry (entry.id)}
-                <tr
+                <Table.Row
                   onclick={() => { selectedLog = entry; }}
                   class="cursor-pointer hover:bg-muted/20 {selectedLog?.id === entry.id ? 'bg-muted/30' : ''}"
                 >
-                  <td class="px-3 py-2 font-mono text-muted-foreground">{entry.created_at}</td>
-                  <td class="px-3 py-2 font-medium">{entry.event_type}</td>
-                  <td class="px-3 py-2 font-mono">{entry.actor_id}</td>
-                  <td class="px-3 py-2 font-mono">{entry.method} {entry.path}</td>
-                  <td class="px-3 py-2 font-mono">{entry.status ?? "—"}</td>
-                  <td class="px-3 py-2 font-mono text-muted-foreground">{shortHash(entry.event_hash, 8)}</td>
-                </tr>
+                  <Table.Cell class="px-3 py-2 font-mono text-muted-foreground">{entry.created_at}</Table.Cell>
+                  <Table.Cell class="px-3 py-2 font-medium">{entry.event_type}</Table.Cell>
+                  <Table.Cell class="px-3 py-2 font-mono">{entry.actor_id}</Table.Cell>
+                  <Table.Cell class="px-3 py-2 font-mono">{entry.method} {entry.path}</Table.Cell>
+                  <Table.Cell class="px-3 py-2 font-mono">{entry.status ?? "—"}</Table.Cell>
+                  <Table.Cell class="px-3 py-2 font-mono text-muted-foreground">{shortHash(entry.event_hash, 8)}</Table.Cell>
+                </Table.Row>
               {/each}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table.Root>
           {#if logs.length === 0 && !auditLoading}
             <div class="p-8 text-center text-sm text-muted-foreground">{$t("AuditVault.no_logs")}</div>
           {/if}
@@ -412,7 +419,7 @@
                   <span class="font-mono text-muted-foreground">SHA-256: {shortHash(exp.checksum, 10)}</span>
                 </div>
                 {#if exp.download_url}
-                  <a href={exp.download_url} class="inline-flex items-center gap-1 font-medium text-brand hover:underline">
+                  <a href={exp.download_url} class="inline-flex items-center gap-1 font-medium text-primary hover:underline">
                     <Download class="h-3.5 w-3.5" />
                     {$t("AuditVault.download")}
                   </a>
@@ -438,16 +445,16 @@
         <div class="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
           <label class="space-y-1 text-xs">
             <span class="block font-medium text-muted-foreground">{$t("AuditVault.secret_name")}</span>
-            <input bind:value={secretName} required placeholder="STRIPE_WEBHOOK_SECRET" class="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs" />
+            <Input bind:value={secretName} required placeholder="STRIPE_WEBHOOK_SECRET" class="w-full font-mono text-xs" />
           </label>
           <label class="space-y-1 text-xs">
             <span class="block font-medium text-muted-foreground">{$t("AuditVault.secret_value")}</span>
-            <input bind:value={secretValue} type="password" required autocomplete="new-password" placeholder="••••••••••••" class="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs" />
+            <Input bind:value={secretValue} type="password" required autocomplete="new-password" placeholder="••••••••••••" class="w-full font-mono text-xs" />
           </label>
           <button
             type="submit"
             disabled={savingSecret || !secretName.trim() || !secretValue}
-            class="inline-flex items-center justify-center gap-1.5 rounded-md bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50"
+            class="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50"
           >
             {#if savingSecret}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Plus class="h-3.5 w-3.5" />{/if}
             {$t("AuditVault.save_secret")}
@@ -457,20 +464,20 @@
       </form>
 
       <div class="overflow-hidden rounded-xl border bg-card">
-        <table class="w-full text-left text-xs">
-          <thead class="border-b bg-muted/30 text-muted-foreground">
-            <tr>
-              <th class="px-4 py-2.5">{$t("AuditVault.secret_name")}</th>
-              <th class="px-4 py-2.5">{$t("AuditVault.secret_value")}</th>
-              <th class="px-4 py-2.5 text-right">{$t("AuditVault.actions")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="border-b bg-muted/30 text-muted-foreground">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5">{$t("AuditVault.secret_name")}</Table.Head>
+              <Table.Head class="px-4 py-2.5">{$t("AuditVault.secret_value")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 text-right">{$t("AuditVault.actions")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y">
             {#each secrets as secret (secret.name)}
-              <tr class="hover:bg-muted/20">
-                <td class="px-4 py-2.5 font-mono font-medium">{secret.name}</td>
-                <td class="px-4 py-2.5 font-mono text-muted-foreground">{secret.value}</td>
-                <td class="px-4 py-2.5 text-right">
+              <Table.Row class="hover:bg-muted/20">
+                <Table.Cell class="px-4 py-2.5 font-mono font-medium">{secret.name}</Table.Cell>
+                <Table.Cell class="px-4 py-2.5 font-mono text-muted-foreground">{secret.value}</Table.Cell>
+                <Table.Cell class="px-4 py-2.5 text-right">
                   <button
                     type="button"
                     onclick={() => removeSecret(secret.name)}
@@ -480,11 +487,11 @@
                     <Trash2 class="h-3.5 w-3.5" />
                     {$t("AuditVault.delete_secret")}
                   </button>
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
         {#if secrets.length === 0 && !vaultLoading}
           <div class="p-8 text-center text-sm text-muted-foreground">{$t("AuditVault.no_secrets")}</div>
         {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -133,45 +134,45 @@
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
       <div class="overflow-auto">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.name")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.table")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.event")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.timing")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.function")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Triggers.status")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.name")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.table")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.event")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.timing")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Triggers.function")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Triggers.status")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20">
             {#each filteredTriggers as trg (`${trg.event_object_table}:${trg.trigger_name}:${trg.event_manipulation}`)}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5">
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-4 py-2.5">
                   <div class="flex items-center gap-2">
                     <Zap size={13} class="text-amber-500" />
                     <span class="font-mono font-medium">{trg.trigger_name}</span>
                   </div>
-                </td>
-                <td class="px-3 py-2.5 font-mono text-muted-foreground">{trg.event_object_table}</td>
-                <td class="px-3 py-2.5">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground">{trg.event_object_table}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5">
                   <span title={trg.event_manipulation} class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase {getEventColor(trg.event_manipulation)}">
                     {triggerEventLabel(trg.event_manipulation)}
                   </span>
-                </td>
-                <td title={trg.action_timing} class="px-3 py-2.5 text-muted-foreground uppercase text-[10px] font-bold tracking-wider">{triggerTimingLabel(trg.action_timing)}</td>
-                <td class="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{extractFuncName(trg.action_statement)}</td>
-                <td class="px-3 py-2.5 text-center">
+                </Table.Cell>
+                <Table.Cell title={trg.action_timing} class="px-3 py-2.5 text-muted-foreground uppercase text-[10px] font-bold tracking-wider">{triggerTimingLabel(trg.action_timing)}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{extractFuncName(trg.action_statement)}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-center">
                   {#if trg.is_enabled === "YES"}
                     <span title={trg.is_enabled} class="px-2 py-0.5 rounded-full bg-green-500/10 text-green-600 text-[10px] font-bold">{$t("Triggers.enabled")}</span>
                   {:else}
                     <span title={trg.is_enabled} class="px-2 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px]">{$t("Triggers.disabled")}</span>
                   {/if}
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </div>
   {/if}

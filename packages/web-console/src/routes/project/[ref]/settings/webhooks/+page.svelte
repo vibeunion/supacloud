@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { apiClient } from "$lib/api";
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
@@ -230,10 +232,10 @@
 >
   {#snippet actions()}
     <div class="flex items-center gap-3">
-      <span class="px-2.5 py-1 rounded-full bg-brand/10 text-brand text-xs font-bold">{$t("Hooks.count", { values: { count: endpoints.length } })}</span>
+      <span class="px-2.5 py-1 rounded-full bg-primary/10 text-primary text-xs font-bold">{$t("Hooks.count", { values: { count: endpoints.length } })}</span>
       <button
         onclick={() => showAdd = !showAdd}
-        class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors"
+        class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
       >
         <Plus size={14} /> {$t("Hooks.add")}
       </button>
@@ -249,13 +251,13 @@
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <label class="block md:col-span-2">
           <span class="text-xs text-muted-foreground">{$t("Hooks.url")}</span>
-          <input type="url" bind:value={newUrl} placeholder="https://your-server.com/webhook"
-            class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
+          <Input type="url" bind:value={newUrl} placeholder="https://your-server.com/webhook"
+            class="w-full mt-1 text-xs font-mono" />
         </label>
         <label class="block md:col-span-2">
           <span class="text-xs text-muted-foreground">{$t("Hooks.events")}</span>
-          <input type="text" bind:value={newEvents} placeholder="order.created, order.updated"
-            class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
+          <Input type="text" bind:value={newEvents} placeholder="order.created, order.updated"
+            class="w-full mt-1 text-xs font-mono" />
           <span class="mt-1 block text-[10px] text-muted-foreground">{$t("Hooks.events_hint")}</span>
         </label>
       </div>
@@ -263,10 +265,9 @@
         <button onclick={() => showAdd = false} class="px-4 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">
           {$t("Hooks.cancel")}
         </button>
-        <button onclick={createWebhook} disabled={createWebhookMutation.isPending}
-          class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50">
+        <Button type="button" size="sm" onclick={createWebhook} disabled={createWebhookMutation.isPending}>
           {#if createWebhookMutation.isPending}<Loader2 size={12} class="animate-spin" />{/if} {$t("Hooks.save")}
-        </button>
+        </Button>
       </div>
     </div>
   {/if}
@@ -285,13 +286,13 @@
         {#each filteredEndpoints as endpoint (endpoint.id)}
           <div class="flex items-center justify-between px-5 py-4 hover:bg-muted/10 transition-colors">
             <div class="flex items-center gap-3">
-              <Webhook size={16} class="text-brand" />
+              <Webhook size={16} class="text-primary" />
               <div>
                 <span class="font-mono text-xs font-semibold">{endpoint.id}</span>
                 <span class="block max-w-[28rem] truncate text-muted-foreground text-[10px]">{endpoint.url}</span>
                 <div class="flex gap-1 mt-1">
                   {#each endpoint.events as ev}
-                    <span class="px-1.5 py-0.5 rounded text-[8px] bg-brand/10 text-brand">{ev}</span>
+                    <span class="px-1.5 py-0.5 rounded text-[8px] bg-primary/10 text-primary">{ev}</span>
                   {/each}
                 </div>
               </div>
@@ -336,7 +337,7 @@
                   <span class="text-muted-foreground">{deliveriesQuery.data?.total ?? 0}</span>
                 </div>
                 {#if deliveriesQuery.isPending}
-                  <div class="flex justify-center py-6"><Loader2 size={18} class="animate-spin text-brand" /></div>
+                  <div class="flex justify-center py-6"><Loader2 size={18} class="animate-spin text-primary" /></div>
                 {:else if deliveriesQuery.isError}
                   <div class="p-3 text-xs text-red-600">
                     {deliveriesQuery.error instanceof Error ? deliveriesQuery.error.message : $t("Hooks.deliveries_failed")}

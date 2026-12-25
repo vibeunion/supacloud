@@ -20,19 +20,10 @@
   import SqlAiAssistantDrawer from "$lib/components/SqlAiAssistantDrawer.svelte";
   import { parseCreateTableSql, type CodegenTableSpec } from "$lib/schema-codegen";
 
-  interface QueryTab {
-    id: string;
-    name: string;
-    sql: string;
-    results: Record<string, unknown>[] | null;
-    error: string | null;
-    explainResults: Record<string, unknown>[] | null;
-    command: string | null;
-    statementCount: number | null;
-    rowCount: number | null;
-    durationMs: number | null;
-    notebookTitle: string;
-  }
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
+  import SqlEditorHeader from "./SqlEditorHeader.svelte";
+  import SqlResultsPane from "./SqlResultsPane.svelte";
+  import type { QueryTab } from "./sql-templates";
 
   interface SqlMutationVariables {
     rawSql: string;
@@ -102,70 +93,6 @@
     showCodegenDrawer = true;
   }
 
-  const SQL_TEMPLATES = [
-    {
-      id: "rls-table",
-      labelKey: "SqlEditor.template_rls_table",
-      sql: `-- Starter table with Row Level Security (RLS)
-CREATE TABLE IF NOT EXISTS public.items (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id uuid NOT NULL DEFAULT auth.uid(),
-  title text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-
-ALTER TABLE public.items ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY "items_select_own" ON public.items
-  FOR SELECT TO authenticated
-  USING (auth.uid() = user_id);
-
-CREATE POLICY "items_insert_own" ON public.items
-  FOR INSERT TO authenticated
-  WITH CHECK (auth.uid() = user_id);`,
-    },
-    {
-      id: "active-queries",
-      labelKey: "SqlEditor.template_active_queries",
-      sql: `SELECT pid, usename, state, wait_event_type, wait_event,
-       now() - query_start AS duration, left(query, 240) AS query
-FROM pg_stat_activity
-WHERE datname = current_database()
-  AND pid <> pg_backend_pid()
-ORDER BY query_start ASC NULLS LAST;`,
-    },
-    {
-      id: "table-sizes",
-      labelKey: "SqlEditor.template_table_sizes",
-      sql: `SELECT schemaname, relname AS table_name,
-       n_live_tup AS estimated_rows,
-       pg_size_pretty(pg_total_relation_size(relid)) AS total_size,
-       pg_size_pretty(pg_indexes_size(relid)) AS index_size
-FROM pg_stat_user_tables
-ORDER BY pg_total_relation_size(relid) DESC
-LIMIT 30;`,
-    },
-    {
-      id: "slow-queries",
-      labelKey: "SqlEditor.template_slow_queries",
-      sql: `SELECT calls,
-       round(total_exec_time::numeric, 2) AS total_ms,
-       round(mean_exec_time::numeric, 2) AS mean_ms,
-       rows,
-       left(query, 200) AS query
-FROM pg_stat_statements
-ORDER BY mean_exec_time DESC
-LIMIT 20;`,
-    },
-    {
-      id: "extensions",
-      labelKey: "SqlEditor.template_extensions",
-      sql: `SELECT name, default_version, installed_version, comment
-FROM pg_available_extensions
-WHERE installed_version IS NOT NULL
-ORDER BY name;`,
-    },
-  ] as const;
 
   const PRESET_ROLES = ["postgres", "anon", "authenticated", "service_role"];
   const ROLE_LABEL_KEYS: Record<string, string> = {
@@ -651,7 +578,7 @@ ORDER BY name;`,
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="flex flex-wrap items-center gap-3">
       <h1 class="text-xl font-semibold">SQL Explorer</h1>
-      <span class="px-2 py-0.5 bg-brand/10 text-brand text-[10px] font-mono rounded-full uppercase tracking-wider">{$t("SqlEditor.multi_tab_version")}</span>
+      <span class="px-2 py-0.5 bg-primary/10 text-primary text-[10px] font-mono rounded-full uppercase tracking-wider">{$t("SqlEditor.multi_tab_version")}</span>
     </div>
     <div class="flex flex-wrap items-center gap-3">
       {#if isSaving}
@@ -681,17 +608,13 @@ ORDER BY name;`,
         <Save size={13} />
         保存
       </button>
-      <select
+      <NativeCustomizableSelect
         bind:value={selectedNotebookId}
-        aria-label="选择 SQL 笔记本"
+        ariaLabel="选择 SQL 笔记本"
         disabled={notebooksLoading || notebooks.length === 0}
-        class="max-w-44 px-2 py-1.5 text-xs border rounded-md bg-background disabled:opacity-50"
-      >
-        <option value="">选择笔记本</option>
-        {#each notebooks as notebook (notebook.id)}
-          <option value={notebook.id}>{notebook.name}</option>
-        {/each}
-      </select>
+        options={[{ value: "", label: "选择笔记本" }, ...notebooks.map((notebook) => ({ value: notebook.id, label: notebook.name }))]}
+        class="max-w-44 text-xs"
+      />
       <button onclick={loadNotebook} disabled={notebookBusy || notebooksLoading || !selectedNotebookId} class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border rounded-md text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50" title="加载 SQL 笔记本">
         <FolderOpen size={13} />
         加载
@@ -729,7 +652,7 @@ ORDER BY name;`,
         <button
           onclick={runQuery}
           disabled={!activeTab?.sql}
-          class="flex items-center gap-2 px-4 py-1.5 bg-brand text-white text-xs font-semibold rounded-md shadow-lg shadow-brand/20 hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:grayscale transition-all"
+          class="flex items-center gap-2 px-4 py-1.5 bg-primary text-primary-foreground text-xs font-semibold rounded-md shadow-lg shadow-primary/20 hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:grayscale transition-all"
         >
           <Play size={14} fill="currentColor" />
           {explainMode ? $t("SqlEditor.explain_analyze") : $t("SqlEditor.run_query")}
@@ -758,9 +681,9 @@ ORDER BY name;`,
         <button
           onclick={() => activeTabId = tab.id}
           ondblclick={() => renameTab(tab.id)}
-          class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap {activeTabId === tab.id ? 'border-brand text-foreground bg-muted/20' : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-muted/10'}"
+          class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap {activeTabId === tab.id ? 'border-primary text-foreground bg-muted/20' : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-muted/10'}"
         >
-          <Database size={11} class={activeTabId === tab.id ? 'text-brand' : 'opacity-50'} />
+          <Database size={11} class={activeTabId === tab.id ? 'text-primary' : 'opacity-50'} />
           {tab.name}
         </button>
         {#if tabs.length > 1}
@@ -779,142 +702,30 @@ ORDER BY name;`,
   </div>
 
   <div class="flex-1 flex flex-col min-h-0 rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
-    <!-- Editor Header -->
-    <div class="flex flex-wrap items-center px-4 py-2 border-b bg-muted/30 gap-4">
-      <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-        <Database size={14} />
-        <span>supabase_db</span>
-      </div>
-      <div class="h-3 w-[1px] bg-border"></div>
-      <div class="flex items-center gap-2 text-[10px] font-mono text-muted-foreground/60 uppercase tracking-widest">
-        {$t("SqlEditor.database_engine")}
-      </div>
-
-      <div class="relative template-menu-container">
-        <button
-          type="button"
-          onclick={() => { showTemplateMenu = !showTemplateMenu; }}
-          class="flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
-        >
-          <Sparkles size={12} class="text-brand" />
-          <span>{$t("SqlEditor.templates_label")}</span>
-          <ChevronDown size={12} />
-        </button>
-        {#if showTemplateMenu}
-          <div class="absolute left-0 top-full z-50 mt-1 w-64 rounded-lg border bg-popover py-1 shadow-lg">
-            <div class="border-b px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
-              {$t("SqlEditor.templates_hint")}
-            </div>
-            {#each SQL_TEMPLATES as tpl (tpl.id)}
-              <button
-                type="button"
-                onclick={() => {
-                  if (activeTab && !activeTab.sql.trim()) {
-                    tabs = tabs.map((tb) => (tb.id === activeTab.id ? { ...tb, sql: tpl.sql } : tb));
-                  } else {
-                    const tab = createTab($t(tpl.labelKey), tpl.sql);
-                    tabs = [...tabs, tab];
-                    activeTabId = tab.id;
-                  }
-                  showTemplateMenu = false;
-                }}
-                class="block w-full px-3 py-2 text-left text-xs text-foreground transition-colors hover:bg-muted/60"
-              >
-                {$t(tpl.labelKey)}
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
-      <a
-        href={`/project/${projectRef}/reports/query-performance`}
-        class="hidden sm:inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-brand/40 hover:text-foreground"
-      >
-        <Activity size={12} class="text-brand" />
-        <span>{$t("SqlEditor.open_query_perf")}</span>
-      </a>
-      <button
-        type="button"
-        onclick={openSqlCodegen}
-        class="inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
-      >
-        <Code2 size={12} class="text-brand" />
-        <span>{$t("Codegen.generate_button")}</span>
-      </button>
-      <button
-        type="button"
-        onclick={() => { showAiAssistantDrawer = true; }}
-        class="inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
-      >
-        <Sparkles size={12} class="text-brand" />
-        <span>{$t("SqlAi.button")}</span>
-      </button>
-      <a
-        href={`/project/${projectRef}/database/visualizer`}
-        class="hidden sm:inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-brand/40 hover:text-foreground"
-      >
-        <GitFork size={12} class="text-brand" />
-        <span>{$t("SqlEditor.open_visualizer")}</span>
-      </a>
-
-      <div class="flex-1"></div>
-
-      <!-- Role Impersonation Selector -->
-      <div class="relative role-menu-container min-w-0 max-w-full">
-        <button
-          onclick={() => { showRoleMenu = !showRoleMenu; }}
-          class="flex flex-wrap items-center gap-2 px-3 py-1 rounded-md text-xs font-medium transition-all border max-w-full break-all {isImpersonating ? 'bg-amber-500/10 border-amber-500/30 text-amber-600' : 'bg-muted/50 border-transparent text-muted-foreground hover:bg-muted'}"
-        >
-          <Shield size={12} class={isImpersonating ? 'text-amber-500' : ''} />
-          {#if isImpersonating}
-            <span class="text-[9px] font-bold uppercase tracking-wider">{$t("SqlEditor.role_impersonation_active")}</span>
-            <span class="font-mono">{selectedRole}</span>
-          {:else}
-            <span>{$t("SqlEditor.role_label")}: {getRoleLabel(selectedRole)}</span>
-          {/if}
-          <ChevronDown size={12} />
-        </button>
-
-        {#if showRoleMenu}
-          <div class="absolute right-0 top-full mt-1 w-56 bg-popover rounded-lg border shadow-lg z-50 py-1 animate-in fade-in slide-in-from-top-2 duration-150">
-            {#each PRESET_ROLES as role (role)}
-              <button
-                onclick={() => selectRole(role)}
-                class="flex items-center gap-2 w-full px-4 py-2 text-xs text-left hover:bg-muted/50 transition-colors {selectedRole === role ? 'bg-muted/80 font-semibold text-brand' : 'text-foreground'}"
-              >
-                {#if selectedRole === role}
-                  <div class="w-1.5 h-1.5 rounded-full bg-brand"></div>
-                {:else}
-                  <div class="w-1.5 h-1.5 rounded-full bg-transparent"></div>
-                {/if}
-                <span class="font-mono">{getRoleLabel(role)}</span>
-              </button>
-            {/each}
-            <div class="h-px bg-border my-1"></div>
-            {#if showCustomInput}
-              <div class="px-3 py-2">
-                <input
-                  bind:value={customRoleInput}
-                  onkeydown={(e) => { if (e.key === 'Enter') submitCustomRole(); }}
-                  placeholder={$t("SqlEditor.role_custom")}
-                  class="w-full px-2 py-1.5 text-xs font-mono rounded border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
-
-                />
-              </div>
-            {:else}
-              <button
-                onclick={() => { showCustomInput = true; }}
-                class="flex items-center gap-2 w-full px-4 py-2 text-xs text-left hover:bg-muted/50 transition-colors text-muted-foreground"
-              >
-                <div class="w-1.5 h-1.5 rounded-full bg-transparent"></div>
-                <span>{$t("SqlEditor.role_custom")}</span>
-              </button>
-            {/if}
-          </div>
-        {/if}
-      </div>
-    </div>
+    <SqlEditorHeader
+      bind:showTemplateMenu
+      bind:showRoleMenu
+      bind:showCustomInput
+      bind:customRoleInput
+      {selectedRole}
+      {isImpersonating}
+      presetRoles={PRESET_ROLES}
+      {getRoleLabel}
+      onPickTemplate={(labelKey, sql) => {
+        if (activeTab && !activeTab.sql.trim()) {
+          tabs = tabs.map((tb) => (tb.id === activeTab.id ? { ...tb, sql } : tb));
+        } else {
+          const tab = createTab($t(labelKey), sql);
+          tabs = [...tabs, tab];
+          activeTabId = tab.id;
+        }
+        showTemplateMenu = false;
+      }}
+      onOpenCodegen={openSqlCodegen}
+      onOpenAiAssistant={() => { showAiAssistantDrawer = true; }}
+      onSelectRole={selectRole}
+      onSubmitCustomRole={submitCustomRole}
+    />
 
     <!-- SQL Textarea -->
     <div class="flex-1 flex min-h-0">
@@ -931,140 +742,25 @@ ORDER BY name;`,
           bind:value={activeTab.sql}
           spellcheck="false"
           placeholder={$t("SqlEditor.placeholder")}
-          class="absolute inset-0 w-full h-full p-6 bg-transparent font-mono text-sm resize-none focus:outline-none leading-relaxed selection:bg-brand/20"
+          class="absolute inset-0 w-full h-full p-6 bg-transparent font-mono text-sm resize-none focus:outline-none leading-relaxed selection:bg-primary/20"
           onkeydown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runQuery(); } }}
         ></textarea>
       {/if}
       </div>
     </div>
 
-    <!-- Results/Error Section -->
-    <div class="h-1/3 border-t flex flex-col bg-muted/5 min-h-[150px]">
-      <div class="px-4 py-2 border-b flex items-center justify-between bg-muted/20">
-        <div class="flex items-center gap-2">
-          <span class="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">{$t("SqlEditor.results")}</span>
-          {#if isImpersonating}
-            <span class="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 text-[9px] font-bold uppercase">
-              {selectedRole}
-            </span>
-          {/if}
-          {#if activeTab?.durationMs !== null && activeTab?.durationMs !== undefined}
-            <span class="text-[10px] text-muted-foreground tabular-nums">
-              {$t("SqlEditor.duration")} {formatDuration(activeTab.durationMs)}
-            </span>
-          {/if}
-        </div>
-        {#if activeTab?.results}
-          {#if activeTab.command && activeTab.results.length === 0}
-            <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold">
-              ✓ {sqlCommandLabel(activeTab.command)} {$t("SqlEditor.complete")}
-              {#if activeTab.statementCount && activeTab.statementCount > 1}
-                · {activeTab.statementCount} {$t("SqlEditor.statements_executed")}
-              {/if}
-            </span>
-          {:else}
-            <div class="flex items-center gap-2">
-              <span class="px-2 py-0.5 rounded-full bg-brand/10 text-brand text-[10px] font-bold tabular-nums">
-                {activeTab.results.length} {$t("SqlEditor.rows_returned")}
-              </span>
-              {#if activeTab.results.length > 0}
-                <button
-                  onclick={exportToCsv}
-                  class="p-1.5 hover:bg-muted/50 rounded-md text-muted-foreground hover:text-foreground transition-colors group relative"
-                  title={$t("SqlEditor.export_csv")}
-                >
-                  <Download size={14} />
-                </button>
-              {/if}
-            </div>
-          {/if}
-        {/if}
-      </div>
-
-      <div class="flex-1 overflow-auto p-4">
-        {#if activeTab?.error}
-          <div class="p-4 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-xs font-mono">
-            <strong>{$t("SqlEditor.execution_error")}</strong> {activeTab.error}
-          </div>
-        {:else if runQueryMutation.isPending && activeQuery?.tabId === activeTabId}
-           <div class="h-full flex flex-col items-center justify-center text-muted-foreground gap-2 opacity-50">
-             <Loader2 size={24} class="animate-spin text-brand" />
-             <p class="text-[10px] uppercase font-bold tracking-[0.2em]">
-               {$t("SqlEditor.executing")} {formatDuration(elapsedMs)}
-             </p>
-           </div>
-        {:else if activeTab?.results && activeTab.results.length === 0 && activeTab.command}
-          <!-- DDL/DML Success: No rows returned (matches Supabase Studio behavior) -->
-          <div class="h-full flex flex-col items-center justify-center gap-3">
-            <div class="w-12 h-12 rounded-full bg-emerald-500/10 flex items-center justify-center">
-              <CheckCircle2 size={24} class="text-emerald-500" />
-            </div>
-            <div class="text-center">
-              <p class="text-sm font-semibold text-foreground">{$t("SqlEditor.success_no_rows")}</p>
-              <p class="text-xs text-muted-foreground mt-1">
-                <span class="font-mono px-1.5 py-0.5 rounded bg-muted text-[10px]" title={activeTab.command}>{sqlCommandLabel(activeTab.command)}</span>
-                {#if activeTab.rowCount !== null && activeTab.rowCount > 0}
-                  · {$t("SqlEditor.rows_affected", { values: { count: activeTab.rowCount } })}
-                {/if}
-              </p>
-            </div>
-          </div>
-        {:else if activeTab?.results}
-          <!-- Data Grid (Supabase Studio style) -->
-          <div class="rounded border bg-background overflow-auto h-full">
-            <table class="w-full text-left text-[11px] font-mono border-collapse min-w-max">
-              <thead class="bg-muted/60 dark:bg-muted/30 border-b border-border sticky top-0 z-10">
-                <tr>
-                  <th class="px-2 py-2 font-bold text-muted-foreground/60 text-center border-r border-border/40 w-12 bg-muted/60 dark:bg-muted/30">#</th>
-                  {#if activeTab.results.length > 0}
-                    {#each Object.keys(activeTab.results[0] ?? {}) as key (key)}
-                      <th class="px-3 py-2 font-semibold text-foreground/70 border-r border-border/40 whitespace-nowrap bg-muted/60 dark:bg-muted/30">{key}</th>
-                    {/each}
-                  {/if}
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-border/30 dark:divide-border/20">
-                {#each activeTab.results as row, idx (`${idx}-${JSON.stringify(row)}`)}
-                  <tr class="hover:bg-muted/30 dark:hover:bg-muted/10 transition-colors group">
-                    <td class="px-2 py-1.5 text-center text-muted-foreground/50 border-r border-border/30 dark:border-border/20 tabular-nums select-none text-[10px]">{idx + 1}</td>
-                    {#each Object.keys(activeTab.results[0] ?? {}) as key, valueIndex (`${idx}-${valueIndex}`)}
-                      {@const value = row[key]}
-                      <td class="px-3 py-1.5 border-r border-border/20 dark:border-border/10 max-w-[300px] truncate {getCellClass(value)}" title={formatCellValue(value)}>
-                        {formatCellValue(value)}
-                      </td>
-                    {/each}
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {:else if activeTab?.explainResults}
-          <!-- Explain Visualizer -->
-          <div class="space-y-0 font-mono text-xs">
-            {#each activeTab.explainResults as row, idx (`${idx}-${String(row["QUERY PLAN"] || "")}`)}
-              {@const planLine = String(row["QUERY PLAN"] || Object.values(row)[0] || "")}
-              {@const indent = planLine.match(/^(\s*)/)?.[1]?.length || 0}
-              {@const isSeqScan = planLine.toLowerCase().includes("seq scan")}
-              {@const isIndexScan = planLine.toLowerCase().includes("index")}
-              {@const isSort = planLine.toLowerCase().includes("sort")}
-              {@const isHash = planLine.toLowerCase().includes("hash")}
-              {@const isTime = planLine.includes("Planning Time") || planLine.includes("Execution Time")}
-              {@const borderColor = isSeqScan ? 'border-l-amber-500' : isIndexScan ? 'border-l-green-500' : isSort ? 'border-l-blue-500' : isHash ? 'border-l-purple-500' : isTime ? 'border-l-transparent' : 'border-l-muted-foreground/20'}
-              <div class="flex items-stretch border-l-[3px] {borderColor} hover:bg-muted/20 transition-colors" style:padding-left="{Math.max(indent * 4, 8)}px">
-                <div class="py-1.5 px-2 flex-1 min-w-0">
-                  <span class="{isTime ? 'text-brand font-semibold' : isSeqScan ? 'text-amber-600' : isIndexScan ? 'text-green-600' : 'text-foreground/80'}">{planLine.trim().replace(/^->\s*/, '')}</span>
-                </div>
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <div class="h-full flex flex-col items-center justify-center text-muted-foreground gap-2 opacity-30">
-            <History size={32} strokeWidth={1} />
-            <p class="text-xs italic">{$t("SqlEditor.run_shortcut")}</p>
-          </div>
-        {/if}
-      </div>
-    </div>
+    <SqlResultsPane
+      {activeTab}
+      {isImpersonating}
+      {selectedRole}
+      isExecutingCurrentTab={runQueryMutation.isPending && activeQuery?.tabId === activeTabId}
+      {elapsedMs}
+      {formatDuration}
+      {sqlCommandLabel}
+      onExportCsv={exportToCsv}
+      {getCellClass}
+      {formatCellValue}
+    />
   </div>
   <SchemaCodegenDrawer
     bind:open={showCodegenDrawer}

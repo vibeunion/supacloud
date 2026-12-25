@@ -47,7 +47,7 @@
     {#each infraItems as item}
       <div class="rounded-xl border bg-card p-4 flex items-center justify-between hover:bg-muted/5 transition-colors">
         <div class="flex items-center gap-3">
-          <div class="w-9 h-9 rounded-lg bg-brand/10 text-brand flex items-center justify-center">
+          <div class="w-9 h-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
             <item.icon size={16} />
           </div>
           <div>

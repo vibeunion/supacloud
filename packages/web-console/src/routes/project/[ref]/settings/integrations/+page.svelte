@@ -42,9 +42,9 @@
   </div>
 
   {#if toastMsg}
-    <div class="rounded-lg border bg-brand/10 border-brand/20 text-brand px-4 py-3 text-xs font-medium flex items-center justify-between">
+    <div class="rounded-lg border bg-primary/10 border-primary/20 text-primary px-4 py-3 text-xs font-medium flex items-center justify-between">
       {toastMsg}
-      <button onclick={() => toastMsg = null} class="p-1 hover:bg-brand/20 rounded-md">关闭</button>
+      <button onclick={() => toastMsg = null} class="p-1 hover:bg-primary/20 rounded-md">关闭</button>
     </div>
   {/if}
 
@@ -53,7 +53,7 @@
       <h2 class="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">{cat}</h2>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         {#each integrations.filter(i => i.category === cat) as integration}
-          <div class="rounded-xl border bg-card hover:border-brand/30 transition-colors overflow-hidden">
+          <div class="rounded-xl border bg-card hover:border-primary/30 transition-colors overflow-hidden">
             <div class="p-5 flex items-start justify-between">
               <div class="flex items-start gap-3">
                 <div class="w-10 h-10 rounded-lg bg-muted/50 flex items-center justify-center text-lg shrink-0">
@@ -72,7 +72,7 @@
             </div>
             <div class="border-t px-5 py-2.5 bg-muted/10 flex items-center justify-between">
               <a href={integration.docsUrl} target="_blank" rel="noopener noreferrer"
-                class="text-[10px] text-brand flex items-center gap-1 hover:underline">
+                class="text-[10px] text-primary flex items-center gap-1 hover:underline">
                 <ExternalLink size={10} /> 查看文档
               </a>
               {#if !integration.enabled}

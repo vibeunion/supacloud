@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
   import {
@@ -169,17 +170,14 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-2">
         <label class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          <Database class="size-3.5 text-brand" />
+          <Database class="size-3.5 text-primary" />
           <span>{$t("SchemaVisualizer.schema_label")}</span>
-          <select
+          <NativeCustomizableSelect
             bind:value={selectedSchema}
             onchange={() => { selectedTableKey = null; }}
-            class="h-8 rounded-md border bg-background px-2.5 text-xs text-foreground"
-          >
-            {#each availableSchemas as schemaName (schemaName)}
-              <option value={schemaName}>{schemaName}</option>
-            {/each}
-          </select>
+            options={availableSchemas.map((schemaName) => ({ value: schemaName, label: schemaName }))}
+            class="h-8 text-xs"
+          />
         </label>
         {#if selectedTableKey}
           <Button variant="ghost" size="sm" onclick={() => { selectedTableKey = null; }}>
@@ -213,24 +211,24 @@
           viewBox={`0 0 ${layout.width} ${layout.height}`}
         >
           {#each layout.edges as edge (edge.id)}
-            {@const isFocused = !selectedTableKey || `${edge.sourceSchema}.${edge.sourceTable}` === selectedTableKey || `${edge.targetSchema}.${edge.targetTable}` === selectedTableKey}
+            {let isFocused = $derived(!selectedTableKey || `${edge.sourceSchema}.${edge.sourceTable}` === selectedTableKey || `${edge.targetSchema}.${edge.targetTable}` === selectedTableKey)}
             <path
               d={edge.path}
               fill="none"
               stroke="currentColor"
               stroke-width={isFocused ? 2 : 1.2}
               stroke-dasharray={edge.isSelfReferential ? "4 3" : undefined}
-              class={isFocused ? "text-brand/75" : "text-border/60"}
+              class={isFocused ? "text-primary/75" : "text-border/60"}
             />
           {/each}
         </svg>
 
         {#each layout.tables as tbl (`${tbl.schema}.${tbl.name}`)}
-          {@const key = tableKey(tbl)}
-          {@const dimmed = highlightedTables !== null && !highlightedTables.has(key)}
-          {@const selected = selectedTableKey === key}
+          {let key = $derived(tableKey(tbl))}
+          {let dimmed = $derived(highlightedTables !== null && !highlightedTables.has(key))}
+          {let selected = $derived(selectedTableKey === key)}
           <div
-            class="absolute flex flex-col overflow-hidden rounded-xl border bg-card shadow-sm transition-all {selected ? 'border-brand ring-2 ring-brand/25' : 'border-border hover:border-brand/50'} {dimmed ? 'opacity-45' : 'opacity-100'}"
+            class="absolute flex flex-col overflow-hidden rounded-xl border bg-card shadow-sm transition-all {selected ? 'border-primary ring-2 ring-ring/25' : 'border-border hover:border-primary/50'} {dimmed ? 'opacity-45' : 'opacity-100'}"
             style={`left: ${tbl.x}px; top: ${tbl.y}px; width: ${tbl.width}px; height: ${tbl.height}px;`}
           >
             <button
@@ -239,7 +237,7 @@
               class="flex h-[44px] w-full items-center justify-between border-b bg-muted/40 px-3 text-left"
             >
               <span class="flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground truncate">
-                <GitFork class="size-3.5 shrink-0 text-brand" />
+                <GitFork class="size-3.5 shrink-0 text-primary" />
                 <span class="truncate">{tbl.name}</span>
               </span>
               <span class="rounded bg-background px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground tabular-nums">
@@ -256,7 +254,7 @@
                         <KeyRound class="size-2.5 mr-0.5" />PK
                       </span>
                     {:else if col.isForeignKey}
-                      <span title={`${col.referencesSchema}.${col.referencesTable}.${col.referencesColumn}`} class="inline-flex items-center rounded bg-brand/15 px-1 text-[10px] font-semibold text-brand">
+                      <span title={`${col.referencesSchema}.${col.referencesTable}.${col.referencesColumn}`} class="inline-flex items-center rounded bg-primary/15 px-1 text-[10px] font-semibold text-primary">
                         <Link2 class="size-2.5 mr-0.5" />FK
                       </span>
                     {/if}
@@ -272,7 +270,7 @@
             <div class="flex h-[34px] items-center justify-between border-t bg-muted/20 px-3 text-[11px]">
               <a
                 href={`/project/${projectRef}/tables/${encodeURIComponent(tbl.schema)}/${encodeURIComponent(tbl.name)}`}
-                class="inline-flex items-center gap-1 font-medium text-brand hover:underline"
+                class="inline-flex items-center gap-1 font-medium text-primary hover:underline"
               >
                 <Table2 class="size-3" />
                 {$t("SchemaVisualizer.open_table")}

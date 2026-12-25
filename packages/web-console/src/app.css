@@ -4,12 +4,9 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-@theme {
-  --color-brand: hsl(153 60% 53%);
-}
-
 /* OpenUI/Tailwind host bridge: expose SVAdmin semantic tokens as utilities. */
 @theme inline {
+  --color-brand: var(--primary);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -53,8 +50,8 @@
     --card-foreground: hsl(240 10% 3.9%);
     --popover: hsl(0 0% 100%);
     --popover-foreground: hsl(240 10% 3.9%);
-    --primary: hsl(240 5.9% 10%);
-    --primary-foreground: hsl(0 0% 98%);
+    --primary: hsl(153 56% 36%);
+    --primary-foreground: hsl(0 0% 100%);
     --secondary: hsl(240 4.8% 95.9%);
     --secondary-foreground: hsl(240 5.9% 10%);
     --muted: hsl(240 4.8% 95.9%);
@@ -65,7 +62,7 @@
     --destructive-foreground: hsl(0 0% 98%);
     --border: hsl(240 5.9% 90%);
     --input: hsl(240 5.9% 90%);
-    --ring: hsl(240 5.9% 10%);
+    --ring: hsl(153 56% 36%);
     --radius: 0.5rem;
   }
 
@@ -76,8 +73,8 @@
     --card-foreground: hsl(0 0% 98%);
     --popover: hsl(240 10% 3.9%);
     --popover-foreground: hsl(0 0% 98%);
-    --primary: hsl(0 0% 98%);
-    --primary-foreground: hsl(240 5.9% 10%);
+    --primary: hsl(153 60% 53%);
+    --primary-foreground: hsl(240 10% 3.9%);
     --secondary: hsl(240 3.7% 15.9%);
     --secondary-foreground: hsl(0 0% 98%);
     --muted: hsl(240 3.7% 15.9%);
@@ -88,7 +85,7 @@
     --destructive-foreground: hsl(0 0% 98%);
     --border: hsl(240 3.7% 15.9%);
     --input: hsl(240 3.7% 15.9%);
-    --ring: hsl(240 4.9% 83.9%);
+    --ring: hsl(153 60% 53%);
   }
 }
 

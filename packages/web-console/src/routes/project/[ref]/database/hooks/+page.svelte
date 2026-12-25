@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -102,45 +103,45 @@
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
       <div class="overflow-auto">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Hooks.name")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Hooks.table")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Hooks.events")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Hooks.function")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Hooks.enabled")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Hooks.name")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Hooks.table")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Hooks.events")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Hooks.function")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Hooks.enabled")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20">
             {#each filteredHooks as hook (hook.trigger_name)}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5">
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-4 py-2.5">
                   <div class="flex items-center gap-2">
                     <Zap size={13} class="text-amber-500" />
                     <span class="font-mono font-medium">{hook.trigger_name}</span>
                   </div>
-                </td>
-                <td class="px-3 py-2.5 font-mono text-muted-foreground">{hook.event_object_table}</td>
-                <td class="px-3 py-2.5">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground">{hook.event_object_table}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5">
                   <div class="flex gap-1 flex-wrap">
                     {#each hook.events.split(", ") as event}
                       <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase {getEventColor(event)}">{event}</span>
                     {/each}
                   </div>
-                </td>
-                <td class="px-3 py-2.5 font-mono text-[11px] text-muted-foreground max-w-xs truncate">{hook.action_statement}</td>
-                <td class="px-3 py-2.5 text-center">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-[11px] text-muted-foreground max-w-xs truncate">{hook.action_statement}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-center">
                   {#if hook.is_enabled === "YES"}
                     <span class="px-2 py-0.5 rounded-full bg-green-500/10 text-green-600 text-[10px] font-bold">{$t("Hooks.enabled")}</span>
                   {:else}
                     <span class="px-2 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px]">{$t("Hooks.disabled")}</span>
                   {/if}
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </div>
   {/if}

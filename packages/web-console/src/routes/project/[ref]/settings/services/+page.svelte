@@ -164,7 +164,7 @@
       <button
         onclick={restartProject}
         disabled={busy}
-        class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50"
+        class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50"
       >
         {#if actionInProgress === "restart"}<Loader2 size={14} class="animate-spin" />{:else}<RotateCw size={14} />{/if}
         重启全部
@@ -226,7 +226,7 @@
   <div class="flex-1 rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
     {#if isLoading}
       <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+        <Loader2 size={32} class="animate-spin text-primary opacity-50" />
         <p class="text-xs font-mono uppercase tracking-widest">正在查询服务状态...</p>
       </div>
     {:else}
@@ -256,7 +256,7 @@
                   <button
                     onclick={() => controlService("restart", svc.controlName)}
                     disabled={busy}
-                    class="p-1.5 hover:bg-brand/10 hover:text-brand rounded transition-colors disabled:opacity-50"
+                    class="p-1.5 hover:bg-primary/10 hover:text-primary rounded transition-colors disabled:opacity-50"
                     title="重启"
                   >
                     <RotateCw size={14} />

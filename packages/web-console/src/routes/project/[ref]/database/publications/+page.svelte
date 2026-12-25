@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -95,51 +96,51 @@
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
       <div class="overflow-auto">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Publications.name")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Publications.owner")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.all_tables")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.insert")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.update")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.delete")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.truncate")}</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Publications.tables")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Publications.name")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Publications.owner")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.all_tables")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.insert")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.update")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.delete")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Publications.truncate")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Publications.tables")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20">
             {#each filteredPublications as pub (pub.pubname)}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5">
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-4 py-2.5">
                   <div class="flex items-center gap-2">
-                    <Radio size={13} class="text-brand" />
+                    <Radio size={13} class="text-primary" />
                     <span class="font-mono font-medium">{pub.pubname}</span>
                   </div>
-                </td>
-                <td class="px-3 py-2.5 text-muted-foreground">{pub.pubowner}</td>
-                <td class="px-3 py-2.5 text-center">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-muted-foreground">{pub.pubowner}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-center">
                   {#if pub.puballtables}<Check size={13} class="inline text-green-500" />{:else}<X size={13} class="inline text-muted-foreground/30" />{/if}
-                </td>
-                <td class="px-3 py-2.5 text-center">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-center">
                   {#if pub.pubinsert}<Check size={13} class="inline text-green-500" />{:else}<X size={13} class="inline text-muted-foreground/30" />{/if}
-                </td>
-                <td class="px-3 py-2.5 text-center">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-center">
                   {#if pub.pubupdate}<Check size={13} class="inline text-green-500" />{:else}<X size={13} class="inline text-muted-foreground/30" />{/if}
-                </td>
-                <td class="px-3 py-2.5 text-center">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-center">
                   {#if pub.pubdelete}<Check size={13} class="inline text-green-500" />{:else}<X size={13} class="inline text-muted-foreground/30" />{/if}
-                </td>
-                <td class="px-3 py-2.5 text-center">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-center">
                   {#if pub.pubtruncate}<Check size={13} class="inline text-green-500" />{:else}<X size={13} class="inline text-muted-foreground/30" />{/if}
-                </td>
-                <td class="px-4 py-2.5 font-mono text-[11px] text-muted-foreground max-w-xs truncate">
+                </Table.Cell>
+                <Table.Cell class="px-4 py-2.5 font-mono text-[11px] text-muted-foreground max-w-xs truncate">
                   {pub.puballtables ? $t("Publications.all_tables_value") : (pub.tables || "—")}
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </div>
   {/if}

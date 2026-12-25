@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { cn } from "$lib/utils";
   import { 
     Database, 
@@ -35,12 +36,11 @@
   <div class="p-4 space-y-4">
     <div class="relative">
       <Search class="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-      <input
+      <Input
         type="text"
         placeholder="Filter tables..."
         bind:value={searchTerm}
-        class="w-full bg-secondary/50 border rounded-md pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-brand"
-      />
+        class="w-full bg-secondary/50 pl-9 pr-3 text-sm" />
     </div>
   </div>
 
@@ -67,7 +67,7 @@
                 class={cn(
                   "w-full flex items-center gap-2 px-3 py-1.5 text-sm rounded-md transition-colors",
                   selectedTable?.name === table.name && selectedTable?.schema === table.schema
-                    ? "bg-brand/10 text-brand font-medium"
+                    ? "bg-primary/10 text-primary font-medium"
                     : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
                 )}
               >

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { resolve } from "$app/paths";
@@ -121,9 +122,9 @@
       <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="font-semibold">{$t("DatabaseUpgrade.current_workflow")}</h2><p class="mt-1 text-xs text-muted-foreground">{$t("DatabaseUpgrade.status")}：<span title={upgrade.status || upgrade.upgrade_status} class="font-mono">{upgradeStatusLabel(upgrade.status || upgrade.upgrade_status)}</span> · {$t("DatabaseUpgrade.current_version")} {upgrade.current_major || upgrade.current_version || $t("DatabaseUpgrade.unknown")}</p></div>{#if upgrade.status === "manual_recovery_required"}<button onclick={rollback} disabled={saving} class="rounded-md border border-destructive/40 px-3 py-1.5 text-xs text-destructive">{$t("DatabaseUpgrade.request_rollback")}</button>{/if}</div>
 
       {#if !upgrade.id || upgrade.status === "available" || upgrade.upgrade_status === "not_started"}
-        <div class="flex flex-wrap items-end gap-3"><label class="space-y-1 text-xs"><span>{$t("DatabaseUpgrade.target_major")}</span><input bind:value={targetMajor} type="number" min="14" max="18" class="h-9 w-32 rounded-md border bg-background px-3 font-mono" /></label><button onclick={startPreflight} disabled={saving} class="h-9 rounded-md bg-brand px-4 text-sm font-medium text-white disabled:opacity-50">{$t("DatabaseUpgrade.run_preflight")}</button></div>
+        <div class="flex flex-wrap items-end gap-3"><label class="space-y-1 text-xs"><span>{$t("DatabaseUpgrade.target_major")}</span><input bind:value={targetMajor} type="number" min="14" max="18" class="h-9 w-32 rounded-md border bg-background px-3 font-mono" /></label><button onclick={startPreflight} disabled={saving} class="h-9 rounded-md bg-primary px-4 text-sm font-medium text-white disabled:opacity-50">{$t("DatabaseUpgrade.run_preflight")}</button></div>
       {:else if upgrade.status === "awaiting_approval"}
-        <div class="space-y-3"><div class="rounded-md bg-muted/40 p-3 text-xs"><p class="font-semibold">{$t("DatabaseUpgrade.approval_required")}</p><p class="mt-1 font-mono">{upgrade.plan?.required_confirmation}</p></div><input bind:value={confirmation} class="h-9 w-full rounded-md border bg-background px-3 font-mono text-xs" placeholder={$t("DatabaseUpgrade.confirmation_placeholder")} /><button onclick={approve} disabled={saving || confirmation !== upgrade.plan?.required_confirmation} class="h-9 rounded-md bg-destructive px-4 text-sm font-medium text-white disabled:opacity-50">{$t("DatabaseUpgrade.approve_and_upgrade")}</button></div>
+        <div class="space-y-3"><div class="rounded-md bg-muted/40 p-3 text-xs"><p class="font-semibold">{$t("DatabaseUpgrade.approval_required")}</p><p class="mt-1 font-mono">{upgrade.plan?.required_confirmation}</p></div><Input bind:value={confirmation} class="h-9 w-full font-mono text-xs" placeholder={$t("DatabaseUpgrade.confirmation_placeholder")} /><button onclick={approve} disabled={saving || confirmation !== upgrade.plan?.required_confirmation} class="h-9 rounded-md bg-destructive px-4 text-sm font-medium text-white disabled:opacity-50">{$t("DatabaseUpgrade.approve_and_upgrade")}</button></div>
       {/if}
 
       {#if upgrade.preflight?.checks}

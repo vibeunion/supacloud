@@ -1,4 +1,6 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -148,7 +150,7 @@
 >
   {#snippet actions()}
     {#if !isLoading}
-      <span class="px-2.5 py-1 rounded-full bg-brand/10 text-brand text-xs font-bold">{functions.length}</span>
+      <span class="px-2.5 py-1 rounded-full bg-primary/10 text-primary text-xs font-bold">{functions.length}</span>
     {/if}
   {/snippet}
   {#snippet toolbar()}
@@ -160,12 +162,12 @@
     >
       {#snippet filters()}
         <label for="function-schema-filter" class="text-xs text-muted-foreground">{$t("DbFunctions.schema_filter")}</label>
-        <select id="function-schema-filter" bind:value={schemaFilter} class="px-3 py-1.5 text-xs rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand">
-          <option value="all">{$t("DbFunctions.all_schemas")}</option>
-          {#each schemaOptions as schemaName (schemaName)}
-            <option value={schemaName}>{schemaName}</option>
-          {/each}
-        </select>
+        <NativeCustomizableSelect
+          id="function-schema-filter"
+          bind:value={schemaFilter}
+          options={[{ value: "all", label: $t("DbFunctions.all_schemas") }, ...schemaOptions.map((schemaName) => ({ value: schemaName, label: schemaName }))]}
+          class="text-xs"
+        />
       {/snippet}
     </FilterToolbar>
   {/snippet}
@@ -179,42 +181,42 @@
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
       <div class="overflow-auto">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.name")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.arguments")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.return_type")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.language")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.volatility")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.name")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.arguments")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.return_type")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.language")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("DbFunctions.volatility")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20">
             {#each filteredFunctions as fn}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5">
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-4 py-2.5">
                   <div class="flex items-center gap-2">
-                    <FunctionSquare size={13} class="text-brand/60" />
+                    <FunctionSquare size={13} class="text-primary/60" />
                     <span class="font-mono font-medium">{fn.function_name}</span>
                     {#if fn.is_security_definer}
                       <span title="DEFINER" class="px-1 py-0.5 rounded text-[9px] font-bold bg-red-500/10 text-red-500">{$t("DbFunctions.security_definer")}</span>
                     {/if}
                   </div>
-                </td>
-                <td class="px-3 py-2.5 font-mono text-[11px] text-muted-foreground max-w-xs truncate">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-[11px] text-muted-foreground max-w-xs truncate">
                   {fn.arguments || "()"}
-                </td>
-                <td class="px-3 py-2.5 font-mono text-[11px] text-muted-foreground" title={fn.return_type}>{postgresTypeLabel(fn.return_type)}</td>
-                <td class="px-3 py-2.5">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-[11px] text-muted-foreground" title={fn.return_type}>{postgresTypeLabel(fn.return_type)}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5">
                   <span title={fn.language} class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase {getLangColor(fn.language)}">{functionLanguageLabel(fn.language)}</span>
-                </td>
-                <td class="px-3 py-2.5">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5">
                   <span title={fn.volatility} class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase {getVolColor(fn.volatility)}">{functionVolatilityLabel(fn.volatility)}</span>
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </div>
   {/if}

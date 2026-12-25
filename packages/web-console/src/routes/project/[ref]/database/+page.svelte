@@ -43,13 +43,13 @@ import { Users, Package, Zap, Braces, Hash, FolderOpen, CalendarClock, Radio, We
     {#each subPages as item (item.href)}
       <a
         href={resolve(item.href as "/")}
-        class="p-5 rounded-xl border bg-card hover:bg-secondary/50 hover:border-brand/30 transition-all cursor-pointer group block no-underline"
+        class="p-5 rounded-xl border bg-card hover:bg-secondary/50 hover:border-primary/30 transition-all cursor-pointer group block no-underline"
       >
         <div class="flex items-center gap-3 mb-2">
-          <div class="w-8 h-8 rounded-lg bg-brand/10 text-brand flex items-center justify-center group-hover:bg-brand/20 transition-colors">
+          <div class="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center group-hover:bg-primary/20 transition-colors">
             <item.icon size={16} />
           </div>
-          <span class="font-semibold text-sm group-hover:text-brand transition-colors">{item.title}</span>
+          <span class="font-semibold text-sm group-hover:text-primary transition-colors">{item.title}</span>
         </div>
         <p class="text-xs text-muted-foreground leading-relaxed pl-11">{item.desc}</p>
       </a>

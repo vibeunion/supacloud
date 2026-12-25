@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -97,7 +98,7 @@
 >
   {#snippet actions()}
     {#if !isLoading && migrations.length > 0}
-      <span class="px-2.5 py-1 rounded-full bg-brand/10 text-brand text-xs font-bold">{filteredMigrations.length}</span>
+      <span class="px-2.5 py-1 rounded-full bg-primary/10 text-primary text-xs font-bold">{filteredMigrations.length}</span>
     {/if}
   {/snippet}
   {#snippet toolbar()}
@@ -109,48 +110,48 @@
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
       <div class="overflow-auto">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.version")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.name")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-right">{$t("Migrations.statements")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.checksum")}</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.applied_at")}</th>
-              <th class="px-4 py-2.5 text-right font-semibold text-muted-foreground">SQL</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.version")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.name")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-right">{$t("Migrations.statements")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.checksum")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.applied_at")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 text-right font-semibold text-muted-foreground">SQL</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20">
             {#each filteredMigrations as mig (mig.version)}
-              {@const isExpanded = expandedVersion === mig.version}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5">
+              {let isExpanded = $derived(expandedVersion === mig.version)}
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-4 py-2.5">
                   <div class="flex items-center gap-2">
-                    <GitCommitVertical size={13} class="text-brand" />
+                    <GitCommitVertical size={13} class="text-primary" />
                     <span class="font-mono font-bold text-[11px]">{mig.version}</span>
                   </div>
-                </td>
-                <td class="px-3 py-2.5 text-muted-foreground">{mig.name || "—"}</td>
-                <td class="px-3 py-2.5 text-right">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-muted-foreground">{mig.name || "—"}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-right">
                   <span class="px-1.5 py-0.5 rounded bg-muted text-muted-foreground text-[10px] font-bold tabular-nums">{mig.statement_count}</span>
-                </td>
-                <td class="px-3 py-2.5 text-muted-foreground" title={mig.checksum}>
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-muted-foreground" title={mig.checksum}>
                   <span class="font-mono text-[10px]">{mig.checksum.slice(0, 12)}</span>
-                </td>
-                <td class="px-4 py-2.5 text-muted-foreground text-[11px]">{formatTime(mig.applied_at)}</td>
-                <td class="px-4 py-2.5 text-right">
+                </Table.Cell>
+                <Table.Cell class="px-4 py-2.5 text-muted-foreground text-[11px]">{formatTime(mig.applied_at)}</Table.Cell>
+                <Table.Cell class="px-4 py-2.5 text-right">
                   <button
                     type="button"
                     onclick={() => { expandedVersion = isExpanded ? null : mig.version; }}
-                    class="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:border-brand/40 hover:text-foreground"
+                    class="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:border-primary/40 hover:text-foreground"
                   >
                     {#if isExpanded}<ChevronDown size={12} />{$t("MigrationsPreview.hide_sql")}{:else}<ChevronRight size={12} />{$t("MigrationsPreview.view_sql")}{/if}
                   </button>
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
               {#if isExpanded}
-                <tr class="bg-muted/20">
-                  <td colspan="6" class="px-4 py-3">
+                <Table.Row class="bg-muted/20">
+                  <Table.Cell colspan={6} class="px-4 py-3">
                     <div class="space-y-2">
                       <div class="flex items-center justify-between">
                         <span class="text-xs font-semibold text-foreground">{$t("MigrationsPreview.statements_title")}</span>
@@ -174,12 +175,12 @@
                         </div>
                       {/if}
                     </div>
-                  </td>
-                </tr>
+                  </Table.Cell>
+                </Table.Row>
               {/if}
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </div>
   {/if}
