@@ -10,6 +10,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 
 import { arch as hostArch, platform as hostPlatform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
+  assertPortableBundle,
   verifySelfContainedZeroEvalBundle,
   type ZeroEvalBundleVerificationError,
 } from "./zero-eval-bundle";
@@ -459,21 +460,30 @@ export async function compileStandaloneBunBinary(
       sourcemap: "none",
       env: "disable",
       minify: options.minify !== false,
+      metafile: true,
       throw: false,
     });
     if (!preBundle.success || preBundle.outputs.length === 0) {
       const reason = preBundle.logs.map((l) => l.message).filter(Boolean).join("\n");
       throw new Error(`Zero-eval pre-verification bundle failed for '${entrypoint}': ${reason}`);
     }
+    const metafileInputPaths = Object.keys(preBundle.metafile?.inputs ?? {}).map((inputPath) =>
+      resolve(process.cwd(), inputPath),
+    );
     for (const out of preBundle.outputs) {
       if (/\.[cm]?js$/u.test(out.path)) {
-        verifySelfContainedZeroEvalBundle(await out.text(), {
+        const outText = await out.text();
+        verifySelfContainedZeroEvalBundle(outText, {
           label: entrypoint,
           disallowEval: true,
           disallowDynamicImport: true,
           disallowNativeAddons: true,
           requireSelfContained: true,
           disallowElysiaAdapter: true,
+        });
+        assertPortableBundle(outText, {
+          label: entrypoint,
+          inputPaths: metafileInputPaths,
         });
       }
     }
@@ -601,6 +611,9 @@ export async function compileDerivedDeliveryBinary(
       disallowNativeAddons: true,
       requireSelfContained: true,
       disallowElysiaAdapter: options.disallowElysiaAdapter !== false,
+    });
+    assertPortableBundle(bundleSource, {
+      label: options.objectId ?? sourceBundlePath,
     });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
@@ -846,9 +859,9 @@ export async function bundleStage1AotArtifact(
 
   // 2. Type-preserving `index.aot.ts` bundle via `bun build --target=bun --dts`
   const dtsTmpDir = await mkdtemp(join(tmpdir(), "supacloud-stage1-dts-"));
-  let aotTsPath: string | undefined;
-  let aotTsBytesLen: number | undefined;
-  let aotTsSha256: string | undefined;
+  let aotTsArtifact:
+    | { readonly path: string; readonly bytes: number; readonly sha256: string }
+    | undefined;
 
   try {
     const dtsArgs: string[] = [
@@ -890,10 +903,13 @@ export async function bundleStage1AotArtifact(
         disallowElysiaAdapter,
       });
       for (const rt of aotVerified.runtimeImports) runtimeImports.add(rt);
-      aotTsPath = join(outdir, "index.aot.ts");
+      const aotTsPath = join(outdir, "index.aot.ts");
       await writeFile(aotTsPath, rawAotBytes);
-      aotTsBytesLen = rawAotBytes.byteLength;
-      aotTsSha256 = createHash("sha256").update(rawAotBytes).digest("hex");
+      aotTsArtifact = {
+        path: aotTsPath,
+        bytes: rawAotBytes.byteLength,
+        sha256: createHash("sha256").update(rawAotBytes).digest("hex"),
+      };
     }
   } finally {
     await rm(dtsTmpDir, { recursive: true, force: true }).catch(() => undefined);
@@ -903,7 +919,11 @@ export async function bundleStage1AotArtifact(
     jsPath,
     jsBytes: jsBytes.byteLength,
     jsSha256,
-    ...(aotTsPath === undefined ? {} : { aotTsPath, aotTsBytes: aotTsBytesLen, aotTsSha256 }),
+    ...(aotTsArtifact === undefined ? {} : {
+      aotTsPath: aotTsArtifact.path,
+      aotTsBytes: aotTsArtifact.bytes,
+      aotTsSha256: aotTsArtifact.sha256,
+    }),
     runtimeImports: [...runtimeImports].sort(),
   };
 }
