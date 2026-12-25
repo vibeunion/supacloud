@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/vibeunion/supacloud/compare/host-v0.9.0...host-v0.10.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler,host:** complete Metalama Wave 10 cross-package ceiling closure ([#3543](https://github.com/vibeunion/supacloud/issues/3543)) ([b09e566](https://github.com/vibeunion/supacloud/commit/b09e5667e2b27ad7147f5bdc3979b04e648ba6a5))
+
 ## [0.9.0](https://github.com/vibeunion/supacloud/compare/host-v0.8.2...host-v0.9.0) (2026-12-25)
 
 
