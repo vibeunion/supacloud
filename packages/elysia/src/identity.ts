@@ -1,7 +1,6 @@
 import { createRemoteJWKSet, jwtVerify, errors, type JWTVerifyGetKey } from "jose";
 import {
   ApplicationError,
-  isPublicApplicationError,
   resolveRequestCorrelationIds,
   type SupaCloudRequestContext,
   type TrustedRequestIdentity,
@@ -238,8 +237,7 @@ export function createSupAuthRequestContext<TAccess extends SupAuthAccess = SupA
     let access: TAccess | null;
     try {
       access = await resolveAccess(identity, request, verifiedPayload);
-    } catch (error) {
-      if (isPublicApplicationError(error)) throw error;
+    } catch {
       throw new ApplicationError("Application access service unavailable", {
         status: 503,
         code: "APPLICATION_ACCESS_UNAVAILABLE",

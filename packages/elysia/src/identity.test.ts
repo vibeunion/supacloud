@@ -133,7 +133,7 @@ test("actual HTTP handlers run only for verified users with access to the curren
   expect(calls).toBe(1);
 });
 
-test("resolveAccess receives verified claims, preserves custom TAccess properties, exposes sessionId, and rethrows public ApplicationError", async () => {
+test("resolveAccess receives verified claims, preserves custom TAccess properties, exposes sessionId, and sanitizes provider exceptions to 503", async () => {
   interface ExtendedAccess extends SupAuthAccess {
     readonly email: string;
     readonly roleName: string;
@@ -148,8 +148,11 @@ test("resolveAccess receives verified claims, preserves custom TAccess propertie
     keyResolver: resolveKey,
     resolveAccess: async (identity, _req, claims) => {
       observedSid = claims["sid"];
+      if (claims["providerError"] === true) {
+        throw new ApplicationError("private-provider-secret", { status: 403, code: "PRIVATE_PROVIDER" });
+      }
       if (claims["suspended"] === true) {
-        throw new ApplicationError("Account suspended", { status: 403, code: "ACCOUNT_SUSPENDED" });
+        return null;
       }
       return {
         projectId: "app-a",
@@ -179,6 +182,12 @@ test("resolveAccess receives verified claims, preserves custom TAccess propertie
   const suspendedToken = await token({ sid: "sess_2", suspended: true });
   await expect(resolveCtx(request(suspendedToken))).rejects.toMatchObject({
     status: 403,
-    code: "ACCOUNT_SUSPENDED",
+    code: "APPLICATION_ACCESS_DENIED",
+  });
+
+  const errorToken = await token({ sid: "sess_3", providerError: true });
+  await expect(resolveCtx(request(errorToken))).rejects.toMatchObject({
+    status: 503,
+    code: "APPLICATION_ACCESS_UNAVAILABLE",
   });
 });

@@ -35,6 +35,9 @@ export const ProfileResponse = Type.Object({
 });
 
 export interface BenchSupAuthAccess extends SupAuthAccess {
+  readonly projectId: string;
+  readonly tenantId: string;
+  readonly permissions: readonly string[];
   readonly email: string;
   readonly displayName: string;
   readonly role: string;
