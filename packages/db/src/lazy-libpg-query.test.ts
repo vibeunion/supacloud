@@ -2,8 +2,14 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const STATIC_LIBPG_IMPORT_RE = /^\s*import\s+(?!type\b)[\s\S]*?\sfrom\s+["']libpg-query["']/m;
-const STATIC_LIBPG_SIDE_EFFECT_RE = /^\s*import\s+["']libpg-query["']/m;
+function staticLibpgImports(source: string, loader: "ts" | "js"): string[] {
+  const transpiler = new Bun.Transpiler({ loader });
+  return transpiler
+    .scanImports(source.replace(/^#![^\n]*\r?\n/, ""))
+    .filter((entry) => entry.path === "libpg-query" || entry.path.startsWith("libpg-query/"))
+    .filter((entry) => entry.kind !== "dynamic-import")
+    .map((entry) => entry.kind);
+}
 
 test("packages/db runtime sources never statically import libpg-query", () => {
   const srcDir = join(import.meta.dir);
@@ -14,7 +20,7 @@ test("packages/db runtime sources never statically import libpg-query", () => {
       continue;
     }
     const content = readFileSync(join(srcDir, entry.name), "utf8");
-    if (STATIC_LIBPG_IMPORT_RE.test(content) || STATIC_LIBPG_SIDE_EFFECT_RE.test(content)) {
+    if (staticLibpgImports(content, "ts").length > 0) {
       offenders.push(`src/${entry.name}`);
     }
   }
@@ -26,7 +32,5 @@ test("built dist/index.js does not contain a top-level static libpg-query import
   const distIndex = join(import.meta.dir, "..", "dist", "index.js");
   if (!existsSync(distIndex)) return;
 
-  const content = readFileSync(distIndex, "utf8");
-  expect(STATIC_LIBPG_IMPORT_RE.test(content)).toBe(false);
-  expect(STATIC_LIBPG_SIDE_EFFECT_RE.test(content)).toBe(false);
+  expect(staticLibpgImports(readFileSync(distIndex, "utf8"), "js")).toEqual([]);
 });
