@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { SignJWT, decodeJwt, errors as joseErrors, importJWK, jwtVerify } from "jose";
+import { SignJWT, errors as joseErrors, importJWK, jwtVerify } from "jose";
 import pg from "pg";
 import {
   AUTH_AUDIENCE,
@@ -305,14 +305,11 @@ async function startSupaCloudBunNativeHost() {
     jwksUrl: AUTH_JWKS_URL,
     algorithms: ["ES256"],
     keyResolver: () => verifyKey,
-    resolveAccess: async (identity) => {
-      const rawToken = identity.accessToken;
-      if (!rawToken) return null;
-      const decoded = decodeJwt(rawToken);
-      const sessionId = typeof decoded.sid === "string" ? decoded.sid : "";
+    resolveAccess: async (identity, _request, claims) => {
+      const sessionId = identity.sessionId ?? (typeof claims?.sid === "string" ? claims.sid : "");
       if (!sessionId) return null;
       const rows = await sqlHost.pool`
-        SELECT s.tenant_id, u.permissions
+        SELECT u.email, u.display_name, s.tenant_id, u.role, u.permissions
         FROM auth_sessions s
         INNER JOIN auth_users u ON u.id = s.user_id
         WHERE s.id = ${sessionId}
@@ -328,22 +325,18 @@ async function startSupaCloudBunNativeHost() {
         projectId: AUTH_PROJECT_ID,
         tenantId: row.tenant_id,
         permissions: row.permissions,
+        email: row.email,
+        displayName: row.display_name,
+        role: row.role,
+        sessionId,
       };
     },
   });
 
-  const PUBLIC_PATHS = new Set(["/auth/login"]);
   const app = createBunNativeApplication({
     modules: createCompiledModules(),
     requireStaticValidators: true,
-    requestContext: (request) => {
-      const url = request.url;
-      const pathStart = url.indexOf("/", url.indexOf("://") + 3);
-      const qIdx = url.indexOf("?", pathStart);
-      const pathname = pathStart === -1 ? "/" : (qIdx === -1 ? url.slice(pathStart) : url.slice(pathStart, qIdx));
-      if (PUBLIC_PATHS.has(pathname)) return undefined;
-      return supAuthContext(request);
-    },
+    requestContext: supAuthContext,
     authorizeRoute: (authCtx) => {
       const ctx = authCtx.requestContext;
       if (!ctx?.identity?.authenticated) {

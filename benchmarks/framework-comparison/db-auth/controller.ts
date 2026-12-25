@@ -2,7 +2,7 @@ import { pbkdf2 as pbkdf2Callback, randomUUID, timingSafeEqual } from "node:cryp
 import { promisify } from "node:util";
 import type { SQL as SQLType } from "bun";
 import { SignJWT } from "jose";
-import { ApplicationError, type SupAuthRequestContext } from "@supacloud/host";
+import { ApplicationError, type SupAuthAccess, type SupAuthRequestContext } from "@supacloud/host";
 import { Type } from "typebox";
 
 const pbkdf2Async = promisify(pbkdf2Callback);
@@ -33,6 +33,13 @@ export const ProfileResponse = Type.Object({
   tenantId: Type.String(),
   role: Type.String(),
 });
+
+export interface BenchSupAuthAccess extends SupAuthAccess {
+  readonly email: string;
+  readonly displayName: string;
+  readonly role: string;
+  readonly sessionId: string;
+}
 
 export interface AuthServiceConfig {
   readonly sql: SQLType;
@@ -135,29 +142,18 @@ export class AuthBenchmarkController {
     };
   }
 
-  async me(ctx: SupAuthRequestContext) {
-    const cfg = requireAuthConfig();
-    const rows = (await cfg.sql`
-      SELECT id, email, display_name, tenant_id, role
-      FROM auth_users
-      WHERE id = ${ctx.identity.subject} AND is_active = TRUE
-      LIMIT 1
-    `) as DbProfileRow[];
-    const user = rows[0];
-    if (!user) {
-      throw new ApplicationError("Authenticated user not found", { status: 401, code: "USER_NOT_FOUND" });
-    }
+  me(ctx: SupAuthRequestContext<BenchSupAuthAccess>) {
     return {
       ok: true as const,
-      id: user.id,
-      email: user.email,
-      displayName: user.display_name,
-      tenantId: user.tenant_id,
-      role: user.role,
+      id: ctx.identity.subject,
+      email: ctx.access.email,
+      displayName: ctx.access.displayName,
+      tenantId: ctx.access.tenantId,
+      role: ctx.access.role,
     };
   }
 
-  async updateProfile(body: { displayName: string }, ctx: SupAuthRequestContext) {
+  async updateProfile(body: { displayName: string }, ctx: SupAuthRequestContext<BenchSupAuthAccess>) {
     const cfg = requireAuthConfig();
     const rows = (await cfg.sql`
       UPDATE auth_users
