@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/host",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Zero-framework Bun.serve runtime host for SupaCloud compiled modules: static DI scopes, Full AOT route dispatch, HTTP policies, telemetry, and durable commands",
   "type": "module",
   "main": "./dist/index.js",

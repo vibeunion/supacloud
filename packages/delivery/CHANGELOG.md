@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.3](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.2...delivery-v0.46.3) (2026-12-25)
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
 ## [0.46.2](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.1...delivery-v0.46.2) (2026-12-25)
 
 

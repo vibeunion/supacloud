@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/vibeunion/supacloud/compare/host-v0.8.1...host-v0.8.2) (2026-12-25)
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
 ## [0.8.1](https://github.com/vibeunion/supacloud/compare/host-v0.8.0...host-v0.8.1) (2026-12-25)
 
 

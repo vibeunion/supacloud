@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.103.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.102.1...compiler-v0.103.0) (2026-12-25)
+
+
+### Features
+
+* **compiler,cli,standalone:** add client env governance, Vite preset, runtime config, and built OIDC smoke ([#3509](https://github.com/vibeunion/supacloud/issues/3509)) ([2b49925](https://github.com/vibeunion/supacloud/commit/2b499253738f019ddeb4e1c4de6268cec155c56b))
+
+
+### Documentation
+
+* regenerate and consolidate official documentation suite ([#3516](https://github.com/vibeunion/supacloud/issues/3516)) ([d476fa1](https://github.com/vibeunion/supacloud/commit/d476fa15274469a799e56fdde153b358ad62d28b))
+
 ## [0.102.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.102.0...compiler-v0.102.1) (2026-12-25)
 
 
