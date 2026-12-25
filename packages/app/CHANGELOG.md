@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.0](https://github.com/vibeunion/supacloud/compare/app-v0.58.0...app-v0.59.0) (2026-12-24)
+
+
+### Features
+
+* **compiler,app:** align compile-time ReBAC v1.2 static governance with Metalama ([#3486](https://github.com/vibeunion/supacloud/issues/3486)) ([e88275a](https://github.com/vibeunion/supacloud/commit/e88275ae04e3209ec5dbbfc6fa2e1c7959b58628))
+
 ## [0.58.0](https://github.com/vibeunion/supacloud/compare/app-v0.57.0...app-v0.58.0) (2026-12-24)
 
 
