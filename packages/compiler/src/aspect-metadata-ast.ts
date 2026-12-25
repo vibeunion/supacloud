@@ -32,6 +32,7 @@ export type ExtractedAspectIntrinsicMeta = Pick<
   | "intrinsicEligibility"
   | "intrinsicTargetContract"
   | "intrinsicRequires"
+  | "stateful"
 >;
 
 export type ExtractedStaticAspectMetadata = ExtractedAspectIntrinsicMeta;
@@ -893,6 +894,11 @@ export async function extractStaticAspectMetadataFromExpression(
   const intrinsicTargetContract = contractProp && ts.isObjectLiteralExpression(contractProp)
     ? parseTargetContractObject(contractProp)
     : undefined;
+  const statefulProp = getObjProp(metaArg, "stateful");
+  const statefulReason = statefulProp && ts.isObjectLiteralExpression(statefulProp)
+    ? readStringProp(statefulProp, "reason")?.trim()
+    : undefined;
+  const stateful = statefulReason ? { reason: statefulReason } : undefined;
   const intrinsicRequires = parseRequiresArray(metaArg, sf, options.projectRoot);
 
   let diFields: Pick<ExtractedAspectIntrinsicMeta, "diScope" | "deps" | "dependencyOptions"> = {};
@@ -933,6 +939,7 @@ export async function extractStaticAspectMetadataFromExpression(
     ...(intrinsicEligibility ? { intrinsicEligibility } : {}),
     ...(intrinsicTargetContract ? { intrinsicTargetContract } : {}),
     ...(intrinsicRequires ? { intrinsicRequires } : {}),
+    ...(stateful ? { stateful } : {}),
     ...diFields,
   };
 }

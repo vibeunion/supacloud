@@ -1610,3 +1610,151 @@ test("Wave 7: cache key field projection, defineTransitiveModuleFabric, DI-backe
     ),
   ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
 });
+
+test("Wave 8: unified DI store tokens, readCacheAspect [CacheKey] projection, defineControllerFabric, stateful opt-in, and suppressDiagnostics metadata", async () => {
+  const {
+    METRICS_COLLECTOR,
+    METRICS_COLLECTOR_PORT,
+    RATE_LIMIT_STORE,
+    RATE_LIMIT_STORE_PORT,
+    READ_CACHE_STORE,
+    READ_CACHE_STORE_PORT,
+    createInMemoryReadCacheStore,
+    defineControllerFabric,
+    defineStaticAspect,
+    getStaticAspectMeta,
+    readCacheAspect,
+  } = await import("./aspects");
+  const {
+    Command,
+    Controller,
+    Get,
+    Job,
+    Module,
+    getCommandMeta,
+    getControllerMeta,
+    getJobMeta,
+    getModuleMeta,
+    getRoutes,
+  } = await import("./decorators");
+
+  // 1. Canonical DI token singleton equivalence across built-in aspect factories
+  expect(READ_CACHE_STORE).toBe(READ_CACHE_STORE_PORT);
+  expect(RATE_LIMIT_STORE).toBe(RATE_LIMIT_STORE_PORT);
+  expect(METRICS_COLLECTOR_PORT).toBe(METRICS_COLLECTOR);
+
+  // 2. readCacheAspect [CacheKey] / [NotCacheKey] projection with tenant isolation
+  const store = createInMemoryReadCacheStore();
+  const projectedCache = readCacheAspect({
+    ttlSeconds: 45,
+    includeKeyFields: ["filter.status", "page"],
+    excludeKeyFields: ["traceId"],
+    ignoreUndefinedKeyFields: true,
+  }).instantiate(store);
+
+  let runs = 0;
+  const hit1 = await invokeAspect(
+    {
+      kind: "route",
+      name: "GET /orders",
+      input: { page: 1, filter: { status: "open", debug: true }, traceId: "req-1", cursor: undefined },
+      requestContext: { tenantId: "tenant-1" },
+    },
+    projectedCache,
+    async () => {
+      runs += 1;
+      return { items: ["ord-1"] };
+    },
+  );
+  const hit2 = await invokeAspect(
+    {
+      kind: "route",
+      name: "GET /orders",
+      input: { page: 1, filter: { status: "open", debug: false }, traceId: "req-2" },
+      requestContext: { tenantId: "tenant-1" },
+    },
+    projectedCache,
+    async () => {
+      runs += 1;
+      return { items: ["ord-2"] };
+    },
+  );
+  expect(hit1).toEqual({ items: ["ord-1"] });
+  expect(hit2).toEqual({ items: ["ord-1"] });
+  expect(runs).toBe(1);
+
+  // 3. Audited stateful static aspect metadata freezes cleanly
+  const statefulSampler = defineStaticAspect(
+    {
+      effectKind: "observer",
+      role: "telemetry",
+      stateful: { reason: "Process-local adaptive sampling counter" },
+    },
+    async (_ctx, next) => await next(),
+  );
+  expect(getStaticAspectMeta(statefulSampler)?.stateful).toEqual({
+    reason: "Process-local adaptive sampling counter",
+  });
+  expect(Object.isFrozen(getStaticAspectMeta(statefulSampler)?.stateful)).toBe(true);
+
+  // 4. defineControllerFabric & suppressDiagnostics metadata round-trip
+  expect(() => defineControllerFabric({})).toThrow("defineControllerFabric requires at least one");
+  const ctrlFabric = defineControllerFabric({
+    verify: {
+      forbidControllerWriteSql: true,
+      codeMetrics: { maxCyclomaticComplexity: 10, maxLinesOfCode: 80 },
+    },
+    weave: [
+      {
+        id: "ctrl-sampler",
+        aspect: statefulSampler,
+        httpMethods: ["GET"],
+      },
+    ],
+  });
+  expect(Object.isFrozen(ctrlFabric)).toBe(true);
+
+  @Controller({
+    path: "/orders",
+    fabric: ctrlFabric,
+    suppressDiagnostics: [{ code: "SC4249", reason: "Legacy aggregation controller scheduled for Q1 split" }],
+  })
+  class OrdersController {
+    @Get("/", {
+      auth: "authenticated",
+      suppressDiagnostics: [{ code: "SC4221", reason: "Generated projection route" }],
+    })
+    list() {
+      return [];
+    }
+  }
+
+  @Command({
+    name: "orders.archive",
+    permission: "orders:archive",
+    suppressDiagnostics: [{ code: "SC4222", reason: "Invoked by external cron bridge" }],
+  })
+  class ArchiveOrdersCommand {}
+
+  @Job({
+    name: "orders.reconcile",
+    suppressDiagnostics: [{ code: "SC4249", reason: "Batch reconciliation workflow" }],
+  })
+  class ReconcileOrdersJob {}
+
+  @Module({
+    name: "orders",
+    controllers: [OrdersController],
+    commands: [ArchiveOrdersCommand],
+    jobs: [ReconcileOrdersJob],
+    suppressDiagnostics: [{ code: "SC4220", reason: "Monolithic domain module during incremental split" }],
+  })
+  class OrdersModule {}
+
+  expect(getControllerMeta(OrdersController)?.fabric).toBe(ctrlFabric);
+  expect(getControllerMeta(OrdersController)?.suppressDiagnostics?.[0]?.code).toBe("SC4249");
+  expect(getRoutes(OrdersController)[0]?.suppressDiagnostics?.[0]?.code).toBe("SC4221");
+  expect(getCommandMeta(ArchiveOrdersCommand)?.suppressDiagnostics?.[0]?.code).toBe("SC4222");
+  expect(getJobMeta(ReconcileOrdersJob)?.suppressDiagnostics?.[0]?.code).toBe("SC4249");
+  expect(getModuleMeta(OrdersModule)?.suppressDiagnostics?.[0]?.code).toBe("SC4220");
+});

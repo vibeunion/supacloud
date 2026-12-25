@@ -29,7 +29,11 @@ invariant:
 | Aspect Eligibility (`BuildEligibility`) | `eligibility: { allowedTargets, httpMethods, readOnlyOnly, forbidInsideTransaction, requireIdempotency, requireAuth }` | **`SC4035`** (`aspect-ineligible-target`) with `remove_explicit_aspect` quickfix for explicit bindings |
 | Target Structural Contracts (`meta.ReportDiagnostic`) | `requireTargetContract: { requireErrorMappings, requireResponseSchema, requireAudit, requireModuleTags, forbidPublicAuth, requireCacheTags }` | **`SC4036`** (`aspect-target-contract-violation`) |
 | Project / Module Fabrics & Structural Selectors | `defineModuleFabric` (`importers`, `verify`, `weave`) and `supacloud.config.ts` `fabrics` with `match` (`modules`, `excludeModules`, `tags`, `excludeTags`, `operations`, `excludeOperations`, `httpMethods`, `pathPrefixes`, `operationPrefixes`, `auth`, `transactional`, `streaming`), opt-in `matchMode: "glob"` (default `"exact"`), and `ifEligible: true` (`AddAspectIfEligible`) | **`SC4037`** (`fabric-importer-violation`), **`SC4033`** (`aspect-policy-conflict`), **`SC4216`** (`arch-require-naming-convention`), **`SC4217`** (`arch-module-dependency`) |
-| `IHierarchicalOptions<T>` Cascade & Option Merging | 6-tier specificity (`defaultAspects < project fabric/policy < moduleFabric < inherited < @Controller < operation`) + `optionsStrategy: "replace" \| "merge"` | Recursively merges plain-object `factoryArgs[0]` at compile time into one hoisted `__configuredAspect_<Module>_<name>_<hash8>` constant; higher specificity overrides without spurious `SC4033` |
+| `[ImmutableType]` / Stateless Aspect Verification (`LAMA0870`–`LAMA0888`) | `scanAspectImmutability` + `StaticAspectMeta.stateful?: { readonly reason: string }` | **`SC4051`** (`aspect-mutable-closure-state`) flags mutations of outer closures, module singletons, or captured collections inside per-invocation handlers unless delegated to a DI port (`defineInjectableAspect`) or audited via non-empty `stateful.reason` |
+| `Metalama.Extensions.Metrics` (Compile-Time AST Code Metrics) | `computeApplicationCodeMetrics`, `lintCodeMetricsThresholds`, `ArchitectureRule` (`kind: "code-metrics"`), `fabric.verify.codeMetrics` (`maxModuleLinesOfCode`, `maxControllerLinesOfCode`, `maxHandlerLinesOfCode`, `maxCommandLinesOfCode`, `maxJobLinesOfCode`, `maxHandlerStatements`, `maxCommandStatements`, `maxJobStatements`, `maxCyclomaticComplexity`, `maxHandlerParameters`, `maxConstructorDeps`) | **`SC4249`** (`arch-code-metrics-threshold`) + **`SC4230`** ratchet protection against removing or relaxing thresholds |
+| `TypeFabric` (Class-Scoped Colocated Fabric) | `@Controller({ fabric: defineControllerFabric({ verify, weave }) })` + `lowerControllerFabricsFromGraph` | Lowers class-scoped `verify` rules (incl. `codeMetrics`) and Tier-5 `controllerFabric` weave policies (`SC4033` same-tier conflict + `remove_fabric_weave_rule` QuickFix, `SC4230` ratchet, `divorce` materialization) |
+| `IHierarchicalOptions<T>` 8-Tier Cascade & Option Merging | 8-tier specificity (`defaultAspects < project fabric/policy < transitiveModuleFabric < moduleFabric < inherited < controllerFabric < @Controller({ aspects }) < operation`) + `optionsStrategy: "replace" \| "merge"` | Recursively merges plain-object `factoryArgs[0]` across all 8 tiers into one hoisted `__configuredAspect_<Module>_<name>_<hash8>` constant |
+| `SuppressionDefinition` (`meta.ReportSuppression`) | Scoped `suppressDiagnostics?: readonly [{ code, reason }]` on `@Module`, `@Controller`, route decorators, `@Command`, and `@Job` | **`SC4052`** (`invalid-or-stale-diagnostic-suppression`): strict allowlist fails closed on DI/route/Effect/ledger/tenant-cache (`SC4044`)/immutability (`SC4051`)/ratchet (`SC4230`–`SC4236`), requires non-empty `reason`, flags stale suppressions with `remove_diagnostic_suppression` QuickFix, and triggers **`SC4233`** on baseline ratchet additions |
 | `[Controller]` Cascade & `[Inherited]` Propagation | `@Controller({ aspects, skipAspects })` & `StaticAspectMeta.inheritable: true` | Cascades controller aspects onto routes (`declaredBy: "controller"`) and walks `extends` chains across `@Controller`/`@Command`/`@Job` (`declaredBy: "inherited"`); reflected in diff preview & `divorce` materialization |
 | `[Experimental]` Opt-In Gate | `experimental?: string` on `@Module`, `@Injectable`, `@Command`, `@Job`, `StaticAspectMeta` + `allowExperimental?: readonly string[]` on `@Module` | **`SC4039`** (`experimental-dependency-usage`) with `allow_experimental_dependency` QuickFix |
 | `Metalama.Patterns.Caching` (`[Cache]`, `[InvalidateCache]`) | `createDeterministicCacheKey`, `createReadCacheAspect` (`tags`), `createCacheInvalidationAspect` (`keys`, `prefixes`, `tags`, `context.target.invalidateTags`) + `ReadCacheStore.registerTags` / `invalidateTag` | `SC4105` / `SC4035` rejects read caching on writes/Commands; invalidation runs strictly after `next()` and preserves `Object.is` identity |
@@ -46,20 +50,40 @@ invariant:
 | Outbox / PGMQ Queues (`worker-supervisor`) | `@Job({ queue })`, `queueGovernance`, `fabric.verify.requireQueueGovernance`, LSP `@Job` hover queue metadata | **`SC4048`** (`queue-topology-mismatch`), **`SC4049`** (`outbox-job-schema-mismatch` incl. `@pii` `"[REDACTED]"` checks), **`SC4245`** (`arch-require-queue-governance`), `SC4230` ratchet |
 | Image & Media (`image-gateway` + `media-pipeline`) | `imagePresets` config contracts, `renderImagePresetsModule` (`generated/image-presets.ts` with `buildPresetImageQuery`, `buildPresetImageRenderUrl`), `fabric.verify.forbidSyncHeavyMedia` | **`SC4050`** (`invalid-image-preset`), **`SC4244`** (`arch-forbid-sync-heavy-media` blocking `sharp`/`ffmpeg`/unbounded base64 JSON), `SC4230` ratchet on preset removal, `access`, `maxWidth`/`maxHeight`, and `watermark.required` |
 
-## CLI Workflows
+## CLI & MCP Workflows (`metalama-mcp` Parity)
 
 ```sh
-# Inspect effective woven aspect provenance
-supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--json]
+# Unified CLI / MCP verb (`supacloud app aspects` or top-level `supacloud aspects`)
+supacloud app aspects [--target <module-or-op>] [--format json]
+supacloud app aspects --diff [--target <name>] [--format json]
+supacloud app aspects --metrics [--target <name>] [--format json]
+supacloud app aspects --materialize [--strip-config] [--write] [--format json]
 
-# Preview Metalama-style before/after unified diffs (also available via `supacloud app explain --aspects --diff`)
-supacloud-compiler aspects [rootDir] --diff [--target <name>] [--json]
+# Low-level compiler CLI
+supacloud-compiler aspects [rootDir] [--target <module-or-op>] [--diff] [--materialize] [--strip-config] [--write] [--json]
 
-# Preview or apply divorce/materialization into explicit source declarations
-supacloud-compiler aspects [rootDir] --materialize [--strip-config] [--write]
+# Generate zero-any, SC4051-immutable static aspect scaffold
+supacloud app generate --kind aspect --module <module> --name <aspect-name>
 ```
 
-## Wave 7 Convergence — Transitive Fabrics, DI-Backed Built-in Aspects & Schema-Grounded Contracts
+## Wave 7 & Wave 8 Final Convergence — Hard Compile-Time Ceiling Closure
+
+### Wave 8 Capabilities (Metalama 2027.0 Compile-Time Parity)
+
+1. **Static Aspect Immutability & Statelessness (`SC4051`)**:
+   - Statically scans `defineStaticAspect`, `defineStaticAspectFactory`, `defineBoundaryAdvice`, `defineInjectableAspect`, and `defineInjectableAspectFactory` invocation callbacks for unattributed mutations of outer lexical bindings, module singletons, or captured `Map`/`Set`/Array collections unless delegated to an injected DI port or explicitly justified via `stateful: { reason: "..." }`.
+2. **Compile-Time AST Code Metrics (`SC4249`)**:
+   - Deterministic AST metrics (`linesOfCode`, `statements`, `cyclomaticComplexity`, `parameters`, `constructorDeps`) enforceable via `ArchitectureRule` (`kind: "code-metrics"`), project `fabrics[].verify.codeMetrics`, `@Module({ fabric })`, and `@Controller({ fabric })`.
+3. **Colocated `TypeFabric` (`defineControllerFabric`) & 8-Tier Specificity Cascade**:
+   - Class-scoped `verify` + `weave` on `@Controller({ fabric })` occupying **Tier 5** between `inherited` (Tier 4) and `@Controller({ aspects })` (Tier 6), with full `optionsStrategy: "merge"`, `SC4033` QuickFix, `SC4230` ratchet, and `divorce` materialization support.
+4. **Audit-Justified Scoped Diagnostic Suppressions (`suppressDiagnostics`, `SC4052`)**:
+   - Allowlist-bounded, reason-mandatory `suppressDiagnostics: [{ code, reason }]` across `@Module`, `@Controller`, route decorators, `@Command`, and `@Job`; core safety invariants fail closed as errors, stale suppressions emit `SC4052` + `remove_diagnostic_suppression` QuickFix, and new suppressions against baseline trigger `SC4233`.
+5. **`@Command` Schema-Grounded Contracts & Canonical DI Token Unification**:
+   - `ContractValidatorSpec.target.command` verifies `SC6014` / `SC6015` against `@Command({ input, output })` (or bound HTTP route schemas); `READ_CACHE_STORE === READ_CACHE_STORE_PORT`, `RATE_LIMIT_STORE === RATE_LIMIT_STORE_PORT`, and `METRICS_COLLECTOR === METRICS_COLLECTOR_PORT` unify runtime and compile-time DI resolution; `readCacheAspect` adds `[CacheKey]` / `[NotCacheKey]` projection (`includeKeyFields`, `excludeKeyFields`, `ignoreUndefinedKeyFields`) and defaults `varyBy` to `"tenant"`.
+6. **`supacloud app aspects` & Stateless Aspect Scaffolding**:
+   - First-class `supacloud app aspects` (`--diff`, `--metrics`, `--materialize`, `--strip-config`, `--write`, `--format json`) and modernized `supacloud app generate --kind aspect` emitting zero-`any` `defineStaticAspect`.
+
+### Wave 7 Capabilities
 
 1. **`TransitiveProjectFabric` Equivalent (`defineTransitiveModuleFabric` & 7-Tier Cascade)**:
    - `ModuleFabricScope = "module" | "importers" | "module-and-importers"` and `includeTransitive?: boolean` propagate both `verify` rules and `weave` aspect policies across direct and multi-hop `@Module({ imports })` graphs (skipping empty consumer sets so zero-importer SDK modules never leak rules globally).

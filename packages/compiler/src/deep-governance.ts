@@ -3,9 +3,11 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { lintArchitectureRules, lintEnvContract, type SourceTextFile } from "./architecture-governance";
+import { scanAspectImmutability } from "./aspect-immutability";
 import { lintClientDataQueries } from "./client-query-lint";
 import { lintClientCjsInterop } from "./client-web-governance";
-import { lowerModuleFabricsFromGraph } from "./config";
+import { computeApplicationCodeMetrics } from "./code-metrics";
+import { lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph } from "./config";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { canonical } from "./delivery-files";
@@ -87,20 +89,27 @@ export async function runDeepGovernanceChecks(input: {
   const diagnostics: Diagnostic[] = [
     ...lintAspectUsage(graph),
     ...lintEffectErrorExhaustiveness(graph),
+    ...(await scanAspectImmutability(serverFiles)),
   ];
 
   const loweredModuleFabrics = lowerModuleFabricsFromGraph(graph);
+  const loweredControllerFabrics = lowerControllerFabricsFromGraph(graph);
   const existingArchRuleIds = new Set((options.architectureRules ?? []).map((r) => r.id));
   const effectiveArchRules = [
     ...(options.architectureRules ?? []),
     ...loweredModuleFabrics.architectureRules.filter((r) => !existingArchRuleIds.has(r.id)),
+    ...loweredControllerFabrics.architectureRules.filter((r) => !existingArchRuleIds.has(r.id)),
   ];
   if (effectiveArchRules.length > 0) {
+    const codeMetricsReport = effectiveArchRules.some((r) => r.kind === "code-metrics")
+      ? await computeApplicationCodeMetrics({ graph, sourceFiles: serverFiles })
+      : undefined;
     diagnostics.push(...lintArchitectureRules({
       graph,
       rules: effectiveArchRules,
       sourceFiles,
       ...(catalog ? { catalog } : {}),
+      ...(codeMetricsReport ? { codeMetricsReport } : {}),
     }));
   }
 

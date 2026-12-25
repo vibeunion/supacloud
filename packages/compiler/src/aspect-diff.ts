@@ -60,7 +60,7 @@ function isOperationDirectAspect(ref: AspectRefNode): boolean {
   if (ref.binding === "default" || ref.binding === "policy" || Boolean(ref.requiredBy)) {
     return false;
   }
-  if (ref.declaredBy === "controller" || ref.declaredBy === "inherited") {
+  if (ref.declaredBy === "controller" || ref.declaredBy === "controllerFabric" || ref.declaredBy === "inherited") {
     return false;
   }
   return true;
@@ -545,13 +545,23 @@ export async function materializeProjectAspects(
 
   let operationsMaterialized = 0;
   const stripControllerCascadeClasses = new Map<string, Set<string>>();
+  const stripControllerFullFabricClasses = new Map<string, Set<string>>();
   for (const mod of graph.modules) {
     for (const ctrl of mod.controllers) {
-      if (options.stripConfigPolicies && ((ctrl.aspects?.length ?? 0) > 0 || (ctrl.skipAspects?.length ?? 0) > 0)) {
+      const hasCtrlWeaveOnly = Boolean(ctrl.fabric && !ctrl.fabric.verify && (ctrl.fabric.weave?.length ?? 0) > 0);
+      if (
+        options.stripConfigPolicies
+        && ((ctrl.aspects?.length ?? 0) > 0 || (ctrl.skipAspects?.length ?? 0) > 0 || hasCtrlWeaveOnly)
+      ) {
         const absCtrl = resolve(rootDir, ctrl.file);
         const set = stripControllerCascadeClasses.get(absCtrl) ?? new Set<string>();
         set.add(ctrl.className);
         stripControllerCascadeClasses.set(absCtrl, set);
+        if (hasCtrlWeaveOnly) {
+          const fset = stripControllerFullFabricClasses.get(absCtrl) ?? new Set<string>();
+          fset.add(ctrl.className);
+          stripControllerFullFabricClasses.set(absCtrl, fset);
+        }
       }
       for (const route of ctrl.routes) {
         const opName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
@@ -589,6 +599,11 @@ export async function materializeProjectAspects(
     for (const mod of graph.modules) {
       if (mod.fabric?.weave && mod.fabric.weave.length > 0) {
         stripFabricWeaveFiles.add(resolve(rootDir, mod.file));
+      }
+      for (const ctrl of mod.controllers) {
+        if (ctrl.fabric?.verify && (ctrl.fabric.weave?.length ?? 0) > 0) {
+          stripFabricWeaveFiles.add(resolve(rootDir, ctrl.file));
+        }
       }
     }
   }
@@ -669,9 +684,11 @@ export async function materializeProjectAspects(
             ? call.arguments[0]
             : undefined;
         if (!optsArg) continue;
+        const removeWholeCtrlFabric = stripControllerFullFabricClasses.get(absFile)?.has(stmt.name.text) ?? false;
+        const removableKeys = removeWholeCtrlFabric ? ["aspects", "skipAspects", "fabric"] : ["aspects", "skipAspects"];
         const propsToRemove = optsArg.properties.filter(
           (p): p is ts.PropertyAssignment =>
-            ts.isPropertyAssignment(p) && ["aspects", "skipAspects"].includes(propNameOf(p.name)),
+            ts.isPropertyAssignment(p) && removableKeys.includes(propNameOf(p.name)),
         );
         if (propsToRemove.length === 0) continue;
         if (propsToRemove.length === optsArg.properties.length) {
@@ -691,7 +708,10 @@ export async function materializeProjectAspects(
     if (stripFabricWeaveFiles.has(absFile)) {
       const visitFabric = (node: ts.Node): void => {
         const calleeLeaf = ts.isCallExpression(node) ? node.expression.getText(sf).split(".").pop() : undefined;
-        if (ts.isCallExpression(node) && (calleeLeaf === "defineModuleFabric" || calleeLeaf === "defineTransitiveModuleFabric")) {
+        if (
+          ts.isCallExpression(node)
+          && (calleeLeaf === "defineModuleFabric" || calleeLeaf === "defineTransitiveModuleFabric" || calleeLeaf === "defineControllerFabric")
+        ) {
           const arg = node.arguments[0];
           if (arg && ts.isObjectLiteralExpression(arg)) {
             const weaveProp = arg.properties.find(

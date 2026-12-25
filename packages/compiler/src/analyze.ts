@@ -81,6 +81,8 @@ import {
   modulePath,
   nodeText,
   parseAspectRefs,
+  parseCodeMetricsThresholdsAst,
+  parseCommandSchemaOptions,
   parseInfraResourceUseRefs,
   parseInjectableOptions,
   parseJobInteger,
@@ -89,6 +91,7 @@ import {
   parseRequirePermissionDecorator,
   parseSingleAspectElement,
   parseSkipAspects,
+  parseSuppressDiagnostics,
   propertyName,
   rejectUndeclaredResourceUses,
   resolveDeclaration,
@@ -666,9 +669,22 @@ async function analyzeProjectNow(
             ctx,
             `command ${classInfo.decl.name?.text ?? name}`,
           );
+          const standaloneSuppress = parseSuppressDiagnostics(
+            getProp(meta, "suppressDiagnostics"),
+            ctx,
+            `command ${classInfo.decl.name?.text ?? name}`,
+          );
+          const standaloneSchemas = await parseCommandSchemaOptions(
+            meta,
+            `command ${standaloneName}`,
+            ctx,
+          );
           standaloneCommands.push({
             className: classInfo.decl.name?.text ?? name,
             name: standaloneName,
+            file: sourcePath(ctx.rootDir, classInfo.file),
+            line: lineOf(classInfo.decl),
+            ...standaloneSchemas,
             ...(permission === undefined ? {} : { permission }),
             ...(rpc === undefined ? {} : { rpc }),
             ...(branches === undefined ? {} : { branches }),
@@ -678,6 +694,7 @@ async function analyzeProjectNow(
             idempotency: checkedCommandMode(meta, "idempotency", ctx, classInfo.decl.name?.text ?? name) ?? "none",
             standalone: true,
             ...(standaloneUses.length > 0 ? { uses: standaloneUses } : {}),
+            ...(standaloneSuppress.length > 0 ? { suppressDiagnostics: standaloneSuppress } : {}),
             ...(experimental ? { experimental } : {}),
             aspects: [...inheritedCmdAspects, ...ownCmdAspects],
           });
@@ -930,6 +947,16 @@ async function collectModuleSourceClosure(
   for (const controller of module.controllers) {
     addRelativeModule(controller.importPath);
     addRelativeModule(controller.file);
+    for (const weave of controller.fabric?.weave ?? []) {
+      if (weave.aspect.from.startsWith("./") || weave.aspect.from.startsWith("../")) {
+        addRelativeModule(weave.aspect.from.replace(/^\.\//, ""));
+      }
+      for (const req of weave.requires ?? []) {
+        if (req.from.startsWith("./") || req.from.startsWith("../")) {
+          addRelativeModule(req.from.replace(/^\.\//, ""));
+        }
+      }
+    }
     for (const schemaImport of Object.values(controller.schemaImports ?? {})) {
       addRelativeModule(schemaImport);
     }
@@ -939,6 +966,9 @@ async function collectModuleSourceClosure(
   }
   for (const command of module.commands) {
     addRelativeModule(command.file);
+    for (const schemaImport of Object.values(command.schemaImports ?? {})) {
+      addRelativeModule(schemaImport);
+    }
     for (const aspect of command.aspects ?? []) addRelativeModule(aspect.file ?? aspect.importPath);
   }
   for (const job of module.jobs ?? []) {
@@ -1083,6 +1113,11 @@ async function parseModule(
     ctx,
     `module ${name}`,
   ));
+  const moduleSuppressDiagnostics = parseSuppressDiagnostics(
+    getProp(options, "suppressDiagnostics"),
+    ctx,
+    `module ${name}`,
+  );
   const fabric = await parseModuleFabric(
     getProp(options, "fabric"),
     name,
@@ -1223,6 +1258,11 @@ async function parseModule(
           ctx,
           `command ${cls.name?.text ?? "<anonymous>"}`,
         );
+        const cmdSuppressDiagnostics = parseSuppressDiagnostics(
+          getProp(meta, "suppressDiagnostics"),
+          ctx,
+          `command ${cls.name?.text ?? "<anonymous>"}`,
+        );
         const cmdFile = sourcePath(ctx.rootDir, cls.getSourceFile().fileName);
         const cmdRebac = parseRequirePermissionDecorator(cls, cmdFile);
         const permission = stringLiteralProp(meta, "permission") ?? cmdRebac?.permission;
@@ -1232,6 +1272,7 @@ async function parseModule(
         const audit = stringLiteralProp(meta, "audit");
         const cmdExperimental = stringLiteralProp(meta, "experimental")?.trim();
         const commandName = stringLiteralProp(meta, "name") ?? cls.name?.text ?? "<anonymous>";
+        const cmdSchemas = await parseCommandSchemaOptions(meta, `command ${commandName}`, ctx);
         const uses = (await parseInfraResourceUseRefs(
           infraResourceProp(meta, "uses", ctx),
           ctx,
@@ -1245,6 +1286,8 @@ async function parseModule(
           className: cls.name?.text ?? "<anonymous>",
           name: commandName,
           file: cmdFile,
+          line: lineOf(cls),
+          ...cmdSchemas,
           ...(permission === undefined ? {} : { permission }),
           ...(rpc === undefined ? {} : { rpc }),
           ...(branches === undefined ? {} : { branches }),
@@ -1257,6 +1300,7 @@ async function parseModule(
           ...(uses.length > 0 ? { uses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
+          ...(cmdSuppressDiagnostics.length > 0 ? { suppressDiagnostics: cmdSuppressDiagnostics } : {}),
           ...(cmdRebac ? { rebac: cmdRebac } : {}),
           ...(cmdExperimental ? { experimental: cmdExperimental } : {}),
         });
@@ -1293,6 +1337,11 @@ async function parseModule(
         const aspects = [...inheritedJobAspects, ...ownJobAspects];
         const skipAspects = parseSkipAspects(
           getProp(meta, "skipAspects"),
+          ctx,
+          `job ${className}`,
+        );
+        const jobSuppressDiagnostics = parseSuppressDiagnostics(
+          getProp(meta, "suppressDiagnostics"),
           ctx,
           `job ${className}`,
         );
@@ -1343,6 +1392,7 @@ async function parseModule(
           ...(jobUses.length > 0 ? { uses: jobUses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
+          ...(jobSuppressDiagnostics.length > 0 ? { suppressDiagnostics: jobSuppressDiagnostics } : {}),
           ...(jobRebac ? { rebac: jobRebac } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
           ...(jobExperimental ? { experimental: jobExperimental } : {}),
@@ -1381,6 +1431,7 @@ async function parseModule(
     queries,
     ...(moduleResourceNames.size > 0 ? { resources: [...moduleResourceNames].sort() } : {}),
     ...(aspects.length > 0 ? { aspects } : {}),
+    ...(moduleSuppressDiagnostics.length > 0 ? { suppressDiagnostics: moduleSuppressDiagnostics } : {}),
     ...(fabric ? { fabric } : {}),
     ...(experimental ? { experimental } : {}),
     ...(allowExperimental.length > 0 ? { allowExperimental } : {}),
@@ -1631,6 +1682,7 @@ async function parseModuleFabric(
             "requireCacheGovernance",
             "requireQueueGovernance",
             "forbidSyncHeavyMedia",
+            "codeMetrics",
             "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
@@ -1930,6 +1982,11 @@ async function parseModuleFabric(
         return reportInvalid(ncExpr, `module ${moduleName} 的 fabric.verify.namingConventions 必须是静态对象字面量或静态数组`);
       }
     }
+    const cmExpr = getProp(verifyExpr, "codeMetrics");
+    const codeMetrics = cmExpr
+      ? parseCodeMetricsThresholdsAst(cmExpr, ctx, `module ${moduleName} fabric.verify.codeMetrics`)
+      : undefined;
+    if (cmExpr && codeMetrics === null) return undefined;
     const resolvedVerifyScope: ModuleFabricScope | undefined =
       scopeRaw === "module" || scopeRaw === "importers" || scopeRaw === "module-and-importers"
         ? scopeRaw
@@ -1949,6 +2006,7 @@ async function parseModuleFabric(
       ...(requireCacheGovernance !== undefined ? { requireCacheGovernance } : {}),
       ...(requireQueueGovernance !== undefined ? { requireQueueGovernance } : {}),
       ...(forbidSyncHeavyMedia !== undefined ? { forbidSyncHeavyMedia } : {}),
+      ...(codeMetrics ? { codeMetrics } : {}),
       ...(namingConventions !== undefined ? { namingConventions } : {}),
       ...(forbidControllerWriteSql !== undefined ? { forbidControllerWriteSql } : {}),
       ...(forbidUnguardedMutationRoute !== undefined ? { forbidUnguardedMutationRoute } : {}),

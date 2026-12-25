@@ -102,6 +102,26 @@ export type StaticAspectPrerequisiteSpec =
 
 export type StaticAspectOptionsStrategy = "replace" | "merge";
 
+/**
+ * Explicit audit justification opting a static aspect into process-local mutable
+ * closure state (e.g. concurrency semaphore, circuit-breaker counter, or ring buffer),
+ * satisfying `SC4051` (`aspect-mutable-closure-state`, Metalama 2027.0 `[ImmutableType]` / `LAMA0870`–`LAMA0888` alignment).
+ */
+export interface StaticAspectStatefulMeta {
+  readonly reason: string;
+}
+
+/**
+ * Compile-time AST code metrics thresholds (`Metalama.Extensions.Metrics` parity -> `SC4249`).
+ */
+export interface CodeMetricsThresholdsSpec {
+  readonly maxLinesOfCode?: number;
+  readonly maxStatements?: number;
+  readonly maxCyclomaticComplexity?: number;
+  readonly maxParameters?: number;
+  readonly maxConstructorDeps?: number;
+}
+
 export interface StaticAspectMeta {
   /**
    * Controls AOT / FTL JIT pipeline specialization on non-command boundaries:
@@ -123,13 +143,15 @@ export interface StaticAspectMeta {
   /**
    * Compile-time hierarchical configuration cascade strategy (`IHierarchicalOptions<T>` equivalent):
    * - `"replace"` (default): higher-specificity binding replaces lower-specificity `factoryArgs`.
-   * - `"merge"`: plain-object `factoryArgs[0]` from lower tiers (`defaultAspects` -> project `fabrics` -> `moduleFabric` -> `inherited` -> `controller` -> `operation`) are recursively merged at compile time.
+   * - `"merge"`: plain-object `factoryArgs[0]` from lower tiers (`defaultAspects` -> project `fabrics` -> `moduleFabric` -> `inherited` -> `controllerFabric` -> `controller` -> `operation`) are recursively merged at compile time.
    */
   readonly optionsStrategy?: StaticAspectOptionsStrategy;
   /** When true, base-class aspect bindings propagate at compile time across `extends` derived classes (`[Inherited]` equivalent). */
   readonly inheritable?: boolean;
   /** Marks this static aspect as experimental; cross-module usage requires `allowExperimental` on the consuming `@Module` (`SC4039`). */
   readonly experimental?: string;
+  /** Audited opt-in for process-local mutable closure state (`SC4051` immutability waiver). */
+  readonly stateful?: StaticAspectStatefulMeta;
 }
 
 export interface AspectContext<Input = unknown, Services extends object = Record<string, unknown>> {
@@ -318,6 +340,7 @@ export interface ModuleFabricVerifyRule {
   readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];
   readonly forbidControllerWriteSql?: boolean;
   readonly forbidUnguardedMutationRoute?: boolean;
+  readonly codeMetrics?: CodeMetricsThresholdsSpec;
   readonly severity?: "error" | "warn";
 }
 
@@ -348,13 +371,50 @@ export interface ModuleFabricWeaveRule {
 
 /**
  * Colocated compile-time Fabric attached to `@Module({ fabric })`, `defineModule({ fabric })`,
- * or `defineFeatureSlice({ fabric })` (Metalama `TypeFabric` / `NamespaceFabric` +
- * `CanOnlyBeUsedFrom` / `CannotBeUsedFrom` equivalent).
+ * or `defineFeatureSlice({ fabric })` (Metalama `NamespaceFabric` + `CanOnlyBeUsedFrom` / `CannotBeUsedFrom` equivalent).
  */
 export interface ModuleFabricSpec {
   readonly importers?: ModuleFabricImporterRule;
   readonly verify?: ModuleFabricVerifyRule;
   readonly weave?: readonly ModuleFabricWeaveRule[];
+}
+
+export interface ControllerFabricVerifyRule {
+  readonly forbidControllerWriteSql?: boolean;
+  readonly forbidUnguardedMutationRoute?: boolean;
+  readonly forbidSyncHeavyMedia?: boolean;
+  readonly requireRouteAuthzAspect?: boolean;
+  readonly routeMethods?: readonly StaticAspectHttpMethod[];
+  readonly requireOperationAspects?: readonly Omit<ModuleFabricVerifyOperationAspectsRule, "targets">[];
+  readonly codeMetrics?: CodeMetricsThresholdsSpec;
+  readonly severity?: "error" | "warn";
+}
+
+export interface ControllerFabricWeaveRule {
+  readonly id?: string;
+  readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;
+  readonly operations?: readonly string[];
+  readonly excludeOperations?: readonly string[];
+  readonly httpMethods?: readonly StaticAspectHttpMethod[];
+  readonly pathPrefixes?: readonly string[];
+  readonly auth?: readonly ("public" | "authenticated" | "permission")[];
+  readonly streaming?: boolean;
+  /** Weave only onto routes satisfying merged `eligibility` without emitting `SC4035` (`AddAspectIfEligible` equivalent). */
+  readonly ifEligible?: boolean;
+  readonly before?: readonly string[];
+  readonly after?: readonly string[];
+  readonly eligibility?: StaticAspectEligibilityMeta;
+  readonly requires?: readonly StaticAspectPrerequisiteSpec[];
+  readonly requireTargetContract?: StaticAspectTargetContractMeta;
+}
+
+/**
+ * Colocated compile-time class-scoped Fabric attached to `@Controller({ fabric })`
+ * (Metalama `TypeFabric` equivalent).
+ */
+export interface ControllerFabricSpec {
+  readonly verify?: ControllerFabricVerifyRule;
+  readonly weave?: readonly ControllerFabricWeaveRule[];
 }
 
 function freezeShallowArray<T>(items: readonly T[] | undefined): readonly T[] | undefined {
@@ -369,6 +429,9 @@ function freezeStaticAspectMeta(meta: StaticAspectMeta): Readonly<StaticAspectMe
     ...(meta.inheritable !== undefined ? { inheritable: meta.inheritable } : {}),
     ...(meta.experimental !== undefined && meta.experimental.trim().length > 0
       ? { experimental: meta.experimental.trim() }
+      : {}),
+    ...(meta.stateful !== undefined && typeof meta.stateful.reason === "string" && meta.stateful.reason.trim().length > 0
+      ? { stateful: Object.freeze({ reason: meta.stateful.reason.trim() }) }
       : {}),
     ...(meta.order !== undefined
       ? {
@@ -647,6 +710,22 @@ export function defineTransitiveModuleFabric(
     ...(verify !== undefined ? { verify } : {}),
     ...(weave !== undefined ? { weave } : {}),
   });
+}
+
+/**
+ * Pure compile-time marker helper declaring a colocated class-level controller Fabric
+ * (`verify`, `weave`) for `@Controller({ fabric })` (Metalama `TypeFabric` equivalent).
+ */
+export function defineControllerFabric(
+  spec: ControllerFabricSpec,
+): Readonly<ControllerFabricSpec> {
+  if (spec === null || typeof spec !== "object" || Array.isArray(spec)) {
+    throw new TypeError("defineControllerFabric requires a static ControllerFabricSpec object");
+  }
+  if (spec.verify === undefined && spec.weave === undefined) {
+    throw new TypeError("defineControllerFabric requires at least one of verify or weave");
+  }
+  return Object.freeze({ ...spec });
 }
 
 export type InferAspectDepValue<TDep> =

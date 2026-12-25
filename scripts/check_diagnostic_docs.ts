@@ -195,6 +195,36 @@ export class AttachEvidenceCommand {}`,
   SC4050: `defineSupacloudConfig({
   imagePresets: [{ name: "avatar", width: 2048, maxWidth: 512 }],
 });`,
+  SC4051: `let invocationCount = 0;
+export const leakyCounterAspect = defineStaticAspect(
+  { effectKind: "observer", role: "telemetry" },
+  async (ctx, next) => {
+    invocationCount += 1; // mutates outer closure state without stateful.reason
+    return await next(ctx);
+  },
+);`,
+  SC4052: `@Controller("/orders")
+export class OrdersController {
+  @Get("/", {
+    suppressDiagnostics: [{ code: "SC4044", reason: "Attempt to suppress non-suppressible tenant cache safety rule" }],
+  })
+  list() { return []; }
+}`,
+  SC4249: `@Controller({
+  path: "/orders",
+  fabric: defineControllerFabric({
+    verify: { codeMetrics: { maxCyclomaticComplexity: 2 } },
+  }),
+})
+export class OrdersController {
+  @Get("/report")
+  report() {
+    const x = Math.random();
+    if (x > 0.8) return "a";
+    if (x > 0.4) return "b";
+    return "c";
+  }
+}`,
   SC4244: `// fabric.verify.forbidSyncHeavyMedia: true
 import sharp from "sharp";
 @Controller("/media")
@@ -1013,6 +1043,9 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4048") return "Align ZModel @@outbox queues, @InfraResource(kind: \"queue\") declarations, @Job({ queue }) consumers, and queueGovernance.externalQueues so no queue is orphaned or misspelled.";
   if (entry.code === "SC4049") return "Align the consuming @Job input CloudEvents data schema with the ZModel outbox table columns and type @pii-redacted fields to accept \"[REDACTED]\" / string.";
   if (entry.code === "SC4050") return "Fix imagePresets names, dimension ceilings (width <= maxWidth, height <= maxHeight), quality (1..100), format/resize/access values, and watermark opacity (0, 1].";
+  if (entry.code === "SC4051") return "Move shared mutable state into an injected DI port via defineInjectableAspect({ deps: [...] }), or declare a non-empty audit justification in stateful: { reason: \"...\" }.";
+  if (entry.code === "SC4052") return "Provide a non-empty audit reason on suppressDiagnostics, suppress only allowlisted hygiene/metrics/naming/warning codes, and remove stale unused suppressions via the remove_diagnostic_suppression quickfix.";
+  if (entry.code === "SC4249") return "Decompose complex modules, controllers, handlers, commands, or jobs so LOC, statement count, cyclomatic complexity, parameter count, and constructor dependency count stay within configured codeMetrics thresholds.";
   if (entry.code === "SC4244") return "Remove synchronous heavy media imports, process_immediately: true, and unbounded inline base64 JSON payloads from controllers; use Rust image-gateway signed URLs or async Media Pipeline / Storage uploads.";
   if (entry.code === "SC4245") return "Declare idempotency: \"required\", explicit timeoutSec, and any required static aspect roles on queue-consuming @Job handlers.";
   if (entry.code === "SC4216") return "Rename the controller, command, job, or route path prefix to conform to the configured fabric namingConventions rule.";

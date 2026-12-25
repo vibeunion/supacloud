@@ -18,6 +18,7 @@ import {
     checkProject,
     compileProject,
     compileOptionsFromConfig,
+    computeApplicationCodeMetrics,
     createContextPack,
     createExecutionContextPack,
     createDiagnosticRepairPlan,
@@ -34,6 +35,7 @@ import {
     formatAspectDiffText,
     generateMultiLangClient,
     inspectApplicationAspects,
+    materializeProjectAspects,
     renderAspectDiffPreview,
     loadSupacloudConfig,
     migrateProject,
@@ -193,7 +195,7 @@ for (const [name, schema] of Object.entries(REMOTE_APP_SCHEMA)) {
 }
 
 export interface AppToolArguments {
-    action: "init" | "generate" | "infer" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "lens" | "doctor" | "fix"
+    action: "init" | "generate" | "infer" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "aspects" | "export-tools" | "context" | "lens" | "doctor" | "fix"
         | "heal" | "smoke" | "upgrade" | "split" | "client-sdk" | "contract-diff" | "sql-prepare" | "schema-diff" | "adopt-sql" | "sync-manifest" | "graduate"
         | "plan" | "build" | "release" | "promote" | keyof typeof REMOTE_APP_ACTIONS;
     migrations_dir?: string;
@@ -252,6 +254,10 @@ export interface AppToolArguments {
     compact?: boolean;
     aspects?: boolean;
     diff?: boolean;
+    materialize?: boolean;
+    strip_config?: boolean;
+    "strip-config"?: boolean;
+    metrics?: boolean;
     markdown?: boolean;
     models?: string;
     promote_candidates?: boolean;
@@ -510,20 +516,22 @@ export const ${prefix}Response = t.Object({});
 
 function aspectScaffold(moduleName: string, name: string): string {
     const prefix = pascalName(name);
-    return `import { defineOperationAspect } from "@supacloud/app/core";
+    return `import { defineStaticAspect } from "@supacloud/app/core";
 
 /**
- * Explicit static operation aspect for ${moduleName}.${camelName(name)}.
- * Keep capabilities minimal, return the actual continuation result unchanged,
- * preserve failures, and never start another transaction or automatic write retry.
+ * Stateless static aspect for ${moduleName}.${camelName(name)} (SC4051 immutable).
+ * Delegate shared mutable state to an injected DI port via defineInjectableAspect,
+ * return the continuation result unchanged, and never start nested transactions.
  */
-export const ${prefix}Aspect = defineOperationAspect({
-    name: ${JSON.stringify(`${moduleName}.${camelName(name)}.aspect`)},
-    capabilities: [],
-    around(context, next) {
-        return next(context);
+export const ${prefix}Aspect = defineStaticAspect(
+    {
+        effectKind: "observer",
+        role: "custom",
     },
-});
+    async (context, next) => {
+        return await next(context);
+    },
+);
 `;
 }
 
@@ -2649,6 +2657,77 @@ function explainController(manifest: AppManifest, module: ModuleNode, index: num
     return lines.join("\n");
 }
 
+async function runAspectsTool(args: AppToolArguments): Promise<ToolResult> {
+    const { root, sourceDir, loadedConfig, result } = await projectCompileConfig(args);
+    const target = args.target?.trim();
+    if (args.metrics === true) {
+        const srcFiles: Array<{ file: string; content: string }> = [];
+        await collectTsFilesRecursive(sourceDir, sourceDir, srcFiles);
+        const report = await computeApplicationCodeMetrics({
+            graph: result.graph,
+            sourceFiles: srcFiles,
+        });
+        const filteredOps = target
+            ? report.operations.filter((op) =>
+                op.module.toLowerCase().includes(target.toLowerCase())
+                || op.name.toLowerCase().includes(target.toLowerCase())
+                || op.ownerClass.toLowerCase().includes(target.toLowerCase()))
+            : report.operations;
+        if (args.format === "json") {
+            return textResult(JSON.stringify(target ? { ...report, operations: filteredOps } : report, null, 2));
+        }
+        const lines = [
+            `AST Code Metrics (modules=${report.modules.length}, classes=${report.classes.length}, operations=${filteredOps.length}, maxCC=${report.totals.maxCyclomaticComplexity}, totalLOC=${report.totals.linesOfCode})`,
+            ...filteredOps.map((op) => `  - [${op.module}] ${op.kind} ${op.name}: LOC=${op.linesOfCode}, stmts=${op.statements}, CC=${op.cyclomaticComplexity}, params=${op.parameters}`),
+        ];
+        return textResult(lines.join("\n"));
+    }
+    if (args.materialize === true) {
+        const stripConfigPolicies = args.strip_config === true || args["strip-config"] === true;
+        const dryRun = args.write !== true || args.dry_run === true;
+        const mat = await materializeProjectAspects({
+            rootDir: sourceDir,
+            projectDir: root,
+            ...(loadedConfig.defaultAspects ? { defaultAspects: loadedConfig.defaultAspects } : {}),
+            ...(loadedConfig.aspectPolicies ? { aspectPolicies: loadedConfig.aspectPolicies } : {}),
+            ...(loadedConfig.aspectRules ? { aspectRules: loadedConfig.aspectRules } : {}),
+            ...(loadedConfig.fabrics ? { fabrics: loadedConfig.fabrics } : {}),
+            stripConfigPolicies,
+            dryRun,
+        });
+        if (args.format === "json") {
+            return textResult(JSON.stringify(mat, null, 2));
+        }
+        const changed = mat.files.filter((f) => f.changed);
+        const lines = [
+            `Aspect Materialization (${mat.dryRun ? "dry-run" : "written"}): ${mat.operationsMaterialized} operation(s), ${changed.length} file(s) changed`,
+            ...changed.map((f) => f.unifiedDiff),
+        ];
+        return textResult(lines.join("\n\n"));
+    }
+    if (args.diff === true) {
+        const report = renderAspectDiffPreview(result.graph, target ? { target } : {});
+        return textResult(
+            args.format === "json"
+                ? JSON.stringify(report, null, 2)
+                : formatAspectDiffText(report),
+        );
+    }
+    const report = inspectApplicationAspects(
+        result.graph,
+        {
+            ...buildGovernanceInspectionOptions(loadedConfig),
+            ...(loadedConfig.aspectPolicies ? { aspectPolicies: loadedConfig.aspectPolicies } : {}),
+        },
+        target,
+    );
+    return textResult(
+        args.format === "json"
+            ? JSON.stringify(report, null, 2)
+            : formatAspectInspectionText(report),
+    );
+}
+
 async function runExplain(args: AppToolArguments): Promise<ToolResult> {
     if (args.aspects === true && args.diff === true) {
         const { result } = await projectCompileConfig(args);
@@ -3281,8 +3360,8 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
     if (request.register_in !== undefined && request.action !== "generate") {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--register-in applies only to app generate");
     }
-    if (request.dry_run !== undefined && request.action !== "generate" && request.action !== "graduate" && request.action !== "heal") {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--dry-run applies only to app generate, app graduate, or app heal");
+    if (request.dry_run !== undefined && request.action !== "generate" && request.action !== "graduate" && request.action !== "heal" && request.action !== "aspects") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--dry-run applies only to app generate, app graduate, app heal, or app aspects");
     }
     if (request.database_url !== undefined && request.action !== "dev" && request.action !== "watch" && request.action !== "smoke") {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--database-url applies only to app dev --profile integration or app smoke");
@@ -3389,6 +3468,7 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         case "check": return runCheck(request);
         case "graph": return runGraph(request);
         case "explain": return runExplain(request);
+        case "aspects": return runAspectsTool(request);
         case "export-tools": return runExportTools(request);
         case "context": return runContext(request);
         case "lens": return runLens(request);
@@ -3449,7 +3529,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
         "Application authoring and delivery. Plan is read-only; build, upload and configure never deploy. Deploy/rollback explicitly activate a release; rollback never downgrades schema.",
         {
             ...REMOTE_APP_SCHEMA,
-            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "heal", "smoke", "upgrade", "split", "client-sdk", "contract-diff", "sql-prepare", "schema-diff", "adopt-sql", "sync-manifest", "graduate",
+            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "aspects", "export-tools", "context", "lens", "doctor", "fix", "heal", "smoke", "upgrade", "split", "client-sdk", "contract-diff", "sql-prepare", "schema-diff", "adopt-sql", "sync-manifest", "graduate",
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
@@ -3465,7 +3545,10 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             with_relations: optional(Type.Boolean(), "[generate slice] Include outgoing FK dropdowns and incoming related child rows UI"),
             compact: optional(Type.Boolean(), "[generate slice] Combine commands/controller/module into one <slug>.feature.ts file for starter ergonomics"),
             aspects: optional(Type.Boolean(), "[explain] Inspect compile-time aspect onion weaving and skipAspects exemptions"),
-            diff: optional(Type.Boolean(), "[explain --aspects] Render Metalama-style before/after woven aspect unified diffs"),
+            diff: optional(Type.Boolean(), "[aspects / explain --aspects] Render Metalama-style before/after woven aspect unified diffs"),
+            materialize: optional(Type.Boolean(), "[aspects] Materialize implicit fabrics/policies into explicit aspects arrays (dry-run unless --write)"),
+            strip_config: optional(Type.Boolean(), "[aspects --materialize] Strip woven fabrics/policies from config and decorator cascades"),
+            metrics: optional(Type.Boolean(), "[aspects] Compute deterministic AST code metrics (LOC, statements, cyclomatic complexity, parameters, deps)"),
             markdown: optional(Type.Boolean(), "[verify] Render a PR-ready Markdown governance scorecard"),
             promote_candidates: optional(Type.Boolean(), "[graduate] Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order"),
             zmodel: optional(Type.String(), "[generate slice/schema-diff/adopt-sql] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
@@ -3539,7 +3622,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
     );
 }
 
-const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "explain", "context", "doctor", "fix", "heal", "smoke", "split", "schema-diff", "graduate"] as const;
+const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "explain", "aspects", "context", "doctor", "fix", "heal", "smoke", "split", "schema-diff", "graduate"] as const;
 
 /**
  * Promotes the single-entry development verbs to top-level commands so an AI or
@@ -3557,7 +3640,11 @@ export function registerAppAliases(server: ToolServer): void {
         with_relations: optional(Type.Boolean(), "[generate slice] Include outgoing FK dropdowns and incoming related child rows UI"),
         compact: optional(Type.Boolean(), "[generate slice] Combine commands/controller/module into one <slug>.feature.ts file"),
         aspects: optional(Type.Boolean(), "[explain] Inspect compile-time aspect onion weaving and skipAspects exemptions"),
-        diff: optional(Type.Boolean(), "[explain --aspects] Render Metalama-style before/after woven aspect unified diffs"),
+        diff: optional(Type.Boolean(), "[aspects / explain --aspects] Render Metalama-style before/after woven aspect unified diffs"),
+        materialize: optional(Type.Boolean(), "[aspects] Materialize implicit fabrics/policies into explicit aspects arrays"),
+        strip_config: optional(Type.Boolean(), "[aspects --materialize] Strip woven fabrics/policies from config and decorator cascades"),
+        "strip-config": optional(Type.Boolean(), "[aspects --materialize] CLI alias of strip_config"),
+        metrics: optional(Type.Boolean(), "[aspects] Compute deterministic AST code metrics"),
         markdown: optional(Type.Boolean(), "[verify] Render a PR-ready Markdown governance scorecard"),
         promote_candidates: optional(Type.Boolean(), "[graduate] Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order"),
         "promote-candidates": optional(Type.Boolean(), "[graduate] CLI alias of promote_candidates"),

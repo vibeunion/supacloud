@@ -42,7 +42,7 @@ test("feature preview and apply share a complete, non-overwriting plan", async (
     expect(await readdir(root)).toEqual(["src"]);
 });
 
-test("aspect generation creates an explicit defineOperationAspect slice", async () => {
+test("aspect generation creates an explicit defineStaticAspect slice", async () => {
     const root = await fixture();
     const res = data(await runAppTool({
         action: "generate",
@@ -55,8 +55,76 @@ test("aspect generation creates an explicit defineOperationAspect slice", async 
     expect(res).toMatchObject({ ok: true, written: true });
     expect(res.changes[0]?.path).toBe("src/features/orders/aspects/audit-timing.aspect.ts");
     const generated = await readFile(join(root, res.changes[0]!.path), "utf8");
-    expect(generated).toContain("defineOperationAspect");
-    expect(generated).toContain("capabilities: []");
+    expect(generated).toContain("defineStaticAspect");
+    expect(generated).toContain('effectKind: "observer"');
+    expect(generated).not.toContain("defineOperationAspect");
+});
+
+test("app aspects inspects woven onion order, diff preview, AST code metrics, and dry-run materialization", async () => {
+    const root = await fixture();
+    await mkdir(join(root, "src"), { recursive: true });
+    await symlink(join(import.meta.dir, "../../../node_modules"), join(root, "node_modules"), "dir");
+    await writeFile(
+        join(root, "tsconfig.json"),
+        JSON.stringify({
+            compilerOptions: {
+                experimentalDecorators: true,
+                strict: true,
+                skipLibCheck: true,
+                module: "ESNext",
+                moduleResolution: "bundler",
+                target: "ES2022",
+                noEmit: true,
+                paths: {
+                    "@supacloud/app": [join(import.meta.dir, "../../../../app/src/index.ts")],
+                    "@supacloud/app/core": [join(import.meta.dir, "../../../../app/src/core.ts")],
+                },
+            },
+            include: ["src/**/*.ts"],
+        }),
+    );
+    await writeFile(
+        join(root, "src/orders.module.ts"),
+        `import { Controller, Get, Module, defineControllerFabric } from "@supacloud/app";
+import { defineStaticAspect } from "@supacloud/app/core";
+export const traceAspect = defineStaticAspect({ effectKind: "observer", role: "telemetry" }, async (ctx, next) => next(ctx));
+@Controller({
+  path: "/orders",
+  fabric: defineControllerFabric({
+    weave: [{ id: "ctrl-trace", aspect: traceAspect }],
+  }),
+})
+export class OrdersController {
+  @Get("/")
+  list() { return []; }
+}
+@Module({ name: "orders", tags: ["type:feature"], controllers: [OrdersController] })
+export class OrdersModule {}
+`,
+    );
+
+    const inspected = JSON.parse((await runAppTool({ action: "aspects", root, format: "json" })).content[0]!.text) as {
+        operations: Array<{ operation: string; policyAspects?: string[] }>;
+    };
+    expect(inspected.operations[0]?.operation).toBe("GET /orders");
+    expect(inspected.operations[0]?.policyAspects).toContain("traceAspect");
+
+    const diffRes = JSON.parse((await runAppTool({ action: "aspects", root, diff: true, format: "json" })).content[0]!.text) as {
+        entries: Array<{ hasWovenAspects: boolean }>;
+    };
+    expect(diffRes.entries[0]?.hasWovenAspects).toBe(true);
+
+    const metricsRes = JSON.parse((await runAppTool({ action: "aspects", root, metrics: true, format: "json" })).content[0]!.text) as {
+        totals: { maxCyclomaticComplexity: number };
+    };
+    expect(metricsRes.totals.maxCyclomaticComplexity).toBeGreaterThanOrEqual(1);
+
+    const matRes = JSON.parse((await runAppTool({ action: "aspects", root, materialize: true, strip_config: true, format: "json" })).content[0]!.text) as {
+        dryRun: boolean;
+        operationsMaterialized: number;
+    };
+    expect(matRes.dryRun).toBe(true);
+    expect(matRes.operationsMaterialized).toBe(1);
 });
 
 test("feature generation refuses guessed governance and overwrites", async () => {

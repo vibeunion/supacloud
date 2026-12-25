@@ -14,7 +14,7 @@ import type {
 import { dirname, relative, sep } from "node:path";
 import { resolveModuleBoundaries } from "./profiles";
 import { findClosestMatch } from "./util";
-import { collectModuleConsumers, collectModuleWovenAspects, dependencyFlags, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn, type ModuleFabricAccessEdge } from "./di-resolution";
+import { collectModuleConsumers, collectModuleWovenAspects, dependencyFlags, expandCanonicalTokenAliases, moduleDependencies, exportedProviders, resolveDependency, scopeCanDependOn, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute, validateFeatureSpec } from "./feature";
 import { validateInfraOperationContracts } from "./infra-governance";
 import { validateRebacOperationContracts } from "./rebac-governance";
@@ -269,6 +269,14 @@ COMPILER_DIAGNOSTIC_CODES["invalid-image-preset"] = {
   code: "SC4050",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4050`,
 };
+COMPILER_DIAGNOSTIC_CODES["aspect-mutable-closure-state"] = {
+  code: "SC4051",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4051`,
+};
+COMPILER_DIAGNOSTIC_CODES["invalid-or-stale-diagnostic-suppression"] = {
+  code: "SC4052",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4052`,
+};
 COMPILER_DIAGNOSTIC_CODES["arch-require-naming-convention"] = {
   code: "SC4216",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4216`,
@@ -300,6 +308,10 @@ COMPILER_DIAGNOSTIC_CODES["arch-forbid-sync-heavy-media"] = {
 COMPILER_DIAGNOSTIC_CODES["arch-require-queue-governance"] = {
   code: "SC4245",
   docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4245`,
+};
+COMPILER_DIAGNOSTIC_CODES["arch-code-metrics-threshold"] = {
+  code: "SC4249",
+  docsUrl: `${COMPILER_ERROR_DOCS_PREFIX}SC4249`,
 };
 COMPILER_DIAGNOSTIC_CODES["contract-unknown-field"] = {
   code: "SC6014",
@@ -1620,25 +1632,28 @@ export function validateGraph(
 
   // Angular Ivy-style Tree-Shaking: Detect unreferenced root providers
   const referencedTokens = new Set<string>();
+  const markReferenced = (token: string) => {
+    for (const alias of expandCanonicalTokenAliases(token)) referencedTokens.add(alias);
+  };
   for (const mod of graph.modules) {
-    for (const exp of mod.exports) referencedTokens.add(exp);
+    for (const exp of mod.exports) markReferenced(exp);
     for (const ctrl of mod.controllers) {
-      for (const d of ctrl.deps ?? []) referencedTokens.add(d);
-      for (const d of ctrl.optionalDeps ?? []) referencedTokens.add(d);
-      for (const d of ctrl.selfDeps ?? []) referencedTokens.add(d);
-      for (const d of ctrl.skipSelfDeps ?? []) referencedTokens.add(d);
-      for (const d of ctrl.hostDeps ?? []) referencedTokens.add(d);
+      for (const d of ctrl.deps ?? []) markReferenced(d);
+      for (const d of ctrl.optionalDeps ?? []) markReferenced(d);
+      for (const d of ctrl.selfDeps ?? []) markReferenced(d);
+      for (const d of ctrl.skipSelfDeps ?? []) markReferenced(d);
+      for (const d of ctrl.hostDeps ?? []) markReferenced(d);
     }
     for (const p of mod.providers) {
-      for (const d of p.deps ?? []) referencedTokens.add(d);
-      for (const d of p.optionalDeps ?? []) referencedTokens.add(d);
-      for (const d of p.selfDeps ?? []) referencedTokens.add(d);
-      for (const d of p.skipSelfDeps ?? []) referencedTokens.add(d);
-      for (const d of p.hostDeps ?? []) referencedTokens.add(d);
-      if (p.useExisting) referencedTokens.add(p.useExisting);
+      for (const d of p.deps ?? []) markReferenced(d);
+      for (const d of p.optionalDeps ?? []) markReferenced(d);
+      for (const d of p.selfDeps ?? []) markReferenced(d);
+      for (const d of p.skipSelfDeps ?? []) markReferenced(d);
+      for (const d of p.hostDeps ?? []) markReferenced(d);
+      if (p.useExisting) markReferenced(p.useExisting);
     }
     for (const aspect of collectModuleWovenAspects(mod)) {
-      for (const d of aspect.deps ?? []) referencedTokens.add(d);
+      for (const d of aspect.deps ?? []) markReferenced(d);
     }
   }
 

@@ -5,14 +5,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, emitPolicyRls, emitSoftDeleteProjection, PolicyRlsError } from "@supacloud/db";
 import { analyzeProject } from "./analyze";
 import { formatAspectDiffText, renderAspectDiffPreview } from "./aspect-diff";
+import { scanAspectImmutability } from "./aspect-immutability";
 import { lintArchitectureRules, type SourceTextFile } from "./architecture-governance";
 import { classifyAspectPipelineExecutionMode } from "./aspect-testing";
-import { compileOptionsFromConfig, loadSupacloudConfig, lowerModuleFabricsFromGraph } from "./config";
+import { computeApplicationCodeMetrics } from "./code-metrics";
+import { compileOptionsFromConfig, loadSupacloudConfig, lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph } from "./config";
 import { renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { resolveDefaultAspects } from "./default-aspects";
 import { canonical } from "./delivery-files";
+import { applyDiagnosticSuppressions, graphHasDiagnosticSuppressions } from "./diagnostic-suppressions";
 import { createEditorCodeActions, toEditorDiagnostics } from "./diagnostics";
 import { applyDiagnosticFix } from "./fixes";
 import { createDependencyGraphCache } from "./incremental";
@@ -321,6 +324,7 @@ const BUILTIN_ASPECT_COMPLETIONS = [
   { label: "defineInjectableAspectFactory", detail: "@supacloud/app · Compile-time parameterized static DI aspect factory" },
   { label: "defineModuleFabric", detail: "@supacloud/app · Colocated module importers/verify/weave fabric" },
   { label: "defineTransitiveModuleFabric", detail: "@supacloud/app · Transitive SDK/platform module fabric propagated to importers" },
+  { label: "defineControllerFabric", detail: "@supacloud/app · Colocated controller verify/weave TypeFabric" },
   { label: "injectableReadCacheAspect", detail: "@supacloud/app/aspects · Static DI-backed [Cache] factory injecting READ_CACHE_STORE" },
   { label: "injectableCacheInvalidationAspect", detail: "@supacloud/app/aspects · Static DI-backed [InvalidateCache] factory injecting READ_CACHE_STORE" },
   { label: "injectableRateLimitAspect", detail: "@supacloud/app/aspects · Static DI-backed rate limiter injecting RATE_LIMIT_STORE" },
@@ -570,42 +574,55 @@ export class SupaCloudLanguageServer {
     }
     const catalog = await this.loadOptionalCatalog(analyzeRoot);
     const loweredModFabrics = lowerModuleFabricsFromGraph(graph);
+    const loweredCtrlFabrics = lowerControllerFabricsFromGraph(graph);
     const existingRuleIds = new Set((projectOptions?.architectureRules ?? []).map((r) => r.id));
-    const combinedArchRules = [
-      ...(projectOptions?.architectureRules ?? []),
-      ...loweredModFabrics.architectureRules.filter((r) => !existingRuleIds.has(r.id)),
-    ];
-    if (combinedArchRules.length > 0) {
-      const sourceFiles: SourceTextFile[] = [];
-      const seenRel = new Set<string>();
-      for (const [absFile, content] of buffers.entries()) {
-        const rel = relative(analyzeRoot, absFile).replaceAll("\\", "/");
-        if (rel !== "" && !rel.startsWith("..")) {
+    const combinedArchRules = [...(projectOptions?.architectureRules ?? [])];
+    for (const r of [...loweredModFabrics.architectureRules, ...loweredCtrlFabrics.architectureRules]) {
+      if (!existingRuleIds.has(r.id)) {
+        existingRuleIds.add(r.id);
+        combinedArchRules.push(r);
+      }
+    }
+    const sourceFiles: SourceTextFile[] = [];
+    const seenRel = new Set<string>();
+    for (const [absFile, content] of buffers.entries()) {
+      const rel = relative(analyzeRoot, absFile).replaceAll("\\", "/");
+      if (rel !== "" && !rel.startsWith("..")) {
+        seenRel.add(rel);
+        sourceFiles.push({ file: rel, content });
+      }
+    }
+    for (const mod of graph.modules) {
+      for (const rel of [
+        mod.file,
+        ...mod.providers.map((p) => p.file),
+        ...mod.controllers.map((c) => c.file),
+        ...mod.commands.flatMap((cmd) => (cmd.file ? [cmd.file] : [])),
+        ...(mod.jobs ?? []).flatMap((j) => (j.file ? [j.file] : [])),
+      ]) {
+        if (seenRel.has(rel)) continue;
+        const abs = resolve(analyzeRoot, rel);
+        if (existsSync(abs)) {
           seenRel.add(rel);
-          sourceFiles.push({ file: rel, content });
+          sourceFiles.push({ file: rel, content: await readFile(abs, "utf8") });
         }
       }
-      for (const mod of graph.modules) {
-        for (const rel of [
-          mod.file,
-          ...mod.providers.map((p) => p.file),
-          ...mod.controllers.map((c) => c.file),
-          ...mod.commands.flatMap((cmd) => (cmd.file ? [cmd.file] : [])),
-        ]) {
-          if (seenRel.has(rel)) continue;
-          const abs = resolve(analyzeRoot, rel);
-          if (existsSync(abs)) {
-            seenRel.add(rel);
-            sourceFiles.push({ file: rel, content: await readFile(abs, "utf8") });
-          }
-        }
-      }
+    }
+    if (sourceFiles.length > 0) {
+      diags.push(...(await scanAspectImmutability(sourceFiles)));
+    }
+    if (combinedArchRules.length > 0) {
+      const hasCodeMetricsRule = combinedArchRules.some((r) => r.kind === "code-metrics");
+      const codeMetricsReport = hasCodeMetricsRule
+        ? await computeApplicationCodeMetrics({ graph, sourceFiles })
+        : undefined;
       diags.push(
         ...lintArchitectureRules({
           graph,
           rules: combinedArchRules,
           sourceFiles,
           ...(catalog ? { catalog } : {}),
+          ...(codeMetricsReport ? { codeMetricsReport } : {}),
         }),
       );
     }
@@ -741,7 +758,39 @@ export class SupaCloudLanguageServer {
         : { strict: true },
     );
     const deepDiagnostics = await this.runDeepDiagnostics(graph, analyzeRoot, buffers, projectOptions);
-    const combined = [...(graph.diagnostics ?? []), ...woven.diagnostics, ...validationDiagnostics, ...deepDiagnostics];
+    let combined: Diagnostic[] = [...(graph.diagnostics ?? []), ...woven.diagnostics, ...validationDiagnostics, ...deepDiagnostics];
+    if (graphHasDiagnosticSuppressions(graph)) {
+      const suppFiles: SourceTextFile[] = [];
+      const seenSupp = new Set<string>();
+      for (const [absFile, content] of buffers.entries()) {
+        const rel = relative(analyzeRoot, absFile).replaceAll("\\", "/");
+        if (rel !== "" && !rel.startsWith("..")) {
+          seenSupp.add(rel);
+          suppFiles.push({ file: rel, content });
+        }
+      }
+      for (const mod of graph.modules) {
+        for (const rel of [
+          mod.file,
+          ...mod.controllers.map((c) => c.file),
+          ...mod.commands.flatMap((cmd) => (cmd.file ? [cmd.file] : [])),
+          ...(mod.jobs ?? []).flatMap((j) => (j.file ? [j.file] : [])),
+        ]) {
+          if (seenSupp.has(rel)) continue;
+          const abs = resolve(analyzeRoot, rel);
+          if (existsSync(abs)) {
+            seenSupp.add(rel);
+            suppFiles.push({ file: rel, content: await readFile(abs, "utf8") });
+          }
+        }
+      }
+      combined = await applyDiagnosticSuppressions({
+        graph,
+        diagnostics: combined,
+        sourceFiles: suppFiles,
+        strict: projectOptions?.strict ?? false,
+      });
+    }
     this.cachedAnalysis = { rootDir: analyzeRoot, graph, diagnostics: combined };
     return this.cachedAnalysis;
   }

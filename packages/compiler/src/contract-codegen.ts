@@ -12,10 +12,12 @@ export type ContractFieldPrimitiveKind =
   | "unknown";
 
 export interface ContractTargetBinding {
-  /** Optional module name narrowing `route` or `job` lookup. */
+  /** Optional module name narrowing `route`, `command`, or `job` lookup. */
   readonly module?: string;
   /** Target HTTP route operation (`"POST /orders"` or `"/orders"`) whose TypeBox input/output schemas verify contract paths and types at compile time. */
   readonly route?: string;
+  /** Target `@Command` name or class name whose TypeBox input/output schemas (or bound HTTP route schemas) verify contract paths and types at compile time. */
+  readonly command?: string;
   /** Target `@Job` name or class name whose TypeBox input/output schemas verify contract paths and types at compile time. */
   readonly job?: string;
 }
@@ -948,14 +950,15 @@ export function validateContractsAgainstGraph(
 
   for (const spec of specs) {
     const target = spec.target;
-    if (!target || (!target.route && !target.job)) continue;
-    if (target.route && target.job) {
+    if (!target || (!target.route && !target.command && !target.job)) continue;
+    const boundCount = [target.route, target.command, target.job].filter(Boolean).length;
+    if (boundCount > 1) {
       diagnostics.push({
         severity: "error",
         code: "contract-invalid-rule",
         ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
         file: "supacloud.config.ts",
-        message: `Contract validator "${spec.name}" cannot bind both target.route and target.job simultaneously.`,
+        message: `Contract validator "${spec.name}" must bind exactly one of target.route, target.command, or target.job.`,
       });
       continue;
     }
@@ -1047,6 +1050,67 @@ export function validateContractsAgainstGraph(
           collectSchemaPathTypes(s, "", postTable);
         }
       }
+    } else if (target.command) {
+      const needle = target.command.trim();
+      let matchedMod: ApplicationGraph["modules"][number] | undefined;
+      let matchedCmd: ApplicationGraph["modules"][number]["commands"][number] | undefined;
+      for (const mod of candidateModules) {
+        for (const cmd of mod.commands) {
+          if (cmd.name === needle || cmd.className === needle) {
+            matchedMod = mod;
+            matchedCmd = cmd;
+            break;
+          }
+        }
+        if (matchedCmd) break;
+      }
+      if (!matchedCmd || !matchedMod) {
+        diagnostics.push({
+          severity: "error",
+          code: "contract-invalid-rule",
+          ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+          file: "supacloud.config.ts",
+          message: `Contract validator "${spec.name}" target.command "${needle}"${target.module ? ` in module "${target.module}"` : ""} does not match any @Command in the application graph.`,
+        });
+        continue;
+      }
+      diagFile = matchedCmd.file ?? matchedMod.file;
+      const cmdInSchema = resolveExpandedSchema(matchedCmd.schemaImports, matchedCmd.input, false);
+      const cmdOutSchema = resolveExpandedSchema(matchedCmd.schemaImports, matchedCmd.output, false);
+      if (cmdInSchema) {
+        hasPreSchema = true;
+        collectSchemaPathTypes(cmdInSchema, "", preTable);
+      }
+      if (cmdOutSchema) {
+        hasPostSchema = true;
+        collectSchemaPathTypes(cmdOutSchema, "", postTable);
+      }
+      if (!hasPreSchema || !hasPostSchema) {
+        for (const ctrl of matchedMod.controllers) {
+          for (const route of ctrl.routes) {
+            if (route.command !== matchedCmd.name && route.command !== matchedCmd.className) continue;
+            if (!hasPreSchema && route.body) {
+              const bSchema = resolveExpandedSchema(ctrl.schemaImports, route.body, route.schemaKinds?.body === "opaque");
+              if (bSchema) {
+                hasPreSchema = true;
+                collectSchemaPathTypes(bSchema, "", preTable);
+              }
+            }
+            if (!hasPostSchema) {
+              const rSymbols: string[] = [];
+              if (route.response) rSymbols.push(route.response);
+              if (route.responses) rSymbols.push(...Object.values(route.responses));
+              for (const sym of rSymbols) {
+                const s = resolveExpandedSchema(ctrl.schemaImports, sym, route.schemaKinds?.response === "opaque");
+                if (s) {
+                  hasPostSchema = true;
+                  collectSchemaPathTypes(s, "", postTable);
+                }
+              }
+            }
+          }
+        }
+      }
     } else if (target.job) {
       const needle = target.job.trim();
       let matchedJob: NonNullable<ApplicationGraph["modules"][number]["jobs"]>[number] | undefined;
@@ -1084,7 +1148,11 @@ export function validateContractsAgainstGraph(
       }
     }
 
-    const targetDesc = target.route ? `route "${target.route}"` : `job "${target.job}"`;
+    const targetDesc = target.route
+      ? `route "${target.route}"`
+      : target.command
+        ? `command "${target.command}"`
+        : `job "${target.job}"`;
     for (const rule of spec.fields) {
       if (!PATH_RE.test(rule.path)) continue;
       const phase = rule.phase ?? "precondition";

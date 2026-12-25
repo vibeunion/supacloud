@@ -8,9 +8,9 @@ import {
   extractStaticAspectMetadataForSpec,
   type ExtractedStaticAspectMetadata,
 } from "./aspect-metadata-ast";
-import { lowerModuleFabricsFromGraph } from "./config";
+import { lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph } from "./config";
 import { canonical } from "./delivery-files";
-import { collectModuleWovenAspects } from "./di-resolution";
+import { collectModuleWovenAspects, expandCanonicalTokenAliases } from "./di-resolution";
 import { featureTransitionForRoute } from "./feature";
 import type {
   ApplicationGraph,
@@ -353,7 +353,9 @@ async function resolveSpecToAspectRef(
   const isOwnModuleFabric = origin.kind === "policy" && Boolean(origin.fabricId?.startsWith("module:"));
   const isTransitiveModuleFabric =
     origin.kind === "policy" && Boolean(origin.fabricId?.startsWith("transitive-module:"));
-  const isAnyModuleFabric = isOwnModuleFabric || isTransitiveModuleFabric;
+  const isControllerFabric =
+    origin.kind === "policy" && Boolean(origin.fabricId?.startsWith("controller:"));
+  const isAnyModuleFabric = isOwnModuleFabric || isTransitiveModuleFabric || isControllerFabric;
   const originDiagFile = origin.kind === "policy" && origin.sourceFile ? origin.sourceFile : "supacloud.config.ts";
   const label = origin.kind === "default"
     ? `defaultAspects.${origin.boundary}`
@@ -361,9 +363,11 @@ async function resolveSpecToAspectRef(
       ? `module "${origin.fabricId!.slice("module:".length)}" fabric policy "${origin.policyId}" (${origin.target})`
       : isTransitiveModuleFabric
         ? `transitive module "${origin.fabricId!.slice("transitive-module:".length)}" fabric policy "${origin.policyId}" (${origin.target})`
-        : origin.fabricId
-          ? `fabrics "${origin.fabricId}" policy "${origin.policyId}" (${origin.target})`
-          : `aspectPolicies "${origin.policyId}" (${origin.target})`;
+        : isControllerFabric
+          ? `controller "${origin.fabricId!.slice("controller:".length)}" fabric policy "${origin.policyId}" (${origin.target})`
+          : origin.fabricId
+            ? `fabrics "${origin.fabricId}" policy "${origin.policyId}" (${origin.target})`
+            : `aspectPolicies "${origin.policyId}" (${origin.target})`;
   const provenance: Pick<AspectRefNode, "binding" | "declaredBy" | "policyId" | "fabricId"> =
     origin.kind === "default"
       ? { binding: "default", declaredBy: "defaultAspects" }
@@ -381,18 +385,25 @@ async function resolveSpecToAspectRef(
               policyId: origin.policyId,
               fabricId: origin.fabricId!,
             }
-          : origin.fabricId
+          : isControllerFabric
             ? {
                 binding: "policy",
-                declaredBy: "fabrics",
+                declaredBy: "controllerFabric",
                 policyId: origin.policyId,
-                fabricId: origin.fabricId,
+                fabricId: origin.fabricId!,
               }
-            : {
-                binding: "policy",
-                declaredBy: "aspectPolicies",
-                policyId: origin.policyId,
-              };
+            : origin.fabricId
+              ? {
+                  binding: "policy",
+                  declaredBy: "fabrics",
+                  policyId: origin.policyId,
+                  fabricId: origin.fabricId,
+                }
+              : {
+                  binding: "policy",
+                  declaredBy: "aspectPolicies",
+                  policyId: origin.policyId,
+                };
 
   const name = spec.name.trim();
   const from = spec.from.trim();
@@ -1331,7 +1342,7 @@ function deepMergeJsonObjects(base: JsonPlainObject, override: JsonPlainObject):
   return out;
 }
 
-type AspectSpecificityTier = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+type AspectSpecificityTier = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 interface TierAspectOccurrence {
   readonly tier: AspectSpecificityTier;
@@ -1451,7 +1462,8 @@ async function weaveAspects(
   const tier1Policies = eligibleMatchedPolicies.filter(
     (e) =>
       !e.policy.fabricId?.startsWith("module:")
-      && !e.policy.fabricId?.startsWith("transitive-module:"),
+      && !e.policy.fabricId?.startsWith("transitive-module:")
+      && !e.policy.fabricId?.startsWith("controller:"),
   );
   const tier2TransitivePolicies = eligibleMatchedPolicies.filter((e) =>
     Boolean(e.policy.fabricId?.startsWith("transitive-module:")),
@@ -1459,11 +1471,14 @@ async function weaveAspects(
   const tier3ModulePolicies = eligibleMatchedPolicies.filter((e) =>
     Boolean(e.policy.fabricId?.startsWith("module:")),
   );
+  const tier5ControllerFabricPolicies = eligibleMatchedPolicies.filter((e) =>
+    Boolean(e.policy.fabricId?.startsWith("controller:")),
+  );
 
   const conflictMeta = COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"];
   const detectSameTierPolicyConflicts = (
     entries: readonly ResolvedPolicyEntry[],
-    tierKind: "project" | "transitive-module" | "own-module",
+    tierKind: "project" | "transitive-module" | "own-module" | "own-controller",
   ): Set<string> => {
     const conflictedNames = new Set<string>();
     const seen = new Map<string, { policyId: string; argsKey?: string }>();
@@ -1477,17 +1492,18 @@ async function weaveAspects(
             ? ` (args: ${first.argsKey ?? "none"} vs ${currArgsKey ?? "none"})`
             : "";
         const conflictFile =
-          tierKind === "own-module"
-            ? fallbackFile
-            : tierKind === "transitive-module"
-              ? (entry.policy.fabricId ? (moduleFileByFabricId.get(entry.policy.fabricId) ?? fallbackFile) : fallbackFile)
-              : "supacloud.config.ts";
+          tierKind === "own-module" || tierKind === "own-controller" || tierKind === "transitive-module"
+            ? (entry.policy.fabricId ? (moduleFileByFabricId.get(entry.policy.fabricId) ?? fallbackFile) : fallbackFile)
+            : "supacloud.config.ts";
         const targetModName =
           entry.policy.fabricId?.startsWith("module:")
             ? entry.policy.fabricId.slice("module:".length)
             : entry.policy.fabricId?.startsWith("transitive-module:")
               ? entry.policy.fabricId.slice("transitive-module:".length)
               : undefined;
+        const targetCtrlName = entry.policy.fabricId?.startsWith("controller:")
+          ? entry.policy.fabricId.slice("controller:".length).split(".")[1]
+          : undefined;
         diagnostics.push({
           severity: "error",
           code: "aspect-policy-conflict",
@@ -1503,6 +1519,7 @@ async function weaveAspects(
                 policyId: entry.policy.id,
                 fabricId: entry.policy.fabricId,
                 ...(targetModName !== undefined ? { targetModule: targetModName } : {}),
+                ...(targetCtrlName !== undefined ? { targetController: targetCtrlName } : {}),
               }
             : {
                 type: "remove_aspect_policy",
@@ -1523,15 +1540,17 @@ async function weaveAspects(
   const tier1Conflicts = detectSameTierPolicyConflicts(tier1Policies, "project");
   const tier2Conflicts = detectSameTierPolicyConflicts(tier2TransitivePolicies, "transitive-module");
   const tier3Conflicts = detectSameTierPolicyConflicts(tier3ModulePolicies, "own-module");
+  const tier5Conflicts = detectSameTierPolicyConflicts(tier5ControllerFabricPolicies, "own-controller");
 
-  // 7-tier specificity cascade:
+  // 8-tier specificity cascade:
   // Tier 0: defaultAspects
   // Tier 1: project fabrics / aspectPolicies
   // Tier 2: imported SDK/platform TransitiveModuleFabric (`transitive-module:<mod>`)
   // Tier 3: own colocated @Module({ fabric }) (`module:<mod>`)
   // Tier 4: base-class inherited aspects
-  // Tier 5: @Controller({ aspects })
-  // Tier 6: operation-explicit @Get/@Post/@Command/@Job
+  // Tier 5: colocated @Controller({ fabric }) (`controller:<mod>.<ctrl>`)
+  // Tier 6: @Controller({ aspects })
+  // Tier 7: operation-explicit @Get/@Post/@Command/@Job
   const activeExplicit = (explicit ?? []).filter((ref) => !skipSet.has(ref.name));
   const allOccurrences: TierAspectOccurrence[] = [
     ...defaults
@@ -1543,12 +1562,13 @@ async function weaveAspects(
     ...activeExplicit
       .filter((ref) => ref.declaredBy === "inherited")
       .map((ref): TierAspectOccurrence => ({ tier: 4, ref })),
+    ...tier5ControllerFabricPolicies.map((e): TierAspectOccurrence => ({ tier: 5, ref: e.ref, policy: e.policy })),
     ...activeExplicit
       .filter((ref) => ref.declaredBy === "controller")
-      .map((ref): TierAspectOccurrence => ({ tier: 5, ref })),
+      .map((ref): TierAspectOccurrence => ({ tier: 6, ref })),
     ...activeExplicit
       .filter((ref) => ref.declaredBy !== "inherited" && ref.declaredBy !== "controller")
-      .map((ref): TierAspectOccurrence => ({ tier: 6, ref })),
+      .map((ref): TierAspectOccurrence => ({ tier: 7, ref })),
   ];
   if (allOccurrences.length === 0) return undefined;
 
@@ -1568,7 +1588,8 @@ async function weaveAspects(
     const hasSameTierConflict =
       (maxTier === 1 && tier1Conflicts.has(name))
       || (maxTier === 2 && tier2Conflicts.has(name))
-      || (maxTier === 3 && tier3Conflicts.has(name));
+      || (maxTier === 3 && tier3Conflicts.has(name))
+      || (maxTier === 5 && tier5Conflicts.has(name));
     if (hasSameTierConflict) {
       for (const conflictOcc of maxTierOccs) {
         selectedWinnerSet.add(conflictOcc);
@@ -1756,15 +1777,18 @@ export async function resolveDefaultAspects(
   const commandSpecs = defaultAspects?.command ?? [];
   const jobSpecs = defaultAspects?.job ?? [];
   const loweredModuleFabrics = lowerModuleFabricsFromGraph(graph);
+  const loweredControllerFabrics = lowerControllerFabricsFromGraph(graph);
   const existingPolicyIds = new Set((aspectPolicies ?? []).map((p) => p.id));
   const policies: readonly AspectPolicyConfig[] = [
     ...(aspectPolicies ?? []),
     ...loweredModuleFabrics.aspectPolicies.filter((p) => !existingPolicyIds.has(p.id)),
+    ...loweredControllerFabrics.aspectPolicies.filter((p) => !existingPolicyIds.has(p.id)),
   ];
   const moduleFileByFabricId = new Map<string, string>(
     graph.modules.flatMap((m): Array<[string, string]> => [
       [`module:${m.name}`, m.file],
       [`transitive-module:${m.name}`, m.file],
+      ...m.controllers.map((c): [string, string] => [`controller:${m.name}.${c.className}`, c.file]),
     ]),
   );
   const hasAspectRules = aspectRules !== undefined && Object.keys(aspectRules).length > 0;
@@ -1988,8 +2012,14 @@ export async function resolveDefaultAspects(
         const hydratedExplicit = route.aspects
           ? await Promise.all(route.aspects.map((ref) => hydrateExplicitAspectRef(ref, projectRoot, rootDir, metaCache)))
           : undefined;
-        const matchedPolicies = resolvedPolicies.filter((entry) =>
-          matchesAspectPolicy(entry.policy, {
+        const matchedPolicies = resolvedPolicies.filter((entry) => {
+          if (
+            entry.policy.fabricId?.startsWith("controller:")
+            && entry.policy.fabricId !== `controller:${mod.name}.${ctrl.className}`
+          ) {
+            return false;
+          }
+          return matchesAspectPolicy(entry.policy, {
             target: "route",
             moduleName: mod.name,
             moduleTags,
@@ -1999,8 +2029,8 @@ export async function resolveDefaultAspects(
             effectiveAuth,
             transactional: isTransactionalRoute,
             streaming: isStreamingRoute,
-          }),
-        );
+          });
+        });
         const woven = await weaveAspects(
           resolvedRouteDefaults,
           matchedPolicies,
@@ -2175,7 +2205,7 @@ export async function resolveDefaultAspects(
   }));
 
   // Merge any external DI tokens referenced by newly woven aspects into graph.externalTokens
-  const providedTokens = new Set(modules.flatMap((m) => m.providers.map((p) => p.token)));
+  const providedTokens = new Set(modules.flatMap((m) => m.providers.flatMap((p) => expandCanonicalTokenAliases(p.token))));
   const externalSet = new Set(graph.externalTokens);
   for (const mod of modules) {
     for (const aspect of collectModuleWovenAspects(mod)) {

@@ -10,7 +10,7 @@ export {
 } from "./decorators";
 export type {
   AspectSkipDeclaration,
-  CanActivateFn, CommandOptions, ControllerOptions, InfraResourceOptions,
+  CanActivateFn, CommandOptions, ControllerOptions, DiagnosticSuppressionDeclaration, InfraResourceOptions,
   EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteAuth, RouteOptions, ScheduleOverlapPolicy,
 } from "./decorators";
 export { InjectionToken } from "./token";
@@ -51,6 +51,10 @@ export type {
   AspectKind,
   AspectNext,
   BoundaryAdviceOptions,
+  CodeMetricsThresholdsSpec,
+  ControllerFabricSpec,
+  ControllerFabricVerifyRule,
+  ControllerFabricWeaveRule,
   InferAspectDepValue,
   InferAspectDepsTuple,
   InjectableAspect,
@@ -84,12 +88,14 @@ export type {
   StaticAspectOrderMeta,
   StaticAspectPrerequisiteSpec,
   StaticAspectSemanticRole,
+  StaticAspectStatefulMeta,
   StaticAspectTargetContractMeta,
   StaticAspectTargetMeta,
 } from "./aspect";
 export {
   AspectExecutionError,
   defineBoundaryAdvice,
+  defineControllerFabric,
   defineInjectableAspect,
   defineInjectableAspectFactory,
   defineModuleFabric,
@@ -184,7 +190,11 @@ export type {
   SqlResourceSubjectsPortOptions,
 } from "./resource_authz";
 export {
+  METRICS_COLLECTOR,
+  METRICS_COLLECTOR_PORT,
+  RATE_LIMIT_STORE,
   RATE_LIMIT_STORE_PORT,
+  READ_CACHE_STORE,
   READ_CACHE_STORE_PORT,
   cacheInvalidationAspect,
   extractCacheScopeIdentity,

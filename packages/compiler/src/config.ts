@@ -394,6 +394,16 @@ export function lowerFabricsConfig(fabrics: readonly FabricConfig[]): {
           severity,
         });
       }
+      if (fabric.verify.codeMetrics) {
+        architectureRules.push({
+          id: `fabric:${fabricId}:code-metrics`,
+          kind: "code-metrics",
+          ...(modules ? { modules } : {}),
+          ...(tags ? { matchTags: tags } : {}),
+          thresholds: { ...fabric.verify.codeMetrics },
+          severity,
+        });
+      }
       if (fabric.verify.requireQueueGovernance) {
         const rqg = fabric.verify.requireQueueGovernance === true ? {} : fabric.verify.requireQueueGovernance;
         architectureRules.push({
@@ -668,6 +678,15 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
             severity,
           });
         }
+        if (fabric.verify.codeMetrics) {
+          architectureRules.push({
+            id: `module-fabric:${mod.name}:code-metrics`,
+            kind: "code-metrics",
+            modules: targetModules,
+            thresholds: { ...fabric.verify.codeMetrics },
+            severity,
+          });
+        }
         if (fabric.verify.requireQueueGovernance) {
           const rqg = fabric.verify.requireQueueGovernance === true ? {} : fabric.verify.requireQueueGovernance;
           architectureRules.push({
@@ -801,6 +820,147 @@ export function lowerModuleFabricsFromGraph(graph: ApplicationGraph): {
           const importerPolicyId = weaveScope === "importers" ? basePolicyId : `${basePolicyId}@importers`;
           emitWeavePolicy(importerPolicyId, `transitive-module:${mod.name}`, consumerModules);
         }
+      }
+    }
+  }
+
+  return { architectureRules, aspectPolicies };
+}
+
+/**
+ * Deterministically lowers colocated `@Controller({ fabric })` (`TypeFabric`) declarations
+ * from `ApplicationGraph` into controller-scoped `ArchitectureRule[]` and `AspectPolicyConfig[]`
+ * (tagged with `fabricId: "controller:<mod.name>.<ctrl.className>"`).
+ */
+export function lowerControllerFabricsFromGraph(graph: ApplicationGraph): {
+  readonly architectureRules: ArchitectureRule[];
+  readonly aspectPolicies: AspectPolicyConfig[];
+} {
+  const architectureRules: ArchitectureRule[] = [];
+  const aspectPolicies: AspectPolicyConfig[] = [];
+
+  for (const mod of graph.modules) {
+    for (const ctrl of mod.controllers) {
+      const fabric = ctrl.fabric;
+      if (!fabric) continue;
+      const fabricId = `controller:${mod.name}.${ctrl.className}`;
+
+      if (fabric.verify) {
+        const severity = fabric.verify.severity ?? "error";
+        const msgField = fabric.verify.message ? { message: fabric.verify.message } : {};
+        if (fabric.verify.forbidControllerWriteSql) {
+          architectureRules.push({
+            id: `${fabricId}:forbid-controller-write-sql`,
+            kind: "forbid-controller-write-sql",
+            modules: [mod.name],
+            controllers: [ctrl.className],
+            severity,
+            ...msgField,
+          });
+        }
+        if (fabric.verify.forbidUnguardedMutationRoute) {
+          architectureRules.push({
+            id: `${fabricId}:forbid-unguarded-mutation-route`,
+            kind: "forbid-unguarded-mutation-route",
+            modules: [mod.name],
+            controllers: [ctrl.className],
+            severity,
+            ...msgField,
+          });
+        }
+        if (fabric.verify.forbidSyncHeavyMedia) {
+          architectureRules.push({
+            id: `${fabricId}:forbid-sync-heavy-media`,
+            kind: "forbid-sync-heavy-media",
+            modules: [mod.name],
+            controllers: [ctrl.className],
+            severity,
+            ...msgField,
+          });
+        }
+        if (fabric.verify.requireRouteAuthzAspect) {
+          architectureRules.push({
+            id: `${fabricId}:rebac-routes`,
+            kind: "require-operation-aspects",
+            targets: ["route"],
+            modules: [mod.name],
+            controllers: [ctrl.className],
+            ...(fabric.verify.routeMethods && fabric.verify.routeMethods.length > 0
+              ? { methods: [...fabric.verify.routeMethods] }
+              : {}),
+            requireRoles: ["authz"],
+            skipPublicRoutes: true,
+            exemptCommandBoundRoutes: true,
+            severity,
+            ...msgField,
+          });
+        }
+        for (const [idx, roa] of (fabric.verify.requireOperationAspects ?? []).entries()) {
+          architectureRules.push({
+            id: `${fabricId}:require-operation-aspects:${idx}`,
+            kind: "require-operation-aspects",
+            targets: ["route"],
+            modules: [mod.name],
+            controllers: [ctrl.className],
+            ...(roa.methods ? { methods: [...roa.methods] } : {}),
+            ...(roa.requireAspects ? { requireAspects: [...roa.requireAspects] } : {}),
+            ...(roa.requireRoles ? { requireRoles: [...roa.requireRoles] } : {}),
+            ...(roa.skipPublicRoutes !== undefined ? { skipPublicRoutes: roa.skipPublicRoutes } : {}),
+            ...(roa.exemptCommandBoundRoutes !== undefined ? { exemptCommandBoundRoutes: roa.exemptCommandBoundRoutes } : {}),
+            severity,
+            ...msgField,
+          });
+        }
+        if (fabric.verify.codeMetrics) {
+          architectureRules.push({
+            id: `${fabricId}:code-metrics`,
+            kind: "code-metrics",
+            modules: [mod.name],
+            controllers: [ctrl.className],
+            thresholds: { ...fabric.verify.codeMetrics },
+            severity,
+            ...msgField,
+          });
+        }
+      }
+
+      for (const [wIdx, weave] of (fabric.weave ?? []).entries()) {
+        const policyId = weave.id?.trim() || `${fabricId}#${wIdx}`;
+        aspectPolicies.push({
+          id: policyId,
+          fabricId,
+          target: "route",
+          aspect: {
+            name: weave.aspect.name,
+            from: weave.aspect.from,
+            ...(weave.aspect.args !== undefined ? { args: [...weave.aspect.args] } : {}),
+          },
+          match: {
+            modules: [mod.name],
+            ...(weave.operations !== undefined ? { operations: [...weave.operations] } : {}),
+            ...(weave.excludeOperations !== undefined ? { excludeOperations: [...weave.excludeOperations] } : {}),
+            ...(weave.httpMethods !== undefined ? { httpMethods: [...weave.httpMethods] } : {}),
+            ...(weave.pathPrefixes !== undefined ? { pathPrefixes: [...weave.pathPrefixes] } : {}),
+            ...(weave.auth !== undefined ? { auth: [...weave.auth] } : {}),
+            ...(weave.streaming !== undefined ? { streaming: weave.streaming } : {}),
+          },
+          ...(weave.ifEligible !== undefined ? { ifEligible: weave.ifEligible } : {}),
+          ...(weave.before !== undefined ? { before: [...weave.before] } : {}),
+          ...(weave.after !== undefined ? { after: [...weave.after] } : {}),
+          ...(weave.eligibility !== undefined ? { eligibility: weave.eligibility } : {}),
+          ...(weave.requires !== undefined
+            ? {
+                requires: weave.requires.map((r) => ({
+                  name: r.name,
+                  from: r.from,
+                  ...(r.args !== undefined ? { args: [...r.args] } : {}),
+                })),
+              }
+            : {}),
+          ...(weave.requireTargetContract !== undefined
+            ? { requireTargetContract: weave.requireTargetContract }
+            : {}),
+        });
       }
     }
   }
@@ -1078,6 +1238,9 @@ function validateGovernanceConfig(config: {
         "require-operation-aspects",
         "experimental-api",
         "naming-convention",
+        "forbid-sync-heavy-media",
+        "require-queue-governance",
+        "code-metrics",
       ].includes(rule["kind"])) {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
       }
@@ -1501,6 +1664,7 @@ function validateGovernanceConfig(config: {
             "requireCacheGovernance",
             "requireQueueGovernance",
             "forbidSyncHeavyMedia",
+            "codeMetrics",
             "namingConventions",
             "forbidControllerWriteSql",
             "forbidUnguardedMutationRoute",
@@ -1538,6 +1702,30 @@ function validateGovernanceConfig(config: {
         }
         if (verify["forbidSyncHeavyMedia"] !== undefined && typeof verify["forbidSyncHeavyMedia"] !== "boolean") {
           throw new Error(`fabrics "${fabricId}" verify.forbidSyncHeavyMedia must be boolean.`);
+        }
+        if (verify["codeMetrics"] !== undefined) {
+          const cm = verify["codeMetrics"];
+          const allowedCmKeys = [
+            "maxModuleLinesOfCode",
+            "maxControllerLinesOfCode",
+            "maxHandlerLinesOfCode",
+            "maxCommandLinesOfCode",
+            "maxJobLinesOfCode",
+            "maxHandlerStatements",
+            "maxCommandStatements",
+            "maxJobStatements",
+            "maxCyclomaticComplexity",
+            "maxHandlerParameters",
+            "maxConstructorDeps",
+          ];
+          if (
+            !isPlainRecord(cm)
+            || Object.keys(cm).length === 0
+            || Object.keys(cm).some((k) => !allowedCmKeys.includes(k))
+            || Object.values(cm).some((v) => typeof v !== "number" || !Number.isInteger(v) || v < 1)
+          ) {
+            throw new Error(`fabrics "${fabricId}" verify.codeMetrics must be a non-empty object of positive integer thresholds.`);
+          }
         }
         if (verify["requireCacheGovernance"] !== undefined) {
           const rcg = verify["requireCacheGovernance"];
