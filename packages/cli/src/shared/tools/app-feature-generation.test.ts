@@ -63,7 +63,10 @@ test("aspect generation creates an explicit defineStaticAspect slice", async () 
 test("app aspects inspects woven onion order, diff preview, AST code metrics, and dry-run materialization", async () => {
     const root = await fixture();
     await mkdir(join(root, "src"), { recursive: true });
-    await symlink(join(import.meta.dir, "../../../node_modules"), join(root, "node_modules"), "dir");
+    const { existsSync } = await import("node:fs");
+    const cliNm = join(import.meta.dir, "../../../node_modules");
+    const workspaceNm = join(import.meta.dir, "../../../../../node_modules");
+    await symlink(existsSync(cliNm) ? cliNm : workspaceNm, join(root, "node_modules"), "dir");
     await writeFile(
         join(root, "tsconfig.json"),
         JSON.stringify({

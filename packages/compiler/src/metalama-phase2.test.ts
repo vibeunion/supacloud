@@ -130,6 +130,7 @@ export const correlationAspect = defineStaticAspect(
   {
     effectKind: "observer",
     role: "telemetry",
+    stateful: { reason: "Test fixture records aspect invocations in traceEvents and observedTargets." },
   },
   async (ctx, next) => {
     traceEvents.push("correlation:" + ctx.name + ":" + (ctx.target?.module ?? "none"));
@@ -143,6 +144,7 @@ export const tenantGuardAspect = defineStaticAspect(
     effectKind: "guard",
     role: "authz",
     requires: [{ name: "correlationAspect", from: "./prereqs" }],
+    stateful: { reason: "Test fixture records aspect invocations in traceEvents." },
   },
   async (ctx, next) => {
     traceEvents.push("tenant-guard:" + ctx.name);
@@ -177,6 +179,7 @@ export const appTelemetryAspect = defineInjectableAspect(
     effectKind: "observer",
     role: "telemetry",
     order: { before: ["correlationAspect"] },
+    stateful: { reason: "Test fixture records aspect invocations in traceEvents." },
   },
   (sink) => async (ctx, next) => {
     sink.record((ctx.target?.httpMethod ?? ctx.kind) + ":" + (ctx.target?.routePath ?? ctx.name));
@@ -192,6 +195,7 @@ export const requestAuditAspect = defineInjectableAspect(
     effectKind: "observer",
     role: "telemetry",
     requires: [{ name: "tenantGuardAspect", from: "./prereqs" }],
+    stateful: { reason: "Test fixture records aspect invocations in traceEvents." },
   },
   (reqStore, region) => async (ctx, next) => {
     traceEvents.push("req-di:" + reqStore.requestSeq + ":" + String(region) + ":" + (ctx.target?.handler ?? "unknown"));
@@ -207,6 +211,7 @@ export const commandComplianceAspect = defineStaticAspect(
       requireAudit: true,
       requireModuleTags: ["domain:billing"],
     },
+    stateful: { reason: "Test fixture records aspect invocations in traceEvents." },
   },
   async (ctx, next) => {
     traceEvents.push("cmd-compliance:" + (ctx.target?.audit ?? "no-audit"));

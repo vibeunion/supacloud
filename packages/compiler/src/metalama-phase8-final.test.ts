@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,7 +23,14 @@ async function makeTempProject(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "supacloud-metalama-phase8-"));
   tempDirs.push(dir);
   await mkdir(join(dir, "src"), { recursive: true });
-  await symlink(join(import.meta.dir, "../node_modules"), join(dir, "node_modules"), "dir");
+  await mkdir(join(dir, "node_modules/@supacloud"), { recursive: true });
+  for (const entry of await readdir(join(import.meta.dir, "../node_modules"))) {
+    if (entry === "@supacloud") continue;
+    await symlink(join(import.meta.dir, "../node_modules", entry), join(dir, "node_modules", entry));
+  }
+  for (const workspacePackage of ["app", "contracts", "db", "delivery"]) {
+    await symlink(join(import.meta.dir, "../../", workspacePackage), join(dir, "node_modules/@supacloud", workspacePackage));
+  }
   await writeFile(
     join(dir, "tsconfig.json"),
     JSON.stringify(
@@ -36,11 +43,6 @@ async function makeTempProject(): Promise<string> {
           moduleResolution: "bundler",
           target: "ES2022",
           noEmit: true,
-          paths: {
-            "@supacloud/app": [join(import.meta.dir, "../../app/src/index.ts")],
-            "@supacloud/app/core": [join(import.meta.dir, "../../app/src/core.ts")],
-            "@supacloud/app/aspects": [join(import.meta.dir, "../../app/src/aspects.ts")],
-          },
         },
         include: ["src/**/*.ts"],
       },
