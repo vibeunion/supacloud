@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.3](https://github.com/vibeunion/supacloud/compare/admin-v0.44.2...admin-v0.44.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* **delivery:** sort candle assets in release manifest allowlist ([#3492](https://github.com/vibeunion/supacloud/issues/3492)) ([0ab8967](https://github.com/vibeunion/supacloud/commit/0ab8967745a24f2c677c41510c2a24a335d7dfd7))
+
 ## [0.44.2](https://github.com/vibeunion/supacloud/compare/admin-v0.44.1...admin-v0.44.2) (2026-12-24)
 
 

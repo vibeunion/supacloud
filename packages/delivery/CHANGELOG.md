@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.46.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.0...delivery-v0.46.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **delivery:** sort candle assets in release manifest allowlist ([#3492](https://github.com/vibeunion/supacloud/issues/3492)) ([0ab8967](https://github.com/vibeunion/supacloud/commit/0ab8967745a24f2c677c41510c2a24a335d7dfd7))
+
+
+### Miscellaneous Chores
+
+* release main ([#3487](https://github.com/vibeunion/supacloud/issues/3487)) ([cd31ea3](https://github.com/vibeunion/supacloud/commit/cd31ea3b47b30e1ba1719558d77e7e990f88e600))
+
 ## [0.46.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.45.0...delivery-v0.46.0) (2026-12-24)
 
 

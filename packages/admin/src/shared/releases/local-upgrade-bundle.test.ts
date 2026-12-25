@@ -24,6 +24,7 @@ import {
 import {
     LEGACY_EDGE_RUNTIME_RELEASE_IDENTITY,
     RELEASE_BUNDLE_SIZE_LIMITS,
+    releaseAssetNames,
 } from "@supacloud/delivery/release-manifest";
 import {
     SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_FILENAME,
@@ -495,5 +496,12 @@ describe("local upgrade download trust boundary", () => {
             expect(Number.isSafeInteger(pid) && pid > 1).toBe(true);
             expect(Bun.spawnSync(["kill", "-0", String(pid)]).exitCode).not.toBe(0);
         });
+    });
+
+    test("bundled management release allowlist includes candle assets in sorted order", () => {
+        const assets = releaseAssetNames("management-api");
+        expect(assets).toEqual([...assets].sort());
+        expect(assets).toContain("supacloud-image-candle-linux-amd64");
+        expect(assets).toContain("supacloud-image-candle-linux-arm64");
     });
 });
