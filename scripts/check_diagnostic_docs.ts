@@ -118,6 +118,13 @@ export class CheckoutController {
 export class PaymentsVaultModule {}
 @Module({ name: "marketing", tags: ["tier:public-edge"], imports: [PaymentsVaultModule] })
 export class MarketingModule {}`,
+  SC4038: `const outerTrace = defineStaticAspect({ order: { before: ["innerGuard"] } }, async (_ctx, next) => next());
+const innerGuard = defineStaticAspect({ effectKind: "guard" }, async (_ctx, next) => next());
+@Controller("/items")
+export class ItemsController {
+  @Get("/", { aspects: [innerGuard, outerTrace] }) // contradicts outerTrace before innerGuard
+  list() { return []; }
+}`,
   SC4039: `@Module({
   name: "ai-sandbox",
   experimental: "LLM pipeline API under active iteration",
@@ -993,6 +1000,7 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4035") return "Narrow the policy/fabric selector, skip the aspect with an audited skipAspects reason, or update target governance (HTTP method, auth, idempotency, or transaction boundary) to satisfy the aspect eligibility contract.";
   if (entry.code === "SC4036") return "Satisfy the target contract required by the aspect (Effect error mappings, concrete response/output schema, command audit action, enclosing @Module tags, non-public auth, or cache/invalidation tags), or remove the aspect from that operation.";
   if (entry.code === "SC4037") return "Remove the forbidden module import, route the interaction through an authorized facade module listed in fabric.importers.onlyModules, or align the importing module tags with fabric.importers.";
+  if (entry.code === "SC4038") return "Reorder the explicit decorator aspects array (or apply the reorder_explicit_aspects quickfix) so source declaration order matches compiled topological execution order.";
   if (entry.code === "SC4039") return "Declare allowExperimental: [\"<targetName>\"] (or [\"*\"]) on the consuming @Module to explicitly opt into the experimental module, provider, or static aspect, or switch to a stable non-experimental dependency.";
   if (entry.code === "SC4040") return "Provide both domainType and permission on rebacGuardAspect(...) (or cascade them from a fabric / @Controller via optionsStrategy: \"merge\" and route/command permission metadata).";
   if (entry.code === "SC4041") return "Align resourceParam with a declared string path/query/body/input field name, change the field schema to accept string values, or explicitly set staticDomainId: \"*\" for collection-level checks.";

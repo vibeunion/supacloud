@@ -58,3 +58,28 @@ supacloud-compiler aspects [rootDir] --diff [--target <name>] [--json]
 # Preview or apply divorce/materialization into explicit source declarations
 supacloud-compiler aspects [rootDir] --materialize [--strip-config] [--write]
 ```
+
+## Wave 7 Convergence — Transitive Fabrics, DI-Backed Built-in Aspects & Schema-Grounded Contracts
+
+1. **`TransitiveProjectFabric` Equivalent (`defineTransitiveModuleFabric` & 7-Tier Cascade)**:
+   - `ModuleFabricScope = "module" | "importers" | "module-and-importers"` and `includeTransitive?: boolean` propagate both `verify` rules and `weave` aspect policies across direct and multi-hop `@Module({ imports })` graphs (skipping empty consumer sets so zero-importer SDK modules never leak rules globally).
+   - Deterministic **7-Tier Specificity Cascade**: Tier 0 (`defaultAspects`) -> Tier 1 (project `fabrics` / `aspectPolicies`) -> Tier 2 (`transitiveModuleFabric`, `SC4033` across competing SDK fabrics) -> Tier 3 (own colocated `moduleFabric`) -> Tier 4 (`inherited`) -> Tier 5 (`controller`) -> Tier 6 (operation-direct), with `SC4038` (`explicit-aspect-order-violation`) + `reorder_explicit_aspects` QuickFix.
+2. **DI-Backed Built-in Aspect Factories & `[CacheKey]` / `[NotCacheKey]` Projection**:
+   - Canonical static DI tokens `READ_CACHE_STORE`, `RATE_LIMIT_STORE`, `METRICS_COLLECTOR` and `optionsStrategy: "merge"` factories `injectableReadCacheAspect`, `injectableCacheInvalidationAspect`, `injectableRateLimitAspect`, `injectableMetricsAspect`, plus `DeterministicCacheKeyOptions` (`includeFields`, `excludeFields`, `ignoreUndefined`).
+3. **Schema-Grounded Compile-Time Contracts (`SC6014` / `SC6015`) & Per-Constraint `SC4230` Ratchet**:
+   - `ContractValidatorSpec.target` (`{ module?, route?, job? }`) statically verifies field paths (`SC6014`) and primitive/cross-field rule type compatibility (`SC6015`) against extracted TypeBox route/job schemas during compilation, `checkProject`, and live LSP analysis, while `checkGovernanceRatchet` enforces per-constraint monotonicity (`SC4230`).
+
+## Hard Architectural Ceiling (Why Further Metalama Features Are Intentionally Excluded)
+
+SupaCloud has reached the **theoretical and architectural ceiling** of compile-time Metalama alignment under its frozen AOT / zero-reflection execution contract. The remaining Metalama capabilities are **structurally incompatible** with SupaCloud invariants and must not be introduced:
+
+1. **Arbitrary Intra-Method / Sub-Boundary AST Weaving (`OverrideMethod` on private helpers, `OverrideFieldOrProperty`, `OverrideEvent`)**:
+   - Violates SupaCloud explicit boundary-only AOP (`Module` / `Route` / `Command` / `Job`) and zero business method-body AST rewriting; sub-boundary interception hides side effects inside opaque helper calls and breaks `inspect` / `executionPlan` determinism.
+2. **Class Member / Interface Introduction & Mixins (`[Introduce]`, `Adviser.ImplementInterface`, `INotifyPropertyChanged` / `[Observable]`)**:
+   - Violates standard `tsc` / IDE type-checking without custom TypeScript language-service plugins or synthetic class mutation; SupaCloud achieves cross-cutting capability composition via explicit static DI (`defineInjectableAspect`) and ZModel/AOT codegen artifacts (`generated/*.ts`).
+3. **Arbitrary Imperative T# Compile-Time Template Execution & Runtime `meta.Proceed()` Loops**:
+   - Executing Turing-complete user metaprograms during compilation or allowing multi-call `next()` retries inside aspects violates deterministic hermetic builds, single-use continuation structured concurrency (`EXECUTION_CONTINUATION_REUSED`), and the single `@Command` transaction/receipt/audit ledger.
+4. **Return-Value Replacement or Short-Circuiting on `@Command` Boundaries**:
+   - Violates frozen `Object.is(result, value)` command data integrity (`ASPECT_RESULT_REPLACED` / `ASPECT_CONTINUATION_REQUIRED`), ensuring durable idempotency receipts and audit trails always record the exact committed domain payload.
+5. **Dynamic Runtime Pointcuts, `Proxy`, `reflect-metadata`, or `eval` / `new Function`**:
+   - Violates the frozen zero-eval Edge/Bun-native AOT bundle gate (`verifySelfContainedZeroEvalBundle`) and monomorphic direct call dispatch.

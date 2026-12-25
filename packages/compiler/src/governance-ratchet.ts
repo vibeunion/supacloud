@@ -378,7 +378,7 @@ function astBooleanOf(node: ConfigAstNode | undefined): boolean | undefined {
 }
 
 function astNumberOf(node: ConfigAstNode | undefined): number | undefined {
-  return node?.kind === "number" ? node.value : undefined;
+  return node?.kind === "number" && Number.isFinite(node.value) ? node.value : undefined;
 }
 
 function astStringSetOf(node: ConfigAstNode | undefined): Set<string> | undefined {
@@ -1584,22 +1584,97 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
           const baseFields = astArrayOf(baseValObj.get("fields"));
           const currFields = astArrayOf(currValObj.get("fields"));
           if (baseFields && currFields) {
-            const currFieldPaths = new Set<string>();
+            const currFieldMap = new Map<string, ReadonlyMap<string, ConfigAstNode>>();
             for (const f of currFields) {
-              const p = astStringOf(astObjectOf(f)?.get("path"));
-              if (p) currFieldPaths.add(p);
+              const fo = astObjectOf(f);
+              const p = astStringOf(fo?.get("path"));
+              if (fo && p) {
+                const ph = astStringOf(fo.get("phase")) ?? "precondition";
+                currFieldMap.set(`${ph}:${p}`, fo);
+              }
             }
             for (const f of baseFields) {
-              const p = astStringOf(astObjectOf(f)?.get("path"));
-              if (p && !currFieldPaths.has(p)) {
+              const baseFo = astObjectOf(f);
+              const p = astStringOf(baseFo?.get("path"));
+              if (!baseFo || !p) continue;
+              const ph = astStringOf(baseFo.get("phase")) ?? "precondition";
+              const currFo = currFieldMap.get(`${ph}:${p}`);
+              if (!currFo) {
                 diagnostics.push({
                   severity: "error",
                   code: "ratchet-governance-downgrade",
                   errorCode: "SC4230",
                   file: "supacloud.config.ts",
-                  message: `Governance ratchet rejected removal of field "${p}" from compile-time contract validator "${validatorName}".`,
+                  message: `Governance ratchet rejected removal of field "${p}" (${ph}) from compile-time contract validator "${validatorName}".`,
                   suggestion: "Preserve existing field rules in compile-time contract validators.",
                 });
+                continue;
+              }
+              for (const boolKey of ["required", "notEmpty", "trimmed", "integer", "positive", "nonNegative", "email", "uuid", "url", "phone", "uniqueItems"] as const) {
+                if (astBooleanOf(baseFo.get(boolKey)) === true && astBooleanOf(currFo.get(boolKey)) !== true) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected disabling "${boolKey}" on field "${p}" in contract validator "${validatorName}".`,
+                    suggestion: "Tighten or preserve existing contract field invariants instead of relaxing them.",
+                  });
+                }
+              }
+              for (const lowerKey of ["min", "exclusiveMin", "minLength"] as const) {
+                const bNum = astNumberOf(baseFo.get(lowerKey));
+                const cNum = astNumberOf(currFo.get(lowerKey));
+                if (bNum !== undefined && (cNum === undefined || cNum < bNum)) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected lowering "${lowerKey}" on field "${p}" in contract validator "${validatorName}" (${bNum} -> ${cNum ?? "removed"}).`,
+                    suggestion: "Preserve or raise lower-bound numeric/length constraints in compile-time contracts.",
+                  });
+                }
+              }
+              for (const upperKey of ["max", "exclusiveMax", "maxLength"] as const) {
+                const bNum = astNumberOf(baseFo.get(upperKey));
+                const cNum = astNumberOf(currFo.get(upperKey));
+                if (bNum !== undefined && (cNum === undefined || cNum > bNum)) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected widening "${upperKey}" on field "${p}" in contract validator "${validatorName}" (${bNum} -> ${cNum ?? "removed"}).`,
+                    suggestion: "Preserve or tighten upper-bound numeric/length constraints in compile-time contracts.",
+                  });
+                }
+              }
+              const bMult = astNumberOf(baseFo.get("multipleOf"));
+              const cMult = astNumberOf(currFo.get("multipleOf"));
+              if (bMult !== undefined && (cMult === undefined || Math.abs((cMult / bMult) - Math.round(cMult / bMult)) > 1e-9)) {
+                diagnostics.push({
+                  severity: "error",
+                  code: "ratchet-governance-downgrade",
+                  errorCode: "SC4230",
+                  file: "supacloud.config.ts",
+                  message: `Governance ratchet rejected relaxing "multipleOf" on field "${p}" in contract validator "${validatorName}" (${bMult} -> ${cMult ?? "removed"}).`,
+                  suggestion: "Keep multipleOf an integer multiple of the baseline step.",
+                });
+              }
+              for (const strKey of ["pattern", "lessThanField", "lessThanOrEqualField", "greaterThanField", "greaterThanOrEqualField", "equalsField", "notEqualsField"] as const) {
+                const bStr = astStringOf(baseFo.get(strKey));
+                const cStr = astStringOf(currFo.get(strKey));
+                if (bStr !== undefined && cStr !== bStr) {
+                  diagnostics.push({
+                    severity: "error",
+                    code: "ratchet-governance-downgrade",
+                    errorCode: "SC4230",
+                    file: "supacloud.config.ts",
+                    message: `Governance ratchet rejected changing or removing "${strKey}" on field "${p}" in contract validator "${validatorName}".`,
+                    suggestion: "Preserve existing pattern and cross-field relational contract rules.",
+                  });
+                }
               }
             }
           }
@@ -1850,8 +1925,14 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
       } else if (baseMod.fabric.verify && currMod.fabric?.verify) {
         const bv = baseMod.fabric.verify;
         const cv = currMod.fabric.verify;
-        if (bv.scope === "module-and-importers" && cv.scope !== "module-and-importers") {
+        if (
+          (bv.scope === "module-and-importers" && cv.scope !== "module-and-importers")
+          || (bv.scope === "importers" && cv.scope !== "importers" && cv.scope !== "module-and-importers")
+        ) {
           droppedSections.push("verify.scope");
+        }
+        if (bv.includeTransitive === true && cv.includeTransitive !== true) {
+          droppedSections.push("verify.includeTransitive");
         }
         if ((bv.severity ?? "error") === "error" && cv.severity === "warn") {
           droppedSections.push("verify.severity");
@@ -1989,6 +2070,21 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
             const taKey = `${bw.target}:${bw.aspect.name}`;
             if (bw.id ? !currKeys.has(exactKey) : !currTargetAspects.has(taKey)) {
               droppedSections.push(`weave(${bw.id ?? taKey})`);
+              continue;
+            }
+            const cw = currWeave.find((w, cIdx) =>
+              bw.id ? (w.id?.trim() || `${w.target}:${w.aspect.name}#${String(cIdx)}`) === exactKey : `${w.target}:${w.aspect.name}` === taKey,
+            );
+            if (cw) {
+              if (
+                (bw.scope === "module-and-importers" && cw.scope !== "module-and-importers")
+                || (bw.scope === "importers" && cw.scope !== "importers" && cw.scope !== "module-and-importers")
+              ) {
+                droppedSections.push(`weave(${bw.id ?? taKey}).scope`);
+              }
+              if (bw.includeTransitive === true && cw.includeTransitive !== true) {
+                droppedSections.push(`weave(${bw.id ?? taKey}).includeTransitive`);
+              }
             }
           }
         }

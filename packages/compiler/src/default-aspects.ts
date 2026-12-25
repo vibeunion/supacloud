@@ -4,6 +4,7 @@ import { dirname, relative, resolve, sep } from "node:path";
 import * as ts from "@supacloud/db/typescript";
 import {
   BUILTIN_ASPECT_INTRINSIC_META,
+  OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES,
   extractStaticAspectMetadataForSpec,
   type ExtractedStaticAspectMetadata,
 } from "./aspect-metadata-ast";
@@ -349,37 +350,49 @@ async function resolveSpecToAspectRef(
   diagnostics: Diagnostic[],
 ): Promise<AspectRefNode | undefined> {
   const invalidRefMeta = COMPILER_DIAGNOSTIC_CODES["invalid-aspect-reference"];
-  const isModuleFabric = origin.kind === "policy" && Boolean(origin.fabricId?.startsWith("module:"));
+  const isOwnModuleFabric = origin.kind === "policy" && Boolean(origin.fabricId?.startsWith("module:"));
+  const isTransitiveModuleFabric =
+    origin.kind === "policy" && Boolean(origin.fabricId?.startsWith("transitive-module:"));
+  const isAnyModuleFabric = isOwnModuleFabric || isTransitiveModuleFabric;
   const originDiagFile = origin.kind === "policy" && origin.sourceFile ? origin.sourceFile : "supacloud.config.ts";
   const label = origin.kind === "default"
     ? `defaultAspects.${origin.boundary}`
-    : isModuleFabric
+    : isOwnModuleFabric
       ? `module "${origin.fabricId!.slice("module:".length)}" fabric policy "${origin.policyId}" (${origin.target})`
-      : origin.fabricId
-        ? `fabrics "${origin.fabricId}" policy "${origin.policyId}" (${origin.target})`
-        : `aspectPolicies "${origin.policyId}" (${origin.target})`;
+      : isTransitiveModuleFabric
+        ? `transitive module "${origin.fabricId!.slice("transitive-module:".length)}" fabric policy "${origin.policyId}" (${origin.target})`
+        : origin.fabricId
+          ? `fabrics "${origin.fabricId}" policy "${origin.policyId}" (${origin.target})`
+          : `aspectPolicies "${origin.policyId}" (${origin.target})`;
   const provenance: Pick<AspectRefNode, "binding" | "declaredBy" | "policyId" | "fabricId"> =
     origin.kind === "default"
       ? { binding: "default", declaredBy: "defaultAspects" }
-      : isModuleFabric
+      : isOwnModuleFabric
         ? {
             binding: "policy",
             declaredBy: "moduleFabric",
             policyId: origin.policyId,
             fabricId: origin.fabricId!,
           }
-        : origin.fabricId
+        : isTransitiveModuleFabric
           ? {
               binding: "policy",
-              declaredBy: "fabrics",
+              declaredBy: "transitiveModuleFabric",
               policyId: origin.policyId,
-              fabricId: origin.fabricId,
+              fabricId: origin.fabricId!,
             }
-          : {
-              binding: "policy",
-              declaredBy: "aspectPolicies",
-              policyId: origin.policyId,
-            };
+          : origin.fabricId
+            ? {
+                binding: "policy",
+                declaredBy: "fabrics",
+                policyId: origin.policyId,
+                fabricId: origin.fabricId,
+              }
+            : {
+                binding: "policy",
+                declaredBy: "aspectPolicies",
+                policyId: origin.policyId,
+              };
 
   const name = spec.name.trim();
   const from = spec.from.trim();
@@ -396,9 +409,15 @@ async function resolveSpecToAspectRef(
     return undefined;
   }
 
-  const factoryArgsField = spec.args !== undefined ? { factoryArgs: [...spec.args] } : {};
-  const expression = spec.args !== undefined
-    ? `${name}(${spec.args.map((arg) => JSON.stringify(arg)).join(", ")})`
+  const effectiveArgs =
+    spec.args !== undefined
+      ? [...spec.args]
+      : (!isLocalAspectSpecifier(from) && from.startsWith("@supacloud/app") && OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES.has(name)
+          ? []
+          : undefined);
+  const factoryArgsField = effectiveArgs !== undefined ? { factoryArgs: effectiveArgs } : {};
+  const expression = effectiveArgs !== undefined
+    ? `${name}(${effectiveArgs.map((arg) => JSON.stringify(arg)).join(", ")})`
     : name;
 
   const projectRoot = dirname(rootDir);
@@ -410,7 +429,7 @@ async function resolveSpecToAspectRef(
       name,
       metaCache,
       undefined,
-      spec.args,
+      effectiveArgs,
     );
     return mergeAspectIntrinsicMetadata(
       {
@@ -424,7 +443,11 @@ async function resolveSpecToAspectRef(
     );
   }
 
-  const resolved = resolveExistingLocalFile(projectRoot, rootDir, from);
+  const relativeBaseDir =
+    origin.kind === "policy" && origin.sourceFile
+      ? dirname(resolve(rootDir, origin.sourceFile))
+      : undefined;
+  const resolved = resolveExistingLocalFile(projectRoot, rootDir, from, relativeBaseDir);
   if (!resolved) {
     diagnostics.push({
       severity: "error",
@@ -435,7 +458,7 @@ async function resolveSpecToAspectRef(
       message: `${label} aspect "${name}" module "${from}" does not exist inside project root.`,
       suggestion: origin.kind === "default"
         ? "Check the file path in supacloud.config.ts defaultAspects."
-        : isModuleFabric
+        : isAnyModuleFabric
           ? `Check the file path for ${label}.`
           : `Check the file path for ${label} in supacloud.config.ts.`,
     });
@@ -495,9 +518,12 @@ async function resolvePrerequisiteSpecToAspectRef(
   const invalidRefMeta = COMPILER_DIAGNOSTIC_CODES["invalid-aspect-reference"];
   const name = spec.name.trim();
   const from = spec.from.trim();
-  const diagFile = parent.binding === "explicit" || parent.declaredBy === "moduleFabric"
-    ? (parent.file ?? fallbackFile)
-    : "supacloud.config.ts";
+  const diagFile =
+    parent.binding === "explicit"
+    || parent.declaredBy === "moduleFabric"
+    || parent.declaredBy === "transitiveModuleFabric"
+      ? (parent.file ?? fallbackFile)
+      : "supacloud.config.ts";
   if (!name || !from) {
     diagnostics.push({
       severity: "error",
@@ -518,9 +544,15 @@ async function resolvePrerequisiteSpecToAspectRef(
     ...(parent.fabricId !== undefined ? { fabricId: parent.fabricId } : {}),
     requiredBy: parent.name,
   };
-  const factoryArgsField = spec.args !== undefined ? { factoryArgs: [...spec.args] } : {};
-  const expression = spec.args !== undefined
-    ? `${name}(${spec.args.map((arg) => JSON.stringify(arg)).join(", ")})`
+  const effectiveReqArgs =
+    spec.args !== undefined
+      ? [...spec.args]
+      : (!isLocalAspectSpecifier(from) && from.startsWith("@supacloud/app") && OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES.has(name)
+          ? []
+          : undefined);
+  const factoryArgsField = effectiveReqArgs !== undefined ? { factoryArgs: effectiveReqArgs } : {};
+  const expression = effectiveReqArgs !== undefined
+    ? `${name}(${effectiveReqArgs.map((arg) => JSON.stringify(arg)).join(", ")})`
     : name;
 
   if (!isLocalAspectSpecifier(from)) {
@@ -531,7 +563,7 @@ async function resolvePrerequisiteSpecToAspectRef(
       name,
       metaCache,
       undefined,
-      spec.args,
+      effectiveReqArgs,
     );
     return mergeAspectIntrinsicMetadata(
       {
@@ -734,12 +766,13 @@ function evaluateSingleEligibilityFailure(
 
   if (rule.httpMethods && rule.httpMethods.length > 0) {
     if (targetCtx.kind !== "route") {
-      return {
-        reason: `httpMethods [${rule.httpMethods.join(", ")}] only permits HTTP route boundaries.`,
-        suggestion: `Target "route" instead of "${targetCtx.kind}", or remove httpMethods from "${aspectName}" eligibility.`,
-      };
-    }
-    if (!rule.httpMethods.includes(targetCtx.method)) {
+      if (!rule.allowedTargets || !rule.allowedTargets.includes(targetCtx.kind)) {
+        return {
+          reason: `httpMethods [${rule.httpMethods.join(", ")}] only permits HTTP route boundaries.`,
+          suggestion: `Target "route" instead of "${targetCtx.kind}", or remove httpMethods from "${aspectName}" eligibility.`,
+        };
+      }
+    } else if (!rule.httpMethods.includes(targetCtx.method)) {
       return {
         reason: `HTTP method ${targetCtx.method} is not in allowed httpMethods [${rule.httpMethods.join(", ")}].`,
         suggestion: `Restrict match.operations to ${rule.httpMethods.join("/")} routes or skip "${aspectName}" on ${ownerLabel}.`,
@@ -1298,12 +1331,58 @@ function deepMergeJsonObjects(base: JsonPlainObject, override: JsonPlainObject):
   return out;
 }
 
-type AspectSpecificityTier = 0 | 1 | 2 | 3 | 4 | 5;
+type AspectSpecificityTier = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 interface TierAspectOccurrence {
   readonly tier: AspectSpecificityTier;
   readonly ref: AspectRefNode;
   readonly policy?: AspectPolicyConfig;
+}
+
+function emitExplicitAspectOrderViolationIfReordered(
+  directExplicit: readonly AspectRefNode[],
+  ordered: readonly AspectRefNode[],
+  target: {
+    readonly ownerKind: "module" | "route" | "command" | "job";
+    readonly ownerClass: string;
+    readonly routeHandler?: string;
+  },
+  ownerLabel: string,
+  targetFile: string,
+  strictExplicitOrder: boolean,
+  diagnostics: Diagnostic[],
+): void {
+  if (directExplicit.length < 2) return;
+  const directNames = directExplicit.map((r) => r.name);
+  const directNameSet = new Set(directNames);
+  if (directNameSet.size !== directNames.length) return;
+  const orderedDirectNames: string[] = [];
+  for (const ref of ordered) {
+    if (directNameSet.has(ref.name) && !orderedDirectNames.includes(ref.name)) {
+      orderedDirectNames.push(ref.name);
+    }
+  }
+  if (orderedDirectNames.length !== directNames.length) return;
+  const reordered = orderedDirectNames.some((n, idx) => n !== directNames[idx]);
+  if (!reordered) return;
+  const orderMeta = COMPILER_DIAGNOSTIC_CODES["explicit-aspect-order-violation"];
+  diagnostics.push({
+    severity: strictExplicitOrder ? "error" : "warn",
+    code: "explicit-aspect-order-violation",
+    errorCode: orderMeta?.code ?? "SC4038",
+    ...(orderMeta ? { docsUrl: orderMeta.docsUrl } : {}),
+    file: targetFile,
+    message: `Explicit aspects on ${ownerLabel} [${directNames.join(", ")}] violate topological ordering constraints; effective order is [${orderedDirectNames.join(", ")}].`,
+    suggestion: `Reorder the explicit aspects array on ${ownerLabel} to [${orderedDirectNames.join(", ")}] so source declaration order matches compiled execution order.`,
+    fix: {
+      type: "reorder_explicit_aspects",
+      targetFile,
+      ownerKind: target.ownerKind,
+      ownerClass: target.ownerClass,
+      ...(target.routeHandler ? { routeHandler: target.routeHandler } : {}),
+      expectedOrder: orderedDirectNames,
+    },
+  });
 }
 
 async function weaveAspects(
@@ -1322,6 +1401,8 @@ async function weaveAspects(
   ownerLabel: string,
   fallbackFile: string,
   suppressTargetOrderCycles: boolean,
+  moduleFileByFabricId: ReadonlyMap<string, string>,
+  strictExplicitOrder: boolean,
   explicitTarget?: { readonly ownerKind: "route" | "command" | "job"; readonly ownerClass: string; readonly routeHandler?: string },
 ): Promise<AspectRefNode[] | undefined> {
   // Collect prerequisite & inherited/controller cascaded names so audited skips never trigger spurious SC4032
@@ -1367,13 +1448,22 @@ async function weaveAspects(
       && (entry.policy.ifEligible !== true || isPolicyEntryEligibleForTarget(entry, aspectRules, targetCtx, ownerLabel)),
   );
 
-  const tier1Policies = eligibleMatchedPolicies.filter((e) => !e.policy.fabricId?.startsWith("module:"));
-  const tier2Policies = eligibleMatchedPolicies.filter((e) => Boolean(e.policy.fabricId?.startsWith("module:")));
+  const tier1Policies = eligibleMatchedPolicies.filter(
+    (e) =>
+      !e.policy.fabricId?.startsWith("module:")
+      && !e.policy.fabricId?.startsWith("transitive-module:"),
+  );
+  const tier2TransitivePolicies = eligibleMatchedPolicies.filter((e) =>
+    Boolean(e.policy.fabricId?.startsWith("transitive-module:")),
+  );
+  const tier3ModulePolicies = eligibleMatchedPolicies.filter((e) =>
+    Boolean(e.policy.fabricId?.startsWith("module:")),
+  );
 
   const conflictMeta = COMPILER_DIAGNOSTIC_CODES["aspect-policy-conflict"];
   const detectSameTierPolicyConflicts = (
     entries: readonly ResolvedPolicyEntry[],
-    isModuleTier: boolean,
+    tierKind: "project" | "transitive-module" | "own-module",
   ): Set<string> => {
     const conflictedNames = new Set<string>();
     const seen = new Map<string, { policyId: string; argsKey?: string }>();
@@ -1386,7 +1476,18 @@ async function weaveAspects(
           first.argsKey !== undefined || currArgsKey !== undefined
             ? ` (args: ${first.argsKey ?? "none"} vs ${currArgsKey ?? "none"})`
             : "";
-        const conflictFile = isModuleTier ? fallbackFile : "supacloud.config.ts";
+        const conflictFile =
+          tierKind === "own-module"
+            ? fallbackFile
+            : tierKind === "transitive-module"
+              ? (entry.policy.fabricId ? (moduleFileByFabricId.get(entry.policy.fabricId) ?? fallbackFile) : fallbackFile)
+              : "supacloud.config.ts";
+        const targetModName =
+          entry.policy.fabricId?.startsWith("module:")
+            ? entry.policy.fabricId.slice("module:".length)
+            : entry.policy.fabricId?.startsWith("transitive-module:")
+              ? entry.policy.fabricId.slice("transitive-module:".length)
+              : undefined;
         diagnostics.push({
           severity: "error",
           code: "aspect-policy-conflict",
@@ -1401,9 +1502,7 @@ async function weaveAspects(
                 targetFile: conflictFile,
                 policyId: entry.policy.id,
                 fabricId: entry.policy.fabricId,
-                ...(entry.policy.fabricId.startsWith("module:")
-                  ? { targetModule: entry.policy.fabricId.slice("module:".length) }
-                  : {}),
+                ...(targetModName !== undefined ? { targetModule: targetModName } : {}),
               }
             : {
                 type: "remove_aspect_policy",
@@ -1421,32 +1520,35 @@ async function weaveAspects(
     return conflictedNames;
   };
 
-  const tier1Conflicts = detectSameTierPolicyConflicts(tier1Policies, false);
-  const tier2Conflicts = detectSameTierPolicyConflicts(tier2Policies, true);
+  const tier1Conflicts = detectSameTierPolicyConflicts(tier1Policies, "project");
+  const tier2Conflicts = detectSameTierPolicyConflicts(tier2TransitivePolicies, "transitive-module");
+  const tier3Conflicts = detectSameTierPolicyConflicts(tier3ModulePolicies, "own-module");
 
-  // 6-tier specificity cascade:
+  // 7-tier specificity cascade:
   // Tier 0: defaultAspects
   // Tier 1: project fabrics / aspectPolicies
-  // Tier 2: colocated @Module({ fabric })
-  // Tier 3: base-class inherited aspects
-  // Tier 4: @Controller({ aspects })
-  // Tier 5: operation-explicit @Get/@Post/@Command/@Job
+  // Tier 2: imported SDK/platform TransitiveModuleFabric (`transitive-module:<mod>`)
+  // Tier 3: own colocated @Module({ fabric }) (`module:<mod>`)
+  // Tier 4: base-class inherited aspects
+  // Tier 5: @Controller({ aspects })
+  // Tier 6: operation-explicit @Get/@Post/@Command/@Job
   const activeExplicit = (explicit ?? []).filter((ref) => !skipSet.has(ref.name));
   const allOccurrences: TierAspectOccurrence[] = [
     ...defaults
       .filter((ref) => !skipSet.has(ref.name))
       .map((ref): TierAspectOccurrence => ({ tier: 0, ref })),
     ...tier1Policies.map((e): TierAspectOccurrence => ({ tier: 1, ref: e.ref, policy: e.policy })),
-    ...tier2Policies.map((e): TierAspectOccurrence => ({ tier: 2, ref: e.ref, policy: e.policy })),
+    ...tier2TransitivePolicies.map((e): TierAspectOccurrence => ({ tier: 2, ref: e.ref, policy: e.policy })),
+    ...tier3ModulePolicies.map((e): TierAspectOccurrence => ({ tier: 3, ref: e.ref, policy: e.policy })),
     ...activeExplicit
       .filter((ref) => ref.declaredBy === "inherited")
-      .map((ref): TierAspectOccurrence => ({ tier: 3, ref })),
-    ...activeExplicit
-      .filter((ref) => ref.declaredBy === "controller")
       .map((ref): TierAspectOccurrence => ({ tier: 4, ref })),
     ...activeExplicit
-      .filter((ref) => ref.declaredBy !== "inherited" && ref.declaredBy !== "controller")
+      .filter((ref) => ref.declaredBy === "controller")
       .map((ref): TierAspectOccurrence => ({ tier: 5, ref })),
+    ...activeExplicit
+      .filter((ref) => ref.declaredBy !== "inherited" && ref.declaredBy !== "controller")
+      .map((ref): TierAspectOccurrence => ({ tier: 6, ref })),
   ];
   if (allOccurrences.length === 0) return undefined;
 
@@ -1465,7 +1567,8 @@ async function weaveAspects(
     const maxTierOccs = occs.filter((o) => o.tier === maxTier);
     const hasSameTierConflict =
       (maxTier === 1 && tier1Conflicts.has(name))
-      || (maxTier === 2 && tier2Conflicts.has(name));
+      || (maxTier === 2 && tier2Conflicts.has(name))
+      || (maxTier === 3 && tier3Conflicts.has(name));
     if (hasSameTierConflict) {
       for (const conflictOcc of maxTierOccs) {
         selectedWinnerSet.add(conflictOcc);
@@ -1543,9 +1646,19 @@ async function weaveAspects(
     const globalElig = aspectRules?.[ref.name]?.eligibility;
     const pol = policyByAspect.get(ref.name);
     const polElig = pol?.eligibility;
-    const polDiagFile = pol?.fabricId?.startsWith("module:") ? fallbackFile : "supacloud.config.ts";
+    const polDiagFile =
+      pol?.fabricId?.startsWith("module:")
+        ? fallbackFile
+        : pol?.fabricId?.startsWith("transitive-module:")
+          ? (moduleFileByFabricId.get(pol.fabricId) ?? fallbackFile)
+          : "supacloud.config.ts";
     const isExplicit = (ref.binding === undefined || ref.binding === "explicit") && !ref.requiredBy;
-    const diagFile = isExplicit || ref.declaredBy === "moduleFabric" ? fallbackFile : "supacloud.config.ts";
+    const diagFile =
+      isExplicit || ref.declaredBy === "moduleFabric"
+        ? fallbackFile
+        : ref.declaredBy === "transitiveModuleFabric" && ref.fabricId
+          ? (moduleFileByFabricId.get(ref.fabricId) ?? fallbackFile)
+          : "supacloud.config.ts";
     const explicitFix: DiagnosticFix | undefined =
       isExplicit && explicitTarget
         ? {
@@ -1595,13 +1708,34 @@ async function weaveAspects(
   if (!suppressTargetOrderCycles) {
     diagnostics.push(...localOrderDiags);
   }
+  if (explicitTarget && !hasGlobalCycleOrLocalCycle(suppressTargetOrderCycles, localOrderDiags)) {
+    const directExplicit = activeExplicit.filter(
+      (ref) => ref.declaredBy !== "inherited" && ref.declaredBy !== "controller" && !ref.requiredBy,
+    );
+    emitExplicitAspectOrderViolationIfReordered(
+      directExplicit,
+      ordered,
+      explicitTarget,
+      ownerLabel,
+      fallbackFile,
+      strictExplicitOrder,
+      diagnostics,
+    );
+  }
   return ordered;
+}
+
+function hasGlobalCycleOrLocalCycle(
+  suppressTargetOrderCycles: boolean,
+  localOrderDiags: readonly Diagnostic[],
+): boolean {
+  return suppressTargetOrderCycles || localOrderDiags.some((d) => d.code === "aspect-order-cycle");
 }
 
 /**
  * Statically weaves configured `defaultAspects`, declarative `aspectPolicies` / `fabrics`,
- * colocated `@Module({ fabric })` weave rules, transitive `requires` prerequisite aspects,
- * intrinsic + configured topological `before` / `after` ordering (`SC4034`), compile-time target
+ * colocated & transitive `@Module({ fabric })` weave rules, transitive `requires` prerequisite aspects,
+ * intrinsic + configured topological `before` / `after` ordering (`SC4034` / `SC4038`), compile-time target
  * `eligibility` guards (`SC4035`), and target contract assertions (`SC4036`) into module, route,
  * command, and job boundaries while honoring audited `skipAspects: [{ name, reason }]` and
  * detecting policy conflicts (`SC4033`).
@@ -1614,8 +1748,10 @@ export async function resolveDefaultAspects(
   rootDir: string,
   aspectPolicies?: readonly AspectPolicyConfig[],
   aspectRules?: AspectRulesMap,
+  options?: { readonly strictExplicitAspectOrder?: boolean },
 ): Promise<{ graph: ApplicationGraph; diagnostics: Diagnostic[] }> {
   const diagnostics: Diagnostic[] = [];
+  const strictExplicitOrder = options?.strictExplicitAspectOrder === true;
   const routeSpecs = defaultAspects?.route ?? [];
   const commandSpecs = defaultAspects?.command ?? [];
   const jobSpecs = defaultAspects?.job ?? [];
@@ -1626,7 +1762,10 @@ export async function resolveDefaultAspects(
     ...loweredModuleFabrics.aspectPolicies.filter((p) => !existingPolicyIds.has(p.id)),
   ];
   const moduleFileByFabricId = new Map<string, string>(
-    graph.modules.map((m) => [`module:${m.name}`, m.file]),
+    graph.modules.flatMap((m): Array<[string, string]> => [
+      [`module:${m.name}`, m.file],
+      [`transitive-module:${m.name}`, m.file],
+    ]),
   );
   const hasAspectRules = aspectRules !== undefined && Object.keys(aspectRules).length > 0;
 
@@ -1758,6 +1897,17 @@ export async function resolveDefaultAspects(
       );
       if (!hasGlobalRuleCycle) {
         diagnostics.push(...modOrderDiags);
+        if (!modOrderDiags.some((d) => d.code === "aspect-order-cycle")) {
+          emitExplicitAspectOrderViolationIfReordered(
+            hydratedModAspects.filter((ref) => !ref.requiredBy),
+            wovenModuleAspects,
+            { ownerKind: "module", ownerClass: mod.className },
+            `module ${mod.name}`,
+            mod.file,
+            strictExplicitOrder,
+            diagnostics,
+          );
+        }
       }
     }
 
@@ -1867,6 +2017,8 @@ export async function resolveDefaultAspects(
           `route ${operationName}`,
           ctrl.file,
           hasGlobalRuleCycle,
+          moduleFileByFabricId,
+          strictExplicitOrder,
           { ownerKind: "route", ownerClass: ctrl.className, routeHandler: route.handler },
         );
         const nextRoute: RouteNode = { ...route };
@@ -1937,6 +2089,8 @@ export async function resolveDefaultAspects(
         `command ${cmd.name}`,
         cmd.file ?? mod.file,
         hasGlobalRuleCycle,
+        moduleFileByFabricId,
+        strictExplicitOrder,
         { ownerKind: "command", ownerClass: cmd.className },
       );
       const nextCmd = { ...cmd };
@@ -1998,6 +2152,8 @@ export async function resolveDefaultAspects(
             `job ${job.name}`,
             job.file ?? mod.file,
             hasGlobalRuleCycle,
+            moduleFileByFabricId,
+            strictExplicitOrder,
             { ownerKind: "job", ownerClass: job.className },
           );
           const nextJob = { ...job };

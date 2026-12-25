@@ -265,8 +265,9 @@ export async function applyDiagnosticFix(
         throw new Error("Fabric weave fix requires non-empty policyId and fabricId");
       }
       const tsSource = source!;
-      if (fabricId.startsWith("module:")) {
-        const targetModName = fix.targetModule?.trim() || fabricId.slice("module:".length);
+      if (fabricId.startsWith("module:") || fabricId.startsWith("transitive-module:")) {
+        const prefix = fabricId.startsWith("transitive-module:") ? "transitive-module:" : "module:";
+        const targetModName = fix.targetModule?.trim() || fabricId.slice(prefix.length);
         const targetEntry = unique(
           namedModuleEntries(tsSource).filter(
             (entry) => entry.name === targetModName || entry.symbolName === targetModName,

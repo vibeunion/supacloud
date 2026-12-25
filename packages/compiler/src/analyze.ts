@@ -26,7 +26,9 @@ import type {
   JobScheduleNode,
   ModuleFabricImporterNode,
   ModuleFabricNode,
+  ModuleFabricScope,
   ModuleFabricVerifyNode,
+  ModuleFabricWeaveNode,
   ModuleNode,
   NamingConventionsConfig,
   ProviderNode,
@@ -1422,12 +1424,13 @@ async function parseModuleFabric(
   nameByNode: Map<AstNode, string>,
   ctx: AnalysisContext,
   seen = new Set<ts.Node>(),
+  transitiveDefaults = false,
 ): Promise<ModuleFabricNode | undefined> {
   if (!input || seen.has(input)) return undefined;
   seen.add(input);
 
   if (ts.isAsExpression(input) || ts.isSatisfiesExpression(input) || ts.isParenthesizedExpression(input)) {
-    return await parseModuleFabric(input.expression, moduleName, moduleFileAbs, nameByNode, ctx, seen);
+    return await parseModuleFabric(input.expression, moduleName, moduleFileAbs, nameByNode, ctx, seen, transitiveDefaults);
   }
   if (ts.isIdentifier(input)) {
     const resolved = (await resolveDeclaration(input, ctx))[0];
@@ -1447,13 +1450,17 @@ async function parseModuleFabric(
         nameByNode,
         ctx,
         seen,
+        transitiveDefaults,
       );
     }
   }
   if (ts.isCallExpression(input)) {
     const calleeName = nodeText(input.expression).split(".").pop();
     if (calleeName === "defineModuleFabric" && input.arguments[0]) {
-      return await parseModuleFabric(input.arguments[0], moduleName, moduleFileAbs, nameByNode, ctx, seen);
+      return await parseModuleFabric(input.arguments[0], moduleName, moduleFileAbs, nameByNode, ctx, seen, transitiveDefaults);
+    }
+    if (calleeName === "defineTransitiveModuleFabric" && input.arguments[0]) {
+      return await parseModuleFabric(input.arguments[0], moduleName, moduleFileAbs, nameByNode, ctx, seen, true);
     }
   }
 
@@ -1590,12 +1597,13 @@ async function parseModuleFabric(
       return reportInvalid(msgExpr, `module ${moduleName} 的 fabric.importers.message 必须是非空字符串字面量`);
     }
     const message = stringLiteralProp(importersExpr, "message")?.trim();
+    const resolvedImpTransitive = includeTransitive ?? (transitiveDefaults ? true : undefined);
     importers = {
       ...(onlyModules ? { onlyModules } : {}),
       ...(forbidModules ? { forbidModules } : {}),
       ...(onlyModulesWithTags ? { onlyModulesWithTags } : {}),
       ...(forbidModulesWithTags ? { forbidModulesWithTags } : {}),
-      ...(includeTransitive !== undefined ? { includeTransitive } : {}),
+      ...(resolvedImpTransitive !== undefined ? { includeTransitive: resolvedImpTransitive } : {}),
       ...(message ? { message } : {}),
     };
   }
@@ -1611,6 +1619,7 @@ async function parseModuleFabric(
           || ts.isComputedPropertyName(prop.name)
           || ![
             "scope",
+            "includeTransitive",
             "forbidImports",
             "onlyDependOnModules",
             "forbidDependOnModules",
@@ -1632,11 +1641,21 @@ async function parseModuleFabric(
       return reportInvalid(verifyExpr, `module ${moduleName} 的 fabric.verify 包含不支持或动态的属性`);
     }
     const scopeRaw = stringLiteralProp(verifyExpr, "scope");
-    if (getProp(verifyExpr, "scope") && scopeRaw !== "module" && scopeRaw !== "module-and-importers") {
+    if (
+      getProp(verifyExpr, "scope")
+      && scopeRaw !== "module"
+      && scopeRaw !== "importers"
+      && scopeRaw !== "module-and-importers"
+    ) {
       return reportInvalid(
         getProp(verifyExpr, "scope")!,
-        `module ${moduleName} 的 fabric.verify.scope 必须是 "module" 或 "module-and-importers"`,
+        `module ${moduleName} 的 fabric.verify.scope 必须是 "module" | "importers" | "module-and-importers"`,
       );
+    }
+    const verifyTransitiveExpr = getProp(verifyExpr, "includeTransitive");
+    const verifyIncludeTransitive = booleanProp(verifyExpr, "includeTransitive");
+    if (verifyTransitiveExpr !== undefined && verifyIncludeTransitive === undefined) {
+      return reportInvalid(verifyTransitiveExpr, `module ${moduleName} 的 fabric.verify.includeTransitive 必须是布尔字面量`);
     }
     const severityRaw = stringLiteralProp(verifyExpr, "severity");
     if (getProp(verifyExpr, "severity") && severityRaw !== "error" && severityRaw !== "warn") {
@@ -1911,8 +1930,14 @@ async function parseModuleFabric(
         return reportInvalid(ncExpr, `module ${moduleName} 的 fabric.verify.namingConventions 必须是静态对象字面量或静态数组`);
       }
     }
+    const resolvedVerifyScope: ModuleFabricScope | undefined =
+      scopeRaw === "module" || scopeRaw === "importers" || scopeRaw === "module-and-importers"
+        ? scopeRaw
+        : (transitiveDefaults ? "importers" : undefined);
+    const resolvedVerifyTransitive = verifyIncludeTransitive ?? (transitiveDefaults ? true : undefined);
     verify = {
-      ...(scopeRaw === "module" || scopeRaw === "module-and-importers" ? { scope: scopeRaw } : {}),
+      ...(resolvedVerifyScope !== undefined ? { scope: resolvedVerifyScope } : {}),
+      ...(resolvedVerifyTransitive !== undefined ? { includeTransitive: resolvedVerifyTransitive } : {}),
       ...(forbidImports !== undefined ? { forbidImports } : {}),
       ...(onlyDependOnModules !== undefined ? { onlyDependOnModules } : {}),
       ...(forbidDependOnModules !== undefined ? { forbidDependOnModules } : {}),
@@ -1990,7 +2015,7 @@ async function parseModuleFabric(
     };
   };
 
-  let weave: FabricWeaveConfig[] | undefined;
+  let weave: ModuleFabricWeaveNode[] | undefined;
   const weaveExpr = getProp(input, "weave");
   if (weaveExpr) {
     if (!ts.isArrayLiteralExpression(weaveExpr) || weaveExpr.elements.length === 0) {
@@ -2007,6 +2032,8 @@ async function parseModuleFabric(
             || ts.isComputedPropertyName(prop.name)
             || ![
               "id",
+              "scope",
+              "includeTransitive",
               "target",
               "aspect",
               "operations",
@@ -2032,6 +2059,28 @@ async function parseModuleFabric(
       if (getProp(rawEntry, "id") && !idRaw) {
         return reportInvalid(getProp(rawEntry, "id")!, `${label}.id 必须是非空字符串字面量`);
       }
+      const weaveScopeRaw = stringLiteralProp(rawEntry, "scope");
+      if (
+        getProp(rawEntry, "scope")
+        && weaveScopeRaw !== "module"
+        && weaveScopeRaw !== "importers"
+        && weaveScopeRaw !== "module-and-importers"
+      ) {
+        return reportInvalid(
+          getProp(rawEntry, "scope")!,
+          `${label}.scope 必须是 "module" | "importers" | "module-and-importers"`,
+        );
+      }
+      const weaveTransitiveExpr = getProp(rawEntry, "includeTransitive");
+      const weaveIncludeTransitive = booleanProp(rawEntry, "includeTransitive");
+      if (weaveTransitiveExpr !== undefined && weaveIncludeTransitive === undefined) {
+        return reportInvalid(weaveTransitiveExpr, `${label}.includeTransitive 必须是布尔字面量`);
+      }
+      const resolvedWeaveScope: ModuleFabricScope | undefined =
+        weaveScopeRaw === "module" || weaveScopeRaw === "importers" || weaveScopeRaw === "module-and-importers"
+          ? weaveScopeRaw
+          : (transitiveDefaults ? "importers" : undefined);
+      const resolvedWeaveTransitive = weaveIncludeTransitive ?? (transitiveDefaults ? true : undefined);
       const targetRaw = stringLiteralProp(rawEntry, "target");
       if (targetRaw !== "route" && targetRaw !== "command" && targetRaw !== "job") {
         return reportInvalid(rawEntry, `${label}.target 必须是 "route" | "command" | "job"`);
@@ -2138,6 +2187,8 @@ async function parseModuleFabric(
 
       weave.push({
         ...(idRaw ? { id: idRaw } : {}),
+        ...(resolvedWeaveScope !== undefined ? { scope: resolvedWeaveScope } : {}),
+        ...(resolvedWeaveTransitive !== undefined ? { includeTransitive: resolvedWeaveTransitive } : {}),
         target: targetRaw,
         aspect: aspectSpec,
         ...(operations !== undefined ? { operations } : {}),

@@ -1126,8 +1126,22 @@ export function lintArchitectureRules(input: {
               });
             }
           };
-          for (const p of mod.providers) checkDeps(`provider "${p.token}"`, p.deps, p.file, p.line);
+          for (const p of mod.providers) {
+            const pDeps = p.useExisting ? [...p.deps, p.useExisting] : p.deps;
+            checkDeps(`provider "${p.token}"`, pDeps, p.file, p.line);
+          }
           for (const c of mod.controllers) checkDeps(`controller "${c.className}"`, c.deps, c.file);
+          const modWovenAspects: AspectRefNode[] = [
+            ...(mod.aspects ?? []),
+            ...mod.controllers.flatMap((c) => [...(c.aspects ?? []), ...c.routes.flatMap((r) => r.aspects ?? [])]),
+            ...mod.commands.flatMap((cmd) => cmd.aspects ?? []),
+            ...(mod.jobs ?? []).flatMap((job) => job.aspects ?? []),
+          ];
+          for (const asp of modWovenAspects) {
+            if (asp.deps && asp.deps.length > 0) {
+              checkDeps(`aspect "${asp.name}"`, asp.deps, asp.file ?? mod.file, mod.line);
+            }
+          }
         }
         if (patternRe) {
           const candidateFiles = new Set<string>([
@@ -1225,18 +1239,18 @@ export function lintArchitectureRules(input: {
               if (methodSet && !methodSet.has(route.method)) continue;
               const featureTransition = featureTransitionForRoute(mod, ctrl, route);
               const boundCmdRef = route.command ?? featureTransition?.command;
+              const boundCmd = boundCmdRef === undefined
+                ? undefined
+                : mod.commands.find((c) => c.className === boundCmdRef || c.name === boundCmdRef);
               if (rule.exemptCommandBoundRoutes === true && boundCmdRef !== undefined) continue;
               if (rule.skipPublicRoutes === true) {
-                const boundCmd = boundCmdRef === undefined
-                  ? undefined
-                  : mod.commands.find((c) => c.className === boundCmdRef || c.name === boundCmdRef);
                 const effectivePerm = route.permission ?? boundCmd?.permission ?? featureTransition?.permission;
                 const effectiveAuth = route.auth ?? (effectivePerm === undefined ? "public" : "permission");
                 if (effectiveAuth === "public") continue;
               }
               verifyAspects(
-                `route ${route.method} ${route.path} on "${ctrl.className}"`,
-                [...modAspects, ...(route.aspects ?? [])],
+                `route ${route.method} ${joinRoutePaths(ctrl.path, route.path)} on "${ctrl.className}"`,
+                [...modAspects, ...(ctrl.aspects ?? []), ...(route.aspects ?? []), ...(boundCmd?.aspects ?? [])],
                 ctrl.file,
               );
             }
@@ -1319,8 +1333,22 @@ export function lintArchitectureRules(input: {
               });
             }
           };
-          for (const p of mod.providers) checkExpDeps(`provider "${p.token}"`, p.deps, p.file, p.line);
+          for (const p of mod.providers) {
+            const pDeps = p.useExisting ? [...p.deps, p.useExisting] : p.deps;
+            checkExpDeps(`provider "${p.token}"`, pDeps, p.file, p.line);
+          }
           for (const c of mod.controllers) checkExpDeps(`controller "${c.className}"`, c.deps, c.file);
+          const modExpAspects: AspectRefNode[] = [
+            ...(mod.aspects ?? []),
+            ...mod.controllers.flatMap((c) => [...(c.aspects ?? []), ...c.routes.flatMap((r) => r.aspects ?? [])]),
+            ...mod.commands.flatMap((cmd) => cmd.aspects ?? []),
+            ...(mod.jobs ?? []).flatMap((job) => job.aspects ?? []),
+          ];
+          for (const asp of modExpAspects) {
+            if (asp.deps && asp.deps.length > 0) {
+              checkExpDeps(`aspect "${asp.name}"`, asp.deps, asp.file ?? mod.file, mod.line);
+            }
+          }
         }
         if (patternRe) {
           const candidateFiles = new Set<string>([
