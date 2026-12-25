@@ -1207,6 +1207,38 @@ export class NativeRouteAuthContext implements BunNativeRouteAuthContext {
   }
 }
 
+export function createRouteAuthContextFactory(
+  method: BunNativeCompiledRoute["method"],
+  path: string,
+  auth: "authenticated" | "permission",
+  permission: string | undefined,
+): (request: Request, requestContext: unknown) => NativeRouteAuthContext {
+  const proto = Object.create(NativeRouteAuthContext.prototype, {
+    method: { value: method, enumerable: true, writable: false, configurable: false },
+    path: { value: path, enumerable: true, writable: false, configurable: false },
+    auth: { value: auth, enumerable: true, writable: false, configurable: false },
+    ...(permission !== undefined
+      ? { permission: { value: permission, enumerable: true, writable: false, configurable: false } }
+      : {}),
+  }) as NativeRouteAuthContext;
+
+  function BoundRouteAuthContext(
+    this: { request: Request; requestContext: unknown },
+    request: Request,
+    requestContext: unknown,
+  ): void {
+    this.request = request;
+    this.requestContext = requestContext;
+  }
+  BoundRouteAuthContext.prototype = proto;
+  const Ctor = BoundRouteAuthContext as unknown as new (
+    request: Request,
+    requestContext: unknown,
+  ) => NativeRouteAuthContext;
+  return (request: Request, requestContext: unknown): NativeRouteAuthContext =>
+    new Ctor(request, requestContext);
+}
+
 export function extractPathname(url: string): string {
   const qIndex = url.indexOf("?");
   const end = qIndex === -1 ? url.length : qIndex;

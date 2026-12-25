@@ -20,6 +20,7 @@ import {
   compileValidator,
   composeCommandExecutors,
   createNativeCommandExecutor,
+  createRouteAuthContextFactory,
   defaultBunNativeErrorResponse,
   descriptorPipeline,
   EMPTY_STRING_RECORD,
@@ -120,6 +121,7 @@ export function createBunNativeApplication<RequestContext = unknown>(
   const exactRoutesByMethod = new Map<string, Map<string, RegisteredNativeRoute>>();
   const patternRoutesByMethod = new Map<string, RegisteredNativeRoute[]>();
   const bunServeRoutes: Record<string, Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>> = {};
+  const bunServeNonHeadRoutes: Record<string, Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>>> = {};
   let nextRouteOrder = 0;
 
   const resolveRequestContext = (
@@ -482,6 +484,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
       const routeRequiresAuthHook =
         options.authorizeRoute !== undefined
         && (route.auth === "authenticated" || route.auth === "permission");
+      const buildRouteAuthContext =
+        routeRequiresAuthHook && (route.auth === "authenticated" || route.auth === "permission")
+          ? createRouteAuthContextFactory(route.method, path, route.auth, route.permission)
+          : undefined;
       const needsFastContext =
         routeRequiresAuthHook
         || route.inputFields === undefined
@@ -701,6 +707,22 @@ export function createBunNativeApplication<RequestContext = unknown>(
         return serializeResultToResponse(output, READONLY_EMPTY_SET_STATE, request.method);
       };
 
+      const serializeUncheckedContextFreeOutputNonHead = (
+        output: unknown,
+      ): Response => {
+        if (
+          output !== null
+          && typeof output === "object"
+          && (output.constructor === Object || Array.isArray(output))
+        ) {
+          return Response.json(output);
+        }
+        if (output instanceof Response) {
+          return output;
+        }
+        return serializeResultToResponse(output, READONLY_EMPTY_SET_STATE, "GET");
+      };
+
       const serializeCheckedContextFreeOutput = (
         output: unknown,
         request: Request,
@@ -738,34 +760,70 @@ export function createBunNativeApplication<RequestContext = unknown>(
         return validateAndSerializeOutput(output, READONLY_EMPTY_SET_STATE, request, requestContext);
       };
 
-      const serializeContextFreeSingleOutput: (
+      const serializeCheckedContextFreeOutputNonHead = (
         output: unknown,
         request: Request,
         requestContext?: unknown,
-      ) => Response | Promise<Response> = hasUncheckedResponse
-        ? serializeUncheckedContextFreeOutput
-        : serializeCheckedContextFreeOutput;
-
-      const finishContextFreeDirectOutput: (
-        rawOutput: unknown,
-        request: Request,
-        requestContext?: unknown,
-      ) => Response | Promise<Response> = routeEffect === undefined
-        ? serializeContextFreeSingleOutput
-        : (rawOutput: unknown, request: Request, requestContext?: unknown): Response | Promise<Response> => {
-            try {
-              const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
-              if (isPromiseLike(evaluated)) {
-                return evaluated.then(
-                  (resolved) => serializeContextFreeSingleOutput(resolved, request, requestContext),
-                  (error: unknown) => mapFailure(error, undefined, request, requestContext),
-                );
-              }
-              return serializeContextFreeSingleOutput(evaluated, request, requestContext);
-            } catch (error) {
-              return mapFailure(error, undefined, request, requestContext);
+      ): Response | Promise<Response> => {
+        if (output instanceof Response) {
+          if (responseMapEntry !== undefined) {
+            const resolved = resolveResponseValidator(responseMapEntry, output.status);
+            const transport = route.contract?.response;
+            const exemptTransport = (transport === "binary" || transport === "stream") && output.status >= 200 && output.status < 300;
+            if (!resolved.declared && !exemptTransport) {
+              return mapFailure(new BunNativeApplicationError("Response validation failed", {
+                status: 500,
+                code: "RESPONSE_CONTRACT_UNDECLARED",
+              }), undefined, request, requestContext);
             }
-          };
+          }
+          return output;
+        }
+        if (fast200ResponseSerializer !== undefined && output !== undefined) {
+          let jsonBody = fast200ResponseSerializer(output, shouldNormalizeResponse);
+          if (jsonBody === undefined && shouldCleanResponseFallback && fast200ResponseSchema !== undefined) {
+            jsonBody = fast200ResponseSerializer(cleanResponseValue(fast200ResponseSchema, output), shouldNormalizeResponse);
+          }
+          if (jsonBody === undefined) {
+            return mapFailure(new BunNativeApplicationError("Response validation failed", {
+              status: 500,
+              code: "RESPONSE_VALIDATION_ERROR",
+            }), undefined, request, requestContext);
+          }
+          return new Response(jsonBody, STATIC_200_JSON_INIT);
+        }
+        return validateAndSerializeOutput(output, READONLY_EMPTY_SET_STATE, request, requestContext);
+      };
+
+      const buildFinishContextFreeDirectOutput = (
+        guaranteedNonHead: boolean,
+      ): ((rawOutput: unknown, request: Request, requestContext?: unknown) => Response | Promise<Response>) => {
+        const serializeSingle: (
+          output: unknown,
+          request: Request,
+          requestContext?: unknown,
+        ) => Response | Promise<Response> = hasUncheckedResponse
+          ? (guaranteedNonHead ? serializeUncheckedContextFreeOutputNonHead : serializeUncheckedContextFreeOutput)
+          : (guaranteedNonHead ? serializeCheckedContextFreeOutputNonHead : serializeCheckedContextFreeOutput);
+        if (routeEffect === undefined) return serializeSingle;
+        return (rawOutput: unknown, request: Request, requestContext?: unknown): Response | Promise<Response> => {
+          try {
+            const evaluated = runCompiledEffectSyncOrAsync(rawOutput, routeEffect, options.effectRuntime);
+            if (isPromiseLike(evaluated)) {
+              return evaluated.then(
+                (resolved) => serializeSingle(resolved, request, requestContext),
+                (error: unknown) => mapFailure(error, undefined, request, requestContext),
+              );
+            }
+            return serializeSingle(evaluated, request, requestContext);
+          } catch (error) {
+            return mapFailure(error, undefined, request, requestContext);
+          }
+        };
+      };
+
+      const finishContextFreeDirectOutput = buildFinishContextFreeDirectOutput(false);
+      const finishContextFreeDirectOutputNonHead = buildFinishContextFreeDirectOutput(true);
 
       const finishStatefulDirectOutput = (
         rawOutput: unknown,
@@ -922,18 +980,9 @@ export function createBunNativeApplication<RequestContext = unknown>(
                 context: resolvedReqCtx,
                 set,
               };
-          if (routeRequiresAuthHook && options.authorizeRoute && (route.auth === "authenticated" || route.auth === "permission")) {
+          if (buildRouteAuthContext !== undefined && options.authorizeRoute) {
             try {
-              const authOutcome = options.authorizeRoute(
-                new NativeRouteAuthContext(
-                  route.method,
-                  path,
-                  route.auth,
-                  route.permission,
-                  request,
-                  resolvedReqCtx,
-                ),
-              );
+              const authOutcome = options.authorizeRoute(buildRouteAuthContext(request, resolvedReqCtx));
               if (isPromiseLike(authOutcome)) {
                 return authOutcome.then(
                   () => dispatchFastHandler(request, invokerCtx, set, resolvedReqCtx),
@@ -1126,17 +1175,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
             }
           }
 
-          if (routeRequiresAuthHook && options.authorizeRoute && (route.auth === "authenticated" || route.auth === "permission")) {
-            await options.authorizeRoute(
-              new NativeRouteAuthContext(
-                route.method,
-                path,
-                route.auth,
-                route.permission,
-                request,
-                requestContext,
-              ),
-            );
+          if (buildRouteAuthContext !== undefined && options.authorizeRoute) {
+            await options.authorizeRoute(buildRouteAuthContext(request, requestContext));
           }
 
           if (route.idempotency === "required") {
@@ -1543,239 +1583,252 @@ export function createBunNativeApplication<RequestContext = unknown>(
         && validateBody !== undefined
         && hasNoPathParams;
 
-      const ultraZeroArgExecuteRoute = (request: Request): Response | Promise<Response> => {
-        try {
-          const rawResult = zeroArgInvoker!(directController!, directMethod as () => unknown);
-          if (isPromiseLike(rawResult)) {
-            return rawResult.then(
-              (resolved) => finishContextFreeDirectOutput(resolved, request),
-              (error: unknown) => mapFailure(error, undefined, request, undefined),
-            );
-          }
-          return finishContextFreeDirectOutput(rawResult, request);
-        } catch (error) {
-          return mapFailure(error, undefined, request, undefined);
-        }
-      };
-
-      const ultraParamsOnlyExecuteRoute = (
+      const buildUltraFastExecuteRoute = (
+        finishOutput: (rawOutput: unknown, request: Request, requestContext?: unknown) => Response | Promise<Response>,
+      ): ((
         request: Request,
-        preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
-      ): Response | Promise<Response> => {
-        let decoded: Record<string, unknown> | undefined;
-        if (inPlaceRawParamsValidator !== undefined) {
-          if (!inPlaceRawParamsValidator(preExtractedParams)) {
-            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
-          }
-          decoded = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
-        } else {
-          decoded = staticParamsDecoder!(preExtractedParams);
-          if (decoded === undefined) {
-            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
-          }
-        }
-        try {
-          const rawResult = positionalInvoker!(
-            directController!,
-            directMethod as (...args: unknown[]) => unknown,
-            decoded,
-            EMPTY_UNKNOWN_RECORD,
-            EMPTY_UNKNOWN_RECORD,
-            EMPTY_UNKNOWN_RECORD,
-            undefined,
-          );
-          if (isPromiseLike(rawResult)) {
-            return rawResult.then(
-              (resolved) => finishContextFreeDirectOutput(resolved, request),
-              (error: unknown) => mapFailure(error, undefined, request, undefined),
-            );
-          }
-          return finishContextFreeDirectOutput(rawResult, request);
-        } catch (error) {
-          return mapFailure(error, undefined, request, undefined);
-        }
-      };
-
-      const dispatchUltraJsonBody = (
-        request: Request,
-        parsedBody: unknown,
-      ): Response | Promise<Response> => {
-        if (!validateBody!(parsedBody)) {
-          return mapFailure(INVALID_BODY_ERROR, "VALIDATION", request, undefined);
-        }
-        try {
-          const rawResult = positionalInvoker!(
-            directController!,
-            directMethod as (...args: unknown[]) => unknown,
-            EMPTY_UNKNOWN_RECORD,
-            EMPTY_UNKNOWN_RECORD,
-            EMPTY_UNKNOWN_RECORD,
-            EMPTY_UNKNOWN_RECORD,
-            parsedBody,
-          );
-          if (isPromiseLike(rawResult)) {
-            return rawResult.then(
-              (resolved) => finishContextFreeDirectOutput(resolved, request),
-              (error: unknown) => mapFailure(error, undefined, request, undefined),
-            );
-          }
-          return finishContextFreeDirectOutput(rawResult, request);
-        } catch (error) {
-          return mapFailure(error, undefined, request, undefined);
-        }
-      };
-
-      const ultraJsonBodyOnlyExecuteRoute = (request: Request): Response | Promise<Response> =>
-        request.json().then(
-          (parsedBody: unknown) => dispatchUltraJsonBody(request, parsedBody),
-          (parseError: unknown) => {
-            if (isEmptyBodyJsonSyntaxError(parseError) && !isJsonContentTypeHeader(request.headers.get("content-type"))) {
-              return dispatchUltraJsonBody(request, undefined);
+        preExtractedParams?: Readonly<Record<string, string>>,
+        server?: BunServerTimeoutLike,
+      ) => Response | Promise<Response>) | undefined => {
+        if (canUseUltraZeroArgRoute) {
+          return (request: Request): Response | Promise<Response> => {
+            try {
+              const rawResult = zeroArgInvoker!(directController!, directMethod as () => unknown);
+              if (isPromiseLike(rawResult)) {
+                return rawResult.then(
+                  (resolved) => finishOutput(resolved, request),
+                  (error: unknown) => mapFailure(error, undefined, request, undefined),
+                );
+              }
+              return finishOutput(rawResult, request);
+            } catch (error) {
+              return mapFailure(error, undefined, request, undefined);
             }
-            return mapFailure(parseError, "PARSE", request, undefined);
-          },
-        );
-
-      const invokeUltraAuthController = (
-        request: Request,
-        decodedParams: Record<string, unknown>,
-        parsedBody: unknown,
-        resolvedReqCtx: unknown,
-      ): Response | Promise<Response> => {
-        if (routeUsesContextParam && (resolvedReqCtx === undefined || resolvedReqCtx === null)) {
-          const set: { status?: number; headers: Record<string, string | number | string[]> } = { headers: {} };
-          const fallbackParams = decodedParams === EMPTY_UNKNOWN_RECORD ? {} : { ...decodedParams };
-          const fallbackCtx = new LazyBunNativeHttpContext(
-            request,
-            fallbackParams,
-            {},
-            parsedBody,
-            set,
-            undefined,
-            undefined,
-            resolvedReqCtx,
-          );
-          return dispatchFastHandler(request, fallbackCtx, set, resolvedReqCtx);
+          };
         }
-        try {
-          const rawResult = zeroArgInvoker !== undefined
-            ? zeroArgInvoker(directController!, directMethod as () => unknown)
-            : positionalInvoker!(
+
+        if (canUseUltraParamsOnlyRoute) {
+          return (
+            request: Request,
+            preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
+          ): Response | Promise<Response> => {
+            let decoded: Record<string, unknown> | undefined;
+            if (inPlaceRawParamsValidator !== undefined) {
+              if (!inPlaceRawParamsValidator(preExtractedParams)) {
+                return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+              }
+              decoded = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
+            } else {
+              decoded = staticParamsDecoder!(preExtractedParams);
+              if (decoded === undefined) {
+                return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+              }
+            }
+            try {
+              const rawResult = positionalInvoker!(
                 directController!,
                 directMethod as (...args: unknown[]) => unknown,
-                decodedParams,
+                decoded,
+                EMPTY_UNKNOWN_RECORD,
+                EMPTY_UNKNOWN_RECORD,
+                EMPTY_UNKNOWN_RECORD,
+                undefined,
+              );
+              if (isPromiseLike(rawResult)) {
+                return rawResult.then(
+                  (resolved) => finishOutput(resolved, request),
+                  (error: unknown) => mapFailure(error, undefined, request, undefined),
+                );
+              }
+              return finishOutput(rawResult, request);
+            } catch (error) {
+              return mapFailure(error, undefined, request, undefined);
+            }
+          };
+        }
+
+        if (canUseUltraJsonBodyOnlyRoute) {
+          const dispatchUltraJsonBody = (
+            request: Request,
+            parsedBody: unknown,
+          ): Response | Promise<Response> => {
+            if (!validateBody!(parsedBody)) {
+              return mapFailure(INVALID_BODY_ERROR, "VALIDATION", request, undefined);
+            }
+            try {
+              const rawResult = positionalInvoker!(
+                directController!,
+                directMethod as (...args: unknown[]) => unknown,
+                EMPTY_UNKNOWN_RECORD,
                 EMPTY_UNKNOWN_RECORD,
                 EMPTY_UNKNOWN_RECORD,
                 EMPTY_UNKNOWN_RECORD,
                 parsedBody,
-                resolvedReqCtx,
               );
-          if (isPromiseLike(rawResult)) {
-            return rawResult.then(
-              (resolved) => finishContextFreeDirectOutput(resolved, request, resolvedReqCtx),
-              (error: unknown) => mapFailure(error, undefined, request, resolvedReqCtx),
-            );
-          }
-          return finishContextFreeDirectOutput(rawResult, request, resolvedReqCtx);
-        } catch (error) {
-          return mapFailure(error, undefined, request, resolvedReqCtx);
-        }
-      };
+              if (isPromiseLike(rawResult)) {
+                return rawResult.then(
+                  (resolved) => finishOutput(resolved, request),
+                  (error: unknown) => mapFailure(error, undefined, request, undefined),
+                );
+              }
+              return finishOutput(rawResult, request);
+            } catch (error) {
+              return mapFailure(error, undefined, request, undefined);
+            }
+          };
 
-      const authorizeAndInvokeUltraAuth = (
-        request: Request,
-        decodedParams: Record<string, unknown>,
-        parsedBody: unknown,
-        resolvedReqCtx: unknown,
-      ): Response | Promise<Response> => {
-        if (authorizeRouteFn !== undefined && routeAuthMode !== undefined) {
+          return (request: Request): Response | Promise<Response> =>
+            request.json().then(
+              (parsedBody: unknown) => dispatchUltraJsonBody(request, parsedBody),
+              (parseError: unknown) => {
+                if (isEmptyBodyJsonSyntaxError(parseError) && !isJsonContentTypeHeader(request.headers.get("content-type"))) {
+                  return dispatchUltraJsonBody(request, undefined);
+                }
+                return mapFailure(parseError, "PARSE", request, undefined);
+              },
+            );
+        }
+
+        if (!canUseUltraAuthNoBodyRoute && !canUseUltraAuthParamsOnlyRoute && !canUseUltraAuthJsonBodyRoute) {
+          return undefined;
+        }
+
+        const invokeUltraAuthController = (
+          request: Request,
+          decodedParams: Record<string, unknown>,
+          parsedBody: unknown,
+          resolvedReqCtx: unknown,
+        ): Response | Promise<Response> => {
+          if (routeUsesContextParam && (resolvedReqCtx === undefined || resolvedReqCtx === null)) {
+            const set: { status?: number; headers: Record<string, string | number | string[]> } = { headers: {} };
+            const fallbackParams = decodedParams === EMPTY_UNKNOWN_RECORD ? {} : { ...decodedParams };
+            const fallbackCtx = new LazyBunNativeHttpContext(
+              request,
+              fallbackParams,
+              {},
+              parsedBody,
+              set,
+              undefined,
+              undefined,
+              resolvedReqCtx,
+            );
+            return dispatchFastHandler(request, fallbackCtx, set, resolvedReqCtx);
+          }
           try {
-            const authOutcome = authorizeRouteFn(
-              new NativeRouteAuthContext(
-                route.method,
-                path,
-                routeAuthMode,
-                route.permission,
-                request,
-                resolvedReqCtx,
-              ),
-            );
-            if (isPromiseLike(authOutcome)) {
-              return authOutcome.then(
-                () => invokeUltraAuthController(request, decodedParams, parsedBody, resolvedReqCtx),
-                (authErr: unknown) => mapFailure(authErr, undefined, request, resolvedReqCtx),
+            const rawResult = zeroArgInvoker !== undefined
+              ? zeroArgInvoker(directController!, directMethod as () => unknown)
+              : positionalInvoker!(
+                  directController!,
+                  directMethod as (...args: unknown[]) => unknown,
+                  decodedParams,
+                  EMPTY_UNKNOWN_RECORD,
+                  EMPTY_UNKNOWN_RECORD,
+                  EMPTY_UNKNOWN_RECORD,
+                  parsedBody,
+                  resolvedReqCtx,
+                );
+            if (isPromiseLike(rawResult)) {
+              return rawResult.then(
+                (resolved) => finishOutput(resolved, request, resolvedReqCtx),
+                (error: unknown) => mapFailure(error, undefined, request, resolvedReqCtx),
               );
             }
-          } catch (authErr) {
-            return mapFailure(authErr, undefined, request, resolvedReqCtx);
+            return finishOutput(rawResult, request, resolvedReqCtx);
+          } catch (error) {
+            return mapFailure(error, undefined, request, resolvedReqCtx);
           }
-        }
-        return invokeUltraAuthController(request, decodedParams, parsedBody, resolvedReqCtx);
-      };
+        };
 
-      const resolveAndDispatchUltraAuth = (
-        request: Request,
-        decodedParams: Record<string, unknown>,
-        parsedBody: unknown,
-      ): Response | Promise<Response> => {
-        try {
-          const maybeReqCtx = directRequestContextFn !== undefined
-            ? (directRequestContextFn as (req: Request) => unknown | Promise<unknown>)(request)
-            : createSupaCloudRequestContext(request);
-          if (isPromiseLike(maybeReqCtx)) {
-            return maybeReqCtx.then(
-              (resolved) => authorizeAndInvokeUltraAuth(request, decodedParams, parsedBody, resolved),
-              (ctxErr: unknown) => mapFailure(ctxErr, undefined, request, undefined),
-            );
-          }
-          return authorizeAndInvokeUltraAuth(request, decodedParams, parsedBody, maybeReqCtx);
-        } catch (ctxErr) {
-          return mapFailure(ctxErr, undefined, request, undefined);
-        }
-      };
-
-      const ultraAuthNoBodyExecuteRoute = (request: Request): Response | Promise<Response> =>
-        resolveAndDispatchUltraAuth(request, EMPTY_UNKNOWN_RECORD, undefined);
-
-      const ultraAuthParamsOnlyExecuteRoute = (
-        request: Request,
-        preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
-      ): Response | Promise<Response> => {
-        let decoded: Record<string, unknown> | undefined;
-        if (inPlaceRawParamsValidator !== undefined) {
-          if (!inPlaceRawParamsValidator(preExtractedParams)) {
-            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
-          }
-          decoded = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
-        } else {
-          decoded = staticParamsDecoder!(preExtractedParams);
-          if (decoded === undefined) {
-            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
-          }
-        }
-        return resolveAndDispatchUltraAuth(request, decoded, undefined);
-      };
-
-      const dispatchUltraAuthJsonBody = (
-        request: Request,
-        parsedBody: unknown,
-      ): Response | Promise<Response> => {
-        if (!validateBody!(parsedBody)) {
-          return mapFailure(INVALID_BODY_ERROR, "VALIDATION", request, undefined);
-        }
-        return resolveAndDispatchUltraAuth(request, EMPTY_UNKNOWN_RECORD, parsedBody);
-      };
-
-      const ultraAuthJsonBodyExecuteRoute = (request: Request): Response | Promise<Response> =>
-        request.json().then(
-          (parsedBody: unknown) => dispatchUltraAuthJsonBody(request, parsedBody),
-          (parseError: unknown) => {
-            if (isEmptyBodyJsonSyntaxError(parseError) && !isJsonContentTypeHeader(request.headers.get("content-type"))) {
-              return dispatchUltraAuthJsonBody(request, undefined);
+        const authorizeAndInvokeUltraAuth = (
+          request: Request,
+          decodedParams: Record<string, unknown>,
+          parsedBody: unknown,
+          resolvedReqCtx: unknown,
+        ): Response | Promise<Response> => {
+          if (authorizeRouteFn !== undefined && buildRouteAuthContext !== undefined) {
+            try {
+              const authOutcome = authorizeRouteFn(buildRouteAuthContext(request, resolvedReqCtx));
+              if (isPromiseLike(authOutcome)) {
+                return authOutcome.then(
+                  () => invokeUltraAuthController(request, decodedParams, parsedBody, resolvedReqCtx),
+                  (authErr: unknown) => mapFailure(authErr, undefined, request, resolvedReqCtx),
+                );
+              }
+            } catch (authErr) {
+              return mapFailure(authErr, undefined, request, resolvedReqCtx);
             }
-            return mapFailure(parseError, "PARSE", request, undefined);
-          },
-        );
+          }
+          return invokeUltraAuthController(request, decodedParams, parsedBody, resolvedReqCtx);
+        };
+
+        const resolveAndDispatchUltraAuth = (
+          request: Request,
+          decodedParams: Record<string, unknown>,
+          parsedBody: unknown,
+        ): Response | Promise<Response> => {
+          try {
+            const maybeReqCtx = directRequestContextFn !== undefined
+              ? (directRequestContextFn as (req: Request) => unknown | Promise<unknown>)(request)
+              : createSupaCloudRequestContext(request);
+            if (isPromiseLike(maybeReqCtx)) {
+              return maybeReqCtx.then(
+                (resolved) => authorizeAndInvokeUltraAuth(request, decodedParams, parsedBody, resolved),
+                (ctxErr: unknown) => mapFailure(ctxErr, undefined, request, undefined),
+              );
+            }
+            return authorizeAndInvokeUltraAuth(request, decodedParams, parsedBody, maybeReqCtx);
+          } catch (ctxErr) {
+            return mapFailure(ctxErr, undefined, request, undefined);
+          }
+        };
+
+        if (canUseUltraAuthNoBodyRoute) {
+          return (request: Request): Response | Promise<Response> =>
+            resolveAndDispatchUltraAuth(request, EMPTY_UNKNOWN_RECORD, undefined);
+        }
+
+        if (canUseUltraAuthParamsOnlyRoute) {
+          return (
+            request: Request,
+            preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
+          ): Response | Promise<Response> => {
+            let decoded: Record<string, unknown> | undefined;
+            if (inPlaceRawParamsValidator !== undefined) {
+              if (!inPlaceRawParamsValidator(preExtractedParams)) {
+                return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+              }
+              decoded = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
+            } else {
+              decoded = staticParamsDecoder!(preExtractedParams);
+              if (decoded === undefined) {
+                return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+              }
+            }
+            return resolveAndDispatchUltraAuth(request, decoded, undefined);
+          };
+        }
+
+        const dispatchUltraAuthJsonBody = (
+          request: Request,
+          parsedBody: unknown,
+        ): Response | Promise<Response> => {
+          if (!validateBody!(parsedBody)) {
+            return mapFailure(INVALID_BODY_ERROR, "VALIDATION", request, undefined);
+          }
+          return resolveAndDispatchUltraAuth(request, EMPTY_UNKNOWN_RECORD, parsedBody);
+        };
+
+        return (request: Request): Response | Promise<Response> =>
+          request.json().then(
+            (parsedBody: unknown) => dispatchUltraAuthJsonBody(request, parsedBody),
+            (parseError: unknown) => {
+              if (isEmptyBodyJsonSyntaxError(parseError) && !isJsonContentTypeHeader(request.headers.get("content-type"))) {
+                return dispatchUltraAuthJsonBody(request, undefined);
+              }
+              return mapFailure(parseError, "PARSE", request, undefined);
+            },
+          );
+      };
 
       const generalExecuteRoute = (
         request: Request,
@@ -1886,23 +1939,8 @@ export function createBunNativeApplication<RequestContext = unknown>(
         || canUseUltraJsonBodyOnlyRoute
         || canUseUltraAuthNoBodyRoute
         || canUseUltraAuthJsonBodyRoute;
-      const rawExecuteRoute: (
-        request: Request,
-        preExtractedParams?: Readonly<Record<string, string>>,
-        server?: BunServerTimeoutLike,
-      ) => Response | Promise<Response> = canUseUltraZeroArgRoute
-        ? ultraZeroArgExecuteRoute
-        : canUseUltraParamsOnlyRoute
-          ? ultraParamsOnlyExecuteRoute
-          : canUseUltraJsonBodyOnlyRoute
-            ? ultraJsonBodyOnlyExecuteRoute
-            : canUseUltraAuthNoBodyRoute
-              ? ultraAuthNoBodyExecuteRoute
-              : canUseUltraAuthParamsOnlyRoute
-                ? ultraAuthParamsOnlyExecuteRoute
-                : canUseUltraAuthJsonBodyRoute
-                  ? ultraAuthJsonBodyExecuteRoute
-                  : generalExecuteRoute;
+      const ultraExecuteRoute = buildUltraFastExecuteRoute(finishContextFreeDirectOutput);
+      const rawExecuteRoute = ultraExecuteRoute ?? generalExecuteRoute;
       const executeRoute = wrapRouteWithTelemetry(path, rawExecuteRoute);
 
       const entry: RegisteredNativeRoute = {
@@ -1932,6 +1970,17 @@ export function createBunNativeApplication<RequestContext = unknown>(
             ? (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, EMPTY_STRING_RECORD, server)
             : (request: Request, server?: BunServerTimeoutLike) => executeRoute(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD, server);
         bunServeRoutes[path] = pathHandlers;
+
+        if (route.method !== "HEAD" && ultraExecuteRoute !== undefined && !telemetryObserver) {
+          const ultraNonHead = buildUltraFastExecuteRoute(finishContextFreeDirectOutputNonHead)!;
+          const nonHeadPathHandlers = bunServeNonHeadRoutes[path] ?? {};
+          nonHeadPathHandlers[route.method] = ignoresPreExtractedParams
+            ? (ultraNonHead as (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>)
+            : !hasDynamicSegments
+              ? (request: Request, server?: BunServerTimeoutLike) => ultraNonHead(request, EMPTY_STRING_RECORD, server)
+              : (request: Request, server?: BunServerTimeoutLike) => ultraNonHead(request, readBunNativeParams(request) ?? EMPTY_STRING_RECORD, server);
+          bunServeNonHeadRoutes[path] = nonHeadPathHandlers;
+        }
       }
     };
 
@@ -2121,7 +2170,10 @@ export function createBunNativeApplication<RequestContext = unknown>(
       ? { ...handlers, HEAD: handlers["GET"] }
       : { ...handlers };
     frozenRoutes[routePath] = Object.freeze(publicHandlers);
-    const withFallback: Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>> = { ...publicHandlers };
+    const nonHeadOverrides = bunServeNonHeadRoutes[routePath];
+    const withFallback: Record<string, (request: Request, server?: BunServerTimeoutLike) => Response | Promise<Response>> = nonHeadOverrides
+      ? { ...publicHandlers, ...nonHeadOverrides }
+      : { ...publicHandlers };
     for (const method of ALL_BUN_HTTP_METHODS) {
       withFallback[method] ??= fetchHandler;
     }
