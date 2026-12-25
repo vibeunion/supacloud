@@ -57,7 +57,7 @@
 
     "@supacloud/contracts": ["@supacloud/contracts@0.19.0", "", {}, "sha512-pfNnxLrsS2esjAGRL8uuIHV4v/H+Wprb9gTBuIxpg58xM2YlXmZIeCqsVFS5kgdVP6A5PVso9o+LJ304waQbrw=="],
 
-    "@supacloud/db": ["@supacloud/db@0.44.1", "", { "dependencies": { "@supacloud/contracts": "0.19.0", "libpg-query": "18.1.5", "typescript": "7.1.2" }, "peerDependencies": { "@supacloud/db-zenstack": "^0.6.0 || ^0.7.0 || ^0.8.0 || ^0.9.0 || ^0.10.0" }, "optionalPeers": ["@supacloud/db-zenstack"], "bin": { "supacloud-db": "dist/source-contracts-cli.js", "supacloud-sql-impact": "dist/sql-impact-cli.js" } }, "sha512-XNDxeh8iPU5/LPj79FBIHDkYBF94ZzyyDZRp6TDdJaj/4Pl3MrXCKYL5kSsf0HmTl0EAs1eJX5rkZ3MNRG6juw=="],
+    "@supacloud/db": ["@supacloud/db@0.44.1", "", { "dependencies": { "@supacloud/contracts": "0.19.0", "libpg-query": "18.1.5", "typescript": "7.1.2" }, "peerDependencies": { "@supacloud/db-zenstack": "^0.6.0 || ^0.7.0 || ^0.8.0 || ^0.9.0 || ^0.10.0 || ^0.11.0" }, "optionalPeers": ["@supacloud/db-zenstack"], "bin": { "supacloud-db": "dist/source-contracts-cli.js", "supacloud-sql-impact": "dist/sql-impact-cli.js" } }, "sha512-XNDxeh8iPU5/LPj79FBIHDkYBF94ZzyyDZRp6TDdJaj/4Pl3MrXCKYL5kSsf0HmTl0EAs1eJX5rkZ3MNRG6juw=="],
 
     "@supacloud/delivery": ["@supacloud/delivery@0.46.1", "", { "dependencies": { "tar-stream": "^3.2.2", "typebox": "1.4.9" } }, "sha512-X8V2wL6HVUulf7Mb8llXNTX/y3Uq0J6caWb/4Mpmml5h/yVM80Y4AlXivRLzr2RhLh0HQIU1U2OfyoI4OxDb7g=="],
 
