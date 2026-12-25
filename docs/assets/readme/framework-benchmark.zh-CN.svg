@@ -11,31 +11,31 @@
 <rect x="48" y="182" width="1104" height="416" rx="16" fill="#F5F8FB" stroke="#D5E0E9"/>
 <text x="68" y="224" class="barlbl">SupaCloud Native Host (Bun.serve)</text>
 <rect x="396" y="207" width="486" height="22" rx="6" fill="#1F7A68"/>
-<text x="896" y="224" class="barval">29,672 req/s  (P95 4.20 ms)</text>
+<text x="896" y="224" class="barval">59,749 req/s  (P95 2.91 ms)</text>
 <text x="68" y="263" class="barlbl">SupaCloud Native AOT Binary</text>
-<rect x="396" y="246" width="482" height="22" rx="6" fill="#1F7A68"/>
-<text x="892" y="263" class="barval">29,448 req/s  (P95 4.01 ms)</text>
-<text x="68" y="302" class="barlbl">Elysia 2 Native</text>
-<rect x="396" y="285" width="474" height="22" rx="6" fill="#8BA3B8"/>
-<text x="884" y="302" class="barval">28,923 req/s  (P95 4.37 ms)</text>
-<text x="68" y="341" class="barlbl">Hono 4</text>
-<rect x="396" y="324" width="450" height="22" rx="6" fill="#8BA3B8"/>
-<text x="860" y="341" class="barval">27,484 req/s  (P95 4.18 ms)</text>
+<rect x="396" y="246" width="486" height="22" rx="6" fill="#1F7A68"/>
+<text x="896" y="263" class="barval">59,706 req/s  (P95 2.96 ms)</text>
+<text x="68" y="302" class="barlbl">Hono 5</text>
+<rect x="396" y="285" width="478" height="22" rx="6" fill="#8BA3B8"/>
+<text x="888" y="302" class="barval">58,793 req/s  (P95 2.77 ms)</text>
+<text x="68" y="341" class="barlbl">Elysia 2 Native</text>
+<rect x="396" y="324" width="461" height="22" rx="6" fill="#8BA3B8"/>
+<text x="871" y="341" class="barval">56,622 req/s  (P95 2.93 ms)</text>
 <text x="68" y="380" class="barlbl">Gin</text>
-<rect x="396" y="363" width="444" height="22" rx="6" fill="#8BA3B8"/>
-<text x="854" y="380" class="barval">27,128 req/s  (P95 6.49 ms)</text>
+<rect x="396" y="363" width="377" height="22" rx="6" fill="#8BA3B8"/>
+<text x="787" y="380" class="barval">46,397 req/s  (P95 3.81 ms)</text>
 <text x="68" y="419" class="barlbl">Fastify 5</text>
-<rect x="396" y="402" width="165" height="22" rx="6" fill="#8BA3B8"/>
-<text x="575" y="419" class="barval">10,044 req/s  (P95 9.55 ms)</text>
+<rect x="396" y="402" width="202" height="22" rx="6" fill="#8BA3B8"/>
+<text x="612" y="419" class="barval">24,806 req/s  (P95 4.63 ms)</text>
 <text x="68" y="458" class="barlbl">NestJS 12 (Platform Node)</text>
-<rect x="396" y="441" width="136" height="22" rx="6" fill="#8BA3B8"/>
-<text x="546" y="458" class="barval">8,330 req/s  (P95 8.83 ms)</text>
+<rect x="396" y="441" width="157" height="22" rx="6" fill="#8BA3B8"/>
+<text x="567" y="458" class="barval">19,251 req/s  (P95 4.58 ms)</text>
 <text x="68" y="497" class="barlbl">Express 5</text>
-<rect x="396" y="480" width="92" height="22" rx="6" fill="#8BA3B8"/>
-<text x="502" y="497" class="barval">5,588 req/s  (P95 13.27 ms)</text>
+<rect x="396" y="480" width="84" height="22" rx="6" fill="#8BA3B8"/>
+<text x="494" y="497" class="barval">10,338 req/s  (P95 9.31 ms)</text>
 <text x="68" y="536" class="barlbl">NestJS 12 (Express)</text>
-<rect x="396" y="519" width="91" height="22" rx="6" fill="#8BA3B8"/>
-<text x="501" y="536" class="barval">5,579 req/s  (P95 12.24 ms)</text>
+<rect x="396" y="519" width="84" height="22" rx="6" fill="#8BA3B8"/>
+<text x="494" y="536" class="barval">10,296 req/s  (P95 8.29 ms)</text>
 <rect x="48" y="616" width="536" height="186" rx="16" fill="#EDF8F5" stroke="#D5E0E9"/>
 <text x="72" y="656" class="heading">零额外开销静态 AOT 宿主</text>
 <text x="72" y="694" class="body">独立 AOT 二进制：52,839 req/s，P95 2.48 ms（全场最低尾延迟）</text>
