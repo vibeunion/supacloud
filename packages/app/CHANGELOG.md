@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.61.0](https://github.com/vibeunion/supacloud/compare/app-v0.60.0...app-v0.61.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Wave-7 convergence and ceiling governance ([#3493](https://github.com/vibeunion/supacloud/issues/3493)) ([e295c1b](https://github.com/vibeunion/supacloud/commit/e295c1bd4ca2b9ee6cdd19c661a631043389ea59))
+
 ## [0.60.0](https://github.com/vibeunion/supacloud/compare/app-v0.59.0...app-v0.60.0) (2026-12-25)
 
 

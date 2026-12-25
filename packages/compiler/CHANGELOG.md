@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.101.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.100.1...compiler-v0.101.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Wave-7 convergence and ceiling governance ([#3493](https://github.com/vibeunion/supacloud/issues/3493)) ([e295c1b](https://github.com/vibeunion/supacloud/commit/e295c1bd4ca2b9ee6cdd19c661a631043389ea59))
+
+
+### Bug Fixes
+
+* **db:** lazy-load libpg-query so backend bundles stay portable ([#3500](https://github.com/vibeunion/supacloud/issues/3500)) ([1a14722](https://github.com/vibeunion/supacloud/commit/1a14722c13d5e8c530add70fc44ebd5408ea3972))
+
 ## [0.100.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.100.0...compiler-v0.100.1) (2026-12-25)
 
 

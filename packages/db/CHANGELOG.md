@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.2](https://github.com/vibeunion/supacloud/compare/db-v0.44.1...db-v0.44.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** lazy-load libpg-query so backend bundles stay portable ([#3500](https://github.com/vibeunion/supacloud/issues/3500)) ([1a14722](https://github.com/vibeunion/supacloud/commit/1a14722c13d5e8c530add70fc44ebd5408ea3972))
+
 ## [0.44.1](https://github.com/vibeunion/supacloud/compare/db-v0.44.0...db-v0.44.1) (2026-12-24)
 
 

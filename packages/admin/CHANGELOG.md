@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.4](https://github.com/vibeunion/supacloud/compare/admin-v0.44.3...admin-v0.44.4) (2026-12-25)
+
+
+### Bug Fixes
+
+* **release-upgrade:** unify CLI contract and restore direct downloads ([#3498](https://github.com/vibeunion/supacloud/issues/3498)) ([c49b794](https://github.com/vibeunion/supacloud/commit/c49b79473f618a2c20473990e583f844808c36bb))
+
 ## [0.44.3](https://github.com/vibeunion/supacloud/compare/admin-v0.44.2...admin-v0.44.3) (2026-12-25)
 
 
