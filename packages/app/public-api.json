@@ -589,6 +589,11 @@
       "signature": "export declare function defineStaticAspectFactory<TConfig = StaticAspectJsonValue, TResult = unknown>(meta: StaticAspectMeta, create: (config: TConfig) => Aspect<TResult>): StaticAspectFactory<TConfig, TResult>;\nexport declare function defineStaticAspectFactory<TConfig = StaticAspectJsonValue, const TDeps extends readonly ProviderDep[] = readonly ProviderDep[], TResult = unknown>(meta: StaticAspectMeta, create: (config: TConfig) => InjectableAspect<TDeps, TResult>): (config: TConfig) => InjectableAspect<TDeps, TResult>;"
     },
     {
+      "name": "defineTransitiveModuleFabric",
+      "kind": "value",
+      "signature": "export declare function defineTransitiveModuleFabric(spec: ModuleFabricSpec): Readonly<ModuleFabricSpec>;"
+    },
+    {
       "name": "defineTypedRoute",
       "kind": "value",
       "signature": "export declare function defineTypedRoute<const Schemas extends RouteContractSchemas>(contract: Schemas, handler: RouteHandler<NoInfer<Schemas>>): RouteHandlerBinding<Schemas>;"
@@ -1364,9 +1369,19 @@
       "signature": "export interface ModuleFabricImporterRule {\n    readonly onlyModules?: readonly string[];\n    readonly forbidModules?: readonly string[];\n    readonly onlyModulesWithTags?: readonly string[];\n    readonly forbidModulesWithTags?: readonly string[];\n    readonly includeTransitive?: boolean;\n    readonly message?: string;\n}"
     },
     {
+      "name": "ModuleFabricNamingConventionRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricNamingConventionRule {\n    readonly target: \"module\" | \"controller\" | \"command\" | \"job\" | \"query\" | \"provider\" | \"permission\";\n    readonly pattern?: string;\n    readonly prefix?: string;\n    readonly suffix?: string;\n}"
+    },
+    {
       "name": "ModuleFabricNamingConventions",
       "kind": "type",
       "signature": "export interface ModuleFabricNamingConventions {\n    readonly controllerClassPattern?: string;\n    readonly commandClassPattern?: string;\n    readonly jobClassPattern?: string;\n    readonly commandNamePrefixMode?: \"module\";\n    readonly jobNamePrefixMode?: \"module\";\n    readonly routePathPrefix?: string;\n}"
+    },
+    {
+      "name": "ModuleFabricScope",
+      "kind": "type",
+      "signature": "export type ModuleFabricScope = \"module\" | \"importers\" | \"module-and-importers\";"
     },
     {
       "name": "ModuleFabricSpec",
@@ -1384,6 +1399,11 @@
       "signature": "export interface ModuleFabricVerifyCommandGovernanceRule {\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n}"
     },
     {
+      "name": "ModuleFabricVerifyOperationAspectsRule",
+      "kind": "type",
+      "signature": "export interface ModuleFabricVerifyOperationAspectsRule {\n    readonly targets?: readonly AspectKind[];\n    readonly methods?: readonly StaticAspectHttpMethod[];\n    readonly requireAspects?: readonly string[];\n    readonly requireRoles?: readonly StaticAspectSemanticRole[];\n}"
+    },
+    {
       "name": "ModuleFabricVerifyQueueGovernanceRule",
       "kind": "type",
       "signature": "export interface ModuleFabricVerifyQueueGovernanceRule {\n    readonly requireIdempotency?: boolean;\n    readonly requireTimeout?: boolean;\n    readonly requireProducerConsumerClosure?: boolean;\n    readonly requireRoles?: readonly StaticAspectSemanticRole[];\n}"
@@ -1396,12 +1416,12 @@
     {
       "name": "ModuleFabricVerifyRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: \"module\" | \"module-and-importers\";\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;\n    readonly requireCacheGovernance?: boolean | ModuleFabricVerifyCacheGovernanceRule;\n    readonly requireQueueGovernance?: boolean | ModuleFabricVerifyQueueGovernanceRule;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
+      "signature": "export interface ModuleFabricVerifyRule {\n    readonly scope?: ModuleFabricScope;\n    readonly includeTransitive?: boolean;\n    readonly forbidImports?: readonly string[];\n    readonly onlyDependOnModules?: readonly string[];\n    readonly forbidDependOnModules?: readonly string[];\n    readonly onlyDependOnModulesWithTags?: readonly string[];\n    readonly forbidDependOnModulesWithTags?: readonly string[];\n    readonly requireCommandGovernance?: ModuleFabricVerifyCommandGovernanceRule;\n    readonly requireOperationAspects?: readonly ModuleFabricVerifyOperationAspectsRule[];\n    readonly requireRebacGovernance?: boolean | ModuleFabricVerifyRebacGovernanceRule;\n    readonly requireCacheGovernance?: boolean | ModuleFabricVerifyCacheGovernanceRule;\n    readonly requireQueueGovernance?: boolean | ModuleFabricVerifyQueueGovernanceRule;\n    readonly forbidSyncHeavyMedia?: boolean;\n    readonly namingConventions?: ModuleFabricNamingConventions | readonly ModuleFabricNamingConventionRule[];\n    readonly forbidControllerWriteSql?: boolean;\n    readonly forbidUnguardedMutationRoute?: boolean;\n    readonly severity?: \"error\" | \"warn\";\n}"
     },
     {
       "name": "ModuleFabricWeaveRule",
       "kind": "type",
-      "signature": "export interface ModuleFabricWeaveRule {\n    readonly id?: string;\n    readonly target: AspectKind;\n    readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly excludeOperations?: readonly string[];\n    readonly httpMethods?: readonly StaticAspectHttpMethod[];\n    readonly pathPrefixes?: readonly string[];\n    readonly operationPrefixes?: readonly string[];\n    readonly auth?: readonly (\"public\" | \"authenticated\" | \"permission\")[];\n    readonly transactional?: boolean;\n    readonly streaming?: boolean;\n    readonly ifEligible?: boolean;\n    readonly before?: readonly string[];\n    readonly after?: readonly string[];\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n}"
+      "signature": "export interface ModuleFabricWeaveRule {\n    readonly id?: string;\n    readonly scope?: ModuleFabricScope;\n    readonly includeTransitive?: boolean;\n    readonly target: AspectKind;\n    readonly aspect: Aspect | AnyAspect | ModuleFabricAspectRefSpec;\n    readonly operations?: readonly string[];\n    readonly excludeOperations?: readonly string[];\n    readonly httpMethods?: readonly StaticAspectHttpMethod[];\n    readonly pathPrefixes?: readonly string[];\n    readonly operationPrefixes?: readonly string[];\n    readonly auth?: readonly (\"public\" | \"authenticated\" | \"permission\")[];\n    readonly transactional?: boolean;\n    readonly streaming?: boolean;\n    readonly ifEligible?: boolean;\n    readonly before?: readonly string[];\n    readonly after?: readonly string[];\n    readonly eligibility?: StaticAspectEligibilityMeta;\n    readonly requires?: readonly StaticAspectPrerequisiteSpec[];\n    readonly requireTargetContract?: StaticAspectTargetContractMeta;\n}"
     },
     {
       "name": "ModuleMeta",

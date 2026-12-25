@@ -10,8 +10,8 @@ import { routeSchemaGraphKey } from "./route-schema-aot";
 import type { ApplicationGraph, AspectRefNode, Diagnostic, JobNode } from "./types";
 import { joinRoutePaths } from "./util";
 
-const READ_CACHE_ASPECT_NAMES = new Set(["readCacheAspect", "createReadCacheAspect"]);
-const CACHE_INVALIDATION_ASPECT_NAMES = new Set(["cacheInvalidationAspect", "createCacheInvalidationAspect"]);
+const READ_CACHE_ASPECT_NAMES = new Set(["readCacheAspect", "createReadCacheAspect", "injectableReadCacheAspect"]);
+const CACHE_INVALIDATION_ASPECT_NAMES = new Set(["cacheInvalidationAspect", "createCacheInvalidationAspect", "injectableCacheInvalidationAspect"]);
 const IMAGE_PRESET_NAME_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const BUCKET_ID_RE = /^(?!\.+$)[A-Za-z0-9._-]{1,100}$/;
 const CACHE_TAG_CONTROL_RE = /[\u0000-\u001f\u007f]/;

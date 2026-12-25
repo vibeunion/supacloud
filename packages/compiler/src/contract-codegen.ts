@@ -1,4 +1,24 @@
-import type { Diagnostic } from "./types";
+import { expandNonRecursiveJsonRefs, routeSchemaGraphKey } from "./route-schema-aot";
+import type { ApplicationGraph, Diagnostic } from "./types";
+import { joinRoutePaths } from "./util";
+
+export type ContractFieldPrimitiveKind =
+  | "string"
+  | "number"
+  | "integer"
+  | "boolean"
+  | "array"
+  | "object"
+  | "unknown";
+
+export interface ContractTargetBinding {
+  /** Optional module name narrowing `route` or `job` lookup. */
+  readonly module?: string;
+  /** Target HTTP route operation (`"POST /orders"` or `"/orders"`) whose TypeBox input/output schemas verify contract paths and types at compile time. */
+  readonly route?: string;
+  /** Target `@Job` name or class name whose TypeBox input/output schemas verify contract paths and types at compile time. */
+  readonly job?: string;
+}
 
 export interface ContractFieldRuleSpec {
   readonly path: string;
@@ -12,6 +32,7 @@ export interface ContractFieldRuleSpec {
   readonly max?: number;
   readonly exclusiveMin?: number;
   readonly exclusiveMax?: number;
+  readonly multipleOf?: number;
   readonly integer?: boolean;
   readonly positive?: boolean;
   readonly nonNegative?: boolean;
@@ -23,6 +44,7 @@ export interface ContractFieldRuleSpec {
   /** Compile-time validated regular expression source hoisted to module scope. */
   readonly pattern?: string;
   readonly oneOf?: readonly (string | number | boolean)[];
+  readonly notOneOf?: readonly (string | number | boolean)[];
   /** Cross-field relational assertions evaluated on the root input/output object. */
   readonly lessThanField?: string;
   readonly lessThanOrEqualField?: string;
@@ -37,6 +59,10 @@ export interface ContractValidatorSpec {
   readonly name: string;
   readonly fields: readonly ContractFieldRuleSpec[];
   readonly knownPaths?: readonly string[];
+  /** Optional explicit primitive field types keyed by contract path (verified for SC6015 rule-type compatibility). */
+  readonly knownFieldTypes?: Readonly<Record<string, ContractFieldPrimitiveKind>>;
+  /** Optional compile-time binding to a Graph route or job TypeBox schema (`SC6014` path existence & `SC6015` type compatibility). */
+  readonly target?: ContractTargetBinding;
 }
 
 export interface CompiledContractValidatorArtifact {
@@ -127,6 +153,9 @@ function hasInvalidRuleBounds(rule: ContractFieldRuleSpec): string | undefined {
   if (rule.exclusiveMax !== undefined && !Number.isFinite(rule.exclusiveMax)) {
     return "exclusiveMax must be a finite number";
   }
+  if (rule.multipleOf !== undefined && (!Number.isFinite(rule.multipleOf) || rule.multipleOf <= 0)) {
+    return "multipleOf must be a finite number > 0";
+  }
   if (rule.min !== undefined && rule.max !== undefined && rule.min > rule.max) {
     return "min cannot exceed max";
   }
@@ -148,6 +177,118 @@ function hasInvalidRuleBounds(rule: ContractFieldRuleSpec): string | undefined {
   }
   if (rule.oneOf !== undefined && rule.oneOf.length === 0) {
     return "oneOf must contain at least one literal value";
+  }
+  if (rule.notOneOf !== undefined && rule.notOneOf.length === 0) {
+    return "notOneOf must contain at least one literal value";
+  }
+  return undefined;
+}
+
+function checkRuleTypeCompatibility(
+  rule: ContractFieldRuleSpec,
+  fieldKind: ContractFieldPrimitiveKind | undefined,
+  lookupPeerKind?: (peerPath: string) => ContractFieldPrimitiveKind | undefined,
+): string | undefined {
+  if (fieldKind !== undefined && fieldKind !== "unknown") {
+    const isNumericKind = fieldKind === "number" || fieldKind === "integer";
+    if (
+      (rule.min !== undefined
+        || rule.max !== undefined
+        || rule.exclusiveMin !== undefined
+        || rule.exclusiveMax !== undefined
+        || rule.multipleOf !== undefined
+        || rule.integer === true
+        || rule.positive === true
+        || rule.nonNegative === true)
+      && !isNumericKind
+    ) {
+      return `numeric constraint cannot be applied to field of type "${fieldKind}"`;
+    }
+    if (
+      (rule.trimmed === true
+        || rule.email === true
+        || rule.uuid === true
+        || rule.url === true
+        || rule.phone === true
+        || rule.pattern !== undefined)
+      && fieldKind !== "string"
+    ) {
+      return `string constraint cannot be applied to field of type "${fieldKind}"`;
+    }
+    if (
+      (rule.minLength !== undefined || rule.maxLength !== undefined || rule.notEmpty === true)
+      && fieldKind !== "string"
+      && fieldKind !== "array"
+    ) {
+      return `length/notEmpty constraint requires "string" or "array" field, found "${fieldKind}"`;
+    }
+    if (rule.uniqueItems === true && fieldKind !== "array") {
+      return `uniqueItems constraint requires "array" field, found "${fieldKind}"`;
+    }
+    if (rule.oneOf !== undefined) {
+      const mismatch = rule.oneOf.some((lit) => {
+        if (fieldKind === "string") return typeof lit !== "string";
+        if (fieldKind === "boolean") return typeof lit !== "boolean";
+        if (fieldKind === "number") return typeof lit !== "number";
+        if (fieldKind === "integer") return typeof lit !== "number" || !Number.isInteger(lit);
+        return true;
+      });
+      if (mismatch) {
+        return `oneOf literal values are incompatible with field of type "${fieldKind}"`;
+      }
+    }
+    if (rule.notOneOf !== undefined) {
+      const mismatch = rule.notOneOf.some((lit) => {
+        if (fieldKind === "string") return typeof lit !== "string";
+        if (fieldKind === "boolean") return typeof lit !== "boolean";
+        if (fieldKind === "number") return typeof lit !== "number";
+        if (fieldKind === "integer") return typeof lit !== "number" || !Number.isInteger(lit);
+        return true;
+      });
+      if (mismatch) {
+        return `notOneOf literal values are incompatible with field of type "${fieldKind}"`;
+      }
+    }
+  }
+  if (lookupPeerKind) {
+    for (const [key, op] of CROSS_FIELD_KEYS) {
+      const peerPath = rule[key];
+      if (!peerPath) continue;
+      const peerKind = lookupPeerKind(peerPath);
+      const isOrdering = op !== "===" && op !== "!==";
+      if (isOrdering) {
+        if (
+          fieldKind !== undefined
+          && fieldKind !== "unknown"
+          && fieldKind !== "number"
+          && fieldKind !== "integer"
+          && fieldKind !== "string"
+        ) {
+          return `${key} relational ordering cannot be applied to field of type "${fieldKind}"`;
+        }
+        if (
+          peerKind !== undefined
+          && peerKind !== "unknown"
+          && peerKind !== "number"
+          && peerKind !== "integer"
+          && peerKind !== "string"
+        ) {
+          return `${key} target "${peerPath}" has non-orderable type "${peerKind}"`;
+        }
+      }
+      if (
+        fieldKind !== undefined
+        && fieldKind !== "unknown"
+        && peerKind !== undefined
+        && peerKind !== "unknown"
+      ) {
+        const normSelf = fieldKind === "integer" ? "number" : fieldKind;
+        const normPeer = peerKind === "integer" ? "number" : peerKind;
+        if (normSelf !== normPeer) {
+          return `${key} cannot compare "${fieldKind}" field "${rule.path}" against "${peerKind}" field "${peerPath}"`;
+        }
+      }
+    }
   }
   return undefined;
 }
@@ -230,6 +371,11 @@ function renderValueChecks(
     lines.push(`${indent}    ${pushViolation(`must be a finite number < ${rule.exclusiveMax}`)}`);
     lines.push(`${indent}  }`);
   }
+  if (rule.multipleOf !== undefined) {
+    lines.push(`${indent}  if (typeof ${valExpr} !== "number" || !Number.isFinite(${valExpr}) || Math.abs((${valExpr} / ${rule.multipleOf}) - Math.round(${valExpr} / ${rule.multipleOf})) > 1e-9) {`);
+    lines.push(`${indent}    ${pushViolation(`must be a multiple of ${rule.multipleOf}`)}`);
+    lines.push(`${indent}  }`);
+  }
   if (rule.positive) {
     lines.push(`${indent}  if (typeof ${valExpr} !== "number" || !Number.isFinite(${valExpr}) || ${valExpr} <= 0) {`);
     lines.push(`${indent}    ${pushViolation("must be > 0")}`);
@@ -287,6 +433,12 @@ function renderValueChecks(
     lines.push(`${indent}    ${pushViolation(`must be one of ${rule.oneOf.map((v) => JSON.stringify(v)).join(", ")}`)}`);
     lines.push(`${indent}  }`);
   }
+  if (rule.notOneOf !== undefined) {
+    const cond = rule.notOneOf.map((v) => `${valExpr} === ${JSON.stringify(v)}`).join(" || ");
+    lines.push(`${indent}  if (${cond}) {`);
+    lines.push(`${indent}    ${pushViolation(`must not be one of ${rule.notOneOf.map((v) => JSON.stringify(v)).join(", ")}`)}`);
+    lines.push(`${indent}  }`);
+  }
   for (const [key, op, desc] of CROSS_FIELD_KEYS) {
     const peerPath = rule[key];
     if (!peerPath || peerPath.includes("[]")) continue;
@@ -298,7 +450,7 @@ function renderValueChecks(
       lines.push(`${indent}    ${pushViolation(`${desc} "${peerPath}"`)}`);
       lines.push(`${indent}  }`);
     } else {
-      lines.push(`${indent}  if (${peerVar} !== undefined && (typeof ${valExpr} !== "number" || typeof ${peerVar} !== "number" || !(${valExpr} ${op} ${peerVar}))) {`);
+      lines.push(`${indent}  if (${peerVar} !== undefined && ${peerVar} !== null && !((typeof ${valExpr} === "number" && typeof ${peerVar} === "number" && ${valExpr} ${op} ${peerVar}) || (typeof ${valExpr} === "string" && typeof ${peerVar} === "string" && ${valExpr} ${op} ${peerVar}))) {`);
       lines.push(`${indent}    ${pushViolation(`${desc} "${peerPath}"`)}`);
       lines.push(`${indent}  }`);
     }
@@ -473,6 +625,22 @@ export function compileContractValidator(spec: ContractValidatorSpec): CompiledC
       }
     }
     if (peerInvalid) continue;
+    if (spec.knownFieldTypes) {
+      const typeErr = checkRuleTypeCompatibility(
+        rule,
+        spec.knownFieldTypes[rule.path],
+        (peer) => spec.knownFieldTypes?.[peer],
+      );
+      if (typeErr) {
+        diagnostics.push({
+          severity: "error",
+          code: "contract-invalid-rule",
+          ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+          message: `Invalid contract rule on "${rule.path}": ${typeErr}.`,
+        });
+        continue;
+      }
+    }
     validRules.push(rule);
   }
 
@@ -600,4 +768,378 @@ export function renderContractsModule(
     code: `${header}${CONTRACT_SHARED_HELPERS}\n\n${hoistedBlock}${blocks.join("\n\n")}\n`,
     diagnostics,
   };
+}
+
+function isSchemaRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function unwrapNullableSchemaBranch(node: Record<string, unknown>): Record<string, unknown> {
+  for (const unionKey of ["anyOf", "oneOf"] as const) {
+    const branches = node[unionKey];
+    if (!Array.isArray(branches)) continue;
+    const nonNull = branches.filter(
+      (b): b is Record<string, unknown> =>
+        isSchemaRecord(b) && b["type"] !== "null" && !(Object.hasOwn(b, "const") && b["const"] === null),
+    );
+    if (nonNull.length === 1) {
+      return unwrapNullableSchemaBranch(nonNull[0]!);
+    }
+  }
+  return node;
+}
+
+function classifyJsonSchemaFieldKind(rawNode: Record<string, unknown>): ContractFieldPrimitiveKind {
+  const node = unwrapNullableSchemaBranch(rawNode);
+  const rawType = node["type"];
+  if (
+    rawType === "string"
+    || rawType === "number"
+    || rawType === "integer"
+    || rawType === "boolean"
+    || rawType === "array"
+    || rawType === "object"
+  ) {
+    return rawType;
+  }
+  if (Array.isArray(rawType)) {
+    const nonNull = rawType.filter((t): t is string => typeof t === "string" && t !== "null");
+    if (nonNull.length === 1) {
+      const single = nonNull[0]!;
+      if (
+        single === "string"
+        || single === "number"
+        || single === "integer"
+        || single === "boolean"
+        || single === "array"
+        || single === "object"
+      ) {
+        return single;
+      }
+    }
+  }
+  if (Object.hasOwn(node, "const")) {
+    const c = node["const"];
+    if (typeof c === "string") return "string";
+    if (typeof c === "number") return Number.isInteger(c) ? "integer" : "number";
+    if (typeof c === "boolean") return "boolean";
+  }
+  if (Array.isArray(node["enum"]) && node["enum"].length > 0) {
+    const kinds = new Set<string>();
+    for (const item of node["enum"]) {
+      if (item === null) continue;
+      kinds.add(typeof item);
+    }
+    if (kinds.size === 1) {
+      const only = [...kinds][0]!;
+      if (only === "string" || only === "number" || only === "boolean") return only;
+    }
+  }
+  for (const unionKey of ["anyOf", "oneOf"] as const) {
+    const branches = node[unionKey];
+    if (!Array.isArray(branches) || branches.length === 0) continue;
+    const branchKinds = new Set<ContractFieldPrimitiveKind>();
+    for (const b of branches) {
+      if (!isSchemaRecord(b) || b["type"] === "null" || (Object.hasOwn(b, "const") && b["const"] === null)) {
+        continue;
+      }
+      branchKinds.add(classifyJsonSchemaFieldKind(b));
+    }
+    if (branchKinds.size === 1) return [...branchKinds][0]!;
+    if (branchKinds.size === 2 && branchKinds.has("integer") && branchKinds.has("number")) return "number";
+  }
+  if (isSchemaRecord(node["properties"])) return "object";
+  if (isSchemaRecord(node["items"])) return "array";
+  return "unknown";
+}
+
+interface ExtractedSchemaPathTable {
+  readonly fieldTypes: Map<string, ContractFieldPrimitiveKind>;
+  readonly openPrefixes: string[];
+  hasClosedRoot: boolean;
+}
+
+function collectSchemaPathTypes(
+  rawNode: Record<string, unknown>,
+  prefix: string,
+  out: ExtractedSchemaPathTable,
+  depth = 0,
+): void {
+  if (depth > 16) return;
+  const node = unwrapNullableSchemaBranch(rawNode);
+  const kind = classifyJsonSchemaFieldKind(node);
+  if (prefix) {
+    const prev = out.fieldTypes.get(prefix);
+    if (prev === undefined) {
+      out.fieldTypes.set(prefix, kind);
+    } else if (prev !== kind) {
+      const merged = (prev === "integer" && kind === "number") || (prev === "number" && kind === "integer")
+        ? "number"
+        : "unknown";
+      out.fieldTypes.set(prefix, merged);
+    }
+  }
+
+  const props = isSchemaRecord(node["properties"]) ? node["properties"] : undefined;
+  if (kind === "object" || props !== undefined) {
+    const allowsAdditional =
+      node["additionalProperties"] === true
+      || isSchemaRecord(node["additionalProperties"])
+      || isSchemaRecord(node["patternProperties"])
+      || (props === undefined && node["additionalProperties"] !== false);
+    if (allowsAdditional) {
+      out.openPrefixes.push(prefix);
+    } else if (!prefix) {
+      out.hasClosedRoot = true;
+    }
+    if (props) {
+      for (const [propKey, propSchema] of Object.entries(props)) {
+        if (!isSchemaRecord(propSchema)) continue;
+        const childPath = prefix ? `${prefix}.${propKey}` : propKey;
+        collectSchemaPathTypes(propSchema, childPath, out, depth + 1);
+      }
+    }
+  }
+
+  if ((kind === "array" || isSchemaRecord(node["items"])) && isSchemaRecord(node["items"])) {
+    const itemsNode = unwrapNullableSchemaBranch(node["items"]);
+    const itemKind = classifyJsonSchemaFieldKind(itemsNode);
+    const arrPrefix = `${prefix}[]`;
+    if (prefix) {
+      out.fieldTypes.set(arrPrefix, itemKind);
+    }
+    collectSchemaPathTypes(itemsNode, arrPrefix, out, depth + 1);
+  }
+}
+
+function isCoveredByOpenPrefix(path: string, openPrefixes: readonly string[]): boolean {
+  for (const open of openPrefixes) {
+    if (open === "") return true;
+    if (path === open || path.startsWith(`${open}.`)) return true;
+  }
+  return false;
+}
+
+/**
+ * Verifies `ContractValidatorSpec.target` bindings against the static `ApplicationGraph`
+ * TypeBox route/job schemas (`SC6014` unknown field paths & `SC6015` incompatible rule types
+ * or unresolved `target.route` / `target.job`).
+ */
+export function validateContractsAgainstGraph(
+  specs: readonly ContractValidatorSpec[] | undefined,
+  graph: ApplicationGraph,
+): Diagnostic[] {
+  if (!specs || specs.length === 0) return [];
+  const diagnostics: Diagnostic[] = [];
+
+  const resolveExpandedSchema = (
+    imports: Readonly<Record<string, string>> | undefined,
+    symbol: string | undefined,
+    opaque: boolean,
+  ): Record<string, unknown> | undefined => {
+    if (!symbol || opaque) return undefined;
+    const key = routeSchemaGraphKey(imports?.[symbol], symbol);
+    if (graph.routeSchemaSkips?.[key] === "opaque") return undefined;
+    const raw = graph.routeSchemas?.[key];
+    if (!raw) return undefined;
+    const expanded = expandNonRecursiveJsonRefs(raw);
+    return isSchemaRecord(expanded) ? expanded : raw;
+  };
+
+  for (const spec of specs) {
+    const target = spec.target;
+    if (!target || (!target.route && !target.job)) continue;
+    if (target.route && target.job) {
+      diagnostics.push({
+        severity: "error",
+        code: "contract-invalid-rule",
+        ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+        file: "supacloud.config.ts",
+        message: `Contract validator "${spec.name}" cannot bind both target.route and target.job simultaneously.`,
+      });
+      continue;
+    }
+
+    const candidateModules = target.module
+      ? graph.modules.filter((m) => m.name === target.module || m.className === target.module)
+      : graph.modules;
+
+    const preTable: ExtractedSchemaPathTable = { fieldTypes: new Map(), openPrefixes: [], hasClosedRoot: false };
+    const postTable: ExtractedSchemaPathTable = { fieldTypes: new Map(), openPrefixes: [], hasClosedRoot: false };
+    let hasPreSchema = false;
+    let hasPostSchema = false;
+    let diagFile = "supacloud.config.ts";
+
+    if (target.route) {
+      const needle = target.route.trim();
+      let matchedRoute: {
+        readonly ctrl: ApplicationGraph["modules"][number]["controllers"][number];
+        readonly route: ApplicationGraph["modules"][number]["controllers"][number]["routes"][number];
+        readonly opName: string;
+      } | undefined;
+      for (const mod of candidateModules) {
+        for (const ctrl of mod.controllers) {
+          for (const route of ctrl.routes) {
+            const fullPath = joinRoutePaths(ctrl.path, route.path);
+            const opName = `${route.method} ${fullPath}`;
+            if (opName === needle || fullPath === needle) {
+              matchedRoute = { ctrl, route, opName };
+              break;
+            }
+          }
+          if (matchedRoute) break;
+        }
+        if (matchedRoute) break;
+      }
+      if (!matchedRoute) {
+        diagnostics.push({
+          severity: "error",
+          code: "contract-invalid-rule",
+          ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+          file: "supacloud.config.ts",
+          message: `Contract validator "${spec.name}" target.route "${needle}"${target.module ? ` in module "${target.module}"` : ""} does not match any route in the application graph.`,
+        });
+        continue;
+      }
+      const { ctrl, route } = matchedRoute;
+      diagFile = ctrl.file ?? diagFile;
+
+      const bodySchema = resolveExpandedSchema(ctrl.schemaImports, route.body, route.schemaKinds?.body === "opaque");
+      const paramsSchema = resolveExpandedSchema(ctrl.schemaImports, route.params, route.schemaKinds?.params === "opaque");
+      const querySchema = resolveExpandedSchema(ctrl.schemaImports, route.query, route.schemaKinds?.query === "opaque");
+      const headersSchema = resolveExpandedSchema(ctrl.schemaImports, route.headers, route.schemaKinds?.headers === "opaque");
+      const cookieSchema = resolveExpandedSchema(ctrl.schemaImports, route.cookie, route.schemaKinds?.cookie === "opaque");
+
+      if (bodySchema) {
+        hasPreSchema = true;
+        collectSchemaPathTypes(bodySchema, "", preTable);
+        collectSchemaPathTypes(bodySchema, "body", preTable);
+      }
+      if (paramsSchema) {
+        hasPreSchema = true;
+        collectSchemaPathTypes(paramsSchema, "params", preTable);
+        if (!bodySchema) collectSchemaPathTypes(paramsSchema, "", preTable);
+      }
+      if (querySchema) {
+        hasPreSchema = true;
+        collectSchemaPathTypes(querySchema, "query", preTable);
+        if (!bodySchema) collectSchemaPathTypes(querySchema, "", preTable);
+      }
+      if (headersSchema) {
+        hasPreSchema = true;
+        collectSchemaPathTypes(headersSchema, "headers", preTable);
+      }
+      if (cookieSchema) {
+        hasPreSchema = true;
+        collectSchemaPathTypes(cookieSchema, "cookie", preTable);
+      }
+
+      const respSymbols: string[] = [];
+      if (route.response) respSymbols.push(route.response);
+      if (route.responses) respSymbols.push(...Object.values(route.responses));
+      if (route.ndjson) respSymbols.push(route.ndjson);
+      if (typeof route.sse === "string") respSymbols.push(route.sse);
+      else if (route.sse) respSymbols.push(...Object.values(route.sse));
+      for (const sym of respSymbols) {
+        const s = resolveExpandedSchema(ctrl.schemaImports, sym, route.schemaKinds?.response === "opaque");
+        if (s) {
+          hasPostSchema = true;
+          collectSchemaPathTypes(s, "", postTable);
+        }
+      }
+    } else if (target.job) {
+      const needle = target.job.trim();
+      let matchedJob: NonNullable<ApplicationGraph["modules"][number]["jobs"]>[number] | undefined;
+      let matchedModFile: string | undefined;
+      for (const mod of candidateModules) {
+        for (const job of mod.jobs ?? []) {
+          if (job.name === needle || job.className === needle) {
+            matchedJob = job;
+            matchedModFile = job.file ?? mod.file;
+            break;
+          }
+        }
+        if (matchedJob) break;
+      }
+      if (!matchedJob) {
+        diagnostics.push({
+          severity: "error",
+          code: "contract-invalid-rule",
+          ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+          file: "supacloud.config.ts",
+          message: `Contract validator "${spec.name}" target.job "${needle}"${target.module ? ` in module "${target.module}"` : ""} does not match any @Job in the application graph.`,
+        });
+        continue;
+      }
+      diagFile = matchedModFile ?? diagFile;
+      const inSchema = resolveExpandedSchema(matchedJob.schemaImports, matchedJob.input, matchedJob.schemaKinds?.input === "opaque");
+      const outSchema = resolveExpandedSchema(matchedJob.schemaImports, matchedJob.output, matchedJob.schemaKinds?.output === "opaque");
+      if (inSchema) {
+        hasPreSchema = true;
+        collectSchemaPathTypes(inSchema, "", preTable);
+      }
+      if (outSchema) {
+        hasPostSchema = true;
+        collectSchemaPathTypes(outSchema, "", postTable);
+      }
+    }
+
+    const targetDesc = target.route ? `route "${target.route}"` : `job "${target.job}"`;
+    for (const rule of spec.fields) {
+      if (!PATH_RE.test(rule.path)) continue;
+      const phase = rule.phase ?? "precondition";
+      const active = phase === "precondition" ? hasPreSchema : hasPostSchema;
+      const table = phase === "precondition" ? preTable : postTable;
+      if (!active) continue;
+
+      const pathExists = table.fieldTypes.has(rule.path) || isCoveredByOpenPrefix(rule.path, table.openPrefixes);
+      if (!pathExists) {
+        diagnostics.push({
+          severity: "error",
+          code: "contract-unknown-field",
+          ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-unknown-field"],
+          file: diagFile,
+          message: `Contract "${spec.name}" (${phase}) path "${rule.path}" does not exist on ${targetDesc} schema.`,
+          suggestion: `Available ${phase} schema paths: ${[...table.fieldTypes.keys()].slice(0, 12).join(", ") || "(none)"}.`,
+        });
+        continue;
+      }
+
+      let peerMissing = false;
+      for (const [key] of CROSS_FIELD_KEYS) {
+        const peerPath = rule[key];
+        if (!peerPath || !PATH_RE.test(peerPath) || peerPath.includes("[]")) continue;
+        const peerExists = table.fieldTypes.has(peerPath) || isCoveredByOpenPrefix(peerPath, table.openPrefixes);
+        if (!peerExists) {
+          diagnostics.push({
+            severity: "error",
+            code: "contract-unknown-field",
+            ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-unknown-field"],
+            file: diagFile,
+            message: `Contract "${spec.name}" (${phase}) cross-field ${key} target "${peerPath}" does not exist on ${targetDesc} schema.`,
+          });
+          peerMissing = true;
+          break;
+        }
+      }
+      if (peerMissing) continue;
+
+      const typeErr = checkRuleTypeCompatibility(
+        rule,
+        table.fieldTypes.get(rule.path),
+        (peer) => table.fieldTypes.get(peer),
+      );
+      if (typeErr) {
+        diagnostics.push({
+          severity: "error",
+          code: "contract-invalid-rule",
+          ...CONTRACT_CODEGEN_DIAGNOSTIC_CODES["contract-invalid-rule"],
+          file: diagFile,
+          message: `Contract "${spec.name}" (${phase}) rule on "${rule.path}" is incompatible with ${targetDesc} schema: ${typeErr}.`,
+        });
+      }
+    }
+  }
+
+  return diagnostics;
 }

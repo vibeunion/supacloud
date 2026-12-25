@@ -257,7 +257,9 @@ export type {
   FabricWeaveConfig,
   ModuleFabricImporterNode,
   ModuleFabricNode,
+  ModuleFabricScope,
   ModuleFabricVerifyNode,
+  ModuleFabricWeaveNode,
   NamingConventionsConfig,
   RebacOperationContractNode,
   CachedModuleEntry,
@@ -520,6 +522,7 @@ export type {
 export {
   BUILTIN_ASPECT_FACTORY_NAMES,
   BUILTIN_ASPECT_INTRINSIC_META,
+  OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES,
   extractStaticAspectJsonLiteral,
   extractStaticAspectMetadataForSpec,
   extractStaticAspectMetadataFromDeclarationOrExpression,
@@ -563,10 +566,13 @@ export {
   CONTRACT_CODEGEN_DIAGNOSTIC_CODES,
   compileContractValidator,
   renderContractsModule,
+  validateContractsAgainstGraph,
 } from "./contract-codegen";
 export type {
   CompiledContractValidatorArtifact,
+  ContractFieldPrimitiveKind,
   ContractFieldRuleSpec,
+  ContractTargetBinding,
   ContractValidatorSpec,
 } from "./contract-codegen";
 export { runDeepGovernanceChecks } from "./deep-governance";

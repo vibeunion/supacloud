@@ -129,6 +129,7 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4035](SC4035.md) | `aspect-ineligible-target` | compiler |
 | [SC4036](SC4036.md) | `aspect-target-contract-violation` | compiler |
 | [SC4037](SC4037.md) | `fabric-importer-violation` | compiler |
+| [SC4038](SC4038.md) | `explicit-aspect-order-violation` | compiler |
 | [SC4039](SC4039.md) | `experimental-dependency-usage` | compiler |
 | [SC4040](SC4040.md) | `rebac-missing-contract` | compiler |
 | [SC4041](SC4041.md) | `rebac-unknown-resource-param` | compiler |

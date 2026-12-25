@@ -16,8 +16,8 @@ supacloud_curl_release_json() {
     local url="$1"
     local output="$2"
     curl -fsSL --proto '=https' --proto-redir '=https' \
-        --retry 1 --retry-delay 2 --retry-max-time 60 \
-        --connect-timeout 15 --max-time 30 --speed-limit 128 --speed-time 10 \
+        --retry 3 --retry-delay 2 --retry-max-time 120 \
+        --connect-timeout 15 --max-time 60 --speed-limit 128 --speed-time 10 \
         -o "$output" "$url"
 }
 
@@ -25,8 +25,8 @@ supacloud_curl_release_asset() {
     local url="$1"
     local output="$2"
     curl -fL --proto '=https' --proto-redir '=https' \
-        --retry 1 --retry-delay 2 --retry-max-time 180 \
-        --connect-timeout 15 --max-time 90 --speed-limit 128 --speed-time 60 \
+        --retry 3 --retry-delay 2 --retry-max-time 1800 \
+        --connect-timeout 15 --max-time 1800 --speed-limit 128 --speed-time 60 \
         -o "$output" "$url"
 }
 
@@ -91,8 +91,18 @@ supacloud_fetch_component_release() {
         return
     fi
 
-    response=$(supacloud_fetch_release_json "${SUPACLOUD_RELEASES_API}?per_page=100") || return 1
-    supacloud_select_release "$component" "${required_assets[@]}" <<< "$response"
+    local page response selected
+    for page in $(seq 1 20); do
+        response=$(supacloud_fetch_release_json "${SUPACLOUD_RELEASES_API}?per_page=100&page=${page}") || return 1
+        if [[ "$(jq 'length' <<< "$response" 2>/dev/null || printf '0')" == "0" ]]; then
+            break
+        fi
+        if selected=$(supacloud_select_release "$component" "${required_assets[@]}" <<< "$response" 2>/dev/null); then
+            printf '%s\n' "$selected"
+            return 0
+        fi
+    done
+    return 1
 }
 
 supacloud_fetch_release_json() (
@@ -118,15 +128,16 @@ supacloud_download_url() {
     local url="$1"
     local output="$2"
     local proxy="${SUPACLOUD_GITHUB_PROXY:-${GH_PROXY:-}}"
+    local candidate
 
-    if supacloud_curl_release_asset "$url" "$output"; then
-        return 0
+    if [[ -n "$proxy" && "$proxy" != "direct" && "$proxy" != "none" ]]; then
+        rm -f -- "$output"
+        if supacloud_curl_release_asset "${proxy%/}/${url}" "$output"; then
+            return 0
+        fi
     fi
-    if [[ -n "$proxy" ]]; then
-        supacloud_curl_release_asset "${proxy%/}/${url}" "$output"
-        return
-    fi
-    return 1
+    rm -f -- "$output"
+    supacloud_curl_release_asset "$url" "$output"
 }
 
 supacloud_download_release_metadata_url() {
@@ -134,14 +145,14 @@ supacloud_download_release_metadata_url() {
     local output="$2"
     local proxy="${SUPACLOUD_GITHUB_PROXY:-${GH_PROXY:-}}"
 
-    if supacloud_curl_release_json "$url" "$output"; then
-        return 0
+    if [[ -n "$proxy" && "$proxy" != "direct" && "$proxy" != "none" ]]; then
+        rm -f -- "$output"
+        if supacloud_curl_release_json "${proxy%/}/${url}" "$output"; then
+            return 0
+        fi
     fi
-    if [[ -n "$proxy" ]]; then
-        supacloud_curl_release_json "${proxy%/}/${url}" "$output"
-        return
-    fi
-    return 1
+    rm -f -- "$output"
+    supacloud_curl_release_json "$url" "$output"
 }
 
 supacloud_verify_checksum() {
@@ -421,6 +432,53 @@ supacloud_prepare_attestation_trusted_root() {
     [[ "$(sha256sum "$destination" | awk '{print $1}')" == "$SUPACLOUD_ATTESTATION_TRUSTED_ROOT_SHA256" ]]
 }
 
+supacloud_fetch_release_attestation_bundle() {
+    local release_json="$1"
+    local bundle_file="$2"
+    local attestation_url
+    attestation_url=$(supacloud_release_asset_url "$release_json" "SUPACLOUD-RELEASE.attestation.jsonl" 2>/dev/null) || return 1
+    supacloud_download_url "$attestation_url" "$bundle_file"
+}
+
+supacloud_verify_release_attestation() (
+    local artifact_file="$1"
+    local release_json="$2"
+    if supacloud_attestation_verifier_available; then
+        local verification_output bundle_dir bundle_file trusted_root_file
+        bundle_dir=$(mktemp -d "${TMPDIR:-/tmp}/supacloud-attestation.XXXXXX") || return 1
+        trap 'rm -rf -- "$bundle_dir"' EXIT
+        trap 'trap - EXIT HUP INT TERM; rm -rf -- "$bundle_dir"; exit 1' HUP INT TERM
+        bundle_file="${bundle_dir}/bundle.jsonl"
+        trusted_root_file="${bundle_dir}/trusted_root.jsonl"
+        if ! supacloud_fetch_release_attestation_bundle "$release_json" "$bundle_file"; then
+            echo "Same-release artifact attestation bundle is missing or unavailable" >&2
+            return 1
+        fi
+        supacloud_prepare_attestation_trusted_root "$trusted_root_file" || return 1
+        if ! verification_output=$(gh attestation verify "$artifact_file" \
+            --bundle "$bundle_file" \
+            --custom-trusted-root "$trusted_root_file" \
+            --repo "$SUPACLOUD_GITHUB_REPOSITORY" \
+            --signer-workflow "$SUPACLOUD_ATTESTATION_SIGNER_WORKFLOW" \
+            --source-ref "refs/heads/main" \
+            --deny-self-hosted-runners 2>&1); then
+            echo "GitHub artifact attestation verification failed: ${verification_output}" >&2
+            return 1
+        fi
+        supacloud_record_integrity_mode "github-attestation+same-release-sha256"
+        return
+    fi
+
+    if [[ "${SUPACLOUD_ALLOW_UNVERIFIED_RELEASE:-false}" == "true" ]]; then
+        echo "BREAK-GLASS LIMITED INTEGRITY MODE: artifact attestation verification is unavailable; only the same-release SHA256 checksum was verified." >&2
+        supacloud_record_integrity_mode "break-glass:same-release-sha256-only"
+        return 0
+    fi
+
+    echo "Artifact attestation verification is required, but gh attestation verify is unavailable. Install GitHub CLI or explicitly set SUPACLOUD_ALLOW_UNVERIFIED_RELEASE=true for emergency break-glass use." >&2
+    return 1
+)
+
 supacloud_verify_attestation() (
     local artifact_file="$1"
     if supacloud_attestation_verifier_available; then
@@ -495,8 +553,9 @@ supacloud_download_release_asset() (
         return 1
     fi
 
-    # Authenticate the digest before parsing archives or inspecting binaries.
-    if ! supacloud_verify_attestation "$temporary_artifact"; then
+    # Authenticate the digest with the same-release offline attestation bundle
+    # before parsing archives or inspecting binaries.
+    if ! supacloud_verify_release_attestation "$temporary_artifact" "$release_json"; then
         rm -f "$temporary_artifact" "$temporary_checksums"
         return 1
     fi

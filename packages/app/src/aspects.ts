@@ -13,6 +13,7 @@ import {
   defineModuleFabric,
   defineStaticAspect,
   defineStaticAspectFactory,
+  defineTransitiveModuleFabric,
   getInjectableAspectMeta,
   getStaticAspectMeta,
   INJECTABLE_ASPECT_META,
@@ -33,6 +34,7 @@ import {
   type ModuleFabricAspectRefSpec,
   type ModuleFabricImporterRule,
   type ModuleFabricNamingConventions,
+  type ModuleFabricScope,
   type ModuleFabricSpec,
   type ModuleFabricNamingConventionRule,
   type ModuleFabricVerifyCommandGovernanceRule,
@@ -65,6 +67,7 @@ export {
   defineModuleFabric,
   defineStaticAspect,
   defineStaticAspectFactory,
+  defineTransitiveModuleFabric,
   getInjectableAspectMeta,
   getStaticAspectMeta,
   INJECTABLE_ASPECT_META,
@@ -82,6 +85,7 @@ export {
   type ModuleFabricAspectRefSpec,
   type ModuleFabricImporterRule,
   type ModuleFabricNamingConventions,
+  type ModuleFabricScope,
   type ModuleFabricSpec,
   type ModuleFabricNamingConventionRule,
   type ModuleFabricVerifyCommandGovernanceRule,
@@ -415,7 +419,96 @@ export interface PgRedisClientLike {
 
 const CACHE_KEY_MAX_DEPTH = 12;
 
-function serializeCanonicalKeyPart(value: unknown, depth: number, ancestors: Set<object>): string {
+export interface DeterministicCacheKeyOptions {
+  /** Whitelist of top-level keys or dot-paths included in the cache key (`[CacheKey]` equivalent). */
+  readonly includeFields?: readonly string[];
+  /** Blacklist of top-level keys or dot-paths excluded from the cache key (`[NotCacheKey]` equivalent). */
+  readonly excludeFields?: readonly string[];
+  /** Omit object properties whose value is `undefined` so `{ a: 1, b: undefined }` hashes identically to `{ a: 1 }`. */
+  readonly ignoreUndefined?: boolean;
+}
+
+function readDotPathValue(root: Record<string, unknown>, dotPath: string): { found: boolean; value: unknown } {
+  const segments = dotPath.split(".").filter(Boolean);
+  let cursor: unknown = root;
+  for (const seg of segments) {
+    if (cursor === null || typeof cursor !== "object" || Array.isArray(cursor) || !Object.hasOwn(cursor, seg)) {
+      return { found: false, value: undefined };
+    }
+    cursor = (cursor as Record<string, unknown>)[seg];
+  }
+  return { found: true, value: cursor };
+}
+
+function deleteDotPathMutable(target: Record<string, unknown>, segments: readonly string[], idx: number): void {
+  if (idx >= segments.length) return;
+  const seg = segments[idx]!;
+  if (!Object.hasOwn(target, seg)) return;
+  if (idx === segments.length - 1) {
+    delete target[seg];
+    return;
+  }
+  const child = target[seg];
+  if (child !== null && typeof child === "object" && !Array.isArray(child) && !(child instanceof Date)) {
+    const clone = { ...(child as Record<string, unknown>) };
+    deleteDotPathMutable(clone, segments, idx + 1);
+    target[seg] = clone;
+  }
+}
+
+function projectCacheKeyValue(value: unknown, options?: DeterministicCacheKeyOptions): unknown {
+  if (!options || value === null || typeof value !== "object" || Array.isArray(value) || value instanceof Date) {
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  let working: Record<string, unknown>;
+  if (options.includeFields && options.includeFields.length > 0) {
+    working = {};
+    for (const rawPath of options.includeFields) {
+      const trimmed = rawPath.trim();
+      if (!trimmed) continue;
+      if (!trimmed.includes(".")) {
+        if (Object.hasOwn(record, trimmed)) {
+          working[trimmed] = record[trimmed];
+        }
+      } else {
+        const hit = readDotPathValue(record, trimmed);
+        if (hit.found) {
+          working[trimmed] = hit.value;
+        }
+      }
+    }
+  } else {
+    working = { ...record };
+  }
+  if (options.excludeFields && options.excludeFields.length > 0) {
+    for (const rawPath of options.excludeFields) {
+      const trimmed = rawPath.trim();
+      if (!trimmed) continue;
+      delete working[trimmed];
+      if (trimmed.includes(".")) {
+        deleteDotPathMutable(working, trimmed.split(".").filter(Boolean), 0);
+        for (const k of Object.keys(working)) {
+          if (!trimmed.startsWith(`${k}.`)) continue;
+          const nested = working[k];
+          if (nested !== null && typeof nested === "object" && !Array.isArray(nested) && !(nested instanceof Date)) {
+            const clone = { ...(nested as Record<string, unknown>) };
+            deleteDotPathMutable(clone, trimmed.slice(k.length + 1).split(".").filter(Boolean), 0);
+            working[k] = clone;
+          }
+        }
+      }
+    }
+  }
+  return working;
+}
+
+function serializeCanonicalKeyPart(
+  value: unknown,
+  depth: number,
+  ancestors: Set<object>,
+  ignoreUndefined = false,
+): string {
   if (depth > CACHE_KEY_MAX_DEPTH) return '"[depth]"';
   if (value === null) return "null";
   if (value === undefined) return "undefined";
@@ -429,14 +522,18 @@ function serializeCanonicalKeyPart(value: unknown, depth: number, ancestors: Set
   ancestors.add(obj);
   try {
     if (Array.isArray(value)) {
-      return `[${value.map((item) => serializeCanonicalKeyPart(item, depth + 1, ancestors)).join(",")}]`;
+      return `[${value.map((item) => serializeCanonicalKeyPart(item, depth + 1, ancestors, ignoreUndefined)).join(",")}]`;
     }
     if (value instanceof Date) {
       return JSON.stringify(`date:${Number.isNaN(value.getTime()) ? "invalid" : value.toISOString()}`);
     }
     const record = value as Record<string, unknown>;
-    const keys = Object.keys(record).sort();
-    const parts = keys.map((k) => `${JSON.stringify(k)}:${serializeCanonicalKeyPart(record[k], depth + 1, ancestors)}`);
+    const keys = Object.keys(record)
+      .filter((k) => !(ignoreUndefined && record[k] === undefined))
+      .sort();
+    const parts = keys.map(
+      (k) => `${JSON.stringify(k)}:${serializeCanonicalKeyPart(record[k], depth + 1, ancestors, ignoreUndefined)}`,
+    );
     return `{${parts.join(",")}}`;
   } finally {
     ancestors.delete(obj);
@@ -445,10 +542,16 @@ function serializeCanonicalKeyPart(value: unknown, depth: number, ancestors: Set
 
 /**
  * Zero-reflection, cycle-safe, bounded-depth canonical cache key builder
- * (Metalama.Patterns.Caching `ICacheKeyBuilder` equivalent).
+ * supporting declarative `[CacheKey]` (`includeFields`) and `[NotCacheKey]` (`excludeFields`)
+ * projection (`Metalama.Patterns.Caching` `ICacheKeyBuilder` equivalent).
  */
-export function createDeterministicCacheKey(namespace: string, value: unknown): string {
-  return `${namespace}:${serializeCanonicalKeyPart(value, 0, new Set<object>())}`;
+export function createDeterministicCacheKey(
+  namespace: string,
+  value: unknown,
+  options?: DeterministicCacheKeyOptions,
+): string {
+  const projected = projectCacheKeyValue(value, options);
+  return `${namespace}:${serializeCanonicalKeyPart(projected, 0, new Set<object>(), options?.ignoreUndefined === true)}`;
 }
 
 /** Adapts a `data-gateway` (or Redis-compatible JSON) client into `ReadCacheStore`. */
@@ -844,6 +947,7 @@ export interface ContractFieldRule {
   readonly max?: number;
   readonly exclusiveMin?: number;
   readonly exclusiveMax?: number;
+  readonly multipleOf?: number;
   readonly integer?: boolean;
   readonly positive?: boolean;
   readonly nonNegative?: boolean;
@@ -852,8 +956,15 @@ export interface ContractFieldRule {
   readonly url?: boolean;
   readonly phone?: boolean;
   readonly uniqueItems?: boolean;
-  readonly pattern?: RegExp;
+  readonly pattern?: RegExp | string;
   readonly oneOf?: readonly (string | number | boolean)[];
+  readonly notOneOf?: readonly (string | number | boolean)[];
+  readonly lessThanField?: string;
+  readonly lessThanOrEqualField?: string;
+  readonly greaterThanField?: string;
+  readonly greaterThanOrEqualField?: string;
+  readonly equalsField?: string;
+  readonly notEqualsField?: string;
   readonly message?: string;
 }
 
@@ -932,11 +1043,18 @@ function collectPathValues(
   }
 }
 
+function readScalarContractPath(root: unknown, dotPath: string): unknown {
+  if (root === null || typeof root !== "object" || Array.isArray(root)) return undefined;
+  const hit = readDotPathValue(root as Record<string, unknown>, dotPath);
+  return hit.found ? hit.value : undefined;
+}
+
 function checkSingleContractValue(
   phase: "precondition" | "postcondition",
   path: string,
   value: unknown,
   rule: ContractFieldRule,
+  rootValue: unknown,
 ): ContractViolation | undefined {
   const fail = (reason: string): ContractViolation => ({
     phase,
@@ -974,6 +1092,10 @@ function checkSingleContractValue(
     if (rule.max !== undefined && value > rule.max) return fail(`must be <= ${rule.max}`);
     if (rule.exclusiveMin !== undefined && value <= rule.exclusiveMin) return fail(`must be > ${rule.exclusiveMin}`);
     if (rule.exclusiveMax !== undefined && value >= rule.exclusiveMax) return fail(`must be < ${rule.exclusiveMax}`);
+    if (rule.multipleOf !== undefined && Number.isFinite(rule.multipleOf) && rule.multipleOf > 0) {
+      const q = value / rule.multipleOf;
+      if (Math.abs(q - Math.round(q)) > 1e-9) return fail(`must be a multiple of ${rule.multipleOf}`);
+    }
     if (rule.positive && value <= 0) return fail("must be > 0");
     if (rule.nonNegative && value < 0) return fail("must be >= 0");
   } else if (
@@ -981,6 +1103,7 @@ function checkSingleContractValue(
     || rule.max !== undefined
     || rule.exclusiveMin !== undefined
     || rule.exclusiveMax !== undefined
+    || rule.multipleOf !== undefined
     || rule.integer
     || rule.positive
     || rule.nonNegative
@@ -1008,13 +1131,83 @@ function checkSingleContractValue(
     }
   }
   if (rule.pattern !== undefined) {
-    if (typeof value !== "string" || !rule.pattern.test(value)) {
-      return fail(`must match ${rule.pattern.toString()}`);
+    const re = typeof rule.pattern === "string" ? new RegExp(rule.pattern) : rule.pattern;
+    if (typeof value !== "string" || !re.test(value)) {
+      return fail(`must match ${re.toString()}`);
     }
   }
   if (rule.oneOf !== undefined) {
     if (!rule.oneOf.some((candidate) => candidate === value)) {
       return fail(`must be one of ${rule.oneOf.map((v) => JSON.stringify(v)).join(", ")}`);
+    }
+  }
+  if (rule.notOneOf !== undefined) {
+    if (rule.notOneOf.some((candidate) => candidate === value)) {
+      return fail(`must not be one of ${rule.notOneOf.map((v) => JSON.stringify(v)).join(", ")}`);
+    }
+  }
+  if (rule.lessThanField !== undefined) {
+    const peer = readScalarContractPath(rootValue, rule.lessThanField);
+    if (
+      peer !== undefined
+      && peer !== null
+      && !(
+        (typeof value === "number" && typeof peer === "number" && value < peer)
+        || (typeof value === "string" && typeof peer === "string" && value < peer)
+      )
+    ) {
+      return fail(`must be < "${rule.lessThanField}"`);
+    }
+  }
+  if (rule.lessThanOrEqualField !== undefined) {
+    const peer = readScalarContractPath(rootValue, rule.lessThanOrEqualField);
+    if (
+      peer !== undefined
+      && peer !== null
+      && !(
+        (typeof value === "number" && typeof peer === "number" && value <= peer)
+        || (typeof value === "string" && typeof peer === "string" && value <= peer)
+      )
+    ) {
+      return fail(`must be <= "${rule.lessThanOrEqualField}"`);
+    }
+  }
+  if (rule.greaterThanField !== undefined) {
+    const peer = readScalarContractPath(rootValue, rule.greaterThanField);
+    if (
+      peer !== undefined
+      && peer !== null
+      && !(
+        (typeof value === "number" && typeof peer === "number" && value > peer)
+        || (typeof value === "string" && typeof peer === "string" && value > peer)
+      )
+    ) {
+      return fail(`must be > "${rule.greaterThanField}"`);
+    }
+  }
+  if (rule.greaterThanOrEqualField !== undefined) {
+    const peer = readScalarContractPath(rootValue, rule.greaterThanOrEqualField);
+    if (
+      peer !== undefined
+      && peer !== null
+      && !(
+        (typeof value === "number" && typeof peer === "number" && value >= peer)
+        || (typeof value === "string" && typeof peer === "string" && value >= peer)
+      )
+    ) {
+      return fail(`must be >= "${rule.greaterThanOrEqualField}"`);
+    }
+  }
+  if (rule.equalsField !== undefined) {
+    const peer = readScalarContractPath(rootValue, rule.equalsField);
+    if (peer !== undefined && value !== peer) {
+      return fail(`must equal "${rule.equalsField}"`);
+    }
+  }
+  if (rule.notEqualsField !== undefined) {
+    const peer = readScalarContractPath(rootValue, rule.notEqualsField);
+    if (peer !== undefined && value === peer) {
+      return fail(`must not equal "${rule.notEqualsField}"`);
     }
   }
   return undefined;
@@ -1034,7 +1227,7 @@ export function evaluateContractFieldChecks(
     const matches: Array<{ path: string; value: unknown }> = [];
     collectPathValues(value, segments, 0, "", matches);
     for (const item of matches) {
-      const violation = checkSingleContractValue(phase, item.path, item.value, entry.rule);
+      const violation = checkSingleContractValue(phase, item.path, item.value, entry.rule, value);
       if (violation) return violation;
     }
   }
@@ -1874,4 +2067,156 @@ export const rateLimitAspect: InjectableAspectFactory<
       keyFn: (ctx) => `${extractCacheScopeIdentity(ctx, varyBy)}:${config.namespace ?? `${ctx.kind}:${ctx.name}`}`,
     });
   },
+);
+
+/** Canonical static DI token for `ReadCacheStore` consumed by `injectableReadCacheAspect` and `injectableCacheInvalidationAspect`. */
+export const READ_CACHE_STORE = new InjectionToken<ReadCacheStore>("READ_CACHE_STORE");
+
+/** Canonical static DI token for `RateLimitStore` consumed by `injectableRateLimitAspect`. */
+export const RATE_LIMIT_STORE = new InjectionToken<RateLimitStore>("RATE_LIMIT_STORE");
+
+/** Canonical static DI token for `MetricsCollector` consumed by `injectableMetricsAspect`. */
+export const METRICS_COLLECTOR = new InjectionToken<MetricsCollector>("METRICS_COLLECTOR");
+
+export interface InjectableReadCacheAspectOptions
+  extends Omit<ReadCacheAspectOptions, "store" | "ttlSeconds" | "keyFn"> {
+  readonly ttlSeconds?: number;
+  readonly keyFn?: (context: AspectContext) => string;
+  readonly keyNamespace?: string;
+  /** Declarative `[CacheKey]` field/dot-path whitelist applied when `keyFn` is omitted. */
+  readonly includeKeyFields?: readonly string[];
+  /** Declarative `[NotCacheKey]` field/dot-path blacklist applied when `keyFn` is omitted. */
+  readonly excludeKeyFields?: readonly string[];
+  readonly ignoreUndefinedKeyFields?: boolean;
+}
+
+/**
+ * Zero-boilerplate static DI-backed `[Cache]` factory (`Metalama.Patterns.Caching` alignment).
+ *
+ * Injects `READ_CACHE_STORE` through `@supacloud/compiler` static DI (`SC1002`/`SC1003`/`SC2001`),
+ * defaults to `createDeterministicCacheKey` with `[CacheKey]`/`[NotCacheKey]` field projection,
+ * and supports hierarchical `optionsStrategy: "merge"` cascades across fabrics, controllers, and routes.
+ */
+export const injectableReadCacheAspect = defineInjectableAspectFactory<
+  InjectableReadCacheAspectOptions | void,
+  readonly [typeof READ_CACHE_STORE]
+>(
+  {
+    deps: [READ_CACHE_STORE] as const,
+    scope: "application",
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    eligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+    },
+  },
+  (rawCfg, store) => {
+    const cfg = rawCfg ?? {};
+    const keyOptions: DeterministicCacheKeyOptions | undefined =
+      cfg.includeKeyFields !== undefined
+      || cfg.excludeKeyFields !== undefined
+      || cfg.ignoreUndefinedKeyFields !== undefined
+        ? {
+            ...(cfg.includeKeyFields !== undefined ? { includeFields: cfg.includeKeyFields } : {}),
+            ...(cfg.excludeKeyFields !== undefined ? { excludeFields: cfg.excludeKeyFields } : {}),
+            ...(cfg.ignoreUndefinedKeyFields !== undefined
+              ? { ignoreUndefined: cfg.ignoreUndefinedKeyFields }
+              : {}),
+          }
+        : undefined;
+    return createReadCacheAspect({
+      ...cfg,
+      store,
+      ttlSeconds: cfg.ttlSeconds ?? 60,
+      keyFn: cfg.keyFn ?? ((ctx) => createDeterministicCacheKey(cfg.keyNamespace ?? ctx.name, ctx.input, keyOptions)),
+    });
+  },
+);
+
+export interface InjectableCacheInvalidationAspectOptions
+  extends Omit<CacheInvalidationAspectOptions, "store"> {}
+
+/**
+ * Zero-boilerplate static DI-backed `[InvalidateCache]` factory (`Metalama.Patterns.Caching` alignment).
+ *
+ * Injects `READ_CACHE_STORE` through `@supacloud/compiler` static DI, automatically evicting
+ * pre-frozen `context.target.invalidateTags` plus any configured `tags` / `keys` / `prefixes`
+ * strictly after `next()` resolves while preserving exact `Object.is` Command result identity.
+ */
+export const injectableCacheInvalidationAspect = defineInjectableAspectFactory<
+  InjectableCacheInvalidationAspectOptions | void,
+  readonly [typeof READ_CACHE_STORE]
+>(
+  {
+    deps: [READ_CACHE_STORE] as const,
+    scope: "application",
+    effectKind: "observer",
+    role: "custom",
+    optionsStrategy: "merge",
+    inheritable: true,
+    eligibility: {
+      allowedTargets: ["command", "route", "job"],
+      httpMethods: ["POST", "PUT", "PATCH", "DELETE"],
+    },
+  },
+  (rawCfg, store) => createCacheInvalidationAspect({ ...(rawCfg ?? {}), store }),
+);
+
+export interface InjectableRateLimitAspectOptions
+  extends Omit<RateLimitAspectOptions, "store" | "limit" | "windowMs"> {
+  readonly limit?: number;
+  readonly windowMs?: number;
+}
+
+/**
+ * Zero-boilerplate static DI-backed rate-limiter factory injecting `RATE_LIMIT_STORE`
+ * with hierarchical `optionsStrategy: "merge"` cascade support.
+ */
+export const injectableRateLimitAspect = defineInjectableAspectFactory<
+  InjectableRateLimitAspectOptions | void,
+  readonly [typeof RATE_LIMIT_STORE]
+>(
+  {
+    deps: [RATE_LIMIT_STORE] as const,
+    scope: "application",
+    effectKind: "guard",
+    role: "backpressure",
+    optionsStrategy: "merge",
+    inheritable: true,
+  },
+  (rawCfg, store) => {
+    const cfg = rawCfg ?? {};
+    return createRateLimitAspect({
+      ...cfg,
+      store,
+      limit: cfg.limit ?? 120,
+      windowMs: cfg.windowMs ?? 60_000,
+    });
+  },
+);
+
+export interface InjectableMetricsAspectOptions
+  extends Omit<MetricsAspectOptions, "collector"> {}
+
+/**
+ * Zero-boilerplate static DI-backed metrics observer factory (`Metalama.Extensions.Metrics` alignment)
+ * injecting `METRICS_COLLECTOR` with hierarchical `optionsStrategy: "merge"` cascade support.
+ */
+export const injectableMetricsAspect = defineInjectableAspectFactory<
+  InjectableMetricsAspectOptions | void,
+  readonly [typeof METRICS_COLLECTOR]
+>(
+  {
+    deps: [METRICS_COLLECTOR] as const,
+    scope: "application",
+    effectKind: "observer",
+    role: "telemetry",
+    optionsStrategy: "merge",
+    inheritable: true,
+  },
+  (rawCfg, collector) => createMetricsAspect({ ...(rawCfg ?? {}), collector }),
 );
