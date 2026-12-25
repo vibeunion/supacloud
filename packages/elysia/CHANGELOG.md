@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.1](https://github.com/vibeunion/supacloud/compare/elysia-v0.62.0...elysia-v0.62.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** accept db-zenstack 0.11 in peer range ([#3508](https://github.com/vibeunion/supacloud/issues/3508)) ([a194339](https://github.com/vibeunion/supacloud/commit/a1943399399554ac0d87859421bd575aa0f909b8))
+
 ## [0.62.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.61.1...elysia-v0.62.0) (2026-12-25)
 
 
