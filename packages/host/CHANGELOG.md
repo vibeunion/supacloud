@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.9.0](https://github.com/vibeunion/supacloud/compare/host-v0.8.2...host-v0.9.0) (2026-12-25)
+
+
+### Features
+
+* **compiler,host:** preserve .aot.ts types, devirtualize controller invokers & add Stage-2 PGO derive-binary ([#3537](https://github.com/vibeunion/supacloud/issues/3537)) ([8c78e03](https://github.com/vibeunion/supacloud/commit/8c78e039730abfeb74e7f661fed8fa68f521a000))
+
+
+### Bug Fixes
+
+* **compiler,host:** preserve bytecode FTL JIT identifiers, isolate params mutability & seal Stage-1/2 .aot.ts bundling ([#3539](https://github.com/vibeunion/supacloud/issues/3539)) ([95b51ae](https://github.com/vibeunion/supacloud/commit/95b51aea3d35e004f15363dad041055790ae6470))
+
+
+### Performance Improvements
+
+* **compiler,host:** eliminate per-request decoder allocations and flatten bun-native hot paths ([#3532](https://github.com/vibeunion/supacloud/issues/3532)) ([6ac8088](https://github.com/vibeunion/supacloud/commit/6ac8088281642962b9d3de6b16b047634d09e485))
+
 ## [0.8.2](https://github.com/vibeunion/supacloud/compare/host-v0.8.1...host-v0.8.2) (2026-12-25)
 
 
