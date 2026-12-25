@@ -64,9 +64,9 @@ describe("reported observability i18n contract", () => {
     expect(logsSource).toContain('value: "all", labelKey: "ProjectLogs.service_all"');
     expect(diagnosticsSource).toContain("runStatusLabel(run.status)");
     expect(diagnosticsSource).toContain("title={run.status}");
-    expect(realtimeSource).toContain('value="INSERT">{$t("Realtime.event_insert")}');
-    expect(realtimeSource).toContain('value="UPDATE">{$t("Realtime.event_update")}');
-    expect(realtimeSource).toContain('value="DELETE">{$t("Realtime.event_delete")}');
+    expect(realtimeSource).toContain('{ value: "INSERT", label: $t("Realtime.event_insert") }');
+    expect(realtimeSource).toContain('{ value: "UPDATE", label: $t("Realtime.event_update") }');
+    expect(realtimeSource).toContain('{ value: "DELETE", label: $t("Realtime.event_delete") }');
   });
 
   test("uses locale-driven labels throughout project settings", () => {

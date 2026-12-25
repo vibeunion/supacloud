@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
   import { onMount } from "svelte";
   import { t } from "svelte-i18n";
@@ -395,7 +396,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
       <h2 class="text-xl font-bold flex items-center gap-2">
-        <Package size={20} class="text-brand" />
+        <Package size={20} class="text-primary" />
         {$t("PlatformPackages.title")}
       </h2>
       <p class="text-xs text-muted-foreground mt-1">{$t("PlatformPackages.subtitle")}</p>
@@ -404,7 +405,7 @@
       type="button"
       onclick={loadOverview}
       disabled={isLoading}
-      class="flex items-center gap-2 rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 transition-colors disabled:opacity-50"
+      class="flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90 transition-colors disabled:opacity-50"
     >
       {#if isLoading}<Loader2 size={13} class="animate-spin" />{:else}<RefreshCw size={13} />{/if}
       {$t("PlatformPackages.refresh")}
@@ -473,7 +474,7 @@
         <div class="rounded-lg border p-3">
           <div class="text-[10px] font-bold uppercase text-muted-foreground">{$t("PlatformPackages.host_free_disk")}</div>
           <div class="mt-1 text-xs font-bold font-mono flex items-center gap-1.5">
-            <HardDrive size={13} class="text-brand" />
+            <HardDrive size={13} class="text-primary" />
             {formatBytes(overview.diskAvailableBytes)}
           </div>
           <div class="text-[11px] text-muted-foreground font-mono">{overview.hostAgentMode}</div>
@@ -491,7 +492,7 @@
           </h3>
           <p class="text-[11px] text-muted-foreground mt-0.5">{$t("PlatformPackages.upload_subtitle")}</p>
         </div>
-        <label class="cursor-pointer inline-flex items-center gap-2 rounded-md bg-brand px-3.5 py-2 text-xs font-semibold text-white hover:bg-brand/90 transition-colors">
+        <label class="cursor-pointer inline-flex items-center gap-2 rounded-md bg-primary px-3.5 py-2 text-xs font-semibold text-white hover:bg-primary/90 transition-colors">
           {#if isUploading}<Loader2 size={14} class="animate-spin" />{:else}<Upload size={14} />{/if}
           <span>{$t("PlatformPackages.select_bundle")}</span>
           <input
@@ -505,13 +506,13 @@
       </div>
 
       {#if isUploading}
-        <div class="px-5 py-3 border-b bg-brand/5">
+        <div class="px-5 py-3 border-b bg-primary/5">
           <div class="flex items-center justify-between text-xs font-medium mb-1.5">
             <span>{uploadProgressLabel}</span>
             <span class="font-mono">{uploadPercent}%</span>
           </div>
           <div class="h-2 w-full rounded-full bg-muted overflow-hidden">
-            <div class="h-full bg-brand transition-all" style="width: {uploadPercent}%"></div>
+            <div class="h-full bg-primary transition-all" style="width: {uploadPercent}%"></div>
           </div>
         </div>
       {/if}
@@ -529,7 +530,7 @@
                 <div class="space-y-1">
                   <div class="flex items-center gap-2">
                     <span class="text-xs font-bold font-mono">{bundle.bundleId}</span>
-                    <span class="rounded bg-brand/10 px-2 py-0.5 text-[10px] font-bold uppercase text-brand">
+                    <span class="rounded bg-primary/10 px-2 py-0.5 text-[10px] font-bold uppercase text-primary">
                       {bundle.manifest.bundle_kind}
                     </span>
                     {#if bundle.signatureVerified}
@@ -563,7 +564,7 @@
                     type="button"
                     onclick={() => applyBundle(bundle.bundleId, false)}
                     disabled={isApplying}
-                    class="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 transition-colors disabled:opacity-50"
+                    class="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90 transition-colors disabled:opacity-50"
                   >
                     {#if isApplying}<Loader2 size={12} class="animate-spin" />{:else}<Play size={12} />{/if}
                     {$t("PlatformPackages.apply_upgrade")}
@@ -609,32 +610,32 @@
             </div>
           {/if}
           <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
-              <thead class="border-b bg-muted/30">
-                <tr>
-                  <th class="px-3 py-2 font-semibold">Component</th>
-                  <th class="px-3 py-2 font-semibold">Installed</th>
-                  <th class="px-3 py-2 font-semibold">Target</th>
-                  <th class="px-3 py-2 font-semibold">Action</th>
-                  <th class="px-3 py-2 font-semibold">Risk Class</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y font-mono">
+            <Table.Root class="w-full text-left text-xs">
+              <Table.Header class="border-b bg-muted/30">
+                <Table.Row>
+                  <Table.Head class="px-3 py-2 font-semibold">Component</Table.Head>
+                  <Table.Head class="px-3 py-2 font-semibold">Installed</Table.Head>
+                  <Table.Head class="px-3 py-2 font-semibold">Target</Table.Head>
+                  <Table.Head class="px-3 py-2 font-semibold">Action</Table.Head>
+                  <Table.Head class="px-3 py-2 font-semibold">Risk Class</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body class="divide-y font-mono">
                 {#each activePreflight.componentDiffs as diff (diff.id)}
-                  <tr>
-                    <td class="px-3 py-2 font-bold">{diff.id}</td>
-                    <td class="px-3 py-2 text-muted-foreground">{diff.previousVersion ?? "—"}</td>
-                    <td class="px-3 py-2">{diff.targetVersion}</td>
-                    <td class="px-3 py-2 uppercase">{diff.changeType}</td>
-                    <td class="px-3 py-2">
+                  <Table.Row>
+                    <Table.Cell class="px-3 py-2 font-bold">{diff.id}</Table.Cell>
+                    <Table.Cell class="px-3 py-2 text-muted-foreground">{diff.previousVersion ?? "—"}</Table.Cell>
+                    <Table.Cell class="px-3 py-2">{diff.targetVersion}</Table.Cell>
+                    <Table.Cell class="px-3 py-2 uppercase">{diff.changeType}</Table.Cell>
+                    <Table.Cell class="px-3 py-2">
                       <span class="rounded border px-1.5 py-0.5 text-[10px] font-sans font-semibold {riskBadgeClass(diff.upgradeClass)}">
                         {diff.upgradeClass.toUpperCase()}
                       </span>
-                    </td>
-                  </tr>
+                    </Table.Cell>
+                  </Table.Row>
                 {/each}
-              </tbody>
-            </table>
+              </Table.Body>
+            </Table.Root>
           </div>
         </div>
       </div>
@@ -687,7 +688,7 @@
                 onclick={() => toggleAddon(addon.id, !addon.enabled)}
                 class="shrink-0 rounded-md border px-3 py-1 text-xs font-semibold transition-colors {addon.enabled
                   ? 'border-red-500/30 text-red-600 hover:bg-red-500/10'
-                  : 'border-brand/30 text-brand hover:bg-brand/10'}"
+                  : 'border-primary/30 text-primary hover:bg-primary/10'}"
               >
                 {addon.enabled ? $t("PlatformPackages.addon_disable") : $t("PlatformPackages.addon_enable")}
               </button>
@@ -774,8 +775,8 @@
       </div>
     </div>
 
-    <div class="rounded-lg border bg-brand/5 border-brand/20 p-3.5 flex items-start gap-2.5">
-      <Terminal size={15} class="text-brand mt-0.5 shrink-0" />
+    <div class="rounded-lg border bg-primary/5 border-primary/20 p-3.5 flex items-start gap-2.5">
+      <Terminal size={15} class="text-primary mt-0.5 shrink-0" />
       <div class="text-xs">
         <b>{$t("PlatformPackages.cli_hint_title")}：</b>
         <span class="text-muted-foreground">{$t("PlatformPackages.cli_hint_desc")}</span>

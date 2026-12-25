@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
 
 
 
@@ -125,7 +128,7 @@
 
   {#if isLoading}
     <div class="flex items-center justify-center py-24">
-      <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+      <Loader2 size={32} class="animate-spin text-primary opacity-50" />
     </div>
   {:else if query.isSuccess}
     <div class="space-y-6">
@@ -265,32 +268,32 @@
           <!-- Existing Limits -->
           {#if Object.keys((project.rate_limits || {})).length > 0}
             <div class="rounded-lg border overflow-hidden">
-              <table class="w-full text-sm text-left">
-                <thead class="bg-muted/50 text-xs uppercase text-muted-foreground">
-                  <tr>
-                    <th class="px-4 py-3 font-medium">路由路径 (Path)</th>
-                    <th class="px-4 py-3 font-medium">每秒限制 (Second)</th>
-                    <th class="px-4 py-3 font-medium">每分钟限制 (Minute)</th>
-                    <th class="px-4 py-3 font-medium">每小时限制 (Hour)</th>
-                    <th class="px-4 py-3 font-medium text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y">
+              <Table.Root class="w-full text-sm text-left">
+                <Table.Header class="bg-muted/50 text-xs uppercase text-muted-foreground">
+                  <Table.Row>
+                    <Table.Head class="px-4 py-3 font-medium">路由路径 (Path)</Table.Head>
+                    <Table.Head class="px-4 py-3 font-medium">每秒限制 (Second)</Table.Head>
+                    <Table.Head class="px-4 py-3 font-medium">每分钟限制 (Minute)</Table.Head>
+                    <Table.Head class="px-4 py-3 font-medium">每小时限制 (Hour)</Table.Head>
+                    <Table.Head class="px-4 py-3 font-medium text-right">操作</Table.Head>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body class="divide-y">
                   {#each Object.entries(project.rate_limits || {}) as [path, limits] (path)}
-                    <tr class="hover:bg-muted/20">
-                      <td class="px-4 py-3 font-mono text-xs">{path}</td>
-                      <td class="px-4 py-3">{limits.second || "-"}</td>
-                      <td class="px-4 py-3">{limits.minute || "-"}</td>
-                      <td class="px-4 py-3">{limits.hour || "-"}</td>
-                      <td class="px-4 py-3 text-right">
+                    <Table.Row class="hover:bg-muted/20">
+                      <Table.Cell class="px-4 py-3 font-mono text-xs">{path}</Table.Cell>
+                      <Table.Cell class="px-4 py-3">{limits.second || "-"}</Table.Cell>
+                      <Table.Cell class="px-4 py-3">{limits.minute || "-"}</Table.Cell>
+                      <Table.Cell class="px-4 py-3">{limits.hour || "-"}</Table.Cell>
+                      <Table.Cell class="px-4 py-3 text-right">
                         <button onclick={() => removeCustomRateLimit(path)} class="text-red-500 hover:text-red-700 transition-colors" title="删除规则">
                           <Trash2 size={16} />
                         </button>
-                      </td>
-                    </tr>
+                      </Table.Cell>
+                    </Table.Row>
                   {/each}
-                </tbody>
-              </table>
+                </Table.Body>
+              </Table.Root>
             </div>
           {:else}
             <div class="px-4 py-8 text-center border rounded-lg border-dashed bg-muted/10 text-muted-foreground text-sm">
@@ -302,7 +305,7 @@
           <div class="flex items-end gap-3 mt-4 pt-4 border-t border-border/50">
             <div class="flex-1 space-y-1">
               <span class="block text-xs font-semibold text-muted-foreground">匹配路径</span>
-              <input type="text" bind:value={newPath} placeholder="/rest/v1/payments" class="w-full px-3 py-2 text-sm rounded border bg-background" />
+              <Input type="text" bind:value={newPath} placeholder="/rest/v1/payments" class="w-full text-sm" />
             </div>
             <div class="w-24 space-y-1">
               <span class="block text-xs font-semibold text-muted-foreground">次 / 秒</span>
@@ -316,17 +319,14 @@
               <span class="block text-xs font-semibold text-muted-foreground">次 / 小时</span>
               <input type="number" bind:value={newHour} placeholder="1000" class="w-full px-3 py-2 text-sm rounded border bg-background" />
             </div>
-            <button
-              onclick={addCustomRateLimit}
-              disabled={isSubmittingLimit}
-              class="px-4 py-2 bg-brand text-white rounded hover:bg-brand/90 transition-colors font-medium text-sm flex items-center justify-center gap-2 h-[38px]"
-            >
+            <Button type="button" onclick={addCustomRateLimit}
+              disabled={isSubmittingLimit}>
               {#if isSubmittingLimit}
                 <Loader2 size={16} class="animate-spin" />
               {:else}
                 <Plus size={16} /> 新增
               {/if}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

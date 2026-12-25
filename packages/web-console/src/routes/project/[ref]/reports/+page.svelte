@@ -1,4 +1,8 @@
 <script lang="ts">
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
+  import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
   import {
@@ -16,6 +20,7 @@
   import ProjectPulsePanel from "$lib/components/ProjectPulsePanel.svelte";
 
   const projectRef = $derived(page.params.ref);
+  let reportQuery = $state("");
 
   const OPERATIONAL_SECTIONS = [
     {
@@ -23,7 +28,6 @@
       titleKey: "Reports.api_overview",
       descKey: "Reports.api_overview_desc",
       icon: Activity,
-      color: "text-blue-600 bg-blue-500/10",
       href: "api-overview",
       logService: "api",
     },
@@ -32,7 +36,6 @@
       titleKey: "Reports.database",
       descKey: "Reports.database_desc",
       icon: Database,
-      color: "text-violet-600 bg-violet-500/10",
       href: "database",
       logService: "database",
     },
@@ -41,7 +44,6 @@
       titleKey: "Reports.query_performance",
       descKey: "Reports.query_performance_desc",
       icon: Clock,
-      color: "text-amber-600 bg-amber-500/10",
       href: "query-performance",
       logService: "database",
     },
@@ -50,7 +52,6 @@
       titleKey: "Reports.auth",
       descKey: "Reports.auth_desc",
       icon: Shield,
-      color: "text-green-600 bg-green-500/10",
       href: "auth",
       logService: "auth",
     },
@@ -59,7 +60,6 @@
       titleKey: "Reports.storage",
       descKey: "Reports.storage_desc",
       icon: HardDrive,
-      color: "text-teal-600 bg-teal-500/10",
       href: "storage",
       logService: "storage",
     },
@@ -71,7 +71,6 @@
       titleKey: "Reports.advisors",
       descKey: "Reports.advisors_desc",
       icon: TrendingUp,
-      color: "text-pink-600 bg-pink-500/10",
       href: "advisors",
     },
     {
@@ -79,7 +78,6 @@
       titleKey: "Reports.database_linter",
       descKey: "Reports.database_linter_desc",
       icon: BarChart3,
-      color: "text-orange-600 bg-orange-500/10",
       href: "database-linter",
     },
     {
@@ -87,10 +85,31 @@
       titleKey: "Reports.diagnostics",
       descKey: "Reports.diagnostics_desc",
       icon: ShieldCheck,
-      color: "text-red-600 bg-red-500/10",
       href: "diagnostics",
     },
   ] as const;
+
+  const filteredOperational = $derived.by(() => {
+    const q = reportQuery.trim().toLowerCase();
+    if (!q) return OPERATIONAL_SECTIONS;
+    return OPERATIONAL_SECTIONS.filter(
+      (item) =>
+        $t(item.titleKey).toLowerCase().includes(q) ||
+        $t(item.descKey).toLowerCase().includes(q) ||
+        item.href.toLowerCase().includes(q),
+    );
+  });
+
+  const filteredAdvisors = $derived.by(() => {
+    const q = reportQuery.trim().toLowerCase();
+    if (!q) return ADVISOR_SECTIONS;
+    return ADVISOR_SECTIONS.filter(
+      (item) =>
+        $t(item.titleKey).toLowerCase().includes(q) ||
+        $t(item.descKey).toLowerCase().includes(q) ||
+        item.href.toLowerCase().includes(q),
+    );
+  });
 </script>
 
 <div class="flex h-full flex-col space-y-6 pb-12">
@@ -103,22 +122,25 @@
     <ProjectPulsePanel {projectRef} />
   {/if}
 
-  <section class="space-y-3">
-    <div>
-      <h2 class="text-base font-semibold">{$t("Reports.section_operational")}</h2>
-      <p class="text-xs text-muted-foreground">{$t("Reports.section_operational_desc")}</p>
-    </div>
+  <div class="grid grid-cols-2 gap-3">
+    <MetricBlock label={$t("Reports.section_operational")} value={filteredOperational.length} detail={$t("Reports.section_operational_desc")} />
+    <MetricBlock label={$t("Reports.section_advisors")} value={filteredAdvisors.length} detail={$t("Reports.section_advisors_desc")} />
+  </div>
+
+  <FilterToolbar bind:query={reportQuery} placeholder={$t("Reports.title")} />
+
+  <DataPanel title={$t("Reports.section_operational")} description={$t("Reports.section_operational_desc")}>
     <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-      {#each OPERATIONAL_SECTIONS as section (section.id)}
-        <div class="flex flex-col justify-between rounded-xl border bg-card p-5 transition-all hover:border-brand/40 hover:shadow-sm">
+      {#each filteredOperational as section (section.id)}
+        <div class="flex flex-col justify-between rounded-lg border bg-background p-4 transition-all hover:border-primary/40 hover:shadow-sm">
           <a href={`/project/${projectRef}/reports/${section.href}`} class="group block">
             <div class="mb-3 flex items-center gap-3">
-              <div class="flex h-10 w-10 items-center justify-center rounded-lg {section.color} transition-transform group-hover:scale-105">
-                <section.icon size={20} />
+              <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary transition-transform group-hover:scale-105">
+                <section.icon size={18} />
               </div>
               <h3 class="flex items-center gap-2 text-sm font-semibold text-foreground">
                 {$t(section.titleKey)}
-                <ArrowRight size={14} class="text-brand opacity-0 transition-opacity group-hover:opacity-100" />
+                <ArrowRight size={14} class="text-primary opacity-0 transition-opacity group-hover:opacity-100" />
               </h3>
             </div>
             <p class="text-xs leading-relaxed text-muted-foreground">{$t(section.descKey)}</p>
@@ -126,7 +148,7 @@
           <div class="mt-3 border-t border-border/40 pt-2.5">
             <a
               href={`/project/${projectRef}/logs?service=${encodeURIComponent(section.logService)}`}
-              class="inline-flex items-center gap-1.5 text-xs font-medium text-brand hover:underline"
+              class="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
             >
               <ScrollText size={12} />
               {$t("Reports.view_logs")}
@@ -135,39 +157,32 @@
         </div>
       {/each}
     </div>
-  </section>
+  </DataPanel>
 
-  <section class="space-y-3">
-    <div>
-      <h2 class="text-base font-semibold">{$t("Reports.section_advisors")}</h2>
-      <p class="text-xs text-muted-foreground">{$t("Reports.section_advisors_desc")}</p>
-    </div>
+  <DataPanel title={$t("Reports.section_advisors")} description={$t("Reports.section_advisors_desc")}>
     <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-      {#each ADVISOR_SECTIONS as section (section.id)}
+      {#each filteredAdvisors as section (section.id)}
         <a
           href={`/project/${projectRef}/reports/${section.href}`}
-          class="group block rounded-xl border bg-card p-5 transition-all hover:border-brand/40 hover:shadow-sm"
+          class="group block rounded-lg border bg-background p-4 transition-all hover:border-primary/40 hover:shadow-sm"
         >
           <div class="mb-3 flex items-center gap-3">
-            <div class="flex h-10 w-10 items-center justify-center rounded-lg {section.color} transition-transform group-hover:scale-105">
-              <section.icon size={20} />
+            <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary transition-transform group-hover:scale-105">
+              <section.icon size={18} />
             </div>
             <h3 class="flex items-center gap-2 text-sm font-semibold text-foreground">
               {$t(section.titleKey)}
-              <ArrowRight size={14} class="text-brand opacity-0 transition-opacity group-hover:opacity-100" />
+              <ArrowRight size={14} class="text-primary opacity-0 transition-opacity group-hover:opacity-100" />
             </h3>
           </div>
           <p class="text-xs leading-relaxed text-muted-foreground">{$t(section.descKey)}</p>
         </a>
       {/each}
     </div>
-  </section>
+  </DataPanel>
 
-  <div class="flex items-start gap-2 rounded-lg border border-blue-500/20 bg-blue-500/5 p-3">
-    <BarChart3 size={14} class="mt-0.5 shrink-0 text-blue-600" />
-    <p class="text-xs text-blue-700">
-      {$t("Reports.data_sources_note")} <code class="rounded bg-blue-500/10 px-1">pg_stat_statements</code>、<code class="rounded bg-blue-500/10 px-1">pg_stat_user_tables</code> {$t("Reports.data_sources_note_suffix")}
-      <a href={`/project/${projectRef}/database/extensions`} class="ml-1 font-semibold underline underline-offset-2">{$t("Reports.manage_extensions")}</a>
-    </p>
-  </div>
+  <FeedbackNotice
+    tone="info"
+    message={`${$t("Reports.data_sources_note")} pg_stat_statements, pg_stat_user_tables ${$t("Reports.data_sources_note_suffix")}`}
+  />
 </div>

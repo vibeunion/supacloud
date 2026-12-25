@@ -95,7 +95,7 @@
       <p class="text-sm text-muted-foreground mt-1">{$t("AuthUrlConfiguration.subtitle")}</p>
     </div>
     <button onclick={saveConfig} disabled={saveConfigMutation.isPending || !projectRef || !urlConfigQuery.isSuccess}
-      class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50">
+      class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50">
       {#if saveConfigMutation.isPending}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if}
       {$t("Common.save")}
     </button>
@@ -111,18 +111,18 @@
     <p role="alert" class="text-sm text-destructive">{$t("AuthUrlConfiguration.load_failed")}</p>
   {:else if isLoading}
     <div class="rounded-xl border bg-card p-6 flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-      <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+      <Loader2 size={32} class="animate-spin text-primary opacity-50" />
     </div>
   {:else}
     <!-- Site URL -->
     <div class="rounded-xl border bg-card p-5 space-y-3">
       <div class="flex items-center gap-2">
-        <Globe size={16} class="text-brand" />
+        <Globe size={16} class="text-primary" />
         <h2 class="font-semibold text-sm">{$t("AuthUrlConfiguration.site_url")} (SITE_URL)</h2>
       </div>
       <p class="text-xs text-muted-foreground">{$t("AuthUrlConfiguration.site_url_description")}</p>
       <input type="text" bind:value={siteUrl} placeholder="https://your-app.com" aria-invalid={siteUrlError ? "true" : undefined}
-        class="w-full px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" />
+        class="w-full px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring" />
       {#if siteUrlError}
         <p class="text-xs text-destructive">{siteUrlError}</p>
       {/if}
@@ -132,19 +132,19 @@
     <div class="rounded-xl border bg-card p-5 space-y-3">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">
-          <Link2 size={16} class="text-brand" />
+          <Link2 size={16} class="text-primary" />
           <h2 class="font-semibold text-sm">{$t("AuthUrlConfiguration.redirect_urls")}</h2>
         </div>
-        <span class="px-2 py-0.5 rounded-full bg-brand/10 text-brand text-xs font-bold">{redirectUrls.length}</span>
+        <span class="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-xs font-bold">{redirectUrls.length}</span>
       </div>
       <p class="text-xs text-muted-foreground">{$t("AuthUrlConfiguration.redirect_urls_description")}</p>
 
       <div class="flex items-center gap-2">
         <input type="text" bind:value={newUrl} placeholder="https://example.com/**"
           onkeydown={(e: KeyboardEvent) => { if (e.key === "Enter") addUrl(); }}
-          class="flex-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" />
+          class="flex-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring" />
         <button onclick={addUrl}
-          class="flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 disabled:opacity-50">
+          class="flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
           <Plus size={14} /> {$t("AuthUrlConfiguration.add")}
         </button>
       </div>

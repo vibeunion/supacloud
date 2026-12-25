@@ -33,6 +33,8 @@
   } from "@svadmin/core";
   import { createSvelteKitRouterProvider } from "@svadmin/sveltekit";
   import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import ConfigProvider from "@svadmin/ui/components/ConfigProvider.svelte";
+  import ConfirmDialogHost from "@svadmin/ui/components/ConfirmDialogHost.svelte";
   import DevTools from "@svadmin/ui/components/DevTools.svelte";
   import Header from "@svadmin/ui/components/Header.svelte";
   import PageSkeleton from "@svadmin/ui/components/PageSkeleton.svelte";
@@ -322,6 +324,7 @@
 
 <ModeWatcher defaultMode="light" />
 
+<ConfigProvider>
 <QueryClientProvider client={queryClient}>
   <div class={isRawPage ? "flex min-h-screen bg-background" : "flex h-screen overflow-hidden bg-background"}>
     {#if isRawPage}
@@ -406,8 +409,7 @@
               href={resolve("/project/[ref]/api", { ref: currentProject.ref })}
               variant="outline"
               size="sm"
-              class="border-brand/20 text-brand hover:border-brand/40 hover:bg-brand/5"
-            >
+              >
               <Plug data-icon="inline-start" />
               <span class="hidden sm:inline">{$t("Navigation.connect_api")}</span>
             </Button>
@@ -438,4 +440,6 @@
     <ChatDialog />
     <DevTools />
   {/if}
+  <ConfirmDialogHost />
 </QueryClientProvider>
+</ConfigProvider>

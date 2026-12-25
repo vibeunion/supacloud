@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { apiClient } from "$lib/api";
   import { page } from "$app/state";
   import { Loader2, Search, ChevronDown, ChevronUp, Save, Eye, EyeOff } from "lucide-svelte";
@@ -156,18 +157,17 @@
 
   <div class="relative max-w-sm">
     <Search size={14} class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-    <input
+    <Input
       type="text"
       bind:value={searchQuery}
       placeholder="搜索提供者..."
-      class="w-full pl-9 pr-3 py-2 text-xs rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
-    />
+      class="w-full pl-9 pr-3 text-xs" />
   </div>
 
   <div class="flex-1 rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
     {#if loading}
       <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+        <Loader2 size={32} class="animate-spin text-primary opacity-50" />
       </div>
     {:else if loadError}
       <div role="alert" class="flex items-center justify-center py-24 px-6 text-center text-sm text-destructive">
@@ -176,7 +176,7 @@
     {:else}
       <div class="overflow-auto max-h-[70vh] divide-y divide-border/20">
         {#each filteredProviders as provider (provider.key)}
-          {@const settings = settingsFor(provider.key)}
+          {let settings = $derived(settingsFor(provider.key))}
           <div class="group">
             <div
               role="button"
@@ -212,12 +212,11 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <span class="text-[10px] font-semibold text-muted-foreground uppercase">Client ID (App ID)</span>
-                    <input
+                    <Input
                       type="text"
                       bind:value={draft.client_id}
                       placeholder="填写 Client ID / App ID"
-                      class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand"
-                    />
+                      class="w-full mt-1 text-xs font-mono" />
                   </div>
                   <div>
                     <span class="text-[10px] font-semibold text-muted-foreground uppercase">Client Secret (App Secret)</span>
@@ -226,7 +225,7 @@
                         type={showSecret ? "text" : "password"}
                         bind:value={draft.client_secret}
                         placeholder="填写 Client Secret / App Secret"
-                        class="w-full px-3 py-2 pr-8 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand"
+                        class="w-full px-3 py-2 pr-8 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
                       />
                       <button
                         type="button"
@@ -244,7 +243,7 @@
                     type="button"
                     onclick={() => saveProvider(provider)}
                     disabled={saving}
-                    class="flex items-center gap-1.5 px-4 py-1.5 text-[10px] font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50"
+                    class="flex items-center gap-1.5 px-4 py-1.5 text-[10px] font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50"
                   >
                     {#if saving}<Loader2 size={12} class="animate-spin" />{:else}<Save size={12} />{/if}
                     保存并启用

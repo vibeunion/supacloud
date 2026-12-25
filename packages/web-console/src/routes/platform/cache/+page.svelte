@@ -1,18 +1,14 @@
 <script lang="ts">
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import DataState from "@svadmin/ui/components/content/DataState.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
+  import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
   import { onMount } from "svelte";
-  import {
-    Activity,
-    AlertTriangle,
-    CheckCircle2,
-    Database,
-    Gauge,
-    Loader2,
-    MemoryStick,
-    RefreshCw,
-    ShieldCheck,
-    Users,
-  } from "lucide-svelte";
+  import { MemoryStick, RefreshCw } from "lucide-svelte";
   import { t } from "svelte-i18n";
   import { toast } from "svelte-sonner";
 
@@ -42,6 +38,13 @@
   let loading = $state(true);
   let refreshing = $state(false);
   let loadError = $state<string | null>(null);
+  let tenantQuery = $state("");
+
+  const filteredTenants = $derived.by(() => {
+    const list = status?.tenants ?? [];
+    const q = tenantQuery.trim().toLowerCase();
+    return q ? list.filter((item) => item.projectRef.toLowerCase().includes(q)) : list;
+  });
 
   async function loadStatus(silent = false) {
     if (silent) refreshing = true;
@@ -52,15 +55,17 @@
     try {
       const response = await apiClient("/v1/cache");
       const responsePayload: unknown = await response.json().catch(() => ({}));
-      const payload = responsePayload && typeof responsePayload === "object" && !Array.isArray(responsePayload)
-        ? responsePayload as Record<string, unknown>
-        : {};
+      const payload =
+        responsePayload && typeof responsePayload === "object" && !Array.isArray(responsePayload)
+          ? (responsePayload as Record<string, unknown>)
+          : {};
       if (!response.ok) {
-        const message = typeof payload.message === "string"
-          ? payload.message
-          : typeof payload.error === "string"
-            ? payload.error
-            : $t("Cache.request_failed");
+        const message =
+          typeof payload.message === "string"
+            ? payload.message
+            : typeof payload.error === "string"
+              ? payload.error
+              : $t("Cache.request_failed");
         throw new Error(message);
       }
       status = payload as unknown as PlatformCacheStatus;
@@ -83,130 +88,100 @@
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
       <div class="flex items-center gap-2">
-        <MemoryStick class="h-6 w-6 text-brand" />
+        <MemoryStick class="h-6 w-6 text-primary" />
         <h2 class="text-xl font-bold">{$t("Cache.platform_title")}</h2>
       </div>
       <p class="mt-1 text-sm text-muted-foreground">{$t("Cache.platform_subtitle")}</p>
     </div>
-    <button
-      type="button"
-      onclick={() => loadStatus(true)}
-      disabled={refreshing}
-      class="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-50"
-    >
+    <Button variant="outline" size="sm" type="button" onclick={() => void loadStatus(true)} disabled={refreshing}>
       <RefreshCw class={refreshing ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
       {$t("Cache.refresh")}
-    </button>
+    </Button>
   </div>
 
   {#if loading}
-    <div class="flex items-center justify-center gap-2 rounded-xl border bg-card py-16 text-sm text-muted-foreground">
-      <Loader2 class="h-5 w-5 animate-spin" />
-      {$t("Cache.loading")}
-    </div>
+    <DataState state="loading" title={$t("Cache.loading")} />
   {:else if loadError}
-    <div class="flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-5 text-sm text-destructive">
-      <AlertTriangle class="mt-0.5 h-5 w-5 shrink-0" />
-      <span>{loadError}</span>
-    </div>
+    <FeedbackNotice tone="danger" message={loadError} />
   {:else if status && !status.configured}
-    <div class="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-5 text-sm text-amber-700 dark:text-amber-300">
-      <AlertTriangle class="mt-0.5 h-5 w-5 shrink-0" />
-      <div>
-        <p class="font-semibold">{$t("Cache.not_configured")}</p>
-        <p class="mt-1 text-xs opacity-80">{$t("Cache.not_configured_desc")}</p>
-        <p class="mt-2 text-xs opacity-80">{$t("Cache.not_configured_guidance")}</p>
+    <DataPanel title={$t("Cache.not_configured")} description={$t("Cache.not_configured_desc")}>
+      <div class="space-y-2 text-xs text-muted-foreground">
+        <p>{$t("Cache.not_configured_guidance")}</p>
         <a
           href="https://github.com/vibeunion/supacloud/blob/main/docs/pgredis-runtime.md"
           target="_blank"
           rel="noreferrer"
-          class="mt-3 inline-block font-medium underline underline-offset-2 hover:no-underline"
-        >{$t("Cache.configuration_guide")}</a>
+          class="inline-block font-medium text-primary underline underline-offset-2 hover:no-underline"
+        >
+          {$t("Cache.configuration_guide")}
+        </a>
       </div>
-    </div>
+    </DataPanel>
   {:else if status}
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <div class="rounded-xl border bg-card p-4">
-        <div class="flex items-center justify-between">
-          <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{$t("Cache.data_plane")}</p>
-          <CheckCircle2 class="h-4 w-4 text-emerald-500" />
-        </div>
-        <p class="mt-3 text-lg font-semibold">{status.ok ? $t("Cache.available") : $t("Cache.unavailable")}</p>
-        <p class="mt-1 font-mono text-xs text-muted-foreground">{status.service} · {status.namespace}</p>
-      </div>
-      <div class="rounded-xl border bg-card p-4">
-        <div class="flex items-center justify-between">
-          <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{$t("Cache.tenant_capacity")}</p>
-          <Users class="h-4 w-4 text-brand" />
-        </div>
-        <p class="mt-3 text-lg font-semibold tabular-nums">{status.activeTenants} / {status.maxTenants}</p>
-      </div>
-      <div class="rounded-xl border bg-card p-4">
-        <div class="flex items-center justify-between">
-          <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{$t("Cache.connections_per_tenant")}</p>
-          <Database class="h-4 w-4 text-brand" />
-        </div>
-        <p class="mt-3 text-lg font-semibold tabular-nums">{status.connectionsPerTenant}</p>
-      </div>
-      <div class="rounded-xl border bg-card p-4">
-        <div class="flex items-center justify-between">
-          <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{$t("Cache.l1_cache")}</p>
-          <Gauge class="h-4 w-4 text-brand" />
-        </div>
-        <p class="mt-3 text-lg font-semibold">{status.l1.enabled ? $t("Cache.active") : $t("Cache.inactive")}</p>
-        <p class="mt-1 text-xs text-muted-foreground">{$t("Cache.max_entries")}: {status.l1.maxEntries} · {$t("Cache.l1_ttl")}: {status.l1.ttlMs} ms</p>
-      </div>
+      <MetricBlock
+        label={$t("Cache.data_plane")}
+        value={status.ok ? $t("Cache.available") : $t("Cache.unavailable")}
+        detail={`${status.service} · ${status.namespace}`}
+        trendTone={status.ok ? "positive" : "negative"}
+      />
+      <MetricBlock
+        label={$t("Cache.tenant_capacity")}
+        value={`${status.activeTenants} / ${status.maxTenants}`}
+      />
+      <MetricBlock
+        label={$t("Cache.connections_per_tenant")}
+        value={status.connectionsPerTenant}
+      />
+      <MetricBlock
+        label={$t("Cache.l1_cache")}
+        value={status.l1.enabled ? $t("Cache.active") : $t("Cache.inactive")}
+        detail={`${$t("Cache.max_entries")}: ${status.l1.maxEntries} · ${$t("Cache.l1_ttl")}: ${status.l1.ttlMs} ms`}
+        trendTone={status.l1.enabled ? "positive" : "neutral"}
+      />
     </div>
 
     <div class="grid gap-4 lg:grid-cols-2">
-      <div class="rounded-xl border bg-card p-5">
-        <div class="flex items-start gap-3">
-          <Activity class="mt-0.5 h-5 w-5 text-brand" />
-          <div>
-            <h3 class="font-semibold">{$t("Cache.queue_owner")}</h3>
-            <p class="mt-1 text-sm text-muted-foreground">{$t("Cache.queue_owner_desc")}</p>
-          </div>
-        </div>
-      </div>
-      <div class="rounded-xl border bg-card p-5">
-        <div class="flex items-start gap-3">
-          <ShieldCheck class="mt-0.5 h-5 w-5 text-brand" />
-          <div>
-            <h3 class="font-semibold">{$t("Cache.rate_limit_owner")}</h3>
-            <p class="mt-1 text-sm text-muted-foreground">{$t("Cache.rate_limit_owner_desc")}</p>
-          </div>
-        </div>
-      </div>
+      <DataPanel title={$t("Cache.queue_owner")} headingLevel="h3">
+        <p class="text-sm text-muted-foreground">{$t("Cache.queue_owner_desc")}</p>
+      </DataPanel>
+      <DataPanel title={$t("Cache.rate_limit_owner")} headingLevel="h3">
+        <p class="text-sm text-muted-foreground">{$t("Cache.rate_limit_owner_desc")}</p>
+      </DataPanel>
     </div>
 
-    <section class="overflow-hidden rounded-xl border bg-card">
-      <div class="border-b px-5 py-4">
-        <h3 class="font-semibold">{$t("Cache.active_tenants")}</h3>
+    <DataPanel title={$t("Cache.active_tenants")} padding="none" headingLevel="h3">
+      <div class="border-b p-3">
+        <FilterToolbar bind:query={tenantQuery} placeholder={$t("Cache.project_ref")} />
       </div>
-      {#if status.tenants.length === 0}
-        <div class="px-5 py-12 text-center text-sm text-muted-foreground">{$t("Cache.no_active_tenants")}</div>
+      {#if filteredTenants.length === 0}
+        <DataState
+          state={tenantQuery.trim() ? "filtered-empty" : "empty"}
+          title={$t("Cache.no_active_tenants")}
+          class="m-4"
+        />
       {:else}
         <div class="overflow-x-auto">
-          <table class="w-full text-left text-sm">
-            <thead class="bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
-              <tr>
-                <th class="px-5 py-3 font-medium">{$t("Cache.project_ref")}</th>
-                <th class="px-5 py-3 font-medium">{$t("Cache.leases")}</th>
-                <th class="px-5 py-3 font-medium">{$t("Cache.last_used")}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y">
-              {#each status.tenants as tenant (tenant.projectRef)}
-                <tr class="hover:bg-muted/20">
-                  <td class="px-5 py-3 font-mono text-xs">{tenant.projectRef}</td>
-                  <td class="px-5 py-3 tabular-nums">{tenant.leases}</td>
-                  <td class="px-5 py-3 text-muted-foreground">{new Date(tenant.lastUsedAt).toLocaleString()}</td>
-                </tr>
+          <Table.Root class="w-full text-left text-sm">
+            <Table.Header class="bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+              <Table.Row>
+                <Table.Head class="px-5 py-3 font-medium">{$t("Cache.project_ref")}</Table.Head>
+                <Table.Head class="px-5 py-3 font-medium">{$t("Cache.leases")}</Table.Head>
+                <Table.Head class="px-5 py-3 font-medium">{$t("Cache.last_used")}</Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body class="divide-y">
+              {#each filteredTenants as tenant (tenant.projectRef)}
+                <Table.Row class="hover:bg-muted/20">
+                  <Table.Cell class="px-5 py-3 font-mono text-xs">{tenant.projectRef}</Table.Cell>
+                  <Table.Cell class="px-5 py-3 tabular-nums">{tenant.leases}</Table.Cell>
+                  <Table.Cell class="px-5 py-3 text-muted-foreground">{new Date(tenant.lastUsedAt).toLocaleString()}</Table.Cell>
+                </Table.Row>
               {/each}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table.Root>
         </div>
       {/if}
-    </section>
+    </DataPanel>
   {/if}
 </div>

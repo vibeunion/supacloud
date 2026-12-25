@@ -1,6 +1,9 @@
 <script lang="ts">
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { page } from "$app/state";
   import { toast } from "svelte-sonner";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import WorkbenchPreviewColumn from "./WorkbenchPreviewColumn.svelte";
   import {
     AlertTriangle,
     Check,
@@ -477,7 +480,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card px-4 py-2.5">
     <div class="flex items-center gap-3">
       <div class="flex items-center gap-2 text-sm font-semibold">
-        <Sparkles class="h-4 w-4 text-brand" />
+        <Sparkles class="h-4 w-4 text-primary" />
         <span>AI Workbench</span>
       </div>
 
@@ -498,7 +501,7 @@
 
       {#if activeCheckpoint}
         <span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary/50 px-2.5 py-0.5 text-xs text-muted-foreground">
-          <GitBranch class="h-3.5 w-3.5 text-brand" />
+          <GitBranch class="h-3.5 w-3.5 text-primary" />
           {activeCheckpoint.label}
           {#if activeCheckpoint.dbBranchRef}
             · DB: {activeCheckpoint.dbBranchRef}
@@ -509,17 +512,14 @@
 
     <div class="flex flex-wrap items-center gap-2">
       <label class="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
-        <input type="checkbox" bind:checked={captureDbOnCheckpoint} class="accent-brand" />
+        <input type="checkbox" bind:checked={captureDbOnCheckpoint} class="accent-primary" />
         CoW DB Branch
       </label>
-      <button
-        type="button"
-        onclick={toggleFilesDrawer}
-        class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-secondary/60 px-2.5 py-1.5 text-xs font-medium hover:bg-secondary"
-      >
+      <Button variant="outline" size="sm" type="button"
+        onclick={toggleFilesDrawer}>
         <FolderTree class="h-3.5 w-3.5" />
         Files ({workspaceFiles.length})
-      </button>
+      </Button>
       <button
         type="button"
         onclick={() => void runSandboxVerification(["bun", "run", "check"], "check")}
@@ -548,19 +548,16 @@
         {/if}
         Run Build
       </button>
-      <button
-        type="button"
+      <Button variant="outline" size="sm" type="button"
         onclick={createManualCheckpoint}
-        disabled={creatingCheckpoint}
-        class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-secondary/60 px-3 py-1.5 text-xs font-medium hover:bg-secondary disabled:opacity-50"
-      >
+        disabled={creatingCheckpoint}>
         {#if creatingCheckpoint}
           <Loader2 class="h-3.5 w-3.5 animate-spin" />
         {:else}
           <History class="h-3.5 w-3.5" />
         {/if}
         Save Checkpoint
-      </button>
+      </Button>
     </div>
   </div>
 
@@ -573,7 +570,7 @@
         <div class="flex items-center justify-between border-b border-border/50 px-4 py-2.5">
           <span class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Agent Loop</span>
           <label class="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
-            <input type="checkbox" bind:checked={autoAttachErrors} class="accent-brand" />
+            <input type="checkbox" bind:checked={autoAttachErrors} class="accent-primary" />
             Auto-attach Preview Errors ({previewEvents.length})
           </label>
         </div>
@@ -596,7 +593,7 @@
           {/if}
 
           {#each conversation as msg, idx (idx)}
-            <div class={msg.role === "user" ? "ml-8 rounded-xl bg-brand/15 p-3 text-xs" : "mr-4 rounded-xl border border-border/60 bg-secondary/40 p-3 text-xs"}>
+            <div class={msg.role === "user" ? "ml-8 rounded-xl bg-primary/15 p-3 text-xs" : "mr-4 rounded-xl border border-border/60 bg-secondary/40 p-3 text-xs"}>
               <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 {msg.role === "user" ? "You" : "Agent"}
               </div>
@@ -605,7 +602,7 @@
                 <div class="mt-2 flex flex-wrap items-center gap-1.5">
                   {#each msg.appliedFiles as filePath (filePath)}
                     <span class="inline-flex items-center gap-1 rounded bg-background/70 px-2 py-0.5 font-mono text-[11px]">
-                      <Code2 class="h-3 w-3 text-brand" />
+                      <Code2 class="h-3 w-3 text-primary" />
                       {filePath}
                     </span>
                   {/each}
@@ -619,7 +616,7 @@
                       type="button"
                       onclick={() => void applyMessageEdits(idx)}
                       disabled={applyingTurnIdx !== null}
-                      class="ml-auto inline-flex items-center gap-1 rounded border border-brand/40 bg-brand/15 px-2 py-0.5 text-[11px] font-medium text-brand hover:bg-brand/25 disabled:opacity-50"
+                      class="ml-auto inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/15 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/25 disabled:opacity-50"
                     >
                       {#if applyingTurnIdx === idx}
                         <Loader2 class="h-3 w-3 animate-spin" />
@@ -635,8 +632,8 @@
           {/each}
 
           {#if streamingReply}
-            <div class="mr-4 rounded-xl border border-brand/40 bg-secondary/40 p-3 text-xs">
-              <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-brand">Agent (streaming)</div>
+            <div class="mr-4 rounded-xl border border-primary/40 bg-secondary/40 p-3 text-xs">
+              <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-primary">Agent (streaming)</div>
               <pre class="whitespace-pre-wrap font-sans leading-relaxed">{streamingReply}</pre>
             </div>
           {/if}
@@ -676,16 +673,15 @@
           }}
           class="flex gap-2 border-t border-border/50 p-3"
         >
-          <input
+          <Input
             type="text"
             bind:value={prompt}
             placeholder="Ask Agent to build, migrate, or fix preview errors..."
-            class="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-xs focus:border-brand focus:outline-none"
-          />
+            class="flex-1 border-border text-xs" />
           <button
             type="submit"
             disabled={sending || !prompt.trim()}
-            class="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
           >
             {#if sending}
               <Loader2 class="h-3.5 w-3.5 animate-spin" />
@@ -741,157 +737,21 @@
       </div>
     </div>
 
-    <!-- Right Column: Live Preview + Console/Network Error Feedback -->
-    <div class="flex min-h-0 flex-col gap-3 lg:col-span-7">
-      <div class="flex min-h-0 flex-1 flex-col rounded-xl border border-border/60 bg-card">
-        <div class="flex flex-wrap items-center gap-2 border-b border-border/50 px-3 py-2">
-          <input
-            type="url"
-            bind:value={previewUrl}
-            placeholder="https://preview-url or http://127.0.0.1:5173"
-            class="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-1.5 font-mono text-xs focus:border-brand focus:outline-none"
-          />
-          <button
-            type="button"
-            onclick={() => (previewReloadNonce += 1)}
-            disabled={!iframeSrc}
-            class="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-secondary disabled:opacity-50"
-            title="Reload preview"
-          >
-            <RefreshCw class="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onclick={copyBridgeSnippet}
-            class="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-secondary"
-            title="Copy Console/Network telemetry bridge script"
-          >
-            <Copy class="h-3.5 w-3.5" />
-            Bridge
-          </button>
-          {#if iframeSrc}
-            <a
-              href={iframeSrc}
-              target="_blank"
-              rel="noreferrer"
-              class="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-secondary"
-            >
-              <ExternalLink class="h-3.5 w-3.5" />
-            </a>
-          {/if}
-        </div>
-
-        <div class="relative min-h-0 flex-1 bg-background/60">
-          {#if iframeSrc}
-            <iframe
-              title="Live Application Preview"
-              src={iframeSrc}
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-              class="h-full w-full border-0"
-            ></iframe>
-          {:else}
-            <div class="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-              <Terminal class="h-6 w-6 opacity-60" />
-              <p>Enter a preview URL above (e.g. from <code>supacloud preview</code> or local Vite) to render live preview and capture Console/Network errors.</p>
-            </div>
-          {/if}
-        </div>
-      </div>
-
-      {#if showFilesDrawer}
-        <!-- Collapsible Agent Git Workspace Files Viewer -->
-        <div class="flex max-h-56 flex-col rounded-xl border border-border/60 bg-card">
-          <div class="flex items-center justify-between border-b border-border/50 px-3 py-2">
-            <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              <FileCode2 class="h-3.5 w-3.5 text-brand" />
-              Workspace Files ({workspaceFiles.length})
-            </span>
-            <button
-              type="button"
-              onclick={() => void refreshWorkspaceFiles()}
-              disabled={loadingFiles}
-              class="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
-            >
-              <RefreshCw class={loadingFiles ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
-              Refresh
-            </button>
-          </div>
-          <div class="grid min-h-0 flex-1 grid-cols-12 divide-x divide-border/50">
-            <div class="col-span-5 space-y-0.5 overflow-y-auto p-2 font-mono text-[11px]">
-              {#if workspaceFiles.length === 0}
-                <p class="p-1 text-muted-foreground">No workspace files yet.</p>
-              {:else}
-                {#each workspaceFiles as file (file.path)}
-                  <button
-                    type="button"
-                    onclick={() => void openWorkspaceFile(file.path)}
-                    class={selectedFilePath === file.path
-                      ? "flex w-full items-center justify-between rounded bg-brand/15 px-2 py-1 text-left text-brand"
-                      : "flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-secondary/60"}
-                  >
-                    <span class="truncate">{file.path}</span>
-                    <span class="ml-2 shrink-0 text-[10px] text-muted-foreground">{file.size}B</span>
-                  </button>
-                {/each}
-              {/if}
-            </div>
-            <div class="col-span-7 overflow-auto bg-background/50 p-2 font-mono text-[11px]">
-              {#if selectedFilePath}
-                <div class="mb-1 text-[10px] text-muted-foreground">{selectedFilePath}</div>
-                <pre class="whitespace-pre-wrap break-words">{selectedFileContent}</pre>
-              {:else}
-                <p class="text-muted-foreground">Select a file to inspect the active Git workspace tree.</p>
-              {/if}
-            </div>
-          </div>
-        </div>
-      {/if}
-
-      <!-- Preview Console & Network Error Stream -->
-      <div class="flex flex-col rounded-xl border border-border/60 bg-card">
-        <div class="flex items-center justify-between border-b border-border/50 px-3 py-2">
-          <button
-            type="button"
-            onclick={() => (showErrorsDrawer = !showErrorsDrawer)}
-            class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
-          >
-            <AlertTriangle class={previewEvents.length > 0 ? "h-3.5 w-3.5 text-rose-400" : "h-3.5 w-3.5"} />
-            Preview Console &amp; Network Errors ({previewEvents.length})
-          </button>
-          <button
-            type="button"
-            onclick={clearTelemetry}
-            class="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <Trash2 class="h-3 w-3" />
-            Clear
-          </button>
-        </div>
-
-        {#if showErrorsDrawer}
-          <div class="max-h-44 space-y-1.5 overflow-y-auto p-3 font-mono text-[11px]">
-            {#if previewEvents.length === 0}
-              <p class="text-muted-foreground">No Console or Network errors captured from preview.</p>
-            {:else}
-              {#each previewEvents as ev, idx (ev.id ?? `${ev.timestamp}-${idx}`)}
-                <div class="rounded border border-rose-500/30 bg-rose-500/5 px-2.5 py-1.5 text-rose-200">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold">{ev.kind}</span>
-                    {#if ev.status !== undefined}
-                      <span>HTTP {ev.status}</span>
-                    {/if}
-                    {#if ev.traceId}
-                      <span class="text-amber-300">trace:{ev.traceId}</span>
-                    {/if}
-                    <span class="ml-auto text-[10px] text-muted-foreground">{ev.timestamp}</span>
-                  </div>
-                  <div class="mt-1 break-all">{ev.message}</div>
-                </div>
-              {/each}
-            {/if}
-          </div>
-        {/if}
-      </div>
-    </div>
+    <WorkbenchPreviewColumn
+      bind:previewUrl
+      {iframeSrc}
+      {showFilesDrawer}
+      {loadingFiles}
+      {workspaceFiles}
+      {selectedFilePath}
+      {selectedFileContent}
+      bind:showErrorsDrawer
+      {previewEvents}
+      onReloadPreview={() => (previewReloadNonce += 1)}
+      onCopyBridgeSnippet={copyBridgeSnippet}
+      onRefreshWorkspaceFiles={() => void refreshWorkspaceFiles()}
+      onOpenWorkspaceFile={(path) => void openWorkspaceFile(path)}
+      onClearTelemetry={clearTelemetry}
+    />
   </div>
 </div>

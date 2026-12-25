@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
@@ -187,14 +189,11 @@
       <h1 class="text-2xl font-bold">{$t("AuthMfa.title")}</h1>
       <p class="mt-1 text-sm text-muted-foreground">{$t("AuthMfa.subtitle")}</p>
     </div>
-    <button
-      class="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm hover:bg-muted/50 disabled:opacity-50"
-      onclick={loadMfaPage}
-      disabled={loading || deletingFactorId !== null}
-    >
+    <Button variant="outline" type="button" onclick={loadMfaPage}
+      disabled={loading || deletingFactorId !== null}>
       <RefreshCw size={14} class={loading ? "animate-spin" : ""} />
       {$t("Common.refresh")}
-    </button>
+    </Button>
   </div>
 
   <div class="grid gap-3 md:grid-cols-3">
@@ -235,7 +234,7 @@
       <AlertTriangle size={26} class="text-destructive" />
       <h2 class="mt-3 text-sm font-semibold">{errorTitle(loadError.kind)}</h2>
       <p class="mt-1 max-w-xl text-xs text-muted-foreground">{loadError.message}</p>
-      <button class="mt-4 rounded-md border px-3 py-2 text-xs hover:bg-muted/50" onclick={loadMfaPage}>{$t("Common.retry")}</button>
+      <Button variant="outline" type="button" size="sm" class="mt-4" onclick={loadMfaPage}>{$t("Common.retry")}</Button>
     </div>
   {:else if factors.length === 0}
     <div class="flex min-h-[260px] flex-col items-center justify-center rounded-xl border bg-card p-6 text-center">
@@ -246,47 +245,47 @@
   {:else}
     <div class="overflow-hidden rounded-xl border bg-card">
       <div class="overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="border-b bg-muted/30 text-xs text-muted-foreground">
-            <tr>
-              <th class="px-4 py-3 font-medium">{$t("AuthMfa.user")}</th>
-              <th class="px-4 py-3 font-medium">{$t("AuthMfa.totp_factor")}</th>
-              <th class="px-4 py-3 font-medium">{$t("AuthMfa.status")}</th>
-              <th class="px-4 py-3 font-medium">{$t("AuthMfa.latest_session_aal")}</th>
-              <th class="px-4 py-3 font-medium">{$t("AuthMfa.user_capacity")}</th>
-              <th class="px-4 py-3 font-medium">{$t("AuthMfa.updated_at")}</th>
-              <th class="px-4 py-3 text-right font-medium">{$t("AuthMfa.actions")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y">
+        <Table.Root class="w-full text-left text-sm">
+          <Table.Header class="border-b bg-muted/30 text-xs text-muted-foreground">
+            <Table.Row>
+              <Table.Head class="px-4 py-3 font-medium">{$t("AuthMfa.user")}</Table.Head>
+              <Table.Head class="px-4 py-3 font-medium">{$t("AuthMfa.totp_factor")}</Table.Head>
+              <Table.Head class="px-4 py-3 font-medium">{$t("AuthMfa.status")}</Table.Head>
+              <Table.Head class="px-4 py-3 font-medium">{$t("AuthMfa.latest_session_aal")}</Table.Head>
+              <Table.Head class="px-4 py-3 font-medium">{$t("AuthMfa.user_capacity")}</Table.Head>
+              <Table.Head class="px-4 py-3 font-medium">{$t("AuthMfa.updated_at")}</Table.Head>
+              <Table.Head class="px-4 py-3 text-right font-medium">{$t("AuthMfa.actions")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y">
             {#each factors as factor (factor.id)}
-              <tr class="hover:bg-muted/20">
-                <td class="px-4 py-3">
+              <Table.Row class="hover:bg-muted/20">
+                <Table.Cell class="px-4 py-3">
                   <div class="font-medium">{factor.user_email || $t("AuthMfa.email_not_set")}</div>
                   <div class="mt-0.5 font-mono text-[10px] text-muted-foreground">{factor.user_id}</div>
-                </td>
-                <td class="px-4 py-3">
+                </Table.Cell>
+                <Table.Cell class="px-4 py-3">
                   <div class="font-medium">{factor.friendly_name || "Authenticator"}</div>
                   <div class="mt-0.5 font-mono text-[10px] text-muted-foreground">{factor.id}</div>
-                </td>
-                <td class="px-4 py-3">
+                </Table.Cell>
+                <Table.Cell class="px-4 py-3">
                   <span class="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium {factor.status === 'verified' ? 'bg-emerald-500/10 text-emerald-700' : 'bg-amber-500/10 text-amber-700'}">
                     {#if factor.status === "verified"}<CheckCircle2 size={11} />{/if}
                     {factor.status === "verified" ? $t("AuthMfa.verified") : $t("AuthMfa.pending_verification")}
                   </span>
-                </td>
-                <td class="px-4 py-3">
+                </Table.Cell>
+                <Table.Cell class="px-4 py-3">
                   <span class="inline-flex rounded-full px-2 py-1 text-[10px] font-medium {factor.latest_session_aal === 'aal2' ? 'bg-emerald-500/10 text-emerald-700' : 'bg-muted text-muted-foreground'}">
                     {factor.latest_session_aal?.toUpperCase() || $t("AuthMfa.no_session")}
                   </span>
                   <div class="mt-1 text-[10px] text-muted-foreground">{formatDate(factor.latest_session_updated_at)}</div>
-                </td>
-                <td class="px-4 py-3">
+                </Table.Cell>
+                <Table.Cell class="px-4 py-3">
                   <div class="font-medium">{factor.enrolled_factor_count} / {factorCapacity ?? $t("AuthMfa.default_limit")}</div>
                   <div class="mt-0.5 text-[10px] text-muted-foreground">{$t("AuthMfa.verified_count", { values: { count: factor.verified_factor_count } })}</div>
-                </td>
-                <td class="px-4 py-3 text-xs text-muted-foreground">{formatDate(factor.updated_at)}</td>
-                <td class="px-4 py-3 text-right">
+                </Table.Cell>
+                <Table.Cell class="px-4 py-3 text-xs text-muted-foreground">{formatDate(factor.updated_at)}</Table.Cell>
+                <Table.Cell class="px-4 py-3 text-right">
                   <button
                     class="inline-flex items-center gap-1 rounded-md border border-destructive/30 px-2.5 py-1.5 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-50"
                     onclick={() => deleteFactor(factor)}
@@ -299,25 +298,21 @@
                     {/if}
                     {$t("AuthMfa.remove")}
                   </button>
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
       <div class="flex items-center justify-between border-t px-4 py-3 text-xs text-muted-foreground">
         <span>{$t("AuthMfa.pagination", { values: { currentPage, totalPages, total } })}</span>
         <div class="flex gap-2">
-          <button
-            class="rounded-md border px-3 py-1.5 hover:bg-muted/50 disabled:opacity-40"
-            onclick={() => changePage(currentPage - 1)}
+          <Button variant="outline" type="button" size="sm" onclick={() => changePage(currentPage - 1)}
             disabled={currentPage <= 1 || loading}
-          >{$t("Common.previous")}</button>
-          <button
-            class="rounded-md border px-3 py-1.5 hover:bg-muted/50 disabled:opacity-40"
-            onclick={() => changePage(currentPage + 1)}
+          >{$t("Common.previous")}</Button>
+          <Button variant="outline" type="button" size="sm" onclick={() => changePage(currentPage + 1)}
             disabled={currentPage >= totalPages || loading}
-          >{$t("Common.next")}</button>
+          >{$t("Common.next")}</Button>
         </div>
       </div>
     </div>

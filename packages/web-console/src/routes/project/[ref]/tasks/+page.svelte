@@ -2,6 +2,11 @@
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
   import { t } from "svelte-i18n";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import TaskTelemetryOverview from "./TaskTelemetryOverview.svelte";
+  import TaskPgmqQueuesPanel from "./TaskPgmqQueuesPanel.svelte";
   import { toast } from "svelte-sonner";
   import { Loader2, RefreshCw, RotateCcw, XCircle, Settings2, ArrowLeft } from "lucide-svelte";
   import {
@@ -552,77 +557,7 @@
 
 <div class="flex flex-col gap-4 p-4">
   {#if !listError && activeTab !== "settings" && activeTab !== "queues"}
-    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-      <div class="rounded-xl border bg-card p-3">
-        <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_total")}</div>
-        <div class="mt-1 text-xl font-semibold tabular-nums">{taskSummary.total}</div>
-      </div>
-      <div class="rounded-xl border bg-card p-3">
-        <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_active")}</div>
-        <div class="mt-1 text-xl font-semibold tabular-nums text-brand">{taskSummary.active}</div>
-      </div>
-      <div class="rounded-xl border bg-card p-3">
-        <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_failed")}</div>
-        <div class="mt-1 text-xl font-semibold tabular-nums text-destructive">{taskSummary.failed}</div>
-      </div>
-      <div class="rounded-xl border bg-card p-3">
-        <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_succeeded")}</div>
-        <div class="mt-1 text-xl font-semibold tabular-nums text-emerald-600">{taskSummary.succeeded}</div>
-      </div>
-    </div>
-
-    <div class="rounded-xl border bg-card p-3.5">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-        <span class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{$t("TaskCenter.horizon_title")}</span>
-        <div class="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
-          <span>
-            {$t("TaskCenter.horizon_success_rate")}:
-            <strong class="text-emerald-600">{telemetry.successRatePct !== null ? `${telemetry.successRatePct}%` : "—"}</strong>
-          </span>
-          <span>
-            {$t("TaskCenter.horizon_failure_rate")}:
-            <strong class="text-destructive">{telemetry.failureRatePct !== null ? `${telemetry.failureRatePct}%` : "—"}</strong>
-          </span>
-          <span>
-            {$t("TaskCenter.horizon_latency_percentiles")}:
-            <strong class="text-foreground">p50 {formatTelemetryDuration(telemetry.p50Ms)}</strong> ·
-            <strong class="text-foreground">p95 {formatTelemetryDuration(telemetry.p95Ms)}</strong> ·
-            <strong class="text-foreground">p99 {formatTelemetryDuration(telemetry.p99Ms)}</strong>
-          </span>
-        </div>
-      </div>
-      <div class="space-y-1">
-        <div class="flex items-center justify-between text-[11px] text-muted-foreground">
-          <span>{$t("TaskCenter.horizon_throughput")}</span>
-          {#if telemetry.avgMs === null}
-            <span>{$t("TaskCenter.horizon_no_latency")}</span>
-          {/if}
-        </div>
-        <div class="flex h-10 items-end gap-1 rounded-md border bg-muted/20 px-2 py-1.5" role="img" aria-label={$t("TaskCenter.horizon_throughput")}>
-          {#each telemetry.buckets as bucket, idx (`bucket-${idx}`)}
-            {@const totalHeightPct = bucket.total > 0 ? Math.max(12, Math.round((bucket.total / telemetryPeak) * 100)) : 4}
-            <div
-              class="flex flex-1 flex-col justify-end overflow-hidden rounded-xs bg-muted/50 h-full"
-              title={`${bucket.label} UTC · ok:${bucket.succeeded} err:${bucket.failed} active:${bucket.active}`}
-            >
-              {#if bucket.total > 0}
-                <div class="flex w-full flex-col justify-end" style="height: {totalHeightPct}%;">
-                  {#if bucket.failed > 0}
-                    <div class="w-full bg-destructive" style="height: {Math.round((bucket.failed / bucket.total) * 100)}%;"></div>
-                  {/if}
-                  {#if bucket.active > 0}
-                    <div class="w-full bg-amber-500" style="height: {Math.round((bucket.active / bucket.total) * 100)}%;"></div>
-                  {/if}
-                  {#if bucket.succeeded > 0}
-                    <div class="w-full flex-1 bg-emerald-500"></div>
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          {/each}
-        </div>
-      </div>
-    </div>
+    <TaskTelemetryOverview {taskSummary} {telemetry} {telemetryPeak} {formatTelemetryDuration} />
   {/if}
 
   <div class="flex flex-wrap items-center justify-between gap-2">
@@ -705,7 +640,7 @@
         <button
           onclick={saveSettings}
           disabled={!canSave}
-          class="inline-flex items-center gap-1.5 rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+          class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
         >
           {#if savingSettings}<Loader2 size={14} class="animate-spin" />{:else}<Settings2 size={14} />{/if}
           {$t("TaskCenter.save_settings")}
@@ -713,114 +648,23 @@
       </div>
     </div>
   {:else if activeTab === "queues"}
-    <div class="rounded-xl border bg-card p-4 space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2 text-xs">
-          <span class="font-medium text-muted-foreground">{$t("TaskCenter.pgmq_select_queue")}:</span>
-          <select
-            bind:value={selectedQueue}
-            onchange={() => { if (projectRef && selectedQueue) void loadPgmqMessages(projectRef, selectedQueue, queueArchived); }}
-            class="rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs"
-          >
-            {#each pgmqQueues as q (q.queue_name)}
-              <option value={q.queue_name}>{q.queue_name}</option>
-            {/each}
-          </select>
-          <button
-            type="button"
-            onclick={() => { queueArchived = true; if (projectRef && selectedQueue) void loadPgmqMessages(projectRef, selectedQueue, true); }}
-            class="rounded-md px-2.5 py-1 text-xs {queueArchived ? 'bg-foreground text-background' : 'border hover:bg-muted/50'}"
-          >
-            {$t("TaskCenter.pgmq_mode_archived")}
-          </button>
-          <button
-            type="button"
-            onclick={() => { queueArchived = false; if (projectRef && selectedQueue) void loadPgmqMessages(projectRef, selectedQueue, false); }}
-            class="rounded-md px-2.5 py-1 text-xs {!queueArchived ? 'bg-foreground text-background' : 'border hover:bg-muted/50'}"
-          >
-            {$t("TaskCenter.pgmq_mode_active")}
-          </button>
-        </div>
-
-        {#if queueArchived && queueMessages.length > 0}
-          <button
-            type="button"
-            disabled={queueReplaying}
-            onclick={batchReplayAllArchived}
-            class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold hover:bg-muted/50 disabled:opacity-50"
-          >
-            {#if queueReplaying}<Loader2 size={14} class="animate-spin" />{:else}<RotateCcw size={14} />{/if}
-            {$t("TaskCenter.pgmq_replay_all_archived")}
-          </button>
-        {/if}
-      </div>
-
-      {#if queueError}
-        <div role="alert" class="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">{queueError}</div>
-      {/if}
-
-      {#if pgmqQueues.length === 0 && !queueLoading}
-        <div class="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
-          {$t("TaskCenter.pgmq_no_queues")}
-        </div>
-      {:else if queueMessages.length === 0 && !queueLoading}
-        <div class="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
-          {$t("TaskCenter.pgmq_no_messages")}
-        </div>
-      {:else}
-        <div class="grid gap-4 lg:grid-cols-2">
-          <div class="rounded-lg border overflow-hidden">
-            <table class="w-full text-left text-xs">
-              <thead class="bg-muted/30 uppercase text-muted-foreground">
-                <tr>
-                  <th class="px-3 py-2">msg_id</th>
-                  <th class="px-3 py-2">read_ct</th>
-                  <th class="px-3 py-2">status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each queueMessages as qmsg (qmsg.msg_id)}
-                  <tr
-                    class="cursor-pointer border-t hover:bg-muted/20 {selectedQueueMsgId === qmsg.msg_id ? 'bg-muted/30' : ''}"
-                    onclick={() => pickQueueMessage(qmsg)}
-                  >
-                    <td class="px-3 py-2 font-mono">{qmsg.msg_id}</td>
-                    <td class="px-3 py-2">{qmsg.read_ct}</td>
-                    <td class="px-3 py-2">{qmsg.status}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-
-          <div class="space-y-3 rounded-lg border p-3">
-            <div class="flex items-center justify-between text-xs font-medium">
-              <span>{$t("TaskCenter.pgmq_payload_editor")} {selectedQueueMsgId ? `#${selectedQueueMsgId}` : ""}</span>
-            </div>
-            <textarea
-              bind:value={editedPayloadText}
-              rows="8"
-              class="w-full rounded-md border bg-background p-2.5 font-mono text-xs"
-            ></textarea>
-            <label class="inline-flex items-center gap-2 text-xs text-muted-foreground">
-              <input type="checkbox" bind:checked={deleteAfterReplay} />
-              {$t("TaskCenter.pgmq_delete_after_replay")}
-            </label>
-            <div class="flex justify-end">
-              <button
-                type="button"
-                disabled={queueReplaying || !selectedQueueMsgId}
-                onclick={replaySelectedQueueMessage}
-                class="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50"
-              >
-                {#if queueReplaying}<Loader2 size={14} class="animate-spin" />{:else}<RotateCcw size={14} />{/if}
-                {$t("TaskCenter.pgmq_replay_selected")}
-              </button>
-            </div>
-          </div>
-        </div>
-      {/if}
-    </div>
+    <TaskPgmqQueuesPanel
+      {pgmqQueues}
+      bind:selectedQueue
+      bind:queueArchived
+      {queueMessages}
+      {queueLoading}
+      {queueReplaying}
+      {queueError}
+      {selectedQueueMsgId}
+      bind:editedPayloadText
+      bind:deleteAfterReplay
+      onSelectQueue={(next) => { if (projectRef && next) void loadPgmqMessages(projectRef, next, queueArchived); }}
+      onChangeArchived={(archived) => { queueArchived = archived; if (projectRef && selectedQueue) void loadPgmqMessages(projectRef, selectedQueue, archived); }}
+      onPickMessage={pickQueueMessage}
+      onReplaySelected={replaySelectedQueueMessage}
+      onBatchReplayAllArchived={batchReplayAllArchived}
+    />
   {:else}
     {#if !listError}
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -828,7 +672,7 @@
         type="search"
         bind:value={searchQuery}
         placeholder={$t("TaskCenter.search_placeholder")}
-        class="w-full max-w-xs rounded-lg border bg-background px-3 py-1.5 text-xs outline-none focus:border-brand"
+        class="w-full max-w-xs rounded-lg border bg-background px-3 py-1.5 text-xs outline-none focus:border-primary"
       />
       <div class="flex flex-wrap items-center gap-1 text-xs">
         <button
@@ -850,31 +694,31 @@
       </div>
     </div>
     <div class="rounded-xl border bg-card overflow-hidden">
-      <table class="w-full text-left text-sm">
-        <thead class="bg-muted/30 text-xs uppercase text-muted-foreground">
-          <tr>
-            <th class="px-3 py-2">ID</th>
-            <th class="px-3 py-2">{$t("TaskCenter.function")}</th>
-            <th class="px-3 py-2">{$t("TaskCenter.status")}</th>
-            <th class="px-3 py-2">{$t("TaskCenter.attempts")}</th>
-          </tr>
-        </thead>
-        <tbody>
+      <Table.Root class="w-full text-left text-sm">
+        <Table.Header class="bg-muted/30 text-xs uppercase text-muted-foreground">
+          <Table.Row>
+            <Table.Head class="px-3 py-2">ID</Table.Head>
+            <Table.Head class="px-3 py-2">{$t("TaskCenter.function")}</Table.Head>
+            <Table.Head class="px-3 py-2">{$t("TaskCenter.status")}</Table.Head>
+            <Table.Head class="px-3 py-2">{$t("TaskCenter.attempts")}</Table.Head>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
           {#each filteredTasks as task (task.id)}
-            <tr
+            <Table.Row
               class="cursor-pointer border-t hover:bg-muted/20 {selected?.id === task.id ? 'bg-muted/30' : ''}"
               onclick={() => selectTask(task.id)}
             >
-              <td class="px-3 py-2 font-mono text-xs">{task.id}</td>
-              <td class="px-3 py-2 text-xs">{task.function_slug ?? task.task_type}</td>
-              <td class="px-3 py-2">
+              <Table.Cell class="px-3 py-2 font-mono text-xs">{task.id}</Table.Cell>
+              <Table.Cell class="px-3 py-2 text-xs">{task.function_slug ?? task.task_type}</Table.Cell>
+              <Table.Cell class="px-3 py-2">
                 <span title={task.status} class="text-xs font-medium">{taskStatusLabel(task.status)}</span>
-              </td>
-              <td class="px-3 py-2 text-xs">{task.attempt}/{task.max_attempts}</td>
-            </tr>
+              </Table.Cell>
+              <Table.Cell class="px-3 py-2 text-xs">{task.attempt}/{task.max_attempts}</Table.Cell>
+            </Table.Row>
           {/each}
-        </tbody>
-      </table>
+        </Table.Body>
+      </Table.Root>
       {#if filteredTasks.length === 0 && !loading}
         <div class="p-6 text-center text-sm text-muted-foreground">{$t("TaskCenter.no_tasks")}</div>
       {/if}
@@ -918,7 +762,7 @@
           </button>
           <a
             href={`/project/${projectRef}/logs?search=${encodeURIComponent(selected.id)}`}
-            class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium text-brand hover:bg-muted/50"
+            class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium text-primary hover:bg-muted/50"
           >
             {$t("TraceWaterfall.inspect_task_trace")}
           </a>
@@ -931,7 +775,7 @@
             <ol class="space-y-2 border-l pl-4">
               {#each selected.attempts as attempt (attempt.id)}
                 <li class="relative">
-                  <span class="absolute -left-[1.3rem] top-1.5 h-2 w-2 rounded-full bg-brand"></span>
+                  <span class="absolute -left-[1.3rem] top-1.5 h-2 w-2 rounded-full bg-primary"></span>
                   <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span class="font-medium">{$t("TaskCenter.attempt_number", { values: { count: attempt.attempt_no } })}</span>
                     <span class="text-muted-foreground">{taskStatusLabel(attempt.status)}</span>

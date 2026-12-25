@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { Plus, Trash2, Send, Loader2, Save } from "lucide-svelte";
   import { apiClient } from "$lib/api";
@@ -153,7 +156,7 @@
   {#snippet actions()}
     <button
       onclick={() => (showAdd = !showAdd)}
-      class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors"
+      class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
     >
       <Plus size={14} /> 添加目标
     </button>
@@ -175,53 +178,45 @@
       <div class="grid grid-cols-2 gap-3">
         <div>
           <span class="text-xs text-muted-foreground">名称</span>
-          <input
+          <Input
             type="text"
             bind:value={newName}
             placeholder="Production Logs"
-            class="w-full mt-1 px-3 py-2 text-xs rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
-          />
+            class="w-full mt-1 text-xs" />
         </div>
         <div>
           <span class="text-xs text-muted-foreground">类型</span>
-          <select
-            bind:value={newType}
-            class="w-full mt-1 px-3 py-2 text-xs rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
-          >
-            {#each DRAIN_TYPES as dt (dt.id)}
-              <option value={dt.id}>{dt.icon} {dt.label}</option>
-            {/each}
-          </select>
+          <NativeCustomizableSelect
+            value={newType}
+            onchange={(next) => { newType = next as typeof newType; }}
+            options={DRAIN_TYPES.map((dt) => ({ value: dt.id, label: `${dt.icon} ${dt.label}` }))}
+            class="mt-1 w-full text-xs"
+          />
         </div>
       </div>
       <div>
         <span class="text-xs text-muted-foreground">端点 URL</span>
-        <input
+        <Input
           type="url"
           bind:value={newUrl}
           placeholder="https://your-log-service.com/v1/logs"
-          class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
-        />
+          class="w-full mt-1 text-xs font-mono" />
       </div>
       <div>
         <span class="text-xs text-muted-foreground">认证 Token（可选）</span>
-        <input
+        <Input
           type="password"
           bind:value={newToken}
           placeholder="Bearer token 或 API Key"
-          class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand"
-        />
+          class="w-full mt-1 text-xs font-mono" />
       </div>
       <div class="flex justify-end gap-2">
         <button onclick={() => (showAdd = false)} class="px-4 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">取消</button>
-        <button
-          onclick={addDrain}
-          disabled={createDrainMutation.isPending}
-          class="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50"
-        >
+        <Button type="button" size="sm" onclick={addDrain}
+          disabled={createDrainMutation.isPending}>
           {#if createDrainMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Save size={12} />{/if}
           添加
-        </button>
+        </Button>
       </div>
     </div>
   {/if}
@@ -245,7 +240,7 @@
         {#each filteredDrains as drain (drain.id)}
           <div class="flex items-center justify-between px-5 py-4 hover:bg-muted/10 transition-colors group">
             <div class="flex items-center gap-3">
-              <div class="w-10 h-10 rounded-lg flex items-center justify-center text-lg {drain.enabled ? 'bg-brand/10' : 'bg-muted/50'}">
+              <div class="w-10 h-10 rounded-lg flex items-center justify-center text-lg {drain.enabled ? 'bg-primary/10' : 'bg-muted/50'}">
                 {DRAIN_TYPES.find((t) => t.id === drain.type)?.icon || '🌐'}
               </div>
               <div>
@@ -260,7 +255,7 @@
               <button
                 aria-label="Toggle"
                 onclick={() => toggleDrain(drain)}
-                class="relative w-10 h-5 rounded-full transition-colors {drain.enabled ? 'bg-brand' : 'bg-muted'}"
+                class="relative w-10 h-5 rounded-full transition-colors {drain.enabled ? 'bg-primary' : 'bg-muted'}"
               >
                 <span class="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform {drain.enabled ? 'translate-x-5' : ''}"></span>
               </button>

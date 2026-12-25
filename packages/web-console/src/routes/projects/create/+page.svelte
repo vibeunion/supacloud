@@ -1,6 +1,12 @@
 <script lang="ts">
+  import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import ProForm from "@svadmin/ui/components/pro-form/ProForm.svelte";
+  import ProFormText from "@svadmin/ui/components/pro-form/ProFormText.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { apiClient } from "$lib/api";
-  import { Loader2, ArrowLeft } from "lucide-svelte";
+  import { ArrowLeft, Loader2 } from "lucide-svelte";
 
   let name = $state("");
   let isCreating = $state(false);
@@ -46,43 +52,40 @@
   }
 </script>
 
-<div class="mx-auto max-w-xl space-y-6">
-  <div class="flex items-center gap-3">
-    <a href="/projects" class="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="返回项目列表">
-      <ArrowLeft size={18} />
-    </a>
-    <div>
-      <h1 class="text-2xl font-bold">新建项目</h1>
-      <p class="mt-1 text-sm text-muted-foreground">创建后会在后台初始化数据库与服务。</p>
-    </div>
-  </div>
+<PagePattern kind="form" title="新建项目" description="创建后会在后台初始化数据库与服务。">
+  {#snippet actions()}
+    <Button variant="outline" size="sm" href="/projects" aria-label="返回项目列表">
+      <ArrowLeft size={15} />
+      返回项目列表
+    </Button>
+  {/snippet}
 
-  <form class="space-y-5 rounded-xl border bg-card p-6 shadow-sm" onsubmit={(event) => { event.preventDefault(); void createProject(); }}>
-    <label class="block space-y-1.5">
-      <span class="text-sm font-medium">项目名称</span>
-      <input
+  <DataPanel>
+    <ProForm submitter={false} onFinish={() => void createProject()}>
+      <ProFormText
+        name="name"
+        label="项目名称"
         bind:value={name}
-        required
-        maxlength="100"
+        required={true}
+        maxLength={100}
         placeholder="my-project"
-        class="w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand"
       />
-    </label>
 
-    {#if error}
-      <p class="rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>
-    {/if}
+      {#if error}
+        <FeedbackNotice tone="danger" message={error} />
+      {/if}
 
-    <div class="flex justify-end gap-3">
-      <a href="/projects" class="rounded-md px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground">取消</a>
-      <button type="submit" disabled={isCreating} class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
-        {#if isCreating}
-          <Loader2 size={16} class="animate-spin" />
-          正在创建…
-        {:else}
-          创建项目
-        {/if}
-      </button>
-    </div>
-  </form>
-</div>
+      <div class="flex justify-end gap-2 pt-3">
+        <Button variant="outline" href="/projects">取消</Button>
+        <Button type="submit" disabled={isCreating}>
+          {#if isCreating}
+            <Loader2 size={16} class="animate-spin" />
+            正在创建…
+          {:else}
+            创建项目
+          {/if}
+        </Button>
+      </div>
+    </ProForm>
+  </DataPanel>
+</PagePattern>

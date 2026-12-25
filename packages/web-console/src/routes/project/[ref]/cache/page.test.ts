@@ -19,9 +19,9 @@ describe("project cache console", () => {
   });
 
   test("keeps operation identifiers while localizing their display labels", () => {
-    expect(source).toContain('value="get">{$t("Cache.operation_get")}');
-    expect(source).toContain('value="set">{$t("Cache.operation_set")}');
-    expect(source).toContain('value="getset">{$t("Cache.operation_getset")}');
+    expect(source).toContain('{ value: "get", label: $t("Cache.operation_get") }');
+    expect(source).toContain('{ value: "set", label: $t("Cache.operation_set") }');
+    expect(source).toContain('{ value: "getset", label: $t("Cache.operation_getset") }');
   });
 
   test("automatically reconciles a stale cache configuration and keeps a manual retry", () => {

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
   import { apiClient } from "$lib/api";
@@ -221,16 +224,14 @@
       <p class="mt-1 text-sm text-muted-foreground">{$t("AuthSessions.subtitle")}</p>
     </div>
     <div class="flex shrink-0 items-center gap-2">
-      <button
-        class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs hover:bg-muted/50 disabled:opacity-50"
-        onclick={() => loadConfig(projectRef)}
+      <Button variant="outline" type="button" size="sm" onclick={() => loadConfig(projectRef)}
         disabled={loading || saving}
       >
         <RefreshCw size={13} class={loading ? "animate-spin" : ""} />
         {$t("AuthSessions.refresh")}
-      </button>
+      </Button>
       <button
-        class="inline-flex items-center gap-1.5 rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50"
         onclick={saveConfig}
         disabled={saveDisabled}
       >
@@ -285,7 +286,7 @@
   {/if}
 
   {#if loading && !loaded}
-    <div class="flex flex-1 items-center justify-center"><Loader2 size={30} class="animate-spin text-brand opacity-50" /></div>
+    <div class="flex flex-1 items-center justify-center"><Loader2 size={30} class="animate-spin text-primary opacity-50" /></div>
   {:else if !loaded}
     <div class="rounded-xl border bg-card p-6">
       {#if managedBoundary}
@@ -315,12 +316,12 @@
     <fieldset class="grid gap-3 lg:grid-cols-2" disabled={saving}>
       <section class="rounded-xl border bg-card p-5">
         <div class="mb-4 flex items-center gap-3">
-          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-brand/10 text-brand"><Clock size={16} /></div>
+          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary"><Clock size={16} /></div>
           <div><h2 class="text-sm font-semibold">{$t("AuthSessions.access_token")}</h2><p class="text-[10px] text-muted-foreground">{$t("AuthSessions.access_token_description")}</p></div>
         </div>
         <label class="block text-xs font-medium">{$t("AuthSessions.jwt_expiry")}
-          <input
-            class="mt-2 w-full rounded-lg border bg-background px-3 py-2 font-mono text-sm focus:outline-none focus:ring-1 focus:ring-brand"
+          <Input
+            class="mt-2 w-full font-mono text-sm"
             type="text" inputmode="numeric" placeholder={$t("AuthSessions.unavailable_input_placeholder")}
             bind:value={draft.jwtExpiry} oninput={() => formError = null}
           />
@@ -330,25 +331,30 @@
 
       <section class="rounded-xl border bg-card p-5">
         <div class="mb-4 flex items-center gap-3">
-          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-brand/10 text-brand"><RefreshCw size={16} /></div>
+          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary"><RefreshCw size={16} /></div>
           <div><h2 class="text-sm font-semibold">{$t("AuthSessions.refresh_rotation")}</h2><p class="text-[10px] text-muted-foreground">{$t("AuthSessions.refresh_rotation_description")}</p></div>
         </div>
-        <select class="w-full rounded-lg border bg-background px-3 py-2 text-sm" bind:value={draft.rotationEnabled} onchange={() => formError = null}>
-          <option value="">{$t("AuthSessions.unavailable_server")}</option>
-          <option value="true">{$t("AuthSessions.enabled")}</option>
-          <option value="false">{$t("AuthSessions.disabled")}</option>
-        </select>
+        <NativeCustomizableSelect
+          value={draft.rotationEnabled}
+          onchange={(next) => { draft.rotationEnabled = next as typeof draft.rotationEnabled; formError = null; }}
+          options={[
+            { value: "", label: $t("AuthSessions.unavailable_server") },
+            { value: "true", label: $t("AuthSessions.enabled") },
+            { value: "false", label: $t("AuthSessions.disabled") },
+          ]}
+          class="w-full text-sm"
+        />
         <p class="mt-2 text-[10px] text-muted-foreground">{$t("AuthSessions.legacy_rotation_compatibility")}</p>
       </section>
 
       <section class="rounded-xl border bg-card p-5">
         <div class="mb-4 flex items-center gap-3">
-          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-brand/10 text-brand"><Timer size={16} /></div>
+          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary"><Timer size={16} /></div>
           <div><h2 class="text-sm font-semibold">{$t("AuthSessions.refresh_reuse_window")}</h2><p class="text-[10px] text-muted-foreground">{$t("AuthSessions.refresh_reuse_window_description")}</p></div>
         </div>
         <label class="block text-xs font-medium">{$t("AuthSessions.reuse_window")}
-          <input
-            class="mt-2 w-full rounded-lg border bg-background px-3 py-2 font-mono text-sm focus:outline-none focus:ring-1 focus:ring-brand"
+          <Input
+            class="mt-2 w-full font-mono text-sm"
             type="text" inputmode="numeric" placeholder={$t("AuthSessions.unavailable_input_placeholder")}
             bind:value={draft.reuseInterval} oninput={() => formError = null}
           />
@@ -358,44 +364,59 @@
 
       <section class="rounded-xl border bg-card p-5">
         <div class="mb-4 flex items-center gap-3">
-          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-brand/10 text-brand"><Shield size={16} /></div>
+          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary"><Shield size={16} /></div>
           <div><h2 class="text-sm font-semibold">{$t("AuthSessions.single_session")}</h2><p class="text-[10px] text-muted-foreground">{$t("AuthSessions.single_session_description")}</p></div>
         </div>
-        <select class="w-full rounded-lg border bg-background px-3 py-2 text-sm" bind:value={draft.singlePerUser} onchange={() => formError = null}>
-          <option value="">{$t("AuthSessions.unavailable_server")}</option>
-          <option value="true">{$t("AuthSessions.enabled")}</option>
-          <option value="false">{$t("AuthSessions.disabled")}</option>
-        </select>
+        <NativeCustomizableSelect
+          value={draft.singlePerUser}
+          onchange={(next) => { draft.singlePerUser = next as typeof draft.singlePerUser; formError = null; }}
+          options={[
+            { value: "", label: $t("AuthSessions.unavailable_server") },
+            { value: "true", label: $t("AuthSessions.enabled") },
+            { value: "false", label: $t("AuthSessions.disabled") },
+          ]}
+          class="w-full text-sm"
+        />
       </section>
 
       <section class="rounded-xl border bg-card p-5">
         <div class="mb-4 flex items-center gap-3">
-          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-brand/10 text-brand"><Clock size={16} /></div>
+          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary"><Clock size={16} /></div>
           <div><h2 class="text-sm font-semibold">{$t("AuthSessions.inactivity_timeout")}</h2><p class="text-[10px] text-muted-foreground">{$t("AuthSessions.inactivity_timeout_description")}</p></div>
         </div>
-        <select class="w-full rounded-lg border bg-background px-3 py-2 text-sm" bind:value={draft.inactivityMode} onchange={() => formError = null}>
-          <option value="unavailable">{$t("AuthSessions.unavailable_server")}</option>
-          <option value="disabled">{$t("AuthSessions.disabled")}</option>
-          <option value="enabled">{$t("AuthSessions.enabled")}</option>
-        </select>
+        <NativeCustomizableSelect
+          value={draft.inactivityMode}
+          onchange={(next) => { draft.inactivityMode = next as typeof draft.inactivityMode; formError = null; }}
+          options={[
+            { value: "unavailable", label: $t("AuthSessions.unavailable_server") },
+            { value: "disabled", label: $t("AuthSessions.disabled") },
+            { value: "enabled", label: $t("AuthSessions.enabled") },
+          ]}
+          class="w-full text-sm"
+        />
         {#if draft.inactivityMode === "enabled"}
-          <input class="mt-2 w-full rounded-lg border bg-background px-3 py-2 font-mono text-sm" type="text" inputmode="decimal" placeholder={$t("AuthSessions.seconds_placeholder")} bind:value={draft.inactivityTimeout} oninput={() => formError = null} />
+          <Input class="mt-2 w-full font-mono text-sm" type="text" inputmode="decimal" placeholder={$t("AuthSessions.seconds_placeholder")} bind:value={draft.inactivityTimeout} oninput={() => formError = null} />
         {/if}
         <p class="mt-2 text-[10px] text-muted-foreground">{$t("AuthSessions.current_value")}: {draft.inactivityMode === "enabled" ? formatSessionSeconds(draft.inactivityTimeout) : draft.inactivityMode === "disabled" ? $t("AuthSessions.disabled") : $t("AuthSessions.unavailable")}</p>
       </section>
 
       <section class="rounded-xl border bg-card p-5">
         <div class="mb-4 flex items-center gap-3">
-          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-brand/10 text-brand"><Clock size={16} /></div>
+          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary"><Clock size={16} /></div>
           <div><h2 class="text-sm font-semibold">{$t("AuthSessions.timebox")}</h2><p class="text-[10px] text-muted-foreground">{$t("AuthSessions.timebox_description")}</p></div>
         </div>
-        <select class="w-full rounded-lg border bg-background px-3 py-2 text-sm" bind:value={draft.timeboxMode} onchange={() => formError = null}>
-          <option value="unavailable">{$t("AuthSessions.unavailable_server")}</option>
-          <option value="disabled">{$t("AuthSessions.disabled")}</option>
-          <option value="enabled">{$t("AuthSessions.enabled")}</option>
-        </select>
+        <NativeCustomizableSelect
+          value={draft.timeboxMode}
+          onchange={(next) => { draft.timeboxMode = next as typeof draft.timeboxMode; formError = null; }}
+          options={[
+            { value: "unavailable", label: $t("AuthSessions.unavailable_server") },
+            { value: "disabled", label: $t("AuthSessions.disabled") },
+            { value: "enabled", label: $t("AuthSessions.enabled") },
+          ]}
+          class="w-full text-sm"
+        />
         {#if draft.timeboxMode === "enabled"}
-          <input class="mt-2 w-full rounded-lg border bg-background px-3 py-2 font-mono text-sm" type="text" inputmode="decimal" placeholder={$t("AuthSessions.seconds_placeholder")} bind:value={draft.timebox} oninput={() => formError = null} />
+          <Input class="mt-2 w-full font-mono text-sm" type="text" inputmode="decimal" placeholder={$t("AuthSessions.seconds_placeholder")} bind:value={draft.timebox} oninput={() => formError = null} />
         {/if}
         <p class="mt-2 text-[10px] text-muted-foreground">{$t("AuthSessions.current_value")}: {draft.timeboxMode === "enabled" ? formatSessionSeconds(draft.timebox) : draft.timeboxMode === "disabled" ? $t("AuthSessions.disabled") : $t("AuthSessions.unavailable")}</p>
       </section>

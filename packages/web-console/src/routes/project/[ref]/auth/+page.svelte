@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import {
     createAuthUserClient, type CreateAuthUserInput, type InviteAuthUserInput,
   } from "$lib/auth-user-mutations";
@@ -118,7 +119,7 @@
     {#key `${projectRef}:${tableVersion}`}
       {#snippet emailRenderer({ value, record }: { value: unknown, record: Record<string, unknown> })}
         <div class="flex items-center gap-3">
-          <div class="w-8 h-8 rounded-full bg-brand/10 text-brand flex items-center justify-center font-bold text-xs ring-1 ring-brand/20">
+          <div class="w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-xs ring-1 ring-ring/20">
             {String(value || '?').charAt(0).toUpperCase()}
           </div>
           <div class="flex flex-col">
@@ -129,7 +130,7 @@
       {/snippet}
 
       {#snippet roleRenderer({ value, record }: { value: unknown, record: Record<string, unknown> })}
-        <span class="px-2 py-0.5 bg-brand/10 text-brand text-[10px] rounded-full uppercase font-medium tracking-wider">
+        <span class="px-2 py-0.5 bg-primary/10 text-primary text-[10px] rounded-full uppercase font-medium tracking-wider">
           {String(value || "user")}
         </span>
         <div class="mt-1 flex gap-1 flex-wrap">
@@ -156,7 +157,7 @@
             <UserPlus class="h-4 w-4" />
             新建用户
           </Button>
-          <Button onclick={() => showInvite = true} variant="outline" size="sm" class="gap-2 border-brand/20 text-brand hover:bg-brand/10">
+          <Button onclick={() => showInvite = true} variant="outline" size="sm" class="gap-2 border-primary/20 text-primary hover:bg-primary/10">
             <Mail class="h-4 w-4" />
             {$t("Auth.invite_user") || "Invite"}
           </Button>
@@ -176,14 +177,13 @@
           </div>
           <label class="block space-y-1.5">
             <span class="text-xs font-medium">邮箱</span>
-            <input
+            <Input
               bind:value={inviteEmail}
               type="email"
               autocomplete="email"
               required
               placeholder="user@example.com"
-              class="w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand/40"
-            />
+              class="w-full text-sm focus:ring-ring/40" />
           </label>
           <div class="flex justify-end gap-2">
             <Button type="button" variant="outline" onclick={closeInvite}>取消</Button>
@@ -207,24 +207,22 @@
           </div>
           <label class="block space-y-1.5">
             <span class="text-xs font-medium">邮箱</span>
-            <input
+            <Input
               bind:value={newUserEmail}
               type="email"
               autocomplete="email"
               required
               placeholder="user@example.com"
-              class="w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand/40"
-            />
+              class="w-full text-sm focus:ring-ring/40" />
           </label>
           <label class="block space-y-1.5">
             <span class="text-xs font-medium">密码</span>
-            <input
+            <Input
               bind:value={newUserPassword}
               type="password"
               autocomplete="new-password"
               required
-              class="w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand/40"
-            />
+              class="w-full text-sm focus:ring-ring/40" />
           </label>
           <label class="flex items-center gap-2 text-xs text-muted-foreground">
             <input bind:checked={confirmEmail} type="checkbox" />

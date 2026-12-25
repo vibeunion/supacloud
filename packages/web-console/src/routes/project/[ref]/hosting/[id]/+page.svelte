@@ -355,7 +355,7 @@
 
 <div class="space-y-4 max-w-3xl">
   {#if isLoading}
-    <div class="flex items-center justify-center py-24"><Loader2 size={24} class="animate-spin text-brand opacity-50" /></div>
+    <div class="flex items-center justify-center py-24"><Loader2 size={24} class="animate-spin text-primary opacity-50" /></div>
   {:else if depQuery.isError}
     <div class="p-8 text-center text-red-600">无法读取部署详情</div>
   {:else if !dep}
@@ -379,19 +379,19 @@
     <div class="rounded-xl border bg-card overflow-hidden">
       <div class="border-b px-5 py-3 bg-muted/20 flex items-center justify-between">
         <h3 class="text-sm font-semibold flex items-center gap-2"><GitBranch size={16} /> 构建与 Git 配置</h3>
-        <button onclick={saveBuildConfig} disabled={configSaveInFlight} class="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-brand text-white hover:bg-brand/90 disabled:opacity-50">
+        <button onclick={saveBuildConfig} disabled={configSaveInFlight} class="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
           {#if saveConfigMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Save size={12} />{/if} 保存
         </button>
       </div>
       <div class="p-5 grid grid-cols-2 gap-4">
-        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">Git URL</span><input bind:value={gitUrl} class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" /></div>
-        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">分支</span><input bind:value={gitBranch} class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" /></div>
-        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">构建命令</span><input bind:value={buildCommand} placeholder="npm run build" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" /></div>
-        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">输出目录</span><input bind:value={outputDir} placeholder="dist" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" /></div>
-        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">安装命令</span><input bind:value={installCommand} placeholder="npm install" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" /></div>
-        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">Node 版本</span><input bind:value={nodeVersion} placeholder="20" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" /></div>
+        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">Git URL</span><input bind:value={gitUrl} class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring" /></div>
+        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">分支</span><input bind:value={gitBranch} class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring" /></div>
+        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">构建命令</span><input bind:value={buildCommand} placeholder="npm run build" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring" /></div>
+        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">输出目录</span><input bind:value={outputDir} placeholder="dist" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring" /></div>
+        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">安装命令</span><input bind:value={installCommand} placeholder="npm install" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring" /></div>
+        <div><span class="text-xs font-semibold text-muted-foreground block mb-1">Node 版本</span><input bind:value={nodeVersion} placeholder="20" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring" /></div>
         {#if dep.framework === 'sveltekit'}
-          <div><span class="text-xs font-semibold text-muted-foreground block mb-1">健康检查路径</span><input bind:value={healthCheckPath} placeholder="/" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-brand" /></div>
+          <div><span class="text-xs font-semibold text-muted-foreground block mb-1">健康检查路径</span><input bind:value={healthCheckPath} placeholder="/" class="w-full px-3 py-2 text-xs font-mono rounded-md border bg-muted/30 focus:outline-none focus:ring-1 focus:ring-ring" /></div>
         {/if}
       </div>
     </div>
@@ -402,8 +402,8 @@
       </div>
       <div class="p-5 space-y-3">
         <label for="archive-upload" class="text-xs font-semibold text-muted-foreground block">站点制品 (.tar.zst)</label>
-        <input id="archive-upload" type="file" accept=".tar.zst,application/vnd.supacloud.frontend.tar+zstd" onchange={selectArchiveFile} class="block w-full text-xs file:mr-3 file:rounded-md file:border-0 file:bg-brand file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-brand/90" />
-        <button onclick={uploadArchive} disabled={!archiveFile || uploadMutation.isPending} class="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-brand text-white hover:bg-brand/90 disabled:opacity-50">
+        <input id="archive-upload" type="file" accept=".tar.zst,application/vnd.supacloud.frontend.tar+zstd" onchange={selectArchiveFile} class="block w-full text-xs file:mr-3 file:rounded-md file:border-0 file:bg-primary file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-primary/90" />
+        <button onclick={uploadArchive} disabled={!archiveFile || uploadMutation.isPending} class="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
           {#if uploadMutation.isPending}<Loader2 size={12} class="animate-spin" />{:else}<Upload size={12} />{/if}
           {uploadMutation.isPending ? "部署中..." : "上传并部署"}
         </button>
@@ -416,7 +416,7 @@
         <h3 class="text-sm font-semibold flex items-center gap-2"><Key size={16} /> 环境变量</h3>
         <div class="flex gap-2">
           <button onclick={() => envPairs = [...envPairs, { key: '', value: '' }]} class="px-2 py-1 text-[10px] rounded border hover:bg-muted/50"><Plus size={10} class="inline" /> 添加</button>
-          <button onclick={saveEnvVars} disabled={envSaveInFlight} class="px-3 py-1 text-[10px] font-semibold rounded bg-brand text-white hover:bg-brand/90 disabled:opacity-50">
+          <button onclick={saveEnvVars} disabled={envSaveInFlight} class="px-3 py-1 text-[10px] font-semibold rounded bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
             {#if saveEnvMutation.isPending}<Loader2 size={10} class="animate-spin inline" />{/if} 保存
           </button>
         </div>
@@ -448,7 +448,7 @@
         {/each}
         <div class="flex items-center gap-2 mt-2">
           <input bind:value={newDomain} placeholder="example.com" class="flex-1 px-3 py-1.5 text-xs font-mono rounded border bg-muted/30" />
-          <button onclick={addDomain} disabled={addDomainMutation.isPending} class="px-3 py-1.5 text-xs font-semibold rounded bg-brand text-white hover:bg-brand/90 disabled:opacity-50">添加</button>
+          <button onclick={addDomain} disabled={addDomainMutation.isPending} class="px-3 py-1.5 text-xs font-semibold rounded bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50">添加</button>
         </div>
       </div>
     </div>
@@ -465,7 +465,7 @@
               <span class="text-xs font-semibold">{wh.platform}</span>
               <span class="text-[10px] font-mono text-muted-foreground ml-2">{webhookBase}/v1/webhooks/{wh.path}</span>
             </div>
-            <button onclick={() => copyText(`${webhookBase}/v1/webhooks/${wh.path}`)} class="text-[10px] text-brand hover:bg-brand/10 rounded px-2 py-1"><Copy size={10} class="inline" /> 复制</button>
+            <button onclick={() => copyText(`${webhookBase}/v1/webhooks/${wh.path}`)} class="text-[10px] text-primary hover:bg-primary/10 rounded px-2 py-1"><Copy size={10} class="inline" /> 复制</button>
           </div>
         {/each}
       </div>
@@ -481,7 +481,7 @@
           <div class="rounded-lg bg-green-500/10 border border-green-500/20 p-3 text-xs text-green-700">
             <b>新令牌（仅显示一次）:</b>
             <code class="block mt-1 font-mono text-[10px] break-all">{lastCreatedToken}</code>
-            <button onclick={copyCreatedToken} disabled={tokenCopyInFlight} class="mt-1 text-brand text-[10px] font-semibold disabled:opacity-50"><Copy size={10} class="inline" /> 复制并关闭</button>
+            <button onclick={copyCreatedToken} disabled={tokenCopyInFlight} class="mt-1 text-primary text-[10px] font-semibold disabled:opacity-50"><Copy size={10} class="inline" /> 复制并关闭</button>
           </div>
         {/if}
         {#if tokensQuery.isPending}
@@ -498,7 +498,7 @@
         {/if}
         <div class="flex items-center gap-2 mt-2">
           <input bind:value={newTokenName} placeholder="Token 名称 (如 github-actions)" class="flex-1 px-3 py-1.5 text-xs rounded border bg-muted/30" />
-          <button onclick={createToken} disabled={createTokenMutation.isPending} class="px-3 py-1.5 text-xs font-semibold rounded bg-brand text-white disabled:opacity-50">创建</button>
+          <button onclick={createToken} disabled={createTokenMutation.isPending} class="px-3 py-1.5 text-xs font-semibold rounded bg-primary text-primary-foreground disabled:opacity-50">创建</button>
         </div>
       </div>
     </div>

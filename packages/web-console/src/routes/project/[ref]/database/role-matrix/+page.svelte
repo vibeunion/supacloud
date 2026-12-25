@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { page } from "$app/state";
   import { untrack } from "svelte";
   import { t } from "svelte-i18n";
@@ -143,33 +146,32 @@
 <div class="h-full space-y-5">
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
-      <div class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-brand">
+      <div class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary">
         <ShieldCheck class="h-4 w-4" />
         {$t("RoleMatrix.eyebrow")}
       </div>
       <h1 class="text-2xl font-bold tracking-tight">{$t("RoleMatrix.title")}</h1>
       <p class="mt-1 max-w-2xl text-sm text-muted-foreground">{$t("RoleMatrix.subtitle")}</p>
     </div>
-    <button onclick={resetAndLoad} disabled={loading}
-      class="inline-flex items-center gap-2 rounded-lg border bg-background px-3 py-2 text-xs font-semibold hover:bg-muted disabled:opacity-50">
+    <Button variant="outline" type="button" size="sm" onclick={resetAndLoad} disabled={loading}>
       {#if loading}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<RefreshCw class="h-3.5 w-3.5" />{/if}
       {$t("RoleMatrix.refresh")}
-    </button>
+    </Button>
   </div>
 
   <div class="grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-3">
     <label class="block text-xs">
       <span class="mb-1.5 block font-medium text-muted-foreground">{$t("RoleMatrix.schema")}</span>
-      <input bind:value={schema} class="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs outline-none focus:border-brand" />
+      <Input bind:value={schema} class="w-full font-mono text-xs" />
     </label>
     <label class="block text-xs">
       <span class="mb-1.5 block font-medium text-muted-foreground">{$t("RoleMatrix.roles")}</span>
-      <input bind:value={roles} class="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs outline-none focus:border-brand" />
+      <Input bind:value={roles} class="w-full font-mono text-xs" />
     </label>
     <label class="block text-xs">
       <span class="mb-1.5 block font-medium text-muted-foreground">{$t("RoleMatrix.tables")}</span>
-      <input bind:value={tables} placeholder={$t("RoleMatrix.tables_hint")}
-        class="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs outline-none focus:border-brand" />
+      <Input bind:value={tables} placeholder={$t("RoleMatrix.tables_hint")}
+        class="w-full font-mono text-xs" />
     </label>
   </div>
 
@@ -194,12 +196,11 @@
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <input
+      <Input
         type="search"
         bind:value={tableSearch}
         placeholder={$t("RoleMatrix.filter_table_placeholder")}
-        class="w-full max-w-xs rounded-md border bg-background px-3 py-1.5 text-xs outline-none focus:border-brand"
-      />
+        class="w-full max-w-xs text-xs" />
       <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
         <input type="checkbox" bind:checked={anomaliesOnly} class="rounded border" />
         {$t("RoleMatrix.anomalies_only")}
@@ -208,47 +209,47 @@
 
     <div class="overflow-hidden rounded-lg border bg-card">
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[52rem] text-left text-xs">
-          <thead class="border-b bg-muted/30 text-muted-foreground">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold">{$t("RoleMatrix.table")}</th>
-              <th class="px-4 py-2.5 font-semibold">{$t("RoleMatrix.role")}</th>
+        <Table.Root class="w-full min-w-[52rem] text-left text-xs">
+          <Table.Header class="border-b bg-muted/30 text-muted-foreground">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold">{$t("RoleMatrix.table")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold">{$t("RoleMatrix.role")}</Table.Head>
               {#each operations as operation (operation)}
-                <th class="px-3 py-2.5 text-center font-semibold uppercase">{operation}</th>
+                <Table.Head class="px-3 py-2.5 text-center font-semibold uppercase">{operation}</Table.Head>
               {/each}
-              <th class="px-3 py-2.5 text-right font-semibold">{$t("RoleMatrix.quick_inspect")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/40">
+              <Table.Head class="px-3 py-2.5 text-right font-semibold">{$t("RoleMatrix.quick_inspect")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/40">
             {#each report.roles as role (role)}
               {#each report.rows.filter((row) => row.role === role && row.operation === "select" && tableSummaries.includes(row.table)) as row (row.table)}
-                <tr class="hover:bg-muted/20">
-                  <td class="px-4 py-2.5 font-mono">{row.table}</td>
-                  <td class="px-4 py-2.5 font-mono">{row.role}</td>
+                <Table.Row class="hover:bg-muted/20">
+                  <Table.Cell class="px-4 py-2.5 font-mono">{row.table}</Table.Cell>
+                  <Table.Cell class="px-4 py-2.5 font-mono">{row.role}</Table.Cell>
                   {#each operations as operation (operation)}
-                    {@const current = report.rows.find((candidate) => candidate.table === row.table && candidate.role === role && candidate.operation === operation)}
-                    <td class="px-3 py-2.5 text-center {current ? cellClass(current) : ''}">{current ? cell(current) : "—"}</td>
+                    {let current = $derived(report.rows.find((candidate) => candidate.table === row.table && candidate.role === role && candidate.operation === operation))}
+                    <Table.Cell class="px-3 py-2.5 text-center {current ? cellClass(current) : ''}">{current ? cell(current) : "—"}</Table.Cell>
                   {/each}
-                  <td class="px-3 py-2.5 text-right">
+                  <Table.Cell class="px-3 py-2.5 text-right">
                     <div class="inline-flex items-center gap-2">
                       <button
                         type="button"
                         onclick={() => { selectedPolicyTable = selectedPolicyTable === row.table ? null : row.table; }}
-                        class="rounded border px-2 py-0.5 text-[11px] font-medium transition-colors {selectedPolicyTable === row.table ? 'border-brand bg-brand/10 text-brand' : 'hover:bg-muted'}"
+                        class="rounded border px-2 py-0.5 text-[11px] font-medium transition-colors {selectedPolicyTable === row.table ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted'}"
                       >
                         {$t("RoleMatrix.inspect_policies", { values: { count: (report.tablePolicies?.[row.table] ?? []).length } })}
                       </button>
-                      <a href={`/project/${projectRef}/database/rls-tester`} class="text-brand hover:underline">{$t("RoleMatrix.link_rls")}</a>
-                      <a href={`/project/${projectRef}/graphql`} class="text-brand hover:underline">{$t("RoleMatrix.link_graphql")}</a>
-                      <a href={`/project/${projectRef}/database/column-privileges`} class="text-brand hover:underline">{$t("RoleMatrix.link_columns")}</a>
-                      <a href={`/project/${projectRef}/tables/${encodeURIComponent(report.schema)}/${encodeURIComponent(row.table.includes(".") ? row.table.split(".")[1]! : row.table)}`} class="text-brand hover:underline">{$t("RoleMatrix.link_table")}</a>
+                      <a href={`/project/${projectRef}/database/rls-tester`} class="text-primary hover:underline">{$t("RoleMatrix.link_rls")}</a>
+                      <a href={`/project/${projectRef}/graphql`} class="text-primary hover:underline">{$t("RoleMatrix.link_graphql")}</a>
+                      <a href={`/project/${projectRef}/database/column-privileges`} class="text-primary hover:underline">{$t("RoleMatrix.link_columns")}</a>
+                      <a href={`/project/${projectRef}/tables/${encodeURIComponent(report.schema)}/${encodeURIComponent(row.table.includes(".") ? row.table.split(".")[1]! : row.table)}`} class="text-primary hover:underline">{$t("RoleMatrix.link_table")}</a>
                     </div>
-                  </td>
-                </tr>
+                  </Table.Cell>
+                </Table.Row>
               {/each}
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </div>
 

@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { onDestroy } from "svelte";
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
@@ -236,24 +240,28 @@
     <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
       <div>
         <span class="text-[10px] font-semibold text-muted-foreground uppercase">{$t("Realtime.channel_name")}</span>
-        <input type="text" bind:value={channelName}
-          class="w-full mt-1 px-3 py-1.5 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
+        <Input type="text" bind:value={channelName}
+          class="w-full mt-1 text-xs font-mono" />
       </div>
       <div>
         <span class="text-[10px] font-semibold text-muted-foreground uppercase">{$t("Realtime.subscription_mode")}</span>
-        <select bind:value={subMode}
-          class="w-full mt-1 px-3 py-1.5 text-xs rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand">
-          <option value="all">{$t("Realtime.mode_all")}</option>
-          <option value="postgres_changes">{$t("Realtime.mode_postgres_changes")}</option>
-          <option value="broadcast">{$t("Realtime.mode_broadcast")}</option>
-          <option value="presence">{$t("Realtime.mode_presence")}</option>
-        </select>
+        <NativeCustomizableSelect
+          value={subMode}
+          onchange={(next) => { subMode = next as typeof subMode; }}
+          options={[
+            { value: "all", label: $t("Realtime.mode_all") },
+            { value: "postgres_changes", label: $t("Realtime.mode_postgres_changes") },
+            { value: "broadcast", label: $t("Realtime.mode_broadcast") },
+            { value: "presence", label: $t("Realtime.mode_presence") },
+          ]}
+          class="mt-1 w-full text-xs"
+        />
       </div>
       {#if subMode === "postgres_changes" || subMode === "all"}
         <div>
           <span class="text-[10px] font-semibold text-muted-foreground uppercase">{$t("Realtime.listen_table")}</span>
           <input type="text" bind:value={pgTable} list="realtime-table-options" placeholder={$t("Realtime.all_tables_placeholder")}
-            class="w-full mt-1 px-3 py-1.5 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
+            class="w-full mt-1 px-3 py-1.5 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring" />
           <datalist id="realtime-table-options">
             <option value="*" label={$t("Realtime.all_tables")}></option>
             {#each tableNames as table (table.table_name)}
@@ -264,13 +272,17 @@
         </div>
         <div>
           <span class="text-[10px] font-semibold text-muted-foreground uppercase">{$t("Realtime.event_type")}</span>
-          <select bind:value={pgEvent}
-            class="w-full mt-1 px-3 py-1.5 text-xs rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand">
-            <option value="*">{$t("Realtime.all_events")}</option>
-            <option value="INSERT">{$t("Realtime.event_insert")}</option>
-            <option value="UPDATE">{$t("Realtime.event_update")}</option>
-            <option value="DELETE">{$t("Realtime.event_delete")}</option>
-          </select>
+          <NativeCustomizableSelect
+            value={pgEvent}
+            onchange={(next) => { pgEvent = next as typeof pgEvent; }}
+            options={[
+              { value: "*", label: $t("Realtime.all_events") },
+              { value: "INSERT", label: $t("Realtime.event_insert") },
+              { value: "UPDATE", label: $t("Realtime.event_update") },
+              { value: "DELETE", label: $t("Realtime.event_delete") },
+            ]}
+            class="mt-1 w-full text-xs"
+          />
         </div>
       {/if}
     </div>
@@ -282,14 +294,13 @@
           <WifiOff size={12} /> {$t("Realtime.disconnect")}
         </button>
       {:else}
-        <button onclick={connectWebSocket}
-          class="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors">
+        <Button type="button" size="sm" onclick={connectWebSocket}>
           <Wifi size={12} /> {$t("Realtime.connect")}
-        </button>
+        </Button>
       {/if}
-      <button onclick={clearMessages} class="flex items-center gap-1.5 px-3 py-2 text-xs rounded-lg border hover:bg-muted/50 transition-colors">
+      <Button variant="outline" type="button" size="sm" onclick={clearMessages}>
         <Trash2 size={12} /> {$t("Realtime.clear")}
-      </button>
+      </Button>
     </div>
   </div>
 
@@ -299,13 +310,13 @@
       <div class="flex-1 grid grid-cols-2 gap-2">
         <div>
           <span class="text-[9px] font-semibold text-blue-600 uppercase">{$t("Realtime.broadcast_event")}</span>
-          <input type="text" bind:value={broadcastEvent}
-            class="w-full mt-0.5 px-2 py-1 text-xs font-mono rounded border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
+          <Input type="text" bind:value={broadcastEvent}
+            class="w-full mt-0.5 text-xs font-mono" />
         </div>
         <div>
           <span class="text-[9px] font-semibold text-blue-600 uppercase">{$t("Realtime.broadcast_payload")}</span>
-          <input type="text" bind:value={broadcastPayload}
-            class="w-full mt-0.5 px-2 py-1 text-xs font-mono rounded border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
+          <Input type="text" bind:value={broadcastPayload}
+            class="w-full mt-0.5 text-xs font-mono" />
         </div>
       </div>
       <button onclick={sendBroadcast}
@@ -319,8 +330,8 @@
   <div class="flex-1 rounded-xl border bg-card overflow-hidden flex flex-col min-h-0">
     <div class="border-b px-4 py-2 bg-muted/20 flex items-center justify-between flex-shrink-0">
       <h2 class="text-xs font-semibold flex items-center gap-2"><Radio size={12} /> {$t("Realtime.message_log")} <span class="text-muted-foreground">({messages.length})</span></h2>
-      <input type="text" bind:value={filterEvent} placeholder={$t("Realtime.filter_events")}
-        class="px-2 py-1 text-[10px] rounded border bg-background w-40 focus:outline-none focus:ring-1 focus:ring-brand" />
+      <Input type="text" bind:value={filterEvent} placeholder={$t("Realtime.filter_events")}
+        class="text-[10px] w-40" />
     </div>
     <div class="flex-1 overflow-auto">
       {#if filteredMessages.length === 0}
@@ -329,31 +340,31 @@
           <p class="text-xs">{isConnected ? $t("Realtime.waiting_messages") : $t("Realtime.connect_to_listen")}</p>
         </div>
       {:else}
-        <table class="w-full text-xs">
-          <thead class="bg-muted/20 sticky top-0">
-            <tr>
-              <th class="px-3 py-1.5 text-left font-semibold text-muted-foreground w-20">{$t("Realtime.time")}</th>
-              <th class="px-3 py-1.5 text-left font-semibold text-muted-foreground w-24">{$t("Realtime.type")}</th>
-              <th class="px-3 py-1.5 text-left font-semibold text-muted-foreground w-32">{$t("Realtime.event")}</th>
-              <th class="px-3 py-1.5 text-left font-semibold text-muted-foreground">{$t("Realtime.content")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/10 font-mono">
+        <Table.Root class="w-full text-xs">
+          <Table.Header class="bg-muted/20 sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-3 py-1.5 text-left font-semibold text-muted-foreground w-20">{$t("Realtime.time")}</Table.Head>
+              <Table.Head class="px-3 py-1.5 text-left font-semibold text-muted-foreground w-24">{$t("Realtime.type")}</Table.Head>
+              <Table.Head class="px-3 py-1.5 text-left font-semibold text-muted-foreground w-32">{$t("Realtime.event")}</Table.Head>
+              <Table.Head class="px-3 py-1.5 text-left font-semibold text-muted-foreground">{$t("Realtime.content")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/10 font-mono">
             {#each filteredMessages as msg (msg.id)}
-              {@const TypeIcon = getTypeIcon(msg.type)}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-3 py-1.5 text-[10px] text-muted-foreground">{msg.timestamp}</td>
-                <td class="px-3 py-1.5">
+              {let TypeIcon = $derived(getTypeIcon(msg.type))}
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-3 py-1.5 text-[10px] text-muted-foreground">{msg.timestamp}</Table.Cell>
+                <Table.Cell class="px-3 py-1.5">
                   <span title={msg.type} class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold {getTypeColor(msg.type)}">
                     <TypeIcon size={9} /> {messageTypeLabel(msg.type)}
                   </span>
-                </td>
-                <td class="px-3 py-1.5 font-semibold text-[11px]">{msg.event}</td>
-                <td class="px-3 py-1.5 text-[10px] text-muted-foreground truncate max-w-[400px]" title={msg.payload}>{msg.payload}</td>
-              </tr>
+                </Table.Cell>
+                <Table.Cell class="px-3 py-1.5 font-semibold text-[11px]">{msg.event}</Table.Cell>
+                <Table.Cell class="px-3 py-1.5 text-[10px] text-muted-foreground truncate max-w-[400px]" title={msg.payload}>{msg.payload}</Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       {/if}
     </div>
   </div>

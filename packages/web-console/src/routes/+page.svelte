@@ -8,6 +8,13 @@
     type DashboardProject,
     type DashboardSystemInfo,
   } from "$lib/dashboard";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import StatusBadge, { type Status as BadgeStatus } from "@svadmin/ui/components/content/StatusBadge.svelte";
+  import StatusTabs from "@svadmin/ui/components/content/StatusTabs.svelte";
   import {
     Activity,
     ArrowRight,
@@ -33,9 +40,8 @@
     Server,
     Settings,
     ShieldCheck,
-    Table,
+    Table as TableIcon,
     Users,
-    XCircle,
   } from "lucide-svelte";
   import { onDestroy, onMount } from "svelte";
   import { t } from "svelte-i18n";
@@ -55,7 +61,7 @@
   let searchQuery = $state("");
   let statusFilter = $state<"all" | "active" | "paused" | "other">("all");
   let hostDetailsExpanded = $state(false);
-  let searchInput = $state<HTMLInputElement | null>(null);
+  let searchInput = $state<HTMLElement | null>(null);
   let projectsState = $state<"loading" | "ready" | "error">("loading");
   let systemState = $state<"loading" | "ready" | "error">("loading");
   let refreshController: AbortController | null = null;
@@ -71,6 +77,19 @@
         ? $t("Dashboard.management_api_unavailable")
         : $t("Dashboard.management_api_connected"),
   );
+  let errorBannerMessage = $derived(
+    projectsState === "error"
+      ? systemState === "error"
+        ? $t("Dashboard.management_api_unavailable")
+        : $t("Dashboard.management_api_partially_available")
+      : $t("Dashboard.system_data_temporarily_unavailable"),
+  );
+  let statusTabItems = $derived([
+    { key: "all", label: $t("ProjectOverview.root_all"), count: projects.length },
+    { key: "active", label: $t("Dashboard.running"), count: activeCount, tone: "success" as const },
+    { key: "paused", label: $t("Dashboard.paused"), count: pausedCount, tone: "warning" as const },
+    ...(otherCount > 0 ? [{ key: "other", label: $t("Dashboard.other"), count: otherCount }] : []),
+  ]);
   let filteredProjects = $derived(
     projects.filter((project) => {
       if (statusFilter !== "all" && projectStatusKind(project.status) !== statusFilter) return false;
@@ -109,7 +128,7 @@
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       searchInput?.focus();
-      searchInput?.select();
+      if (searchInput instanceof HTMLInputElement) searchInput.select();
       return;
     }
     if (event.key === "Escape" && document.activeElement === searchInput) {
@@ -128,11 +147,11 @@
     return "other";
   }
 
-  function statusClass(status: string): string {
+  function projectBadgeStatus(status: string): BadgeStatus {
     const kind = projectStatusKind(status);
-    if (kind === "active") return "status-active";
-    if (kind === "paused") return "status-paused";
-    return "status-other";
+    if (kind === "active") return "success";
+    if (kind === "paused") return "warning";
+    return "neutral";
   }
 
   function projectStatusLabel(status: string): string {
@@ -158,1261 +177,316 @@
   <meta name="description" content={$t("Dashboard.platform_overview_description")} />
 </svelte:head>
 
-<div class="console-shell">
-  <aside class="console-sidebar" aria-label={$t("Dashboard.main_navigation")}>
-    <div class="brand-lockup">
-      <span class="brand-symbol" aria-hidden="true"><Database size={20} strokeWidth={1.9} /></span>
-      <span>
-        <strong>SupaCloud</strong>
-        <small>{$t("Dashboard.console_subtitle")}</small>
+<div class="flex min-h-screen flex-col bg-background text-foreground md:flex-row">
+  <aside
+    class="flex shrink-0 flex-col border-b bg-card px-3 py-3 md:sticky md:top-0 md:h-screen md:w-60 md:border-b-0 md:border-r md:py-4"
+    aria-label={$t("Dashboard.main_navigation")}
+  >
+    <div class="flex items-center gap-2.5 px-2 pb-3 md:pb-5">
+      <span class="flex h-8 w-8 items-center justify-center rounded-md bg-primary/10 text-primary" aria-hidden="true">
+        <Database size={18} />
+      </span>
+      <span class="flex min-w-0 flex-col">
+        <strong class="text-base font-semibold tracking-tight">SupaCloud</strong>
+        <small class="hidden text-[11px] text-muted-foreground md:inline">{$t("Dashboard.console_subtitle")}</small>
       </span>
     </div>
 
-    <nav class="sidebar-nav" aria-label={$t("Dashboard.console_navigation")}>
+    <nav class="flex gap-1 overflow-x-auto md:flex-col" aria-label={$t("Dashboard.console_navigation")}>
       {#each navigation as entry (entry.href)}
-        <a class:active={entry.href === "/"} href={resolve(entry.href)} aria-current={entry.href === "/" ? "page" : undefined}>
-          <entry.icon size={16} strokeWidth={1.8} />
+        <a
+          href={resolve(entry.href)}
+          aria-current={entry.href === "/" ? "page" : undefined}
+          class="flex shrink-0 items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors {entry.href === '/' ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}"
+        >
+          <entry.icon size={16} />
           <span>{$t(entry.titleKey)}</span>
         </a>
       {/each}
     </nav>
 
-    <div class="sidebar-spacer"></div>
+    <div class="hidden flex-1 md:block"></div>
 
-    <div class="workspace-strip">
-      <span class="workspace-avatar">SC</span>
-      <span><strong>{$t("Dashboard.local_workspace")}</strong><small>{$t("Dashboard.console_subtitle")}</small></span>
+    <div class="hidden items-center gap-2.5 rounded-md border bg-muted/30 p-2.5 md:flex">
+      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground">SC</span>
+      <span class="flex min-w-0 flex-1 flex-col">
+        <strong class="truncate text-xs font-semibold">{$t("Dashboard.local_workspace")}</strong>
+        <small class="truncate text-[11px] text-muted-foreground">{$t("Dashboard.console_subtitle")}</small>
+      </span>
       {#if systemState === "ready"}
-        <CheckCircle2 size={14} aria-label={$t("Dashboard.instance_online")} />
+        <CheckCircle2 size={14} class="shrink-0 text-primary" aria-label={$t("Dashboard.instance_online")} />
       {/if}
     </div>
   </aside>
 
-  <main class="console-main">
-    <header class="topbar">
-      <div class="topbar-context">
-        <span class="context-icon"><Boxes size={17} /></span>
-        <span><strong>{$t("Dashboard.console_name")}</strong><small>{$t("Dashboard.platform_overview")}</small></span>
+  <main class="min-w-0 flex-1 bg-muted/20">
+    <header class="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b bg-background/95 px-4 py-3 backdrop-blur sm:px-6">
+      <div class="flex items-center gap-2.5">
+        <span class="flex h-8 w-8 items-center justify-center rounded-md border bg-primary/10 text-primary">
+          <Boxes size={16} />
+        </span>
+        <span class="flex flex-col">
+          <strong class="text-sm font-semibold">{$t("Dashboard.console_name")}</strong>
+          <small class="text-xs text-muted-foreground">{$t("Dashboard.platform_overview")}</small>
+        </span>
       </div>
 
-      <div class="topbar-actions">
-        <label class="search-field">
-          <Search size={15} aria-hidden="true" />
-          <span class="sr-only">{$t("Dashboard.search_projects")}</span>
-          <input bind:this={searchInput} bind:value={searchQuery} placeholder={$t("Dashboard.search_projects")} />
-          <kbd>⌘ K</kbd>
-        </label>
-        <button class="refresh-button" type="button" title={$t("Common.refresh")} aria-label={$t("Dashboard.refresh_platform_data")} onclick={() => void loadDashboard()}>
-          <span class:spin={projectsState === "loading" || systemState === "loading"}><RefreshCw size={15} /></span>
-        </button>
-        <button class="secondary-action-button" type="button" onclick={() => goto(resolve("/projects"))}>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="relative flex items-center">
+          <Search size={14} class="pointer-events-none absolute left-2.5 text-muted-foreground" aria-hidden="true" />
+          <Input
+            bind:ref={searchInput}
+            bind:value={searchQuery}
+            placeholder={$t("Dashboard.search_projects")}
+            aria-label={$t("Dashboard.search_projects")}
+            class="h-8 w-48 pl-8 pr-12 text-xs sm:w-60"
+          />
+          <kbd class="pointer-events-none absolute right-2 hidden rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">⌘K</kbd>
+        </div>
+        <Button
+          variant="outline"
+          size="icon-sm"
+          type="button"
+          title={$t("Common.refresh")}
+          aria-label={$t("Dashboard.refresh_platform_data")}
+          onclick={() => void loadDashboard()}
+        >
+          <RefreshCw size={14} class={projectsState === "loading" || systemState === "loading" ? "animate-spin" : ""} />
+        </Button>
+        <Button variant="outline" size="sm" type="button" onclick={() => goto(resolve("/projects"))}>
           {$t("ProjectOverview.root_view_all_projects")}
-        </button>
-        <button class="primary-button" type="button" onclick={() => goto(resolve("/projects/create"))}>
-          <Plus size={15} /> {$t("Dashboard.create_project")}
-        </button>
+        </Button>
+        <Button size="sm" type="button" onclick={() => goto(resolve("/projects/create"))}>
+          <Plus size={14} />
+          {$t("Dashboard.create_project")}
+        </Button>
       </div>
     </header>
 
-    <div class="console-canvas">
-      <section class="page-intro" aria-labelledby="overview-title">
-        <div>
-          <p class:disconnected={projectsState === "error"} class="eyebrow"><span></span> {connectionLabel}</p>
-          <h1 id="overview-title">{$t("Dashboard.platform_overview")}</h1>
-          <p>{$t("Dashboard.platform_overview_description")}</p>
-        </div>
+    <div class="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+      <section aria-labelledby="overview-title" class="space-y-1">
+        <p class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          <span class="h-2 w-2 rounded-full {projectsState === 'error' ? 'bg-destructive' : 'bg-primary'}"></span>
+          {connectionLabel}
+        </p>
+        <h1 id="overview-title" class="text-2xl font-semibold tracking-tight">{$t("Dashboard.platform_overview")}</h1>
+        <p class="text-sm text-muted-foreground">{$t("Dashboard.platform_overview_description")}</p>
       </section>
 
       {#if projectsState === "loading" || systemState === "loading"}
-        <div class="loading-state" role="status"><Loader2 size={24} class="spin" /><span>{$t("Dashboard.connecting_supacloud")}</span></div>
-      {/if}
-      {#if projectsState === "error" || systemState === "error"}
-        <div class="error-banner" role="alert">
-          <XCircle size={16} />
-          {projectsState === "error"
-            ? systemState === "error"
-              ? $t("Dashboard.management_api_unavailable")
-              : $t("Dashboard.management_api_partially_available")
-            : $t("Dashboard.system_data_temporarily_unavailable")}
-          <button type="button" onclick={() => void loadDashboard()}>{$t("Common.retry")}</button>
+        <div class="flex items-center justify-center gap-2 rounded-lg border bg-card py-10 text-sm text-muted-foreground" role="status">
+          <Loader2 size={18} class="animate-spin text-primary" />
+          <span>{$t("Dashboard.connecting_supacloud")}</span>
         </div>
       {/if}
 
-      <section class="stats-grid" aria-label={$t("Dashboard.platform_metrics")}>
-        <article class="stat-card">
-          <div class="stat-heading"><span>{$t("Dashboard.project_total")}</span><FolderKanban size={18} /></div>
-          <strong data-metric="projects">{projectsState === "ready" ? projects.length : "—"}</strong>
-          <p>{$t("Dashboard.project_total_description")}</p>
+      {#if projectsState === "error" || systemState === "error"}
+        <FeedbackNotice tone="danger" priority="blocking" message={errorBannerMessage}>
+          {#snippet action()}
+            <Button variant="outline" size="sm" type="button" onclick={() => void loadDashboard()}>
+              {$t("Common.retry")}
+            </Button>
+          {/snippet}
+        </FeedbackNotice>
+      {/if}
+
+      <section class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label={$t("Dashboard.platform_metrics")}>
+        <article class="rounded-lg border bg-card p-4">
+          <div class="flex items-center justify-between text-xs font-medium text-muted-foreground">
+            <span>{$t("Dashboard.project_total")}</span>
+            <FolderKanban size={16} />
+          </div>
+          <strong data-metric="projects" class="mt-2 block text-2xl font-semibold tabular-nums">
+            {projectsState === "ready" ? projects.length : "—"}
+          </strong>
+          <p class="mt-1 text-xs text-muted-foreground">{$t("Dashboard.project_total_description")}</p>
         </article>
-        <article class="stat-card">
-          <div class="stat-heading green"><span>{$t("Dashboard.running")}</span><CheckCircle2 size={18} /></div>
-          <strong>{activeCount}</strong>
-          <p>{activePercent}% {$t("Dashboard.projects_healthy")}</p>
+        <article class="rounded-lg border bg-card p-4">
+          <div class="flex items-center justify-between text-xs font-medium text-muted-foreground">
+            <span>{$t("Dashboard.running")}</span>
+            <CheckCircle2 size={16} class="text-primary" />
+          </div>
+          <strong class="mt-2 block text-2xl font-semibold tabular-nums">{activeCount}</strong>
+          <p class="mt-1 text-xs text-muted-foreground">{activePercent}% {$t("Dashboard.projects_healthy")}</p>
         </article>
-        <article class="stat-card">
-          <div class="stat-heading amber"><span>{$t("Dashboard.paused")}</span><PauseCircle size={18} /></div>
-          <strong>{pausedCount}</strong>
-          <p>{otherCount > 0 ? `${otherCount} ${$t("Dashboard.projects_in_other_states")}` : $t("Dashboard.no_abnormal_status")}</p>
+        <article class="rounded-lg border bg-card p-4">
+          <div class="flex items-center justify-between text-xs font-medium text-muted-foreground">
+            <span>{$t("Dashboard.paused")}</span>
+            <PauseCircle size={16} class="text-muted-foreground" />
+          </div>
+          <strong class="mt-2 block text-2xl font-semibold tabular-nums">{pausedCount}</strong>
+          <p class="mt-1 text-xs text-muted-foreground">
+            {otherCount > 0 ? `${otherCount} ${$t("Dashboard.projects_in_other_states")}` : $t("Dashboard.no_abnormal_status")}
+          </p>
         </article>
-        <article class="stat-card">
-          <div class="stat-heading blue"><span>{$t("Dashboard.cpu_usage")}</span><Cpu size={18} /></div>
-          <strong data-metric="cpu">{systemState === "ready" ? systemInfo?.cpu ?? "—" : "—"}</strong>
-          <p>{$t("Dashboard.cpu_usage_description")}</p>
+        <article class="rounded-lg border bg-card p-4">
+          <div class="flex items-center justify-between text-xs font-medium text-muted-foreground">
+            <span>{$t("Dashboard.cpu_usage")}</span>
+            <Cpu size={16} class="text-muted-foreground" />
+          </div>
+          <strong data-metric="cpu" class="mt-2 block text-2xl font-semibold tabular-nums">
+            {systemState === "ready" ? systemInfo?.cpu ?? "—" : "—"}
+          </strong>
+          <p class="mt-1 text-xs text-muted-foreground">{$t("Dashboard.cpu_usage_description")}</p>
         </article>
       </section>
 
-      <section class="overview-grid">
-        <article class="panel project-health-panel">
-          <div class="panel-heading">
-            <div><p class="panel-kicker">{$t("Dashboard.workspace_health")}</p><h2>{$t("Dashboard.project_runtime_status")}</h2></div>
-            <a href={resolve("/projects")}>{$t("Dashboard.view_all")} <ArrowUpRight size={13} /></a>
-          </div>
+      <section class="grid gap-4 lg:grid-cols-[1.5fr_1fr]">
+        <DataPanel title={$t("Dashboard.project_runtime_status")} description={$t("Dashboard.workspace_health")}>
+          {#snippet actions()}
+            <Button variant="outline" size="sm" href={resolve("/projects")}>
+              {$t("Dashboard.view_all")}
+              <ArrowUpRight size={13} />
+            </Button>
+          {/snippet}
 
-          <div class="health-summary">
-            <div class="health-score">
-              <strong>{projects.length ? `${activePercent}%` : "—"}</strong>
-              <span>{$t("Dashboard.projects_healthy")}</span>
+          <div class="flex flex-col gap-5 sm:flex-row sm:items-center">
+            <div class="health-score flex flex-col border-b pb-4 sm:w-32 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-4">
+              <strong class="text-3xl font-semibold tracking-tight tabular-nums">{projects.length ? `${activePercent}%` : "—"}</strong>
+              <span class="mt-1 text-xs text-muted-foreground">{$t("Dashboard.projects_healthy")}</span>
             </div>
-            <div class="health-visual">
+            <div class="flex-1 space-y-3">
               {#if projects.length > 0}
-                <div class="health-track" aria-label={`${activePercent}% ${$t("Dashboard.projects_healthy")}`}>
-                  <span class="health-active" style:width={`${activePercent}%`}></span>
-                  <span class="health-paused" style:width={`${Math.round((pausedCount / projects.length) * 100)}%`}></span>
+                <div class="health-track flex h-2.5 overflow-hidden rounded-full bg-muted" aria-label={`${activePercent}% ${$t("Dashboard.projects_healthy")}`}>
+                  <span class="block h-full bg-primary" style:width={`${activePercent}%`}></span>
+                  <span class="block h-full bg-amber-500" style:width={`${Math.round((pausedCount / projects.length) * 100)}%`}></span>
                 </div>
               {/if}
-              <div class="health-legend">
-                <span><i class="dot-active"></i>{$t("Dashboard.running")} <b>{activeCount}</b></span>
-                <span><i class="dot-paused"></i>{$t("Dashboard.paused")} <b>{pausedCount}</b></span>
-                <span><i class="dot-other"></i>{$t("Dashboard.other")} <b>{otherCount}</b></span>
+              <div class="flex flex-wrap gap-4 text-xs text-muted-foreground">
+                <span class="inline-flex items-center gap-1.5"><i class="h-2 w-2 rounded-full bg-primary"></i>{$t("Dashboard.running")} <b class="text-foreground">{activeCount}</b></span>
+                <span class="inline-flex items-center gap-1.5"><i class="h-2 w-2 rounded-full bg-amber-500"></i>{$t("Dashboard.paused")} <b class="text-foreground">{pausedCount}</b></span>
+                <span class="inline-flex items-center gap-1.5"><i class="h-2 w-2 rounded-full bg-muted-foreground/50"></i>{$t("Dashboard.other")} <b class="text-foreground">{otherCount}</b></span>
               </div>
             </div>
           </div>
 
-          <div class="health-footnote">
-            <ShieldCheck size={15} />
+          <div class="mt-5 flex items-center gap-2 rounded-md border-l-2 border-primary bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            <ShieldCheck size={14} class="text-primary" />
             <span>{$t("Dashboard.management_api_reading")}</span>
           </div>
-        </article>
+        </DataPanel>
 
-        <article class="panel system-panel">
-          <div class="panel-heading">
-            <div><p class="panel-kicker">{$t("Dashboard.infrastructure")}</p><h2>{$t("Dashboard.system_runtime")}</h2></div>
-            <button
+        <DataPanel title={$t("Dashboard.system_runtime")} description={$t("Dashboard.infrastructure")}>
+          {#snippet actions()}
+            <Button
+              variant="outline"
+              size="sm"
               type="button"
-              class="host-toggle"
               aria-expanded={hostDetailsExpanded || systemState === "error"}
               onclick={() => (hostDetailsExpanded = !hostDetailsExpanded)}
             >
               <span>{hostDetailsExpanded ? $t("ProjectOverview.root_host_details_hide") : $t("ProjectOverview.root_host_details_show")}</span>
               {#if hostDetailsExpanded || systemState === "error"}<ChevronUp size={13} />{:else}<ChevronDown size={13} />{/if}
-            </button>
-          </div>
+            </Button>
+          {/snippet}
 
-          <div class="host-compact-row">
-            <span><Server size={13} /> {systemInfo?.version ?? "—"}</span>
-            <span><Clock3 size={13} /> {systemInfo?.uptime ?? "—"}</span>
+          <div class="flex flex-wrap gap-4 rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs">
+            <span class="inline-flex items-center gap-1.5"><Server size={13} /> {systemInfo?.version ?? "—"}</span>
+            <span class="inline-flex items-center gap-1.5"><Clock3 size={13} /> {systemInfo?.uptime ?? "—"}</span>
           </div>
 
           {#if hostDetailsExpanded || systemState === "error"}
-            <dl>
-              <div><dt><Clock3 size={14} />{$t("Dashboard.uptime")}</dt><dd>{systemInfo?.uptime ?? "—"}</dd></div>
-              <div><dt><Cpu size={14} />CPU</dt><dd>{systemInfo?.cpu ?? "—"}</dd></div>
-              <div><dt><HardDrive size={14} />{$t("Dashboard.memory")}</dt><dd>{systemInfo?.memory ?? "—"}</dd></div>
-              <div><dt><Server size={14} />{$t("Dashboard.version")}</dt><dd>{systemInfo?.version ?? "—"}</dd></div>
+            <dl class="mt-3 divide-y text-xs">
+              <div class="flex items-center justify-between py-2"><dt class="flex items-center gap-1.5 text-muted-foreground"><Clock3 size={13} />{$t("Dashboard.uptime")}</dt><dd class="font-semibold tabular-nums">{systemInfo?.uptime ?? "—"}</dd></div>
+              <div class="flex items-center justify-between py-2"><dt class="flex items-center gap-1.5 text-muted-foreground"><Cpu size={13} />CPU</dt><dd class="font-semibold tabular-nums">{systemInfo?.cpu ?? "—"}</dd></div>
+              <div class="flex items-center justify-between py-2"><dt class="flex items-center gap-1.5 text-muted-foreground"><HardDrive size={13} />{$t("Dashboard.memory")}</dt><dd class="font-semibold tabular-nums">{systemInfo?.memory ?? "—"}</dd></div>
+              <div class="flex items-center justify-between py-2"><dt class="flex items-center gap-1.5 text-muted-foreground"><Server size={13} />{$t("Dashboard.version")}</dt><dd class="font-semibold tabular-nums">{systemInfo?.version ?? "—"}</dd></div>
             </dl>
           {/if}
-          <a class="system-link" href={resolve("/platform/monitoring")}>{$t("Dashboard.open_monitoring")} <ArrowRight size={13} /></a>
-        </article>
+
+          <a class="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline" href={resolve("/platform/monitoring")}>
+            {$t("Dashboard.open_monitoring")}
+            <ArrowRight size={13} />
+          </a>
+        </DataPanel>
       </section>
 
-      <section class="panel projects-panel">
-        <div class="panel-heading projects-heading">
-          <div><p class="panel-kicker">{$t("Dashboard.nav_projects")}</p><h2>{$t("Dashboard.recent_projects")}</h2></div>
-          <div class="projects-controls">
-            <div class="status-pills" role="group" aria-label={$t("Dashboard.status")}>
-              <button type="button" class:active={statusFilter === "all"} onclick={() => (statusFilter = "all")}>
-                {$t("ProjectOverview.root_all")} ({projects.length})
-              </button>
-              <button type="button" class:active={statusFilter === "active"} onclick={() => (statusFilter = "active")}>
-                {$t("Dashboard.running")} ({activeCount})
-              </button>
-              <button type="button" class:active={statusFilter === "paused"} onclick={() => (statusFilter = "paused")}>
-                {$t("Dashboard.paused")} ({pausedCount})
-              </button>
-              {#if otherCount > 0}
-                <button type="button" class:active={statusFilter === "other"} onclick={() => (statusFilter = "other")}>
-                  {$t("Dashboard.other")} ({otherCount})
-                </button>
-              {/if}
-            </div>
-            <span class="project-count">{filteredProjects.length} {$t("Dashboard.projects")}</span>
+      <DataPanel title={$t("Dashboard.recent_projects")} description={$t("Dashboard.nav_projects")} padding="none">
+        {#snippet actions()}
+          <div class="flex flex-wrap items-center gap-2.5">
+            <StatusTabs
+              items={statusTabItems}
+              value={statusFilter}
+              onchange={(next) => { statusFilter = next as typeof statusFilter; }}
+            />
+            <span class="text-xs text-muted-foreground">{filteredProjects.length} {$t("Dashboard.projects")}</span>
           </div>
-        </div>
+        {/snippet}
 
         {#if projectsState === "ready" && filteredProjects.length === 0}
-          <div class="empty-state">
-            <FolderKanban size={30} />
-            <strong>{projects.length === 0 ? $t("Dashboard.no_projects") : $t("Dashboard.no_matching_projects")}</strong>
-            <p>{projects.length === 0 ? $t("Dashboard.no_projects_description") : $t("Dashboard.no_matching_projects_description")}</p>
+          <div class="empty-state flex flex-col items-center px-6 py-12 text-center">
+            <FolderKanban size={28} class="mb-2.5 text-muted-foreground" />
+            <strong class="text-sm font-semibold">{projects.length === 0 ? $t("Dashboard.no_projects") : $t("Dashboard.no_matching_projects")}</strong>
+            <p class="mb-4 mt-1 text-xs text-muted-foreground">{projects.length === 0 ? $t("Dashboard.no_projects_description") : $t("Dashboard.no_matching_projects_description")}</p>
             {#if projects.length === 0}
-              <button class="primary-button" type="button" onclick={() => goto(resolve("/projects/create"))}><Plus size={14} /> {$t("Dashboard.create_first_project")}</button>
+              <Button size="sm" type="button" onclick={() => goto(resolve("/projects/create"))}>
+                <Plus size={14} />
+                {$t("Dashboard.create_first_project")}
+              </Button>
             {:else}
-              <button class="text-button" type="button" onclick={() => { searchQuery = ""; statusFilter = "all"; }}>{$t("Dashboard.clear_search")}</button>
+              <Button variant="outline" size="sm" type="button" onclick={() => { searchQuery = ""; statusFilter = "all"; }}>
+                {$t("Dashboard.clear_search")}
+              </Button>
             {/if}
           </div>
         {:else if filteredProjects.length > 0}
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>{$t("Dashboard.project")}</th>
-                  <th>{$t("Dashboard.region")}</th>
-                  <th>{$t("ProjectOverview.root_quick_jump")}</th>
-                  <th>{$t("Dashboard.status")}</th>
-                  <th>{$t("Dashboard.created_at")}</th>
-                  <th><span class="sr-only">{$t("Dashboard.open_project")}</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each filteredProjects.slice(0, 6) as project (project.ref)}
-                  <tr data-project-ref={project.ref}>
-                    <td data-label={$t("Dashboard.project")}>
-                      <a class="project-identity" href={resolve("/project/[ref]", { ref: project.ref })}>
-                        <span class="project-mark">{project.name.charAt(0).toUpperCase()}</span>
-                        <span><strong>{project.name}</strong><small>{project.ref}</small></span>
-                      </a>
-                    </td>
-                    <td data-label={$t("Dashboard.region")}>{project.region || $t("Dashboard.local_region")}</td>
-                    <td data-label={$t("ProjectOverview.root_quick_jump")}>
-                      <div class="quick-jump-group">
-                        <a href={resolve("/project/[ref]/sql", { ref: project.ref })}><Code2 size={12} />{$t("ProjectOverview.root_quick_sql")}</a>
-                        <a href={resolve("/project/[ref]/tables", { ref: project.ref })}><Table size={12} />{$t("ProjectOverview.root_quick_tables")}</a>
-                        <a href={resolve("/project/[ref]/auth", { ref: project.ref })}><Users size={12} />{$t("ProjectOverview.root_quick_auth")}</a>
-                        <a href={resolve("/project/[ref]/logs", { ref: project.ref })}><ScrollText size={12} />{$t("ProjectOverview.root_quick_logs")}</a>
-                      </div>
-                    </td>
-                    <td data-label={$t("Dashboard.status")}><span class="status-pill {statusClass(project.status)}" title={project.status}>{projectStatusLabel(project.status)}</span></td>
-                    <td data-label={$t("Dashboard.created_at")} title={project.created_at}><span class="timestamp-cell">{project.created_at}</span></td>
-                    <td class="open-cell"><a title={`${$t("Dashboard.open_project")} ${project.name}`} aria-label={`${$t("Dashboard.open_project")} ${project.name}`} href={resolve("/project/[ref]", { ref: project.ref })}><ArrowUpRight size={15} /></a></td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
+          <Table.Root>
+            <Table.Header>
+              <Table.Row>
+                <Table.Head>{$t("Dashboard.project")}</Table.Head>
+                <Table.Head>{$t("Dashboard.region")}</Table.Head>
+                <Table.Head>{$t("ProjectOverview.root_quick_jump")}</Table.Head>
+                <Table.Head>{$t("Dashboard.status")}</Table.Head>
+                <Table.Head>{$t("Dashboard.created_at")}</Table.Head>
+                <Table.Head class="w-12 text-right"><span class="sr-only">{$t("Dashboard.open_project")}</span></Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
+              {#each filteredProjects.slice(0, 6) as project (project.ref)}
+                <Table.Row data-project-ref={project.ref}>
+                  <Table.Cell>
+                    <a class="flex items-center gap-2.5" href={resolve("/project/[ref]", { ref: project.ref })}>
+                      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-primary/10 text-xs font-bold text-primary">
+                        {project.name.charAt(0).toUpperCase()}
+                      </span>
+                      <span class="flex min-w-0 flex-col">
+                        <strong class="truncate text-sm font-medium">{project.name}</strong>
+                        <small class="truncate font-mono text-[11px] text-muted-foreground">{project.ref}</small>
+                      </span>
+                    </a>
+                  </Table.Cell>
+                  <Table.Cell class="text-xs text-muted-foreground">{project.region || $t("Dashboard.local_region")}</Table.Cell>
+                  <Table.Cell>
+                    <div class="flex flex-wrap gap-1.5">
+                      <Button variant="outline" size="sm" class="h-7 px-2 text-xs" href={resolve("/project/[ref]/sql", { ref: project.ref })}><Code2 size={12} />{$t("ProjectOverview.root_quick_sql")}</Button>
+                      <Button variant="outline" size="sm" class="h-7 px-2 text-xs" href={resolve("/project/[ref]/tables", { ref: project.ref })}><TableIcon size={12} />{$t("ProjectOverview.root_quick_tables")}</Button>
+                      <Button variant="outline" size="sm" class="h-7 px-2 text-xs" href={resolve("/project/[ref]/auth", { ref: project.ref })}><Users size={12} />{$t("ProjectOverview.root_quick_auth")}</Button>
+                      <Button variant="outline" size="sm" class="h-7 px-2 text-xs" href={resolve("/project/[ref]/logs", { ref: project.ref })}><ScrollText size={12} />{$t("ProjectOverview.root_quick_logs")}</Button>
+                    </div>
+                  </Table.Cell>
+                  <Table.Cell>
+                    <span title={project.status}>
+                      <StatusBadge status={projectBadgeStatus(project.status)} label={projectStatusLabel(project.status)} />
+                    </span>
+                  </Table.Cell>
+                  <Table.Cell title={project.created_at} class="font-mono text-xs text-muted-foreground">{project.created_at}</Table.Cell>
+                  <Table.Cell class="text-right">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title={`${$t("Dashboard.open_project")} ${project.name}`}
+                      aria-label={`${$t("Dashboard.open_project")} ${project.name}`}
+                      href={resolve("/project/[ref]", { ref: project.ref })}
+                    >
+                      <ArrowUpRight size={15} />
+                    </Button>
+                  </Table.Cell>
+                </Table.Row>
+              {/each}
+            </Table.Body>
+          </Table.Root>
         {/if}
-      </section>
+      </DataPanel>
     </div>
   </main>
 </div>
-
-<style>
-  :global(body) {
-    margin: 0;
-    min-width: 320px;
-    background: #f7f7f6;
-  }
-
-  :global(button),
-  :global(input) {
-    font: inherit;
-  }
-
-  .console-shell {
-    --ink: #1c1c1c;
-    --muted: #5e5e5a;
-    --border: #dededb;
-    --soft-border: #e9e9e6;
-    --panel: #ffffff;
-    --canvas: #f7f7f6;
-    --sidebar: #171717;
-    --sidebar-muted: #b4b4af;
-    --green: #2e7d5b;
-    --green-bright: #3ecf8e;
-    display: flex;
-    min-height: 100vh;
-    color: var(--ink);
-    background: var(--canvas);
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  }
-
-  a,
-  button,
-  input {
-    outline-color: #3a9f72;
-    outline-offset: 2px;
-  }
-
-  button {
-    cursor: pointer;
-  }
-
-  .console-sidebar {
-    position: sticky;
-    top: 0;
-    display: flex;
-    flex: 0 0 236px;
-    flex-direction: column;
-    height: 100vh;
-    padding: 18px 12px 12px;
-    color: #eeeeec;
-    background: var(--sidebar);
-    border-right: 1px solid #2a2a29;
-  }
-
-  .brand-lockup,
-  .topbar-context {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .brand-lockup {
-    padding: 4px 8px 22px;
-  }
-
-  .brand-symbol,
-  .context-icon {
-    display: grid;
-    place-items: center;
-    width: 34px;
-    height: 34px;
-    color: #c8f7df;
-    background: #203a30;
-    border: 1px solid #315344;
-    border-radius: 5px;
-  }
-
-  .brand-lockup > span:last-child,
-  .topbar-context > span:last-child {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-  }
-
-  .brand-lockup strong {
-    font-size: 16px;
-    letter-spacing: -0.02em;
-  }
-
-  .brand-lockup small {
-    margin-top: 2px;
-    color: #9b9b96;
-    font-size: 11px;
-  }
-
-  .sidebar-nav {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .sidebar-nav a {
-    position: relative;
-    display: flex;
-    align-items: center;
-    min-height: 38px;
-    gap: 10px;
-    padding: 0 11px;
-    color: var(--sidebar-muted);
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    font-size: 13px;
-    font-weight: 500;
-    text-decoration: none;
-  }
-
-  .sidebar-nav a:hover {
-    color: #ffffff;
-    background: #222222;
-  }
-
-  .sidebar-nav a.active {
-    color: #ffffff;
-    background: #2a2a29;
-    border-color: #393938;
-  }
-
-  .sidebar-nav a.active::before {
-    position: absolute;
-    left: 0;
-    width: 2px;
-    height: 20px;
-    content: "";
-    background: var(--green-bright);
-  }
-
-  .sidebar-spacer {
-    flex: 1;
-  }
-
-  .workspace-strip {
-    display: grid;
-    grid-template-columns: 32px 1fr auto;
-    align-items: center;
-    gap: 9px;
-    padding: 9px;
-    color: #dfdfdc;
-    background: #202020;
-    border: 1px solid #343433;
-    border-radius: 6px;
-  }
-
-  .workspace-avatar {
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    color: #bff1d7;
-    background: #244437;
-    border-radius: 5px;
-    font-size: 11px;
-    font-weight: 800;
-  }
-
-  .workspace-strip > span:nth-child(2) {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-  }
-
-  .workspace-strip strong {
-    overflow: hidden;
-    font-size: 12px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .workspace-strip small {
-    margin-top: 2px;
-    color: #9b9b96;
-    font-size: 11px;
-  }
-
-  .workspace-strip > :global(svg) {
-    color: var(--green-bright);
-  }
-
-  .console-main {
-    min-width: 0;
-    flex: 1;
-  }
-
-  .topbar {
-    position: sticky;
-    top: 0;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 62px;
-    padding: 9px 28px;
-    background: rgba(255, 255, 255, 0.96);
-    border-bottom: 1px solid var(--border);
-    backdrop-filter: blur(12px);
-  }
-
-  .context-icon {
-    width: 32px;
-    height: 32px;
-    color: #256c4d;
-    background: #ebf6f0;
-    border-color: #cde6d9;
-  }
-
-  .topbar-context strong {
-    font-size: 14px;
-  }
-
-  .topbar-context small {
-    margin-top: 1px;
-    color: var(--muted);
-    font-size: 11px;
-  }
-
-  .topbar-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .search-field {
-    display: grid;
-    grid-template-columns: auto minmax(140px, 240px) auto;
-    align-items: center;
-    gap: 7px;
-    height: 36px;
-    padding: 0 8px 0 10px;
-    color: #6b6b67;
-    background: #f9f9f8;
-    border: 1px solid #d9d9d6;
-    border-radius: 5px;
-  }
-
-  .search-field:focus-within {
-    background: #ffffff;
-    border-color: #479f78;
-    box-shadow: 0 0 0 2px #dbefe5;
-  }
-
-  .search-field input {
-    width: 100%;
-    color: var(--ink);
-    background: transparent;
-    border: 0;
-    outline: none;
-    font-size: 13px;
-  }
-
-  .search-field kbd {
-    padding: 2px 5px;
-    color: #70706b;
-    background: #ffffff;
-    border: 1px solid #d9d9d6;
-    border-bottom-width: 2px;
-    border-radius: 3px;
-    font-size: 10px;
-  }
-
-  .primary-button,
-  .secondary-action-button,
-  .refresh-button,
-  .text-button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 36px;
-    gap: 6px;
-    border-radius: 5px;
-    font-size: 12.5px;
-    font-weight: 600;
-  }
-
-  .primary-button {
-    padding: 0 14px;
-    color: #ffffff;
-    background: #24704f;
-    border: 1px solid #1d6144;
-    box-shadow: 0 1px 2px rgba(25, 72, 52, 0.18);
-  }
-
-  .primary-button:hover {
-    background: #1f6247;
-  }
-
-  .secondary-action-button {
-    padding: 0 12px;
-    color: #343431;
-    background: #ffffff;
-    border: 1px solid #d9d9d6;
-  }
-
-  .secondary-action-button:hover {
-    background: #f4f4f2;
-  }
-
-  .refresh-button {
-    width: 36px;
-    color: #575752;
-    background: #ffffff;
-    border: 1px solid #d9d9d6;
-  }
-
-  .refresh-button:hover {
-    color: #1f6247;
-    background: #f4f8f5;
-  }
-
-  .console-canvas {
-    width: min(1440px, 100%);
-    margin: 0 auto;
-    padding: 28px clamp(20px, 3vw, 44px) 48px;
-  }
-
-  .page-intro {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 24px;
-    margin-bottom: 20px;
-  }
-
-  .eyebrow,
-  .panel-kicker {
-    margin: 0 0 6px;
-    color: #6b6b66;
-    font-size: 11px;
-    font-weight: 650;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-
-  .eyebrow {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-  }
-
-  .eyebrow span {
-    width: 7px;
-    height: 7px;
-    background: var(--green-bright);
-    border-radius: 50%;
-    box-shadow: 0 0 0 3px #dff3e9;
-  }
-
-  .eyebrow.disconnected span {
-    background: #bf554d;
-    box-shadow: 0 0 0 3px #f7dedb;
-  }
-
-  .page-intro h1 {
-    margin: 0;
-    font-size: clamp(26px, 2.8vw, 34px);
-    font-weight: 650;
-    line-height: 1.15;
-    letter-spacing: -0.03em;
-  }
-
-  .page-intro > div:first-child > p:last-child {
-    margin: 6px 0 0;
-    color: var(--muted);
-    font-size: 13.5px;
-  }
-
-  .loading-state {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 200px;
-    gap: 9px;
-    color: var(--muted);
-    font-size: 13px;
-  }
-
-  .spin {
-    animation: spin 0.8s linear infinite;
-  }
-
-  .error-banner {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 12px;
-    padding: 10px 14px;
-    color: #8f3e39;
-    background: #fff5f3;
-    border: 1px solid #edcfca;
-    border-radius: 5px;
-    font-size: 12.5px;
-  }
-
-  .error-banner button {
-    margin-left: auto;
-    color: inherit;
-    background: transparent;
-    border: 0;
-    font-weight: 700;
-  }
-
-  .stats-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 12px;
-  }
-
-  .stat-card,
-  .panel {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    box-shadow: 0 1px 2px rgba(20, 30, 25, 0.03);
-  }
-
-  .stat-card {
-    min-height: 122px;
-    padding: 16px 18px;
-  }
-
-  .stat-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    color: #5a5a55;
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  .stat-heading :global(svg) {
-    color: #565652;
-  }
-
-  .stat-heading.green :global(svg) { color: #2d7c58; }
-  .stat-heading.amber :global(svg) { color: #9a6a23; }
-  .stat-heading.blue :global(svg) { color: #42748b; }
-
-  .stat-card > strong {
-    display: block;
-    margin-top: 12px;
-    font-size: 28px;
-    font-weight: 650;
-    letter-spacing: -0.03em;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .stat-card p {
-    margin: 6px 0 0;
-    color: #70706b;
-    font-size: 12px;
-  }
-
-  .overview-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.5fr) minmax(320px, 0.85fr);
-    gap: 12px;
-    margin-bottom: 12px;
-  }
-
-  .project-health-panel,
-  .system-panel {
-    padding: 18px 20px;
-  }
-
-  .panel-heading {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 14px;
-  }
-
-  .panel-heading h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 650;
-    letter-spacing: -0.015em;
-  }
-
-  .panel-heading > a,
-  .host-toggle {
-    display: inline-flex;
-    align-items: center;
-    min-height: 30px;
-    gap: 5px;
-    padding: 0 10px;
-    color: #4b4b47;
-    background: #ffffff;
-    border: 1px solid #dededb;
-    border-radius: 5px;
-    font-size: 12px;
-    font-weight: 600;
-    text-decoration: none;
-  }
-
-  .panel-heading > a:hover,
-  .host-toggle:hover {
-    color: #246b4c;
-    background: #f2f8f4;
-    border-color: #bedbc9;
-  }
-
-  .health-summary {
-    display: grid;
-    grid-template-columns: 118px 1fr;
-    align-items: center;
-    gap: 24px;
-    margin-top: 22px;
-  }
-
-  .health-score {
-    display: flex;
-    flex-direction: column;
-    padding-right: 18px;
-    border-right: 1px solid var(--soft-border);
-  }
-
-  .health-score strong {
-    font-size: 34px;
-    font-weight: 650;
-    line-height: 1;
-    letter-spacing: -0.04em;
-  }
-
-  .health-score span {
-    margin-top: 7px;
-    color: var(--muted);
-    font-size: 12px;
-  }
-
-  .health-track {
-    display: flex;
-    height: 9px;
-    overflow: hidden;
-    background: #eeeeeb;
-    border-radius: 3px;
-  }
-
-  .health-track span {
-    display: block;
-    height: 100%;
-  }
-
-  .health-active { background: #36b77b; }
-  .health-paused { background: #d8a24d; }
-
-  .health-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 16px;
-    margin-top: 12px;
-    color: #5f5f5a;
-    font-size: 12px;
-  }
-
-  .health-legend span {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .health-legend i {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-  }
-
-  .dot-active { background: #36b77b; }
-  .dot-paused { background: #d8a24d; }
-  .dot-other { background: #aaa9a4; }
-
-  .health-legend b {
-    color: #262624;
-  }
-
-  .health-footnote {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 20px;
-    padding: 9px 11px;
-    color: #4f6158;
-    background: #f5f8f5;
-    border-left: 3px solid #47a476;
-    font-size: 12px;
-  }
-
-  .host-compact-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 14px;
-    margin-top: 16px;
-    padding: 10px 12px;
-    background: #f8f8f6;
-    border: 1px solid var(--soft-border);
-    border-radius: 5px;
-    color: #3d3d3a;
-    font-size: 12.5px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-
-  .host-compact-row span {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .system-panel dl {
-    margin: 12px 0 0;
-  }
-
-  .system-panel dl > div {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 36px;
-    gap: 12px;
-    border-bottom: 1px solid var(--soft-border);
-  }
-
-  .system-panel dt {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    color: #5e5e5a;
-    font-size: 12px;
-  }
-
-  .system-panel dd {
-    margin: 0;
-    color: #282825;
-    font-size: 12.5px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .system-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    margin-top: 14px;
-    color: #286c4e;
-    font-size: 12.5px;
-    font-weight: 650;
-    text-decoration: none;
-  }
-
-  .projects-heading {
-    align-items: center;
-    padding: 16px 20px 14px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .projects-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .status-pills {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 3px;
-    background: #f4f4f1;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-  }
-
-  .status-pills button {
-    padding: 4px 10px;
-    color: #5e5e5a;
-    background: transparent;
-    border: 0;
-    border-radius: 4px;
-    font-size: 12px;
-    font-weight: 550;
-  }
-
-  .status-pills button.active {
-    color: #1c1c1c;
-    background: #ffffff;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-  }
-
-  .project-count {
-    color: #6b6b66;
-    font-size: 12px;
-    font-weight: 500;
-  }
-
-  .table-wrap {
-    width: 100%;
-    overflow-x: auto;
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    table-layout: fixed;
-  }
-
-  th {
-    height: 38px;
-    padding: 0 14px;
-    color: #64645f;
-    background: #f8f8f7;
-    border-bottom: 1px solid var(--border);
-    font-size: 11px;
-    font-weight: 650;
-    letter-spacing: 0.05em;
-    text-align: left;
-    text-transform: uppercase;
-  }
-
-  th:nth-child(1) { width: 24%; }
-  th:nth-child(2) { width: 13%; }
-  th:nth-child(3) { width: 26%; }
-  th:nth-child(4) { width: 12%; }
-  th:nth-child(5) { width: 19%; }
-  th:nth-child(6) { width: 48px; }
-
-  td {
-    height: 62px;
-    padding: 8px 14px;
-    color: #464642;
-    border-bottom: 1px solid var(--soft-border);
-    font-size: 12.5px;
-  }
-
-  tbody tr:last-child td {
-    border-bottom: 0;
-  }
-
-  tbody tr:hover {
-    background: #fafbf9;
-  }
-
-  .project-identity {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-    gap: 10px;
-    color: inherit;
-    text-decoration: none;
-  }
-
-  .project-mark {
-    display: grid;
-    place-items: center;
-    width: 34px;
-    height: 34px;
-    flex: 0 0 34px;
-    color: #286c4e;
-    background: #ebf5ef;
-    border: 1px solid #cae3d5;
-    border-radius: 5px;
-    font-size: 13px;
-    font-weight: 700;
-  }
-
-  .project-identity > span:last-child {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-  }
-
-  .project-identity strong {
-    overflow: hidden;
-    color: #222220;
-    font-size: 13px;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .project-identity small {
-    margin-top: 2px;
-    overflow: hidden;
-    color: #70706b;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
-    line-height: 1.3;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .quick-jump-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .quick-jump-group a {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px 8px;
-    color: #3a3a36;
-    background: #f5f5f3;
-    border: 1px solid #e2e2de;
-    border-radius: 4px;
-    font-size: 11.5px;
-    font-weight: 550;
-    text-decoration: none;
-  }
-
-  .quick-jump-group a:hover {
-    color: #1f6247;
-    background: #eaf5ef;
-    border-color: #b7dec9;
-  }
-
-  .timestamp-cell {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11.5px;
-    color: #6b6b66;
-  }
-
-  .status-pill {
-    display: inline-flex;
-    align-items: center;
-    min-height: 24px;
-    padding: 0 9px;
-    border: 1px solid;
-    border-radius: 999px;
-    font-size: 11.5px;
-    font-weight: 600;
-    text-transform: capitalize;
-  }
-
-  .status-active { color: #226846; background: #eaf6ef; border-color: #c6e5d3; }
-  .status-paused { color: #8b6324; background: #fbf4e6; border-color: #ead8b7; }
-  .status-other { color: #666661; background: #f2f2f0; border-color: #d9d9d5; }
-
-  .open-cell {
-    text-align: right;
-  }
-
-  .open-cell a {
-    display: inline-grid;
-    place-items: center;
-    width: 30px;
-    height: 30px;
-    color: #5e5e5a;
-    border-radius: 4px;
-  }
-
-  .open-cell a:hover {
-    color: #246b4c;
-    background: #eef6f1;
-  }
-
-  .empty-state {
-    display: flex;
-    align-items: center;
-    flex-direction: column;
-    padding: 44px 20px;
-    color: #6b6b66;
-    text-align: center;
-  }
-
-  .empty-state :global(svg) {
-    margin-bottom: 10px;
-    color: #9e9e99;
-  }
-
-  .empty-state strong {
-    color: #2e2e2b;
-    font-size: 14px;
-  }
-
-  .empty-state p {
-    margin: 6px 0 14px;
-    font-size: 12.5px;
-  }
-
-  .text-button {
-    padding: 0 12px;
-    color: #246b4c;
-    background: #f4f8f5;
-    border: 1px solid #c8dfd2;
-  }
-
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
-  }
-
-  @keyframes spin {
-    to { transform: rotate(360deg); }
-  }
-
-  @media (max-width: 1080px) {
-    .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .overview-grid { grid-template-columns: 1fr; }
-  }
-
-  @media (max-width: 800px) {
-    .console-shell { display: block; }
-
-    .console-sidebar {
-      position: relative;
-      z-index: 30;
-      width: 100%;
-      height: auto;
-      min-height: 0;
-      padding: 10px 12px;
-      border-right: 0;
-      border-bottom: 1px solid #30302f;
-    }
-
-    .brand-lockup { padding: 1px 3px 9px; }
-    .brand-symbol { width: 29px; height: 29px; }
-    .brand-lockup small { display: none; }
-
-    .sidebar-nav {
-      flex-direction: row;
-      overflow-x: auto;
-      scrollbar-width: none;
-    }
-
-    .sidebar-nav::-webkit-scrollbar { display: none; }
-    .sidebar-nav a { width: auto; flex: 0 0 auto; min-height: 32px; padding: 0 9px; }
-    .sidebar-nav a.active::before { display: none; }
-    .sidebar-spacer, .workspace-strip { display: none; }
-
-    .topbar {
-      position: relative;
-      align-items: stretch;
-      flex-direction: column;
-      gap: 9px;
-      padding: 11px 15px;
-    }
-
-    .topbar-actions { width: 100%; flex-wrap: wrap; }
-    .search-field { grid-template-columns: auto minmax(0, 1fr); flex: 1; }
-    .search-field kbd { display: none; }
-    .console-canvas { padding: 24px 15px 40px; }
-  }
-
-  @media (max-width: 620px) {
-    .stats-grid { grid-template-columns: 1fr; }
-
-    .page-intro { align-items: flex-start; flex-direction: column; gap: 12px; }
-    .health-summary { grid-template-columns: 1fr; gap: 17px; }
-    .health-score { padding: 0 0 15px; border-right: 0; border-bottom: 1px solid var(--soft-border); }
-
-    table,
-    tbody,
-    tr,
-    td {
-      display: block;
-      width: 100%;
-    }
-
-    thead { display: none; }
-
-    tr {
-      padding: 13px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    td {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      height: auto;
-      min-height: 32px;
-      padding: 4px 0;
-      border: 0;
-      text-align: right;
-    }
-
-    td::before {
-      content: attr(data-label);
-      margin-right: 14px;
-      color: #6e6e69;
-      font-size: 11px;
-      font-weight: 650;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-    }
-
-    td:first-child { padding: 0 0 8px; }
-    td:first-child::before, .open-cell::before { display: none; }
-    .project-identity { width: 100%; text-align: left; }
-    .open-cell { justify-content: flex-end; }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation: none !important; transition: none !important; }
-  }
-</style>

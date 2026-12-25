@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
   import { onMount } from "svelte";
   import { apiClient } from "$lib/api";
   import { Save, RefreshCw, Bot, Key, Globe, Cpu, CheckCircle, AlertTriangle, Terminal, Trash2, Shield } from "lucide-svelte";
@@ -193,7 +195,7 @@
   <!-- Header -->
   <div>
     <h2 class="text-2xl font-bold flex items-center gap-3">
-      <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-brand to-purple-600 flex items-center justify-center shadow-lg">
+      <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-primary to-purple-600 flex items-center justify-center shadow-lg">
         <Bot size={20} class="text-white" />
       </div>
       {$t("PlatformSettings.ai_service_settings")}
@@ -217,7 +219,7 @@
         {#each PROVIDERS as p}
           <button
             onclick={() => applyPreset(p)}
-            class="px-4 py-2 text-xs font-medium rounded-xl border transition-all hover:border-brand hover:bg-brand/5 hover:text-brand hover:shadow-sm {aiApiBase === p.base ? 'border-brand bg-brand/10 text-brand shadow-sm' : 'bg-card text-muted-foreground'}"
+            class="px-4 py-2 text-xs font-medium rounded-xl border transition-all hover:border-primary hover:bg-primary/5 hover:text-primary hover:shadow-sm {aiApiBase === p.base ? 'border-primary bg-primary/10 text-primary shadow-sm' : 'bg-card text-muted-foreground'}"
           >
             {$t("PlatformSettings.provider_" + p.labelEn.toLowerCase())}
           </button>
@@ -230,14 +232,13 @@
       <!-- API Base -->
       <div class="space-y-2">
         <label for="ai-api-base" class="flex items-center gap-2 text-sm font-semibold">
-          <Globe size={15} class="text-brand" /> {$t("PlatformSettings.api_base_url")}
+          <Globe size={15} class="text-primary" /> {$t("PlatformSettings.api_base_url")}
         </label>
-        <input
+        <Input
           id="ai-api-base"
           bind:value={aiApiBase}
-          class="w-full px-4 py-2.5 text-sm font-mono rounded-xl border bg-background focus:outline-none focus:ring-2 focus:ring-brand/50 transition-shadow"
-          placeholder="https://api.openai.com/v1"
-        />
+          class="w-full text-sm font-mono focus:ring-ring/50 transition-shadow"
+          placeholder="https://api.openai.com/v1" />
         <p class="text-[11px] text-muted-foreground">{$t("PlatformSettings.openaicompatible_chat_completions_base_url")}</p>
       </div>
 
@@ -246,13 +247,12 @@
         <label for="ai-api-key" class="flex items-center gap-2 text-sm font-semibold">
           <Key size={15} class="text-amber-500" /> {$t("PlatformSettings.api_key")}
         </label>
-        <input
+        <Input
           id="ai-api-key"
           type="password"
           bind:value={aiApiKey}
-          class="w-full px-4 py-2.5 text-sm font-mono rounded-xl border bg-background focus:outline-none focus:ring-2 focus:ring-brand/50 transition-shadow"
-          placeholder={aiApiKeyConfigured ? "******** (unchanged)" : "sk-..."}
-        />
+          class="w-full text-sm font-mono focus:ring-ring/50 transition-shadow"
+          placeholder={aiApiKeyConfigured ? "******** (unchanged)" : "sk-..."} />
         <p class="text-[11px] text-muted-foreground">{$t("PlatformSettings.keys_are_stored_only_in")}</p>
       </div>
 
@@ -261,23 +261,19 @@
         <label for="ai-model" class="flex items-center gap-2 text-sm font-semibold">
           <Cpu size={15} class="text-purple-500" /> {$t("PlatformSettings.default_model")}
         </label>
-        <input
+        <Input
           id="ai-model"
           bind:value={aiModel}
-          class="w-full px-4 py-2.5 text-sm font-mono rounded-xl border bg-background focus:outline-none focus:ring-2 focus:ring-brand/50 transition-shadow"
-          placeholder="gpt-4o-mini"
-        />
+          class="w-full text-sm font-mono focus:ring-ring/50 transition-shadow"
+          placeholder="gpt-4o-mini" />
         <p class="text-[11px] text-muted-foreground">{$t("PlatformSettings.model_identifier_used_by_the")}</p>
       </div>
     </div>
 
     <!-- Action buttons -->
     <div class="flex items-center gap-3">
-      <button
-        onclick={saveSettings}
-        disabled={saving}
-        class="flex items-center gap-2 px-6 py-2.5 text-sm font-semibold rounded-xl bg-brand text-white shadow-md hover:shadow-lg hover:brightness-110 transition-all disabled:opacity-50"
-      >
+      <Button type="button" onclick={saveSettings}
+        disabled={saving}>
         {#if saving}
           <RefreshCw size={16} class="animate-spin" />
         {:else if saveSuccess}
@@ -286,20 +282,17 @@
           <Save size={16} />
         {/if}
         {saveSuccess ? $t("PlatformSettings.saved") : $t("PlatformSettings.save_settings")}
-      </button>
+      </Button>
 
-      <button
-        onclick={testConnection}
-        disabled={testing || !aiApiBase}
-        class="flex items-center gap-2 px-6 py-2.5 text-sm font-semibold rounded-xl border hover:bg-muted/50 transition-all disabled:opacity-50"
-      >
+      <Button variant="outline" type="button" onclick={testConnection}
+        disabled={testing || !aiApiBase}>
         {#if testing}
           <RefreshCw size={16} class="animate-spin" />
         {:else}
           <Bot size={16} />
         {/if}
         {$t("PlatformSettings.test_connection")}
-      </button>
+      </Button>
     </div>
 
     <!-- Test Result -->
@@ -331,15 +324,12 @@
           {$t("PlatformSettings.cli_sessions_desc") || "查看并管理通过 `supacloud login` 或 `supacloud-admin login` 签发的长期访问会话，支持一键吊销。"}
         </p>
       </div>
-      <button
-        type="button"
+      <Button variant="outline" size="sm" type="button"
         onclick={loadCliSessions}
-        disabled={cliSessionsLoading}
-        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border hover:bg-muted/50 transition-all disabled:opacity-50"
-      >
+        disabled={cliSessionsLoading}>
         <RefreshCw size={14} class={cliSessionsLoading ? "animate-spin" : ""} />
         {$t("PlatformSettings.cli_sessions_refresh") || "刷新"}
-      </button>
+      </Button>
     </div>
 
     {#if cliSessionsError}

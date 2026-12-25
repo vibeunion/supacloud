@@ -61,13 +61,13 @@
   </div>
 
   {#if isLoading}
-    <div class="flex items-center justify-center py-16"><Loader2 size={24} class="animate-spin text-brand opacity-50" /></div>
+    <div class="flex items-center justify-center py-16"><Loader2 size={24} class="animate-spin text-primary opacity-50" /></div>
   {:else if records.length === 0}
     <div class="p-8 text-center text-muted-foreground text-xs">暂无部署记录</div>
   {:else}
     <div class="space-y-2">
       {#each records as rec}
-        <div class="rounded-xl border bg-card p-4 flex items-start gap-4 hover:border-brand/20 transition-all">
+        <div class="rounded-xl border bg-card p-4 flex items-start gap-4 hover:border-primary/20 transition-all">
           <div class="mt-1">
             {#if rec.status === "success"}<CheckCircle2 size={20} class="text-green-500" />
             {:else if rec.status === "building" || rec.status === "pending"}<Loader2 size={20} class="text-amber-500 animate-spin" />
@@ -83,7 +83,7 @@
                 <GitCommit size={10} />
                 <span class="font-mono">{rec.commit_sha.slice(0, 7)}</span>
                 {#if rec.commit_message}<span class="truncate max-w-64">— {rec.commit_message}</span>{/if}
-                {#if rec.branch}<span class="px-1 py-0.5 rounded bg-brand/10 text-brand text-[9px]">{rec.branch}</span>{/if}
+                {#if rec.branch}<span class="px-1 py-0.5 rounded bg-primary/10 text-primary text-[9px]">{rec.branch}</span>{/if}
               </div>
             {/if}
             <div class="flex items-center gap-3 text-[10px] text-muted-foreground mt-1">

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { useList, useCustomMutation } from "$lib/admin/unsafe";
   import { Loader2, Package, Download, RefreshCw, AlertTriangle } from "lucide-svelte";
   import { t } from "svelte-i18n";
@@ -131,17 +132,17 @@
         <button
           onclick={() => installExt(ext.name)}
           disabled={actionTarget === ext.name}
-          class="flex flex-col items-start gap-1 p-3 rounded-lg border hover:border-brand/40 hover:bg-brand/5 transition-all text-left disabled:opacity-50"
+          class="flex flex-col items-start gap-1 p-3 rounded-lg border hover:border-primary/40 hover:bg-primary/5 transition-all text-left disabled:opacity-50"
         >
           <div class="flex items-center gap-2">
-            <Package size={14} class="text-brand" />
+            <Package size={14} class="text-primary" />
             <span class="text-xs font-bold">{ext.name}</span>
           </div>
           <span class="text-[10px] text-muted-foreground">{ext.desc()}</span>
           {#if actionTarget === ext.name}
-            <Loader2 size={12} class="animate-spin text-brand mt-1" />
+            <Loader2 size={12} class="animate-spin text-primary mt-1" />
           {:else}
-            <span class="text-[9px] text-brand font-semibold mt-1 flex items-center gap-1"><Download size={10} /> {$t("PlatformExtensions.install")}</span>
+            <span class="text-[9px] text-primary font-semibold mt-1 flex items-center gap-1"><Download size={10} /> {$t("PlatformExtensions.install")}</span>
           {/if}
         </button>
       {/each}
@@ -158,37 +159,37 @@
       count={filtered.length}
       stickyActions
     >
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted border-b sticky top-0 z-10">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("PlatformExtensions.package")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformExtensions.version")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformExtensions.status")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformExtensions.description")}</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground text-right">{$t("PlatformExtensions.actions")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted border-b sticky top-0 z-10">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("PlatformExtensions.package")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformExtensions.version")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformExtensions.status")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("PlatformExtensions.description")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground text-right">{$t("PlatformExtensions.actions")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20">
             {#each filtered as ext}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5 font-mono font-medium">{ext.name}</td>
-                <td class="px-3 py-2.5 font-mono text-muted-foreground">{ext.version}</td>
-                <td class="px-3 py-2.5">
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-4 py-2.5 font-mono font-medium">{ext.name}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground">{ext.version}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5">
                   <StatusBadge status={ext.status === "installed" ? "success" : "neutral"} label={ext.status} />
-                </td>
-                <td class="px-3 py-2.5 text-muted-foreground max-w-xs truncate">{normalizeExtensionDescription(ext.description)}</td>
-                <td class="px-4 py-2.5 text-right">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-muted-foreground max-w-xs truncate">{normalizeExtensionDescription(ext.description)}</Table.Cell>
+                <Table.Cell class="px-4 py-2.5 text-right">
                   <RowActions maxVisible={1} actions={[{
                     label: $t("PlatformExtensions.uninstall"),
                     variant: "destructive",
                     onclick: () => removeExt(ext.name),
                     disabled: actionTarget === ext.name,
                   }]} />
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
     </DataTableShell>
   {/if}
 </PagePattern>

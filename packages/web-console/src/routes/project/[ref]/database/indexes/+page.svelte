@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -105,7 +106,7 @@
 >
   {#snippet actions()}
     {#if !isLoading}
-      <span class="px-2.5 py-1 rounded-full bg-brand/10 text-brand text-xs font-bold">{indexes.length}</span>
+      <span class="px-2.5 py-1 rounded-full bg-primary/10 text-primary text-xs font-bold">{indexes.length}</span>
     {/if}
   {/snippet}
   {#snippet toolbar()}
@@ -120,45 +121,45 @@
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
       <div class="overflow-auto">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Indexes.name")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Indexes.table")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Indexes.type")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Indexes.unique")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-right">{$t("Indexes.size")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-right">{$t("Indexes.scans")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Indexes.name")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Indexes.table")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Indexes.type")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Indexes.unique")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-right">{$t("Indexes.size")}</Table.Head>
+              <Table.Head class="px-3 py-2.5 font-semibold text-muted-foreground text-right">{$t("Indexes.scans")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20">
             {#each filteredIndexes as idx}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5">
+              <Table.Row class="hover:bg-muted/10 transition-colors">
+                <Table.Cell class="px-4 py-2.5">
                   <div class="flex items-center gap-2">
                     <Hash size={13} class="text-muted-foreground/50" />
                     <span class="font-mono font-medium text-[11px]">{idx.indexname}</span>
                   </div>
-                </td>
-                <td class="px-3 py-2.5 font-mono text-muted-foreground">{idx.tablename}</td>
-                <td class="px-3 py-2.5">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground">{idx.tablename}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5">
                   <span title={idx.am_name} class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-muted text-muted-foreground">{indexTypeLabel(idx.am_name)}</span>
-                </td>
-                <td class="px-3 py-2.5 text-center">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-center">
                   {#if idx.is_unique}
                     <Check size={13} class="inline text-green-500" />
                   {:else}
                     <X size={13} class="inline text-muted-foreground/30" />
                   {/if}
-                </td>
-                <td class="px-3 py-2.5 text-right font-mono tabular-nums text-muted-foreground">{idx.idx_size}</td>
-                <td class="px-3 py-2.5 text-right">
+                </Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-right font-mono tabular-nums text-muted-foreground">{idx.idx_size}</Table.Cell>
+                <Table.Cell class="px-3 py-2.5 text-right">
                   <span class="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums {getScanColor(idx.idx_scan)}">{Number(idx.idx_scan).toLocaleString()}</span>
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </div>
   {/if}

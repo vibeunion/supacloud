@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -81,7 +82,7 @@
   <div class="flex-1 rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
     {#if isLoading}
       <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-        <Loader2 size={32} class="animate-spin text-brand opacity-50" />
+        <Loader2 size={32} class="animate-spin text-primary opacity-50" />
         <p class="text-xs font-mono uppercase tracking-widest">{$t("DatabaseSettings.loading")}</p>
       </div>
     {:else if settings.length === 0}
@@ -91,31 +92,31 @@
       </div>
     {:else}
       <div class="overflow-auto max-h-[70vh]">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("DatabaseSettings.parameter")}</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground text-right">{$t("DatabaseSettings.value")}</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("DatabaseSettings.category")}</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("DatabaseSettings.description")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20 font-mono">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("DatabaseSettings.parameter")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground text-right">{$t("DatabaseSettings.value")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("DatabaseSettings.category")}</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("DatabaseSettings.description")}</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20 font-mono">
             {#each settings as s}
-              {@const CatIcon = getCategoryIcon(s.category)}
-              <tr class="hover:bg-muted/5 transition-colors">
-                <td class="px-4 py-2.5 font-semibold text-[11px]">{s.name}</td>
-                <td class="px-4 py-2.5 text-right">
-                  <span class="px-2 py-0.5 rounded bg-brand/10 text-brand font-bold text-[11px]">{s.setting}{s.unit ? ` ${s.unit}` : ''}</span>
-                </td>
-                <td class="px-4 py-2.5">
+              {let CatIcon = $derived(getCategoryIcon(s.category))}
+              <Table.Row class="hover:bg-muted/5 transition-colors">
+                <Table.Cell class="px-4 py-2.5 font-semibold text-[11px]">{s.name}</Table.Cell>
+                <Table.Cell class="px-4 py-2.5 text-right">
+                  <span class="px-2 py-0.5 rounded bg-primary/10 text-primary font-bold text-[11px]">{s.setting}{s.unit ? ` ${s.unit}` : ''}</span>
+                </Table.Cell>
+                <Table.Cell class="px-4 py-2.5">
                   <span title={s.category} class="px-1.5 py-0.5 rounded text-[9px] text-muted-foreground bg-muted/50">{categoryLabel(s.category)}</span>
-                </td>
-                <td class="px-4 py-2.5 text-muted-foreground text-[10px] max-w-xs truncate" title={s.description}>{friendlyDescription(s)}</td>
-              </tr>
+                </Table.Cell>
+                <Table.Cell class="px-4 py-2.5 text-muted-foreground text-[10px] max-w-xs truncate" title={s.description}>{friendlyDescription(s)}</Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     {/if}
   </div>

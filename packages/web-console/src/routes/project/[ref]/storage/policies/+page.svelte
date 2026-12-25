@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
 
   import { page } from "$app/state";
@@ -98,28 +99,28 @@
   {:else}
     <div class="rounded-xl border border-border/50 bg-background shadow-sm overflow-hidden">
       <div class="overflow-auto max-h-[65vh]">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/30 border-b sticky top-0">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">策略名</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">表</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">操作</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">类型</th>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">条件</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20 font-mono">
+        <Table.Root class="w-full text-left text-xs">
+          <Table.Header class="bg-muted/30 border-b sticky top-0">
+            <Table.Row>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">策略名</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">表</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">操作</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">类型</Table.Head>
+              <Table.Head class="px-4 py-2.5 font-semibold text-muted-foreground">条件</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body class="divide-y divide-border/20 font-mono">
             {#each filteredPolicies as policy}
-              <tr class="hover:bg-muted/5 transition-colors">
-                <td class="px-4 py-2.5 font-semibold text-[11px]">{policy.policyname}</td>
-                <td class="px-4 py-2.5 text-[11px]">storage.{policy.tablename}</td>
-                <td class="px-4 py-2.5"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold {getCmdColor(policy.cmd)}">{policy.cmd}</span></td>
-                <td class="px-4 py-2.5"><span class="px-1.5 py-0.5 rounded text-[9px] {policy.permissive === 'PERMISSIVE' ? 'text-green-600 bg-green-500/10' : 'text-red-600 bg-red-500/10'}">{policy.permissive}</span></td>
-                <td class="px-4 py-2.5 text-[10px] text-muted-foreground truncate max-w-xs" title={policy.qual}>{policy.qual || '-'}</td>
-              </tr>
+              <Table.Row class="hover:bg-muted/5 transition-colors">
+                <Table.Cell class="px-4 py-2.5 font-semibold text-[11px]">{policy.policyname}</Table.Cell>
+                <Table.Cell class="px-4 py-2.5 text-[11px]">storage.{policy.tablename}</Table.Cell>
+                <Table.Cell class="px-4 py-2.5"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold {getCmdColor(policy.cmd)}">{policy.cmd}</span></Table.Cell>
+                <Table.Cell class="px-4 py-2.5"><span class="px-1.5 py-0.5 rounded text-[9px] {policy.permissive === 'PERMISSIVE' ? 'text-green-600 bg-green-500/10' : 'text-red-600 bg-red-500/10'}">{policy.permissive}</span></Table.Cell>
+                <Table.Cell class="px-4 py-2.5 text-[10px] text-muted-foreground truncate max-w-xs" title={policy.qual}>{policy.qual || '-'}</Table.Cell>
+              </Table.Row>
             {/each}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table.Root>
       </div>
     </div>
   {/if}

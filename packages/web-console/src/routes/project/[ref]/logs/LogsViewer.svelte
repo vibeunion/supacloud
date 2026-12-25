@@ -1,4 +1,12 @@
 <script lang="ts">
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import DataState from "@svadmin/ui/components/content/DataState.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
+  import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
+  import StatusBadge from "@svadmin/ui/components/content/StatusBadge.svelte";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { onMount, untrack } from "svelte";
   import { apiClient } from "$lib/api";
   import { InvalidProjectLogsResponse, readProjectLogsResponse, type ProjectLogEntry } from "$lib/project-logs";
@@ -13,7 +21,7 @@
   import SqlAiAssistantDrawer from "$lib/components/SqlAiAssistantDrawer.svelte";
   import { formatTraceForAiDiagnosis } from "$lib/sql-ai-assistant";
   import { t } from "svelte-i18n";
-  import { Activity, AlertTriangle, Loader2, RefreshCw, Search, ScrollText } from "lucide-svelte";
+  import { Activity, RefreshCw, ScrollText } from "lucide-svelte";
 
   let {
     projectRef,
@@ -53,7 +61,7 @@
     { value: "realtime", labelKey: "ProjectLogs.service_realtime" },
     { value: "storage", labelKey: "ProjectLogs.service_storage" },
     { value: "database", labelKey: "ProjectLogs.service_database" },
-    { value: "functions", labelKey: "ProjectLogs.service_functions" }
+    { value: "functions", labelKey: "ProjectLogs.service_functions" },
   ];
   let visibleServiceIds = $state(services.map((service) => service.value));
 
@@ -63,6 +71,14 @@
     { value: "24h", labelKey: "ProjectLogs.range_24h", milliseconds: 24 * 60 * 60 * 1000 },
     { value: "7d", labelKey: "ProjectLogs.range_7d", milliseconds: 7 * 24 * 60 * 60 * 1000 },
   ];
+
+  const nonInfoCount = $derived(logs.filter((entry) => entry.severity !== "info").length);
+  const annotatedLogs = $derived(
+    logs.map((entry) => ({
+      entry,
+      traceMeta: extractTraceMetadata(entry),
+    })),
+  );
 
   async function fetchLogs() {
     if (!mounted) return;
@@ -85,7 +101,10 @@
         apiClient(`/v1/projects/${encodeURIComponent(ref)}/logs?${params.toString()}`, { signal: pending.signal }),
         apiClient(`/v1/projects/${encodeURIComponent(ref)}/logs/traces?${params.toString()}`, { signal: pending.signal }).catch(() => null),
       ]);
-      if (!current()) { void res.body?.cancel().catch(() => {}); return; }
+      if (!current()) {
+        void res.body?.cancel().catch(() => {});
+        return;
+      }
       if (!res.ok) {
         void res.body?.cancel().catch(() => {});
         throw new Error("Project log request failed");
@@ -120,95 +139,104 @@
   onMount(() => {
     mounted = true;
     void fetchLogs();
-    return () => { mounted = false; activeRequest?.abort(); };
+    return () => {
+      mounted = false;
+      activeRequest?.abort();
+    };
   });
 </script>
 
-<div class="h-full flex flex-col space-y-4">
+<div class="flex h-full flex-col space-y-4">
   <div class="flex flex-wrap items-center justify-between gap-3">
-    <div>
-      <h1 class="text-2xl font-bold flex items-center gap-2">
-        <ScrollText size={24} class="text-brand" />
-        {$t("Navigation.logs")}
-      </h1>
-    </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <div class="inline-flex rounded-lg border bg-background p-0.5 text-xs">
-        <button
-          type="button"
-          onclick={() => { viewMode = "logs"; }}
-          class="rounded-md px-2.5 py-1 font-medium transition-colors {viewMode === 'logs' ? 'bg-brand text-white' : 'text-muted-foreground hover:text-foreground'}"
-        >
-          {$t("TraceWaterfall.view_logs")}
-        </button>
-        <button
-          type="button"
-          onclick={() => { viewMode = "waterfall"; }}
-          class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors {viewMode === 'waterfall' ? 'bg-brand text-white' : 'text-muted-foreground hover:text-foreground'}"
-        >
-          <Activity size={12} />
-          {$t("TraceWaterfall.view_waterfall")} ({traceGroups.length})
-          {#if traceBackend !== "victorialogs_fallback"}
-            <span class="rounded bg-emerald-500/20 px-1 text-[10px]">{traceBackend}</span>
-          {/if}
-        </button>
-      </div>
-      <label class="relative">
-        <Search size={13} class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-        <input
-          bind:value={searchText}
-          onkeydown={(event) => event.key === "Enter" && void fetchLogs()}
-          aria-label={$t("ProjectLogs.search")}
-          placeholder={$t("ProjectLogs.search_placeholder")}
-          class="h-9 w-56 rounded-lg border bg-background pl-8 pr-3 text-xs"
-        />
-      </label>
-      <select
-        bind:value={selectedService}
-        onchange={() => void fetchLogs()}
-        aria-label={$t("ProjectLogs.service_filter")}
-        class="h-9 rounded-lg border bg-background px-3 text-xs"
-      >
-        {#each services as service (service.value)}
-          {#if visibleServiceIds.includes(service.value) || service.value === selectedService}
-            <option value={service.value} disabled={!visibleServiceIds.includes(service.value)}>{$t(service.labelKey)}</option>
-          {/if}
-        {/each}
-      </select>
-      <select bind:value={timeRange} onchange={() => void fetchLogs()} aria-label={$t("ProjectLogs.time_range")} class="h-9 rounded-lg border bg-background px-3 text-xs">
-        {#each timeRanges as range (range.value)}
-          <option value={range.value}>{$t(range.labelKey)}</option>
-        {/each}
-      </select>
+    <h1 class="flex items-center gap-2 text-2xl font-bold">
+      <ScrollText size={24} class="text-primary" />
+      {$t("Navigation.logs")}
+    </h1>
+    <div class="inline-flex rounded-lg border bg-background p-0.5 text-xs">
       <button
-        onclick={() => void fetchLogs()}
-        disabled={isLoading}
-        class="h-9 inline-flex items-center gap-2 rounded-lg border px-3 text-xs font-medium hover:bg-muted/50 disabled:opacity-50"
+        type="button"
+        onclick={() => { viewMode = "logs"; }}
+        class="rounded-md px-2.5 py-1 font-medium transition-colors {viewMode === 'logs' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}"
       >
-        <RefreshCw size={14} class={isLoading ? "animate-spin" : ""} />
-        {$t("Common.refresh")}
+        {$t("TraceWaterfall.view_logs")}
+      </button>
+      <button
+        type="button"
+        onclick={() => { viewMode = "waterfall"; }}
+        class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors {viewMode === 'waterfall' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}"
+      >
+        <Activity size={12} />
+        {$t("TraceWaterfall.view_waterfall")} ({traceGroups.length})
+        {#if traceBackend !== "victorialogs_fallback"}
+          <StatusBadge status="success" label={traceBackend} />
+        {/if}
       </button>
     </div>
   </div>
 
+  <div class="grid grid-cols-3 gap-3">
+    <MetricBlock label={$t("TraceWaterfall.view_logs")} value={logs.length} loading={isLoading && logs.length === 0} />
+    <MetricBlock label={$t("TraceWaterfall.view_waterfall")} value={traceGroups.length} loading={isLoading && logs.length === 0} />
+    <MetricBlock
+      label={$t("ProjectLogs.service_filter")}
+      value={nonInfoCount}
+      trendTone={nonInfoCount > 0 ? "warning" : "neutral"}
+      loading={isLoading && logs.length === 0}
+    />
+  </div>
+
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div onkeydown={(event) => { if (event.key === "Enter") void fetchLogs(); }}>
+    <FilterToolbar
+      bind:query={searchText}
+      placeholder={$t("ProjectLogs.search_placeholder")}
+      clearLabel={$t("ProjectLogs.search")}
+      onClear={() => void fetchLogs()}
+    >
+      {#snippet filters()}
+        <div class="flex flex-wrap items-center gap-2">
+          <NativeCustomizableSelect
+            bind:value={selectedService}
+            onchange={() => void fetchLogs()}
+            ariaLabel={$t("ProjectLogs.service_filter")}
+            options={services
+              .filter((service) => visibleServiceIds.includes(service.value) || service.value === selectedService)
+              .map((service) => ({
+                value: service.value,
+                label: $t(service.labelKey),
+                disabled: !visibleServiceIds.includes(service.value),
+              }))}
+            class="h-9 text-xs"
+          />
+          <NativeCustomizableSelect
+            bind:value={timeRange}
+            onchange={() => void fetchLogs()}
+            ariaLabel={$t("ProjectLogs.time_range")}
+            options={timeRanges.map((range) => ({ value: range.value, label: $t(range.labelKey) }))}
+            class="h-9 text-xs"
+          />
+        </div>
+      {/snippet}
+      {#snippet actions()}
+        <Button variant="outline" size="sm" type="button" onclick={() => void fetchLogs()} disabled={isLoading}>
+          <RefreshCw size={14} class={isLoading ? "animate-spin" : ""} />
+          {$t("Common.refresh")}
+        </Button>
+      {/snippet}
+    </FilterToolbar>
+  </div>
+
   {#if error}
-    <div role="alert" class="rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive flex items-start gap-2">
-      <AlertTriangle size={16} class="mt-0.5 shrink-0" />
-      <span>{error}</span>
+    <div role="alert">
+      <FeedbackNotice tone="danger" message={error} />
     </div>
   {/if}
 
-  <div class="flex-1 overflow-hidden rounded-lg border bg-card">
+  <DataPanel padding="none" class="flex-1 overflow-hidden">
     {#if isLoading && logs.length === 0}
-      <div class="h-full min-h-80 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-        <Loader2 size={28} class="animate-spin text-brand opacity-60" />
-        <p class="text-xs font-mono uppercase tracking-widest">{$t("ProjectLogs.loading")}</p>
-      </div>
+      <DataState state="loading" title={$t("ProjectLogs.loading")} class="m-6" />
     {:else if logs.length === 0 && traceGroups.length === 0 && !error}
-      <div class="h-full min-h-80 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-        <ScrollText size={36} class="opacity-30" />
-        <p class="text-sm">{$t("ProjectLogs.empty")}</p>
-      </div>
+      <DataState state={searchText.trim() ? "filtered-empty" : "empty"} title={$t("ProjectLogs.empty")} class="m-6" />
     {:else if viewMode === "waterfall"}
       <TraceWaterfall
         groups={traceGroups}
@@ -224,21 +252,23 @@
         }}
       />
     {:else}
-      <div class="h-full overflow-auto divide-y">
-        {#each logs as entry (entry.id)}
-          {@const traceMeta = extractTraceMetadata(entry)}
+      <div class="h-full divide-y overflow-auto">
+        {#each annotatedLogs as { entry, traceMeta } (entry.id)}
           <div class="grid min-w-0 grid-cols-1 gap-2 px-4 py-3 text-xs hover:bg-muted/30 md:grid-cols-[minmax(150px,220px)_minmax(110px,160px)_minmax(0,1fr)] md:gap-3">
-            <div class="font-mono text-muted-foreground break-words">{formatTimestamp(entry.timestamp)}</div>
+            <div class="break-words font-mono text-muted-foreground">{formatTimestamp(entry.timestamp)}</div>
             <div class="flex min-w-0 flex-wrap items-start gap-2">
-              <span class="min-w-0 rounded bg-muted px-2 py-0.5 font-mono uppercase text-[10px] break-all">{entry.service}</span>
+              <span class="min-w-0 break-all rounded bg-muted px-2 py-0.5 font-mono text-[10px] uppercase">{entry.service}</span>
               {#if entry.severity !== "info"}
-                <span class="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] uppercase text-amber-600">{entry.severity}</span>
+                <StatusBadge status="warning" label={entry.severity} />
               {/if}
               {#if traceMeta}
                 <button
                   type="button"
-                  onclick={() => { searchText = traceMeta.traceId; viewMode = "waterfall"; }}
-                  class="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-[10px] text-brand hover:bg-brand/20"
+                  onclick={() => {
+                    searchText = traceMeta.traceId;
+                    viewMode = "waterfall";
+                  }}
+                  class="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:bg-primary/20"
                   title={`trace: ${traceMeta.traceId}`}
                 >
                   trace:{traceMeta.traceId.slice(0, 8)}
@@ -250,7 +280,8 @@
         {/each}
       </div>
     {/if}
-  </div>
+  </DataPanel>
+
   <SqlAiAssistantDrawer
     bind:open={aiDrawerOpen}
     {projectRef}

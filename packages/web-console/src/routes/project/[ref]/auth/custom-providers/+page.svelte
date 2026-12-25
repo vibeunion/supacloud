@@ -1,10 +1,21 @@
 <script lang="ts">
+  import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
+  import AutoTable from "@svadmin/ui/components/AutoTable.svelte";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import StatusBadge from "@svadmin/ui/components/content/StatusBadge.svelte";
+  import ProForm from "@svadmin/ui/components/pro-form/ProForm.svelte";
+  import ProFormText from "@svadmin/ui/components/pro-form/ProFormText.svelte";
+  import ProFormPassword from "@svadmin/ui/components/pro-form/ProFormPassword.svelte";
+  import ProFormSelect from "@svadmin/ui/components/pro-form/ProFormSelect.svelte";
+  import ProFormSwitch from "@svadmin/ui/components/pro-form/ProFormSwitch.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { apiClient } from "$lib/api";
   import { t } from "svelte-i18n";
   import { KeyRound, Loader2, Pencil, Plus, Save, Trash2, X } from "lucide-svelte";
   import { toast } from "svelte-sonner";
+  import type { FieldDefinition } from "@svadmin/core";
 
   type Provider = {
     id?: string;
@@ -40,8 +51,16 @@
   let enabled = $state(true);
   let pkceEnabled = $state(true);
 
+  const fieldDefs = $derived<FieldDefinition[]>([
+    { key: "name", label: $t("CustomProviders.display_name"), type: "text", sortable: true },
+    { key: "provider_type", label: $t("CustomProviders.protocol"), type: "text" },
+    { key: "identifier", label: $t("CustomProviders.identifier"), type: "code" },
+    { key: "client_id", label: "Client ID", type: "code" },
+    { key: "enabled", label: $t("CustomProviders.enabled"), type: "boolean" },
+  ]);
+
   function record(value: unknown): Record<string, unknown> {
-    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
   }
 
   async function responseMessage(response: Response, fallback: string): Promise<string> {
@@ -55,7 +74,7 @@
       const response = await apiClient(`/v1/projects/${projectRef}/auth/custom-providers`);
       if (!response.ok) throw new Error(await responseMessage(response, $t("CustomProviders.load_failed")));
       const payload = record(await response.json());
-      providers = Array.isArray(payload.providers) ? payload.providers as Provider[] : [];
+      providers = Array.isArray(payload.providers) ? (payload.providers as Provider[]) : [];
     } catch (error: unknown) {
       toast.error(error instanceof Error ? error.message : $t("CustomProviders.load_failed"));
     } finally {
@@ -118,11 +137,13 @@
     };
     if (clientSecret) body.client_secret = clientSecret;
     if (providerType === "oidc") body.issuer = issuer.trim();
-    else Object.assign(body, {
-      authorization_url: authorizationUrl.trim(),
-      token_url: tokenUrl.trim(),
-      userinfo_url: userinfoUrl.trim(),
-    });
+    else {
+      Object.assign(body, {
+        authorization_url: authorizationUrl.trim(),
+        token_url: tokenUrl.trim(),
+        userinfo_url: userinfoUrl.trim(),
+      });
+    }
     return body;
   }
 
@@ -170,86 +191,165 @@
   onMount(() => { void loadProviders(); });
 </script>
 
-<div class="h-full flex flex-col space-y-4">
-  <div class="flex items-center justify-between gap-4">
-    <div>
-      <h1 class="text-2xl font-bold">{$t("CustomProviders.title")}</h1>
-      <p class="text-sm text-muted-foreground mt-1">{$t("CustomProviders.subtitle")}</p>
+{#snippet protocolCell({ value }: { value: unknown; record: Record<string, unknown> })}
+    <span class="rounded bg-muted px-2 py-0.5 font-mono text-[10px] uppercase">{String(value ?? "")}</span>
+  {/snippet}
+
+{#snippet statusCell({ value }: { value: unknown; record: Record<string, unknown> })}
+    <StatusBadge
+      status={value ? "success" : "neutral"}
+      label={value ? $t("CustomProviders.enabled") : "Disabled"}
+    />
+  {/snippet}
+
+{#snippet providerRowActions({ record: row }: { record: Record<string, unknown>; id: string | number })}
+    {let provider = $derived(row as unknown as Provider)}
+    <div class="flex items-center justify-end gap-1">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        type="button"
+        onclick={() => openEdit(provider)}
+        aria-label={$t("CustomProviders.edit_aria", { values: { name: provider.name } })}
+      >
+        <Pencil size={14} />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        type="button"
+        onclick={() => void deleteProvider(provider)}
+        aria-label={$t("CustomProviders.delete_aria", { values: { name: provider.name } })}
+      >
+        <Trash2 size={14} class="text-destructive" />
+      </Button>
     </div>
-    <button onclick={openCreate} class="flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white">
-      <Plus size={14} /> {$t("CustomProviders.create")}
-    </button>
-  </div>
+  {/snippet}
+
+{#snippet providerEmpty()}
+    <div class="flex flex-col items-center gap-3 py-16 text-muted-foreground">
+      <KeyRound size={32} class="opacity-30" />
+      <p class="text-sm">{$t("CustomProviders.empty")}</p>
+    </div>
+  {/snippet}
+
+<PagePattern
+  kind="list"
+  title={$t("CustomProviders.title")}
+  description={$t("CustomProviders.subtitle")}
+  state={loading && providers.length === 0 ? "loading" : "ready"}
+>
+  {#snippet actions()}
+    <Button type="button" size="sm" onclick={openCreate}>
+      <Plus size={14} />
+      {$t("CustomProviders.create")}
+    </Button>
+  {/snippet}
 
   {#if showForm}
-    <div class="rounded-xl border bg-card p-5 space-y-4">
-      <div class="flex items-center justify-between">
-        <h2 class="font-semibold">{editingIdentifier ? $t("CustomProviders.edit_title", { values: { identifier: editingIdentifier } }) : $t("CustomProviders.new_title")}</h2>
-        <button onclick={() => { showForm = false; resetForm(); }} class="rounded p-1 text-muted-foreground hover:bg-muted"><X size={16} /></button>
-      </div>
-      <div class="grid gap-4 md:grid-cols-2">
-        <label class="text-xs font-medium space-y-1">{$t("CustomProviders.protocol")}
-          <select bind:value={providerType} disabled={Boolean(editingIdentifier)} class="w-full rounded-lg border bg-background px-3 py-2">
-            <option value="oidc">OpenID Connect</option><option value="oauth2">OAuth 2.0</option>
-          </select>
-        </label>
-        <label class="text-xs font-medium space-y-1">{$t("CustomProviders.identifier")}
-          <input bind:value={identifier} disabled={Boolean(editingIdentifier)} placeholder="custom:workos" class="w-full rounded-lg border bg-muted/20 px-3 py-2 font-mono" />
-        </label>
-        <label class="text-xs font-medium space-y-1">{$t("CustomProviders.display_name")}
-          <input bind:value={name} placeholder="WorkOS" class="w-full rounded-lg border bg-muted/20 px-3 py-2" />
-        </label>
-        <label class="text-xs font-medium space-y-1">Client ID
-          <input bind:value={clientId} class="w-full rounded-lg border bg-muted/20 px-3 py-2 font-mono" />
-        </label>
-        <label class="text-xs font-medium space-y-1">Client Secret {editingIdentifier ? $t("CustomProviders.keep_existing_hint") : ""}
-          <input type="password" bind:value={clientSecret} class="w-full rounded-lg border bg-muted/20 px-3 py-2 font-mono" />
-        </label>
-        <label class="text-xs font-medium space-y-1">{$t("CustomProviders.scopes")}
-          <input bind:value={scopesText} class="w-full rounded-lg border bg-muted/20 px-3 py-2 font-mono" />
-        </label>
+    <DataPanel
+      title={editingIdentifier
+        ? $t("CustomProviders.edit_title", { values: { identifier: editingIdentifier } })
+        : $t("CustomProviders.new_title")}
+    >
+      {#snippet actions()}
+        <Button variant="ghost" size="icon-sm" type="button" onclick={() => { showForm = false; resetForm(); }}>
+          <X size={15} />
+        </Button>
+      {/snippet}
+
+      <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={() => void saveProvider()}>
+        <ProFormSelect
+          name="provider_type"
+          label={$t("CustomProviders.protocol")}
+          value={providerType}
+          onchange={(next) => { providerType = (next === "oauth2" ? "oauth2" : "oidc"); }}
+          disabled={Boolean(editingIdentifier)}
+          options={[
+            { value: "oidc", label: "OpenID Connect" },
+            { value: "oauth2", label: "OAuth 2.0" },
+          ]}
+          colProps={{ span: 12 }}
+        />
+        <ProFormText
+          name="identifier"
+          label={$t("CustomProviders.identifier")}
+          bind:value={identifier}
+          disabled={Boolean(editingIdentifier)}
+          placeholder="custom:workos"
+          required={true}
+          colProps={{ span: 12 }}
+        />
+        <ProFormText
+          name="name"
+          label={$t("CustomProviders.display_name")}
+          bind:value={name}
+          placeholder="WorkOS"
+          required={true}
+          colProps={{ span: 12 }}
+        />
+        <ProFormText
+          name="client_id"
+          label="Client ID"
+          bind:value={clientId}
+          required={true}
+          colProps={{ span: 12 }}
+        />
+        <ProFormPassword
+          name="client_secret"
+          label={`Client Secret ${editingIdentifier ? $t("CustomProviders.keep_existing_hint") : ""}`}
+          bind:value={clientSecret}
+          colProps={{ span: 12 }}
+        />
+        <ProFormText
+          name="scopes"
+          label={$t("CustomProviders.scopes")}
+          bind:value={scopesText}
+          colProps={{ span: 12 }}
+        />
         {#if providerType === "oidc"}
-          <label class="md:col-span-2 text-xs font-medium space-y-1">Issuer
-            <input bind:value={issuer} placeholder="https://id.example.com" class="w-full rounded-lg border bg-muted/20 px-3 py-2 font-mono" />
-          </label>
+          <ProFormText
+            name="issuer"
+            label="Issuer"
+            bind:value={issuer}
+            placeholder="https://id.example.com"
+            colProps={{ span: 24 }}
+          />
         {:else}
-          <label class="text-xs font-medium space-y-1">Authorization URL<input bind:value={authorizationUrl} class="w-full rounded-lg border bg-muted/20 px-3 py-2 font-mono" /></label>
-          <label class="text-xs font-medium space-y-1">Token URL<input bind:value={tokenUrl} class="w-full rounded-lg border bg-muted/20 px-3 py-2 font-mono" /></label>
-          <label class="md:col-span-2 text-xs font-medium space-y-1">UserInfo URL<input bind:value={userinfoUrl} class="w-full rounded-lg border bg-muted/20 px-3 py-2 font-mono" /></label>
+          <ProFormText name="authorization_url" label="Authorization URL" bind:value={authorizationUrl} colProps={{ span: 12 }} />
+          <ProFormText name="token_url" label="Token URL" bind:value={tokenUrl} colProps={{ span: 12 }} />
+          <ProFormText name="userinfo_url" label="UserInfo URL" bind:value={userinfoUrl} colProps={{ span: 24 }} />
         {/if}
-      </div>
-      <div class="flex items-center gap-6 text-xs">
-        <label class="flex items-center gap-2"><input type="checkbox" bind:checked={enabled} /> {$t("CustomProviders.enabled")}</label>
-        <label class="flex items-center gap-2"><input type="checkbox" bind:checked={pkceEnabled} /> PKCE</label>
-      </div>
-      <div class="flex justify-end">
-        <button onclick={saveProvider} disabled={saving} class="flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
-          {#if saving}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if} {$t("Common.save")}
-        </button>
-      </div>
-    </div>
+        <ProFormSwitch name="enabled" label={$t("CustomProviders.enabled")} bind:checked={enabled} colProps={{ span: 6 }} />
+        <ProFormSwitch name="pkce_enabled" label="PKCE" bind:checked={pkceEnabled} colProps={{ span: 6 }} />
+        <div class="col-span-full flex justify-end gap-2 pt-2">
+          <Button variant="outline" type="button" size="sm" onclick={() => { showForm = false; resetForm(); }}>
+            {$t("Common.cancel")}
+          </Button>
+          <Button type="submit" size="sm" disabled={saving}>
+            {#if saving}<Loader2 size={14} class="animate-spin" />{:else}<Save size={14} />{/if}
+            {$t("Common.save")}
+          </Button>
+        </div>
+      </ProForm>
+    </DataPanel>
   {/if}
 
-  <div class="rounded-xl border bg-card overflow-hidden">
-    {#if loading}
-      <div class="py-24 flex justify-center"><Loader2 class="animate-spin text-brand" /></div>
-    {:else if providers.length === 0}
-      <div class="py-20 flex flex-col items-center gap-3 text-muted-foreground"><KeyRound size={32} /><p class="text-sm">{$t("CustomProviders.empty")}</p></div>
-    {:else}
-      <div class="divide-y">
-        {#each providers as provider (provider.identifier)}
-          <div class="flex items-center justify-between gap-4 px-5 py-4">
-            <div class="min-w-0">
-              <div class="flex items-center gap-2"><span class="font-semibold">{provider.name}</span><span class="rounded bg-muted px-2 py-0.5 text-[10px] uppercase">{provider.provider_type}</span>{#if provider.enabled}<span class="text-xs text-green-600">{$t("CustomProviders.enabled")}</span>{/if}</div>
-              <p class="mt-1 truncate font-mono text-xs text-muted-foreground">{provider.identifier} · {provider.client_id}</p>
-            </div>
-            <div class="flex items-center gap-1">
-              <button onclick={() => openEdit(provider)} aria-label={$t("CustomProviders.edit_aria", { values: { name: provider.name } })} class="rounded p-2 text-muted-foreground hover:bg-muted"><Pencil size={14} /></button>
-              <button onclick={() => deleteProvider(provider)} aria-label={$t("CustomProviders.delete_aria", { values: { name: provider.name } })} class="rounded p-2 text-muted-foreground hover:bg-red-500/10 hover:text-red-600"><Trash2 size={14} /></button>
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
-  </div>
-</div>
+
+
+
+
+  <AutoTable
+    resourceName="custom-auth-providers"
+    primaryKey="identifier"
+    {fieldDefs}
+    dataSource={providers as unknown as Record<string, unknown>[]}
+    selectable={false}
+    syncWithLocation={false}
+    showHeader={false}
+    pagination={false}
+    columns={{ provider_type: protocolCell, enabled: statusCell }}
+    rowActions={providerRowActions}
+    emptyState={providerEmpty}
+  />
+</PagePattern>

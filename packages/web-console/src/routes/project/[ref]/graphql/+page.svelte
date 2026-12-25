@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import Textarea from "@svadmin/ui/components/ui/textarea/textarea.svelte";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { untrack } from "svelte";
@@ -212,7 +215,7 @@
 <div class="mx-auto max-w-7xl space-y-5">
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
-      <div class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-brand">
+      <div class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary">
         <Braces class="h-4 w-4" />
         {$t("GraphqlExplorer.eyebrow")}
       </div>
@@ -220,20 +223,17 @@
       <p class="mt-1 max-w-2xl text-sm text-muted-foreground">{$t("GraphqlExplorer.subtitle")}</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        onclick={togglePoliciesPanel}
-        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-2 text-xs font-semibold hover:bg-muted"
-      >
-        <ShieldCheck class="h-3.5 w-3.5 text-brand" />
+      <Button variant="outline" size="sm" type="button"
+        onclick={togglePoliciesPanel}>
+        <ShieldCheck class="h-3.5 w-3.5 text-primary" />
         {$t("GraphqlExplorer.policies_toggle")}
-      </button>
+      </Button>
       <button
         type="button"
         onclick={() => { showGovernance = !showGovernance; }}
         class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-2 text-xs font-semibold hover:bg-muted"
       >
-        <Shield class="h-3.5 w-3.5 text-brand" />
+        <Shield class="h-3.5 w-3.5 text-primary" />
         {$t("GraphqlExplorer.governance_toggle")}
         {#if governanceLoaded}
           <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">{governance.enabled ? $t("GraphqlExplorer.enabled") : $t("GraphqlExplorer.disabled")}</span>
@@ -258,7 +258,7 @@
         </div>
         <a
           href={resolve("/project/[ref]/database/role-matrix", { ref: projectRef ?? "" })}
-          class="text-xs font-semibold text-brand hover:underline"
+          class="text-xs font-semibold text-primary hover:underline"
         >
           {$t("GraphqlExplorer.open_role_matrix")}
         </a>
@@ -275,7 +275,7 @@
       {:else}
         <div class="grid gap-2 md:grid-cols-2">
           {#each tableReadAccess as item (item.table)}
-            {@const policies = tablePolicies[item.table] ?? []}
+            {let policies = $derived(tablePolicies[item.table] ?? [])}
             <div class="rounded-lg border bg-background p-3 space-y-2 text-xs">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="font-mono font-semibold">{item.table}</span>
@@ -349,7 +349,7 @@
         <button
           type="submit"
           disabled={governanceReadOnly || savingGovernance}
-          class="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50"
+          class="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50"
         >
           {#if savingGovernance}<Loader2 class="h-3.5 w-3.5 animate-spin" />{/if}
           {$t("GraphqlExplorer.save_governance")}
@@ -363,11 +363,11 @@
       <div class="flex items-center justify-between border-b px-4 py-3">
         <div class="text-sm font-semibold">Request</div>
         <div class="flex items-center gap-2">
-          <button class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs hover:bg-muted" onclick={reset} title="Reset">
+          <Button variant="outline" type="button" size="sm" onclick={reset} title="Reset">
             <RotateCcw class="h-3.5 w-3.5" />
             Reset
-          </button>
-          <button class="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50" onclick={execute} disabled={running || !projectRef}>
+          </Button>
+          <button class="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50" onclick={execute} disabled={running || !projectRef}>
             {#if running}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Play class="h-3.5 w-3.5" />{/if}
             Run
           </button>
@@ -376,15 +376,15 @@
       <div class="space-y-4 p-4">
         <label class="block">
           <span class="mb-1.5 block text-xs font-medium text-muted-foreground">Operation name</span>
-          <input bind:value={operationName} class="w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:border-brand" placeholder="Optional" />
+          <Input bind:value={operationName} class="w-full text-sm" placeholder="Optional" />
         </label>
         <label class="block">
           <span class="mb-1.5 block text-xs font-medium text-muted-foreground">Query</span>
-          <textarea bind:value={query} class="min-h-72 w-full resize-y rounded-md border bg-zinc-950 p-3 font-mono text-sm leading-6 text-zinc-100 outline-none focus:border-brand" spellcheck="false"></textarea>
+          <Textarea bind:value={query} class="min-h-72 w-full resize-y rounded-md border bg-zinc-950 p-3 font-mono text-sm leading-6 text-zinc-100 outline-none focus:border-primary" spellcheck={false} />
         </label>
         <label class="block">
           <span class="mb-1.5 block text-xs font-medium text-muted-foreground">Variables</span>
-          <textarea bind:value={variables} class="min-h-28 w-full resize-y rounded-md border bg-zinc-950 p-3 font-mono text-sm leading-6 text-zinc-100 outline-none focus:border-brand" spellcheck="false"></textarea>
+          <Textarea bind:value={variables} class="min-h-28 w-full resize-y rounded-md border bg-zinc-950 p-3 font-mono text-sm leading-6 text-zinc-100 outline-none focus:border-primary" spellcheck={false} />
         </label>
       </div>
     </section>
@@ -392,10 +392,10 @@
     <section class="overflow-hidden rounded-lg border bg-card">
       <div class="flex items-center justify-between border-b px-4 py-3">
         <div class="text-sm font-semibold">Response</div>
-        <button class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs hover:bg-muted disabled:opacity-50" onclick={copyResponse} disabled={!responseText} title="Copy">
+        <Button variant="outline" type="button" size="sm" onclick={copyResponse} disabled={!responseText} title="Copy">
           {#if copied}<Check class="h-3.5 w-3.5 text-emerald-600" />{:else}<Clipboard class="h-3.5 w-3.5" />{/if}
           Copy
-        </button>
+        </Button>
       </div>
       <div class="min-h-[38rem] bg-zinc-950 p-4">
         {#if error}

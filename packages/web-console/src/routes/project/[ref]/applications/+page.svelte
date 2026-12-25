@@ -525,10 +525,10 @@
               </div>
               <div class="flex items-center gap-2">
                 <div class="inline-flex rounded-md border bg-background p-0.5 text-xs">
-                  <button type="button" onclick={() => { topologyViewMode = "graph"; }} class="rounded px-2 py-1 {topologyViewMode === 'graph' ? 'bg-brand text-white' : 'text-muted-foreground hover:text-foreground'}">
+                  <button type="button" onclick={() => { topologyViewMode = "graph"; }} class="rounded px-2 py-1 {topologyViewMode === 'graph' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}">
                     {$t("Applications.topology_view_graph")}
                   </button>
-                  <button type="button" onclick={() => { topologyViewMode = "list"; }} class="rounded px-2 py-1 {topologyViewMode === 'list' ? 'bg-brand text-white' : 'text-muted-foreground hover:text-foreground'}">
+                  <button type="button" onclick={() => { topologyViewMode = "list"; }} class="rounded px-2 py-1 {topologyViewMode === 'list' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}">
                     {$t("Applications.topology_view_list")}
                   </button>
                 </div>
@@ -554,9 +554,9 @@
               <div class="space-y-1.5">
                 <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Applications.routes")}</div>
                 {#each development.context.routes as route (`topo-route:${route.method}:${route.path}`)}
-                  {@const key = `${route.method}:${route.path}`}
+                  {let key = $derived(`${route.method}:${route.path}`)}
                   <button type="button" onclick={() => { selectedTopologyNode = { kind: "route", key }; }}
-                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('route', key) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('route', key) ? 'border-primary bg-primary/10 text-primary' : 'bg-background hover:bg-muted'}">
                     {route.method} {route.path}
                   </button>
                 {/each}
@@ -564,16 +564,16 @@
               <div class="space-y-1.5">
                 <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Applications.commands")} / {$t("Applications.jobs")}</div>
                 {#each development.context.commands as cmd (`topo-cmd:${cmd.module}:${cmd.name}`)}
-                  {@const key = `${cmd.module}.${cmd.name}`}
+                  {let key = $derived(`${cmd.module}.${cmd.name}`)}
                   <button type="button" onclick={() => { selectedTopologyNode = { kind: "command", key }; }}
-                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('command', key) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('command', key) ? 'border-primary bg-primary/10 text-primary' : 'bg-background hover:bg-muted'}">
                     cmd: {cmd.name}
                   </button>
                 {/each}
                 {#each development.context.jobs as job (`topo-job:${job.module}:${job.name}`)}
-                  {@const key = `${job.module}.${job.name}`}
+                  {let key = $derived(`${job.module}.${job.name}`)}
                   <button type="button" onclick={() => { selectedTopologyNode = { kind: "job", key }; }}
-                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('job', key) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('job', key) ? 'border-primary bg-primary/10 text-primary' : 'bg-background hover:bg-muted'}">
                     job: {job.name}
                   </button>
                 {/each}
@@ -582,7 +582,7 @@
                 <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Applications.modules")}</div>
                 {#each development.context.modules as mod (`topo-mod:${mod.name}`)}
                   <button type="button" onclick={() => { selectedTopologyNode = { kind: "module", key: mod.name }; }}
-                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('module', mod.name) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('module', mod.name) ? 'border-primary bg-primary/10 text-primary' : 'bg-background hover:bg-muted'}">
                     {mod.name}
                   </button>
                 {/each}
@@ -591,7 +591,7 @@
                 <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Applications.resources")}</div>
                 {#each development.context.resources as res (`topo-res:${res.name}`)}
                   <button type="button" onclick={() => { selectedTopologyNode = { kind: "resource", key: res.name }; }}
-                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('resource', res.name) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('resource', res.name) ? 'border-primary bg-primary/10 text-primary' : 'bg-background hover:bg-muted'}">
                     {res.name} ({res.kind})
                   </button>
                 {/each}
@@ -616,7 +616,7 @@
                   </Table.Header>
                   <Table.Body class="divide-y">
                     {#each development.context.routes as route (`${route.method}:${route.path}`)}
-                      {@const command = route.command ? development.context.commands.find(candidate => candidate.module === route.module && candidate.name === route.command) : undefined}
+                      {let command = $derived(route.command ? development.context.commands.find(candidate => candidate.module === route.module && candidate.name === route.command) : undefined)}
                       <Table.Row>
                         <Table.Cell class="p-2 font-mono">{route.method} {route.path}</Table.Cell>
                         <Table.Cell class="p-2">{route.command ?? "—"}</Table.Cell>

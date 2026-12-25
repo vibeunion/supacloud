@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
   import { apiClient } from "$lib/api";
   import { getProjectApiUrl } from "$lib/project-api-url";
 
@@ -153,42 +154,42 @@ const { error: delErr } = await supabase
     <button
       type="button"
       onclick={() => { activeTab = "introduction"; }}
-      class="px-4 py-2 text-xs font-medium border-b-2 transition-colors {activeTab === 'introduction' ? 'border-brand text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
+      class="px-4 py-2 text-xs font-medium border-b-2 transition-colors {activeTab === 'introduction' ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
     >
       {$t("ApiDocs.tab_introduction")}
     </button>
     <button
       type="button"
       onclick={() => { activeTab = "endpoints"; }}
-      class="px-4 py-2 text-xs font-medium border-b-2 transition-colors {activeTab === 'endpoints' ? 'border-brand text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
+      class="px-4 py-2 text-xs font-medium border-b-2 transition-colors {activeTab === 'endpoints' ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
     >
-      {$t("ApiDocs.tab_endpoints")} <span class="ml-1 px-1.5 py-0.5 rounded-full bg-brand/10 text-brand text-[10px]">{endpoints.length}</span>
+      {$t("ApiDocs.tab_endpoints")} <span class="ml-1 px-1.5 py-0.5 rounded-full bg-primary/10 text-primary text-[10px]">{endpoints.length}</span>
     </button>
   </div>
 
   {#if isLoading}
-    <div class="flex items-center justify-center py-24"><Loader2 size={32} class="animate-spin text-brand opacity-50" /></div>
+    <div class="flex items-center justify-center py-24"><Loader2 size={32} class="animate-spin text-primary opacity-50" /></div>
   {:else if activeTab === "introduction"}
     <div class="space-y-4 max-w-4xl pb-12">
       <!-- .env.local One-Click Copy + First Table -->
-      <div class="rounded-xl border border-brand/20 bg-brand/5 p-5 space-y-3">
+      <div class="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 class="text-sm font-semibold flex items-center gap-2"><Terminal size={14} class="text-brand" /> {$t("ApiDocs.env_title")}</h2>
+            <h2 class="text-sm font-semibold flex items-center gap-2"><Terminal size={14} class="text-primary" /> {$t("ApiDocs.env_title")}</h2>
             <p class="text-xs text-muted-foreground mt-0.5">{$t("ApiDocs.env_desc")}</p>
           </div>
           <div class="flex items-center gap-2">
             <a
               href={`/project/${projectRef}/sql?sql=${encodeURIComponent(starterTableSql)}&name=${encodeURIComponent("starter_items")}`}
-              class="inline-flex items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+              class="inline-flex items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40"
             >
-              <Table2 size={13} class="text-brand" />
+              <Table2 size={13} class="text-primary" />
               {$t("ApiDocs.create_first_table")}
             </a>
             <button
               type="button"
               onclick={() => copyToClipboard(envSnippet, "env")}
-              class="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-brand/90"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary/90"
             >
               {#if copiedField === "env"}<Check size={13} />{:else}<Copy size={13} />{/if}
               {$t("ApiDocs.env_copy")}
@@ -202,7 +203,7 @@ const { error: delErr } = await supabase
       <div class="rounded-xl border bg-card p-5 space-y-3">
         <h2 class="text-sm font-semibold flex items-center gap-2"><Globe size={14} /> {$t("ApiDocs.api_url_title")}</h2>
         <div class="flex items-center gap-2">
-          <code class="flex-1 p-2.5 rounded-lg bg-muted text-xs font-mono text-brand break-all">{apiUrl}</code>
+          <code class="flex-1 p-2.5 rounded-lg bg-muted text-xs font-mono text-primary break-all">{apiUrl}</code>
           <button type="button" onclick={() => copyToClipboard(apiUrl, "url")} class="px-3 py-2 rounded-lg border hover:bg-muted/50 transition-colors">
             {#if copiedField === "url"}<Check size={14} class="text-green-600" />{:else}<Copy size={14} />{/if}
           </button>
@@ -286,7 +287,7 @@ const supabase = createClient(
       <div class="rounded-xl border bg-card p-5 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 class="text-sm font-semibold flex items-center gap-2"><Terminal size={14} class="text-brand" /> {$t("ApiDocs.lite_title")}</h2>
+            <h2 class="text-sm font-semibold flex items-center gap-2"><Terminal size={14} class="text-primary" /> {$t("ApiDocs.lite_title")}</h2>
             <p class="mt-0.5 text-xs text-muted-foreground">{$t("ApiDocs.lite_desc")}</p>
           </div>
           <button
@@ -298,7 +299,7 @@ const supabase = createClient(
           </button>
         </div>
         {#if showLiteGuide}
-          {@const liteScript = `supacloud-standalone start\nsupacloud-standalone migrate\nbun run db:check\nbunx @supacloud/cli db plan --project-ref ${projectRef} --dir migrations`}
+          {let liteScript = $derived(`supacloud-standalone start\nsupacloud-standalone migrate\nbun run db:check\nbunx @supacloud/cli db plan --project-ref ${projectRef} --dir migrations`)}
           <div class="space-y-2">
             <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto leading-relaxed"><code>{liteScript}</code></pre>
             <button
@@ -320,13 +321,13 @@ const supabase = createClient(
         <div class="px-3 py-2 border-b bg-muted/20 text-xs font-semibold text-muted-foreground">{$t("ApiDocs.public_tables")}</div>
         <div class="flex-1 overflow-y-auto p-1.5 space-y-0.5">
           {#if loadingEndpoints}
-            <div class="flex items-center justify-center py-8"><Loader2 size={14} class="animate-spin text-brand opacity-50" /></div>
+            <div class="flex items-center justify-center py-8"><Loader2 size={14} class="animate-spin text-primary opacity-50" /></div>
           {:else}
             {#each endpoints as ep (ep.table_name)}
               <button
                 type="button"
                 onclick={() => { selectedEndpoint = ep; }}
-                class="w-full text-left px-3 py-2 rounded-md text-xs transition-colors {selectedEndpoint?.table_name === ep.table_name ? 'bg-brand/10 text-brand font-semibold' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}"
+                class="w-full text-left px-3 py-2 rounded-md text-xs transition-colors {selectedEndpoint?.table_name === ep.table_name ? 'bg-primary/10 text-primary font-semibold' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}"
               >
                 <Database size={10} class="inline mr-1.5 opacity-60" />{ep.table_name}
               </button>
@@ -363,26 +364,26 @@ const supabase = createClient(
             <div class="space-y-2">
               <h3 class="text-xs font-semibold text-muted-foreground uppercase">{$t("ApiDocs.columns_title")} ({selectedEndpoint.columns.length})</h3>
               <div class="overflow-x-auto">
-                <table class="w-full text-xs">
-                  <thead class="bg-muted/30">
-                    <tr>
-                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_name")}</th>
-                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_type")}</th>
-                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_nullable")}</th>
-                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_default")}</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-border/20 font-mono">
+                <Table.Root class="w-full text-xs">
+                  <Table.Header class="bg-muted/30">
+                    <Table.Row>
+                      <Table.Head class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_name")}</Table.Head>
+                      <Table.Head class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_type")}</Table.Head>
+                      <Table.Head class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_nullable")}</Table.Head>
+                      <Table.Head class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_default")}</Table.Head>
+                    </Table.Row>
+                  </Table.Header>
+                  <Table.Body class="divide-y divide-border/20 font-mono">
                     {#each selectedEndpoint.columns as col (col.name)}
-                      <tr class="hover:bg-muted/10">
-                        <td class="px-3 py-1.5 font-semibold">{col.name}</td>
-                        <td class="px-3 py-1.5 text-brand">{col.type}</td>
-                        <td class="px-3 py-1.5">{col.nullable ? "✓" : "✗"}</td>
-                        <td class="px-3 py-1.5 text-muted-foreground text-xs max-w-[200px] truncate">{col.default_val || "-"}</td>
-                      </tr>
+                      <Table.Row class="hover:bg-muted/10">
+                        <Table.Cell class="px-3 py-1.5 font-semibold">{col.name}</Table.Cell>
+                        <Table.Cell class="px-3 py-1.5 text-primary">{col.type}</Table.Cell>
+                        <Table.Cell class="px-3 py-1.5">{col.nullable ? "✓" : "✗"}</Table.Cell>
+                        <Table.Cell class="px-3 py-1.5 text-muted-foreground text-xs max-w-[200px] truncate">{col.default_val || "-"}</Table.Cell>
+                      </Table.Row>
                     {/each}
-                  </tbody>
-                </table>
+                  </Table.Body>
+                </Table.Root>
               </div>
             </div>
 
@@ -399,7 +400,7 @@ const supabase = createClient(
                     <button
                       type="button"
                       onclick={() => { snippetKind = opt.id; }}
-                      class="rounded-md px-2.5 py-1 text-xs font-medium {snippetKind === opt.id ? 'bg-brand text-white' : 'border bg-background hover:bg-muted'}"
+                      class="rounded-md px-2.5 py-1 text-xs font-medium {snippetKind === opt.id ? 'bg-primary text-primary-foreground' : 'border bg-background hover:bg-muted'}"
                     >
                       {opt.label}
                     </button>

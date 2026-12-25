@@ -19,7 +19,7 @@ describe("database metadata i18n", () => {
   test("filters enum types by search text and raw schema while retaining enum values", () => {
     expect(enumTypesSource).toContain("let schemaFilter = $state(\"all\")");
     expect(enumTypesSource).toContain("const filteredTypes = $derived");
-    expect(enumTypesSource).toContain('<select bind:value={schemaFilter}');
+    expect(enumTypesSource).toContain('bind:value={schemaFilter}');
     expect(enumTypesSource).toContain("{#each filteredTypes as typ}");
     expect(enumTypesSource).toContain('title={val}');
     expect(enumTypesSource).toContain('$t("EnumTypes.values_hint")');

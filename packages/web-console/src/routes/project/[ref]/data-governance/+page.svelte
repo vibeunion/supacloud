@@ -1,4 +1,9 @@
 <script lang="ts">
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
+  import Input from "@svadmin/ui/components/ui/input/input.svelte";
+  import Textarea from "@svadmin/ui/components/ui/textarea/textarea.svelte";
+  import * as Table from "@svadmin/ui/components/ui/table/index.js";
+  import NativeCustomizableSelect from "@svadmin/ui/components/NativeCustomizableSelect.svelte";
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
   import {
@@ -368,7 +373,7 @@
 <div class="mx-auto max-w-7xl space-y-5">
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
-      <div class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-brand">
+      <div class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary">
         <Shield class="h-4 w-4" />
         {$t("data_plane_governance.eyebrow")}
       </div>
@@ -376,39 +381,36 @@
       <p class="mt-1 max-w-3xl text-sm text-muted-foreground">{$t("data_plane_governance.subtitle")}</p>
     </div>
     {#if activeTab !== "preflight"}
-      <button
-        onclick={refreshCurrentTab}
-        disabled={outboxLoading || softLoading}
-        class="inline-flex items-center gap-2 rounded-lg border bg-background px-3 py-2 text-xs font-semibold hover:bg-muted disabled:opacity-50"
-      >
+      <Button variant="outline" type="button" size="sm" onclick={refreshCurrentTab}
+        disabled={outboxLoading || softLoading}>
         {#if outboxLoading || softLoading}
           <Loader2 class="h-3.5 w-3.5 animate-spin" />
         {:else}
           <RefreshCw class="h-3.5 w-3.5" />
         {/if}
         {$t("data_plane_governance.refresh")}
-      </button>
+      </Button>
     {/if}
   </div>
 
   <div class="flex flex-wrap gap-2 border-b pb-3">
     <button
       onclick={() => (activeTab = "outbox")}
-      class="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors {activeTab === 'outbox' ? 'bg-brand text-white' : 'border bg-card hover:bg-muted'}"
+      class="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors {activeTab === 'outbox' ? 'bg-primary text-primary-foreground' : 'border bg-card hover:bg-muted'}"
     >
       <Inbox class="h-3.5 w-3.5" />
       {$t("data_plane_governance.tab_outbox")}
     </button>
     <button
       onclick={() => (activeTab = "soft_delete")}
-      class="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors {activeTab === 'soft_delete' ? 'bg-brand text-white' : 'border bg-card hover:bg-muted'}"
+      class="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors {activeTab === 'soft_delete' ? 'bg-primary text-primary-foreground' : 'border bg-card hover:bg-muted'}"
     >
       <ArchiveRestore class="h-3.5 w-3.5" />
       {$t("data_plane_governance.tab_soft_delete")}
     </button>
     <button
       onclick={() => (activeTab = "preflight")}
-      class="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors {activeTab === 'preflight' ? 'bg-brand text-white' : 'border bg-card hover:bg-muted'}"
+      class="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors {activeTab === 'preflight' ? 'bg-primary text-primary-foreground' : 'border bg-card hover:bg-muted'}"
     >
       <FileDiff class="h-3.5 w-3.5" />
       {$t("data_plane_governance.tab_preflight")}
@@ -456,46 +458,44 @@
           <p class="px-4 py-10 text-center text-xs text-muted-foreground">{$t("data_plane_governance.no_outbox_tables")}</p>
         {:else}
           <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
-              <thead class="border-b bg-muted/30 text-muted-foreground">
-                <tr>
-                  <th class="px-4 py-2.5 font-semibold">{$t("data_plane_governance.queue_name")}</th>
-                  <th class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.pending_events")}</th>
-                  <th class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.delivered_events")}</th>
-                  <th class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.dlq_events")}</th>
-                  <th class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.oldest_pending")}</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-border/40">
+            <Table.Root class="w-full text-left text-xs">
+              <Table.Header class="border-b bg-muted/30 text-muted-foreground">
+                <Table.Row>
+                  <Table.Head class="px-4 py-2.5 font-semibold">{$t("data_plane_governance.queue_name")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.pending_events")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.delivered_events")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.dlq_events")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.oldest_pending")}</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body class="divide-y divide-border/40">
                 {#each outboxSummary.queues as q (q.queueName)}
-                  <tr class="hover:bg-muted/20">
-                    <td class="px-4 py-2.5 font-mono font-medium">{q.queueName}</td>
-                    <td class="px-3 py-2.5 font-mono">{q.pendingCount}</td>
-                    <td class="px-3 py-2.5 font-mono text-emerald-700">{q.deliveredCount}</td>
-                    <td class="px-3 py-2.5 font-mono {q.dlqCount > 0 ? 'font-bold text-red-700' : ''}">{q.dlqCount}</td>
-                    <td class="px-3 py-2.5 font-mono text-muted-foreground">{formatTime(q.oldestPendingCreatedAt)}</td>
-                  </tr>
+                  <Table.Row class="hover:bg-muted/20">
+                    <Table.Cell class="px-4 py-2.5 font-mono font-medium">{q.queueName}</Table.Cell>
+                    <Table.Cell class="px-3 py-2.5 font-mono">{q.pendingCount}</Table.Cell>
+                    <Table.Cell class="px-3 py-2.5 font-mono text-emerald-700">{q.deliveredCount}</Table.Cell>
+                    <Table.Cell class="px-3 py-2.5 font-mono {q.dlqCount > 0 ? 'font-bold text-red-700' : ''}">{q.dlqCount}</Table.Cell>
+                    <Table.Cell class="px-3 py-2.5 font-mono text-muted-foreground">{formatTime(q.oldestPendingCreatedAt)}</Table.Cell>
+                  </Table.Row>
                 {/each}
-              </tbody>
-            </table>
+              </Table.Body>
+            </Table.Root>
           </div>
         {/if}
       </div>
 
       <div class="space-y-3 rounded-lg border bg-card p-4">
         <div class="grid gap-3 md:grid-cols-3">
-          <input
+          <Input
             type="text"
             bind:value={filterQueue}
             placeholder={$t("data_plane_governance.filter_queue_placeholder")}
-            class="rounded-md border bg-background px-3 py-2 font-mono text-xs"
-          />
-          <input
+            class="font-mono text-xs" />
+          <Input
             type="text"
             bind:value={filterEventIdsRaw}
             placeholder={$t("data_plane_governance.filter_ids_placeholder")}
-            class="rounded-md border bg-background px-3 py-2 font-mono text-xs"
-          />
+            class="font-mono text-xs" />
           <div class="flex items-center gap-2">
             <label for="replay-limit" class="whitespace-nowrap text-xs text-muted-foreground">
               {$t("data_plane_governance.replay_limit_label")}
@@ -511,7 +511,7 @@
             <button
               onclick={triggerOutboxDlqReplay}
               disabled={replaying || !replayPreviewResult.ok}
-              class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50"
+              class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50"
             >
               {#if replaying}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Play class="h-3.5 w-3.5" />{/if}
               {$t("data_plane_governance.replay_dlq")}
@@ -548,28 +548,22 @@
             {$t("data_plane_governance.select_table_label")}
           </label>
           {#if softDeleteTables.length > 0}
-            <select
+            <NativeCustomizableSelect
               id="soft-table-select"
               bind:value={selectedSoftTable}
               onchange={() => void inspectSoftDeletedRows()}
-              class="rounded-md border bg-background px-3 py-1.5 font-mono text-xs"
-            >
-              {#each softDeleteTables as tbl (tbl)}
-                <option value={tbl}>{tbl}</option>
-              {/each}
-            </select>
+              options={softDeleteTables.map((tbl) => ({ value: tbl, label: tbl }))}
+              class="font-mono text-xs"
+            />
           {:else}
             <span class="text-xs text-muted-foreground">{$t("data_plane_governance.no_soft_delete_tables")}</span>
           {/if}
         </div>
-        <button
-          onclick={inspectSoftDeletedRows}
-          disabled={softLoading || !selectedSoftTable}
-          class="inline-flex items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-xs font-semibold hover:bg-muted disabled:opacity-50"
-        >
+        <Button variant="outline" type="button" size="sm" onclick={inspectSoftDeletedRows}
+          disabled={softLoading || !selectedSoftTable}>
           {#if softLoading}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<RefreshCw class="h-3.5 w-3.5" />{/if}
           {$t("data_plane_governance.inspect_recycle")}
-        </button>
+        </Button>
       </div>
 
       <div class="overflow-hidden rounded-lg border bg-card">
@@ -580,28 +574,28 @@
           <p class="px-4 py-10 text-center text-xs text-muted-foreground">{$t("data_plane_governance.no_deleted_rows")}</p>
         {:else}
           <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
-              <thead class="border-b bg-muted/30 text-muted-foreground">
-                <tr>
-                  <th class="px-4 py-2.5 font-semibold">{$t("data_plane_governance.record_id")}</th>
-                  <th class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.deleted_at")}</th>
-                  <th class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.row_preview")}</th>
-                  <th class="px-4 py-2.5 text-right font-semibold">{$t("data_plane_governance.actions")}</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-border/40">
+            <Table.Root class="w-full text-left text-xs">
+              <Table.Header class="border-b bg-muted/30 text-muted-foreground">
+                <Table.Row>
+                  <Table.Head class="px-4 py-2.5 font-semibold">{$t("data_plane_governance.record_id")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.deleted_at")}</Table.Head>
+                  <Table.Head class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.row_preview")}</Table.Head>
+                  <Table.Head class="px-4 py-2.5 text-right font-semibold">{$t("data_plane_governance.actions")}</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body class="divide-y divide-border/40">
                 {#each deletedRows as row (row.id)}
-                  <tr class="hover:bg-muted/20">
-                    <td class="whitespace-nowrap px-4 py-2.5 font-mono font-medium">{row.id}</td>
-                    <td class="whitespace-nowrap px-3 py-2.5 font-mono text-muted-foreground">{formatTime(row.deletedAt)}</td>
-                    <td class="max-w-md truncate px-3 py-2.5 font-mono text-[11px] text-muted-foreground" title={row.previewJson}>
+                  <Table.Row class="hover:bg-muted/20">
+                    <Table.Cell class="whitespace-nowrap px-4 py-2.5 font-mono font-medium">{row.id}</Table.Cell>
+                    <Table.Cell class="whitespace-nowrap px-3 py-2.5 font-mono text-muted-foreground">{formatTime(row.deletedAt)}</Table.Cell>
+                    <Table.Cell class="max-w-md truncate px-3 py-2.5 font-mono text-[11px] text-muted-foreground" title={row.previewJson}>
                       {row.previewJson}
-                    </td>
-                    <td class="px-4 py-2.5 text-right">
+                    </Table.Cell>
+                    <Table.Cell class="px-4 py-2.5 text-right">
                       <button
                         onclick={() => restoreDeletedRow(row.id)}
                         disabled={restoringId === row.id}
-                        class="inline-flex items-center gap-1 rounded-md bg-brand px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-brand/90 disabled:opacity-50"
+                        class="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary/90 disabled:opacity-50"
                       >
                         {#if restoringId === row.id}
                           <Loader2 class="h-3 w-3 animate-spin" />
@@ -610,11 +604,11 @@
                         {/if}
                         {$t("data_plane_governance.restore_row")}
                       </button>
-                    </td>
-                  </tr>
+                    </Table.Cell>
+                  </Table.Row>
                 {/each}
-              </tbody>
-            </table>
+              </Table.Body>
+            </Table.Root>
           </div>
         {/if}
       </div>
@@ -623,13 +617,10 @@
     <section class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
         <div class="text-sm font-semibold">{$t("data_plane_governance.contract_preflight_title")}</div>
-        <button
-          onclick={loadSampleContractDiff}
-          class="inline-flex items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-xs font-semibold hover:bg-muted"
-        >
+        <Button variant="outline" type="button" size="sm" onclick={loadSampleContractDiff}>
           <FileDiff class="h-3.5 w-3.5" />
           {$t("data_plane_governance.load_sample_snapshots")}
-        </button>
+        </Button>
       </div>
 
       <div class="grid gap-4 lg:grid-cols-2">
@@ -637,23 +628,23 @@
           <label for="baseline-json" class="text-xs font-semibold text-muted-foreground">
             {$t("data_plane_governance.baseline_snapshot_label")}
           </label>
-          <textarea
+          <Textarea
             id="baseline-json"
-            rows="12"
+            rows={12}
             bind:value={baselineJsonText}
             class="w-full rounded-lg border bg-card p-3 font-mono text-xs leading-relaxed"
-          ></textarea>
+           />
         </div>
         <div class="space-y-1.5">
           <label for="candidate-json" class="text-xs font-semibold text-muted-foreground">
             {$t("data_plane_governance.candidate_snapshot_label")}
           </label>
-          <textarea
+          <Textarea
             id="candidate-json"
-            rows="12"
+            rows={12}
             bind:value={candidateJsonText}
             class="w-full rounded-lg border bg-card p-3 font-mono text-xs leading-relaxed"
-          ></textarea>
+           />
         </div>
       </div>
 
@@ -687,30 +678,30 @@
             <p class="px-4 py-8 text-center text-xs text-muted-foreground">{$t("data_plane_governance.no_contract_changes")}</p>
           {:else}
             <div class="overflow-x-auto">
-              <table class="w-full text-left text-xs">
-                <thead class="border-b bg-muted/30 text-muted-foreground">
-                  <tr>
-                    <th class="px-4 py-2.5 font-semibold">{$t("data_plane_governance.severity")}</th>
-                    <th class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.category")}</th>
-                    <th class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.subject")}</th>
-                    <th class="px-4 py-2.5 font-semibold">{$t("data_plane_governance.summary")}</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-border/40">
+              <Table.Root class="w-full text-left text-xs">
+                <Table.Header class="border-b bg-muted/30 text-muted-foreground">
+                  <Table.Row>
+                    <Table.Head class="px-4 py-2.5 font-semibold">{$t("data_plane_governance.severity")}</Table.Head>
+                    <Table.Head class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.category")}</Table.Head>
+                    <Table.Head class="px-3 py-2.5 font-semibold">{$t("data_plane_governance.subject")}</Table.Head>
+                    <Table.Head class="px-4 py-2.5 font-semibold">{$t("data_plane_governance.summary")}</Table.Head>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body class="divide-y divide-border/40">
                   {#each preflightResult.report.findings as finding (`${finding.category}:${finding.subject}:${finding.summaryKey}`)}
-                    <tr class="hover:bg-muted/20">
-                      <td class="px-4 py-2.5">
+                    <Table.Row class="hover:bg-muted/20">
+                      <Table.Cell class="px-4 py-2.5">
                         <span class="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase {finding.severity === 'breaking' ? 'bg-red-500/10 text-red-700' : 'bg-emerald-500/10 text-emerald-700'}">
                           {finding.severity}
                         </span>
-                      </td>
-                      <td class="px-3 py-2.5 font-mono">{finding.category}</td>
-                      <td class="px-3 py-2.5 font-mono font-medium">{finding.subject}</td>
-                      <td class="px-4 py-2.5">{$t(finding.summaryKey)}</td>
-                    </tr>
+                      </Table.Cell>
+                      <Table.Cell class="px-3 py-2.5 font-mono">{finding.category}</Table.Cell>
+                      <Table.Cell class="px-3 py-2.5 font-mono font-medium">{finding.subject}</Table.Cell>
+                      <Table.Cell class="px-4 py-2.5">{$t(finding.summaryKey)}</Table.Cell>
+                    </Table.Row>
                   {/each}
-                </tbody>
-              </table>
+                </Table.Body>
+              </Table.Root>
             </div>
           {/if}
         </div>

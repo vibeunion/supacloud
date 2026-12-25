@@ -358,7 +358,7 @@
           </div>
           <a
             href={resolve("/project/[ref]/auth", { ref: auth.managed_by_ref ?? "" })}
-            class="mt-2 inline-flex items-center gap-1 text-sm font-semibold text-brand hover:underline"
+            class="mt-2 inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline"
           >
             {$t("ProjectOverview.auth_managed_supauth")}
             <ArrowUpRight class="size-3.5" />
@@ -465,13 +465,13 @@
       >
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {#each workflows as item (item.id)}
-            {@const Icon = item.icon}
+            {let Icon = $derived(item.icon)}
             <a
               href={item.href}
-              class="group flex items-start justify-between gap-3 rounded-lg border border-border bg-background p-3.5 transition-colors hover:border-brand/40 hover:bg-muted/30"
+              class="group flex items-start justify-between gap-3 rounded-lg border border-border bg-background p-3.5 transition-colors hover:border-primary/40 hover:bg-muted/30"
             >
               <div class="flex min-w-0 items-start gap-3">
-                <span class="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-brand">
+                <span class="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-primary">
                   <Icon class="size-4" />
                 </span>
                 <div class="min-w-0">
@@ -479,7 +479,7 @@
                   <p class="mt-0.5 text-xs text-muted-foreground">{item.description}</p>
                 </div>
               </div>
-              <ArrowUpRight class="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-brand" />
+              <ArrowUpRight class="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary" />
             </a>
           {/each}
         </div>
@@ -536,44 +536,44 @@
           <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <a
               href={`${resolve("/project/[ref]/sql", { ref: projectRef })}?sql=${encodeURIComponent(starterSql)}&name=starter_items`}
-              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
+              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-primary/40"
             >
               <div class="flex items-center justify-between text-xs font-semibold text-foreground">
                 <span>{$t("ProjectOverview.quickstart_step_table")}</span>
-                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
+                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-primary" />
               </div>
               <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_table_desc")}</p>
             </a>
 
             <a
               href={resolve("/project/[ref]/api", { ref: projectRef })}
-              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
+              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-primary/40"
             >
               <div class="flex items-center justify-between text-xs font-semibold text-foreground">
                 <span>{$t("ProjectOverview.quickstart_step_api")}</span>
-                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
+                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-primary" />
               </div>
               <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_api_desc")}</p>
             </a>
 
             <a
               href={resolve("/project/[ref]/auth/url-configuration", { ref: projectRef })}
-              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
+              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-primary/40"
             >
               <div class="flex items-center justify-between text-xs font-semibold text-foreground">
                 <span>{$t("ProjectOverview.quickstart_step_auth")}</span>
-                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
+                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-primary" />
               </div>
               <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_auth_desc")}</p>
             </a>
 
             <a
               href={resolve("/project/[ref]/functions", { ref: projectRef })}
-              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
+              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-primary/40"
             >
               <div class="flex items-center justify-between text-xs font-semibold text-foreground">
                 <span>{$t("ProjectOverview.quickstart_step_function")}</span>
-                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
+                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-primary" />
               </div>
               <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_function_desc")}</p>
             </a>
@@ -687,7 +687,7 @@
                 {#if projectRef}
                   <a
                     href={resolve("/project/[ref]/sql", { ref: projectRef })}
-                    class="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"
+                    class="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                   >
                     {$t("ProjectOverview.active_queries_open_sql")}
                     <ArrowUpRight class="size-3" />
@@ -729,7 +729,7 @@
               {#if projectRef}
                 <a
                   href={resolve("/project/[ref]/auth", { ref: projectRef })}
-                  class="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"
+                  class="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                 >
                   {$t("ProjectOverview.recent_users_open_auth")}
                   <ArrowUpRight class="size-3" />
