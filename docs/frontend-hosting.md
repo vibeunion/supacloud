@@ -499,6 +499,76 @@ curl http://localhost:9090/v1/projects/my-project/frontend/deployments/abc12345/
 2. 检查 `output_dir` 配置是否正确
 3. 验证环境变量是否正确设置
 
+## 运行时公开配置、Vite 构建门禁与产物冒烟
+
+### 1. 一次构建、多环境运行时公开配置（`/_supacloud/runtime-config.json`）
+
+在 `supacloud.json` 中启用 `frontend.runtimeConfig: true` 后，离线 CI 无需把环境相关的 OAuth/SupAuth `client_id` 或 `ci-placeholder-*` 占位值硬编码进前端 JS bundle：
+
+```json
+{
+  "context": {
+    "default_environment": "production",
+    "environments": {
+      "production": {
+        "public": {
+          "VITE_FA_SUPAUTH_CLIENT_ID": "a8098c1a-f86e-11da-bd1a-00112444be1e",
+          "VITE_FA_IM_WEB_URL": "https://im.example.com"
+        }
+      }
+    }
+  },
+  "frontend": {
+    "outputDirectory": "dist",
+    "runtimeConfig": true
+  }
+}
+```
+
+- 发布时（包括 `--skip-build` 复用同一份 CI 构建产物），CLI 会按目标环境生成 `dist/_supacloud/runtime-config.json`（自动配置 `Cache-Control: no-store`，并拒绝任何 `service_role` 密钥或 `ci-placeholder-*` 占位符）。
+- `@supacloud/compiler` 会从 `supacloud.config.ts` 的 `envSchema` 自动生成 `generated/client-env.ts`（内置 `loadSupacloudRuntimeConfig()` 与 `readClientEnv()`）和 `generated/vite-env.d.ts`，并在编译期执行 `SC4246`（禁止业务代码散落直读 `import.meta.env`）、`SC4247`（拦截 `.svelte` 等源码对已知 CJS 包的裸默认导入）与 `SC4248`（检查 `vite-env.d.ts` 漂移）。
+- 部署预检（`hosted-compat-preflight`）会同时拦截 `placeholder_oauth_client_id`、`unregistered_oauth_client_id`（对照目标项目已注册 OAuth 客户端）以及 CI 配置（`.cnb.yml` / `.github/workflows`）与 `package.json#packageManager` 的 Bun 运行时版本漂移（`ci_runtime_version_drift`）。
+
+### 2. 官方 Vite 治理插件（`@supacloud/compiler/vite`）
+
+```ts
+import { defineConfig } from "vite";
+import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { supacloudVitePlugin } from "@supacloud/compiler/vite";
+
+export default defineConfig({
+  plugins: [
+    svelte(),
+    supacloudVitePlugin({
+      generatedDir: "../generated",
+      envSchema: {
+        VITE_FA_API_URL: { required: true, pattern: "^https?://" },
+        VITE_FA_IM_WEB_URL: { required: false },
+        VITE_FA_SUPAUTH_CLIENT_ID: { required: true },
+      },
+      maxJsChunkBytes: 600 * 1024,
+      strictWarnings: true,
+      allowedWarnings: [],
+    }),
+  ],
+});
+```
+
+该插件将所有已声明的公开变量统一注入 `define`（消除 dev 与 build 取值不一致），让 Vite dev 中间件与生产构建 `emitFile` 共用同一份 `/llms.txt` 与 `/.well-known/model-context.json` Agent 发现资产，将未登记构建告警（如 `INEFFECTIVE_DYNAMIC_IMPORT`）升级为硬失败，并强制校验单 JS chunk 体积上限。
+
+### 3. 离线生产构建产物与 OIDC 登录冒烟（`supacloud app smoke`）
+
+```bash
+supacloud app smoke \
+  --lite-url http://127.0.0.1:54321 \
+  --dist-dir ./dist \
+  --max-js-chunk-bytes 614400 \
+  --reject-dist-placeholders \
+  --verify-agent-discovery \
+  --oidc-client-id a8098c1a-f86e-11da-bd1a-00112444be1e \
+  --browser-smoke
+```
+
 ## 最佳实践
 
 1. **使用环境变量**：敏感信息（API 密钥）通过环境变量传递，不要硬编码

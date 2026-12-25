@@ -304,9 +304,28 @@ export interface AppToolArguments {
     apply_schema_diff?: boolean;
     verify_tests?: boolean;
     api_url?: string;
+    "api-url"?: string;
     lite_url?: string;
+    "lite-url"?: string;
     auth_url?: string;
+    "auth-url"?: string;
     functions_url?: string;
+    "functions-url"?: string;
+    "database-url"?: string;
+    dist_dir?: string;
+    "dist-dir"?: string;
+    max_js_chunk_bytes?: number;
+    "max-js-chunk-bytes"?: number;
+    reject_dist_placeholders?: boolean;
+    "reject-dist-placeholders"?: boolean;
+    verify_agent_discovery?: boolean;
+    "verify-agent-discovery"?: boolean;
+    oidc_client_id?: string;
+    "oidc-client-id"?: string;
+    browser_smoke?: boolean;
+    "browser-smoke"?: boolean;
+    smoke_selector?: string;
+    "smoke-selector"?: string;
 }
 
 async function initProject(args: AppToolArguments): Promise<ToolResult> {
@@ -1067,13 +1086,32 @@ async function runHeal(args: AppToolArguments): Promise<ToolResult> {
 
 async function runSmoke(args: AppToolArguments): Promise<ToolResult> {
     const root = resolve(args.root || process.cwd());
+    const apiUrl = args.api_url ?? args["api-url"];
+    const liteUrl = args.lite_url ?? args["lite-url"];
+    const authUrl = args.auth_url ?? args["auth-url"];
+    const functionsUrl = args.functions_url ?? args["functions-url"];
+    const databaseUrl = args.database_url ?? args["database-url"];
+    const distDir = args.dist_dir ?? args["dist-dir"];
+    const maxJsChunkBytes = args.max_js_chunk_bytes ?? args["max-js-chunk-bytes"];
+    const rejectDistPlaceholders = args.reject_dist_placeholders ?? args["reject-dist-placeholders"];
+    const verifyAgentDiscovery = args.verify_agent_discovery ?? args["verify-agent-discovery"];
+    const oidcClientId = args.oidc_client_id ?? args["oidc-client-id"];
+    const browserSmoke = args.browser_smoke ?? args["browser-smoke"];
+    const smokeSelector = args.smoke_selector ?? args["smoke-selector"];
     const result = await runTargetSmokeGate({
         root,
-        ...(args.api_url ? { apiUrl: args.api_url } : {}),
-        ...(args.lite_url ? { liteUrl: args.lite_url } : {}),
-        ...(args.auth_url ? { authUrl: args.auth_url } : {}),
-        ...(args.functions_url ? { functionsUrl: args.functions_url } : {}),
-        ...(args.database_url ? { databaseUrl: args.database_url } : {}),
+        ...(apiUrl ? { apiUrl } : {}),
+        ...(liteUrl ? { liteUrl } : {}),
+        ...(authUrl ? { authUrl } : {}),
+        ...(functionsUrl ? { functionsUrl } : {}),
+        ...(databaseUrl ? { databaseUrl } : {}),
+        ...(distDir ? { distDir } : {}),
+        ...(maxJsChunkBytes !== undefined ? { maxJsChunkBytes } : {}),
+        ...(rejectDistPlaceholders !== undefined ? { rejectDistPlaceholders } : {}),
+        ...(verifyAgentDiscovery !== undefined ? { verifyAgentDiscovery } : {}),
+        ...(oidcClientId ? { oidcClientId } : {}),
+        ...(browserSmoke !== undefined ? { browserSmoke } : {}),
+        ...(smokeSelector ? { smokeSelector } : {}),
     });
     if (args.format === "json") {
         return textResult(JSON.stringify(result, null, 2), !result.ok);
@@ -3461,6 +3499,13 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             lite_url: optional(Type.String(), "[heal/smoke] SupaCloud Lite URL for live runtime preview and RLS schema verification"),
             auth_url: optional(Type.String(), "[smoke] Target GoTrue Auth URL for health and fail-closed probe"),
             functions_url: optional(Type.String(), "[smoke] Target Edge Functions base URL for CORS/preflight probe"),
+            dist_dir: optional(Type.String(), "[smoke] Built frontend output directory (default: web/dist or dist)"),
+            max_js_chunk_bytes: optional(Type.Number({ minimum: 1024 }), "[smoke] Maximum byte budget per emitted JS chunk"),
+            reject_dist_placeholders: optional(Type.Boolean(), "[smoke] Fail when built assets still contain ci-placeholder-* tokens"),
+            verify_agent_discovery: optional(Type.Boolean(), "[smoke] Verify built llms.txt and .well-known/model-context.json match generated artifacts"),
+            oidc_client_id: optional(Type.String(), "[smoke] Verify OIDC OAuth 2.1 PKCE S256 login round-trip against auth_url/lite_url"),
+            browser_smoke: optional(Type.Boolean(), "[smoke] Serve built dist on loopback with runtime-config and run headless Playwright smoke"),
+            smoke_selector: optional(Type.String(), "[smoke] CSS selector required during --browser-smoke"),
             target: optional(Type.String(), "[explain/context/lens/verify-plan] Provider class name / token name / command name / job name / module name"),
             detail: optional(Type.Boolean(), "[lens] Include the per-node value payload (larger output)"),
             changed: optional(Type.Boolean(), "[verify] Read changed files from Git and run only affected focused tests"),
@@ -3562,6 +3607,20 @@ export function registerAppAliases(server: ToolServer): void {
         "functions-url": optional(Type.String(), "[smoke] CLI alias of functions_url"),
         database_url: optional(Type.String(), "[smoke] Explicit PostgreSQL database URL"),
         "database-url": optional(Type.String(), "[smoke] CLI alias of database_url"),
+        dist_dir: optional(Type.String(), "[smoke] Built frontend output directory (default: web/dist or dist)"),
+        "dist-dir": optional(Type.String(), "[smoke] CLI alias of dist_dir"),
+        max_js_chunk_bytes: optional(Type.Number({ minimum: 1024 }), "[smoke] Maximum byte budget per emitted JS chunk"),
+        "max-js-chunk-bytes": optional(Type.Number({ minimum: 1024 }), "[smoke] CLI alias of max_js_chunk_bytes"),
+        reject_dist_placeholders: optional(Type.Boolean(), "[smoke] Fail when built assets still contain ci-placeholder-* tokens"),
+        "reject-dist-placeholders": optional(Type.Boolean(), "[smoke] CLI alias of reject_dist_placeholders"),
+        verify_agent_discovery: optional(Type.Boolean(), "[smoke] Verify built llms.txt and .well-known/model-context.json match generated artifacts"),
+        "verify-agent-discovery": optional(Type.Boolean(), "[smoke] CLI alias of verify_agent_discovery"),
+        oidc_client_id: optional(Type.String(), "[smoke] Verify OIDC OAuth 2.1 PKCE S256 login round-trip against auth_url/lite_url"),
+        "oidc-client-id": optional(Type.String(), "[smoke] CLI alias of oidc_client_id"),
+        browser_smoke: optional(Type.Boolean(), "[smoke] Serve built dist on loopback with runtime-config and run headless Playwright smoke"),
+        "browser-smoke": optional(Type.Boolean(), "[smoke] CLI alias of browser_smoke"),
+        smoke_selector: optional(Type.String(), "[smoke] CSS selector required during --browser-smoke"),
+        "smoke-selector": optional(Type.String(), "[smoke] CLI alias of smoke_selector"),
     };
     for (const action of APP_ALIAS_ACTIONS) {
         registerTool(server, action, `Top-level alias of \`app ${action}\`.`, schema,

@@ -475,6 +475,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "models.schema.ts": rendered.modelsSchemaCode,
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
+      "client-env.ts": rendered.clientEnvCode,
       "feature-manifest.ts": rendered.featureManifestCode,
       "slices.ts": rendered.slicesCode,
       "commands.ts": rendered.commandsCode,
@@ -657,6 +658,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "models.schema.ts": rendered.modelsSchemaCode,
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
+      "client-env.ts": rendered.clientEnvCode,
       "feature-manifest.ts": rendered.featureManifestCode,
       "slices.ts": rendered.slicesCode,
       "commands.ts": rendered.commandsCode,
@@ -721,6 +723,12 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.envCode) {
     expectedFiles["env.ts"] = rendered.envCode;
+  }
+  if (rendered.clientEnvCode) {
+    expectedFiles["client-env.ts"] = rendered.clientEnvCode;
+  }
+  if (rendered.viteEnvDtsCode) {
+    expectedFiles["vite-env.d.ts"] = rendered.viteEnvDtsCode;
   }
   if (rendered.featureManifestCode) {
     expectedFiles["feature-manifest.ts"] = rendered.featureManifestCode;
