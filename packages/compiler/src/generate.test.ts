@@ -362,7 +362,7 @@ export class LifecycleController {
       const sourceFile = program.getSourceFile(join(root, "generated/application.ts"));
       if (!sourceFile) throw new Error("Generated application source is missing");
       const checker = program.getTypeChecker();
-      const hits = { instance: 0, init: 0, teardown: 0, handlerCall: 0 };
+      const hits = { instance: 0, init: 0, teardown: 0, handlerCall: 0, devirtualizedCall: 0 };
       const assertNotAny = async (node: ts.Node) => {
         expect((await checker.getTypeAtLocation(node)).flags & ts.TypeFlags.Any).toBe(0);
       };
@@ -384,10 +384,18 @@ export class LifecycleController {
           (await assertNotAny(node.expression.expression));
           (await assertNotAny(node));
         }
+        if (ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === "status" &&
+          ts.isParenthesizedExpression(node.expression.expression)) {
+          hits.devirtualizedCall++;
+          (await assertNotAny(node.expression.expression));
+          (await assertNotAny(node));
+        }
         (await ts.forEachChildAsync(node, visit));
       };
       (await visit(sourceFile));
-      expect(hits).toEqual({ instance: 3, init: 1, teardown: 1, handlerCall: 4 });
+      expect(hits).toEqual({ instance: 3, init: 1, teardown: 1, handlerCall: 2, devirtualizedCall: 2 });
       const generated = await import(pathToFileURL(join(root, "generated/application.ts")).href);
       const [module] = generated.createCompiledModules() as Array<{
         createServices: (deps: Record<string, unknown>, imported: Record<string, Record<string, unknown>>) => Record<string, unknown>;

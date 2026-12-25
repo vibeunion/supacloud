@@ -1700,6 +1700,33 @@ function readBunNativeParams(request: Request): Readonly<Record<string, string>>
   return out;
 }
 
+function isPureZeroCoerceStringParamsSchema(schema: unknown): boolean {
+  if (!isRecord(schema) || schema["type"] !== "object" || hasTypeBoxCodec(schema)) return false;
+  if (
+    "allOf" in schema
+    || "anyOf" in schema
+    || "oneOf" in schema
+    || "not" in schema
+    || "$ref" in schema
+    || "patternProperties" in schema
+  ) {
+    return false;
+  }
+  const addl = schema["additionalProperties"];
+  if (addl !== undefined && typeof addl !== "boolean") return false;
+  const props = schema["properties"];
+  if (!isRecord(props)) return false;
+  let count = 0;
+  for (const key in props) {
+    if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
+    const prop = props[key];
+    if (!isRecord(prop) || prop["type"] !== "string") return false;
+    if ("default" in prop || "x-supacloud-http-coerce" in prop || "~codec" in prop) return false;
+    count += 1;
+  }
+  return count > 0;
+}
+
 function canUseDirectRoute(
   compiled: BunNativeCompiledModule,
   controller: BunNativeCompiledController,
@@ -3653,11 +3680,19 @@ export function createBunNativeApplication<RequestContext = unknown>(
         && !parseBodyEnabled
         && hasNoPathParams;
 
+      const inPlaceRawParamsValidator: CompiledValueValidator | undefined =
+        typeof route.validators?.params === "function"
+        && effectiveParamTransforms === undefined
+        && effectiveParamDefaults === undefined
+        && isPureZeroCoerceStringParamsSchema(route.params)
+          ? route.validators.params
+          : undefined;
+
       const canUseUltraParamsOnlyRoute =
         canUseContextFreePositionalBase
         && positionalInvoker !== undefined
         && !parseBodyEnabled
-        && staticParamsDecoder !== undefined;
+        && (inPlaceRawParamsValidator !== undefined || staticParamsDecoder !== undefined);
 
       const canUseUltraJsonBodyOnlyRoute =
         canUseContextFreePositionalBase
@@ -3685,9 +3720,17 @@ export function createBunNativeApplication<RequestContext = unknown>(
         request: Request,
         preExtractedParams: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
       ): Response | Promise<Response> => {
-        const decoded = staticParamsDecoder!(preExtractedParams);
-        if (decoded === undefined) {
-          return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+        let decoded: Record<string, unknown> | undefined;
+        if (inPlaceRawParamsValidator !== undefined) {
+          if (!inPlaceRawParamsValidator(preExtractedParams)) {
+            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+          }
+          decoded = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
+        } else {
+          decoded = staticParamsDecoder!(preExtractedParams);
+          if (decoded === undefined) {
+            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+          }
         }
         try {
           const rawResult = positionalInvoker!(
@@ -3757,7 +3800,12 @@ export function createBunNativeApplication<RequestContext = unknown>(
         server?: BunServerTimeoutLike,
       ): Response | Promise<Response> => {
         let params: Record<string, unknown>;
-        if (staticParamsDecoder !== undefined) {
+        if (inPlaceRawParamsValidator !== undefined) {
+          if (!inPlaceRawParamsValidator(preExtractedParams)) {
+            return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);
+          }
+          params = preExtractedParams === EMPTY_STRING_RECORD ? {} : (preExtractedParams as Record<string, unknown>);
+        } else if (staticParamsDecoder !== undefined) {
           const decoded = staticParamsDecoder(preExtractedParams);
           if (decoded === undefined) {
             return mapFailure(INVALID_PARAMS_ERROR, "VALIDATION", request, undefined);

@@ -464,6 +464,11 @@
       "signature": "export declare function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Promise<EdgeBundleArtifact>;"
     },
     {
+      "name": "bundleStage1AotArtifact",
+      "kind": "value",
+      "signature": "export declare function bundleStage1AotArtifact(options: Stage1AotBundleOptions): Promise<Stage1AotBundleArtifact>;"
+    },
+    {
       "name": "BunRuntimeAbiDescriptor",
       "kind": "type",
       "signature": "export interface BunRuntimeAbiDescriptor {\n    readonly platform: NodeJS.Platform;\n    readonly arch: string;\n    readonly libc: BunRuntimeLibc;\n    readonly cpuBaseline?: string;\n}"
@@ -3529,9 +3534,19 @@
       "signature": "export interface SqlSourceFileInput {\n    readonly file: string;\n    readonly content: string;\n}"
     },
     {
+      "name": "Stage1AotBundleArtifact",
+      "kind": "type",
+      "signature": "export interface Stage1AotBundleArtifact {\n    readonly jsPath: string;\n    readonly jsBytes: number;\n    readonly jsSha256: string;\n    readonly aotTsPath?: string;\n    readonly aotTsBytes?: number;\n    readonly aotTsSha256?: string;\n    readonly runtimeImports: readonly string[];\n}"
+    },
+    {
+      "name": "Stage1AotBundleOptions",
+      "kind": "type",
+      "signature": "export interface Stage1AotBundleOptions {\n    readonly entrypoint: string;\n    readonly outdir: string;\n    readonly cwd?: string;\n    readonly minify?: boolean;\n    readonly pureAot?: boolean;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly disallowElysiaAdapter?: boolean;\n    readonly bunExecutable?: string;\n}"
+    },
+    {
       "name": "Stage2DerivedBinaryOptions",
       "kind": "type",
-      "signature": "export interface Stage2DerivedBinaryOptions {\n    readonly bundlePath: string;\n    readonly expectedSha256: string;\n    readonly outfile: string;\n    readonly objectId?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly pureAot?: boolean;\n    readonly disallowElysiaAdapter?: boolean;\n    readonly bunExecutable?: string;\n    readonly expectedBunVersion?: string;\n    readonly expectedBunRevision?: string;\n    readonly expectedRuntimeAbi?: BunRuntimeAbiDescriptor;\n    readonly timeoutMs?: number;\n    readonly maxOutputBytes?: number;\n}"
+      "signature": "export interface Stage2DerivedBinaryOptions {\n    readonly bundlePath: string;\n    readonly expectedSha256: string;\n    readonly outfile: string;\n    readonly objectId?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly pureAot?: boolean;\n    readonly bytecodeOrder?: string | readonly string[];\n    readonly aotOrder?: string | readonly string[];\n    readonly aotRecordOrder?: boolean;\n    readonly disallowElysiaAdapter?: boolean;\n    readonly bunExecutable?: string;\n    readonly expectedBunVersion?: string;\n    readonly expectedBunRevision?: string;\n    readonly expectedRuntimeAbi?: BunRuntimeAbiDescriptor;\n    readonly timeoutMs?: number;\n    readonly maxOutputBytes?: number;\n}"
     },
     {
       "name": "StandaloneBunBinaryArtifact",
@@ -3551,7 +3566,7 @@
     {
       "name": "StandaloneBunBinaryOptions",
       "kind": "type",
-      "signature": "export interface StandaloneBunBinaryOptions {\n    readonly entrypoint: string;\n    readonly outfile: string;\n    readonly cwd?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly target?: string;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly pureAot?: boolean;\n    readonly bunExecutable?: string;\n    readonly verifyZeroEval?: boolean;\n}"
+      "signature": "export interface StandaloneBunBinaryOptions {\n    readonly entrypoint: string;\n    readonly outfile: string;\n    readonly cwd?: string;\n    readonly mode?: StandaloneBunCompileMode;\n    readonly trim?: boolean;\n    readonly minify?: boolean;\n    readonly target?: string;\n    readonly define?: Readonly<Record<string, string>>;\n    readonly pureAot?: boolean;\n    readonly bytecodeOrder?: string | readonly string[];\n    readonly aotOrder?: string | readonly string[];\n    readonly aotRecordOrder?: boolean;\n    readonly bunExecutable?: string;\n    readonly verifyZeroEval?: boolean;\n}"
     },
     {
       "name": "StandaloneBunCompileMode",

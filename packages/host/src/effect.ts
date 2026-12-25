@@ -191,9 +191,10 @@ export function runCompiledEffectSyncOrAsync(
   const needsRetry = retry === "explicit" && maxAttempts !== undefined && maxAttempts > 1 && descriptor !== undefined;
 
   if (Exit.isExit(value)) {
-    if (Exit.isSuccess(value)) return value.value;
+    const exitVal = value as Exit.Exit<unknown, unknown>;
+    if (Exit.isSuccess(exitVal)) return exitVal.value;
     if (!needsRetry) {
-      throw mapEffectFailure(Cause.squash(value.cause), descriptor);
+      throw mapEffectFailure(Cause.squash(exitVal.cause), descriptor);
     }
   }
 
@@ -241,9 +242,10 @@ export async function runCompiledEffect(
   const needsRetry = retry === "explicit" && maxAttempts !== undefined && maxAttempts > 1 && descriptor !== undefined;
 
   if (Exit.isExit(value)) {
-    if (Exit.isSuccess(value)) return value.value;
+    const exitVal = value as Exit.Exit<unknown, unknown>;
+    if (Exit.isSuccess(exitVal)) return exitVal.value;
     if (!needsRetry) {
-      throw mapEffectFailure(Cause.squash(value.cause), descriptor);
+      throw mapEffectFailure(Cause.squash(exitVal.cause), descriptor);
     }
   }
 

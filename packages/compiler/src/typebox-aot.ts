@@ -360,6 +360,217 @@ function bracketDataPropertyAccesses(source: string): string {
   return current;
 }
 
+function findMatchingCloseParen(source: string, openIndex: number): number {
+  let depth = 0;
+  for (let i = openIndex; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function isWrappedInSingleOuterParens(expr: string): boolean {
+  if (!expr.startsWith("(") || !expr.endsWith(")")) return false;
+  return findMatchingCloseParen(expr, 0) === expr.length - 1;
+}
+
+function stripOuterParens(expr: string): string {
+  let current = expr.trim();
+  while (isWrappedInSingleOuterParens(current)) {
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+/**
+ * Split `expr` at depth-0 `&&` ONLY if `expr` contains no depth-0 operators with
+ * lower precedence than `&&` (`||`, `??`, `?`, `:`, `,`, `;`, `=>`, or single `=`).
+ * Returns `undefined` when `expr` is not a pure `&&` conjunction.
+ */
+function splitPureTopLevelConjunction(expr: string): string[] | undefined {
+  const parts: string[] = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let lastStart = 0;
+
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === "(") {
+      parenDepth += 1;
+      continue;
+    }
+    if (ch === ")") {
+      parenDepth -= 1;
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth += 1;
+      continue;
+    }
+    if (ch === "]") {
+      bracketDepth -= 1;
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth += 1;
+      continue;
+    }
+    if (ch === "}") {
+      braceDepth -= 1;
+      continue;
+    }
+    if (parenDepth !== 0 || bracketDepth !== 0 || braceDepth !== 0) continue;
+
+    const next = expr[i + 1];
+    if (ch === "&" && next === "&") {
+      parts.push(expr.slice(lastStart, i).trim());
+      i += 1;
+      lastStart = i + 1;
+      continue;
+    }
+    if (ch === "|" && next === "|") return undefined;
+    if (ch === "?" && next === "?") return undefined;
+    if (ch === "?" && next !== ".") return undefined;
+    if (ch === ":" || ch === "," || ch === ";") return undefined;
+    if (ch === "=" && next === ">") return undefined;
+    if (
+      ch === "="
+      && next !== "="
+      && expr[i - 1] !== "="
+      && expr[i - 1] !== "!"
+      && expr[i - 1] !== "<"
+      && expr[i - 1] !== ">"
+    ) {
+      return undefined;
+    }
+  }
+
+  if (parts.length === 0) return undefined;
+  parts.push(expr.slice(lastStart).trim());
+  return parts.every((p) => p.length > 0) ? parts : undefined;
+}
+
+function escapeRegExpIdent(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/**
+ * Elide redundant `"key" in target` property-existence checks inside pure `&&`
+ * conjunctions when a sibling top-level conjunct unconditionally proves
+ * `target["key"] !== undefined` (such as `typeof target["key"] === "string"`,
+ * `aotIsFiniteNumber(target["key"])`, `aotIsRecord(target["key"])`, or
+ * `target["key"] === <non-undefined literal>`).
+ *
+ * Cuts per-property object lookups in half and avoids prototype-walking `in`
+ * (`HasProperty`) slow paths under both JSC FTL JIT and Bun `--aot`.
+ */
+function elideRedundantInGuards(
+  maskedCode: string,
+  naming: HelperNaming,
+  restoreLiteralToken: (code: string) => string,
+): string {
+  const keyTok = "\"(?:__AOT_STR_\\d+__|[A-Za-z_$][A-Za-z0-9_$]*)\"";
+  const dataPath = `(?:value|unique_\\d+)(?:\\[(?:${keyTok}|\\d+)\\])*`;
+  const guardFns = [
+    naming.isRecord,
+    naming.isObjectValue,
+    naming.isUnknownArray,
+    naming.isFiniteNumber,
+    naming.isIntegerNumber,
+  ].map(escapeRegExpIdent).join("|");
+
+  const typeofNonUndefinedRe = new RegExp(
+    `^typeof (${dataPath}) === "(?:string|number|boolean|bigint|symbol|function|object)"$`,
+    "u",
+  );
+  const helperNonUndefinedRe = new RegExp(
+    `^(?:${guardFns})\\((${dataPath})\\)$`,
+    "u",
+  );
+  const literalNonUndefinedRe = new RegExp(
+    `^(${dataPath}) === (?:${keyTok}|true|false|null|-?\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?n?)$`,
+    "u",
+  );
+  const inCheckRe = new RegExp(`^(${keyTok}) in (${dataPath})$`, "u");
+
+  const extractGuaranteedAccess = (conjunct: string): string | undefined => {
+    const core = stripOuterParens(conjunct);
+    const m1 = typeofNonUndefinedRe.exec(core);
+    if (m1?.[1]) return restoreLiteralToken(m1[1]);
+    const m2 = helperNonUndefinedRe.exec(core);
+    if (m2?.[1]) return restoreLiteralToken(m2[1]);
+    const m3 = literalNonUndefinedRe.exec(core);
+    if (m3?.[1]) return restoreLiteralToken(m3[1]);
+    return undefined;
+  };
+
+  const flattenPureConjuncts = (expr: string): string[] => {
+    const split = splitPureTopLevelConjunction(expr);
+    if (!split) return [expr];
+    const out: string[] = [];
+    for (const part of split) {
+      if (isWrappedInSingleOuterParens(part)) {
+        const inner = part.slice(1, -1).trim();
+        if (splitPureTopLevelConjunction(inner) !== undefined) {
+          out.push(...flattenPureConjuncts(inner));
+          continue;
+        }
+      }
+      out.push(part);
+    }
+    return out;
+  };
+
+  const transformSegment = (segment: string): string => {
+    // First recursively transform balanced `(...)` sub-expressions bottom-up.
+    let rebuilt = "";
+    let cursor = 0;
+    let i = 0;
+    while (i < segment.length) {
+      if (segment[i] === "(") {
+        const closeIdx = findMatchingCloseParen(segment, i);
+        if (closeIdx !== -1) {
+          rebuilt += segment.slice(cursor, i);
+          const innerTransformed = transformSegment(segment.slice(i + 1, closeIdx));
+          rebuilt += `(${innerTransformed})`;
+          i = closeIdx + 1;
+          cursor = i;
+          continue;
+        }
+      }
+      i += 1;
+    }
+    if (cursor < segment.length) {
+      rebuilt += segment.slice(cursor);
+    }
+
+    const conjuncts = flattenPureConjuncts(rebuilt);
+    if (conjuncts.length <= 1) return rebuilt;
+
+    const guaranteedDefined = new Set<string>();
+    for (const c of conjuncts) {
+      const access = extractGuaranteedAccess(c);
+      if (access !== undefined) guaranteedDefined.add(access);
+    }
+    if (guaranteedDefined.size === 0) return rebuilt;
+
+    const filtered = conjuncts.filter((c) => {
+      const m = inCheckRe.exec(stripOuterParens(c));
+      if (!m?.[1] || !m[2]) return true;
+      const canonicalAccess = `${restoreLiteralToken(m[2])}[${restoreLiteralToken(m[1])}]`;
+      return !guaranteedDefined.has(canonicalAccess);
+    });
+    return filtered.length > 0 ? filtered.join(" && ") : rebuilt;
+  };
+
+  return transformSegment(maskedCode);
+}
+
 function transformTypeBoxExpressionToStrictTs(
   rawSource: string,
   prefix: string,
@@ -469,6 +680,8 @@ function transformTypeBoxExpressionToStrictTs(
     )
     .replace(/\bconst results = \[\]/gu, `const results: ${checkCtxType}[] = []`)
     .replace(/\(\(context\) => /gu, `((context: ${checkCtxType}): boolean => `);
+
+  code = elideRedundantInGuards(code, naming, restore);
 
   return restore(code);
 }

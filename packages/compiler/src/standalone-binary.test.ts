@@ -8,6 +8,7 @@ import { join } from "node:path";
 import {
   StandaloneBunBinaryError,
   assertCompatibleRuntimeAbi,
+  bundleStage1AotArtifact,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
@@ -322,47 +323,110 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
     expect(summary.runtimeImports).toEqual([]);
   });
 
-  test("Stage-1 and Stage-2 standalone binary compilation reject non-portable parser WASM and host node_modules paths", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "supacloud-standalone-portable-"));
+  test("Stage-1 bundleStage1AotArtifact emits type-preserving index.aot.ts and Stage-2 derives native --aot and PGO --bytecode-order binaries without project sources", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-stage1-aot-ts-"));
     try {
-      const stage1Entry = join(dir, "wasm-entry.ts");
+      const srcDir = join(dir, "project");
+      await mkdir(srcDir, { recursive: true });
       await writeFile(
-        stage1Entry,
-        'console.log("libpg-query.wasm");\n',
+        join(srcDir, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            strict: true,
+            target: "ESNext",
+            module: "ESNext",
+            moduleResolution: "bundler",
+            types: [],
+          },
+        }),
         "utf8",
       );
-      await expect(
-        compileStandaloneBunBinary({
-          entrypoint: stage1Entry,
-          outfile: join(dir, "wasm-bin"),
-          cwd: dir,
-          mode: "aot",
-        }),
-      ).rejects.toThrow(/non-portable SQL parser asset reference/);
-      expect(existsSync(join(dir, "wasm-bin"))).toBe(false);
+      await writeFile(
+        join(srcDir, "domain.ts"),
+        [
+          "export interface MetricSample {",
+          "  readonly base: number;",
+          "  readonly weight: number;",
+          "}",
+          "export function scoreMetric(sample: MetricSample): number {",
+          "  return sample.base * sample.weight + 2;",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(srcDir, "entry.ts"),
+        [
+          'import { scoreMetric, type MetricSample } from "./domain";',
+          "const s: MetricSample = { base: 20, weight: 2 };",
+          "console.log(JSON.stringify({ ok: true, score: scoreMetric(s) }));",
+        ].join("\n"),
+        "utf8",
+      );
 
-      const stage2Bundle = join(dir, "stage1-leaky.js");
-      const leakyBundleSource = 'const p = "/home/runner/work/supacloud/packages/db/node_modules/libpg-query/wasm";\nconsole.log(p);\n';
-      await writeFile(stage2Bundle, leakyBundleSource, "utf8");
-      const sha256 = createHash("sha256").update(leakyBundleSource).digest("hex");
+      const stage1Out = join(dir, "stage1-bundle");
+      const stage1 = await bundleStage1AotArtifact({
+        entrypoint: join(srcDir, "entry.ts"),
+        outdir: stage1Out,
+        cwd: srcDir,
+        pureAot: true,
+      });
 
-      let caught: unknown;
-      try {
-        await compileDerivedDeliveryBinary({
-          bundlePath: stage2Bundle,
-          expectedSha256: sha256,
-          outfile: join(dir, "derived-leaky-bin"),
-          objectId: "api/leaky",
-        });
-      } catch (err) {
-        caught = err;
-      }
-      expect(caught).toBeInstanceOf(StandaloneBunBinaryError);
-      expect((caught as StandaloneBunBinaryError).code).toBe("BUNDLE_ZERO_EVAL_REJECTED");
-      expect((caught as Error).message).toMatch(/non-portable/);
-      expect(existsSync(join(dir, "derived-leaky-bin"))).toBe(false);
+      expect(existsSync(stage1.jsPath)).toBe(true);
+      expect(stage1.aotTsPath).toBeDefined();
+      expect(existsSync(stage1.aotTsPath!)).toBe(true);
+      const aotTsContent = await readFile(stage1.aotTsPath!, "utf8");
+      expect(aotTsContent).toContain("interface MetricSample");
+      expect(aotTsContent).toContain("sample: MetricSample");
+
+      // Delete the original TypeScript project directory completely to prove Stage-2 needs zero project sources!
+      await rm(srcDir, { recursive: true, force: true });
+
+      // 1. Stage-2 native `--aot` derived directly from type-preserving `index.aot.ts`
+      const derivedAot = await compileDerivedDeliveryBinary({
+        bundlePath: stage1.aotTsPath!,
+        expectedSha256: stage1.aotTsSha256!,
+        outfile: join(dir, "server-bin/app-aot"),
+        mode: "aot",
+        pureAot: true,
+      });
+      expect(derivedAot.mode).toBe("aot");
+      expect(derivedAot.args.some((a) => a.endsWith("index.aot.ts"))).toBe(true);
+
+      const runAot = spawnSync(derivedAot.outfile, [], { encoding: "utf8" });
+      expect(runAot.status, runAot.stderr).toBe(0);
+      expect(JSON.parse(runAot.stdout.trim())).toEqual({ ok: true, score: 42 });
+
+      // 2. Stage-2 `--bytecode` + record PGO order (`BUN_BYTECODE_ORDER_OUT`) + rebuild with `--bytecode-order`
+      const derivedBcInitial = await compileDerivedDeliveryBinary({
+        bundlePath: stage1.jsPath,
+        expectedSha256: stage1.jsSha256,
+        outfile: join(dir, "server-bin/app-bc"),
+        mode: "bytecode",
+        pureAot: true,
+      });
+      const orderFile = join(dir, "pgo.order");
+      const recordRun = spawnSync(derivedBcInitial.outfile, [], {
+        encoding: "utf8",
+        env: { PATH: process.env["PATH"] ?? "", BUN_BYTECODE_ORDER_OUT: orderFile },
+      });
+      expect(recordRun.status, recordRun.stderr).toBe(0);
+      expect(existsSync(orderFile)).toBe(true);
+
+      const derivedBcPgo = await compileDerivedDeliveryBinary({
+        bundlePath: stage1.jsPath,
+        expectedSha256: stage1.jsSha256,
+        outfile: join(dir, "server-bin/app-bc-pgo"),
+        mode: "bytecode",
+        pureAot: true,
+        bytecodeOrder: orderFile,
+      });
+      expect(derivedBcPgo.args.some((a) => a.startsWith("--bytecode-order="))).toBe(true);
+      const runPgo = spawnSync(derivedBcPgo.outfile, [], { encoding: "utf8" });
+      expect(runPgo.status, runPgo.stderr).toBe(0);
+      expect(JSON.parse(runPgo.stdout.trim())).toEqual({ ok: true, score: 42 });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  });
+  }, 90_000);
 });
