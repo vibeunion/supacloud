@@ -1,3 +1,6 @@
 /generated/
+/db-auth/generated/
 /report.json
 /report.md
+/db-auth-report.json
+/db-auth-report.md
