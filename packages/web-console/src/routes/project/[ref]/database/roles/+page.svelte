@@ -1,10 +1,20 @@
 <script lang="ts">
+  import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
+  import AutoTable from "@svadmin/ui/components/AutoTable.svelte";
+  import DataPanel from "@svadmin/ui/components/content/DataPanel.svelte";
+  import FeedbackNotice from "@svadmin/ui/components/content/FeedbackNotice.svelte";
+  import StatusBadge from "@svadmin/ui/components/content/StatusBadge.svelte";
+  import ProForm from "@svadmin/ui/components/pro-form/ProForm.svelte";
+  import ProFormText from "@svadmin/ui/components/pro-form/ProFormText.svelte";
+  import ProFormPassword from "@svadmin/ui/components/pro-form/ProFormPassword.svelte";
+  import ProFormSwitch from "@svadmin/ui/components/pro-form/ProFormSwitch.svelte";
+  import Button from "@svadmin/ui/components/ui/button/button.svelte";
   import { apiClient } from "$lib/api";
-
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
-  import { Loader2, Shield, ShieldCheck, User, Plus, Trash2, X, Save } from "lucide-svelte";
+  import { Loader2, Plus, Save, Shield, Trash2, User, X } from "lucide-svelte";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
+  import type { FieldDefinition } from "@svadmin/core";
 
   interface Role {
     rolname: string;
@@ -25,7 +35,7 @@
     "postgres", "supabase_admin", "supabase_auth_admin", "supabase_storage_admin",
     "supabase_functions_admin", "supabase_read_only_user", "supabase_replication_admin",
     "authenticator", "anon", "authenticated", "service_role", "dashboard_user",
-    "pgbouncer", "pgsodium_keyholder", "pgsodium_keyiduser", "pgsodium_keymaker"
+    "pgbouncer", "pgsodium_keyholder", "pgsodium_keyiduser", "pgsodium_keymaker",
   ];
 
   const ROLE_DESCRIPTION_KEYS: Record<string, string> = {
@@ -39,7 +49,7 @@
   };
 
   const ROLES_SQL = `
-    SELECT 
+    SELECT
       r.rolname,
       r.rolsuper,
       r.rolcanlogin,
@@ -64,13 +74,14 @@
     queryKey: ["database_roles", projectRef],
     queryFn: async () => {
       const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql: ROLES_SQL })
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sql: ROLES_SQL }),
       });
       const data = await res.json();
       if (data.error) throw new Error(data.message || data.error);
       return (data.rows || []) as Role[];
-    }
+    },
   }));
 
   const roles = $derived((rolesQuery.data as Role[]) || []);
@@ -87,50 +98,80 @@
   let roleMsg = $state<string | null>(null);
 
   async function createRole() {
-    if (!newRoleName.trim()) { roleMsg = `❌ ${$t("Roles.name_required")}`; setTimeout(() => roleMsg = null, 3000); return; }
+    if (!newRoleName.trim()) {
+      roleMsg = `❌ ${$t("Roles.name_required")}`;
+      setTimeout(() => (roleMsg = null), 3000);
+      return;
+    }
     isCreating = true;
-    const opts = [];
+    const opts: string[] = [];
     if (newRoleLogin) opts.push("LOGIN");
     if (newRoleSuper) opts.push("SUPERUSER");
     if (newRoleCreateDb) opts.push("CREATEDB");
     if (newRolePassword) opts.push(`PASSWORD '${newRolePassword.replace(/'/g, "''")}'`);
-    const sql = `CREATE ROLE "${newRoleName.trim()}" ${opts.join(' ')};`;
+    const sql = `CREATE ROLE "${newRoleName.trim()}" ${opts.join(" ")};`;
     try {
       const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql })
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sql }),
       });
       const data = await res.json();
-      if (data.error) { roleMsg = `❌ ${data.message || data.error}`; }
-      else { 
+      if (data.error) {
+        roleMsg = `❌ ${data.message || data.error}`;
+      } else {
         roleMsg = `✅ ${$t("Roles.created", { values: { name: newRoleName } })}`;
-        showCreateRole = false; newRoleName = ""; newRolePassword = ""; 
-        queryClient.invalidateQueries({ queryKey: ["database_roles", projectRef] }); 
+        showCreateRole = false;
+        newRoleName = "";
+        newRolePassword = "";
+        queryClient.invalidateQueries({ queryKey: ["database_roles", projectRef] });
       }
-    } catch (err: unknown) { roleMsg = `❌ ${(err instanceof Error ? err.message : String(err))}`; }
-    finally { isCreating = false; setTimeout(() => roleMsg = null, 4000); }
+    } catch (err: unknown) {
+      roleMsg = `❌ ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      isCreating = false;
+      setTimeout(() => (roleMsg = null), 4000);
+    }
   }
 
   async function deleteRole(rolename: string) {
     if (!confirm($t("Roles.delete_confirmation", { values: { name: rolename } }))) return;
     try {
       const res = await apiClient(`/v1/projects/${projectRef}/database/sql`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sql: `DROP ROLE IF EXISTS "${rolename}";` })
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sql: `DROP ROLE IF EXISTS "${rolename}";` }),
       });
       const data = await res.json();
-      if (data.error) { roleMsg = `❌ ${data.message || data.error}`; }
-      else { 
+      if (data.error) {
+        roleMsg = `❌ ${data.message || data.error}`;
+      } else {
         roleMsg = $t("Roles.deleted", { values: { name: rolename } });
-        queryClient.invalidateQueries({ queryKey: ["database_roles", projectRef] }); 
+        queryClient.invalidateQueries({ queryKey: ["database_roles", projectRef] });
       }
-    } catch (err: unknown) { roleMsg = `❌ ${(err instanceof Error ? err.message : String(err))}`; }
-    finally { setTimeout(() => roleMsg = null, 4000); }
+    } catch (err: unknown) {
+      roleMsg = `❌ ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      setTimeout(() => (roleMsg = null), 4000);
+    }
   }
 
+  const supabaseRoles = $derived(roles.filter((r) => SUPABASE_ROLES.includes(r.rolname)));
+  const customRoles = $derived(roles.filter((r) => !SUPABASE_ROLES.includes(r.rolname)));
 
-  const supabaseRoles = $derived(roles.filter(r => SUPABASE_ROLES.includes(r.rolname)));
-  const customRoles = $derived(roles.filter(r => !SUPABASE_ROLES.includes(r.rolname)));
+  const managedFields = $derived<FieldDefinition[]>([
+    { key: "rolname", label: $t("Roles.name"), type: "text", sortable: true },
+    { key: "rolsuper", label: $t("Roles.superuser"), type: "boolean", align: "center" },
+    { key: "rolcanlogin", label: $t("Roles.can_login"), type: "boolean", align: "center" },
+    { key: "rolcreatedb", label: $t("Roles.can_create_db"), type: "boolean", align: "center" },
+    { key: "rolreplication", label: $t("Roles.replication"), type: "boolean", align: "center" },
+    { key: "rolconnlimit", label: $t("Roles.connections"), type: "text", align: "center" },
+  ]);
+
+  const customFields = $derived<FieldDefinition[]>([
+    ...managedFields,
+    { key: "member_of", label: $t("Roles.member_of"), type: "text" },
+  ]);
 
   function roleDescription(roleName: string): string {
     const descriptionKey = ROLE_DESCRIPTION_KEYS[roleName];
@@ -138,179 +179,121 @@
   }
 </script>
 
-<div class="h-full flex flex-col space-y-6">
-  <div class="flex items-center justify-between">
-    <div>
-      <h1 class="text-2xl font-bold">{$t("Roles.title")}</h1>
-      <p class="text-sm text-muted-foreground mt-1">{$t("Roles.subtitle")}</p>
+{#snippet managedNameCell({ record }: { value: unknown; record: Record<string, unknown> })}
+    <div class="flex items-center gap-2">
+      <Shield size={13} class="text-muted-foreground/60" />
+      <div>
+        <span class="font-mono text-xs font-medium">{String(record.rolname ?? "")}</span>
+        <p class="mt-0.5 text-[10px] text-muted-foreground">{roleDescription(String(record.rolname ?? ""))}</p>
+      </div>
     </div>
-    <button onclick={() => showCreateRole = !showCreateRole}
-      class="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors">
-      <Plus size={14} /> {$t("Roles.create_role")}
-    </button>
-  </div>
+  {/snippet}
+
+{#snippet connLimitCell({ value }: { value: unknown; record: Record<string, unknown> })}
+    <span class="font-mono text-xs tabular-nums">{Number(value) === -1 ? "∞" : String(value ?? 0)}</span>
+  {/snippet}
+
+{#snippet headerActions()}
+      <StatusBadge status="success" label={$t("Roles.protected")} />
+    {/snippet}
+
+{#snippet customNameCell({ record }: { value: unknown; record: Record<string, unknown> })}
+      <div class="flex items-center gap-2">
+        <User size={13} class="text-primary" />
+        <span class="font-mono text-xs font-medium">{String(record.rolname ?? "")}</span>
+      </div>
+    {/snippet}
+
+{#snippet customRoleActions({ record }: { record: Record<string, unknown>; id: string | number })}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        type="button"
+        onclick={() => void deleteRole(String(record.rolname ?? ""))}
+        title={$t("Roles.delete_action")}
+      >
+        <Trash2 size={13} class="text-destructive" />
+      </Button>
+    {/snippet}
+
+<PagePattern
+  kind="list"
+  title={$t("Roles.title")}
+  description={$t("Roles.subtitle")}
+  state={isLoading && roles.length === 0 ? "loading" : error ? "error" : "ready"}
+  stateTitle={$t("Roles.loading")}
+  stateDescription={error ?? undefined}
+>
+  {#snippet actions()}
+    <Button type="button" size="sm" onclick={() => { showCreateRole = !showCreateRole; }}>
+      {#if showCreateRole}<X size={14} />{:else}<Plus size={14} />{/if}
+      {$t("Roles.create_role")}
+    </Button>
+  {/snippet}
 
   {#if roleMsg}
-    <div class="rounded-lg border px-4 py-2 text-xs font-medium {roleMsg.startsWith('✅') ? 'bg-green-500/5 border-green-500/20 text-green-700' : roleMsg.startsWith('❌') ? 'bg-red-500/5 border-red-500/20 text-red-700' : 'bg-muted text-muted-foreground'}">{roleMsg}</div>
+    <FeedbackNotice tone={roleMsg.startsWith("❌") ? "danger" : "info"} message={roleMsg} />
   {/if}
 
   {#if showCreateRole}
-    <div class="rounded-xl border bg-brand/5 border-brand/20 p-4 space-y-3">
-      <div class="flex items-center justify-between">
-        <span class="text-sm font-semibold text-brand">{$t("Roles.create_new")}</span>
-        <button onclick={() => showCreateRole = false} class="text-muted-foreground hover:text-foreground"><X size={14} /></button>
-      </div>
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <div>
-          <span class="text-[10px] font-semibold text-muted-foreground uppercase">{$t("Roles.name")} *</span>
-          <input type="text" bind:value={newRoleName} placeholder="my_role"
-            class="w-full mt-1 px-3 py-1.5 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
+    <DataPanel title={$t("Roles.create_new")}>
+      <ProForm grid={true} rowProps={{ gutter: 16 }} submitter={false} onFinish={() => void createRole()}>
+        <ProFormText
+          name="rolname"
+          label={$t("Roles.name")}
+          bind:value={newRoleName}
+          placeholder="my_role"
+          required={true}
+          colProps={{ span: 12 }}
+        />
+        <ProFormPassword
+          name="password"
+          label={$t("Roles.password_optional")}
+          bind:value={newRolePassword}
+          placeholder={$t("Roles.optional")}
+          colProps={{ span: 12 }}
+        />
+        <ProFormSwitch name="login" label={`${$t("Roles.allow_login")} (LOGIN)`} bind:checked={newRoleLogin} colProps={{ span: 8 }} />
+        <ProFormSwitch name="createdb" label={`${$t("Roles.create_database")} (CREATEDB)`} bind:checked={newRoleCreateDb} colProps={{ span: 8 }} />
+        <div class="col-span-full flex justify-end gap-2 pt-2">
+          <Button type="submit" size="sm" disabled={isCreating}>
+            {#if isCreating}<Loader2 size={12} class="animate-spin" />{:else}<Save size={12} />{/if}
+            {$t("Roles.create")}
+          </Button>
         </div>
-        <div>
-          <span class="text-[10px] font-semibold text-muted-foreground uppercase">{$t("Roles.password_optional")}</span>
-          <input type="password" bind:value={newRolePassword} placeholder={$t("Roles.optional")}
-            class="w-full mt-1 px-3 py-1.5 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
-        </div>
-        <div class="flex flex-col gap-2 justify-end">
-          <label class="flex items-center gap-2 text-xs cursor-pointer">
-            <input type="checkbox" bind:checked={newRoleLogin} class="rounded" /> {$t("Roles.allow_login")} (LOGIN)
-          </label>
-          <label class="flex items-center gap-2 text-xs cursor-pointer">
-            <input type="checkbox" bind:checked={newRoleCreateDb} class="rounded" /> {$t("Roles.create_database")} (CREATEDB)
-          </label>
-        </div>
-        <div class="flex items-end">
-          <button onclick={createRole} disabled={isCreating}
-            class="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 disabled:opacity-50">
-            {#if isCreating}<Loader2 size={12} class="animate-spin" />{:else}<Save size={12} />{/if} {$t("Roles.create")}
-          </button>
-        </div>
-      </div>
-    </div>
+      </ProForm>
+    </DataPanel>
   {/if}
 
-  {#if isLoading}
-    <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
-      <Loader2 size={32} class="animate-spin text-brand opacity-50" />
-      <p class="text-xs font-mono uppercase tracking-widest">{$t("Roles.loading")}</p>
-    </div>
-  {:else if error}
-    <div class="p-4 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-sm font-mono">{error}</div>
-  {:else}
-    <div>
-      <div class="flex items-center gap-2 px-4 py-2.5 bg-muted/30 border rounded-t-lg">
-        <ShieldCheck size={14} class="text-green-500" />
-        <div>
-          <span class="text-sm font-medium text-muted-foreground">{$t("Roles.supabase_managed")}</span>
-          <p class="text-[10px] text-muted-foreground">{$t("Roles.managed_description")}</p>
-        </div>
-        <span class="px-1.5 py-0.5 rounded-full bg-green-500/10 text-green-600 text-[10px] font-bold">{$t("Roles.protected")}</span>
-      </div>
-      <div class="border border-t-0 rounded-b-lg overflow-hidden">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-muted/20 border-b">
-            <tr>
-              <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Roles.name")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.superuser")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.can_login")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.can_create_db")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.replication")}</th>
-              <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.connections")}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/20">
-            {#each supabaseRoles as role}
-              <tr class="hover:bg-muted/10 transition-colors">
-                <td class="px-4 py-2.5">
-                  <div class="flex items-center gap-2">
-                    <Shield size={13} class="text-muted-foreground/50" />
-                    <div>
-                      <span class="font-mono font-medium">{role.rolname}</span>
-                      <p class="mt-0.5 text-[10px] text-muted-foreground">{roleDescription(role.rolname)}</p>
-                    </div>
-                  </div>
-                </td>
-                <td class="px-3 py-2.5 text-center">
-                  <span class={role.rolsuper ? "text-green-500 font-bold" : "text-muted-foreground/40"}>{role.rolsuper ? "✓" : "—"}</span>
-                </td>
-                <td class="px-3 py-2.5 text-center">
-                  <span class={role.rolcanlogin ? "text-green-500 font-bold" : "text-muted-foreground/40"}>{role.rolcanlogin ? "✓" : "—"}</span>
-                </td>
-                <td class="px-3 py-2.5 text-center">
-                  <span class={role.rolcreatedb ? "text-green-500 font-bold" : "text-muted-foreground/40"}>{role.rolcreatedb ? "✓" : "—"}</span>
-                </td>
-                <td class="px-3 py-2.5 text-center">
-                  <span class={role.rolreplication ? "text-green-500 font-bold" : "text-muted-foreground/40"}>{role.rolreplication ? "✓" : "—"}</span>
-                </td>
-                <td class="px-3 py-2.5 text-center">
-                  <span class="font-mono tabular-nums">{role.rolconnlimit === -1 ? "∞" : role.rolconnlimit}</span>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    </div>
 
-    {#if customRoles.length > 0}
-      <div>
-        <div class="flex items-center gap-2 px-4 py-2.5 bg-muted/30 border rounded-t-lg">
-          <User size={14} class="text-muted-foreground" />
-          <span class="text-sm font-medium text-muted-foreground">{$t("Roles.custom_roles")}</span>
-          <span class="px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-bold">{customRoles.length}</span>
-        </div>
-        <div class="border border-t-0 rounded-b-lg overflow-hidden">
-          <table class="w-full text-left text-xs">
-            <thead class="bg-muted/20 border-b">
-              <tr>
-                <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Roles.name")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.superuser")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.can_login")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.can_create_db")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.replication")}</th>
-                <th class="px-3 py-2.5 font-semibold text-muted-foreground text-center">{$t("Roles.connections")}</th>
-                <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Roles.member_of")}</th>
-                <th class="px-2 py-2.5 font-semibold text-muted-foreground text-center w-10"></th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border/20">
-              {#each customRoles as role}
-                <tr class="hover:bg-muted/10 transition-colors">
-                  <td class="px-4 py-2.5">
-                    <div class="flex items-center gap-2">
-                      <User size={13} class="text-brand/60" />
-                      <span class="font-mono font-medium">{role.rolname}</span>
-                    </div>
-                  </td>
-                  <td class="px-3 py-2.5 text-center">
-                    <span class={role.rolsuper ? "text-green-500 font-bold" : "text-muted-foreground/40"}>{role.rolsuper ? "✓" : "—"}</span>
-                  </td>
-                  <td class="px-3 py-2.5 text-center">
-                    <span class={role.rolcanlogin ? "text-green-500 font-bold" : "text-muted-foreground/40"}>{role.rolcanlogin ? "✓" : "—"}</span>
-                  </td>
-                  <td class="px-3 py-2.5 text-center">
-                    <span class={role.rolcreatedb ? "text-green-500 font-bold" : "text-muted-foreground/40"}>{role.rolcreatedb ? "✓" : "—"}</span>
-                  </td>
-                  <td class="px-3 py-2.5 text-center">
-                    <span class={role.rolreplication ? "text-green-500 font-bold" : "text-muted-foreground/40"}>{role.rolreplication ? "✓" : "—"}</span>
-                  </td>
-                  <td class="px-3 py-2.5 text-center">
-                    <span class="font-mono tabular-nums">{role.rolconnlimit === -1 ? "∞" : role.rolconnlimit}</span>
-                  </td>
-                  <td class="px-4 py-2.5 text-muted-foreground">{role.member_of || "—"}</td>
-                  <td class="px-2 py-2.5 text-center">
-                    <button onclick={() => deleteRole(role.rolname)}
-                      class="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
-                      title={$t("Roles.delete_action")}>
-                      <Trash2 size={12} />
-                    </button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    {/if}
+
+  <AutoTable
+    resourceName="database-managed-roles"
+    primaryKey="rolname"
+    fieldDefs={managedFields}
+    dataSource={supabaseRoles as unknown as Record<string, unknown>[]}
+    selectable={false}
+    syncWithLocation={false}
+    title={$t("Roles.supabase_managed")}
+    pagination={false}
+    columns={{ rolname: managedNameCell, rolconnlimit: connLimitCell }}
+  >
+    </AutoTable>
+
+  {#if customRoles.length > 0}
+
+
+    <AutoTable
+      resourceName="database-custom-roles"
+      primaryKey="rolname"
+      fieldDefs={customFields}
+      dataSource={customRoles as unknown as Record<string, unknown>[]}
+      selectable={false}
+      syncWithLocation={false}
+      title={`${$t("Roles.custom_roles")} (${customRoles.length})`}
+      pagination={false}
+      columns={{ rolname: customNameCell, rolconnlimit: connLimitCell }}
+      rowActions={customRoleActions}
+    />
   {/if}
-</div>
+</PagePattern>
