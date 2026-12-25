@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.104.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.103.0...compiler-v0.104.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Wave 9 compile-time ceiling closure (auto-woven contracts, SC4053, SC4054, SC4250) ([#3538](https://github.com/vibeunion/supacloud/issues/3538)) ([d1b8283](https://github.com/vibeunion/supacloud/commit/d1b82837fb6c8fbf9c17769357571834c0c23cbb))
+* **compiler,host:** preserve .aot.ts types, devirtualize controller invokers & add Stage-2 PGO derive-binary ([#3537](https://github.com/vibeunion/supacloud/issues/3537)) ([8c78e03](https://github.com/vibeunion/supacloud/commit/8c78e039730abfeb74e7f661fed8fa68f521a000))
+
+
+### Bug Fixes
+
+* **compiler,host:** preserve bytecode FTL JIT identifiers, isolate params mutability & seal Stage-1/2 .aot.ts bundling ([#3539](https://github.com/vibeunion/supacloud/issues/3539)) ([95b51ae](https://github.com/vibeunion/supacloud/commit/95b51aea3d35e004f15363dad041055790ae6470))
+
+
+### Performance Improvements
+
+* **compiler,host:** eliminate per-request decoder allocations and flatten bun-native hot paths ([#3532](https://github.com/vibeunion/supacloud/issues/3532)) ([6ac8088](https://github.com/vibeunion/supacloud/commit/6ac8088281642962b9d3de6b16b047634d09e485))
+
 ## [0.103.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.102.1...compiler-v0.103.0) (2026-12-25)
 
 

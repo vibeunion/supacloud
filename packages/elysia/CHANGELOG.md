@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.3](https://github.com/vibeunion/supacloud/compare/elysia-v0.62.2...elysia-v0.62.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* **compiler,host:** preserve bytecode FTL JIT identifiers, isolate params mutability & seal Stage-1/2 .aot.ts bundling ([#3539](https://github.com/vibeunion/supacloud/issues/3539)) ([95b51ae](https://github.com/vibeunion/supacloud/commit/95b51aea3d35e004f15363dad041055790ae6470))
+
 ## [0.62.2](https://github.com/vibeunion/supacloud/compare/elysia-v0.62.1...elysia-v0.62.2) (2026-12-25)
 
 

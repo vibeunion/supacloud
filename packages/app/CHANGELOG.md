@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.0](https://github.com/vibeunion/supacloud/compare/app-v0.61.1...app-v0.62.0) (2026-12-25)
+
+
+### Features
+
+* **app,compiler:** complete Metalama Wave 9 compile-time ceiling closure (auto-woven contracts, SC4053, SC4054, SC4250) ([#3538](https://github.com/vibeunion/supacloud/issues/3538)) ([d1b8283](https://github.com/vibeunion/supacloud/commit/d1b82837fb6c8fbf9c17769357571834c0c23cbb))
+
 ## [0.61.1](https://github.com/vibeunion/supacloud/compare/app-v0.61.0...app-v0.61.1) (2026-12-25)
 
 
