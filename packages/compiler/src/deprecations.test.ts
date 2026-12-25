@@ -71,7 +71,8 @@ describe("compiler deprecation registry and version-gated auto-retirement", () =
     expect(findOverdueDeprecations("0.97.0")).toEqual([]);
     expect(findOverdueDeprecations("0.98.0")).toEqual([]);
     expect(findOverdueDeprecations("0.99.0")).toEqual([]);
-    expect(findOverdueDeprecations("0.100.0").map((item) => item.errorCode)).toEqual([
+    expect(findOverdueDeprecations("0.100.0")).toEqual([]);
+    expect(findOverdueDeprecations("0.101.0").map((item) => item.errorCode)).toEqual([
       "SC9001",
       "SC9002",
       "SC9003",
