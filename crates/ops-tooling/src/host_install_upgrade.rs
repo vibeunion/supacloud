@@ -3,7 +3,15 @@
 //! Replaces `packages/management-api/src/{install,upgrade}.ts`
 //! using 100% safe `#![forbid(unsafe_code)]` Rust.
 
-use crate::control_plane_safety::execute_control_plane_upgrade_preflight_and_backup;
+use crate::control_plane_safety::{
+    execute_control_plane_upgrade_preflight_and_backup, ControlPlaneUpgradeSafetyEvidence,
+};
+use crate::host_upgrade_env::{load_upgrade_environment, require_root, UpgradeEnvironment};
+use crate::host_upgrade_exec::execute_verified_upgrade;
+use crate::host_upgrade_release::{
+    host_arch_suffix, normalize_component_version, prepare_online_upgrade_bundle,
+    PreparedUpgradeBundle,
+};
 use crate::sigstore_bundle::{
     load_offline_upgrade_bundle, ComponentVerifySpec, OfflineUpgradeBundleRequest,
 };
@@ -16,11 +24,6 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use supacloud_opsd::privileged_helpers::{
-    activate_embedded_privileged_helper, cleanup_embedded_privileged_helper_backup,
-    postrust_launcher_spec, stage_embedded_privileged_helper, systemd_unit_broker_spec,
-    PrivilegedHelperOwner,
-};
 use uuid::Uuid;
 
 pub const DEFAULT_INSTALL_CONFIG_FILE: &str = "/etc/supabase/install.env";
@@ -310,28 +313,6 @@ pub fn run_install_cli(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn host_arch_suffix() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    }
-}
-
-fn read_flag_value(args: &[String], names: &[&str]) -> Option<String> {
-    for (idx, arg) in args.iter().enumerate() {
-        for name in names {
-            if arg == name {
-                return args.get(idx + 1).cloned();
-            }
-            if let Some(val) = arg.strip_prefix(&format!("{name}=")) {
-                return Some(val.to_owned());
-            }
-        }
-    }
-    None
-}
-
 pub fn validate_elf_binary_artifact(binary_path: &Path) -> Result<(), String> {
     let bytes = fs::read(binary_path).map_err(|e| e.to_string())?;
     if bytes.len() < 4 || &bytes[..4] != b"\x7fELF" {
@@ -343,6 +324,14 @@ pub fn validate_elf_binary_artifact(binary_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn systemd_unit_broker_sha256() -> &'static str {
+    supacloud_opsd::privileged_helpers::embedded_systemd_unit_broker_sha256()
+}
+
+pub fn postrust_launcher_sha256() -> &'static str {
+    supacloud_opsd::privileged_helpers::embedded_postrust_launcher_sha256()
+}
+
 pub fn verify_backup_privilege_drop_preflight() -> Result<(), String> {
     let dropin = Path::new("/etc/systemd/system/supacloud.service.d/40-management-privilege.conf");
     if dropin.exists() && !dropin.is_file() {
@@ -351,161 +340,251 @@ pub fn verify_backup_privilege_drop_preflight() -> Result<(), String> {
     Ok(())
 }
 
-pub async fn run_upgrade_cli(args: &[String]) -> Result<(), String> {
+pub const CONTROL_PLANE_PREFLIGHT_PREFIX: &str = "SUPACLOUD_CONTROL_PLANE_UPGRADE_PREFLIGHT=";
+pub const CONTROL_PLANE_SAFETY_PREFIX: &str = "SUPACLOUD_CONTROL_PLANE_UPGRADE_SAFETY=";
+pub const UPGRADE_FAILURE_PREFIX: &str = "SUPACLOUD_UPGRADE_FAILURE=";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedUpgradeArgs {
+    pub preflight_only: bool,
+    pub target_version: Option<String>,
+    pub edge_runtime_version: Option<String>,
+    pub asset_bundle_dir: Option<String>,
+    pub force_yes: bool,
+}
+
+pub fn parse_upgrade_args(args: &[String]) -> Result<ParsedUpgradeArgs, String> {
     let preflight_only = args
         .iter()
-        .any(|a| a == "--preflight-only" || a == "--control-plane-upgrade-preflight");
-
-    if preflight_only {
-        let dsn = std::env::var("DATABASE_URL").map_err(|_| {
-            "DATABASE_URL is required for control-plane upgrade preflight".to_owned()
-        })?;
-        let backup_root =
-            std::env::var("SUPACLOUD_CONTROL_PLANE_BACKUP_ROOT").unwrap_or_else(|_| {
-                crate::control_plane_safety::DEFAULT_CONTROL_PLANE_BACKUP_ROOT.to_owned()
-            });
-        let (_fp, _snap, evidence) =
-            execute_control_plane_upgrade_preflight_and_backup(&dsn, Path::new(&backup_root))
-                .await?;
-        println!("{}", serde_json::to_string(&evidence).unwrap());
-        return Ok(());
+        .any(|arg| arg == "--preflight-only" || arg == "--control-plane-upgrade-preflight");
+    let mut target_version = None;
+    let mut edge_runtime_version = None;
+    let mut asset_bundle_dir = None;
+    let mut force_yes = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "--preflight-only" | "--control-plane-upgrade-preflight" => {}
+            "--yes" | "-y" => force_yes = true,
+            "--target-version"
+            | "--release"
+            | "--version"
+            | "--edge-runtime-version"
+            | "--asset-bundle-dir" => {
+                let Some(value) = args.get(index + 1) else {
+                    return Err(format!("{arg} requires a value"));
+                };
+                if value.starts_with("--") {
+                    return Err(format!("{arg} requires a value"));
+                }
+                match arg {
+                    "--target-version" | "--release" | "--version" => {
+                        target_version = Some(value.clone())
+                    }
+                    "--edge-runtime-version" => edge_runtime_version = Some(value.clone()),
+                    "--asset-bundle-dir" => asset_bundle_dir = Some(value.clone()),
+                    _ => {}
+                }
+                index += 1;
+            }
+            other => {
+                if let Some((name, value)) = other.split_once('=') {
+                    match name {
+                        "--target-version" | "--release" | "--version" => {
+                            target_version = Some(value.to_owned())
+                        }
+                        "--edge-runtime-version" => edge_runtime_version = Some(value.to_owned()),
+                        "--asset-bundle-dir" => asset_bundle_dir = Some(value.to_owned()),
+                        _ => return Err(format!("Unsupported upgrade argument: {other}")),
+                    }
+                } else {
+                    return Err(format!("Unsupported upgrade argument: {other}"));
+                }
+            }
+        }
+        index += 1;
     }
-
-    let lock_path = std::env::var("SUPACLOUD_UPGRADE_LOCK_FILE")
-        .unwrap_or_else(|_| SUPACLOUD_UPGRADE_LOCK_PATH.to_owned());
-    let _lock = acquire_supacloud_upgrade_lock(&lock_path)?;
-
-    let target_version = read_flag_value(args, &["--target-version", "--release", "--version"])
-        .ok_or_else(|| "Upgrade requires --target-version <x.y.z>".to_owned())?;
-    let edge_version = read_flag_value(args, &["--edge-runtime-version"]);
-    let asset_bundle_dir = read_flag_value(args, &["--asset-bundle-dir"]).ok_or_else(|| {
-        "Upgrade requires --asset-bundle-dir <absolute-protected-directory>".to_owned()
-    })?;
-
-    if args.iter().any(|a| a == "--edge-runtime-version")
-        && edge_version.as_deref().unwrap_or("").is_empty()
+    if edge_runtime_version
+        .as_deref()
+        .is_some_and(|value| value.is_empty())
     {
         return Err("--edge-runtime-version requires an exact stable version".to_owned());
     }
+    if asset_bundle_dir
+        .as_deref()
+        .is_some_and(|value| value.is_empty())
+    {
+        return Err("--asset-bundle-dir requires an absolute protected directory".to_owned());
+    }
+    Ok(ParsedUpgradeArgs {
+        preflight_only,
+        target_version,
+        edge_runtime_version,
+        asset_bundle_dir,
+        force_yes,
+    })
+}
 
+fn sanitize_failure_text(value: &str) -> String {
+    let mut text = value.replace(['\r', '\n', '\t'], " ");
+    text = regex::Regex::new(r"postgres(?:ql)?://[^@\s]+@")
+        .expect("postgres dsn regex")
+        .replace_all(&text, "postgres://[REDACTED]@")
+        .into_owned();
+    text = regex::Regex::new(r"(?i)\bBearer\s+\S+")
+        .expect("bearer regex")
+        .replace_all(&text, "Bearer [REDACTED]")
+        .into_owned();
+    let trimmed: String = text.chars().filter(|ch| !ch.is_control()).collect();
+    trimmed.trim().chars().take(500).collect()
+}
+
+pub fn upgrade_failure_receipt_line(error: &str) -> String {
+    let summary = sanitize_failure_text(error);
+    let evidence = serde_json::json!({
+        "schema": "supacloud.upgrade-failure.v1",
+        "summary": if summary.is_empty() { "Upgrade failed".to_owned() } else { summary },
+        "causes": Vec::<String>::new(),
+    });
+    format!(
+        "{UPGRADE_FAILURE_PREFIX}{}",
+        serde_json::to_string(&evidence).unwrap()
+    )
+}
+
+pub async fn run_control_plane_upgrade_preflight(
+    env: &UpgradeEnvironment,
+) -> Result<ControlPlaneUpgradeSafetyEvidence, String> {
+    let dsn = env.database_url()?;
+    let backup_root = env.backup_root();
+    let (_fp, _snapshot, evidence) =
+        execute_control_plane_upgrade_preflight_and_backup(dsn, Path::new(backup_root)).await?;
+    Ok(evidence)
+}
+
+fn print_preflight_receipt(evidence: &ControlPlaneUpgradeSafetyEvidence) -> Result<(), String> {
+    let line = format!(
+        "{CONTROL_PLANE_PREFLIGHT_PREFIX}{}",
+        serde_json::to_string(evidence).map_err(|e| e.to_string())?
+    );
+    println!("{line}");
+    Ok(())
+}
+
+fn print_safety_receipt(evidence: &ControlPlaneUpgradeSafetyEvidence) -> Result<(), String> {
+    let line = format!(
+        "{CONTROL_PLANE_SAFETY_PREFIX}{}",
+        serde_json::to_string(evidence).map_err(|e| e.to_string())?
+    );
+    println!("{line}");
+    Ok(())
+}
+
+async fn load_offline_bundle(
+    parsed: &ParsedUpgradeArgs,
+    env: &UpgradeEnvironment,
+) -> Result<PreparedUpgradeBundle, String> {
+    let target_raw = parsed
+        .target_version
+        .clone()
+        .or_else(|| env.get("SUPACLOUD_UPGRADE_TAG").map(str::to_owned))
+        .or_else(|| env.get("SUPACLOUD_UPGRADE_VERSION").map(str::to_owned))
+        .ok_or_else(|| "Upgrade requires --target-version <x.y.z>".to_owned())?;
+    let target_version = normalize_component_version(&target_raw, "management-api")?;
+    if target_version == "latest" {
+        return Err("Offline upgrades require an exact Management version".to_owned());
+    }
+    let edge_raw = parsed.edge_runtime_version.clone().or_else(|| {
+        env.get("SUPACLOUD_EDGE_RUNTIME_UPGRADE_TAG")
+            .map(str::to_owned)
+    });
+    let edge_version = match edge_raw {
+        Some(raw) if !raw.trim().is_empty() => {
+            let normalized = normalize_component_version(&raw, "edge-runtime")?;
+            if normalized == "latest" {
+                return Err("Offline upgrades require an exact Edge Runtime version".to_owned());
+            }
+            Some(normalized)
+        }
+        _ => None,
+    };
+    let asset_bundle_dir = parsed.asset_bundle_dir.clone().ok_or_else(|| {
+        "Upgrade requires --asset-bundle-dir <absolute-protected-directory>".to_owned()
+    })?;
     let arch = host_arch_suffix();
-    let mgmt_bin_name = format!("supacloud-linux-{arch}");
-    let edge_spec = edge_version.as_ref().map(|ver| ComponentVerifySpec {
-        version: ver.clone(),
+    let management_binary = format!("supacloud-linux-{arch}");
+    let edge_spec = edge_version.as_ref().map(|version| ComponentVerifySpec {
+        version: version.clone(),
         binary_name: format!("supacloud-edge-runtime-linux-{arch}"),
     });
-
     let verified = load_offline_upgrade_bundle(&OfflineUpgradeBundleRequest {
         asset_bundle_dir,
         management: ComponentVerifySpec {
             version: target_version.clone(),
-            binary_name: mgmt_bin_name.clone(),
+            binary_name: management_binary,
         },
         edge_runtime: edge_spec,
         skip_gh_attestation: false,
     })?;
+    Ok(PreparedUpgradeBundle::from_offline(
+        verified,
+        target_version,
+        edge_version,
+    ))
+}
 
-    let dsn = std::env::var("DATABASE_URL").map_err(|_| {
-        "DATABASE_URL is required before executing control-plane upgrade".to_owned()
-    })?;
-    let backup_root = std::env::var("SUPACLOUD_CONTROL_PLANE_BACKUP_ROOT").unwrap_or_else(|_| {
-        crate::control_plane_safety::DEFAULT_CONTROL_PLANE_BACKUP_ROOT.to_owned()
-    });
-    let (_fp, _snap, safety_evidence) =
-        execute_control_plane_upgrade_preflight_and_backup(&dsn, Path::new(&backup_root)).await?;
+async fn run_upgrade_operation(
+    parsed: &ParsedUpgradeArgs,
+    env: &UpgradeEnvironment,
+) -> Result<(), String> {
+    require_root()?;
+    let lock_path = env
+        .get("SUPACLOUD_UPGRADE_LOCK_FILE")
+        .map(str::to_owned)
+        .unwrap_or_else(|| SUPACLOUD_UPGRADE_LOCK_PATH.to_owned());
+    let _lock = acquire_supacloud_upgrade_lock(&lock_path)?;
 
-    let run_id = Uuid::new_v4().to_string();
-    let owner = PrivilegedHelperOwner::default();
-    let broker_spec = systemd_unit_broker_spec();
-    let launcher_spec = postrust_launcher_spec();
-
-    let staged_broker = stage_embedded_privileged_helper(&broker_spec, None, Some(&run_id), owner)?;
-    let staged_launcher =
-        stage_embedded_privileged_helper(&launcher_spec, None, Some(&run_id), owner)?;
-
-    let mut broker_state = activate_embedded_privileged_helper(
-        &broker_spec,
-        &staged_broker,
-        None,
-        Some(&run_id),
-        owner,
-        true,
-    )?;
-    let mut launcher_state = match activate_embedded_privileged_helper(
-        &launcher_spec,
-        &staged_launcher,
-        None,
-        Some(&run_id),
-        owner,
-        false,
-    ) {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = supacloud_opsd::privileged_helpers::restore_embedded_privileged_helper(
-                &broker_spec,
-                &mut broker_state,
-                owner,
-            );
-            return Err(err);
-        }
-    };
-
-    verify_backup_privilege_drop_preflight()?;
-    if let Some(ref edge_rel) = verified.edge_runtime {
-        for path_str in edge_rel.asset_paths.values() {
-            if path_str.contains("edge-runtime")
-                && !path_str.ends_with(".json")
-                && !path_str.ends_with(".jsonl")
-                && !path_str.ends_with("SHA256SUMS")
-            {
-                validate_elf_binary_artifact(Path::new(path_str))?;
-            }
-        }
-    }
-    let mgmt_asset = verified
-        .management
-        .asset_paths
-        .get(&mgmt_bin_name)
-        .ok_or_else(|| "Verified management binary missing from asset map".to_owned())?;
-    let target_bin = Path::new("/usr/local/bin/supacloud");
-    let staged_bin = PathBuf::from(format!("/usr/local/bin/.supacloud.new-{run_id}"));
-    let _ = fs::remove_file(&staged_bin);
-    let platformd_host_bin = Path::new("/usr/local/bin/supacloud-platformd");
-    let hardlinked = if platformd_host_bin.is_file() && mgmt_asset.contains("supacloud-platformd") {
-        fs::hard_link(platformd_host_bin, &staged_bin).is_ok()
+    let bundle = if parsed.asset_bundle_dir.is_some() {
+        load_offline_bundle(parsed, env).await?
     } else {
-        fs::hard_link(mgmt_asset, &staged_bin).is_ok()
+        prepare_online_upgrade_bundle(
+            env,
+            parsed.target_version.as_deref(),
+            parsed.edge_runtime_version.as_deref(),
+        )
+        .await?
     };
-    if !hardlinked {
-        fs::copy(mgmt_asset, &staged_bin).map_err(|e| e.to_string())?;
-    }
-    #[cfg(unix)]
-    fs::set_permissions(&staged_bin, fs::Permissions::from_mode(0o755))
-        .map_err(|e| e.to_string())?;
-    fs::rename(&staged_bin, target_bin).map_err(|e| e.to_string())?;
-
-    let _ = cleanup_embedded_privileged_helper_backup(&broker_spec, &mut broker_state, owner);
-    let _ = cleanup_embedded_privileged_helper_backup(&launcher_spec, &mut launcher_state, owner);
-
-    let _ = Command::new("systemctl").arg("daemon-reload").status();
-    let restart = Command::new("systemctl")
-        .args(["restart", "supacloud"])
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !restart.success() {
-        return Err("Failed to restart supacloud.service after binary activation".to_owned());
-    }
-
+    let outcome = execute_verified_upgrade(env, &bundle).await?;
+    print_safety_receipt(&outcome.safety_evidence)?;
     println!(
-        "{}",
-        serde_json::to_string(&serde_json::json!({
-            "ok": true,
-            "targetVersion": target_version,
-            "backupId": safety_evidence.backup_id,
-        }))
-        .unwrap()
+        "SupaCloud upgraded to {} via supacloud-linux-{}; Web Console {}; Edge Runtime {}; control-plane safety backup {}",
+        outcome.target_version,
+        host_arch_suffix(),
+        outcome.web_console_release.display(),
+        outcome
+            .edge_runtime_version
+            .as_deref()
+            .map(|version| format!("upgraded to {version}"))
+            .unwrap_or_else(|| "was not upgraded".to_owned()),
+        outcome.safety_evidence.backup_id
     );
     Ok(())
+}
+
+pub async fn run_upgrade_cli(args: &[String]) -> Result<(), String> {
+    let parsed = parse_upgrade_args(args)?;
+    let env = load_upgrade_environment();
+    if parsed.preflight_only {
+        let evidence = run_control_plane_upgrade_preflight(&env).await?;
+        print_preflight_receipt(&evidence)?;
+        return Ok(());
+    }
+    let result = run_upgrade_operation(&parsed, &env).await;
+    if let Err(error) = &result {
+        println!("{}", upgrade_failure_receipt_line(error));
+    }
+    result
 }
 
 #[cfg(test)]
@@ -543,5 +622,44 @@ mod tests {
         let mut bad = BTreeMap::new();
         bad.insert("PG_VERSION".to_owned(), "18\nINJECTED=1".to_owned());
         assert!(write_install_input_atomic(&env_path, &bad).is_err());
+    }
+
+    #[test]
+    fn parses_upgrade_flags_and_rejects_missing_values() {
+        let parsed = parse_upgrade_args(&[
+            "--yes".to_owned(),
+            "--target-version".to_owned(),
+            "0.172.1".to_owned(),
+            "--edge-runtime-version".to_owned(),
+            "0.53.0".to_owned(),
+            "--asset-bundle-dir".to_owned(),
+            "/var/tmp/bundle".to_owned(),
+        ])
+        .unwrap();
+        assert!(parsed.force_yes);
+        assert_eq!(parsed.target_version.as_deref(), Some("0.172.1"));
+        assert_eq!(parsed.edge_runtime_version.as_deref(), Some("0.53.0"));
+        assert_eq!(parsed.asset_bundle_dir.as_deref(), Some("/var/tmp/bundle"));
+        assert!(!parsed.preflight_only);
+
+        let preflight =
+            parse_upgrade_args(&["--control-plane-upgrade-preflight".to_owned()]).unwrap();
+        assert!(preflight.preflight_only);
+        assert!(parse_upgrade_args(&["--target-version".to_owned()]).is_err());
+        assert!(parse_upgrade_args(&["--edge-runtime-version".to_owned(), "".to_owned()]).is_err());
+        assert!(parse_upgrade_args(&["--unknown".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn emits_prefixed_failure_receipt_without_leaking_dsn() {
+        let line = upgrade_failure_receipt_line(
+            "connect postgresql://user:supersecret@127.0.0.1:5432/db failed Bearer abc.def",
+        );
+        assert!(line.starts_with(UPGRADE_FAILURE_PREFIX));
+        let value: serde_json::Value =
+            serde_json::from_str(line.strip_prefix(UPGRADE_FAILURE_PREFIX).unwrap()).unwrap();
+        assert_eq!(value["schema"], "supacloud.upgrade-failure.v1");
+        assert!(!line.contains("supersecret"));
+        assert!(!line.contains("abc.def"));
     }
 }

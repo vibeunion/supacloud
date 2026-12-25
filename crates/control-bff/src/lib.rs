@@ -22,6 +22,7 @@ pub mod runtime_material;
 pub mod sql_studio;
 pub mod state;
 pub mod system_and_platform;
+pub mod system_upgrade;
 pub use supacloud_auth_broker::tencent_sms;
 pub mod vertical_domains;
 

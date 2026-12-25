@@ -26,9 +26,9 @@ pub const SIGSTORE_PUBLIC_GOOD_TRUSTED_ROOT_SIZE: usize = 5_748;
 const EMBEDDED_TRUSTED_ROOT_RAW: &str =
     include_str!("../assets/sigstore-public-good-trusted-root.jsonl");
 
-const RELEASE_MANIFEST_NAME: &str = "release-manifest.json";
-const RELEASE_ATTESTATION_NAME: &str = "attestation.jsonl";
-const RELEASE_CHECKSUMS_NAME: &str = "SHA256SUMS";
+const RELEASE_MANIFEST_NAME: &str = crate::release_manifest::RELEASE_MANIFEST_NAME;
+const RELEASE_ATTESTATION_NAME: &str = "SUPACLOUD-RELEASE.attestation.jsonl";
+const RELEASE_CHECKSUMS_NAME: &str = crate::release_manifest::RELEASE_CHECKSUMS_NAME;
 
 const LIMIT_MANIFEST_BYTES: u64 = 64 * 1024;
 const LIMIT_ATTESTATION_BYTES: u64 = 2 * 1024 * 1024;
@@ -136,15 +136,7 @@ pub struct ReleaseSourceMetadata {
     pub commit: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReleaseManifestDoc {
-    pub component: String,
-    pub version: String,
-    pub repository: String,
-    pub workflow: String,
-    pub source: ReleaseSourceMetadata,
-    pub artifacts: Vec<ReleaseArtifactEntry>,
-}
+pub type ReleaseManifestDoc = crate::release_manifest::ReleaseManifest;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -442,11 +434,11 @@ fn verify_component_dir(
 
     let manifest_raw = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
     let manifest: ReleaseManifestDoc = serde_json::from_str(&manifest_raw)
-        .map_err(|e| format!("Invalid release-manifest.json: {e}"))?;
-    if manifest.component != component || manifest.version != spec.version {
+        .map_err(|e| format!("Invalid {RELEASE_MANIFEST_NAME}: {e}"))?;
+    if manifest.release.component != component || manifest.release.version != spec.version {
         return Err(format!(
             "Release manifest component/version mismatch: expected {component}@{}, got {}@{}",
-            spec.version, manifest.component, manifest.version
+            spec.version, manifest.release.component, manifest.release.version
         ));
     }
 
@@ -616,32 +608,37 @@ mod tests {
         let web_bytes = b"web-console-archive-payload";
         let bin_sha = sha256_hex(bin_bytes);
         let web_sha = sha256_hex(web_bytes);
-        let sums = format!("{bin_sha}  supacloud-linux-x64\n{web_sha}  web-console-build.tar.gz\n");
+        let sums =
+            format!("{bin_sha}  supacloud-linux-amd64\n{web_sha}  web-console-build.tar.gz\n");
         let sums_sha = sha256_hex(sums.as_bytes());
 
         let manifest = serde_json::json!({
-            "component": "management-api",
-            "version": "0.81.0",
+            "schemaVersion": 1,
             "repository": "vibeunion/supacloud",
             "workflow": ".github/workflows/release.yml",
             "source": {
-                "ref": "refs/tags/v0.81.0",
+                "ref": "refs/heads/main",
                 "commit": "a".repeat(40),
             },
+            "release": {
+                "component": "management-api",
+                "version": "0.81.0",
+                "tag": "management-api-v0.81.0",
+            },
             "artifacts": [
-                { "name": "supacloud-linux-x64", "sha256": bin_sha, "size": bin_bytes.len() },
+                { "name": "supacloud-linux-amd64", "sha256": bin_sha, "size": bin_bytes.len() },
                 { "name": "web-console-build.tar.gz", "sha256": web_sha, "size": web_bytes.len() },
                 { "name": "SHA256SUMS", "sha256": sums_sha, "size": sums.len() },
             ]
         });
 
         for (name, bytes) in [
-            ("supacloud-linux-x64", bin_bytes.as_slice()),
+            ("supacloud-linux-amd64", bin_bytes.as_slice()),
             ("web-console-build.tar.gz", web_bytes.as_slice()),
             ("SHA256SUMS", sums.as_bytes()),
-            ("attestation.jsonl", b"{}\n".as_slice()),
+            ("SUPACLOUD-RELEASE.attestation.jsonl", b"{}\n".as_slice()),
             (
-                "release-manifest.json",
+                "SUPACLOUD-RELEASE.json",
                 serde_json::to_vec(&manifest).unwrap().as_slice(),
             ),
         ] {
@@ -654,12 +651,12 @@ mod tests {
             asset_bundle_dir: root.to_string_lossy().into_owned(),
             management: ComponentVerifySpec {
                 version: "0.81.0".to_owned(),
-                binary_name: "supacloud-linux-x64".to_owned(),
+                binary_name: "supacloud-linux-amd64".to_owned(),
             },
             edge_runtime: None,
             skip_gh_attestation: true,
         })
         .expect("valid bundle should pass");
-        assert_eq!(verified.management.manifest.version, "0.81.0");
+        assert_eq!(verified.management.manifest.release.version, "0.81.0");
     }
 }

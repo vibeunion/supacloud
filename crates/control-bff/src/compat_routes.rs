@@ -556,10 +556,13 @@ pub fn mount_compat_routes(router: Router<Arc<ControlBffState>>) -> Router<Arc<C
             "/v1/system/services/{service}/{action}",
             post(sap::system_service_action_handler),
         )
-        .route("/v1/system/upgrades", post(sap::system_action_handler))
+        .route(
+            "/v1/system/upgrades",
+            post(crate::system_upgrade::trigger_system_upgrade_handler),
+        )
         .route(
             "/v1/system/upgrades/{transaction_id}",
-            get(sap::system_transaction_handler),
+            get(crate::system_upgrade::inspect_system_upgrade_handler),
         )
         .route(
             "/v1/system/offline-packages/overview",

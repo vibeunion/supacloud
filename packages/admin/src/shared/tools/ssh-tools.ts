@@ -1257,7 +1257,9 @@ Actions: ping, setup, install, upgrade, upgrade_status, versions, diagnose, exec
                     const configuredProxy = args.github_proxy ? assertSafeGithubProxy(args.github_proxy) : "direct";
                     const proxyDisabled = ["direct", "none"].includes(configuredProxy.toLowerCase());
                     const proxyPrefix = proxyDisabled ? "" : (configuredProxy.endsWith("/") ? configuredProxy : `${configuredProxy}/`);
-                    const bootstrapClone = `git clone --depth 1 --branch main ${quoteEnvValue(REPO)} ${quoteEnvValue(BOOTSTRAP)}`;
+                    const bootstrapClone = proxyPrefix
+                        ? `if ! git clone --depth 1 --branch main ${quoteEnvValue(`${proxyPrefix}${REPO}`)} ${quoteEnvValue(BOOTSTRAP)}; then rm -rf ${quoteEnvValue(BOOTSTRAP)}; git clone --depth 1 --branch main ${quoteEnvValue(REPO)} ${quoteEnvValue(BOOTSTRAP)}; fi`
+                        : `git clone --depth 1 --branch main ${quoteEnvValue(REPO)} ${quoteEnvValue(BOOTSTRAP)}`;
                     const bootstrapDeps = await ssh.exec(
                         `set -e; ` +
                         `if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then ` +
