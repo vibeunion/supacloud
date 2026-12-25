@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.100.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.99.0...compiler-v0.100.0) (2026-12-25)
+
+
+### Features
+
+* **compiler,app:** compile-time cache, storage, outbox queue, and media static governance ([#3488](https://github.com/vibeunion/supacloud/issues/3488)) ([0f72a5b](https://github.com/vibeunion/supacloud/commit/0f72a5b9409f72975014e9b44fc173d568ba4cd1))
+
 ## [0.99.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.98.0...compiler-v0.99.0) (2026-12-24)
 
 
