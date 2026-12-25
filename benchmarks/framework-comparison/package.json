@@ -17,7 +17,7 @@
     "elysia": "2.0.0-rc.9",
     "express": "5.3.0",
     "fastify": "5.12.8",
-    "hono": "4.13.26",
+    "hono": "5.0.5",
     "reflect-metadata": "0.2.2",
     "typebox": "1.4.9"
   }

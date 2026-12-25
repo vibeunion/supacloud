@@ -76,7 +76,7 @@ test('normalizeBenchmarkReport extracts rounded medians and runtime metadata', (
     host: { platform: 'linux', arch: 'x64', cpuModel: 'AMD EPYC', cpuCount: 4 },
     configuration: { requests: 10000, rounds: 5, concurrency: 64, warmup: 1000, requestIdMode: 'provided', clientDriver: 'go-loadgen' },
     client: { runtime: 'go version go1.27.4 linux/amd64', implementation: 'go net/http keep-alive loadgen' },
-    dependencies: { elysia: '2.0.0-rc.9', hono: '4.13.18', fastify: '5.12.8', '@nestjs/core': '12.3.2', express: '5.3.0', typebox: '1.4.9' },
+    dependencies: { elysia: '2.0.0-rc.9', hono: '5.0.5', fastify: '5.12.8', '@nestjs/core': '12.3.2', express: '5.3.0', typebox: '1.4.9' },
     compiledArtifacts: { 'supacloud-bun-native-compiled': { mib: 86.28 } },
     adapters: [{ id: 'supacloud-bun-native-aot', observed: { runtime: 'bun 1.5.0' } }, { id: 'fastify', observed: { runtime: 'node 24.22.3' } }],
     results: [
