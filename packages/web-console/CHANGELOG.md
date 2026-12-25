@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.76.5](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.4...web-console-v0.76.5) (2026-12-25)
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @sveltejs/kit in /packages/web-console ([#3521](https://github.com/vibeunion/supacloud/issues/3521)) ([325c2e7](https://github.com/vibeunion/supacloud/commit/325c2e7508764a64f245aee91efba4bf90ca1381))
+* **deps-dev:** bump @sveltejs/vite-plugin-svelte ([#3519](https://github.com/vibeunion/supacloud/issues/3519)) ([eda0abf](https://github.com/vibeunion/supacloud/commit/eda0abf47069eaefabf7e7e859af7a79dc0fc6d1))
+* **deps-dev:** bump @types/node in /packages/web-console ([#3520](https://github.com/vibeunion/supacloud/issues/3520)) ([825a0e9](https://github.com/vibeunion/supacloud/commit/825a0e9baa0c2793b59c470be2a9e9578071afd8))
+* **deps-dev:** bump jsdom in /packages/web-console ([#3518](https://github.com/vibeunion/supacloud/issues/3518)) ([547d592](https://github.com/vibeunion/supacloud/commit/547d5929ccec695b5f0e69595dfae0495b41e30e))
+* **deps-dev:** bump postcss in /packages/web-console ([#3522](https://github.com/vibeunion/supacloud/issues/3522)) ([4246599](https://github.com/vibeunion/supacloud/commit/42465993d352f5682c1c3879a77aaf713e3392c1))
+
 ## [0.76.4](https://github.com/vibeunion/supacloud/compare/web-console-v0.76.3...web-console-v0.76.4) (2026-12-24)
 
 
