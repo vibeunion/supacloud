@@ -17,7 +17,7 @@ import type {
 } from "./types";
 import type { ArchitectureRule } from "./architecture-governance";
 import { checkProject } from "./compile";
-import { compileOptionsFromConfig, lowerModuleFabricsFromGraph, type SupaCloudConfig } from "./config";
+import { compileOptionsFromConfig, lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph, type SupaCloudConfig } from "./config";
 import type { DataCatalogDocument } from "./data-catalog";
 import { canonical } from "./delivery-files";
 import { inspectRouteContracts } from "./route-contracts";
@@ -873,12 +873,21 @@ export function inspectApplicationAspects(
   }
 
   const hasModuleFabricWeave = graph.modules.some((m) => (m.fabric?.weave?.length ?? 0) > 0);
-  const policySummaries = governanceOptions?.aspectPolicies !== undefined || hasModuleFabricWeave
+  const hasControllerFabricWeave = graph.modules.some((m) => m.controllers.some((c) => (c.fabric?.weave?.length ?? 0) > 0));
+  const policySummaries = governanceOptions?.aspectPolicies !== undefined || hasModuleFabricWeave || hasControllerFabricWeave
     ? (() => {
         const base = governanceOptions?.aspectPolicies ?? [];
         const seen = new Set(base.map((p) => p.id));
-        const lowered = hasModuleFabricWeave ? lowerModuleFabricsFromGraph(graph).aspectPolicies : [];
-        return [...base, ...lowered.filter((p) => !seen.has(p.id))].map((p) => ({
+        const loweredMod = hasModuleFabricWeave ? lowerModuleFabricsFromGraph(graph).aspectPolicies : [];
+        const loweredCtrl = hasControllerFabricWeave ? lowerControllerFabricsFromGraph(graph).aspectPolicies : [];
+        const merged = [...base];
+        for (const p of [...loweredMod, ...loweredCtrl]) {
+          if (!seen.has(p.id)) {
+            seen.add(p.id);
+            merged.push(p);
+          }
+        }
+        return merged.map((p) => ({
           id: p.id,
           target: p.target,
           aspect: { name: p.aspect.name, from: p.aspect.from },

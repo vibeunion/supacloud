@@ -56,6 +56,7 @@ export const hierarchicalEnvelopeFactory = defineStaticAspectFactory<Hierarchica
     optionsStrategy: "merge",
     inheritable: true,
     order: { before: ["replaceQuotaFactory"] },
+    stateful: { reason: "Test fixture records merged hierarchical envelope options in observedEnvelopes." },
   },
   (cfg) => async (ctx, next) => {
     observedEnvelopes.push({ op: ctx.name, cfg });
@@ -69,6 +70,7 @@ export const replaceQuotaFactory = defineStaticAspectFactory<{ readonly rpm: num
     role: "backpressure",
     optionsStrategy: "replace",
     inheritable: true,
+    stateful: { reason: "Test fixture records replaced quota options in observedQuotas." },
   },
   (cfg) => async (ctx, next) => {
     observedQuotas.push({ op: ctx.name, ...cfg });

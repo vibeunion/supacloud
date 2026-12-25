@@ -86,6 +86,11 @@ function classifyFix(fix: DiagnosticFix): Pick<DiagnosticRepair, "readiness" | "
         return { readiness: "input-required", reason: "Supply the target table and explicit safe column list before previewing." };
       }
       break;
+    case "remove_diagnostic_suppression":
+      if (!fix.code?.trim()) {
+        return { readiness: "input-required", reason: "Supply the diagnostic code to remove from suppressDiagnostics." };
+      }
+      break;
     default:
       return { readiness: "manual", reason: "The semantic fix executor does not implement this suggestion; edit and verify it manually." };
   }

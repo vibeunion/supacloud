@@ -222,6 +222,7 @@ export {
   compileOptionsFromConfig,
   defineSupacloudConfig,
   loadSupacloudConfig,
+  lowerControllerFabricsFromGraph,
   lowerFabricsConfig,
   lowerModuleFabricsFromGraph,
   mergeLoweredFabricsIntoOptions,
@@ -252,6 +253,11 @@ export type {
   AspectRuleConfig,
   AspectRulesMap,
   AspectSkipNode,
+  CodeMetricsThresholdsConfig,
+  ControllerFabricNode,
+  ControllerFabricVerifyNode,
+  ControllerFabricWeaveNode,
+  DiagnosticSuppressionNode,
   FabricConfig,
   FabricVerifyConfig,
   FabricWeaveConfig,
@@ -858,3 +864,23 @@ export type {
   ViteDevServerLike,
   ViteUserConfigInputLike,
 } from "./vite-plugin";
+export { scanAspectImmutability } from "./aspect-immutability";
+export {
+  computeApplicationCodeMetrics,
+  countEffectiveLinesOfCode,
+  lintCodeMetricsThresholds,
+} from "./code-metrics";
+export type {
+  ApplicationCodeMetricsReport,
+  ClassCodeMetrics,
+  CodeMetricsRuleInput,
+  ModuleCodeMetrics,
+  OperationCodeMetrics,
+} from "./code-metrics";
+export {
+  SUPPRESSIBLE_DIAGNOSTIC_ERROR_CODES,
+  applyDiagnosticSuppressions,
+  graphHasDiagnosticSuppressions,
+  isDiagnosticCodeSuppressible,
+} from "./diagnostic-suppressions";
+export { expandCanonicalTokenAliases } from "./di-resolution";

@@ -1,6 +1,7 @@
 import { basename, posix } from "node:path";
 import { BUILTIN_ASPECT_INTRINSIC_META } from "./aspect-metadata-ast";
 import { checkClientEnvConsistency } from "./client-web-governance";
+import { lintCodeMetricsThresholds, type ApplicationCodeMetricsReport } from "./code-metrics";
 import type { DataCatalogDocument } from "./data-catalog";
 import { collectModuleConsumers, type ModuleFabricAccessEdge } from "./di-resolution";
 import { featureTransitionForRoute } from "./feature";
@@ -9,6 +10,7 @@ import type {
   ApplicationGraph,
   AspectRefNode,
   AspectSemanticRole,
+  CodeMetricsThresholdsConfig,
   Diagnostic,
   GovernanceProfileName,
   NamingConventionsConfig,
@@ -50,6 +52,7 @@ export type ArchitectureRule =
       readonly kind: "forbid-controller-write-sql";
       readonly modules?: readonly string[];
       readonly matchTags?: readonly string[];
+      readonly controllers?: readonly string[];
       readonly severity?: "error" | "warn";
       readonly message?: string;
     }
@@ -96,6 +99,7 @@ export type ArchitectureRule =
       readonly kind: "forbid-unguarded-mutation-route";
       readonly modules?: readonly string[];
       readonly matchTags?: readonly string[];
+      readonly controllers?: readonly string[];
       readonly allowModules?: readonly string[];
       readonly allowPaths?: readonly string[];
       readonly severity?: "error" | "warn";
@@ -130,6 +134,7 @@ export type ArchitectureRule =
       readonly targets?: readonly ("route" | "command" | "job")[];
       readonly modules?: readonly string[];
       readonly matchTags?: readonly string[];
+      readonly controllers?: readonly string[];
       readonly methods?: readonly ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")[];
       readonly requireAspects?: readonly string[];
       readonly requireRoles?: readonly AspectSemanticRole[];
@@ -175,6 +180,7 @@ export type ArchitectureRule =
       readonly kind: "forbid-sync-heavy-media";
       readonly modules?: readonly string[];
       readonly matchTags?: readonly string[];
+      readonly controllers?: readonly string[];
       readonly maxInlineBase64Bytes?: number;
       readonly severity?: "error" | "warn";
       readonly message?: string;
@@ -187,6 +193,16 @@ export type ArchitectureRule =
       readonly requireIdempotency?: boolean;
       readonly requireTimeout?: boolean;
       readonly requireRoles?: readonly AspectSemanticRole[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "code-metrics";
+      readonly modules?: readonly string[];
+      readonly matchTags?: readonly string[];
+      readonly controllers?: readonly string[];
+      readonly thresholds: CodeMetricsThresholdsConfig;
       readonly severity?: "error" | "warn";
       readonly message?: string;
     };
@@ -216,6 +232,7 @@ export function lintArchitectureRules(input: {
   readonly rules: readonly ArchitectureRule[];
   readonly sourceFiles?: readonly SourceTextFile[];
   readonly catalog?: DataCatalogDocument;
+  readonly codeMetricsReport?: ApplicationCodeMetricsReport;
 }): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const sourceByFile = new Map<string, string>();
@@ -342,6 +359,7 @@ export function lintArchitectureRules(input: {
         if (rule.modules && rule.modules.length > 0 && !rule.modules.includes(mod.name)) continue;
         if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
         for (const ctrl of mod.controllers) {
+          if (rule.controllers && rule.controllers.length > 0 && !rule.controllers.includes(ctrl.className)) continue;
           const content = sourceByFile.get(ctrl.file.replaceAll("\\", "/"));
           if (!content) continue;
           const match = writeSqlRegex.exec(content);
@@ -779,6 +797,7 @@ export function lintArchitectureRules(input: {
         if (rule.matchTags && rule.matchTags.length > 0 && !rule.matchTags.some((t) => (mod.tags ?? []).includes(t))) continue;
         if (rule.allowModules?.includes(mod.name)) continue;
         for (const ctrl of mod.controllers) {
+          if (rule.controllers && rule.controllers.length > 0 && !rule.controllers.includes(ctrl.className)) continue;
           const content = sourceByFile.get(ctrl.file.replaceAll("\\", "/"))
             ?? sourceByFile.get(ctrl.file.replaceAll("\\", "/").replace(/^\.\//, ""));
           for (const route of ctrl.routes) {
@@ -1237,6 +1256,7 @@ export function lintArchitectureRules(input: {
         const modAspects = mod.aspects ?? [];
         if (targetSet.has("route")) {
           for (const ctrl of mod.controllers) {
+            if (rule.controllers && rule.controllers.length > 0 && !rule.controllers.includes(ctrl.className)) continue;
             for (const route of ctrl.routes) {
               if (methodSet && !methodSet.has(route.method)) continue;
               const featureTransition = featureTransitionForRoute(mod, ctrl, route);
@@ -1472,6 +1492,7 @@ export function lintArchitectureRules(input: {
 
         const seenCtrlFiles = new Set<string>();
         for (const ctrl of mod.controllers) {
+          if (rule.controllers && rule.controllers.length > 0 && !rule.controllers.includes(ctrl.className)) continue;
           if (!seenCtrlFiles.has(ctrl.file)) {
             seenCtrlFiles.add(ctrl.file);
             const content = fileContentByPath.get(ctrl.file);
@@ -1623,6 +1644,29 @@ export function lintArchitectureRules(input: {
             }
           }
         }
+      }
+      continue;
+    }
+
+    if (rule.kind === "code-metrics") {
+      if (input.codeMetricsReport) {
+        diagnostics.push(
+          ...lintCodeMetricsThresholds({
+            graph: input.graph,
+            report: input.codeMetricsReport,
+            rules: [
+              {
+                id: rule.id,
+                ...(rule.modules ? { modules: rule.modules } : {}),
+                ...(rule.matchTags ? { matchTags: rule.matchTags } : {}),
+                ...(rule.controllers ? { controllers: rule.controllers } : {}),
+                thresholds: rule.thresholds,
+                severity,
+                ...(rule.message ? { message: rule.message } : {}),
+              },
+            ],
+          }),
+        );
       }
       continue;
     }

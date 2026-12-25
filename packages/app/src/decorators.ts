@@ -4,7 +4,7 @@ import { flattenProviders } from "./provider";
 import type { Scope } from "./scope";
 import { DEFAULT_SCOPE } from "./scope";
 import type { StaticDecode, TSchema } from "typebox";
-import type { AnyAspect, Aspect, ModuleFabricSpec } from "./aspect";
+import type { AnyAspect, Aspect, ControllerFabricSpec, ModuleFabricSpec } from "./aspect";
 import type { RouteContractSchemas } from "./route_contract";
 
 /**
@@ -89,6 +89,17 @@ export interface InfraResourceUse {
   operations?: InfraResourceOperation[];
 }
 
+/**
+ * Audit-justified scoped compiler diagnostic suppression (`SuppressionDefinition` /
+ * `ScopedDiagnosticSink.Suppress` equivalent -> validated by `SC4052` and ratcheted by `SC4230`).
+ */
+export interface DiagnosticSuppressionDeclaration {
+  /** Allowlisted suppressible diagnostic code (`SC4xxx` / `SC9xxx`, e.g. `"SC4220"` or `"SC4249"`). */
+  readonly code: string;
+  /** Mandatory non-empty architectural justification explaining why this diagnostic is waived here. */
+  readonly reason: string;
+}
+
 export interface ModuleOptions {
   name: string;
   /** Tags for architectural boundary governance (e.g. ['scope:case', 'type:feature']). */
@@ -109,10 +120,12 @@ export interface ModuleOptions {
   experimental?: string;
   /** Explicit opt-in list of experimental module, provider, or aspect names (or `"*"`) permitted in this module (`SC4039`). */
   allowExperimental?: readonly string[];
+  /** Audit-justified scoped suppressions for allowlisted governance/hygiene diagnostics within this module (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
   exports?: Token[];
 }
 
-export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "tags" | "aspects" | "resources" | "fabric" | "experimental" | "allowExperimental">> {
+export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "tags" | "aspects" | "resources" | "fabric" | "experimental" | "allowExperimental" | "suppressDiagnostics">> {
   tags?: string[];
   aspects: Array<Aspect | AnyAspect>;
   /** Present only when the module declared one or more resources. */
@@ -121,6 +134,7 @@ export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "ta
   fabric?: ModuleFabricSpec;
   experimental?: string;
   allowExperimental?: readonly string[];
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
   exports: Token[];
 }
 
@@ -148,6 +162,10 @@ export interface CommandOptions {
   /** Idempotency strategy, e.g. "required". */
   idempotency?: "required" | "none";
   tenantScope?: "required" | "none";
+  /** Optional TypeBox input contract schema validated at compile time (`SC6014`/`SC6015`). */
+  input?: unknown;
+  /** Optional TypeBox output contract schema validated at compile time (`SC6014`/`SC6015`). */
+  output?: unknown;
   /** Automatically discover and register without manual module declaration. */
   standalone?: boolean;
   /** Infrastructure resources this command uses, with the operations it performs. */
@@ -156,6 +174,8 @@ export interface CommandOptions {
   aspects?: Array<Aspect | AnyAspect>;
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
+  /** Audit-justified scoped suppressions for allowlisted diagnostics on this command (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
   /** Marks this command as experimental (`SC4039`). */
   experimental?: string;
 }
@@ -205,6 +225,8 @@ export interface JobOptions<
   aspects?: Array<Aspect | AnyAspect>;
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
+  /** Audit-justified scoped suppressions for allowlisted diagnostics on this job (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
   /** Infrastructure resources this job uses, with the operations it performs. */
   uses?: InfraResourceUse[];
   /** Optional declarative cron schedule projected into supacloud.json backend.schedules. */
@@ -248,6 +270,8 @@ export interface ControllerMeta {
   standalone?: boolean;
   aspects?: Array<Aspect | AnyAspect>;
   skipAspects?: readonly AspectSkipDeclaration[];
+  fabric?: ControllerFabricSpec;
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
 }
 
 export interface ControllerOptions {
@@ -257,6 +281,10 @@ export interface ControllerOptions {
   aspects?: Array<Aspect | AnyAspect>;
   /** Explicit audit-justified skips for configured project default aspects across every route in this controller. */
   skipAspects?: readonly AspectSkipDeclaration[];
+  /** Colocated class-level controller Fabric (`TypeFabric` equivalent) with `verify` & `weave` rules. */
+  fabric?: ControllerFabricSpec;
+  /** Audit-justified scoped suppressions for allowlisted diagnostics on this controller (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
 }
 
 export type CanActivateFn<TContext = import("./route_pipeline").RoutePipelineContext> = (
@@ -346,6 +374,8 @@ export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContra
   aspects?: Array<Aspect | AnyAspect>;
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
+  /** Audit-justified scoped suppressions for allowlisted diagnostics on this route (`SC4052`). */
+  suppressDiagnostics?: readonly DiagnosticSuppressionDeclaration[];
 }
 
 export type EffectRetryPolicy = "none" | "explicit";
@@ -588,6 +618,7 @@ export function Module(options: ModuleOptions): ClassDecorator {
       ...(options.resources ? { resources: options.resources } : {}),
       ...(options.experimental !== undefined ? { experimental: options.experimental } : {}),
       ...(options.allowExperimental !== undefined ? { allowExperimental: [...options.allowExperimental] } : {}),
+      ...(options.suppressDiagnostics !== undefined ? { suppressDiagnostics: [...options.suppressDiagnostics] } : {}),
       ...(options.fabric ? { fabric: options.fabric } : {}),
       aspects: options.aspects ?? [],
       exports: options.exports ?? [],

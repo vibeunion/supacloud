@@ -154,6 +154,20 @@ export interface NamingConventionsConfig {
   readonly routePathPrefix?: string;
 }
 
+export interface CodeMetricsThresholdsConfig {
+  readonly maxModuleLinesOfCode?: number;
+  readonly maxControllerLinesOfCode?: number;
+  readonly maxHandlerLinesOfCode?: number;
+  readonly maxCommandLinesOfCode?: number;
+  readonly maxJobLinesOfCode?: number;
+  readonly maxHandlerStatements?: number;
+  readonly maxCommandStatements?: number;
+  readonly maxJobStatements?: number;
+  readonly maxCyclomaticComplexity?: number;
+  readonly maxHandlerParameters?: number;
+  readonly maxConstructorDeps?: number;
+}
+
 export interface FabricVerifyConfig {
   /** Regex patterns of module specifiers forbidden across matched modules (SC4201). */
   readonly forbidImports?: readonly string[];
@@ -217,6 +231,8 @@ export interface FabricVerifyConfig {
       };
   /** Forbid synchronous heavy media libraries or unbounded inline base64 payloads on routes (`SC4244`). */
   readonly forbidSyncHeavyMedia?: boolean;
+  /** Compile-time AST code metrics & complexity thresholds across matched modules (`SC4249`). */
+  readonly codeMetrics?: CodeMetricsThresholdsConfig;
   /** Forbid direct mutating SQL in controllers of matched modules (SC4203). */
   readonly forbidControllerWriteSql?: boolean;
   /** Forbid mutating HTTP routes without a bound @Command in matched modules (SC4209). */
@@ -327,6 +343,15 @@ export interface AspectSkipNode {
   line?: number;
 }
 
+export interface DiagnosticSuppressionNode {
+  /** Diagnostic code or errorCode (e.g. "SC4249" or "SC4106") to suppress within the owning scope. */
+  readonly code: string;
+  /** Mandatory non-empty audit justification (`SC4052` emitted if blank, forbidden, or unused). */
+  readonly reason: string;
+  readonly file?: string;
+  readonly line?: number;
+}
+
 export type AspectOptionsStrategy = "replace" | "merge";
 
 export type AspectDeclaredBy =
@@ -337,6 +362,7 @@ export type AspectDeclaredBy =
   | "moduleFabric"
   | "module"
   | "inherited"
+  | "controllerFabric"
   | "controller"
   | "route"
   | "command"
@@ -391,6 +417,8 @@ export interface AspectRefNode {
   intrinsicTargetContract?: AspectTargetContractConfig;
   /** Intrinsic prerequisite child aspects (`requires`) extracted from the aspect declaration. */
   intrinsicRequires?: StaticAspectRefSpec[];
+  /** Explicit audit-justified mutable closure state opt-in (`SC4051`). */
+  stateful?: { readonly reason: string };
 }
 
 export interface Diagnostic {
@@ -513,6 +541,7 @@ export type DiagnosticFix =
       policyId: string;
       fabricId: string;
       targetModule?: string;
+      targetController?: string;
     }
   | {
       type: "remove_module_import";
@@ -557,6 +586,15 @@ export type DiagnosticFix =
       targetFile: string;
       table: string;
       columns: string[];
+    }
+  | {
+      type: "remove_diagnostic_suppression";
+      targetFile: string;
+      ownerKind: "module" | "controller" | "route" | "command" | "job";
+      ownerClass?: string;
+      ownerName?: string;
+      routeHandler?: string;
+      code: string;
     };
 
 export interface DependencyOptions {
@@ -806,8 +844,48 @@ export interface RouteNode {
   aspects?: AspectRefNode[];
   /** Explicit audit-justified skips for configured default aspects. */
   skipAspects?: AspectSkipNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this route (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
   /** Optional ReBAC contract metadata parsed from `@RequirePermission(...)`. */
   rebac?: RebacOperationContractNode;
+}
+
+export interface ControllerFabricVerifyNode {
+  readonly forbidControllerWriteSql?: boolean;
+  readonly forbidUnguardedMutationRoute?: boolean;
+  readonly forbidSyncHeavyMedia?: boolean;
+  readonly requireRouteAuthzAspect?: boolean;
+  readonly routeMethods?: readonly RouteNode["method"][];
+  readonly requireOperationAspects?: readonly {
+    readonly methods?: readonly RouteNode["method"][];
+    readonly requireAspects?: readonly string[];
+    readonly requireRoles?: readonly AspectSemanticRole[];
+    readonly skipPublicRoutes?: boolean;
+    readonly exemptCommandBoundRoutes?: boolean;
+  }[];
+  readonly codeMetrics?: CodeMetricsThresholdsConfig;
+  readonly severity?: "error" | "warn";
+  readonly message?: string;
+}
+
+export interface ControllerFabricWeaveNode extends AspectOrderConfig {
+  readonly id?: string;
+  readonly aspect: StaticAspectRefSpec;
+  readonly httpMethods?: readonly RouteNode["method"][];
+  readonly operations?: readonly string[];
+  readonly excludeOperations?: readonly string[];
+  readonly pathPrefixes?: readonly string[];
+  readonly auth?: readonly RouteAuth[];
+  readonly streaming?: boolean;
+  readonly ifEligible?: boolean;
+  readonly eligibility?: AspectEligibilityConfig;
+  readonly requires?: readonly StaticAspectRefSpec[];
+  readonly requireTargetContract?: AspectTargetContractConfig;
+}
+
+export interface ControllerFabricNode {
+  readonly verify?: ControllerFabricVerifyNode;
+  readonly weave?: ControllerFabricWeaveNode[];
 }
 
 export interface ControllerNode {
@@ -831,10 +909,14 @@ export interface ControllerNode {
   functionalInjects?: FunctionalInjectNode[];
   /** Automatically registered without manual module declaration (Angular standalone controller style). */
   standalone?: boolean;
+  /** Colocated compile-time TypeFabric (`verify`, `weave`) declared on the controller. */
+  fabric?: ControllerFabricNode;
   /** Explicit controller-level aspects cascaded onto every route of this controller. */
   aspects?: AspectRefNode[];
   /** Explicit controller-level skipAspects cascaded onto every route of this controller. */
   skipAspects?: AspectSkipNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this controller (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
   /** Optional ReBAC contract metadata parsed from class-level `@RequirePermission(...)`. */
   rebac?: RebacOperationContractNode;
   routes: RouteNode[];
@@ -851,11 +933,18 @@ export interface CommandNode {
   className: string;
   name: string;
   file?: string;
+  line?: number;
   permission?: string;
   transaction: "required" | "none";
   audit?: string;
   idempotency: "required" | "none";
   tenantScope?: "required" | "none";
+  /** Optional input schema symbol when declared on @Command or inferred for contract validation. */
+  input?: string;
+  /** Optional output schema symbol when declared on @Command or inferred for contract validation. */
+  output?: string;
+  /** Command schema symbol name -> relative module path for import generation / schema extraction. */
+  schemaImports?: Record<string, string>;
   /** Automatically registered without manual module declaration. */
   standalone?: boolean;
   /** Infrastructure resources this command uses, with the declared operations. */
@@ -864,6 +953,8 @@ export interface CommandNode {
   aspects?: AspectRefNode[];
   /** Explicit audit-justified skips for configured default aspects. */
   skipAspects?: AspectSkipNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this command (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
   /** Optional ReBAC contract metadata parsed from `@RequirePermission(...)`. */
   rebac?: RebacOperationContractNode;
   /** Marks this command as experimental (`SC4039`). */
@@ -916,6 +1007,8 @@ export interface JobNode {
   uses?: InfraResourceUseRef[];
   aspects?: AspectRefNode[];
   skipAspects?: AspectSkipNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this job (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
   /** Optional ReBAC contract metadata parsed from `@RequirePermission(...)`. */
   rebac?: RebacOperationContractNode;
   /** Declarative cron schedule from @Schedule(...) or @Job({ schedule }). */
@@ -1158,6 +1251,8 @@ export interface ModuleNode {
   resources?: string[];
   /** Explicit aspects applied to all routes and commands in this module. */
   aspects?: AspectRefNode[];
+  /** Scoped audit-justified diagnostic suppressions declared on this module (`SC4052`). */
+  suppressDiagnostics?: DiagnosticSuppressionNode[];
   /** Colocated compile-time Fabric (`importers`, `verify`, `weave`) declared on the module. */
   fabric?: ModuleFabricNode;
   /** Marks this module as experimental; cross-module consumption requires `allowExperimental` (`SC4039`). */

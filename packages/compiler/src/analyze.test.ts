@@ -172,6 +172,7 @@ describe("analyzeProject：command 与 externalTokens", () => {
       {
         className: "AcceptCaseCommand",
         file: "src/features/case/accept-case.command.ts",
+        line: 4,
         name: "case.accept",
         permission: "case.accept",
         transaction: "required",

@@ -564,6 +564,24 @@ function compareVerifyObjectAst(
       }
     }
   }
+  const baseCm = astObjectOf(baseVerify.get("codeMetrics"));
+  if (baseCm && baseCm.size > 0) {
+    const currCm = astObjectOf(currVerify.get("codeMetrics"));
+    if (!currCm || currCm.size === 0) {
+      pushErr("codeMetrics removed or cleared");
+    } else {
+      for (const [cmKey, baseCmVal] of baseCm.entries()) {
+        const bNum = astNumberOf(baseCmVal);
+        if (bNum === undefined) continue;
+        const cNum = astNumberOf(currCm.get(cmKey));
+        if (cNum === undefined) {
+          pushErr(`codeMetrics.${cmKey} removed`);
+        } else if (cNum > bNum) {
+          pushErr(`codeMetrics.${cmKey} relaxed from ${bNum} to ${cNum}`);
+        }
+      }
+    }
+  }
 }
 
 function hasNonEmptyArraySetting(source: string, key: string): { present: boolean; empty: boolean } {
@@ -1336,6 +1354,38 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
               message: `Governance ratchet rejected severity downgrade of architectureRules entry "${id}" from "error" to "warn".`,
               suggestion: "Keep error-level enforcement on existing architectureRules entries.",
             });
+          }
+          if (astStringOf(obj.get("kind")) === "code-metrics") {
+            const baseThresh = astObjectOf(obj.get("thresholds"));
+            const currThresh = astObjectOf(currObj.get("thresholds"));
+            if (baseThresh && baseThresh.size > 0) {
+              if (!currThresh || currThresh.size === 0) {
+                diagnostics.push({
+                  severity: "error",
+                  code: "ratchet-governance-downgrade",
+                  errorCode: "SC4230",
+                  file: "supacloud.config.ts",
+                  message: `Governance ratchet rejected removal of code-metrics thresholds on architectureRules entry "${id}".`,
+                  suggestion: "Preserve or tighten AST code metrics thresholds instead of relaxing them.",
+                });
+              } else {
+                for (const [tKey, bVal] of baseThresh.entries()) {
+                  const bNum = astNumberOf(bVal);
+                  if (bNum === undefined) continue;
+                  const cNum = astNumberOf(currThresh.get(tKey));
+                  if (cNum === undefined || cNum > bNum) {
+                    diagnostics.push({
+                      severity: "error",
+                      code: "ratchet-governance-downgrade",
+                      errorCode: "SC4230",
+                      file: "supacloud.config.ts",
+                      message: `Governance ratchet rejected relaxing code-metrics threshold ${tKey} on architectureRules entry "${id}" (${bNum} -> ${cNum ?? "removed"}).`,
+                      suggestion: "Preserve or tighten AST code metrics thresholds instead of raising limits.",
+                    });
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2116,6 +2166,19 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
             droppedSections.push("verify.namingConventions");
           }
         }
+        if (bv.codeMetrics) {
+          if (!cv.codeMetrics) {
+            droppedSections.push("verify.codeMetrics");
+          } else {
+            for (const [cmKey, bVal] of Object.entries(bv.codeMetrics)) {
+              if (typeof bVal !== "number") continue;
+              const cVal = (cv.codeMetrics as Readonly<Record<string, number | undefined>>)[cmKey];
+              if (cVal === undefined || cVal > bVal) {
+                droppedSections.push(`verify.codeMetrics.${cmKey}`);
+              }
+            }
+          }
+        }
       }
       if (baseMod.fabric.weave && baseMod.fabric.weave.length > 0) {
         const currWeave = currMod.fabric?.weave ?? [];
@@ -2159,6 +2222,105 @@ export function checkGovernanceRatchet(input: GovernanceRatchetInput): Governanc
           line: currMod.line,
           message: `Governance ratchet rejected removal of colocated module fabric (${droppedSections.join(", ")}) from module "${currMod.name}".`,
           suggestion: "Preserve colocated @Module({ fabric }) architecture contracts and fix boundary or aspect violations at their source.",
+        });
+      }
+    }
+
+    // Colocated @Controller({ fabric }) TypeFabric anti-weakening ratchet (SC4230)
+    for (const baseMod of input.baseGraph.modules) {
+      const currMod = input.currentGraph.modules.find((m) => m.name === baseMod.name);
+      if (!currMod) continue;
+      for (const baseCtrl of baseMod.controllers) {
+        if (!baseCtrl.fabric) continue;
+        const currCtrl = currMod.controllers.find((c) => c.className === baseCtrl.className);
+        if (!currCtrl) continue;
+        const droppedCtrl: string[] = [];
+        if (baseCtrl.fabric.verify && !currCtrl.fabric?.verify) {
+          droppedCtrl.push("verify");
+        } else if (baseCtrl.fabric.verify && currCtrl.fabric?.verify) {
+          const bv = baseCtrl.fabric.verify;
+          const cv = currCtrl.fabric.verify;
+          if ((bv.severity ?? "error") === "error" && cv.severity === "warn") droppedCtrl.push("verify.severity");
+          for (const bKey of ["forbidControllerWriteSql", "forbidUnguardedMutationRoute", "forbidSyncHeavyMedia", "requireRouteAuthzAspect"] as const) {
+            if (bv[bKey] === true && cv[bKey] !== true) droppedCtrl.push(`verify.${bKey}`);
+          }
+          if (bv.codeMetrics) {
+            if (!cv.codeMetrics) {
+              droppedCtrl.push("verify.codeMetrics");
+            } else {
+              for (const [cmKey, bVal] of Object.entries(bv.codeMetrics)) {
+                if (typeof bVal !== "number") continue;
+                const cVal = (cv.codeMetrics as Readonly<Record<string, number | undefined>>)[cmKey];
+                if (cVal === undefined || cVal > bVal) droppedCtrl.push(`verify.codeMetrics.${cmKey}`);
+              }
+            }
+          }
+        }
+        if ((baseCtrl.fabric.weave?.length ?? 0) > 0 && (currCtrl.fabric?.weave?.length ?? 0) === 0) {
+          droppedCtrl.push("weave");
+        }
+        if (droppedCtrl.length > 0) {
+          diagnostics.push({
+            severity: "error",
+            code: "ratchet-governance-downgrade",
+            errorCode: "SC4230",
+            file: currCtrl.file,
+            message: `Governance ratchet rejected weakening colocated controller fabric (${droppedCtrl.join(", ")}) on controller "${currCtrl.className}".`,
+            suggestion: "Preserve colocated @Controller({ fabric }) architecture and weave contracts.",
+          });
+        }
+      }
+    }
+
+    // Scoped suppressDiagnostics anti-escape-hatch ratchet (SC4233)
+    const collectSuppressionKeys = (g: ApplicationGraph): Map<string, { readonly code: string; readonly owner: string; readonly file: string; readonly line?: number }> => {
+      const map = new Map<string, { readonly code: string; readonly owner: string; readonly file: string; readonly line?: number }>();
+      const norm = (c: string): string => (/^sc\d{4}$/i.test(c.trim()) ? c.trim().toUpperCase() : c.trim());
+      for (const m of g.modules) {
+        for (const s of m.suppressDiagnostics ?? []) {
+          const k = `module:${m.name}::${norm(s.code)}`;
+          map.set(k, { code: norm(s.code), owner: `module ${m.name}`, file: s.file ?? m.file, ...(s.line ? { line: s.line } : {}) });
+        }
+        for (const c of m.controllers) {
+          for (const s of c.suppressDiagnostics ?? []) {
+            const k = `controller:${m.name}.${c.className}::${norm(s.code)}`;
+            map.set(k, { code: norm(s.code), owner: `controller ${c.className}`, file: s.file ?? c.file, ...(s.line ? { line: s.line } : {}) });
+          }
+          for (const r of c.routes) {
+            const op = `${r.method} ${joinRoutePaths(c.path, r.path)}`;
+            for (const s of r.suppressDiagnostics ?? []) {
+              const k = `route:${m.name}.${c.className}.${r.handler}::${norm(s.code)}`;
+              map.set(k, { code: norm(s.code), owner: `route ${op}`, file: s.file ?? c.file, ...(s.line ? { line: s.line } : {}) });
+            }
+          }
+        }
+        for (const cmd of m.commands) {
+          for (const s of cmd.suppressDiagnostics ?? []) {
+            const k = `command:${m.name}.${cmd.name}::${norm(s.code)}`;
+            map.set(k, { code: norm(s.code), owner: `command ${cmd.name}`, file: s.file ?? cmd.file ?? m.file, ...(s.line ? { line: s.line } : {}) });
+          }
+        }
+        for (const job of m.jobs ?? []) {
+          for (const s of job.suppressDiagnostics ?? []) {
+            const k = `job:${m.name}.${job.name}::${norm(s.code)}`;
+            map.set(k, { code: norm(s.code), owner: `job ${job.name}`, file: s.file ?? job.file ?? m.file, ...(s.line ? { line: s.line } : {}) });
+          }
+        }
+      }
+      return map;
+    };
+    const baseSupps = collectSuppressionKeys(input.baseGraph);
+    const currSupps = collectSuppressionKeys(input.currentGraph);
+    for (const [k, entry] of currSupps.entries()) {
+      if (!baseSupps.has(k)) {
+        diagnostics.push({
+          severity: "error",
+          code: "ratchet-escape-hatch-added",
+          errorCode: "SC4233",
+          file: entry.file,
+          ...(entry.line !== undefined ? { line: entry.line } : {}),
+          message: `Governance ratchet rejected newly added suppressDiagnostics (${entry.code}) on ${entry.owner}.`,
+          suggestion: "Resolve the underlying diagnostic instead of adding new suppressDiagnostics escape hatches against baseline.",
         });
       }
     }
