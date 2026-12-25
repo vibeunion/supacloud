@@ -102,6 +102,243 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const AGENTS_MD_MAX_BYTES = 7000;
+
+const ANGULAR_FREE_APP_ENTRIES = [
+  "packages/app/src/index.ts",
+  "packages/app/src/core.ts",
+  "packages/app/src/http.ts",
+] as const;
+
+const RUNTIME_ONLY_APP_MODULES = new Set([
+  "./runtime",
+  "./runtime.js",
+  "./runtime.ts",
+  "./http_client",
+  "./http_client.js",
+  "./http_client.ts",
+  "./inject",
+  "./inject.js",
+  "./inject.ts",
+  "./bun",
+  "./bun.js",
+  "./bun.ts",
+  "./testing",
+  "./testing.js",
+  "./testing.ts",
+]);
+
+const RUNTIME_ONLY_APP_EXPORTS = [
+  "HttpClient",
+  "provideHttpClient",
+  "inject",
+  "TestBed",
+  "bootstrapBun",
+] as const;
+
+const ZENSTACK_ISOLATED_DB_FILES = [
+  "packages/db/src/index.ts",
+  "packages/db/src/catalog.ts",
+  "packages/db/src/reconcile.ts",
+  "packages/db/src/policy-rls.ts",
+  "packages/db/src/lint.ts",
+] as const;
+
+function stripJsAndSqlComments(source: string, mode: "ts" | "sql"): string {
+  const withoutBlocks = source.replace(/\/\*[\s\S]*?\*\//g, " ");
+  return mode === "sql"
+    ? withoutBlocks.replace(/--[^\n]*(?:\n|$)/g, "\n")
+    : withoutBlocks.replace(/(?:^|[^:])\/\/[^\n]*(?:\n|$)/g, "\n");
+}
+
+function extractModuleSpecifiers(tsSource: string): string[] {
+  const stripped = stripJsAndSqlComments(tsSource, "ts");
+  const specifiers = new Set<string>();
+  for (const match of stripped.matchAll(/(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g)) {
+    const spec = match[1];
+    if (spec) specifiers.add(spec);
+  }
+  for (const match of stripped.matchAll(/\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g)) {
+    const spec = match[1];
+    if (spec) specifiers.add(spec);
+  }
+  return [...specifiers];
+}
+
+function extractNamedExports(tsSource: string): Set<string> {
+  const stripped = stripJsAndSqlComments(tsSource, "ts");
+  const exported = new Set<string>();
+  for (const match of stripped.matchAll(/\bexport\s+(?!type\b)\{([^}]+)\}/g)) {
+    const list = match[1];
+    if (!list) continue;
+    for (const rawItem of list.split(",")) {
+      const cleaned = rawItem.replace(/\btype\s+/g, "").trim();
+      if (!cleaned) continue;
+      const parts = cleaned.split(/\s+as\s+/);
+      const alias = (parts[1] ?? parts[0] ?? "").trim();
+      if (alias) exported.add(alias);
+    }
+  }
+  return exported;
+}
+
+function extractInterfaceBody(tsSource: string, interfaceName: string): string | null {
+  const stripped = stripJsAndSqlComments(tsSource, "ts");
+  const headerRegex = new RegExp(`\\binterface\\s+${interfaceName}\\b[^{]*\\{`, "m");
+  const match = headerRegex.exec(stripped);
+  if (!match) return null;
+  const openBrace = match.index + match[0].length - 1;
+  let depth = 0;
+  for (let i = openBrace; i < stripped.length; i += 1) {
+    const ch = stripped[i];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return stripped.slice(openBrace + 1, i);
+    }
+  }
+  return null;
+}
+
+function extractMarkdownRelativeLinks(markdown: string): string[] {
+  const withoutFences = markdown.replace(/```[\s\S]*?```/g, "");
+  const targets: string[] = [];
+  for (const match of withoutFences.matchAll(/!?\[[^\]]*\]\(([^)]+)\)/g)) {
+    const rawTarget = (match[1] ?? "").trim();
+    if (!rawTarget || rawTarget.startsWith("#") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawTarget)) {
+      continue;
+    }
+    const pathPart = (rawTarget.split("#")[0] ?? "").trim();
+    if (pathPart) targets.push(pathPart);
+  }
+  return targets;
+}
+
+export interface AgentGuardrailCheckOptions {
+  readonly maxAgentsMdBytes?: number;
+}
+
+/**
+ * Enforces structural rules formerly carried only as prose in `AGENTS.md`.
+ * Every diagnostic names the concrete file, package, or command to use instead.
+ */
+export async function checkAgentStructuralGuardrails(
+  repoRoot: string,
+  options: AgentGuardrailCheckOptions = {},
+): Promise<string[]> {
+  const errors: string[] = [];
+  const maxBytes = options.maxAgentsMdBytes ?? AGENTS_MD_MAX_BYTES;
+
+  // 1. @supacloud/app Angular-free entrypoints (., ./core, ./http)
+  for (const relPath of ANGULAR_FREE_APP_ENTRIES) {
+    const fullPath = join(repoRoot, relPath);
+    if (!(await fileExists(fullPath))) continue;
+    const source = await readFile(fullPath, "utf8");
+    const specifiers = extractModuleSpecifiers(source);
+    for (const spec of specifiers) {
+      if (spec === "@angular/core" || spec.startsWith("@angular/") || spec === "node:async_hooks" || RUNTIME_ONLY_APP_MODULES.has(spec)) {
+        errors.push(
+          `[App Entrypoint Boundary] "${relPath}" imports "${spec}". Keep @supacloud/app, @supacloud/app/core, and @supacloud/app/http free of @angular/core and node:async_hooks; put Angular injector adapters in "packages/app/src/runtime.ts" (@supacloud/app/runtime) instead.`,
+        );
+      }
+    }
+    const exportedNames = extractNamedExports(source);
+    for (const forbidden of RUNTIME_ONLY_APP_EXPORTS) {
+      if (exportedNames.has(forbidden)) {
+        errors.push(
+          `[App Entrypoint Boundary] "${relPath}" exports "${forbidden}". Export inject-based runtime APIs (${RUNTIME_ONLY_APP_EXPORTS.join(", ")}) only from "packages/app/src/runtime.ts" (@supacloud/app/runtime).`,
+        );
+      }
+    }
+  }
+
+  // 2. createApplication options must never expose an `injector` field
+  for (const [relPath, iface] of [
+    ["packages/host/src/bun-native.ts", "BunNativeApplicationOptions"],
+    ["packages/elysia/src/index.ts", "ApplicationOptions"],
+  ] as const) {
+    const fullPath = join(repoRoot, relPath);
+    if (!(await fileExists(fullPath))) continue;
+    const body = extractInterfaceBody(await readFile(fullPath, "utf8"), iface);
+    if (body && /(?:^|[;\n])\s*(?:readonly\s+)?injector\s*[?:]/m.test(body)) {
+      errors.push(
+        `[Static DI Freeze] "${relPath}" (${iface}) declares an "injector" option. Do not expose runtime Angular injectors on createApplication; wire providers statically through @Module and compileApplication() in @supacloud/compiler.`,
+      );
+    }
+  }
+
+  // 3. Two command ledgers stay separate (tenant bootstrap vs application execution ledger)
+  const bootstrapSqlPath = join(repoRoot, "crates/meta-db/sql/sql-modules/commands-public.sql");
+  if (await fileExists(bootstrapSqlPath)) {
+    const sql = stripJsAndSqlComments(await readFile(bootstrapSqlPath, "utf8"), "sql");
+    if (/\bexecution_receipts\b|\bexecution_audit\b/i.test(sql)) {
+      errors.push(
+        `[Command Ledger Boundary] "crates/meta-db/sql/sql-modules/commands-public.sql" references application ledger tables (execution_receipts / execution_audit). Keep tenant bootstrap "supacloud_commands.receipts" separate from application tables owned by "packages/db/src/command-schema.ts".`,
+      );
+    }
+  }
+
+  const appLedgerPath = join(repoRoot, "packages/db/src/command-schema.ts");
+  if (await fileExists(appLedgerPath)) {
+    const tsSource = stripJsAndSqlComments(await readFile(appLedgerPath, "utf8"), "ts");
+    if (/\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?supacloud_commands\.receipts\b/i.test(tsSource)) {
+      errors.push(
+        `[Command Ledger Boundary] "packages/db/src/command-schema.ts" mutates tenant bootstrap table "supacloud_commands.receipts". Keep application "supacloud_commands.execution_receipts" / "execution_audit" separate from control-plane SQL in "crates/meta-db/sql/sql-modules/commands-public.sql".`,
+      );
+    }
+  }
+
+  // 4. @supacloud/db catalog / RLS / lint files stay free of ZenStack & Kysely
+  for (const relPath of ZENSTACK_ISOLATED_DB_FILES) {
+    const fullPath = join(repoRoot, relPath);
+    if (!(await fileExists(fullPath))) continue;
+    const specifiers = extractModuleSpecifiers(await readFile(fullPath, "utf8"));
+    for (const spec of specifiers) {
+      if (
+        spec === "@supacloud/db-zenstack"
+        || spec.startsWith("@supacloud/db-zenstack/")
+        || spec.startsWith("@zenstackhq/")
+        || spec === "kysely"
+        || spec.startsWith("kysely/")
+      ) {
+        errors.push(
+          `[Database Adapter Boundary] "${relPath}" imports "${spec}". Keep catalog, RLS, and SQL governance in @supacloud/db independent of ZenStack/Kysely; place ORM/policy adapter code in "packages/db-zenstack" (@supacloud/db-zenstack).`,
+        );
+      }
+    }
+  }
+
+  // 5. AGENTS.md link integrity & context-window budget ratchet
+  const agentsMdPath = join(repoRoot, "AGENTS.md");
+  if (await fileExists(agentsMdPath)) {
+    const content = await readFile(agentsMdPath, "utf8");
+    const byteLength = Buffer.byteLength(content, "utf8");
+    if (byteLength > maxBytes) {
+      errors.push(
+        `[Agent Prose Budget] "AGENTS.md" is ${byteLength} bytes (max ${maxBytes} bytes). Encode enforceable rules in @supacloud/compiler or scripts/check_workspace_boundaries.ts, and move subsystem details to docs/ or packages/cli/skills/supacloud/.`,
+      );
+    }
+    for (const relTarget of extractMarkdownRelativeLinks(content)) {
+      if (!(await pathExists(join(repoRoot, relTarget)))) {
+        errors.push(
+          `[Agent Doc Drift] "AGENTS.md" links to missing path "${relTarget}". Update or remove stale path references in AGENTS.md.`,
+        );
+      }
+    }
+  }
+
+  return errors;
+}
+
 export async function loadProjects(packagesDir: string): Promise<WorkspaceInventory> {
   const projects = new Map<string, ProjectConfig>();
   const errors: string[] = [];
@@ -327,6 +564,7 @@ async function main(): Promise<void> {
   const { errors, warnings } = checkBoundaries(inventory.projects);
   errors.push(...inventory.errors);
   errors.push(...(await checkRustCrateBoundaries(cratesDir)));
+  errors.push(...(await checkAgentStructuralGuardrails(repoRoot)));
 
   for (const warn of warnings) {
     console.warn(`\x1b[33mWARN\x1b[0m ${warn}`);
