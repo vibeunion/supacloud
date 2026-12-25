@@ -71,7 +71,7 @@ export const DeliveryOptionsSchema = Type.Object({
      * in delivery bundles. Disabled (`false`) by default; when enabled, emits an explicit
      * `bundle/legacy-eval-opt-out.json` marker inside the target artifact inventory.
      *
-     * @deprecated Deprecated escape hatch (SC9006, auto-retires in @supacloud/compiler 0.100.0). Remove `legacyAllowRuntimeEval` and eliminate runtime `eval` / `new Function` / `ElysiaAdapter` emissions.
+     * @deprecated Deprecated escape hatch (SC9006, auto-retires in @supacloud/compiler 1.0.0). Remove `legacyAllowRuntimeEval` and eliminate runtime `eval` / `new Function` / `ElysiaAdapter` emissions.
      */
     legacyAllowRuntimeEval: Type.Optional(Type.Boolean()),
     environmentContract: Type.Optional(reference),

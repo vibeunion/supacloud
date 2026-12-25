@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.2](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.1...delivery-v0.46.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **compiler:** keep SC9001-SC9009 active during 0.100 release ([#3494](https://github.com/vibeunion/supacloud/issues/3494)) ([843ec02](https://github.com/vibeunion/supacloud/commit/843ec02aadc0bafa2e780ace3bc9ee03ae59dad8))
+
 ## [0.46.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.46.0...delivery-v0.46.1) (2026-12-25)
 
 
