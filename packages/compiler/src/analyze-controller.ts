@@ -40,6 +40,7 @@ import {
   parseBindingOptions,
   parseControllerFabric,
   parseInjectableOptions,
+  parseInlineContracts,
   parseObjectLiteralValues,
   parseRequirePermissionDecorator,
   parseScopeProp,
@@ -2037,6 +2038,12 @@ export async function parseController(
           `route ${httpMethod} ${routePath}`,
         ));
         if (aspects.length > 0) route.aspects = aspects;
+        const inlineContracts = await parseInlineContracts(
+          getProp(optionsObject, "contracts"),
+          ctx,
+          `route ${httpMethod} ${routePath}`,
+        );
+        if (inlineContracts.length > 0) route.contracts = inlineContracts;
         const skipAspects = parseSkipAspects(
           getProp(optionsObject, "skipAspects"),
           ctx,

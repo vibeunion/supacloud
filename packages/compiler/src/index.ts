@@ -867,7 +867,18 @@ export type {
   ViteDevServerLike,
   ViteUserConfigInputLike,
 } from "./vite-plugin";
-export { scanAspectImmutability } from "./aspect-immutability";
+export {
+  scanAspectImmutability,
+  scanUnusedProjectStaticAspects,
+} from "./aspect-immutability";
+export type { UnusedStaticAspectScanInput } from "./aspect-immutability";
+export type { ArchitectureLayerSpec } from "./architecture-governance";
+export {
+  collectEffectiveContractSpecs,
+  contractAspectExportName,
+  resolveAutoWovenContractRefsForGraph,
+} from "./contract-codegen";
+export type { ResolvedAutoWovenContracts } from "./contract-codegen";
 export {
   computeApplicationCodeMetrics,
   countEffectiveLinesOfCode,

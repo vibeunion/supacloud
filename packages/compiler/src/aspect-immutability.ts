@@ -1,6 +1,12 @@
 import * as ts from "@supacloud/db/typescript";
 import type { SourceTextFile } from "./architecture-governance";
-import type { Diagnostic } from "./types";
+import type {
+  ApplicationGraph,
+  AspectPolicyConfig,
+  DefaultAspectsConfig,
+  Diagnostic,
+  FabricConfig,
+} from "./types";
 import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
 
 const ASPECT_BUILDER_FUNCTIONS = new Set([
@@ -555,6 +561,158 @@ export async function scanAspectImmutability(sourceFiles: readonly SourceTextFil
     };
 
     visitFile(sf);
+  }
+
+  return diagnostics;
+}
+
+export interface UnusedStaticAspectScanInput {
+  readonly graph: ApplicationGraph;
+  readonly sourceFiles: readonly SourceTextFile[];
+  readonly defaultAspects?: DefaultAspectsConfig;
+  readonly aspectPolicies?: readonly AspectPolicyConfig[];
+  readonly fabrics?: readonly FabricConfig[];
+}
+
+function isAspectBuilderExpression(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpr(expr);
+  if (ts.isCallExpression(unwrapped)) {
+    const leaf = calleeLeafName(unwrapped.expression);
+    return leaf !== undefined && ASPECT_BUILDER_FUNCTIONS.has(leaf);
+  }
+  if (ts.isArrowFunction(unwrapped) || ts.isFunctionExpression(unwrapped)) {
+    const ret = extractReturnedExpression(unwrapped.body);
+    return ret !== undefined && isAspectBuilderExpression(ret);
+  }
+  return false;
+}
+
+/**
+ * Metalama unused-aspect governance equivalent (`SC4054`):
+ * Detects exported project-local static aspects (`defineStaticAspect`, `defineBoundaryAdvice`,
+ * `defineInjectableAspect`, `defineStaticAspectFactory`, `defineInjectableAspectFactory`)
+ * in `src/` (excluding barrel `index.ts` and test files) that are never woven onto any
+ * module, controller, route, command, or job boundary or referenced by `defaultAspects`,
+ * `aspectPolicies`, or `fabrics`.
+ */
+export async function scanUnusedProjectStaticAspects(
+  input: UnusedStaticAspectScanInput,
+): Promise<Diagnostic[]> {
+  const usedNames = new Set<string>();
+  const recordName = (raw: string | undefined): void => {
+    const trimmed = raw?.trim();
+    if (trimmed) usedNames.add(trimmed);
+  };
+
+  for (const mod of input.graph.modules) {
+    for (const asp of mod.aspects ?? []) recordName(asp.name);
+    for (const w of mod.fabric?.weave ?? []) {
+      recordName(w.aspect.name);
+      for (const req of w.requires ?? []) recordName(req.name);
+    }
+    for (const ctrl of mod.controllers) {
+      for (const asp of ctrl.aspects ?? []) recordName(asp.name);
+      for (const w of ctrl.fabric?.weave ?? []) {
+        recordName(w.aspect.name);
+        for (const req of w.requires ?? []) recordName(req.name);
+      }
+      for (const route of ctrl.routes) {
+        for (const asp of route.aspects ?? []) recordName(asp.name);
+      }
+    }
+    for (const cmd of mod.commands) {
+      for (const asp of cmd.aspects ?? []) recordName(asp.name);
+    }
+    for (const job of mod.jobs ?? []) {
+      for (const asp of job.aspects ?? []) recordName(asp.name);
+    }
+  }
+
+  for (const boundary of ["route", "command", "job"] as const) {
+    for (const spec of input.defaultAspects?.[boundary] ?? []) {
+      recordName(spec.name);
+    }
+  }
+  for (const pol of input.aspectPolicies ?? []) {
+    recordName(pol.aspect.name);
+    for (const req of pol.requires ?? []) recordName(req.name);
+  }
+  for (const fab of input.fabrics ?? []) {
+    for (const w of fab.weave ?? []) {
+      recordName(w.aspect.name);
+      for (const req of w.requires ?? []) recordName(req.name);
+    }
+  }
+
+  const unusedMeta = COMPILER_DIAGNOSTIC_CODES["unused-static-aspect"];
+  const diagnostics: Diagnostic[] = [];
+
+  for (const item of input.sourceFiles) {
+    const norm = item.file.replaceAll("\\", "/").replace(/^\.\//, "");
+    if (
+      /(?:^|\/)(?:generated|dist|node_modules|web|client|browser|frontend)\//.test(norm)
+      || /\.(?:test|spec|d)\.(?:ts|mts|cts|tsx)$/.test(norm)
+      || /\.(?:svelte|vue)$/.test(norm)
+      || /(?:^|\/)index\.(?:ts|mts|cts|tsx)$/.test(norm)
+    ) {
+      continue;
+    }
+    if (
+      !item.content.includes("defineStaticAspect")
+      && !item.content.includes("defineBoundaryAdvice")
+      && !item.content.includes("defineInjectableAspect")
+    ) {
+      continue;
+    }
+
+    const sf = await ts.createSourceFile(item.file, item.content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    for (const stmt of sf.statements) {
+      if (
+        ts.isVariableStatement(stmt)
+        && (stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false)
+      ) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+          if (!isAspectBuilderExpression(decl.initializer)) continue;
+          const sym = decl.name.text;
+          if (usedNames.has(sym)) continue;
+          const pos = sf.getLineAndCharacterOfPosition(decl.name.getStart(sf));
+          diagnostics.push({
+            severity: "warn",
+            code: "unused-static-aspect",
+            errorCode: unusedMeta?.code ?? "SC4054",
+            ...(unusedMeta ? { docsUrl: unusedMeta.docsUrl } : {}),
+            file: item.file,
+            line: pos.line + 1,
+            column: pos.character,
+            message: `Exported project static aspect "${sym}" is never woven onto any module, controller, route, command, or job boundary.`,
+            suggestion: `Weave "${sym}" explicitly or via a fabric/aspectPolicy, remove the dead aspect declaration, or suppress SC4054 with an audited reason if exported for external consumption.`,
+          });
+        }
+      } else if (
+        ts.isFunctionDeclaration(stmt)
+        && stmt.name
+        && (stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false)
+        && stmt.body
+      ) {
+        const ret = extractReturnedExpression(stmt.body);
+        if (!ret || !isAspectBuilderExpression(ret)) continue;
+        const sym = stmt.name.text;
+        if (usedNames.has(sym)) continue;
+        const pos = sf.getLineAndCharacterOfPosition(stmt.name.getStart(sf));
+        diagnostics.push({
+          severity: "warn",
+          code: "unused-static-aspect",
+          errorCode: unusedMeta?.code ?? "SC4054",
+          ...(unusedMeta ? { docsUrl: unusedMeta.docsUrl } : {}),
+          file: item.file,
+          line: pos.line + 1,
+          column: pos.character,
+          message: `Exported project static aspect factory "${sym}" is never woven onto any module, controller, route, command, or job boundary.`,
+          suggestion: `Weave "${sym}" explicitly or via a fabric/aspectPolicy, remove the dead aspect factory, or suppress SC4054 with an audited reason if exported for external consumption.`,
+        });
+      }
+    }
   }
 
   return diagnostics;

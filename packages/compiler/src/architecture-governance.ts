@@ -16,6 +16,14 @@ import type {
   NamingConventionsConfig,
 } from "./types";
 import { joinRoutePaths } from "./util";
+import { COMPILER_DIAGNOSTIC_CODES } from "./validate";
+
+export interface ArchitectureLayerSpec {
+  readonly name: string;
+  readonly modules?: readonly string[];
+  readonly matchTags?: readonly string[];
+  readonly mayDependOnLayers?: readonly string[];
+}
 
 export type NamingConventionTarget =
   | "module"
@@ -203,6 +211,14 @@ export type ArchitectureRule =
       readonly matchTags?: readonly string[];
       readonly controllers?: readonly string[];
       readonly thresholds: CodeMetricsThresholdsConfig;
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "layer-architecture";
+      readonly layers: readonly ArchitectureLayerSpec[];
+      readonly allowSameLayer?: boolean;
       readonly severity?: "error" | "warn";
       readonly message?: string;
     };
@@ -1667,6 +1683,98 @@ export function lintArchitectureRules(input: {
             ],
           }),
         );
+      }
+      continue;
+    }
+
+    if (rule.kind === "layer-architecture") {
+      const layerMeta = COMPILER_DIAGNOSTIC_CODES["arch-layer-violation"];
+      const allowSameLayer = rule.allowSameLayer !== false;
+      const layersByModule = new Map<string, ArchitectureLayerSpec[]>();
+      for (const mod of input.graph.modules) {
+        if (mod.className === "SupaCloudRootProviders") continue;
+        const modTags = mod.tags ?? [];
+        const matched = rule.layers.filter(
+          (layer) =>
+            (layer.modules?.includes(mod.name) ?? false)
+            || (layer.matchTags?.some((t) => modTags.includes(t)) ?? false),
+        );
+        if (matched.length > 0) {
+          layersByModule.set(mod.name, matched);
+        }
+      }
+
+      const outboundByConsumer = new Map<string, ModuleFabricAccessEdge[]>();
+      for (const targetMod of input.graph.modules) {
+        for (const edge of collectModuleConsumers(input.graph, targetMod)) {
+          const list = outboundByConsumer.get(edge.consumer.name) ?? [];
+          list.push(edge);
+          outboundByConsumer.set(edge.consumer.name, list);
+        }
+      }
+
+      const describeLayerEdge = (edge: ModuleFabricAccessEdge): string => {
+        switch (edge.kind) {
+          case "direct-import":
+            return "direct @Module import";
+          case "re-exported-module":
+            return `re-exported module chain ${edge.chain.join(" -> ")}`;
+          case "re-exported-provider":
+            return `re-exported provider "${edge.token}"`;
+          case "root-provider":
+            return `providedIn: "root" provider "${edge.token}"`;
+          case "transitive-import":
+            return `transitive import chain ${edge.chain.join(" -> ")}`;
+        }
+      };
+
+      for (const mod of input.graph.modules) {
+        const fromLayers = layersByModule.get(mod.name);
+        if (!fromLayers || fromLayers.length === 0) continue;
+        const allowedTargetLayers = new Set<string>();
+        for (const fl of fromLayers) {
+          if (allowSameLayer) allowedTargetLayers.add(fl.name);
+          for (const depLayer of fl.mayDependOnLayers ?? []) {
+            allowedTargetLayers.add(depLayer);
+          }
+        }
+        const seenTargets = new Set<string>();
+        for (const edge of outboundByConsumer.get(mod.name) ?? []) {
+          const target = edge.target;
+          if (target.className === "SupaCloudRootProviders" || target.name === mod.name) continue;
+          const targetLayers = layersByModule.get(target.name);
+          if (!targetLayers || targetLayers.length === 0) continue;
+          const permitted = targetLayers.some((tl) => allowedTargetLayers.has(tl.name));
+          if (permitted) continue;
+          const dedupKey = `${target.name}::${edge.kind}`;
+          if (seenTargets.has(dedupKey)) continue;
+          seenTargets.add(dedupKey);
+          const fromLayerLabel = fromLayers.map((l) => l.name).join("/");
+          const toLayerLabel = targetLayers.map((l) => l.name).join("/");
+          diagnostics.push({
+            severity,
+            code: "arch-layer-violation",
+            errorCode: layerMeta?.code ?? "SC4250",
+            ...(layerMeta ? { docsUrl: layerMeta.docsUrl } : {}),
+            file: mod.file,
+            line: mod.line,
+            message:
+              rule.message
+              ?? `Architecture rule "${rule.id}": layer "${fromLayerLabel}" module "${mod.name}" cannot depend on layer "${toLayerLabel}" module "${target.name}" (${describeLayerEdge(edge)}; allowed layers: [${[...allowedTargetLayers].join(", ") || "none"}]).`,
+            suggestion: `Invert the dependency from "${mod.name}" (${fromLayerLabel}) to "${target.name}" (${toLayerLabel}) via an interface/port in an allowed layer, or remove the import.`,
+            ...(edge.kind === "direct-import"
+              ? {
+                  fix: {
+                    type: "remove_module_import" as const,
+                    targetFile: mod.file,
+                    targetModule: mod.name,
+                    importedModule: target.name,
+                    importedSymbol: target.className,
+                  },
+                }
+              : {}),
+          });
+        }
       }
       continue;
     }

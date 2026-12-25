@@ -4,7 +4,7 @@ import { flattenProviders } from "./provider";
 import type { Scope } from "./scope";
 import { DEFAULT_SCOPE } from "./scope";
 import type { StaticDecode, TSchema } from "typebox";
-import type { AnyAspect, Aspect, ControllerFabricSpec, ModuleFabricSpec } from "./aspect";
+import type { AnyAspect, Aspect, ControllerFabricSpec, InlineContractFieldRule, ModuleFabricSpec } from "./aspect";
 import type { RouteContractSchemas } from "./route_contract";
 
 /**
@@ -172,6 +172,8 @@ export interface CommandOptions {
   uses?: InfraResourceUse[];
   /** Explicit static aspects applied around this command invocation. */
   aspects?: Array<Aspect | AnyAspect>;
+  /** Colocated zero-reflection field preconditions/postconditions lowered into `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: readonly InlineContractFieldRule[];
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
   /** Audit-justified scoped suppressions for allowlisted diagnostics on this command (`SC4052`). */
@@ -223,6 +225,8 @@ export interface JobOptions<
   tenantScope?: "required" | "none";
   /** Explicit static aspects applied around this job invocation. */
   aspects?: Array<Aspect | AnyAspect>;
+  /** Colocated zero-reflection field preconditions/postconditions lowered into `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: readonly InlineContractFieldRule[];
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
   /** Audit-justified scoped suppressions for allowlisted diagnostics on this job (`SC4052`). */
@@ -372,6 +376,8 @@ export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContra
   data?: Record<string, unknown>;
   /** Explicit static aspects applied around this route invocation. */
   aspects?: Array<Aspect | AnyAspect>;
+  /** Colocated zero-reflection field preconditions/postconditions lowered into `generated/contracts.ts` and auto-woven (`SC6014`/`SC6015`). */
+  contracts?: readonly InlineContractFieldRule[];
   /** Explicit audit-justified skips for configured project default aspects. */
   skipAspects?: readonly AspectSkipDeclaration[];
   /** Audit-justified scoped suppressions for allowlisted diagnostics on this route (`SC4052`). */

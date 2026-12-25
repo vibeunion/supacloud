@@ -210,6 +210,37 @@ export class OrdersController {
   })
   list() { return []; }
 }`,
+  SC4053: `export const jwtAuthAspect = defineStaticAspect(
+  { role: "authz", effectKind: "guard", conflictsWith: ["apiKeyAuthAspect"] },
+  async (_ctx, next) => next(),
+);
+export const apiKeyAuthAspect = defineStaticAspect(
+  { role: "authz", effectKind: "guard" },
+  async (_ctx, next) => next(),
+);
+@Controller("/orders")
+export class OrdersController {
+  @Get("/", { aspects: [jwtAuthAspect, apiKeyAuthAspect] })
+  list() { return []; }
+}`,
+  SC4054: `export const orphanAuditAspect = defineStaticAspect(
+  { role: "audit", effectKind: "observer" },
+  async (_ctx, next) => next(),
+);
+// Exported project static aspect is never woven onto any module, route, command, or job boundary.`,
+  SC4250: `defineSupacloudConfig({
+  architectureRules: [
+    {
+      id: "clean-layers",
+      kind: "layer-architecture",
+      layers: [
+        { name: "presentation", matchTags: ["layer:presentation"], mayDependOnLayers: ["domain"] },
+        { name: "domain", matchTags: ["layer:domain"], mayDependOnLayers: [] },
+      ],
+    },
+  ],
+});
+// @Module({ name: "core-domain", tags: ["layer:domain"], imports: [UiWebModule] }) violates layer dependency direction.`,
   SC4249: `@Controller({
   path: "/orders",
   fabric: defineControllerFabric({
@@ -1045,6 +1076,9 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC4050") return "Fix imagePresets names, dimension ceilings (width <= maxWidth, height <= maxHeight), quality (1..100), format/resize/access values, and watermark opacity (0, 1].";
   if (entry.code === "SC4051") return "Move shared mutable state into an injected DI port via defineInjectableAspect({ deps: [...] }), or declare a non-empty audit justification in stateful: { reason: \"...\" }.";
   if (entry.code === "SC4052") return "Provide a non-empty audit reason on suppressDiagnostics, suppress only allowlisted hygiene/metrics/naming/warning codes, and remove stale unused suppressions via the remove_diagnostic_suppression quickfix.";
+  if (entry.code === "SC4053") return "Remove or skip one of the mutually exclusive aspects declared in conflictsWith (or apply the remove_explicit_aspect / remove_fabric_weave_rule / remove_aspect_policy quickfix), or narrow the conflicting policy/fabric selector.";
+  if (entry.code === "SC4054") return "Weave the exported local static aspect onto a module, controller, route, command, or job boundary (or via a fabric/aspectPolicy), delete dead aspect code, or suppress SC4054 with an audited reason when intentionally exported for external consumption.";
+  if (entry.code === "SC4250") return "Invert the cross-layer dependency via an exported interface/port in an allowed lower layer, or remove the forbidden @Module import via the remove_module_import quickfix.";
   if (entry.code === "SC4249") return "Decompose complex modules, controllers, handlers, commands, or jobs so LOC, statement count, cyclomatic complexity, parameter count, and constructor dependency count stay within configured codeMetrics thresholds.";
   if (entry.code === "SC4244") return "Remove synchronous heavy media imports, process_immediately: true, and unbounded inline base64 JSON payloads from controllers; use Rust image-gateway signed URLs or async Media Pipeline / Storage uploads.";
   if (entry.code === "SC4245") return "Declare idempotency: \"required\", explicit timeoutSec, and any required static aspect roles on queue-consuming @Job handlers.";

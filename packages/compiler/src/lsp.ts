@@ -5,12 +5,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, emitPolicyRls, emitSoftDeleteProjection, PolicyRlsError } from "@supacloud/db";
 import { analyzeProject } from "./analyze";
 import { formatAspectDiffText, renderAspectDiffPreview } from "./aspect-diff";
-import { scanAspectImmutability } from "./aspect-immutability";
+import { scanAspectImmutability, scanUnusedProjectStaticAspects } from "./aspect-immutability";
 import { lintArchitectureRules, type SourceTextFile } from "./architecture-governance";
 import { classifyAspectPipelineExecutionMode } from "./aspect-testing";
 import { computeApplicationCodeMetrics } from "./code-metrics";
 import { compileOptionsFromConfig, loadSupacloudConfig, lowerControllerFabricsFromGraph, lowerModuleFabricsFromGraph } from "./config";
-import { renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
+import { collectEffectiveContractSpecs, renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { resolveDefaultAspects } from "./default-aspects";
@@ -568,9 +568,10 @@ export class SupaCloudLanguageServer {
       ...lintAspectUsage(graph),
       ...lintEffectErrorExhaustiveness(graph),
     ];
-    if (projectOptions?.contracts && projectOptions.contracts.length > 0) {
-      diags.push(...renderContractsModule(projectOptions.contracts).diagnostics);
-      diags.push(...validateContractsAgainstGraph(projectOptions.contracts, graph));
+    const effectiveContracts = collectEffectiveContractSpecs(graph, projectOptions?.contracts);
+    if (effectiveContracts.length > 0) {
+      diags.push(...renderContractsModule(effectiveContracts).diagnostics);
+      diags.push(...validateContractsAgainstGraph(effectiveContracts, graph));
     }
     const catalog = await this.loadOptionalCatalog(analyzeRoot);
     const loweredModFabrics = lowerModuleFabricsFromGraph(graph);
@@ -610,6 +611,15 @@ export class SupaCloudLanguageServer {
     }
     if (sourceFiles.length > 0) {
       diags.push(...(await scanAspectImmutability(sourceFiles)));
+      diags.push(
+        ...(await scanUnusedProjectStaticAspects({
+          graph,
+          sourceFiles,
+          ...(projectOptions?.defaultAspects ? { defaultAspects: projectOptions.defaultAspects } : {}),
+          ...(projectOptions?.aspectPolicies ? { aspectPolicies: projectOptions.aspectPolicies } : {}),
+          ...(projectOptions?.fabrics ? { fabrics: projectOptions.fabrics } : {}),
+        })),
+      );
     }
     if (combinedArchRules.length > 0) {
       const hasCodeMetricsRule = combinedArchRules.some((r) => r.kind === "code-metrics");
@@ -732,9 +742,12 @@ export class SupaCloudLanguageServer {
       analyzeRoot,
       projectOptions?.aspectPolicies,
       projectOptions?.aspectRules,
-      projectOptions?.strictExplicitAspectOrder !== undefined
-        ? { strictExplicitAspectOrder: projectOptions.strictExplicitAspectOrder }
-        : undefined,
+      {
+        ...(projectOptions?.strictExplicitAspectOrder !== undefined
+          ? { strictExplicitAspectOrder: projectOptions.strictExplicitAspectOrder }
+          : {}),
+        ...(projectOptions?.contracts ? { contracts: projectOptions.contracts } : {}),
+      },
     );
     const graph = woven.graph;
     const validationDiagnostics = validateGraph(

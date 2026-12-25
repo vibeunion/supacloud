@@ -6,6 +6,7 @@ import * as ts from "@supacloud/db/typescript";
 import { analyzeProject } from "./analyze";
 import { classifyAspectPipelineExecutionMode, type AspectPipelineExecutionMode } from "./aspect-testing";
 import { lowerFabricsConfig } from "./config";
+import type { ContractValidatorSpec } from "./contract-codegen";
 import { resolveDefaultAspects } from "./default-aspects";
 import { canonical } from "./delivery-files";
 import { createExecutionPlans, inspectApplicationAspects } from "./inspect";
@@ -64,6 +65,13 @@ function isOperationDirectAspect(ref: AspectRefNode): boolean {
     return false;
   }
   return true;
+}
+
+function isImplicitForMaterialize(ref: AspectRefNode): boolean {
+  if (ref.declaredBy === "contracts" && ref.policyId?.startsWith("inline-contract:")) {
+    return false;
+  }
+  return !isOperationDirectAspect(ref);
 }
 
 function hasMergedFactoryArgsDiff(
@@ -365,10 +373,12 @@ export function verifyAspectDivorceEquivalence(
 export interface MaterializeAspectsOptions {
   readonly rootDir: string;
   readonly projectDir?: string;
+  readonly outDir?: string;
   readonly defaultAspects?: DefaultAspectsConfig;
   readonly aspectPolicies?: readonly AspectPolicyConfig[];
   readonly aspectRules?: AspectRulesMap;
   readonly fabrics?: readonly FabricConfig[];
+  readonly contracts?: readonly ContractValidatorSpec[];
   readonly stripConfigPolicies?: boolean;
   readonly dryRun?: boolean;
 }
@@ -395,9 +405,15 @@ function propNameOf(name: ts.PropertyName | undefined): string {
 
 function resolveImportSpecifierForFile(
   rootDir: string,
+  outDirAbs: string,
   targetFileAbs: string,
   aspect: AspectRefNode,
 ): string | undefined {
+  if (aspect.importModule === "./contracts") {
+    const contractsAbs = resolve(outDirAbs, "contracts");
+    const rel = relative(dirname(targetFileAbs), contractsAbs).split(sep).join("/");
+    return rel.startsWith(".") ? rel : `./${rel}`;
+  }
   if (aspect.importModule) return aspect.importModule;
   const aspectRel = aspect.file ?? (aspect.importPath ? `${aspect.importPath}.ts` : undefined);
   if (!aspectRel) return undefined;
@@ -485,6 +501,7 @@ export async function materializeProjectAspects(
 ): Promise<MaterializeAspectsResult> {
   const rootDir = resolve(options.rootDir);
   const projectDir = resolve(options.projectDir ?? dirname(rootDir));
+  const outDirAbs = resolve(options.outDir ?? resolve(projectDir, "generated"));
   const dryRun = options.dryRun !== false;
 
   const rawGraph = await analyzeProject(rootDir);
@@ -501,6 +518,7 @@ export async function materializeProjectAspects(
     rootDir,
     effectivePolicies,
     options.aspectRules,
+    options.contracts ? { contracts: options.contracts } : undefined,
   );
   const graph = woven.graph;
 
@@ -566,7 +584,7 @@ export async function materializeProjectAspects(
       for (const route of ctrl.routes) {
         const opName = `${route.method} ${joinRoutePaths(ctrl.path, route.path)}`;
         const aspects = route.aspects ?? [];
-        const hasImplicit = aspects.some((a) => !isOperationDirectAspect(a));
+        const hasImplicit = aspects.some(isImplicitForMaterialize);
         const hasSkip = (route.skipAspects?.length ?? 0) > 0;
         const hasMergedArgs = hasMergedFactoryArgsDiff(aspects, rawAspectArgsByOp.get(`route:${mod.name}:${opName}`));
         if (!hasImplicit && !hasSkip && !hasMergedArgs) continue;
@@ -576,7 +594,7 @@ export async function materializeProjectAspects(
     }
     for (const cmd of mod.commands) {
       const aspects = cmd.aspects ?? [];
-      const hasImplicit = aspects.some((a) => !isOperationDirectAspect(a));
+      const hasImplicit = aspects.some(isImplicitForMaterialize);
       const hasSkip = (cmd.skipAspects?.length ?? 0) > 0;
       const hasMergedArgs = hasMergedFactoryArgsDiff(aspects, rawAspectArgsByOp.get(`command:${mod.name}:${cmd.name}`));
       if (!hasImplicit && !hasSkip && !hasMergedArgs) continue;
@@ -585,7 +603,7 @@ export async function materializeProjectAspects(
     }
     for (const job of mod.jobs ?? []) {
       const aspects = job.aspects ?? [];
-      const hasImplicit = aspects.some((a) => !isOperationDirectAspect(a));
+      const hasImplicit = aspects.some(isImplicitForMaterialize);
       const hasSkip = (job.skipAspects?.length ?? 0) > 0;
       const hasMergedArgs = hasMergedFactoryArgsDiff(aspects, rawAspectArgsByOp.get(`job:${mod.name}:${job.name}`));
       if (!hasImplicit && !hasSkip && !hasMergedArgs) continue;
@@ -630,7 +648,7 @@ export async function materializeProjectAspects(
       if (!cls) continue;
       const aspectExprs = op.aspects.map((a) => formatAspectCall(a));
       for (const asp of op.aspects) {
-        const spec = resolveImportSpecifierForFile(rootDir, absFile, asp);
+        const spec = resolveImportSpecifierForFile(rootDir, outDirAbs, absFile, asp);
         if (!spec) continue;
         const set = neededImports.get(spec) ?? new Set<string>();
         set.add(asp.name);

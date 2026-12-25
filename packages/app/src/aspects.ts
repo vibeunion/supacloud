@@ -822,6 +822,7 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
         allowedTargets: ["route"],
         httpMethods: ["GET", "HEAD"],
         readOnlyOnly: true,
+        forbidStreaming: true,
       },
     },
     async (context, next) => {
@@ -1258,7 +1259,7 @@ export function createContractAspect(options: ContractAspectOptions): Aspect {
   const ensures = options.ensures ?? [];
 
   return defineStaticAspect(
-    { effectKind: "guard", role: "custom" },
+    { effectKind: "guard", role: "contract" },
     async (context, next) => {
       const preFieldViolation = evaluateContractFieldChecks("precondition", context.input, requiresFields);
       if (preFieldViolation) {
@@ -1998,6 +1999,7 @@ export const readCacheAspect: InjectableAspectFactory<
       allowedTargets: ["route"],
       httpMethods: ["GET", "HEAD"],
       readOnlyOnly: true,
+      forbidStreaming: true,
     },
   },
   (config: ReadCacheStaticAspectConfig, store: ReadCacheStore) => {
@@ -2162,6 +2164,7 @@ export const injectableReadCacheAspect = defineInjectableAspectFactory<
       allowedTargets: ["route"],
       httpMethods: ["GET", "HEAD"],
       readOnlyOnly: true,
+      forbidStreaming: true,
     },
   },
   (rawCfg, store) => {
