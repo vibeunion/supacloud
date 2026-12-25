@@ -333,6 +333,7 @@ export type AspectDeclaredBy =
   | "defaultAspects"
   | "aspectPolicies"
   | "fabrics"
+  | "transitiveModuleFabric"
   | "moduleFabric"
   | "module"
   | "inherited"
@@ -1120,14 +1121,22 @@ export interface ModuleFabricImporterNode {
   readonly message?: string;
 }
 
+export type ModuleFabricScope = "module" | "importers" | "module-and-importers";
+
 export interface ModuleFabricVerifyNode extends FabricVerifyConfig {
-  readonly scope?: "module" | "module-and-importers";
+  readonly scope?: ModuleFabricScope;
+  readonly includeTransitive?: boolean;
+}
+
+export interface ModuleFabricWeaveNode extends FabricWeaveConfig {
+  readonly scope?: ModuleFabricScope;
+  readonly includeTransitive?: boolean;
 }
 
 export interface ModuleFabricNode {
   readonly importers?: ModuleFabricImporterNode;
   readonly verify?: ModuleFabricVerifyNode;
-  readonly weave?: FabricWeaveConfig[];
+  readonly weave?: ModuleFabricWeaveNode[];
 }
 
 export interface ModuleNode {
@@ -1306,6 +1315,8 @@ export interface CompileOptions {
   aspectRules?: AspectRulesMap;
   /** Unified Metalama-style compile-time Fabrics combining architecture verification and static aspect weaving. */
   fabrics?: readonly FabricConfig[];
+  /** Emit error-level SC4038 instead of warn when explicit decorator aspects violate topological ordering. */
+  strictExplicitAspectOrder?: boolean;
   /** Emit authoritative @Command client contracts and 4-state scope runner in commands.ts. */
   generateCommandContracts?: boolean;
   /** Emit FK-topologically-ordered fixture builders and SQL graph seeders in factories.ts. */

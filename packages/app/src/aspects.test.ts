@@ -1379,3 +1379,234 @@ test("extractCacheScopeIdentity, readCacheAspect, cacheInvalidationAspect, and r
   );
   expect(customSeen).toEqual(["tenant:tenant-z:route:GET /cases"]);
 });
+
+test("Wave 7: cache key field projection, defineTransitiveModuleFabric, DI-backed built-in injectable aspects, and cross-field contracts", async () => {
+  const {
+    METRICS_COLLECTOR,
+    RATE_LIMIT_STORE,
+    READ_CACHE_STORE,
+    createContractAspect,
+    createDeterministicCacheKey,
+    createInMemoryMetricsCollector,
+    createInMemoryRateLimitStore,
+    createInMemoryReadCacheStore,
+    defineTransitiveModuleFabric,
+    getInjectableAspectMeta,
+    getStaticAspectMeta,
+    injectableCacheInvalidationAspect,
+    injectableMetricsAspect,
+    injectableRateLimitAspect,
+    injectableReadCacheAspect,
+    isStaticAspectFactory,
+  } = await import("./aspects");
+
+  // 1. [CacheKey] / [NotCacheKey] deterministic projection & ignoreUndefined
+  const k1 = createDeterministicCacheKey(
+    "orders.list",
+    { tenantId: "t1", filter: { status: "open", traceId: "req-1" }, debug: true, cursor: undefined },
+    { includeFields: ["tenantId", "filter.status", "cursor"], ignoreUndefined: true },
+  );
+  const k2 = createDeterministicCacheKey(
+    "orders.list",
+    { tenantId: "t1", filter: { status: "open", traceId: "req-2" }, debug: false },
+    { includeFields: ["tenantId", "filter.status", "cursor"], ignoreUndefined: true },
+  );
+  expect(k1).toBe(k2);
+
+  const kEx1 = createDeterministicCacheKey(
+    "orders.get",
+    { id: "o1", meta: { trace: "a", region: "ap" }, requestTs: 111 },
+    { excludeFields: ["requestTs", "meta.trace"] },
+  );
+  const kEx2 = createDeterministicCacheKey(
+    "orders.get",
+    { id: "o1", meta: { trace: "b", region: "ap" }, requestTs: 222 },
+    { excludeFields: ["requestTs", "meta.trace"] },
+  );
+  expect(kEx1).toBe(kEx2);
+
+  // 2. defineTransitiveModuleFabric defaults to importers + includeTransitive: true
+  const sdkFabric = defineTransitiveModuleFabric({
+    importers: { onlyModulesWithTags: ["domain:commerce"] },
+    verify: { forbidControllerWriteSql: true },
+    weave: [
+      { id: "sdk-metrics", target: "route", aspect: { name: "injectableMetricsAspect", from: "@supacloud/app/aspects" } },
+      { id: "sdk-self-only", scope: "module", includeTransitive: false, target: "command", aspect: defaultTimingAspect },
+    ],
+  });
+  expect(sdkFabric.importers?.includeTransitive).toBe(true);
+  expect(sdkFabric.verify?.scope).toBe("importers");
+  expect(sdkFabric.verify?.includeTransitive).toBe(true);
+  expect(sdkFabric.weave?.[0]?.scope).toBe("importers");
+  expect(sdkFabric.weave?.[0]?.includeTransitive).toBe(true);
+  expect(sdkFabric.weave?.[1]?.scope).toBe("module");
+  expect(sdkFabric.weave?.[1]?.includeTransitive).toBe(false);
+
+  // 3. DI-backed built-in injectable aspect factories
+  expect(isStaticAspectFactory(injectableReadCacheAspect)).toBe(true);
+  expect(isStaticAspectFactory(injectableCacheInvalidationAspect)).toBe(true);
+  expect(isStaticAspectFactory(injectableRateLimitAspect)).toBe(true);
+  expect(isStaticAspectFactory(injectableMetricsAspect)).toBe(true);
+  expect(getStaticAspectMeta(injectableReadCacheAspect)?.optionsStrategy).toBe("merge");
+  expect(getStaticAspectMeta(injectableCacheInvalidationAspect)?.optionsStrategy).toBe("merge");
+  expect(getStaticAspectMeta(injectableRateLimitAspect)?.optionsStrategy).toBe("merge");
+  expect(getStaticAspectMeta(injectableMetricsAspect)?.optionsStrategy).toBe("merge");
+  expect(getInjectableAspectMeta(injectableReadCacheAspect)?.deps).toEqual([READ_CACHE_STORE]);
+  expect(getInjectableAspectMeta(injectableCacheInvalidationAspect)?.deps).toEqual([READ_CACHE_STORE]);
+  expect(getInjectableAspectMeta(injectableRateLimitAspect)?.deps).toEqual([RATE_LIMIT_STORE]);
+  expect(getInjectableAspectMeta(injectableMetricsAspect)?.deps).toEqual([METRICS_COLLECTOR]);
+
+  const cacheStore = createInMemoryReadCacheStore();
+  const rlStore = createInMemoryRateLimitStore();
+  const metricsCollector = createInMemoryMetricsCollector();
+
+  const uninstantiatedCache = injectableReadCacheAspect({ ttlSeconds: 30, excludeKeyFields: ["traceId"] });
+  expect(() => uninstantiatedCache({ kind: "route", name: "GET /items", input: {} }, () => "x")).toThrow(
+    "ASPECT_DI_NOT_INSTANTIATED",
+  );
+
+  const boundCache = uninstantiatedCache.instantiate(cacheStore);
+  const boundInvalidate = injectableCacheInvalidationAspect().instantiate(cacheStore);
+  const boundRl = injectableRateLimitAspect({ limit: 1, windowMs: 5_000 }).instantiate(rlStore);
+  const boundMetrics = injectableMetricsAspect().instantiate(metricsCollector);
+
+  const getTarget = Object.freeze({
+    kind: "route" as const,
+    name: "GET /items",
+    module: "catalog",
+    moduleTags: Object.freeze([]),
+    httpMethod: "GET" as const,
+    cacheTags: Object.freeze(["catalog:items"]),
+  });
+  let loads = 0;
+  await invokeAspect(
+    { kind: "route", name: "GET /items", input: { page: 1, traceId: "t-a" }, target: getTarget },
+    boundCache,
+    async () => {
+      loads += 1;
+      return { page: 1, count: 10 };
+    },
+  );
+  await invokeAspect(
+    { kind: "route", name: "GET /items", input: { page: 1, traceId: "t-b" }, target: getTarget },
+    boundCache,
+    async () => {
+      loads += 1;
+      return { page: 1, count: 99 };
+    },
+  );
+  expect(loads).toBe(1);
+
+  const cmdTarget = Object.freeze({
+    kind: "command" as const,
+    name: "catalog.createItem",
+    module: "catalog",
+    moduleTags: Object.freeze([]),
+    invalidateTags: Object.freeze(["catalog:items"]),
+  });
+  const frozenCmdOut = Object.freeze({ id: "item-1" });
+  const cmdGot = await invokeAspect(
+    { kind: "command", name: "catalog.createItem", input: {}, target: cmdTarget },
+    boundInvalidate,
+    async () => invokeAspect({ kind: "command", name: "catalog.createItem", input: {}, target: cmdTarget }, boundMetrics, async () => frozenCmdOut),
+  );
+  expect(Object.is(cmdGot, frozenCmdOut)).toBe(true);
+  expect(metricsCollector.snapshot()[0]?.ok).toBe(1);
+
+  // Cache should have been invalidated via target.invalidateTags
+  await invokeAspect(
+    { kind: "route", name: "GET /items", input: { page: 1, traceId: "t-c" }, target: getTarget },
+    boundCache,
+    async () => {
+      loads += 1;
+      return { page: 1, count: 11 };
+    },
+  );
+  expect(loads).toBe(2);
+
+  await invokeAspect({ kind: "route", name: "GET /rl", input: {} }, boundRl, async () => "ok");
+  await expect(invokeAspect({ kind: "route", name: "GET /rl", input: {} }, boundRl, async () => "no")).rejects.toThrow(
+    "ASPECT_RATE_LIMITED",
+  );
+
+  // 4. Runtime contract parity: multipleOf, notOneOf, string pattern, cross-field rules
+  const rangeContract = createContractAspect({
+    requiresFields: [
+      { path: "lotSize", rule: { multipleOf: 100, positive: true } },
+      { path: "currency", rule: { pattern: "^[A-Z]{3}$", notOneOf: ["XXX"] } },
+      { path: "minPrice", rule: { lessThanOrEqualField: "maxPrice" } },
+      { path: "sourceAccount", rule: { notEqualsField: "targetAccount" } },
+      { path: "confirmCode", rule: { equalsField: "code" } },
+    ],
+  });
+  expect(
+    await invokeAspect(
+      {
+        kind: "command",
+        name: "trade.place",
+        input: {
+          lotSize: 300,
+          currency: "USD",
+          minPrice: 10,
+          maxPrice: 20,
+          sourceAccount: "acc-1",
+          targetAccount: "acc-2",
+          code: "CONFIRM",
+          confirmCode: "CONFIRM",
+        },
+      },
+      rangeContract,
+      async () => frozenCmdOut,
+    ),
+  ).toBe(frozenCmdOut);
+
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "trade.place", input: { lotSize: 150, currency: "USD" } },
+      rangeContract,
+      async () => frozenCmdOut,
+    ),
+  ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
+
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "trade.place", input: { lotSize: 100, currency: "XXX" } },
+      rangeContract,
+      async () => frozenCmdOut,
+    ),
+  ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
+
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "trade.place", input: { lotSize: 100, currency: "USD", minPrice: 30, maxPrice: 20 } },
+      rangeContract,
+      async () => frozenCmdOut,
+    ),
+  ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
+
+  // Combined dotted includeFields + excludeFields does not leak excluded nested field or mutate input
+  const nestedInput = { meta: { user: { id: "u1", secret: "s1" } }, extra: true };
+  const kCombo1 = createDeterministicCacheKey("users.get", nestedInput, {
+    includeFields: ["meta.user"],
+    excludeFields: ["meta.user.secret"],
+  });
+  const kCombo2 = createDeterministicCacheKey(
+    "users.get",
+    { meta: { user: { id: "u1", secret: "s2" } }, extra: false },
+    {
+      includeFields: ["meta.user"],
+      excludeFields: ["meta.user.secret"],
+    },
+  );
+  expect(kCombo1).toBe(kCombo2);
+  expect(nestedInput.meta.user.secret).toBe("s1");
+
+  // Cross-field ordering fails closed on mismatched types (parity with AOT contract-codegen)
+  await expect(
+    invokeAspect(
+      { kind: "command", name: "trade.place", input: { lotSize: 100, currency: "USD", minPrice: "5", maxPrice: 10 } },
+      rangeContract,
+      async () => frozenCmdOut,
+    ),
+  ).rejects.toMatchObject({ code: "ASPECT_PRECONDITION_FAILED" });
+});

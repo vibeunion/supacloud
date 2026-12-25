@@ -150,6 +150,51 @@ export const BUILTIN_ASPECT_INTRINSIC_META: Readonly<Record<string, ExtractedAsp
   },
   createContractAspect: { effectKind: "guard", role: "custom" },
   createMetricsAspect: { effectKind: "observer", role: "telemetry" },
+  injectableReadCacheAspect: {
+    effectKind: "interceptor",
+    role: "read-cache",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "application",
+    deps: ["READ_CACHE_STORE"],
+    dependencyOptions: [{}],
+    intrinsicEligibility: {
+      allowedTargets: ["route"],
+      httpMethods: ["GET", "HEAD"],
+      readOnlyOnly: true,
+    },
+  },
+  injectableCacheInvalidationAspect: {
+    effectKind: "observer",
+    role: "custom",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "application",
+    deps: ["READ_CACHE_STORE"],
+    dependencyOptions: [{}],
+    intrinsicEligibility: {
+      allowedTargets: ["command", "route", "job"],
+      httpMethods: ["POST", "PUT", "PATCH", "DELETE"],
+    },
+  },
+  injectableRateLimitAspect: {
+    effectKind: "guard",
+    role: "backpressure",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "application",
+    deps: ["RATE_LIMIT_STORE"],
+    dependencyOptions: [{}],
+  },
+  injectableMetricsAspect: {
+    effectKind: "observer",
+    role: "telemetry",
+    optionsStrategy: "merge",
+    inheritable: true,
+    diScope: "application",
+    deps: ["METRICS_COLLECTOR"],
+    dependencyOptions: [{}],
+  },
 };
 
 /** Built-in `@supacloud/app` symbols that are parameterized aspect factories (`(options) => Aspect`). */
@@ -171,6 +216,18 @@ export const BUILTIN_ASPECT_FACTORY_NAMES = new Set<string>([
   "cacheInvalidationAspect",
   "createContractAspect",
   "createMetricsAspect",
+  "injectableReadCacheAspect",
+  "injectableCacheInvalidationAspect",
+  "injectableRateLimitAspect",
+  "injectableMetricsAspect",
+]);
+
+/** Built-in parameterized aspect factories whose options argument is optional (`factory()` valid without args). */
+export const OPTIONAL_ARG_BUILTIN_ASPECT_FACTORIES: ReadonlySet<string> = new Set<string>([
+  "injectableReadCacheAspect",
+  "injectableCacheInvalidationAspect",
+  "injectableRateLimitAspect",
+  "injectableMetricsAspect",
 ]);
 
 const STATIC_ASPECT_BUILDER_NAMES = new Set<string>([

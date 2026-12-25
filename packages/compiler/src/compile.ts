@@ -15,7 +15,7 @@ import { validateEffectPolicies, validateJobPolicies } from "./effect-governance
 import { renderApplication, writeFileIfChanged, writeRenderedApplication } from "./generate";
 import type { GraphqlArtifacts } from "./graphql";
 import { ensureCompilerEnvCache } from "./incremental";
-import { renderContractsModule } from "./contract-codegen";
+import { renderContractsModule, validateContractsAgainstGraph } from "./contract-codegen";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
 import { validateRouteContracts } from "./route-contracts";
@@ -365,7 +365,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules);
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules, { ...(options.strictExplicitAspectOrder !== undefined ? { strictExplicitAspectOrder: options.strictExplicitAspectOrder } : {}) });
   const graph = woven.graph;
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
@@ -448,6 +448,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   }
   if (options.contracts && options.contracts.length > 0) {
     diagnostics.push(...renderContractsModule(options.contracts).diagnostics);
+    diagnostics.push(...validateContractsAgainstGraph(options.contracts, graph));
   }
   if (typeSafety.scanProductionSource) {
     diagnostics.push(...(await scanProductionSource({
@@ -546,7 +547,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   ensureCompilerEnvCache(options.cache);
   const stageCache = ensureStageCache(options.cache);
   const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect, options.outDir);
-  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules);
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir, options.aspectPolicies, options.aspectRules, { ...(options.strictExplicitAspectOrder !== undefined ? { strictExplicitAspectOrder: options.strictExplicitAspectOrder } : {}) });
   const graph = woven.graph;
   const aspectErrors = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity === "error"));
   const aspectWarnings = cloneDiagnostics(woven.diagnostics.filter((d) => d.severity !== "error"));
@@ -629,6 +630,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (options.contracts && options.contracts.length > 0) {
     diagnostics.push(...renderContractsModule(options.contracts).diagnostics);
+    diagnostics.push(...validateContractsAgainstGraph(options.contracts, graph));
   }
   if (typeSafety.scanProductionSource) {
     diagnostics.push(...(await scanProductionSource({
