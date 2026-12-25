@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.100.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.100.0...compiler-v0.100.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **compiler:** keep SC9001-SC9009 active during 0.100 release ([#3494](https://github.com/vibeunion/supacloud/issues/3494)) ([843ec02](https://github.com/vibeunion/supacloud/commit/843ec02aadc0bafa2e780ace3bc9ee03ae59dad8))
+
 ## [0.100.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.99.0...compiler-v0.100.0) (2026-12-25)
 
 
