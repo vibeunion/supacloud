@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.61.1...elysia-v0.62.0) (2026-12-25)
+
+
+### Features
+
+* **db,compiler:** split @supacloud/db runtime/governance exports and enforce portability across all bundlers ([#3502](https://github.com/vibeunion/supacloud/issues/3502)) ([96f43bb](https://github.com/vibeunion/supacloud/commit/96f43bb0bf36b4f6f30129255c3fbea2a610be03))
+
 ## [0.61.1](https://github.com/vibeunion/supacloud/compare/elysia-v0.61.0...elysia-v0.61.1) (2026-12-24)
 
 
