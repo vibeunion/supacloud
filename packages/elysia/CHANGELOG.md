@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.63.1](https://github.com/vibeunion/supacloud/compare/elysia-v0.63.0...elysia-v0.63.1) (2026-12-25)
+
+
+### Performance Improvements
+
+* **host,elysia:** single-microtask WebCrypto JWS verifier, lazy correlation IDs & non-HEAD GET dispatch ([#3564](https://github.com/vibeunion/supacloud/issues/3564)) ([90c1c7c](https://github.com/vibeunion/supacloud/commit/90c1c7ceb1ce74a893784071a0e25f2af7d349b3))
+
 ## [0.63.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.62.3...elysia-v0.63.0) (2026-12-25)
 
 
