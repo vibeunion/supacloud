@@ -723,6 +723,7 @@ export type {
 export {
   StandaloneBunBinaryError,
   assertCompatibleRuntimeAbi,
+  bundleStage1AotArtifact,
   compileDerivedDeliveryBinary,
   compileStandaloneBunBinary,
   compileSupacloudCompilerBinary,
@@ -735,6 +736,8 @@ export type {
   BunRuntimeLibc,
   BunToolchainAttestation,
   DerivedDeliveryBinaryArtifact,
+  Stage1AotBundleArtifact,
+  Stage1AotBundleOptions,
   Stage2DerivedBinaryOptions,
   StandaloneBunBinaryArtifact,
   StandaloneBunBinaryErrorCode,

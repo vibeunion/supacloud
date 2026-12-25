@@ -25,6 +25,7 @@ export function commandErrorStatus(code: CommandErrorCode): number {
     case "COMMAND_INPUT_EXPIRED": return 410;
     case "COMMAND_UNAVAILABLE":
     case "COMMAND_RECEIPT_INVALID":
-    case "COMMAND_OUTCOME_UNKNOWN": return 503;
+    case "COMMAND_OUTCOME_UNKNOWN":
+    default: return 503;
   }
 }

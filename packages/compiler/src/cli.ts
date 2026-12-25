@@ -15,6 +15,10 @@ import { startStdioContentMapperServer } from "./content-mapper";
 import { compileDataCatalog, parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { runDatabaseContractsFile } from "./database-contracts";
 import { bundleEdgeFunctionArtifact } from "./edge-bundle";
+import {
+  compileDerivedDeliveryBinary,
+  type StandaloneBunCompileMode,
+} from "./standalone-binary";
 import { pullGraphqlSchema } from "./graphql-schema";
 import {
   createContextPack,
@@ -119,6 +123,7 @@ Usage:
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
+  supacloud-compiler derive-binary <bundlePath> --expected-sha256 <hex> --out <outfile> [--mode <bytecode|aot>] [--pure-aot] [--bytecode-order <file>] [--aot-order <file>] [--aot-record-order] [--no-trim] [--no-minify] [--json]
   supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--verify-zero-eval|--legacy-allow-eval] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
@@ -284,6 +289,102 @@ async function run(): Promise<void> {
   }
   if (command === "release-evidence") {
     await runReleaseEvidenceCommand(args.slice(1));
+    return;
+  }
+  if (command === "derive-binary") {
+    const bundlePath = args[1];
+    if (!bundlePath || bundlePath.startsWith("-")) {
+      throw new Error(
+        "derive-binary requires <bundlePath> (Stage-1 index.js or index.aot.ts), --expected-sha256 <hex>, and --out <outfile>",
+      );
+    }
+    let expectedSha256: string | undefined;
+    let outfile: string | undefined;
+    let objectId: string | undefined;
+    let mode: StandaloneBunCompileMode = "bytecode";
+    let pureAot = false;
+    let trim = true;
+    let minify = true;
+    let aotRecordOrder = false;
+    const bytecodeOrders: string[] = [];
+    const aotOrders: string[] = [];
+    let expectedBunVersion: string | undefined;
+    let expectedBunRevision: string | undefined;
+    let timeoutMs: number | undefined;
+    let jsonOut = false;
+
+    for (let idx = 2; idx < args.length; idx += 1) {
+      const flag = args[idx];
+      const next = args[idx + 1];
+      if ((flag === "--out" || flag === "-o") && next && !next.startsWith("-")) {
+        outfile = args[++idx];
+      } else if (flag === "--expected-sha256" && next && !next.startsWith("-")) {
+        expectedSha256 = args[++idx];
+      } else if (flag === "--object-id" && next && !next.startsWith("-")) {
+        objectId = args[++idx];
+      } else if (flag === "--mode" && (next === "bytecode" || next === "aot")) {
+        mode = args[++idx] as StandaloneBunCompileMode;
+      } else if (flag === "--pure-aot") {
+        pureAot = true;
+      } else if (flag === "--no-trim") {
+        trim = false;
+      } else if (flag === "--trim") {
+        trim = true;
+      } else if (flag === "--no-minify") {
+        minify = false;
+      } else if (flag === "--minify") {
+        minify = true;
+      } else if (flag === "--bytecode-order" && next && !next.startsWith("-")) {
+        bytecodeOrders.push(args[++idx]!);
+      } else if (flag === "--aot-order" && next && !next.startsWith("-")) {
+        aotOrders.push(args[++idx]!);
+      } else if (flag === "--aot-record-order") {
+        aotRecordOrder = true;
+      } else if (flag === "--expected-bun-version" && next && !next.startsWith("-")) {
+        expectedBunVersion = args[++idx];
+      } else if (flag === "--expected-bun-revision" && next && !next.startsWith("-")) {
+        expectedBunRevision = args[++idx];
+      } else if (flag === "--timeout-ms" && next && !next.startsWith("-")) {
+        const parsed = Number(args[++idx]);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          throw new Error("--timeout-ms must be a positive integer");
+        }
+        timeoutMs = parsed;
+      } else if (flag === "--json") {
+        jsonOut = true;
+      } else {
+        throw new Error(`Unsupported derive-binary option: ${flag ?? ""}`);
+      }
+    }
+
+    if (!expectedSha256 || !outfile) {
+      throw new Error("derive-binary requires both --expected-sha256 <hex> and --out <outfile>");
+    }
+
+    const derived = await compileDerivedDeliveryBinary({
+      bundlePath,
+      expectedSha256,
+      outfile,
+      mode,
+      pureAot,
+      trim,
+      minify,
+      aotRecordOrder,
+      ...(objectId === undefined ? {} : { objectId }),
+      ...(bytecodeOrders.length === 0 ? {} : { bytecodeOrder: bytecodeOrders }),
+      ...(aotOrders.length === 0 ? {} : { aotOrder: aotOrders }),
+      ...(expectedBunVersion === undefined ? {} : { expectedBunVersion }),
+      ...(expectedBunRevision === undefined ? {} : { expectedBunRevision }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
+
+    if (jsonOut) {
+      console.log(JSON.stringify({ ok: true, ...derived }, null, 2));
+    } else {
+      console.log(
+        `Stage-2 ${derived.mode.toUpperCase()} binary derived: ${derived.outfile} (${String(derived.bytes)} bytes, sha256=${derived.sha256})`,
+      );
+    }
     return;
   }
   if (command === "bundle-edge") {

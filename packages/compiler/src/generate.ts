@@ -2245,6 +2245,20 @@ class ModuleGenerator {
           `return handler.call(ctrl, ${callArgs}); }`,
         );
         if (emitDirectInvokers) {
+          const canDevirtualizeControllerMethod =
+            controller.importPath !== undefined
+            && /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(route.handler);
+          const ctrlClassIdent = canDevirtualizeControllerMethod
+            ? this.imports.add(controller.className, controller.importPath)
+            : undefined;
+          const typedReceiverExpr = ctrlClassIdent !== undefined
+            ? `(ctrl as unknown as InstanceType<typeof ${ctrlClassIdent}>)`
+            : undefined;
+          const castMethodArg = (expr: string, paramIndex: number): string =>
+            ctrlClassIdent !== undefined
+              ? `(${expr}) as Parameters<InstanceType<typeof ${ctrlClassIdent}>[${JSON.stringify(route.handler)}]>[${paramIndex}]`
+              : expr;
+
           const directArgs = invokerArgs.map((argument) => argument.replaceAll("req.", "context.").replaceAll("req)", "context)"));
           const directCallArgs = directArgs.length > 0 ? directArgs.join(", ") : "";
           const directContext = directArgs.length > 0
@@ -2257,12 +2271,24 @@ class ModuleGenerator {
             `if (!isFunction(handler)) throw new TypeError("Route handler ${route.handler} is not callable"); ` +
             `${directContext}return handler.call(ctrl, ${directCallArgs}); }`,
           );
-          fields.push(
-            `directInvokerFast: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, ctx: unknown) => { ` +
-            `${directContext}return handler.call(ctrl, ${directCallArgs}); }`,
-          );
+          if (typedReceiverExpr !== undefined && hasAnalyzedParams && !handlerParams.some((hp) => hp.kind === "unknown")) {
+            const typedFastArgs = directArgs.map((argExpr, idx) => castMethodArg(argExpr, idx)).join(", ");
+            fields.push(
+              `directInvokerFast: (ctrl: Record<string, unknown>, _handler: (...args: unknown[]) => unknown, ctx: unknown) => { ` +
+              `${directContext}return ${typedReceiverExpr}.${route.handler}(${typedFastArgs}); }`,
+            );
+          } else {
+            fields.push(
+              `directInvokerFast: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, ctx: unknown) => { ` +
+              `${directContext}return handler.call(ctrl, ${directCallArgs}); }`,
+            );
+          }
           if (hasAnalyzedParams && handlerParams.length === 0) {
-            fields.push(`directInvokerZeroArg: (ctrl: Record<string, unknown>, handler: () => unknown) => handler.call(ctrl)`);
+            if (typedReceiverExpr !== undefined) {
+              fields.push(`directInvokerZeroArg: (ctrl: Record<string, unknown>, _handler: () => unknown) => ${typedReceiverExpr}.${route.handler}()`);
+            } else {
+              fields.push(`directInvokerZeroArg: (ctrl: Record<string, unknown>, handler: () => unknown) => handler.call(ctrl)`);
+            }
           } else if (hasAnalyzedParams && handlerParams.length > 0 && !handlerParams.some((hp) => hp.kind === "context" || hp.kind === "unknown")) {
             const positionalArgs = handlerParams.map((hp) => {
               if (hp.kind === "param") {
@@ -2291,7 +2317,12 @@ class ModuleGenerator {
               }
               return "undefined";
             });
-            fields.push(`directInvokerPositional: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => handler.call(ctrl, ${positionalArgs.join(", ")})`);
+            if (typedReceiverExpr !== undefined) {
+              const typedPosArgs = positionalArgs.map((argExpr, idx) => castMethodArg(argExpr, idx)).join(", ");
+              fields.push(`directInvokerPositional: (ctrl: Record<string, unknown>, _handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => ${typedReceiverExpr}.${route.handler}(${typedPosArgs})`);
+            } else {
+              fields.push(`directInvokerPositional: (ctrl: Record<string, unknown>, handler: (...args: unknown[]) => unknown, params: Record<string, unknown>, query: Record<string, unknown>, headers: Record<string, unknown>, cookie: Record<string, unknown>, body: unknown) => handler.call(ctrl, ${positionalArgs.join(", ")})`);
+            }
           }
         }
         fields.push(executionModeDirect ? 'executionMode: "direct"' : 'executionMode: "pipeline"');
