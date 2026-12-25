@@ -321,4 +321,48 @@ describe("Standalone Bun binary (--compile --bytecode --trim default) & Stage-2 
     );
     expect(summary.runtimeImports).toEqual([]);
   });
+
+  test("Stage-1 and Stage-2 standalone binary compilation reject non-portable parser WASM and host node_modules paths", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-standalone-portable-"));
+    try {
+      const stage1Entry = join(dir, "wasm-entry.ts");
+      await writeFile(
+        stage1Entry,
+        'console.log("libpg-query.wasm");\n',
+        "utf8",
+      );
+      await expect(
+        compileStandaloneBunBinary({
+          entrypoint: stage1Entry,
+          outfile: join(dir, "wasm-bin"),
+          cwd: dir,
+          mode: "aot",
+        }),
+      ).rejects.toThrow(/non-portable SQL parser asset reference/);
+      expect(existsSync(join(dir, "wasm-bin"))).toBe(false);
+
+      const stage2Bundle = join(dir, "stage1-leaky.js");
+      const leakyBundleSource = 'const p = "/home/runner/work/supacloud/packages/db/node_modules/libpg-query/wasm";\nconsole.log(p);\n';
+      await writeFile(stage2Bundle, leakyBundleSource, "utf8");
+      const sha256 = createHash("sha256").update(leakyBundleSource).digest("hex");
+
+      let caught: unknown;
+      try {
+        await compileDerivedDeliveryBinary({
+          bundlePath: stage2Bundle,
+          expectedSha256: sha256,
+          outfile: join(dir, "derived-leaky-bin"),
+          objectId: "api/leaky",
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(StandaloneBunBinaryError);
+      expect((caught as StandaloneBunBinaryError).code).toBe("BUNDLE_ZERO_EVAL_REJECTED");
+      expect((caught as Error).message).toMatch(/non-portable/);
+      expect(existsSync(join(dir, "derived-leaky-bin"))).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

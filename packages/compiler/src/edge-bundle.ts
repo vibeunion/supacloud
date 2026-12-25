@@ -12,6 +12,7 @@ import {
 } from "./runtime-compat";
 import {
   ZeroEvalBundleVerificationError,
+  assertPortableBundle,
   verifySelfContainedZeroEvalBundle,
 } from "./zero-eval-bundle";
 
@@ -301,9 +302,28 @@ export function sanitizeAndVerifyEdgeBundle(rawCode: string, slug: string): stri
   return code;
 }
 
+function assertPortableEdgeBundle(
+  code: string,
+  slug: string,
+  inputPaths?: Iterable<string>,
+): void {
+  try {
+    assertPortableBundle(code, {
+      label: slug,
+      ...(inputPaths === undefined ? {} : { inputPaths }),
+    });
+  } catch (err) {
+    if (err instanceof Error) {
+      throw new Error(err.message.replace(/^Bundle '/u, "Function '"));
+    }
+    throw err;
+  }
+}
+
 /**
  * Asserts that a bundled Edge Function artifact is 100% free of runtime code
- * generation (`new Function`, direct `eval`), native addons, and legacy Elysia runtime adapters.
+ * generation (`new Function`, direct `eval`), native addons, non-portable parser/host paths,
+ * and legacy Elysia runtime adapters.
  */
 export function verifyZeroEvalEdgeBundle(code: string, slug: string): void {
   try {
@@ -321,6 +341,7 @@ export function verifyZeroEvalEdgeBundle(code: string, slug: string): void {
     }
     throw err;
   }
+  assertPortableEdgeBundle(code, slug);
 }
 
 /**
@@ -355,6 +376,7 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
     minify: options.minify ?? true,
     env: "disable",
     conditions: ["browser"],
+    metafile: true,
     plugins: [
       ...(options.plugins ?? []),
       ...createEdgeRuntimePlugins({
@@ -377,6 +399,10 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
 
   const rawCode = await entryOutput.text();
   const code = sanitizeAndVerifyEdgeBundle(rawCode, slug);
+  const metafileInputPaths = Object.keys(buildResult.metafile?.inputs ?? {}).map((inputPath) =>
+    resolve(process.cwd(), inputPath),
+  );
+  assertPortableEdgeBundle(code, slug, metafileInputPaths);
   const verifyZeroEval = options.verifyZeroEval !== false;
   if (verifyZeroEval) {
     verifyZeroEvalEdgeBundle(code, slug);
